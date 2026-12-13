@@ -63,6 +63,10 @@ pub struct AgentAutonomyConfig {
     pub memory_write_approval: Option<bool>,
     #[serde(default)]
     pub continuous_evolution_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_ladder: Option<crate::autonomy_guard::TrustLadderState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_policy: Option<crate::autonomy_guard::HardBudgetPolicy>,
 }
 
 pub fn is_continuous_evolution_enabled(
@@ -274,6 +278,90 @@ pub(crate) fn sanitize_autonomy_config_patch(req: &Value, cfg: &mut AgentAutonom
             );
         }
     }
+    if let Some(tl_val) = req
+        .get("trustLadder")
+        .or_else(|| req.get("trust_ladder"))
+    {
+        if let Ok(parsed) = serde_json::from_value::<crate::autonomy_guard::TrustLadderState>(tl_val.clone()) {
+            cfg.trust_ladder = Some(parsed);
+        }
+    } else if let Some(level_raw) = req
+        .get("trustLevel")
+        .or_else(|| req.get("trust_level"))
+        .and_then(Value::as_str)
+    {
+        if let Some(level) = crate::autonomy_guard::TrustLevel::from_str(level_raw) {
+            let mut next = cfg.trust_ladder.clone().unwrap_or_default();
+            next.level = level;
+            cfg.trust_ladder = Some(next);
+        }
+    }
+    if let Some(bp_val) = req
+        .get("budgetPolicy")
+        .or_else(|| req.get("budget_policy"))
+    {
+        if let Ok(parsed) = serde_json::from_value::<crate::autonomy_guard::HardBudgetPolicy>(bp_val.clone()) {
+            cfg.budget_policy = Some(parsed);
+        }
+    }
+}
+
+/// Records an integration/discard/revert outcome on an agent's Trust Ladder, persists the
+/// updated autonomy config, and emits a `Needs You` promotion proposal when `N = 5` is reached.
+pub fn record_agent_trust_outcome_at(
+    mind_root: &Path,
+    agent_id: &str,
+    outcome: crate::autonomy_guard::TrustOutcome,
+    linked_routine_id: Option<&str>,
+) -> Result<(crate::autonomy_guard::TrustLadderState, crate::autonomy_guard::TrustTransition), String> {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return Err("agent_id is required".to_string());
+    }
+    let mut cfg = load_agent_autonomy_config(aid);
+    let mut state = cfg.trust_ladder.clone().unwrap_or_default();
+    let transition = crate::autonomy_guard::record_trust_outcome(
+        &mut state,
+        outcome,
+        crate::autonomy_guard::TRUST_PROMOTION_THRESHOLD,
+    );
+    cfg.trust_ladder = Some(state.clone());
+    save_agent_autonomy_config(aid, &cfg)?;
+    if let crate::autonomy_guard::TrustTransition::PromotionProposed {
+        from,
+        to,
+        consecutive_clean,
+    } = transition
+    {
+        let _ = crate::autonomy_guard::record_trust_promotion_needs_you_at(
+            mind_root,
+            aid,
+            aid,
+            from,
+            to,
+            consecutive_clean,
+            linked_routine_id,
+        );
+    }
+    Ok((state, transition))
+}
+
+/// Applies a builder-confirmed pending trust promotion for `agent_id`.
+pub fn accept_agent_trust_promotion(
+    agent_id: &str,
+) -> Result<Option<crate::autonomy_guard::TrustTransition>, String> {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return Err("agent_id is required".to_string());
+    }
+    let mut cfg = load_agent_autonomy_config(aid);
+    let mut state = cfg.trust_ladder.clone().unwrap_or_default();
+    let transition = crate::autonomy_guard::accept_pending_trust_promotion(&mut state);
+    if transition.is_some() {
+        cfg.trust_ladder = Some(state);
+        save_agent_autonomy_config(aid, &cfg)?;
+    }
+    Ok(transition)
 }
 
 pub(crate) fn sync_autonomy_knowledge_packs_to_mind(
@@ -358,6 +446,13 @@ fn merge_autonomy_into_json(mut val: Value, agent_id: &str) -> Value {
         obj.insert(
             "continuousEvolutionEnabled".to_string(),
             json!(evolution_enabled),
+        );
+        let trust_ladder = cfg.trust_ladder.clone().unwrap_or_default();
+        obj.insert("trustLevel".to_string(), json!(trust_ladder.level.as_str()));
+        obj.insert("trustLadder".to_string(), json!(trust_ladder));
+        obj.insert(
+            "budgetPolicy".to_string(),
+            json!(cfg.budget_policy.clone().unwrap_or_default()),
         );
         if let Some(tid) = provenance.template_id {
             obj.insert("templateId".to_string(), json!(tid));
@@ -4145,10 +4240,11 @@ mod tests {
         assert!(tpl_arr.iter().any(|t| t["id"] == "odd-product-scout" && t["category"] == "proactive"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "hygiene-commit-steward" && t["category"] == "proactive"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "autonomous-delivery-watchdog" && t["category"] == "proactive"));
-        assert!(tpl_arr.iter().any(|t| t["id"] == "product-owner" && t["category"] == "proactive"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "product-owner" && t["category"] == "planning"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "project-guardian" && t["engine"] == "antigravity"));
-        assert!(tpl_arr.iter().any(|t| t["id"] == "ship-guard" && t["engine"] == "antigravity"));
-        assert!(tpl_arr.iter().any(|t| t["id"] == "discovery-architect" && t["engine"] == "antigravity"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "verifier" && t["engine"] == "antigravity"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "spec-keeper" && t["engine"] == "antigravity"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "argos" && t["engine"] == "antigravity"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "evolution-architect" && t["engine"] == "antigravity"));
         assert!(!tpl_arr.iter().any(|t| {
             let name = t["name"].as_str().unwrap_or("");
@@ -5351,6 +5447,91 @@ mod tests {
         assert_eq!(listed_argos["nonDeletable"], json!(true));
 
         *agents().lock().unwrap() = snapshot;
+        let _ = std::fs::remove_dir_all(&temp_mind);
+    }
+
+    #[test]
+    fn agent_trust_ladder_and_budget_policy_roundtrip_and_promote_demote() {
+        crate::persist::initial_state();
+        let aid = format!("test-trust-{}", Uuid::new_v4());
+        let temp_mind = std::env::temp_dir().join(format!("kite-agent-trust-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(temp_mind.join(&aid)).unwrap();
+
+        let mut cfg = AgentAutonomyConfig::default();
+        sanitize_autonomy_config_patch(
+            &json!({
+                "trustLevel": "audit",
+                "budgetPolicy": {
+                    "maxTokensPerDay": 250000,
+                    "maxWallSecsPerDay": 1800,
+                    "maxRunsPerDay": 12,
+                    "circuitBreakerThreshold": 3,
+                    "requireIdenticalErrorForBreaker": true
+                }
+            }),
+            &mut cfg,
+        );
+        save_agent_autonomy_config(&aid, &cfg).unwrap();
+
+        let loaded = load_agent_autonomy_config(&aid);
+        assert_eq!(
+            loaded.trust_ladder.as_ref().map(|t| t.level),
+            Some(crate::autonomy_guard::TrustLevel::Audit)
+        );
+        assert_eq!(
+            loaded.budget_policy.as_ref().and_then(|b| b.max_runs_per_day),
+            Some(12)
+        );
+
+        for _ in 0..4 {
+            let (_, tr) = record_agent_trust_outcome_at(
+                &temp_mind,
+                &aid,
+                crate::autonomy_guard::TrustOutcome::CleanIntegration,
+                None,
+            )
+            .unwrap();
+            assert!(matches!(tr, crate::autonomy_guard::TrustTransition::Unchanged { .. }));
+        }
+        let (state5, tr5) = record_agent_trust_outcome_at(
+            &temp_mind,
+            &aid,
+            crate::autonomy_guard::TrustOutcome::CleanIntegration,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            tr5,
+            crate::autonomy_guard::TrustTransition::PromotionProposed {
+                from: crate::autonomy_guard::TrustLevel::Audit,
+                to: crate::autonomy_guard::TrustLevel::WorktreeStage,
+                consecutive_clean: 5,
+            }
+        ));
+        assert_eq!(
+            state5.pending_promotion_to,
+            Some(crate::autonomy_guard::TrustLevel::WorktreeStage)
+        );
+
+        let accepted = accept_agent_trust_promotion(&aid).unwrap().expect("promotion accepted");
+        assert!(matches!(
+            accepted,
+            crate::autonomy_guard::TrustTransition::Promoted {
+                to: crate::autonomy_guard::TrustLevel::WorktreeStage,
+                ..
+            }
+        ));
+
+        let (demoted_state, demoted_tr) = record_agent_trust_outcome_at(
+            &temp_mind,
+            &aid,
+            crate::autonomy_guard::TrustOutcome::Revert,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(demoted_tr, crate::autonomy_guard::TrustTransition::Demoted { .. }));
+        assert_eq!(demoted_state.level, crate::autonomy_guard::TrustLevel::Audit);
+
         let _ = std::fs::remove_dir_all(&temp_mind);
     }
 }

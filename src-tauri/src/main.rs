@@ -30,6 +30,7 @@ pub mod agent_reconcile;
 pub mod agent_suggestions;
 pub mod agent_templates;
 pub mod autonomy;
+pub mod autonomy_guard;
 pub mod estop;
 pub mod workspaces;
 pub mod chat;

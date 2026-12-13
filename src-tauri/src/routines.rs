@@ -2511,37 +2511,143 @@ pub(crate) struct RoutineCircuitBreakerResult {
     pub tripped: bool,
 }
 
+pub(crate) fn apply_routine_circuit_breaker_with_error_in_record(
+    record: &mut Value,
+    succeeded: bool,
+    error_text: Option<&str>,
+    threshold: u64,
+) -> RoutineCircuitBreakerResult {
+    let mut state = crate::autonomy_guard::CircuitBreakerState {
+        consecutive_failures: record
+            .get("consecutiveFailures")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32,
+        last_error_fingerprint: record
+            .get("lastErrorFingerprint")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        last_error_preview: record
+            .get("lastError")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        tripped: record.get("pausedReason").and_then(Value::as_str) == Some("circuit_breaker"),
+        tripped_at_unix_ms: None,
+    };
+    let mut policy = record
+        .get("budgetPolicy")
+        .and_then(|v| serde_json::from_value::<crate::autonomy_guard::HardBudgetPolicy>(v.clone()).ok())
+        .unwrap_or_default();
+    policy.circuit_breaker_threshold = threshold as u32;
+
+    let decision = crate::autonomy_guard::evaluate_circuit_breaker(
+        &mut state,
+        &policy,
+        succeeded,
+        error_text,
+    );
+    record["consecutiveFailures"] = json!(state.consecutive_failures);
+    record["lastErrorFingerprint"] = match state.last_error_fingerprint {
+        Some(fp) => json!(fp),
+        None => Value::Null,
+    };
+    match decision {
+        crate::autonomy_guard::CircuitBreakerDecision::Healthy {
+            consecutive_failures,
+        } => {
+            if succeeded
+                && record.get("pausedReason").and_then(Value::as_str) == Some("circuit_breaker")
+            {
+                record["pausedReason"] = Value::Null;
+            }
+            RoutineCircuitBreakerResult {
+                consecutive_failures: u64::from(consecutive_failures),
+                tripped: false,
+            }
+        }
+        crate::autonomy_guard::CircuitBreakerDecision::Tripped {
+            consecutive_failures,
+            ..
+        } => {
+            record["enabled"] = json!(false);
+            record["nextRunAtUnixMs"] = Value::Null;
+            record["pausedReason"] = json!("circuit_breaker");
+            RoutineCircuitBreakerResult {
+                consecutive_failures: u64::from(consecutive_failures),
+                tripped: true,
+            }
+        }
+    }
+}
+
 pub(crate) fn apply_routine_circuit_breaker_in_record(
     record: &mut Value,
     succeeded: bool,
     threshold: u64,
 ) -> RoutineCircuitBreakerResult {
-    if succeeded {
-        record["consecutiveFailures"] = json!(0);
-        if record.get("pausedReason").and_then(Value::as_str) == Some("circuit_breaker") {
-            record["pausedReason"] = Value::Null;
-        }
-        return RoutineCircuitBreakerResult {
-            consecutive_failures: 0,
-            tripped: false,
-        };
-    }
-    let next = record
-        .get("consecutiveFailures")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .saturating_add(1);
-    record["consecutiveFailures"] = json!(next);
-    let tripped = threshold > 0 && next >= threshold;
-    if tripped {
+    apply_routine_circuit_breaker_with_error_in_record(record, succeeded, None, threshold)
+}
+
+/// Evaluates hard daily budgets (tokens, wall time, runs/day) on a routine record using the
+/// shared `autonomy_guard` engine. Pauses the routine when a hard cap is exceeded.
+pub(crate) fn evaluate_routine_hard_budget_in_record(
+    record: &mut Value,
+    now_ms: i64,
+    estimated_next_tokens: u64,
+) -> crate::autonomy_guard::BudgetCheckResult {
+    let policy = record
+        .get("budgetPolicy")
+        .and_then(|v| serde_json::from_value::<crate::autonomy_guard::HardBudgetPolicy>(v.clone()).ok())
+        .unwrap_or_default();
+    let usage = record
+        .get("budgetUsage")
+        .and_then(|v| serde_json::from_value::<crate::autonomy_guard::BudgetUsageSnapshot>(v.clone()).ok())
+        .unwrap_or_default();
+    let res = crate::autonomy_guard::evaluate_hard_budget(
+        &policy,
+        &usage,
+        now_ms,
+        estimated_next_tokens,
+    );
+    if matches!(res, crate::autonomy_guard::BudgetCheckResult::PauseBudget { .. }) {
         record["enabled"] = json!(false);
         record["nextRunAtUnixMs"] = Value::Null;
-        record["pausedReason"] = json!("circuit_breaker");
+        record["pausedReason"] = json!("budget_exceeded");
     }
-    RoutineCircuitBreakerResult {
-        consecutive_failures: next,
-        tripped,
-    }
+    res
+}
+
+/// Records consumed tokens & wall time on a routine's daily budget usage snapshot.
+pub(crate) fn record_routine_budget_usage_in_record(
+    record: &mut Value,
+    now_ms: i64,
+    tokens: u64,
+    wall_secs: u64,
+) {
+    let mut usage = record
+        .get("budgetUsage")
+        .and_then(|v| serde_json::from_value::<crate::autonomy_guard::BudgetUsageSnapshot>(v.clone()).ok())
+        .unwrap_or_default();
+    usage.record_run(now_ms, tokens, wall_secs);
+    record["budgetUsage"] = json!(usage);
+}
+
+/// Records an integration / discard / revert outcome on a routine's earned Trust Ladder.
+pub(crate) fn record_routine_trust_outcome_in_record(
+    record: &mut Value,
+    outcome: crate::autonomy_guard::TrustOutcome,
+) -> crate::autonomy_guard::TrustTransition {
+    let mut state = record
+        .get("trustLadder")
+        .and_then(|v| serde_json::from_value::<crate::autonomy_guard::TrustLadderState>(v.clone()).ok())
+        .unwrap_or_default();
+    let tr = crate::autonomy_guard::record_trust_outcome(
+        &mut state,
+        outcome,
+        crate::autonomy_guard::TRUST_PROMOTION_THRESHOLD,
+    );
+    record["trustLevel"] = json!(state.level.as_str());
+    record["trustLadder"] = json!(state);
+    tr
 }
 
 pub(crate) fn record_routine_circuit_breaker_needs_you_at(
@@ -2604,9 +2710,10 @@ fn update_routine_run_metadata(
                     ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
                 );
             } else if last_run_status == "failed" {
-                let cb = apply_routine_circuit_breaker_in_record(
+                let cb = apply_routine_circuit_breaker_with_error_in_record(
                     item,
                     false,
+                    last_error,
                     ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
                 );
                 if cb.tripped {
@@ -9515,5 +9622,55 @@ mod tests {
         assert_eq!(item.linked_routine_id.as_deref(), Some(rid.as_str()));
 
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn routine_shared_hard_budget_pauses_and_trust_ladder_tracks_outcomes() {
+        let now = 1_765_000_000_000_i64;
+        let mut record = json!({
+            "id": "rt-budget-1",
+            "agentId": "argos",
+            "name": "Autopilot Lint",
+            "enabled": true,
+            "nextRunAtUnixMs": now + 60_000,
+            "budgetPolicy": {
+                "maxTokensPerDay": 20000,
+                "maxWallSecsPerDay": 300,
+                "maxRunsPerDay": 2,
+                "circuitBreakerThreshold": 3,
+                "requireIdenticalErrorForBreaker": true
+            }
+        });
+
+        assert_eq!(
+            evaluate_routine_hard_budget_in_record(&mut record, now, 5_000),
+            crate::autonomy_guard::BudgetCheckResult::Allow
+        );
+        record_routine_budget_usage_in_record(&mut record, now, 12_000, 120);
+        record_routine_budget_usage_in_record(&mut record, now, 5_000, 90);
+
+        let paused = evaluate_routine_hard_budget_in_record(&mut record, now, 1_000);
+        assert!(matches!(
+            paused,
+            crate::autonomy_guard::BudgetCheckResult::PauseBudget { ref limit_kind, .. } if limit_kind == "runs_per_day"
+        ));
+        assert_eq!(record["enabled"], json!(false));
+        assert_eq!(record["pausedReason"], json!("budget_exceeded"));
+
+        // Identical vs distinct error fingerprinting on shared circuit breaker
+        let mut cb_rec = json!({ "id": "rt-cb-err", "enabled": true });
+        apply_routine_circuit_breaker_with_error_in_record(&mut cb_rec, false, Some("Error A 12345"), 3);
+        apply_routine_circuit_breaker_with_error_in_record(&mut cb_rec, false, Some("Error A 67890"), 3);
+        let diff = apply_routine_circuit_breaker_with_error_in_record(&mut cb_rec, false, Some("Different Error B"), 3);
+        assert_eq!(diff.consecutive_failures, 1);
+        assert!(!diff.tripped);
+
+        // Trust ladder on routine record
+        let tr = record_routine_trust_outcome_in_record(
+            &mut record,
+            crate::autonomy_guard::TrustOutcome::Discard,
+        );
+        assert!(matches!(tr, crate::autonomy_guard::TrustTransition::Demoted { .. }));
+        assert_eq!(record["trustLevel"], json!("audit"));
     }
 }

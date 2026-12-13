@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Pin, RotateCcw } from 'lucide-react';
+import { ChevronDown, Clock, Pin, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { pinThreadItem } from '../../../lib/ipc/learningGovernance';
 import { undoAutonomousAction } from '../../../lib/ipc/chat';
@@ -47,11 +47,13 @@ import {
 import { BrowserContextPills } from './composer/BrowserContextPills';
 import {
   groupTranscriptRows,
+  isHeartbeatOkText,
   isHiddenNoteItem,
   isInternalDispatchItem,
   liveActivityRowIndex,
   liveThoughtLine,
   reasoningPreviewRemainder,
+  resolveSyntheticBackgroundPromptMeta,
   resolveWorkItemAnswerMeta,
   sanitizeAssistantProtocolText,
   userMessageFolds,
@@ -411,6 +413,8 @@ export interface ChatItemRowProps {
   onEditUserMessage?: (text: string) => void;
   onRewindTranscript?: (messageId: string) => void | Promise<void>;
   onRestoreFiles?: (messageId: string) => void | Promise<void>;
+  autonomousAction?: AutonomousActionLedgerEntry | null;
+  autonomousActionUndone?: boolean;
   onUndoAutonomousAction?: (entryId: string, checkpointRef?: string | null) => void | Promise<void>;
   fileRestoreEnabled?: boolean;
   /** False when the restore command cannot be invoked. Defaults to available. */
@@ -428,6 +432,8 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   onEditUserMessage,
   onRewindTranscript,
   onRestoreFiles,
+  autonomousAction,
+  autonomousActionUndone = false,
   onUndoAutonomousAction,
   fileRestoreEnabled = false,
   restoreCommandAvailable = true,
@@ -447,6 +453,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   const [folded, setFolded] = useState(
     () => item.kind === 'user' && userMessageFolds(visibleUserProse),
   );
+  const [routinePromptExpanded, setRoutinePromptExpanded] = useState(false);
   const [expandedReasoning, setExpandedReasoning] = useState(false);
   const [copiedUser, setCopiedUser] = useState(false);
   const [rewindOpen, setRewindOpen] = useState(false);
@@ -464,6 +471,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   useEffect(() => {
     setPinnedOverride(null);
     setPinError(null);
+    setRoutinePromptExpanded(false);
   }, [item.id, item.pinned]);
 
   const isPinned = pinnedOverride ?? Boolean(item.pinned);
@@ -582,6 +590,104 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                 {workItemAnswer.decisionLabel}
               </span>
             )}
+          </div>
+        </motion.article>
+      );
+    }
+    const syntheticPrompt = resolveSyntheticBackgroundPromptMeta(item);
+    if (syntheticPrompt) {
+      const badgeLabel =
+        syntheticPrompt.kind === 'learning-review'
+          ? t('routinePromptLearningReviewLabel')
+          : syntheticPrompt.kind === 'routine-safe-background'
+            ? t('routinePromptSafeBackgroundLabel')
+            : syntheticPrompt.kind === 'routine-look-around'
+              ? t('routinePromptLookAroundLabel')
+              : t('routinePromptStandardLabel');
+      const summaryText =
+        syntheticPrompt.summary ||
+        (syntheticPrompt.kind === 'learning-review'
+          ? t('routinePromptLearningReviewSummary')
+          : badgeLabel);
+      const PromptIcon =
+        syntheticPrompt.kind === 'learning-review'
+          ? Sparkles
+          : syntheticPrompt.kind === 'routine-safe-background'
+            ? ShieldCheck
+            : Clock;
+      return (
+        <motion.article
+          className="chat-turn chat-turn--routine-prompt"
+          data-testid="chat-routine-prompt-chip"
+          data-routine-prompt-kind={syntheticPrompt.kind}
+          data-message-id={item.id}
+          data-turn-user-id={item.id}
+          initial={enter && !reduceMotion ? { opacity: 0, y: 4 } : false}
+          animate={{ opacity: 1, y: 0 }}
+          transition={reduceMotion ? tweens.instant : tweens.reveal}
+        >
+          <div className="chat-routine-prompt-chip">
+            <div className="chat-routine-prompt-chip__header">
+              <span className="chat-routine-prompt-chip__icon" aria-hidden="true">
+                <PromptIcon size={12} />
+              </span>
+              <span className="chat-routine-prompt-chip__eyebrow">{badgeLabel}</span>
+              <span className="chat-routine-prompt-chip__summary" title={summaryText}>
+                {summaryText}
+              </span>
+              <button
+                type="button"
+                className="chat-routine-prompt-chip__toggle"
+                data-testid="chat-routine-prompt-toggle"
+                aria-expanded={routinePromptExpanded}
+                onClick={() => setRoutinePromptExpanded((open) => !open)}
+              >
+                <span>
+                  {routinePromptExpanded
+                    ? t('routinePromptHideDetails')
+                    : t('routinePromptShowDetails')}
+                </span>
+                <ChevronDown
+                  size={12}
+                  aria-hidden="true"
+                  className={`chat-routine-prompt-chip__chevron${
+                    routinePromptExpanded ? ' chat-routine-prompt-chip__chevron--open' : ''
+                  }`}
+                />
+              </button>
+            </div>
+            {routinePromptExpanded ? (
+              <div
+                className="chat-routine-prompt-chip__details"
+                data-testid="chat-routine-prompt-details"
+              >
+                <div className="chat-routine-prompt-chip__details-bar">
+                  {syntheticPrompt.detailTag ? (
+                    <span className="chat-routine-prompt-chip__tag">
+                      {syntheticPrompt.detailTag}
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    className="chat-routine-prompt-chip__copy"
+                    data-testid="chat-routine-prompt-copy"
+                    aria-label={t('routinePromptCopyAria')}
+                    title={copiedUser ? t('copiedExclaim') : t('copyMessage')}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(syntheticPrompt.fullPrompt);
+                      setCopiedUser(true);
+                      setTimeout(() => setCopiedUser(false), 1500);
+                    }}
+                  >
+                    {copiedUser ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                    <span>{copiedUser ? t('copied') : t('copy')}</span>
+                  </button>
+                </div>
+                <pre className="chat-routine-prompt-chip__raw">{syntheticPrompt.fullPrompt}</pre>
+              </div>
+            ) : null}
           </div>
         </motion.article>
       );
@@ -795,6 +901,33 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   if (item.kind === 'assistant') {
     if (cleanAssistantText.trim().length === 0) return null;
 
+    if (!item.streaming && isHeartbeatOkText(cleanAssistantText)) {
+      return (
+        <motion.div
+          className="chat-turn chat-turn--heartbeat-ok"
+          data-testid="chat-heartbeat-ok-chip"
+          data-message-id={item.id}
+          initial={enter && !reduceMotion ? { opacity: 0, y: 4 } : false}
+          animate={{ opacity: 1, y: 0 }}
+          transition={reduceMotion ? tweens.instant : tweens.reveal}
+        >
+          <div
+            className="chat-heartbeat-ok-chip"
+            aria-label={`${t('heartbeatQuietLabel')} — ${t('heartbeatQuietDetail')}`}
+          >
+            <span className="chat-heartbeat-ok-chip__icon" aria-hidden="true">
+              <CheckIcon size={12} />
+            </span>
+            <span className="chat-heartbeat-ok-chip__label">{t('heartbeatQuietLabel')}</span>
+            <span className="chat-heartbeat-ok-chip__sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="chat-heartbeat-ok-chip__detail">{t('heartbeatQuietDetail')}</span>
+          </div>
+        </motion.div>
+      );
+    }
+
     return (
       <motion.div
         ref={(node) => {
@@ -948,11 +1081,20 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         />
       );
     }
+    const resolvedAutonomous = autonomousAction ?? item.autonomousAction ?? null;
     const inlineShowCard = resolveInlineShowCard(item, locale);
     if (inlineShowCard) {
       return (
         <div className="chat-work-entry-app">
-          <ChatWorkEntry item={item} running={item.streaming} enter={enter} />
+          <ChatWorkEntry
+            item={item}
+            running={item.streaming}
+            enter={enter}
+            threadId={threadId}
+            autonomousAction={resolvedAutonomous}
+            autonomousActionUndone={autonomousActionUndone}
+            onUndoAutonomousAction={onUndoAutonomousAction}
+          />
           <ShowInlineCard
             pane={inlineShowCard.pane}
             title={inlineShowCard.title}
@@ -968,7 +1110,15 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
     if (inlineMcpApp) {
       return (
         <div className="chat-work-entry-app">
-          <ChatWorkEntry item={item} running={item.streaming} enter={enter} />
+          <ChatWorkEntry
+            item={item}
+            running={item.streaming}
+            enter={enter}
+            threadId={threadId}
+            autonomousAction={resolvedAutonomous}
+            autonomousActionUndone={autonomousActionUndone}
+            onUndoAutonomousAction={onUndoAutonomousAction}
+          />
           <McpAppFrame
             key={`chat-${item.id}`}
             mode="inline"
@@ -984,7 +1134,17 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         </div>
       );
     }
-    return <ChatWorkEntry item={item} running={item.streaming} enter={enter} />;
+    return (
+      <ChatWorkEntry
+        item={item}
+        running={item.streaming}
+        enter={enter}
+        threadId={threadId}
+        autonomousAction={resolvedAutonomous}
+        autonomousActionUndone={autonomousActionUndone}
+        onUndoAutonomousAction={onUndoAutonomousAction}
+      />
+    );
   }
 
   // Error Row
@@ -1131,9 +1291,21 @@ function areChatItemRowPropsEqual(prev: ChatItemRowProps, next: ChatItemRowProps
     prev.threadId !== next.threadId ||
     prev.workspaceId !== next.workspaceId ||
     prev.enter !== next.enter ||
+    prev.autonomousActionUndone !== next.autonomousActionUndone ||
     prev.onUndoAutonomousAction !== next.onUndoAutonomousAction
   ) {
     return false;
+  }
+  if (prev.autonomousAction !== next.autonomousAction) {
+    if (!prev.autonomousAction || !next.autonomousAction) return false;
+    if (
+      prev.autonomousAction.id !== next.autonomousAction.id ||
+      Boolean(prev.autonomousAction.undone) !== Boolean(next.autonomousAction.undone) ||
+      prev.autonomousAction.actionSummary !== next.autonomousAction.actionSummary ||
+      prev.autonomousAction.checkpointRef !== next.autonomousAction.checkpointRef
+    ) {
+      return false;
+    }
   }
   if (
     next.item.kind === 'user' &&

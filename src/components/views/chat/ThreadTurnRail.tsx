@@ -4,7 +4,12 @@ import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n/core'
 import { useMessages } from '../../../lib/i18n/react';
 import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import { activityTraceLabel, summarizeWorkBurst } from './activityPresentation';
-import { isInternalDispatchItem, visibleAssistantText } from './chatItemHelpers';
+import {
+  isHeartbeatOkText,
+  isInternalDispatchItem,
+  resolveSyntheticBackgroundPromptMeta,
+  visibleAssistantText,
+} from './chatItemHelpers';
 import { expandCitations } from './citationChip';
 import { summarizeBrowserContextInText } from './browserContextChip';
 
@@ -109,7 +114,13 @@ export function buildThreadTurns(
     const t = (key: keyof typeof chatComposerToolsMessages.en) =>
       translate(chatComposerToolsMessages, key, undefined, locale);
 
-    const rawPrompt = stripMarkdown(summarizeBrowserContextInText(expandCitations(item.text || '')));
+    const syntheticPrompt = resolveSyntheticBackgroundPromptMeta(item);
+    const rawPrompt = syntheticPrompt
+      ? syntheticPrompt.summary ||
+        (syntheticPrompt.kind === 'learning-review'
+          ? t('learningReviewFallback')
+          : t('routinePromptFallback'))
+      : stripMarkdown(summarizeBrowserContextInText(expandCitations(item.text || '')));
     const promptTitle = rawPrompt || (item.attachments?.length ? t('attachedFilesFallback') : t('messageFallback'));
 
     const assistantParts: string[] = [];
@@ -125,8 +136,12 @@ export function buildThreadTurns(
       }
     }
 
-    const joinedAssistant = stripMarkdown(assistantParts.join(' '));
-    let assistantPreview = joinedAssistant;
+    const rawJoinedAssistant = assistantParts.join(' ');
+    const joinedAssistant = stripMarkdown(rawJoinedAssistant);
+    let assistantPreview =
+      !turnRunning && isHeartbeatOkText(rawJoinedAssistant)
+        ? t('heartbeatQuietPreview')
+        : joinedAssistant;
     if (!assistantPreview) {
       if (workItems.length > 0) {
         const lastWork = workItems[workItems.length - 1];

@@ -261,6 +261,122 @@ fn opt_clean_str(raw: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+fn ledger_entry_matches_action(
+    entry: &Value,
+    run_id_clean: &str,
+    tool_name: &str,
+    target_path_clean: Option<&str>,
+    command_clean: Option<&str>,
+) -> bool {
+    if entry.get("runId").and_then(Value::as_str) != Some(run_id_clean) {
+        return false;
+    }
+    if let Some(cmd) = command_clean {
+        return entry.get("command").and_then(Value::as_str) == Some(cmd);
+    }
+    if entry.get("command").and_then(Value::as_str).is_some() {
+        return false;
+    }
+    let entry_tool = entry.get("toolName").and_then(Value::as_str).unwrap_or("");
+    let entry_canon = crate::sensitive_guard::canonical_mcp_tool_name(entry_tool);
+    let incoming_canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+    if let Some(path) = target_path_clean {
+        return entry.get("targetPath").and_then(Value::as_str) == Some(path)
+            && entry_canon == incoming_canon;
+    }
+    entry.get("targetPath").and_then(Value::as_str).is_none() && entry_canon == incoming_canon
+}
+
+/// Reconciles `actionLedger` entries when fallback tool item IDs (`t_<runId>_...`)
+/// are superseded by live provider IDs (`call_...`), preventing duplicate ledger entries.
+pub fn repoint_action_ledger_item_id(
+    thread: &mut Value,
+    old_item_id: &str,
+    new_item_id: &str,
+) -> bool {
+    let old_id = old_item_id.trim();
+    let new_id = new_item_id.trim();
+    if old_id.is_empty() || new_id.is_empty() || old_id == new_id {
+        return false;
+    }
+    let Some(arr) = thread.get_mut("actionLedger").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let has_new = arr
+        .iter()
+        .any(|e| e.get("itemId").and_then(Value::as_str) == Some(new_id));
+    let mut changed = false;
+    if has_new {
+        let mut carried_cp: Option<String> = None;
+        let mut carried_undone = false;
+        let mut carried_undone_at: Option<i64> = None;
+        let before_len = arr.len();
+        arr.retain(|e| {
+            if e.get("itemId").and_then(Value::as_str) == Some(old_id) {
+                if carried_cp.is_none() {
+                    carried_cp = e
+                        .get("checkpointRef")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                if e.get("undone").and_then(Value::as_bool) == Some(true) {
+                    carried_undone = true;
+                    carried_undone_at = e.get("undoneAtUnixMs").and_then(Value::as_i64);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if arr.len() != before_len {
+            changed = true;
+            if let Some(target) = arr
+                .iter_mut()
+                .find(|e| e.get("itemId").and_then(Value::as_str) == Some(new_id))
+            {
+                if target.get("checkpointRef").is_none_or(Value::is_null) {
+                    if let Some(cp) = carried_cp {
+                        target["checkpointRef"] = json!(cp.clone());
+                        if target.get("undoTarget").is_none_or(Value::is_null) {
+                            target["undoKind"] = json!("checkpoint");
+                            target["undoTarget"] = json!(cp);
+                            target["undoable"] = json!(true);
+                        }
+                    }
+                }
+                if carried_undone {
+                    target["undone"] = json!(true);
+                    if let Some(ts) = carried_undone_at {
+                        target["undoneAtUnixMs"] = json!(ts);
+                    }
+                }
+            }
+        }
+    } else {
+        for e in arr.iter_mut() {
+            if e.get("itemId").and_then(Value::as_str) == Some(old_id) {
+                e["itemId"] = json!(new_id);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Batch variant of `repoint_action_ledger_item_id` for fallback-to-live ID maps.
+pub fn repoint_action_ledger_item_ids(
+    thread: &mut Value,
+    repointed: &std::collections::HashMap<String, String>,
+) -> bool {
+    let mut changed = false;
+    for (old_id, new_id) in repointed {
+        if repoint_action_ledger_item_id(thread, old_id, new_id) {
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Records or updates a structured D1 autonomous action ledger entry on `thread`.
 pub fn record_autonomous_action_on_thread(
     thread: &mut Value,
@@ -342,15 +458,24 @@ pub fn record_autonomous_action_on_thread(
             }
 
             if let Some(slot) = arr.iter_mut().rev().find(|entry| {
-                entry.get("runId").and_then(Value::as_str) == Some(run_id_clean)
-                    && entry.get("itemId").is_none_or(Value::is_null)
-                    && entry.get("toolName").and_then(Value::as_str) == Some(input.tool_name.trim())
-                    && entry.get("targetPath").and_then(Value::as_str) == target_path_clean.as_deref()
-                    && entry.get("command").and_then(Value::as_str) == command_clean.as_deref()
+                entry.get("itemId").is_none_or(Value::is_null)
+                    && ledger_entry_matches_action(
+                        entry,
+                        run_id_clean,
+                        input.tool_name.trim(),
+                        target_path_clean.as_deref(),
+                        command_clean.as_deref(),
+                    )
             }) {
                 if let Ok(mut existing) = serde_json::from_value::<AutonomousActionLedgerEntry>(slot.clone()) {
                     existing.item_id = Some(iid.clone());
                     existing.action_summary = action_summary;
+                    if existing.target_path.is_none() {
+                        existing.target_path = target_path_clean;
+                    }
+                    if existing.command.is_none() {
+                        existing.command = command_clean;
+                    }
                     if existing.checkpoint_ref.is_none() {
                         existing.checkpoint_ref = effective_cp;
                     }
@@ -364,6 +489,31 @@ pub fn record_autonomous_action_on_thread(
                     }
                     return existing;
                 }
+            }
+        } else if let Some(slot) = arr.iter_mut().rev().find(|entry| {
+            entry.get("itemId").is_none_or(Value::is_null)
+                && ledger_entry_matches_action(
+                    entry,
+                    run_id_clean,
+                    input.tool_name.trim(),
+                    target_path_clean.as_deref(),
+                    command_clean.as_deref(),
+                )
+        }) {
+            if let Ok(mut existing) = serde_json::from_value::<AutonomousActionLedgerEntry>(slot.clone()) {
+                existing.action_summary = action_summary;
+                if existing.checkpoint_ref.is_none() {
+                    existing.checkpoint_ref = effective_cp;
+                }
+                if existing.undo_target.is_none() {
+                    existing.undo_kind = undo_kind;
+                    existing.undo_target = undo_target;
+                    existing.undoable = existing.undo_target.is_some();
+                }
+                if let Ok(val) = serde_json::to_value(&existing) {
+                    *slot = val;
+                }
+                return existing;
             }
         }
     }
@@ -2078,6 +2228,215 @@ mod tests {
         );
         let updated = list_thread_action_ledger_by_id(&tid);
         assert!(updated[0].undone);
+
+        crate::persist::threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t["id"] != tid);
+    }
+
+    #[test]
+    fn readonly_shell_commands_do_not_record_autonomous_ledger_or_checkpoint() {
+        if skip_without_git("readonly shell exclusion") {
+            return;
+        }
+        let dir = TempDir::new("readonly-shell-ledger");
+        init_repo(dir.path());
+        commit_file(dir.path(), "package.json", "{\"version\":\"0.1.128\"}\n", "init");
+
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("t-ro-{suffix}");
+        let rid = format!("r-ro-{suffix}");
+
+        {
+            let mut list = crate::persist::threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "provider": "antigravity",
+                "mode": "fullAccess",
+                "modeSource": "user",
+                "status": "running",
+                "workingDirectory": dir.path().to_string_lossy().to_string(),
+                "items": [],
+            }));
+        }
+
+        for (idx, cmd) in [
+            "git log --oneline -3; (Select-String -Path package.json -Pattern '\"version\"').Line",
+            "Get-ChildItem src/lib/i18n/messages -File | Select-String -Pattern 'freeLane|Free'",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let snap = crate::chat::normalize::ToolCallSnapshot {
+                id: format!("call_ro_{idx}"),
+                kind: "commandExecution".into(),
+                title: (*cmd).to_string(),
+                status: "completed".into(),
+                output: "ok".into(),
+                tool_name: Some("run_command".into()),
+                path: None,
+                command: Some((*cmd).to_string()),
+                query: None,
+                additions: None,
+                deletions: None,
+                raw_input: None,
+                subagent_meta: None,
+                swarm_meta: None,
+                parent_tool_use_id: None,
+            };
+            crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &snap);
+        }
+
+        let stored = {
+            let list = crate::persist::threads().lock().unwrap();
+            list.iter().find(|t| t["id"] == tid).cloned().unwrap()
+        };
+        assert!(
+            list_thread_action_ledger(&stored).is_empty(),
+            "read-only shell commands must not create actionLedger entries"
+        );
+        assert!(
+            stored.get("checkpointRef").is_none_or(Value::is_null),
+            "read-only shell commands must not capture turn checkpoints"
+        );
+
+        crate::persist::threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t["id"] != tid);
+    }
+
+    #[test]
+    fn fallback_supersede_and_approval_to_tool_deduplicate_action_ledger() {
+        if skip_without_git("ledger deduplication") {
+            return;
+        }
+        let dir = TempDir::new("ledger-dedup");
+        init_repo(dir.path());
+        commit_file(dir.path(), "app.txt", "before\n", "init");
+
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("t-dedup-{suffix}");
+        let rid = format!("r-dedup-{suffix}");
+
+        {
+            let mut list = crate::persist::threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "provider": "antigravity",
+                "mode": "fullAccess",
+                "modeSource": "user",
+                "status": "running",
+                "workingDirectory": dir.path().to_string_lossy().to_string(),
+                "items": [],
+            }));
+        }
+
+        // 1. Antigravity fallback item `t_<runId>_0` arrives before live `call_1` for the same command.
+        let fb_tool = crate::acp::AcpToolCall {
+            id: format!("t_{rid}_0"),
+            name: "run_command".into(),
+            title: "npm run build".into(),
+            detail: String::new(),
+            tool_kind: "commandExecution".into(),
+            server_name: None,
+            command: Some("npm run build".into()),
+            file_path: None,
+            added_lines: None,
+            removed_lines: None,
+            parameters: json!({ "command": "npm run build" }),
+            status: "completed".into(),
+            output: Some("built".into()),
+            duration_seconds: None,
+            subagent_meta: None,
+            swarm_meta: None,
+            parent_tool_use_id: None,
+        };
+        crate::chat::runtime::stream_json::record_acp_tool_update(&tid, &rid, fb_tool);
+        let live_snap = crate::chat::normalize::ToolCallSnapshot {
+            id: "call_build_1".into(),
+            kind: "commandExecution".into(),
+            title: "npm run build".into(),
+            status: "completed".into(),
+            output: "built".into(),
+            tool_name: Some("run_command".into()),
+            path: None,
+            command: Some("npm run build".into()),
+            query: None,
+            additions: None,
+            deletions: None,
+            raw_input: None,
+            subagent_meta: None,
+            swarm_meta: None,
+            parent_tool_use_id: None,
+        };
+        crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &live_snap);
+
+        let ledger_after_supersede = list_thread_action_ledger_by_id(&tid);
+        assert_eq!(
+            ledger_after_supersede.len(),
+            1,
+            "fallback supersede must collapse duplicate ledger entries into one: {ledger_after_supersede:?}"
+        );
+        assert_eq!(
+            ledger_after_supersede[0].item_id.as_deref(),
+            Some("call_build_1")
+        );
+
+        // 2. Auto-approval (`item_id: None`, tool_name="run_command") followed by normalized tool snapshot
+        //    (`tool_name: "shell"`, `id: "call_lint_2"`) for the same command collapses into one entry.
+        let res = crate::autonomy::AutonomyResolution {
+            requested_mode: "fullAccess".into(),
+            effective_mode: "fullAccess".into(),
+            mode_layer: crate::autonomy::AutonomyDecisionLayer::ThreadExplicitMode,
+            provider_clamped: false,
+            provider_clamp_notice: None,
+            outcome: crate::autonomy::AutonomyOutcome::Allow,
+            deciding_layer: crate::autonomy::AutonomyDecisionLayer::ThreadExplicitMode,
+            deciding_label: "thread mode".into(),
+            reason: "Allowed under effective fullAccess.".into(),
+        };
+        record_autonomous_action(AutonomousActionRecordInput {
+            thread_id: &tid,
+            run_id: &rid,
+            item_id: None,
+            tool_name: "run_command",
+            title: Some("npm run lint"),
+            target_path: None,
+            command: Some("npm run lint"),
+            resolution: &res,
+            checkpoint_ref: None,
+            undo_kind: None,
+            undo_target: None,
+            created_at_unix_ms: crate::chat::utils::now_ms(),
+        });
+        let lint_snap = crate::chat::normalize::ToolCallSnapshot {
+            id: "call_lint_2".into(),
+            kind: "commandExecution".into(),
+            title: "Run command".into(),
+            status: "completed".into(),
+            output: "ok".into(),
+            tool_name: Some("shell".into()),
+            path: None,
+            command: Some("npm run lint".into()),
+            query: None,
+            additions: None,
+            deletions: None,
+            raw_input: None,
+            subagent_meta: None,
+            swarm_meta: None,
+            parent_tool_use_id: None,
+        };
+        crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &lint_snap);
+
+        let ledger_final = list_thread_action_ledger_by_id(&tid);
+        assert_eq!(
+            ledger_final.len(),
+            2,
+            "approval-to-tool transition with differing raw toolName must coalesce: {ledger_final:?}"
+        );
+        assert_eq!(ledger_final[1].item_id.as_deref(), Some("call_lint_2"));
 
         crate::persist::threads()
             .lock()

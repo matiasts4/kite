@@ -78,6 +78,119 @@ export function isWorkItemAnswerItem(item: ChatItem | null | undefined): boolean
   return resolveWorkItemAnswerMeta(item) !== null;
 }
 
+const HEARTBEAT_OK_SENTINEL_RE = /^HEARTBEAT_OK[\s!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]*$/i;
+
+/** Returns true when an assistant message is solely a quiet routine `HEARTBEAT_OK` sentinel. */
+export function isHeartbeatOkText(rawText: string | null | undefined): boolean {
+  const trimmed = (rawText ?? '').trim();
+  if (!trimmed) return false;
+  return HEARTBEAT_OK_SENTINEL_RE.test(trimmed);
+}
+
+export type SyntheticBackgroundPromptKind =
+  | 'routine-look-around'
+  | 'routine-safe-background'
+  | 'routine-standard'
+  | 'learning-review';
+
+export interface SyntheticBackgroundPromptMeta {
+  kind: SyntheticBackgroundPromptKind;
+  summary: string;
+  detailTag?: string;
+  fullPrompt: string;
+}
+
+const LEARNING_REVIEW_HEADER =
+  'You are running an asynchronous closed-loop background learning review (`learning-curator`).';
+const LOOK_AROUND_MARKER_RE = /(?:^|\n)\[Look-Around Mode \(Read-Only\)\](?:\n|$)/;
+const SAFE_BACKGROUND_MARKER_RE = /(?:^|\n)\[Safe Background Routine\s*·\s*([^\]]+)\](?:\n|$)/;
+const ROUTINE_CONTEXT_POLICY_LINE =
+  'Context policy: query ODD specs and project history on demand with `kite_memory(action="search_project", query="...")` instead of relying on pushed dumps.';
+
+function summarizeRoutineTask(rawBase: string): string {
+  const singleLine = rawBase.replace(/\s+/g, ' ').trim();
+  if (!singleLine) return '';
+  if (!/HEARTBEAT_OK/i.test(singleLine)) {
+    return singleLine;
+  }
+  const sentences = singleLine.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const cleanSentences = sentences.filter((sentence) => !/HEARTBEAT_OK/i.test(sentence));
+  if (cleanSentences.length > 0) {
+    return cleanSentences.join(' ').trim();
+  }
+  const withoutTrailingClause = singleLine
+    .replace(
+      /,?\s*(?:or\s+)?(?:reply|return|respond(?:\s+solely)?(?:\s+with)?)\s+`?HEARTBEAT_OK`?[\s\S]*$/i,
+      '',
+    )
+    .trim();
+  if (withoutTrailingClause.length > 0) {
+    return /[.!?]$/.test(withoutTrailingClause)
+      ? withoutTrailingClause
+      : `${withoutTrailingClause}.`;
+  }
+  return singleLine;
+}
+
+/** Extracts compact metadata from compiled routine or background learning-review prompts. */
+export function resolveSyntheticBackgroundPromptMeta(
+  item: ChatItem | null | undefined,
+): SyntheticBackgroundPromptMeta | null {
+  if (!item || item.kind !== 'user') return null;
+  if (isInternalDispatchItem(item) || isWorkItemAnswerItem(item)) return null;
+
+  const rawText = item.text ?? '';
+  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return null;
+
+  if (normalized.startsWith(LEARNING_REVIEW_HEADER)) {
+    const tracksMatch = normalized.match(/^Tracks:\s*(.+)$/m);
+    const detailTag = tracksMatch?.[1]?.trim() || undefined;
+    return {
+      kind: 'learning-review',
+      summary: '',
+      detailTag,
+      fullPrompt: rawText,
+    };
+  }
+
+  const lookAroundMatch = LOOK_AROUND_MARKER_RE.exec(normalized);
+  if (lookAroundMatch) {
+    const base = normalized.slice(0, lookAroundMatch.index).trim();
+    return {
+      kind: 'routine-look-around',
+      summary: summarizeRoutineTask(base),
+      fullPrompt: rawText,
+    };
+  }
+
+  const safeBgMatch = SAFE_BACKGROUND_MARKER_RE.exec(normalized);
+  if (safeBgMatch) {
+    const base = normalized.slice(0, safeBgMatch.index).trim();
+    const headerMeta = safeBgMatch[1] ?? '';
+    const presetMatch = headerMeta.match(/preset=([a-z0-9_-]+)/i);
+    const detailTag = presetMatch?.[1] && presetMatch[1] !== 'custom' ? presetMatch[1] : undefined;
+    return {
+      kind: 'routine-safe-background',
+      summary: summarizeRoutineTask(base),
+      detailTag,
+      fullPrompt: rawText,
+    };
+  }
+
+  const contextPolicyIdx = normalized.indexOf(ROUTINE_CONTEXT_POLICY_LINE);
+  if (contextPolicyIdx > 0) {
+    const base = normalized.slice(0, contextPolicyIdx).trim();
+    return {
+      kind: 'routine-standard',
+      summary: summarizeRoutineTask(base),
+      fullPrompt: rawText,
+    };
+  }
+
+  return null;
+}
+
 export const QUIET_TURN_NOTE_TEXT =
   'The provider has not sent an update. Stop the turn if this stays quiet.';
 

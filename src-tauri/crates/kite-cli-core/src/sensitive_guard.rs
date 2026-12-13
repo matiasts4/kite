@@ -1576,6 +1576,22 @@ fn is_read_only_shell_segment(segment: &str, tokens: &[String], cwd: Option<&str
     is_read_only_shell_segment_inner(segment, tokens, cwd, 0)
 }
 
+/// Returns true only when every compound segment and pipeline stage of `command`
+/// is strictly read-only, has no write/redirection operators, contains no dangerous
+/// shell primitives, and references no sensitive secret paths.
+pub fn is_read_only_shell_command(command: &str, cwd: Option<&str>) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let segments = split_compound_commands(trimmed);
+    !segments.is_empty()
+        && segments.iter().all(|segment| {
+            let tokens = tokenize_shell_segment(segment);
+            is_read_only_shell_segment(segment, &tokens, cwd)
+        })
+}
+
 fn extract_redirection_and_arg_paths(segment: &str, tokens: &[String]) -> Vec<String> {
     let mut paths = Vec::new();
     let push_if_path_like = |raw: &str, out: &mut Vec<String>| {
@@ -2515,6 +2531,40 @@ mod tests {
             assert!(
                 ev.is_none(),
                 "safe read-only command `{cmd}` from {cwd:?} must stay allowed: {ev:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_read_only_shell_command_classifies_readonly_and_mutating_commands() {
+        for cmd in [
+            "git log --oneline -3; (Select-String -Path package.json -Pattern '\"version\"').Line",
+            "Get-ChildItem src/lib/i18n/messages -File | Select-String -Pattern 'freeLane|Free'",
+            "git status --short",
+            "git diff HEAD~1",
+            "rg \"actionLedger\" src/",
+            "node .kite/sanitizer/audit-references.mjs --check",
+        ] {
+            assert!(
+                is_read_only_shell_command(cmd, None),
+                "expected read-only classification for `{cmd}`"
+            );
+        }
+
+        for cmd in [
+            "",
+            "   ",
+            "git commit -m 'test'",
+            "echo hi > out.txt",
+            "Set-Content notes.txt 'hello'",
+            "rm -f notes.txt",
+            "npm run build",
+            "cat .env",
+            "git log --oneline -3; rm -f temp.txt",
+        ] {
+            assert!(
+                !is_read_only_shell_command(cmd, None),
+                "expected non-read-only classification for `{cmd}`"
             );
         }
     }

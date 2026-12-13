@@ -179,6 +179,16 @@ export const chatViewCoreMessages = defineMessages({
     thinking: 'Thinking',
     thought: 'Thought',
     workItemDecisionRecorded: 'Decision recorded',
+    heartbeatQuietLabel: 'Quiet check',
+    heartbeatQuietDetail: 'Nothing actionable to report',
+    routinePromptLookAroundLabel: 'Routine · Read-only',
+    routinePromptSafeBackgroundLabel: 'Routine · Safe background',
+    routinePromptStandardLabel: 'Scheduled routine',
+    routinePromptLearningReviewLabel: 'Learning review',
+    routinePromptLearningReviewSummary: 'Background review of skills and memory',
+    routinePromptShowDetails: 'Prompt',
+    routinePromptHideDetails: 'Hide prompt',
+    routinePromptCopyAria: 'Copy full routine prompt',
 
     // ChatPlanPanel
     planStatusReady: 'Ready for review',
@@ -583,6 +593,16 @@ export const chatViewCoreMessages = defineMessages({
     thinking: 'Pensando',
     thought: 'Razonamiento',
     workItemDecisionRecorded: 'Decisión registrada',
+    heartbeatQuietLabel: 'Revisión silenciosa',
+    heartbeatQuietDetail: 'Sin novedades para reportar',
+    routinePromptLookAroundLabel: 'Rutina · Solo lectura',
+    routinePromptSafeBackgroundLabel: 'Rutina · Segundo plano seguro',
+    routinePromptStandardLabel: 'Rutina programada',
+    routinePromptLearningReviewLabel: 'Revisión de aprendizaje',
+    routinePromptLearningReviewSummary: 'Revisión en segundo plano de habilidades y memoria',
+    routinePromptShowDetails: 'Ver prompt',
+    routinePromptHideDetails: 'Ocultar prompt',
+    routinePromptCopyAria: 'Copiar prompt completo de la rutina',
 
     // ChatPlanPanel
     planStatusReady: 'Listo para revisar',

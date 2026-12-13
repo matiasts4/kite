@@ -387,6 +387,7 @@ pub(crate) fn repoint_subagent_run_call_ids(
             }
         }
     }
+    crate::chat::checkpoints::repoint_action_ledger_item_ids(thread, repointed);
 }
 
 fn subagent_item_priority(item: &Value) -> (u8, u8, u64, usize) {

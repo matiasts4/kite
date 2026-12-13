@@ -438,11 +438,21 @@ fn tool_family_for_approval(tool_name: &str) -> &'static str {
     crate::dispatch::mcp::ToolPermissions::tool_family_for_name(lower.as_str())
 }
 
-/// Returns true when a tool call can mutate workspace files or run commands.
+/// Returns true when a tool call can mutate workspace files or run non-read-only commands.
 pub fn is_mutating_tool_action(
     tool_name: &str,
     tool_kind: Option<&str>,
     command: Option<&str>,
+) -> bool {
+    is_mutating_tool_action_in_cwd(tool_name, tool_kind, command, None)
+}
+
+/// Cwd-aware variant of `is_mutating_tool_action` that excludes strictly read-only shell commands.
+pub fn is_mutating_tool_action_in_cwd(
+    tool_name: &str,
+    tool_kind: Option<&str>,
+    command: Option<&str>,
+    cwd: Option<&str>,
 ) -> bool {
     let kind = tool_kind.map(str::trim).unwrap_or("");
     if matches!(kind, "fileChange" | "edit" | "delete" | "move") {
@@ -458,7 +468,13 @@ pub fn is_mutating_tool_action(
     ) {
         return false;
     }
-    if kind == "commandExecution" || command.is_some_and(|c| !c.trim().is_empty()) {
+    if let Some(cmd) = command.map(str::trim).filter(|c| !c.is_empty()) {
+        if crate::sensitive_guard::is_read_only_shell_command(cmd, cwd) {
+            return false;
+        }
+        return true;
+    }
+    if kind == "commandExecution" {
         return true;
     }
     let family = tool_family_for_approval(tool_name);
@@ -536,9 +552,20 @@ pub(crate) fn maybe_record_autonomous_tool_item(thread_id: &str, run_id: &str, i
         .or_else(|| item.get("title").and_then(Value::as_str))
         .unwrap_or("");
     let tool_kind = item.get("toolKind").and_then(Value::as_str);
-    let command = item.get("command").and_then(Value::as_str);
-    let file_path = item.get("filePath").and_then(Value::as_str);
+    let item_kind = item.get("kind").and_then(Value::as_str);
     let title = item.get("title").and_then(Value::as_str);
+    let command = item
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            if item_kind == Some("command") {
+                title.filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            }
+        });
+    let file_path = item.get("filePath").and_then(Value::as_str);
     let item_id = item.get("id").and_then(Value::as_str);
     if !is_mutating_tool_action(tool_name, tool_kind, command) {
         return;
@@ -2841,7 +2868,7 @@ pub fn upsert_tool_snapshot(thread_id: &str, run_id: &str, snap: &ToolCallSnapsh
     {
         crate::chat::subagents::reconcile_antigravity_subagents_for_thread(thread_id, Some(run_id));
     }
-    if !streaming {
+    if !streaming || superseded_fallback_id.is_some() {
         crate::persist::persist_async();
     }
 }
@@ -3022,7 +3049,7 @@ pub fn project_approval_with_meta(
     crate::autonomy::record_autonomy_gate_event(&gate_resolution, prov_opt);
 
     if !sensitive_veto && auto_approve {
-        if is_mutating_tool_action(tool_name, None, command) {
+        if is_mutating_tool_action_in_cwd(tool_name, None, command, thread_cwd.as_deref()) {
             let _ = record_d1_autonomous_action_if_full_access(
                 tid,
                 run_id,

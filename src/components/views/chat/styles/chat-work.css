@@ -324,6 +324,87 @@
   transform: rotate(90deg);
 }
 
+/* Quiet inline autonomous action controls (S9) — stays inside ChatWorkEntry without bottom cards */
+.chat-work-entry--autonomous {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 2px;
+}
+
+.chat-work-entry--autonomous > .chat-collapsible {
+  flex: 1 0 100%;
+  width: 100%;
+}
+
+.chat-work-entry__autonomous {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+
+.chat-work-entry__why {
+  opacity: 0.82;
+}
+
+.chat-work-entry__undo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink), border-color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-work-entry__undo-btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+  border-color: var(--vl-stroke-strong, var(--accent));
+}
+
+.chat-work-entry__undo-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
+}
+
+.chat-work-entry__undo-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.chat-work-entry__undone {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  color: var(--status-done);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium, 500);
+  flex-shrink: 0;
+}
+
+.chat-work-entry__undo-error {
+  flex: 1 0 100%;
+  margin: 0 0 0 var(--space-7);
+  color: var(--status-failed);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+}
+
 .chat-reasoning-row__timer {
   font-family: var(--font-mono);
   font-size: 10px;

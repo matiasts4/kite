@@ -64,7 +64,6 @@ import {
   type ScrollToThreadItemDetail,
 } from '../../../lib/ipc/chat';
 import {
-  AutonomousActionEntryCard,
   ChatItemRow,
   ChatWorkGroup,
   groupTranscriptRows,
@@ -372,18 +371,19 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
     () => dedupeSubagentRuns(subagentRuns),
     [subagentRuns]
   );
-  const mergedLedgerEntries = React.useMemo(() => {
-    const byId = new Map<string, AutonomousActionLedgerEntry>();
+  const ledgerByItemId = React.useMemo(() => {
+    const byItemId = new Map<string, AutonomousActionLedgerEntry>();
     for (const entry of actionLedger) {
-      if (entry?.id) byId.set(entry.id, entry);
+      if (entry?.itemId) byItemId.set(entry.itemId, entry);
     }
     for (const item of timelineItems) {
       const liveEntry = (item as ChatItemWithMcpApp).autonomousAction;
-      if (liveEntry?.id && !byId.has(liveEntry.id)) {
-        byId.set(liveEntry.id, liveEntry);
+      const targetItemId = liveEntry?.itemId || item.id;
+      if (liveEntry?.id && targetItemId && !byItemId.has(targetItemId)) {
+        byItemId.set(targetItemId, liveEntry);
       }
     }
-    return Array.from(byId.values());
+    return byItemId;
   }, [actionLedger, timelineItems]);
   return (
     <>
@@ -440,6 +440,11 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
                     running={running && rowIdx === liveWorkIdx}
                     enterFor={enterFor}
                     interrupted={stoppedByBuilder && rowIdx === displayedRows.length - 1}
+                    threadId={threadId}
+                    ledgerByItemId={ledgerByItemId}
+                    undoneEntryIds={undoneEntryIds}
+                    undoneCheckpoints={undoneCheckpoints}
+                    onUndoAutonomousAction={onUndoAutonomousAction}
                   />
                 ) : row.kind === 'subagentGroup' ? (
                   <SubagentGroupRow
@@ -450,54 +455,47 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
                     enterFor={enterFor}
                   />
                 ) : (
-                  <ChatItemRow
-                    item={row.item}
-                    threadId={threadId}
-                    workspaceId={activeWsId}
-                    matchedSubagentRun={
-                      (row.item.kind === 'tool' || row.item.kind === 'command') &&
-                      (row.item.toolKind === 'subagent' || Boolean(row.item.subagentMeta))
-                        ? matchSubagentRun(row.item, dedupedSubagentRuns)
-                        : null
-                    }
-                    swarmState={swarmState ?? null}
-                    enter={enterFor(row.item.id)}
-                    fileRestoreEnabled={isFileRestoreAllowed}
-                    onRewindTranscript={onRewindTranscript}
-                    onRestoreFiles={onRestoreFiles}
-                    onUndoAutonomousAction={onUndoAutonomousAction}
-                    onEditUserMessage={onEditUserMessage}
-                  />
+                  (() => {
+                    const matchedAutonomous =
+                      ledgerByItemId.get(row.item.id) ??
+                      (row.item as ChatItemWithMcpApp).autonomousAction ??
+                      null;
+                    const matchedUndone = Boolean(
+                      matchedAutonomous &&
+                        (matchedAutonomous.undone ||
+                          undoneEntryIds?.has(matchedAutonomous.id) ||
+                          (matchedAutonomous.checkpointRef &&
+                            undoneCheckpoints?.has(matchedAutonomous.checkpointRef))),
+                    );
+                    return (
+                      <ChatItemRow
+                        item={row.item}
+                        threadId={threadId}
+                        workspaceId={activeWsId}
+                        matchedSubagentRun={
+                          (row.item.kind === 'tool' || row.item.kind === 'command') &&
+                          (row.item.toolKind === 'subagent' || Boolean(row.item.subagentMeta))
+                            ? matchSubagentRun(row.item, dedupedSubagentRuns)
+                            : null
+                        }
+                        swarmState={swarmState ?? null}
+                        enter={enterFor(row.item.id)}
+                        fileRestoreEnabled={isFileRestoreAllowed}
+                        onRewindTranscript={onRewindTranscript}
+                        onRestoreFiles={onRestoreFiles}
+                        autonomousAction={matchedAutonomous}
+                        autonomousActionUndone={matchedUndone}
+                        onUndoAutonomousAction={onUndoAutonomousAction}
+                        onEditUserMessage={onEditUserMessage}
+                      />
+                    );
+                  })()
                 )}
               </React.Fragment>
             );
           })}
 
           {voiceTranscriptCard}
-
-          {mergedLedgerEntries.length > 0 ? (
-            <div
-              className="chat-autonomous-ledger"
-              data-testid="autonomous-action-ledger"
-              aria-label="Autonomous actions"
-            >
-              {mergedLedgerEntries.map((entry) => {
-                const isUndone =
-                  Boolean(entry.undone) ||
-                  Boolean(undoneEntryIds?.has(entry.id)) ||
-                  Boolean(entry.checkpointRef && undoneCheckpoints?.has(entry.checkpointRef));
-                return (
-                  <AutonomousActionEntryCard
-                    key={entry.id}
-                    entry={entry}
-                    threadId={threadId}
-                    undoneOverride={isUndone}
-                    onUndo={onUndoAutonomousAction}
-                  />
-                );
-              })}
-            </div>
-          ) : null}
 
           <TurnActivityStatus
             running={running}

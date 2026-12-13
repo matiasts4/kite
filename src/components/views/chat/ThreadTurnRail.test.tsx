@@ -337,4 +337,28 @@ describe('ThreadTurnRail', () => {
 
     expect(rectSpy).not.toHaveBeenCalled();
   });
+
+  it('compresses routine prompts and humanizes HEARTBEAT_OK previews in turn rail summaries', () => {
+    const routinePrompt = [
+      'Inspect actionable pending Needs You items, due reminders, ready mandates, and unreviewed agent completions. Emit a concise priority digest or return HEARTBEAT_OK silently if nothing is actionable.',
+      '',
+      '[Look-Around Mode (Read-Only)]',
+      'SILENCE BY DEFAULT: Returning HEARTBEAT_OK with ZERO suggestions is the expected outcome.',
+    ].join('\n');
+
+    const items: ChatItem[] = [
+      mockItem({ id: 'u-r1', kind: 'user', text: routinePrompt }),
+      mockItem({ id: 'a-r1', kind: 'assistant', text: 'HEARTBEAT_OK' }),
+    ];
+
+    const turnsEn = buildThreadTurns(items, false, 'en');
+    expect(turnsEn).toHaveLength(1);
+    expect(turnsEn[0]!.promptTitle).toBe(
+      'Inspect actionable pending Needs You items, due reminders, ready mandates, and unreviewed agent completions.',
+    );
+    expect(turnsEn[0]!.assistantPreview).toBe('Nothing actionable to report');
+
+    const turnsEs = buildThreadTurns(items, false, 'es');
+    expect(turnsEs[0]!.assistantPreview).toBe('Sin novedades para reportar');
+  });
 });

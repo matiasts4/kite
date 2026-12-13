@@ -7,13 +7,14 @@ use crate::remote::preview_proxy::{
     extract_preview_cookie, handle_preview_bootstrap, is_reserved_control_path, proxy_http_request,
     PreviewSessionStore, MAX_PROXY_BODY_BYTES, PREVIEW_BOOTSTRAP_PATH,
 };
-use crate::remote::rpc::{dispatch_frame, RpcContext};
+use crate::remote::rpc::{dispatch_frame_with_options, RpcContext};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -182,6 +183,33 @@ pub async fn start_server_with_previews(
     events: Arc<RemoteEventBus>,
     preview_sessions: Arc<PreviewSessionStore>,
 ) -> Result<ServerHandle, String> {
+    start_server_inner(bind_addr, auth, events, preview_sessions, None).await
+}
+
+#[cfg(test)]
+pub(crate) async fn start_server_with_feed_dir(
+    bind_addr: SocketAddr,
+    auth: Arc<AuthStore>,
+    events: Arc<RemoteEventBus>,
+    mobile_feed_dir: Option<PathBuf>,
+) -> Result<ServerHandle, String> {
+    start_server_inner(
+        bind_addr,
+        auth,
+        events,
+        Arc::new(PreviewSessionStore::new()),
+        mobile_feed_dir,
+    )
+    .await
+}
+
+async fn start_server_inner(
+    bind_addr: SocketAddr,
+    auth: Arc<AuthStore>,
+    events: Arc<RemoteEventBus>,
+    preview_sessions: Arc<PreviewSessionStore>,
+    mobile_feed_dir: Option<PathBuf>,
+) -> Result<ServerHandle, String> {
     let listener = TcpListener::bind(bind_addr)
         .await
         .map_err(|e| format!("Failed binding remote gateway on {bind_addr}: {e}"))?;
@@ -214,8 +242,9 @@ pub async fn start_server_with_previews(
                             let previews_c = Arc::clone(&preview_sessions_loop);
                             let limiter_c = Arc::clone(&rate_limiter);
                             let shutdown_c = shutdown_rx.clone();
+                            let feed_dir_c = mobile_feed_dir.clone();
                             tokio::spawn(async move {
-                                handle_connection(stream, auth_c, events_c, previews_c, limiter_c, shutdown_c).await;
+                                handle_connection(stream, auth_c, events_c, previews_c, limiter_c, shutdown_c, feed_dir_c).await;
                             });
                         }
                         Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
@@ -309,6 +338,7 @@ async fn handle_connection(
     preview_sessions: Arc<PreviewSessionStore>,
     rate_limiter: Arc<IpRateLimiter>,
     shutdown_rx: watch::Receiver<bool>,
+    mobile_feed_dir: Option<PathBuf>,
 ) {
     let peer_ip = stream.peer_addr().ok().map(|a| a.ip());
     let head = match peek_http_head(&stream).await {
@@ -327,7 +357,17 @@ async fn handle_connection(
     });
 
     if is_ws_upgrade && (path == "/ws" || path.starts_with("/ws/")) {
-        handle_ws_connection(stream, auth, events, preview_sessions, rate_limiter, peer_ip, shutdown_rx).await;
+        handle_ws_connection(
+            stream,
+            auth,
+            events,
+            preview_sessions,
+            rate_limiter,
+            peer_ip,
+            shutdown_rx,
+            mobile_feed_dir,
+        )
+        .await;
     } else {
         handle_http_connection(stream, auth, events, preview_sessions, rate_limiter, peer_ip).await;
     }
@@ -366,7 +406,16 @@ fn reject_ws(status: StatusCode, message: &str) -> ErrorResponse {
 enum WsAuthCredential {
     Bearer(String),
     Ticket(String),
-    RejectedQueryToken,
+    RejectedQueryToken(String),
+}
+
+fn read_staged_mobile_manifest(
+    feed_dir: Option<&Path>,
+) -> Option<crate::remote::mobile_update::MobileUpdateManifest> {
+    match feed_dir {
+        Some(dir) => crate::remote::mobile_update::read_latest_manifest_in(dir).map(|(m, _)| m),
+        None => crate::remote::mobile_update::read_latest_manifest().map(|(m, _)| m),
+    }
 }
 
 fn extract_ws_credential(req: &Request) -> Option<WsAuthCredential> {
@@ -380,7 +429,7 @@ fn extract_ws_credential(req: &Request) -> Option<WsAuthCredential> {
         }
     }
     let query = req.uri().query()?;
-    let mut has_query_token = false;
+    let mut query_token: Option<String> = None;
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if k == "ticket" {
@@ -389,15 +438,15 @@ fn extract_ws_credential(req: &Request) -> Option<WsAuthCredential> {
                     return Some(WsAuthCredential::Ticket(decoded.trim().to_string()));
                 }
             } else if k == "token" && !v.trim().is_empty() {
-                has_query_token = true;
+                let decoded = percent_decode(v);
+                let trimmed = decoded.trim();
+                if !trimmed.is_empty() {
+                    query_token = Some(trimmed.to_string());
+                }
             }
         }
     }
-    if has_query_token {
-        Some(WsAuthCredential::RejectedQueryToken)
-    } else {
-        None
-    }
+    query_token.map(WsAuthCredential::RejectedQueryToken)
 }
 
 struct WsConnectionGuard {
@@ -428,11 +477,21 @@ async fn handle_ws_connection(
     rate_limiter: Arc<IpRateLimiter>,
     peer_ip: Option<IpAddr>,
     mut shutdown_rx: watch::Receiver<bool>,
+    mobile_feed_dir: Option<PathBuf>,
 ) {
-    let authed_slot: Arc<Mutex<Option<(PairedDeviceInfo, bool)>>> = Arc::new(Mutex::new(None));
+    let authed_slot: Arc<
+        Mutex<
+            Option<(
+                PairedDeviceInfo,
+                bool,
+                Option<crate::remote::mobile_update::MobileUpdateManifest>,
+            )>,
+        >,
+    > = Arc::new(Mutex::new(None));
     let auth_c = Arc::clone(&auth);
     let limiter_c = Arc::clone(&rate_limiter);
     let slot_c = Arc::clone(&authed_slot);
+    let feed_dir_c = mobile_feed_dir;
 
     let ws_res = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request, resp: Response| {
         if req.uri().path() != "/ws" {
@@ -447,15 +506,31 @@ async fn handle_ws_connection(
         let Some(cred) = extract_ws_credential(req) else {
             return Err(reject_ws(StatusCode::UNAUTHORIZED, "Missing device token."));
         };
+        let mut staged_manifest = None;
         let verified = match cred {
             WsAuthCredential::Bearer(token) => auth_c.verify_device_token_no_io(&token),
             WsAuthCredential::Ticket(ticket) => auth_c.consume_ws_ticket(&ticket),
-            WsAuthCredential::RejectedQueryToken => {
-                limiter_c.record_failure(peer_ip);
-                return Err(reject_ws(
-                    StatusCode::UNAUTHORIZED,
-                    "Query parameter 'token' is not accepted; use Authorization: Bearer or ?ticket=.",
-                ));
+            WsAuthCredential::RejectedQueryToken(raw_token) => {
+                let maybe_manifest = read_staged_mobile_manifest(feed_dir_c.as_deref());
+                let maybe_mobile = maybe_manifest.and_then(|manifest| {
+                    let (device, needs_persist) = auth_c.verify_device_token_no_io(&raw_token)?;
+                    let platform = device.platform.trim().to_ascii_lowercase();
+                    if platform == "android" || platform == "ios" {
+                        Some((device, needs_persist, manifest))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((device, needs_persist, manifest)) = maybe_mobile {
+                    staged_manifest = Some(manifest);
+                    Some((device, needs_persist))
+                } else {
+                    limiter_c.record_failure(peer_ip);
+                    return Err(reject_ws(
+                        StatusCode::UNAUTHORIZED,
+                        "Query parameter 'token' is not accepted; use Authorization: Bearer or ?ticket=.",
+                    ));
+                }
             }
         };
         let Some((device, needs_persist)) = verified else {
@@ -463,15 +538,19 @@ async fn handle_ws_connection(
             return Err(reject_ws(StatusCode::UNAUTHORIZED, "Invalid or revoked device token."));
         };
         limiter_c.record_success(peer_ip);
-        *slot_c.lock().unwrap_or_else(|e| e.into_inner()) = Some((device, needs_persist));
+        *slot_c.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((device, needs_persist, staged_manifest));
         Ok(resp)
     })
     .await;
 
     let Ok(ws_stream) = ws_res else { return };
-    let Some((device, needs_persist)) = authed_slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+    let Some((device, needs_persist, staged_manifest)) =
+        authed_slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+    else {
         return;
     };
+    let update_only = staged_manifest.is_some();
     if needs_persist {
         let auth_p = Arc::clone(&auth);
         let _ = tokio::task::spawn_blocking(move || auth_p.flush_config_to_disk());
@@ -495,6 +574,19 @@ async fn handle_ws_connection(
     });
     let rpc_sem = Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_RPCS));
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    if let Some(manifest) = staged_manifest {
+        let (seq, ts) = events.next_seq_and_ts();
+        let push = crate::remote::events::RemotePushEvent {
+            event: "mobile.update_available".to_string(),
+            seq,
+            ts,
+            thread_id: None,
+            payload: crate::remote::mobile_update::manifest_to_wire_json(&manifest),
+        };
+        if ws_tx.send(Message::Text(push.to_wire_json())).await.is_err() {
+            return;
+        }
+    }
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let mut event_rx = events.subscribe_events();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(HEARTBEAT_SECS));
@@ -524,7 +616,7 @@ async fn handle_ws_connection(
                     let out_tx_c = out_tx.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        if let Some(reply) = dispatch_frame(&ctx_c, &txt).await {
+                        if let Some(reply) = dispatch_frame_with_options(&ctx_c, &txt, update_only).await {
                             let _ = out_tx_c.send(reply);
                         }
                     });
@@ -541,6 +633,9 @@ async fn handle_ws_connection(
             },
             ev = event_rx.recv() => match ev {
                 Ok(push) => {
+                    if update_only && push.event != "mobile.update_available" {
+                        continue;
+                    }
                     if let Some(ref tid) = push.thread_id {
                         if !subscribed_threads.lock().unwrap_or_else(|e| e.into_inner()).contains(tid) {
                             continue;

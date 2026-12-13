@@ -855,6 +855,78 @@ impl RemoteNodeStore {
         })
     }
 
+    pub async fn pair_handoff(&self, node_id: String) -> Result<Value, String> {
+        let trimmed_id = node_id.trim();
+        if trimmed_id.is_empty() {
+            return Err("nodeId is required.".to_string());
+        }
+        let record = self.get_record(trimmed_id)?;
+        let res = call_remote_ws_rpc(&record, "system.pairing.create", json!({})).await?;
+        let code = res
+            .get("code")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Remote node returned invalid pairing code.".to_string())?
+            .to_string();
+        let secret = res
+            .get("secret")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Remote node returned invalid pairing secret.".to_string())?
+            .to_string();
+        let expires_at_unix_ms = res
+            .get("expiresAtUnixMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let host_name = res
+            .get("hostName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| record.host_name.clone())
+            .unwrap_or_else(|| record.name.clone());
+        let pairing_uri = res
+            .get("pairingUri")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let mut candidate_urls: Vec<String> = res
+            .get("candidateUrls")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let base_url = record.base_url.trim().to_string();
+        if !base_url.is_empty()
+            && !candidate_urls
+                .iter()
+                .any(|u| u.trim_end_matches('/') == base_url.trim_end_matches('/'))
+        {
+            candidate_urls.insert(0, base_url.clone());
+        }
+        Ok(json!({
+            "nodeId": record.id,
+            "name": record.name,
+            "baseUrl": base_url,
+            "candidateUrls": candidate_urls,
+            "hostName": host_name,
+            "code": code,
+            "secret": secret,
+            "expiresAtUnixMs": expires_at_unix_ms,
+            "pairingUri": pairing_uri,
+        }))
+    }
+
     fn insert_record(&self, record: RemoteNodeRecord) -> Result<RemoteNodeInfo, String> {
         let mut guard = self.lock_state();
         let node_id = record.id.clone();
@@ -2722,6 +2794,10 @@ pub async fn remote_node_rpc(
     params: Option<Value>,
 ) -> Result<Value, String> {
     default_store().call_node_rpc(node_id, method, params).await
+}
+
+pub async fn remote_node_pair_handoff(node_id: String) -> Result<Value, String> {
+    default_store().pair_handoff(node_id).await
 }
 
 #[cfg(test)]

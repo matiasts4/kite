@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.132] - 2026-12-13
+
+> Kite Code v0.1.132
+
+### Changed
+- Installable Google Stitch MCP extension + sandboxed Show prototype block (verified E2E); Agents v5 Trust Ladder, Intent Backlog, Learning Loop v2 & Contract v9; Remote Terminal RPCs, Config Sync v2 hardening, and Desktop version-drift/pull/update controls; fixed nested dialog Escape propagation.
+
+---
+
 ## [0.1.131] - 2026-12-13
 
 > Kite Code v0.1.131

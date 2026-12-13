@@ -19,6 +19,18 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.132',
+    tag: 'v0.1.132',
+    date: 'Dec 13, 2026',
+    title: 'Kite Code v0.1.132',
+    items: [
+      {
+        kind: 'changed',
+        description: 'Installable Google Stitch MCP extension + sandboxed Show prototype block (verified E2E); Agents v5 Trust Ladder, Intent Backlog, Learning Loop v2 & Contract v9; Remote Terminal RPCs, Config Sync v2 hardening, and Desktop version-drift/pull/update controls; fixed nested dialog Escape propagation.',
+      },
+    ],
+  },
+  {
     version: '0.1.131',
     tag: 'v0.1.131',
     date: 'Dec 13, 2026',

@@ -5991,6 +5991,35 @@ async fn s2_s3_subagent_run_wait_and_workspace_list_git_metadata_contract() {
         .unwrap()
         .retain(|t| t.get("id").and_then(Value::as_str) != Some(done_tid.as_str()));
 
+    // 3b. subagent.wait falls back to final error item text when an errored thread has no assistant output.
+    let err_tid = format!("th-err-{}", uuid::Uuid::new_v4().simple());
+    {
+        let mut threads = crate::persist::threads().lock().unwrap();
+        threads.push(json!({
+            "id": err_tid,
+            "workspaceId": ws_id,
+            "status": "error",
+            "items": [
+                { "id": "m1", "kind": "user", "text": "run remote command" },
+                { "id": "m2", "kind": "error", "text": "Provider CLI exited with code 1" }
+            ]
+        }));
+    }
+    let wait_err = super::rpc::dispatch_method(
+        &admin_ctx,
+        "subagent.wait",
+        json!({ "threadId": err_tid, "timeoutMs": 1000 }),
+    )
+    .await
+    .expect("subagent.wait on errored thread");
+    assert_eq!(wait_err["settled"], json!(true));
+    assert_eq!(wait_err["state"], json!("error"));
+    assert_eq!(wait_err["text"], json!("Provider CLI exited with code 1"));
+    crate::persist::threads()
+        .lock()
+        .unwrap()
+        .retain(|t| t.get("id").and_then(Value::as_str) != Some(err_tid.as_str()));
+
     // 4. subagent.run rejects unregistered path, missing task, and active ESTOP.
     let unreg_err = super::rpc::dispatch_method(
         &admin_ctx,

@@ -28,9 +28,18 @@ pub fn user_roaming_appdata_dir() -> PathBuf {
 }
 
 pub fn resolve_agy_bin() -> Option<PathBuf> {
-    let agy_local = user_local_appdata_dir().join("agy").join("bin").join("agy.exe");
-    let local_str = agy_local.to_string_lossy().to_string();
-    resolve_bin("agy", &[&local_str])
+    #[cfg(windows)]
+    {
+        let agy_local = user_local_appdata_dir().join("agy").join("bin").join("agy.exe");
+        let local_str = agy_local.to_string_lossy().to_string();
+        resolve_bin("agy", &[&local_str])
+    }
+    #[cfg(not(windows))]
+    {
+        let agy_local = user_home_dir().join(".local").join("bin").join("agy");
+        let local_str = agy_local.to_string_lossy().to_string();
+        resolve_bin("agy", &[&local_str, "/usr/local/bin/agy"])
+    }
 }
 
 pub fn resolve_codex_bin() -> Option<PathBuf> {

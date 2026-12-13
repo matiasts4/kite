@@ -199,6 +199,8 @@ function makeSession(
     playbookRuns: [],
     campaigns: [],
     overviewLoading: false,
+    nodeUpdateStatus: null,
+    gitActionBusy: null,
     loading: false,
     threadLoading: false,
     loadingOlder: false,
@@ -210,6 +212,54 @@ function makeSession(
     stopSubagent: vi.fn().mockResolvedValue(true),
     runPlaybook: vi.fn().mockResolvedValue(true),
     controlCampaign: vi.fn().mockResolvedValue(true),
+    gitFetchWorkspace: vi.fn().mockResolvedValue({
+      ok: true,
+      workspaceId: 'ws-1',
+      fetched: true,
+      branch: 'feat/remote',
+      headSha: 'abc1234',
+      dirty: false,
+      ahead: 0,
+      behind: 2,
+    }),
+    gitPullWorkspace: vi.fn().mockResolvedValue({
+      ok: true,
+      workspaceId: 'ws-1',
+      status: 'updated',
+      updated: true,
+      branch: 'feat/remote',
+      beforeSha: 'abc1234',
+      afterSha: 'def5678',
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+    }),
+    checkNodeUpdate: vi.fn().mockResolvedValue({
+      ok: true,
+      action: 'status',
+      appVersion: '0.1.127',
+      branch: 'feat/remote',
+      headSha: 'abc1234',
+      dirty: false,
+      ahead: 0,
+      behind: 2,
+      updateAvailable: true,
+      pullStatus: 'behind_upstream',
+    }),
+    runNodeUpdate: vi.fn().mockResolvedValue({
+      ok: true,
+      action: 'pull_and_check',
+      appVersion: '0.1.127',
+      branch: 'feat/remote',
+      beforeSha: 'abc1234',
+      headSha: 'def5678',
+      updated: true,
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+      pullStatus: 'pulled_ff_only',
+      rebuildRequired: true,
+    }),
     selectWorkspace: vi.fn().mockResolvedValue(undefined),
     setThreadFilter: vi.fn().mockResolvedValue(undefined),
     selectThread: vi.fn().mockResolvedValue(undefined),
@@ -596,5 +646,103 @@ describe('RemoteNodeWorkspaceView', () => {
       agentId: 'ag-1',
       workspaceId: 'ws-1',
     });
+  });
+
+  it('shows quiet version-drift badge and gates remote git pull and node update behind explicit confirmation', async () => {
+    const user = userEvent.setup();
+    const session = makeSession();
+    mockUseRemoteNodes.mockReturnValue(makeNodesHook());
+    mockUseRemoteNodeSession.mockReturnValue(session);
+
+    const { rerender } = render(
+      <RemoteNodeWorkspaceView
+        nodeId="node-vps-1"
+        desktopAppVersion="0.1.131"
+        onClose={vi.fn()}
+      />
+    );
+
+    // Header shows quiet version-drift badge (v0.1.127 → v0.1.131) and jumps to Overview on click
+    const headerDrift = screen.getByTestId('remote-header-version-drift');
+    expect(headerDrift).toHaveTextContent('v0.1.127 → v0.1.131');
+    await user.click(headerDrift);
+
+    // Overview shows version-drift pill + sync controls card
+    expect(screen.getByTestId('remote-overview-version-drift')).toHaveTextContent(
+      'v0.1.127 → v0.1.131'
+    );
+    expect(screen.getByTestId('remote-overview-sync-card')).toBeInTheDocument();
+
+    // Non-destructive Git Fetch executes directly
+    await user.click(screen.getByTestId('remote-overview-git-fetch-btn'));
+    await waitFor(() => {
+      expect(session.gitFetchWorkspace).toHaveBeenCalledWith('ws-1');
+    });
+    expect(screen.getByTestId('remote-overview-sync-feedback')).toHaveTextContent('abc1234');
+
+    // Git Pull requires explicit confirmation; Cancel aborts without calling IPC
+    await user.click(screen.getByTestId('remote-overview-git-pull-btn'));
+    expect(screen.getByTestId('remote-overview-confirm-bar')).toBeInTheDocument();
+    expect(session.gitPullWorkspace).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId('remote-overview-cancel-action-btn'));
+    expect(screen.queryByTestId('remote-overview-confirm-bar')).not.toBeInTheDocument();
+    expect(session.gitPullWorkspace).not.toHaveBeenCalled();
+
+    // Confirming Git Pull invokes gitPullWorkspace
+    await user.click(screen.getByTestId('remote-overview-git-pull-btn'));
+    await user.click(screen.getByTestId('remote-overview-confirm-action-btn'));
+    await waitFor(() => {
+      expect(session.gitPullWorkspace).toHaveBeenCalledWith('ws-1');
+    });
+    expect(screen.getByTestId('remote-overview-sync-feedback')).toHaveTextContent(
+      'abc1234 → def5678'
+    );
+
+    // Check Node Update calls checkNodeUpdate directly
+    await user.click(screen.getByTestId('remote-overview-check-update-btn'));
+    await waitFor(() => {
+      expect(session.checkNodeUpdate).toHaveBeenCalledWith('ws-1');
+    });
+
+    // Admin Update Node requires explicit confirmation
+    await user.click(screen.getByTestId('remote-overview-node-update-btn'));
+    expect(screen.getByTestId('remote-overview-confirm-bar')).toBeInTheDocument();
+    expect(session.runNodeUpdate).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId('remote-overview-confirm-action-btn'));
+    await waitFor(() => {
+      expect(session.runNodeUpdate).toHaveBeenCalledWith('ws-1');
+    });
+    expect(screen.getByTestId('remote-overview-sync-feedback')).toHaveTextContent('Rebuild');
+
+    // Matching versions hide the version-drift badge cleanly
+    rerender(
+      <RemoteNodeWorkspaceView
+        nodeId="node-vps-1"
+        desktopAppVersion="0.1.127"
+        initialTab="overview"
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId('remote-header-version-drift')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('remote-overview-version-drift')).not.toBeInTheDocument();
+
+    // Spanish locale renders translated S9 controls
+    setAppLocale('es');
+    rerender(
+      <RemoteNodeWorkspaceView
+        nodeId="node-vps-1"
+        desktopAppVersion="0.1.131"
+        initialTab="overview"
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('remote-overview-node-update-btn')).toHaveTextContent(
+      'Actualizar nodo'
+    );
+    expect(screen.getByTestId('remote-overview-check-update-btn')).toHaveTextContent(
+      'Comprobar actualización'
+    );
   });
 });

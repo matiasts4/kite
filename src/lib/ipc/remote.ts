@@ -175,6 +175,51 @@ export interface RemoteNodeConfigSyncResult {
   warnings: string[];
 }
 
+export interface RemoteWorkspaceGitFetchResult {
+  ok: boolean;
+  workspaceId: string;
+  fetched: boolean;
+  branch: string;
+  headSha: string;
+  dirty: boolean;
+  ahead: number;
+  behind: number;
+  output?: string;
+}
+
+export interface RemoteWorkspaceGitPullResult {
+  ok: boolean;
+  workspaceId: string;
+  status: 'updated' | 'up_to_date' | string;
+  updated: boolean;
+  branch: string;
+  beforeSha: string;
+  afterSha: string;
+  dirty: boolean;
+  ahead: number;
+  behind: number;
+  output?: string;
+}
+
+export type RemoteNodeUpdateAction = 'status' | 'pull_and_check';
+
+export interface RemoteNodeUpdateResult {
+  ok: boolean;
+  action: RemoteNodeUpdateAction | string;
+  appVersion: string;
+  branch: string;
+  headSha: string;
+  beforeSha?: string;
+  updated?: boolean;
+  dirty: boolean;
+  ahead: number;
+  behind: number;
+  updateAvailable?: boolean;
+  pullStatus: 'up_to_date' | 'behind_upstream' | 'dirty_working_tree' | 'pulled_ff_only' | string;
+  rebuildRequired?: boolean;
+  fetchError?: string | null;
+}
+
 export interface RemoteNodeBootstrapResult {
   node: RemoteNodeInfo;
   latencyMs: number;
@@ -1049,6 +1094,67 @@ export async function syncRemoteNodeConfig(
     nodeId: requireNonEmptyNodeId(nodeId, 'syncRemoteNodeConfig'),
     direction,
     dryRun,
+  });
+}
+
+/**
+ * Runs an allowlisted `workspace.git_fetch` on a registered remote workspace.
+ */
+export async function remoteNodeGitFetch(
+  nodeId: string,
+  workspaceId: string,
+  opts?: { remote?: string; prune?: boolean }
+): Promise<RemoteWorkspaceGitFetchResult> {
+  const trimmedNodeId = requireNonEmptyNodeId(nodeId, 'remoteNodeGitFetch');
+  const trimmedWorkspaceId = requireNonEmptyParam(
+    workspaceId,
+    'workspaceId',
+    'remoteNodeGitFetch'
+  );
+  return invokeFlatCommand<RemoteWorkspaceGitFetchResult>('remote_node_git_fetch', {
+    nodeId: trimmedNodeId,
+    workspaceId: trimmedWorkspaceId,
+    ...(opts?.remote ? { remote: opts.remote.trim() } : {}),
+    ...(opts?.prune !== undefined ? { prune: opts.prune } : {}),
+  });
+}
+
+/**
+ * Runs an allowlisted `workspace.git_pull` (`--ff-only`) on a registered remote workspace.
+ */
+export async function remoteNodeGitPull(
+  nodeId: string,
+  workspaceId: string,
+  opts?: { remote?: string; branch?: string }
+): Promise<RemoteWorkspaceGitPullResult> {
+  const trimmedNodeId = requireNonEmptyNodeId(nodeId, 'remoteNodeGitPull');
+  const trimmedWorkspaceId = requireNonEmptyParam(
+    workspaceId,
+    'workspaceId',
+    'remoteNodeGitPull'
+  );
+  return invokeFlatCommand<RemoteWorkspaceGitPullResult>('remote_node_git_pull', {
+    nodeId: trimmedNodeId,
+    workspaceId: trimmedWorkspaceId,
+    ...(opts?.remote ? { remote: opts.remote.trim() } : {}),
+    ...(opts?.branch ? { branch: opts.branch.trim() } : {}),
+  });
+}
+
+/**
+ * Invokes `admin`-scoped `system.node_update` (`status` or `pull_and_check`) on a paired remote node.
+ */
+export async function remoteNodeUpdate(
+  nodeId: string,
+  action: RemoteNodeUpdateAction,
+  workspaceId?: string
+): Promise<RemoteNodeUpdateResult> {
+  const trimmedNodeId = requireNonEmptyNodeId(nodeId, 'remoteNodeUpdate');
+  const trimmedWs = workspaceId?.trim();
+  return invokeFlatCommand<RemoteNodeUpdateResult>('remote_node_update', {
+    nodeId: trimmedNodeId,
+    action,
+    ...(trimmedWs ? { workspaceId: trimmedWs } : {}),
   });
 }
 

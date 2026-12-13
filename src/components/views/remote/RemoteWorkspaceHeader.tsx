@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
+  ArrowUpCircle,
   Check,
   ChevronDown,
   Copy,
@@ -24,6 +25,7 @@ import type { RemoteWorkspaceTab } from '../../../lib/remoteNodeNav';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import {
   buildGitPullCommand,
+  computeVersionDrift,
   copyTextToClipboard,
   getNodeStatusLabel,
   normalizeNodeStatus,
@@ -35,6 +37,8 @@ export interface RemoteWorkspaceHeaderProps {
   effectiveNodeId: string;
   activeNode: RemoteNodeInfo | null;
   activeStatus: string;
+  nodeAppVersion?: string | null;
+  desktopAppVersion?: string | null;
   currentBranch: string | null;
   branchInfo?: RemoteWorkspaceBranchesResult | null;
   changesUpstream?: { ahead: number; behind: number } | null;
@@ -59,6 +63,8 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   effectiveNodeId,
   activeNode,
   activeStatus,
+  nodeAppVersion,
+  desktopAppVersion,
   currentBranch,
   branchInfo,
   changesUpstream,
@@ -119,6 +125,8 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   }, [nodeMenuOpen, branchMenuOpen]);
 
   const canonicalStatus = normalizeNodeStatus(activeStatus);
+  const effectiveNodeVersion = nodeAppVersion ?? activeNode?.appVersion ?? null;
+  const versionDrift = computeVersionDrift(effectiveNodeVersion, desktopAppVersion);
   const hasMultipleNodes = nodes.length > 1;
   const availableBranches = Array.isArray(branchInfo?.branches) ? branchInfo.branches : [];
   const hasBranchMenu = availableBranches.length > 1;
@@ -273,6 +281,27 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
         >
           {getNodeStatusLabel(activeStatus, t)}
         </span>
+
+        {versionDrift && (
+          <button
+            type="button"
+            onClick={() => onSwitchTab('overview')}
+            data-testid="remote-header-version-drift"
+            title={t('versionDriftTooltip', {
+              node: versionDrift.nodeVersion,
+              desktop: versionDrift.desktopVersion,
+            })}
+            className="remote-ws__version-drift-badge"
+          >
+            <ArrowUpCircle size={12} strokeWidth={1.6} aria-hidden="true" />
+            <span>
+              {t('versionDriftBadgeLabel', {
+                node: versionDrift.nodeVersion,
+                desktop: versionDrift.desktopVersion,
+              })}
+            </span>
+          </button>
+        )}
 
         {currentBranch && (
           <>

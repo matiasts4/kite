@@ -76,6 +76,13 @@ export function useAppShortcuts({
         setIsCommandPaletteOpen((v) => !v);
       },
       'back-esc': () => {
+        if (
+          typeof document !== 'undefined' &&
+          (document.querySelector('dialog[open]') ||
+            document.querySelectorAll('[role="dialog"]').length > 1)
+        ) {
+          return false;
+        }
         if (isCommandPaletteOpen) {
           setIsCommandPaletteOpen(false);
         } else if (isNotificationsOpen) {

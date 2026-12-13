@@ -482,7 +482,7 @@ export async function run({ page, sandbox, artifactsDir }) {
 
   // Verify Log block starts gated behind explicit user approval
   await page
-    .locator('[data-testid="show-log-block"] button', { hasText: /Aprobar/i })
+    .locator('[data-testid="show-log-block"] button', { hasText: /Approve|Aprobar/i })
     .first()
     .waitFor({ state: 'visible', timeout: 5_000 });
 

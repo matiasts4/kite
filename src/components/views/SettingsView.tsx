@@ -609,6 +609,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           handlePreviewHudRevert();
           return;
         }
+        // Let nested modals/drawers (native `<dialog open>` Sheets or custom `[role="dialog"]`) consume Escape first.
+        if (document.querySelector('dialog[open]') || document.querySelectorAll('[role="dialog"]').length > 1) {
+          return;
+        }
         e.stopPropagation();
         handleClose();
       }

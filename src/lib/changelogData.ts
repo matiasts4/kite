@@ -19,6 +19,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.130',
+    tag: 'v0.1.130',
+    date: 'Dec 13, 2026',
+    title: 'Unified Triage Inbox, Act-First Autonomy & VPS Execution Bridge',
+    items: [
+      {
+        kind: 'added',
+        description: 'Unified Triage and Decisions Inbox for Ready to Review, Needs You, and Automations with Undo log',
+      },
+      {
+        kind: 'added',
+        description: 'Act-first worktree autonomy under fullAccess with watermarked silent heartbeats and 3-failure circuit breaker',
+      },
+      {
+        kind: 'added',
+        description: 'ExecutionHost VPS dispatch bridge with host targeting on kite_subagent_run, subagent.run/wait RPCs, and Git remote workspace matching',
+      },
+      {
+        kind: 'added',
+        description: 'Hardened remote gateway with single-use ws-ticket auth, CORS allowlist, IP rate limiting, device scopes, ESTOP fan-out, and safe git fetch/pull RPCs',
+      },
+      {
+        kind: 'fixed',
+        description: 'Hardened remote git RPC validation, fail-closed revoked device scopes, ESTOP resume isolation, and Triage Inbox routine/merge IPC parity',
+      },
+    ],
+  },
+  {
     version: '0.1.129',
     tag: 'v0.1.129',
     date: 'Dec 12, 2026',

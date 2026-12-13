@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.130] - 2026-12-13
+
+> Unified Triage Inbox, Act-First Autonomy & VPS Execution Bridge
+
+### Added
+- Unified Triage and Decisions Inbox for Ready to Review, Needs You, and Automations with Undo log
+- Act-first worktree autonomy under fullAccess with watermarked silent heartbeats and 3-failure circuit breaker
+- ExecutionHost VPS dispatch bridge with host targeting on kite_subagent_run, subagent.run/wait RPCs, and Git remote workspace matching
+- Hardened remote gateway with single-use ws-ticket auth, CORS allowlist, IP rate limiting, device scopes, ESTOP fan-out, and safe git fetch/pull RPCs
+
+### Fixed
+- Hardened remote git RPC validation, fail-closed revoked device scopes, ESTOP resume isolation, and Triage Inbox routine/merge IPC parity
+
+---
+
 ## [0.1.129] - 2026-12-13
 
 > On-Demand Character Packs & Wallpapers Marketplace

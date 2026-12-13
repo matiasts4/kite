@@ -264,6 +264,7 @@ export async function run(ctx) {
     { id: 'remote', screenshot: '03b-settings-remote-1366x840' },
     { id: 'zed', screenshot: null },
     { id: 'subagents', screenshot: null },
+    { id: 'plugins', screenshot: null },
     { id: 'changelog', screenshot: '04d-settings-changelog-1366x840' },
   ];
 
@@ -906,6 +907,62 @@ export async function run(ctx) {
 
       await page.setViewportSize({ width: 1366, height: 840 });
       await page.waitForTimeout(180);
+    }
+
+    if (tab.id === 'plugins') {
+      const catalogTabBtn = pane.getByRole('tab', { name: /^(Catalog|Catálogo)$/i });
+      await assertVisibleAndClickableRect(catalogTabBtn, 'Plugins Catalog tab');
+      await catalogTabBtn.click();
+
+      const stitchCard = pane
+        .locator('article.plugin-catalog__card', { hasText: /Google Stitch/i })
+        .first();
+      await stitchCard.waitFor({ state: 'visible', timeout: 10_000 });
+      const installBtn = stitchCard.getByRole('button', { name: /^(Install|Instalar)$/i });
+      await assertVisibleAndClickableRect(installBtn, 'Google Stitch Catalog Install button');
+      await assertNoHorizontalOverflow(page, 'Settings Plugins Catalog (1366x840)', [
+        '.application-settings-pane',
+        '.plugin-catalog',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '04e-settings-plugins-catalog-1366x840');
+
+      // Install optional Google Stitch pack from local official catalog, verify InstalledPluginDrawer
+      // renders generic configSchema + MCP test probe, then uninstall cleanly to preserve sandbox parity.
+      await installBtn.click();
+      const installedStitchCard = pane
+        .locator('article.installed-plugin-card', { hasText: /Google Stitch/i })
+        .first();
+      await installedStitchCard.waitFor({ state: 'visible', timeout: 12_000 });
+      await installedStitchCard.click();
+
+      const apiKeyInput = page.locator('[data-testid="plugin-cfg-input-STITCH_API_KEY"]');
+      await apiKeyInput.waitFor({ state: 'visible', timeout: 8_000 });
+      const inputType = await apiKeyInput.getAttribute('type');
+      if (inputType !== 'password') {
+        throw new Error(`Expected STITCH_API_KEY input type="password", got "${inputType}"`);
+      }
+      await page.locator('[data-testid="plugin-cfg-input-STITCH_ENDPOINT"]').waitFor({
+        state: 'visible',
+        timeout: 5_000,
+      });
+      await page.locator('[data-testid="plugin-mcp-needs-config-google-stitch_stitch"]').waitFor({
+        state: 'visible',
+        timeout: 5_000,
+      });
+      await page.locator('[data-testid="plugin-mcp-test-google-stitch_stitch"]').waitFor({
+        state: 'visible',
+        timeout: 5_000,
+      });
+      await page.waitForTimeout(160);
+      await captureArtifactScreenshot(page, artifactsDir, '04f-settings-plugin-stitch-drawer-1366x840');
+
+      await page.keyboard.press('Escape');
+      await apiKeyInput.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+      await page.evaluate(async () => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        await invoke('plugin_runtime_uninstall', { request: { dirId: 'google-stitch' } }).catch(() => {});
+      });
+      await page.waitForTimeout(160);
     }
 
     if (tab.id === 'changelog') {

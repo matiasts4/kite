@@ -58,9 +58,25 @@ pub fn read_antigravity_raw_credential() -> Option<String> {
     None
 }
 
+pub fn antigravity_cli_oauth_token_path_in(home: &Path) -> PathBuf {
+    home.join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token")
+}
+
+pub fn read_antigravity_raw_credential_from_file_at(home: &Path) -> Option<String> {
+    let path = antigravity_cli_oauth_token_path_in(home);
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(raw)
+}
+
 #[cfg(not(windows))]
 pub fn read_antigravity_raw_credential() -> Option<String> {
-    None
+    read_antigravity_raw_credential_from_file_at(&user_home_dir())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

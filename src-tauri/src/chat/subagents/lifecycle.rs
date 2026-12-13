@@ -648,7 +648,7 @@ fn sync_child_thread_to_parent_inner(
     }
 }
 
-pub fn extract_final_assistant_text(thread_id: &str) -> String {
+fn extract_final_item_text_by_kind(thread_id: &str, target_kind: &str) -> String {
     let extract_text = |thread: &Value| -> String {
         let Some(items) = thread.get("items").and_then(Value::as_array) else {
             return String::new();
@@ -657,7 +657,7 @@ pub fn extract_final_assistant_text(thread_id: &str) -> String {
             .iter()
             .rev()
             .find(|item| {
-                item.get("kind").and_then(Value::as_str) == Some("assistant")
+                item.get("kind").and_then(Value::as_str) == Some(target_kind)
                     && !item
                         .get("text")
                         .and_then(Value::as_str)
@@ -714,6 +714,14 @@ pub fn extract_final_assistant_text(thread_id: &str) -> String {
         return String::new();
     };
     extract_text(thread)
+}
+
+pub fn extract_final_assistant_text(thread_id: &str) -> String {
+    extract_final_item_text_by_kind(thread_id, "assistant")
+}
+
+pub fn extract_final_error_text(thread_id: &str) -> String {
+    extract_final_item_text_by_kind(thread_id, "error")
 }
 
 pub use crate::dispatch::cli_wire::format_subagent_wait_output;

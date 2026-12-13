@@ -2063,12 +2063,15 @@ fn inspect_local_subagent_thread_state(tid: &str) -> (bool, String, String) {
     if status_str == "running" || status_str == "working" {
         return (false, "working".to_string(), String::new());
     }
-    let text = crate::chat::subagents::extract_final_assistant_text(tid);
     let normalized = match status_str.as_str() {
         "error" | "failed" => "error",
         "canceled" | "cancelled" => "canceled",
         _ => "done",
     };
+    let mut text = crate::chat::subagents::extract_final_assistant_text(tid);
+    if text.is_empty() && normalized == "error" {
+        text = crate::chat::subagents::extract_final_error_text(tid);
+    }
     (true, normalized.to_string(), text)
 }
 

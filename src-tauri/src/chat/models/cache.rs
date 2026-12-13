@@ -22,7 +22,7 @@ pub fn classify_catalog_availability(binary_present: bool, signed_in: Option<boo
 
 pub(super) fn provider_binary_present(canon: &str) -> bool {
     match canon {
-        "antigravity" => binary_exists("agy") || binary_exists("antigravity"),
+        "antigravity" => crate::chat::utils::resolve_agy_bin().is_some() || binary_exists("antigravity"),
         "codex" => binary_exists("codex"),
         "cursor" => binary_exists("cursor-agent") || binary_exists("cursor") || binary_exists("agent"),
         "grok" => binary_exists("grok"),
@@ -59,7 +59,7 @@ pub(super) fn provider_signed_in(canon: &str) -> Option<bool> {
 
 pub(super) fn provider_program_path(canon: &str) -> Option<std::path::PathBuf> {
     let cmd = match canon {
-        "antigravity" => return resolve_bin("agy", &[]).or_else(|| resolve_bin("antigravity", &[])),
+        "antigravity" => return crate::chat::utils::resolve_agy_bin().or_else(|| resolve_bin("antigravity", &[])),
         "codex" => "codex",
         "cursor" => {
             return resolve_bin("cursor-agent", &[])

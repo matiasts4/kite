@@ -412,3 +412,45 @@ fn ide_auth_state_sqlite_roundtrip_restore_and_stale_key_cleanup() {
         assert_eq!(theme, "KeepMe");
     }
 }
+
+#[test]
+fn linux_cli_oauth_token_file_reads_and_parses_antigravity_identity() {
+    let dir = std::env::temp_dir().join(format!(
+        "kite-agy-linux-oauth-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Missing file returns None.
+    assert!(read_antigravity_raw_credential_from_file_at(&dir).is_none());
+
+    let token_path = antigravity_cli_oauth_token_path_in(&dir);
+    std::fs::create_dir_all(token_path.parent().unwrap()).unwrap();
+
+    // Whitespace-only file returns None.
+    std::fs::write(&token_path, "   \n").unwrap();
+    assert!(read_antigravity_raw_credential_from_file_at(&dir).is_none());
+
+    // Standard Linux agy CLI token file parses email + OAuth tokens.
+    let sample = r#"{
+        "token": {
+            "access_token": "ya29.test-access",
+            "token_type": "Bearer",
+            "refresh_token": "1//test-refresh",
+            "expiry": "2026-12-13T17:00:00Z",
+            "expires_in": 3599
+        },
+        "auth_method": "oauth",
+        "id_token_email": "builder@example.com"
+    }"#;
+    std::fs::write(&token_path, sample).unwrap();
+
+    let raw = read_antigravity_raw_credential_from_file_at(&dir).expect("raw credential read");
+    let ident = parse_antigravity_credential_with_tokens(&raw).expect("valid antigravity identity");
+    assert_eq!(ident.email, "builder@example.com");
+    assert!(ident.has_access_token);
+    assert!(ident.has_refresh_token);
+    assert_eq!(ident.auth_method.as_deref(), Some("oauth"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

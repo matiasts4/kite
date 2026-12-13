@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const AGENT_CONTRACT_VERSION: u32 = 8;
+pub const AGENT_CONTRACT_VERSION: u32 = 9;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -2850,6 +2850,169 @@ pub fn reconcile_agents_at(
             }
         }
 
+        // Agents v5 Wave B (Contract v9) Doctor Rules:
+        // 1. Shared USER.md mirror & routine-boilerplate hygiene
+        {
+            let user_txt_path = mind_root.join("user.txt");
+            let user_md_path = crate::agent_mind::home::shared_user_markdown_path(mind_root);
+            let txt_raw = fs::read_to_string(&user_txt_path).ok();
+            let md_raw = fs::read_to_string(&user_md_path).ok();
+            let missing_md_mirror = txt_raw.is_some() && md_raw.is_none();
+            let current_text = md_raw.as_deref().or(txt_raw.as_deref()).unwrap_or("");
+            let stripped = crate::agent_mind::memory::strip_routine_boilerplate(current_text);
+            let has_boilerplate = !current_text.trim().is_empty()
+                && stripped.trim() != current_text.trim();
+            if missing_md_mirror || has_boilerplate {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "shared_user_model_hygiene".to_string(),
+                    agent_id: None,
+                    agent_name: None,
+                    message: if has_boilerplate {
+                        "Shared USER.md contains internal routine boilerplate lines that should be stripped."
+                            .to_string()
+                    } else {
+                        "Legacy shared user.txt is missing its synced USER.md mirror.".to_string()
+                    },
+                    auto_fixable: true,
+                });
+                if opts.fix_doctor_issues && !opts.dry_run {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &mut report.backup_path,
+                    )?;
+                    let _ = fs::create_dir_all(mind_root);
+                    let _ = fs::write(&user_md_path, stripped.as_bytes());
+                    let _ = fs::write(&user_txt_path, stripped.as_bytes());
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: "shared".to_string(),
+                        agent_name: "Shared User Model".to_string(),
+                        lane: "auto_applied".to_string(),
+                        target_kind: "user".to_string(),
+                        target_id: "USER.md".to_string(),
+                        summary: "Synchronized shared USER.md and stripped routine boilerplate"
+                            .to_string(),
+                    });
+                    report.auto_applied_count += 1;
+                }
+            }
+        }
+
+        // 2. Trust-ladder / hard-budget consistency Doctor rule
+        {
+            let agent_snapshot = crate::persist::list_agents_snapshot();
+            for agent in &agent_snapshot {
+                let mut cfg = crate::agents::load_agent_autonomy_config(&agent.id);
+                let is_read_only = agent
+                    .default_mode
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case("readOnly"));
+                let elevated_trust = cfg.trust_ladder.as_ref().is_some_and(|tl| {
+                    tl.level == crate::autonomy_guard::TrustLevel::AutoMergeIntegration
+                });
+                if is_read_only && elevated_trust {
+                    report.doctor_findings.push(DoctorFinding {
+                        severity: "warning".to_string(),
+                        code: "autonomy_trust_or_budget_drift".to_string(),
+                        agent_id: Some(agent.id.clone()),
+                        agent_name: Some(agent.name.clone()),
+                        message: format!(
+                            "Agent '{}' is in readOnly mode but has auto_merge_integration trust level.",
+                            agent.name
+                        ),
+                        auto_fixable: true,
+                    });
+                    if opts.fix_doctor_issues && !opts.dry_run {
+                        if let Some(ref mut tl) = cfg.trust_ladder {
+                            tl.level = crate::autonomy_guard::TrustLevel::Audit;
+                            tl.pending_promotion_to = None;
+                            tl.consecutive_clean_integrations = 0;
+                        }
+                        let _ = crate::agents::save_agent_autonomy_config(&agent.id, &cfg);
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "config".to_string(),
+                            target_id: "trustLadder".to_string(),
+                            summary: "Demoted conflicting auto_merge_integration trust under readOnly mode to audit"
+                                .to_string(),
+                        });
+                        report.auto_applied_count += 1;
+                    }
+                }
+            }
+
+            let mut drifted_routine_ids: Vec<(String, String, String)> = Vec::new();
+            if let Ok(guard) = crate::persist::routines().lock() {
+                for r in guard.iter() {
+                    let enabled = r.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                    let paused_reason = r
+                        .get("pausedReason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if enabled && matches!(paused_reason, "circuit_breaker" | "budget_exceeded") {
+                        let rid = r.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                        let aid = r
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let rname = r
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Routine")
+                            .to_string();
+                        drifted_routine_ids.push((rid, aid, rname));
+                    }
+                }
+            }
+            for (rid, aid, rname) in &drifted_routine_ids {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "autonomy_trust_or_budget_drift".to_string(),
+                    agent_id: (!aid.is_empty()).then(|| aid.clone()),
+                    agent_name: None,
+                    message: format!(
+                        "Routine '{rname}' ({rid}) is marked enabled despite an active budget/circuit-breaker pause."
+                    ),
+                    auto_fixable: true,
+                });
+            }
+            if !drifted_routine_ids.is_empty() && opts.fix_doctor_issues && !opts.dry_run {
+                let ids: HashSet<String> = drifted_routine_ids
+                    .iter()
+                    .map(|(rid, _, _)| rid.clone())
+                    .collect();
+                if let Ok(mut guard) = crate::persist::routines().lock() {
+                    for r in guard.iter_mut() {
+                        if r.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| ids.contains(id))
+                        {
+                            r["enabled"] = json!(false);
+                            r["nextRunAtUnixMs"] = Value::Null;
+                        }
+                    }
+                }
+                crate::persist::persist();
+                for (rid, aid, rname) in drifted_routine_ids {
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: aid,
+                        agent_name: rname,
+                        lane: "auto_applied".to_string(),
+                        target_kind: "routine".to_string(),
+                        target_id: rid,
+                        summary: "Paused routine to honor active budget/circuit-breaker pauseReason"
+                            .to_string(),
+                    });
+                    report.auto_applied_count += 1;
+                }
+            }
+        }
+
         if !opts.dry_run {
             app_state_set(
                 APP_STATE_RECONCILED_CONTRACT_KEY,
@@ -4240,7 +4403,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 8);
+        assert_eq!(AGENT_CONTRACT_VERSION, 9);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -4385,7 +4548,7 @@ mod tests {
 
     #[test]
     fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 8);
+        assert_eq!(AGENT_CONTRACT_VERSION, 9);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -4858,7 +5021,7 @@ mod tests {
     fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 8);
+        assert_eq!(AGENT_CONTRACT_VERSION, 9);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));
@@ -5288,6 +5451,132 @@ mod tests {
         for aid in [&disc_id, &odd_id] {
             let _ = set_agent_provenance(aid, &AgentProvenance::default());
         }
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn doctor_v9_checks_shared_user_model_and_trust_budget_drift() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+        assert_eq!(AGENT_CONTRACT_VERSION, 9);
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v9-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+
+        // Seed shared user.txt with routine boilerplate and missing USER.md mirror
+        fs::write(
+            mind_root.join("user.txt"),
+            "HEARTBEAT_OK\nBuilder prefers Spanish.\n",
+        )
+        .unwrap();
+
+        // Seed a readOnly agent with conflicting AutoMergeIntegration trust + drifted routine
+        let aid = Uuid::new_v4().to_string();
+        let rid = format!("rt-drift-{suffix}");
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: aid.clone(),
+                name: "Drift Agent".to_string(),
+                engine: "claude-code".to_string(),
+                purpose: "Audit code".to_string(),
+                brief: "Audit code".to_string(),
+                avatar: None,
+                created_at_unix_ms: 100,
+                pinned: false,
+                order: 90,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("readOnly".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: None,
+            });
+        }
+        let mut cfg = crate::agents::AgentAutonomyConfig::default();
+        cfg.trust_ladder = Some(crate::autonomy_guard::TrustLadderState::with_level(
+            crate::autonomy_guard::TrustLevel::AutoMergeIntegration,
+        ));
+        crate::agents::save_agent_autonomy_config(&aid, &cfg).unwrap();
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": rid,
+                "agentId": aid,
+                "name": "Paused Routine Drift",
+                "prompt": "Check drift",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "enabled": true,
+                "pausedReason": "budget_exceeded"
+            }));
+        }
+
+        let dry = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(dry
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "shared_user_model_hygiene"));
+        assert!(dry
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "autonomy_trust_or_budget_drift"));
+
+        let applied = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(applied.contract_version, 9);
+
+        let user_md = fs::read_to_string(mind_root.join("USER.md")).unwrap();
+        assert!(user_md.contains("Builder prefers Spanish."));
+        assert!(!user_md.contains("HEARTBEAT_OK"));
+
+        let fixed_cfg = crate::agents::load_agent_autonomy_config(&aid);
+        assert_eq!(
+            fixed_cfg.trust_ladder.as_ref().map(|t| t.level),
+            Some(crate::autonomy_guard::TrustLevel::Audit)
+        );
+        let fixed_routine = routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == rid)
+            .cloned()
+            .unwrap();
+        assert_eq!(fixed_routine["enabled"], json!(false));
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
         let _ = fs::remove_dir_all(&temp_root);
     }
 }

@@ -49,7 +49,16 @@ Does not change protected zones (`TitleBar.tsx` mode switcher).
   - Behavior: Idempotent user intents (`thread.send` with `clientMessageId`, `thread.queue`, approvals) are queued in a bounded outbox and replayed on reconnect. Non-idempotent calls still fail fast. Queued items are visible in the UI.
   - Checks: unit test for replay dedupe via `clientMessageId`.
 
-- **S9 — Deferred (Wave 4)**: multi-host swarm workers (`node_id` per worker in `SwarmCommand::Add`, board stays on the coordinator, merges through git); a lightweight headless server artifact without GUI/WebKitGTK (`linux-port-and-remote-nodes` S3 promised a `kite-server` binary that does not exist; today it is `kite-code --server`); shared team nodes with per-user workspaces (depends on hardening S4 scopes); a private inference node on the tailnet for cheap background tasks. Each needs its own go-ahead before tasks are opened.
+- **S9 — Remote Node Version Awareness, Safe `git pull` & Audited Node Self-Update (`remote/rpc.rs`, `remote/client.rs`, `RemoteWorkspaceHeader.tsx`, `RemoteOverviewPane.tsx`)**:
+  - Verbatim:
+    > "puedes verificar contra VPS, las versiones, hacer los push necesarios, luego en la VPS, claramente hay que hacer como. El pull, o. No sé cuál es el flujo que tenemos para eso, pero deberíamos tener algo. Si no, también hay que agregarlo como desarrollo."
+  - Behavior:
+    - Compare Desktop `appVersion` against each paired node's live `appVersion` (`system.bootstrap` / `/api/v1/health`) and show a quiet version-drift badge (`v0.1.123 → v0.1.129`) in `RemoteWorkspaceHeader` and `RemoteOverviewPane`.
+    - Add allowlisted `workspace.git_fetch` and `workspace.git_pull` (`--ff-only`, rejecting dirty trees cleanly with actionable status) RPCs so Desktop and Argos can pull newly pushed branches onto any remote workspace without manual SSH.
+    - Add an `admin`-scoped `system.node_update` flow (check remote git ref/build status, run safe pull + release build or verified binary swap, verify `/api/v1/health`, trigger graceful `systemd` restart, and auto-reconnect Desktop WS) behind an explicit confirmation action in `RemoteOverviewPane`.
+  - Checks: `remote::` tests for `workspace.git_fetch`/`git_pull` (clean fast-forward, dirty-tree rejection, scope enforcement) and `system.node_update` authorization + status lifecycle; Vitest for version-drift badge and pull/update controls in `RemoteNodeWorkspaceView.test.tsx`.
+
+- **S10 — Deferred (Wave 4)**: multi-host swarm workers (`node_id` per worker in `SwarmCommand::Add`, board stays on the coordinator, merges through git); a lightweight headless server artifact without GUI/WebKitGTK (`linux-port-and-remote-nodes` S3 promised a `kite-server` binary that does not exist; today it is `kite-code --server`); shared team nodes with per-user workspaces (depends on hardening S4 scopes); a private inference node on the tailnet for cheap background tasks. Each needs its own go-ahead before tasks are opened.
 
 ---
 
@@ -63,7 +72,8 @@ Does not change protected zones (`TitleBar.tsx` mode switcher).
 - [ ] **T6** (`S6`, Risk: `item 3 (shared budget policy)`, route: `delegated`): Budgets + circuit breakers.
 - [ ] **T7** (`S7`, Risk: `item 4 (event ordering/cursors)`, route: `delegated`): Event-driven watcher + cursored event log.
 - [ ] **T8** (`S8`, Risk: `item 4 (replay ordering)`, route: `delegated`): Offline outbox.
-- [ ] **T9** (`S1–S8`, Risk: `item 2, 3, 4`, route: `inline + independent verifier`): Tier 3 gate, live VPS verification, independent verifier, ODD update.
+- [ ] **T9** (`S9`, Risk: `item 2 (admin-scoped node update & git pull), item 3 (additive workspace.git_pull & system.node_update RPCs), item 5 (remote service restart)`, route: `delegated`): Version-drift indicator, safe `workspace.git_fetch`/`git_pull`, and audited `system.node_update` flow with Desktop UI controls.
+- [ ] **T10** (`S1–S9`, Risk: `item 2, 3, 4, 5`, route: `inline + independent verifier`): Tier 3 gate, live VPS verification, independent verifier, ODD update.
 
 ---
 
@@ -74,3 +84,7 @@ Does not change protected zones (`TitleBar.tsx` mode switcher).
 - **L2 (2026-12-12 — Verbatim follow-up)**:
   > "Me gustaría dejar planteado las cosas que comentas, como ODDs o en bueno, básicamente actualización de la de las de los ODS que hicimos, para luego proceder con estos. Porque bueno, son cosas bastante lógicas las que me comentas."
 - **L3 (2026-12-12 — Rationale)**: Budgets (S6) must land before or with S1/S2, because unattended loops without hard caps are the main cost risk the industry survey flagged. Depends on `remote-execution-host-targeting` (S1, S6).
+- **L4 (2026-12-13 — Remote Node Pull / Version / Self-Update Flow added as S9 / T9)**:
+  > "La parte de la wave tres me parece bastante, bastante acorde y muy coherente. Es algo que sí tenemos que trabajar sí o sí."
+  > "puedes verificar contra VPS, las versiones, hacer los push necesarios, luego en la VPS, claramente hay que hacer como. El pull, o. No sé cuál es el flujo que tenemos para eso, pero deberíamos tener algo. Si no, también hay que agregarlo como desarrollo."
+  - Audited `src-tauri/src/remote/rpc.rs` and `client.rs`: confirmed `appVersion` is reported by `system.bootstrap`, but no `workspace.git_pull`, version-drift comparison UI, or `system.node_update` RPC exists yet. Added `S9`/`T9` to close this operational gap alongside Wave 3 Always-On capabilities.

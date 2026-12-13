@@ -1618,6 +1618,15 @@ pub fn render_learned_guardrails_section_for_routine(
 }
 
 fn read_shared_user_text_for_promote(root: &Path, agent_id: &str) -> Result<String, AgentMindError> {
+    let _ = crate::agent_mind::home::sync_shared_user_files_at(root);
+    let shared_md = crate::agent_mind::home::shared_user_markdown_path(root);
+    if let Some(bytes) = read_regular(&shared_md).map_err(|_| {
+        AgentMindError::new("agent_data_unreadable", "Shared USER.md could not be read.")
+    })? {
+        return String::from_utf8(bytes).map_err(|_| {
+            AgentMindError::new("agent_data_unreadable", "Shared USER.md is not valid UTF-8.")
+        });
+    }
     let shared = root.join("user.txt");
     if let Some(bytes) = read_regular(&shared).map_err(|_| {
         AgentMindError::new("agent_data_unreadable", "Shared user.txt could not be read.")
@@ -1647,7 +1656,13 @@ fn append_to_shared_user_file(
     if contains_sensitive_token(&entry.text) {
         return Err(AgentMindError::new(
             "agent_data_unsafe",
-            "Refusing to promote a learning containing sensitive tokens to shared user.txt.",
+            "Refusing to promote a learning containing sensitive tokens to shared USER.md.",
+        ));
+    }
+    if crate::agent_mind::memory::is_routine_boilerplate_text(&entry.text) {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Refusing to promote internal routine boilerplate to shared USER.md.",
         ));
     }
     let existing = read_shared_user_text_for_promote(root, agent_id)?;
@@ -1678,11 +1693,13 @@ fn append_to_shared_user_file(
     if combined.chars().count() > USER_CHAR_BUDGET || combined.len() > MEMORY_BYTE_LIMIT {
         return Err(AgentMindError::new(
             "memory_over_budget",
-            "Promoting this learning would exceed the shared user.txt budget.",
+            "Promoting this learning would exceed the shared USER.md budget.",
         ));
     }
     let shared_path = root.join("user.txt");
-    atomic_write_bytes(root, &shared_path, combined.as_bytes())
+    atomic_write_bytes(root, &shared_path, combined.as_bytes())?;
+    let shared_md_path = crate::agent_mind::home::shared_user_markdown_path(root);
+    atomic_write_bytes(root, &shared_md_path, combined.as_bytes())
 }
 
 pub fn review_agent_learning_at(

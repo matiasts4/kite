@@ -5,9 +5,10 @@ use crate::agent_mind::skills::{
 };
 use crate::agent_mind::types::{
     AgentMindError, CompiledAgentEnvelope, PromptFootprint, PromptSectionFootprint, TextRecord,
-    MANDATES_PROMPT_MAX_CHARS, MAX_INLINE_SKILL_CHARS, MEMORY_BYTE_LIMIT, MEMORY_CHAR_BUDGET,
-    PROMPT_MEMORY_DISPLAY_BUDGET, PROMPT_USER_DISPLAY_BUDGET, REMINDERS_PROMPT_MAX_CHARS,
-    SKILL_INDEX_DESC_MAX_CHARS, USER_CHAR_BUDGET,
+    INTENT_BACKLOG_PROMPT_MAX_CHARS, MANDATES_PROMPT_MAX_CHARS, MAX_INLINE_SKILL_CHARS,
+    MEMORY_BYTE_LIMIT, MEMORY_CHAR_BUDGET, PROMPT_MEMORY_DISPLAY_BUDGET,
+    PROMPT_USER_DISPLAY_BUDGET, REMINDERS_PROMPT_MAX_CHARS, SKILL_INDEX_DESC_MAX_CHARS,
+    USER_CHAR_BUDGET,
 };
 use crate::agent_mind::utils::{
     agents_root, empty_revision, ensure_agent_id, get_agent_home_dir,
@@ -42,7 +43,63 @@ pub(crate) fn resolve_agent_memory_budget(agent_id: &str) -> usize {
     clamp_memory_budget(configured)
 }
 
+/// Detects internal routine, heartbeat, or system-protocol boilerplate lines that must NEVER
+/// pollute shared `USER.md`, agent `MEMORY.md`, or trigger false learning reviews (Agents v5 S6).
+pub fn is_routine_boilerplate_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "heartbeat_ok"
+        || lower.starts_with("heartbeat_ok")
+        || lower.contains("kite_prompt_cache_boundary")
+        || lower.starts_with("[kite from=")
+        || lower.contains("routine execution")
+        || lower.contains("scheduled routine")
+        || lower.contains("autonomous heartbeat")
+        || lower.contains("watermark precheck")
+        || lower.contains("internaldispatch")
+        || lower.contains("distilled episode")
+        || lower.contains("learning review:")
+        || lower.contains("execute & stage in worktree")
+        || lower.contains("kite_agent_suggest")
+        || lower.contains("look_around_instruction")
+        || lower.starts_with("[routine:")
+        || lower.starts_with("<!-- kite_")
+}
+
+/// Returns `true` when the entire text consists solely of whitespace and/or routine boilerplate.
+pub fn is_routine_boilerplate_text(text: &str) -> bool {
+    let mut saw_non_empty = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        saw_non_empty = true;
+        if !is_routine_boilerplate_line(trimmed) {
+            return false;
+        }
+    }
+    saw_non_empty
+}
+
+/// Strips routine/heartbeat boilerplate lines while preserving substantive builder & project notes.
+pub fn strip_routine_boilerplate(text: &str) -> String {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !is_routine_boilerplate_line(line))
+        .collect();
+    kept.join("\n").trim().to_string()
+}
+
 fn read_shared_user_record(root: &Path, agent_id: &str) -> TextRecord {
+    let _ = crate::agent_mind::home::sync_shared_user_files_at(root);
+    let shared_md = crate::agent_mind::home::shared_user_markdown_path(root);
+    if shared_md.exists() {
+        return read_text_record(&shared_md, "userUnreadable");
+    }
     let shared = root.join("user.txt");
     if shared.exists() {
         return read_text_record(&shared, "userUnreadable");
@@ -353,6 +410,15 @@ pub(crate) fn write_agent_memory_at_with_budget(
                 "Kite could not store MEMORY.md.",
             )
         })?;
+    } else if target == "user" {
+        let md_path = crate::agent_mind::home::shared_user_markdown_path(root);
+        prepare_file(root, &md_path)?;
+        fs::write(&md_path, safe_text.as_bytes()).map_err(|_| {
+            AgentMindError::new(
+                "agent_data_failed",
+                "Kite could not store shared USER.md.",
+            )
+        })?;
     }
     let _ = sync_agent_instructions(root, agent_id);
     load_agent_mind_at(root, agent_id)
@@ -384,11 +450,11 @@ pub fn write_agent_memory_from_agent_at(
             "Memory edit blocked by security scan (prompt injection or exfiltration pattern).",
         ));
     }
-    let clean_append = scan.sanitized_text.trim().to_string();
+    let clean_append = strip_routine_boilerplate(&scan.sanitized_text);
     if clean_append.is_empty() {
         return Err(AgentMindError::new(
             "agent_data_failed",
-            "Memory content cannot be empty.",
+            "Memory content cannot be empty or routine boilerplate.",
         ));
     }
     let mind = load_agent_mind_at(root, agent_id)?;
@@ -1729,13 +1795,14 @@ fn compile_snapshot_envelope_with_options_at(
     };
 
     let mut sections: Vec<PromptSectionFootprint> = Vec::new();
+    let clean_user_for_prompt = strip_routine_boilerplate(user);
     let mut stable_prefix = instruction_document(&InstructionSource {
         agent_id,
         title,
         engine,
         role,
         memory,
-        user,
+        user: &clean_user_for_prompt,
         skills: &instruction_skills,
     });
     let base_len = stable_prefix.chars().count();
@@ -2000,6 +2067,22 @@ fn compile_snapshot_envelope_with_options_at(
             layer: "volatile".to_string(),
         });
         volatile_suffix.push_str(&pending_suggestions_hygiene);
+    }
+
+    let intent_backlog_block = crate::agent_mind::intent_backlog::render_intent_backlog_section_at(
+        root,
+        agent_id,
+        5,
+        INTENT_BACKLOG_PROMPT_MAX_CHARS,
+    );
+    if !intent_backlog_block.is_empty() {
+        sections.push(PromptSectionFootprint {
+            id: "intent-backlog".to_string(),
+            label: "Intent backlog".to_string(),
+            chars: intent_backlog_block.chars().count(),
+            layer: "volatile".to_string(),
+        });
+        volatile_suffix.push_str(&intent_backlog_block);
     }
 
     let mandates_block = render_mandates_section_at(root, 5, MANDATES_PROMPT_MAX_CHARS);

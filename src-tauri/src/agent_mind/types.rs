@@ -14,6 +14,7 @@ pub const MAX_INLINE_SKILL_CHARS: usize = 1_500;
 pub const MAX_SKILLS: usize = 200;
 pub const MANDATES_PROMPT_MAX_CHARS: usize = 1_200;
 pub const REMINDERS_PROMPT_MAX_CHARS: usize = 900;
+pub const INTENT_BACKLOG_PROMPT_MAX_CHARS: usize = 900;
 pub const PROMPT_CACHE_BOUNDARY: &str = "<!-- KITE_PROMPT_CACHE_BOUNDARY -->";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

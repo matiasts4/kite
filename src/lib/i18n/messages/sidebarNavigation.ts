@@ -82,6 +82,9 @@ export const sidebarNavigationMessages = defineMessages({
     remoteNodesSyncAria: 'Sync config with {name}',
     remoteNodesOpenWorkspaceBtn: 'Open Workspace',
     remoteNodesOpenWorkspaceAria: 'Open workspace for {name}',
+    remoteNodesOpenOverviewBtn: 'Overview',
+    remoteNodesOpenOverviewAria: 'Open overview for {name}',
+    remoteNodesOpenApprovalsAria: 'Review pending approvals for {name}',
     remoteNodesClosePopoverAria: 'Close remote nodes popover',
     remoteNodesManageBtn: 'Manage Remote Nodes',
 
@@ -455,6 +458,9 @@ export const sidebarNavigationMessages = defineMessages({
     remoteNodesSyncAria: 'Sincronizar configuración con {name}',
     remoteNodesOpenWorkspaceBtn: 'Abrir espacio',
     remoteNodesOpenWorkspaceAria: 'Abrir espacio de trabajo de {name}',
+    remoteNodesOpenOverviewBtn: 'Resumen',
+    remoteNodesOpenOverviewAria: 'Abrir resumen de {name}',
+    remoteNodesOpenApprovalsAria: 'Revisar aprobaciones pendientes de {name}',
     remoteNodesClosePopoverAria: 'Cerrar panel de nodos remotos',
     remoteNodesManageBtn: 'Administrar nodos remotos',
 

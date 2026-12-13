@@ -39,6 +39,8 @@ const RESERVED_CONTROL_PREFIXES: &[&str] = &[
     "/api/v1/mobile",
     "/api/v1/workspace",
     "/api/v1/threads",
+    "/api/v1/campaigns",
+    "/api/v1/marketplace",
 ];
 
 #[derive(Debug, Clone)]

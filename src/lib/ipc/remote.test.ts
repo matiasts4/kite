@@ -13,12 +13,19 @@ import {
   REMOTE_NODE_EVENT,
   remoteNodeApprove,
   remoteNodeBootstrap,
+  remoteNodeCampaignAction,
   remoteNodeCancelThread,
+  remoteNodeContextSummary,
   remoteNodeCreateThread,
   remoteNodeFileDiff,
+  remoteNodeListCampaigns,
+  remoteNodeListPlaybooks,
+  remoteNodeListSubagents,
   remoteNodeListThreads,
   remoteNodeLoadThread,
+  remoteNodeRunPlaybook,
   remoteNodeSendMessage,
+  remoteNodeStopSubagent,
   remoteNodeWorkspaceBranches,
   remoteNodeWorkspaceChanges,
   removeRemoteNode,
@@ -539,5 +546,58 @@ describe('BYO Remote Nodes IPC wrappers', () => {
     const noopUnsub = await onRemoteNodeEvent(noopListener);
     noopUnsub();
     expect(noopListener).not.toHaveBeenCalled();
+  });
+
+  it('routes overview telemetry and operational actions to allowlisted kite-remote/v1 RPC methods', async () => {
+    mockTauriInvoke.mockResolvedValue({ ok: true, runs: [], playbooks: [], campaigns: [] });
+
+    await remoteNodeContextSummary('node-1', 'ws-1');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      { nodeId: 'node-1', method: 'context.summary', params: { workspaceId: 'ws-1' } },
+      undefined
+    );
+
+    await remoteNodeListSubagents('node-1', { workspaceId: 'ws-1', limit: 20 });
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      { nodeId: 'node-1', method: 'subagent.list', params: { workspaceId: 'ws-1', limit: 20 } },
+      undefined
+    );
+
+    await remoteNodeStopSubagent('node-1', 'th-1', 'sub-1');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      { nodeId: 'node-1', method: 'subagent.stop', params: { threadId: 'th-1', subagentId: 'sub-1' } },
+      undefined
+    );
+
+    await remoteNodeListPlaybooks('node-1');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      { nodeId: 'node-1', method: 'agent.playbooks.list', params: {} },
+      undefined
+    );
+
+    await remoteNodeRunPlaybook('node-1', { playbookId: 'pb-1', workspaceId: 'ws-1' });
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      { nodeId: 'node-1', method: 'agent.playbooks.run', params: { playbookId: 'pb-1', workspaceId: 'ws-1' } },
+      undefined
+    );
+
+    await remoteNodeListCampaigns('node-1');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      { nodeId: 'node-1', method: 'campaign.list', params: {} },
+      undefined
+    );
+
+    await remoteNodeCampaignAction('node-1', 'pause', 'camp-1');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      { nodeId: 'node-1', method: 'campaign.pause', params: { campaignId: 'camp-1' } },
+      undefined
+    );
   });
 });

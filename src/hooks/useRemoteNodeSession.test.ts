@@ -26,6 +26,13 @@ const {
   mockRemoteNodeWorkspaceBranches,
   mockRemoteNodeWorkspaceChanges,
   mockRemoteNodeFileDiff,
+  mockRemoteNodeContextSummary,
+  mockRemoteNodeListSubagents,
+  mockRemoteNodeStopSubagent,
+  mockRemoteNodeListPlaybooks,
+  mockRemoteNodeRunPlaybook,
+  mockRemoteNodeListCampaigns,
+  mockRemoteNodeCampaignAction,
   mockOnRemoteNodeEvent,
 } = vi.hoisted(() => ({
   mockRemoteNodeBootstrap: vi.fn(),
@@ -39,6 +46,13 @@ const {
   mockRemoteNodeWorkspaceBranches: vi.fn(),
   mockRemoteNodeWorkspaceChanges: vi.fn(),
   mockRemoteNodeFileDiff: vi.fn(),
+  mockRemoteNodeContextSummary: vi.fn(),
+  mockRemoteNodeListSubagents: vi.fn(),
+  mockRemoteNodeStopSubagent: vi.fn(),
+  mockRemoteNodeListPlaybooks: vi.fn(),
+  mockRemoteNodeRunPlaybook: vi.fn(),
+  mockRemoteNodeListCampaigns: vi.fn(),
+  mockRemoteNodeCampaignAction: vi.fn(),
   mockOnRemoteNodeEvent: vi.fn(),
 }));
 
@@ -54,6 +68,13 @@ vi.mock('../lib/ipc/remote', () => ({
   remoteNodeWorkspaceBranches: mockRemoteNodeWorkspaceBranches,
   remoteNodeWorkspaceChanges: mockRemoteNodeWorkspaceChanges,
   remoteNodeFileDiff: mockRemoteNodeFileDiff,
+  remoteNodeContextSummary: mockRemoteNodeContextSummary,
+  remoteNodeListSubagents: mockRemoteNodeListSubagents,
+  remoteNodeStopSubagent: mockRemoteNodeStopSubagent,
+  remoteNodeListPlaybooks: mockRemoteNodeListPlaybooks,
+  remoteNodeRunPlaybook: mockRemoteNodeRunPlaybook,
+  remoteNodeListCampaigns: mockRemoteNodeListCampaigns,
+  remoteNodeCampaignAction: mockRemoteNodeCampaignAction,
   onRemoteNodeEvent: mockOnRemoteNodeEvent,
 }));
 
@@ -147,6 +168,39 @@ describe('useRemoteNodeSession', () => {
       path: 'src/App.tsx',
       diff: '@@ -1,2 +1,2 @@\n-old\n+new',
       truncated: false,
+    });
+    mockRemoteNodeContextSummary.mockResolvedValue({
+      workspaceId: 'ws-1',
+      pulse: null,
+      ledger: {
+        totalRequests: 40,
+        totalTokensSaved: 185000,
+        rawTokens: 320000,
+        compressedTokens: 135000,
+        savingsPercent: 58,
+        cacheHits: 28,
+        cacheHitRate: 0.7,
+        estimatedUsdSaved: 2.45,
+      },
+    });
+    mockRemoteNodeListSubagents.mockResolvedValue({
+      runs: [
+        { subagentId: 'sub-1', threadId: 'th-1', role: 'sentinel', status: 'running' },
+      ],
+      activeCount: 1,
+      totalCount: 1,
+    });
+    mockRemoteNodeStopSubagent.mockResolvedValue({ ok: true });
+    mockRemoteNodeListPlaybooks.mockResolvedValue({
+      playbooks: [{ id: 'pb-1', name: 'Nightly QA', stages: [{ id: 's1' }] }],
+      runs: [],
+    });
+    mockRemoteNodeRunPlaybook.mockResolvedValue({ ok: true, run: { runId: 'run-pb-1', playbookId: 'pb-1', status: 'running' } });
+    mockRemoteNodeListCampaigns.mockResolvedValue({
+      campaigns: [{ id: 'camp-1', name: 'Hardening', status: 'running', currentStage: 'slice-2' }],
+    });
+    mockRemoteNodeCampaignAction.mockResolvedValue({
+      campaign: { id: 'camp-1', name: 'Hardening', status: 'paused', currentStage: 'slice-2' },
     });
     mockOnRemoteNodeEvent.mockImplementation(
       async (listener: (ev: RemoteNodeEventEnvelope) => void) => {
@@ -563,5 +617,53 @@ describe('useRemoteNodeSession', () => {
       model: 'gpt-5',
     });
     expect(result.current.activeThread?.model).toBe('gpt-5');
+  });
+
+  it('loads real overview telemetry on demand, survives optional RPC failures, captures upstream, and runs real actions', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockRemoteNodeWorkspaceChanges.mockResolvedValueOnce({
+      branch: 'feat/remote',
+      upstream: { ahead: 3, behind: 1 },
+      files: [{ path: 'src/App.tsx', status: 'modified', unstaged: true }],
+    });
+    mockRemoteNodeListPlaybooks.mockRejectedValueOnce(new Error('Playbooks unavailable'));
+
+    const { result } = renderHook(() => useRemoteNodeSession('node-1'));
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    // Overview telemetry is lazy — never fetched until explicitly requested
+    expect(mockRemoteNodeContextSummary).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.loadChanges('ws-1');
+    });
+    expect(result.current.changesUpstream).toEqual({ ahead: 3, behind: 1 });
+
+    await act(async () => {
+      await result.current.loadOverview?.('ws-1');
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.contextSummary?.ledger?.totalTokensSaved).toBe(185000);
+    expect(result.current.subagentsSnapshot?.activeCount).toBe(1);
+    expect(result.current.campaigns).toHaveLength(1);
+
+    await act(async () => {
+      expect(await result.current.stopSubagent?.('th-1', 'sub-1')).toBe(true);
+      expect(await result.current.runPlaybook?.('pb-1', 'ws-1')).toBe(true);
+      expect(await result.current.controlCampaign?.('camp-1', 'pause')).toBe(true);
+    });
+
+    expect(mockRemoteNodeStopSubagent).toHaveBeenCalledWith('node-1', 'th-1', 'sub-1');
+    expect(mockRemoteNodeRunPlaybook).toHaveBeenCalledWith('node-1', {
+      playbookId: 'pb-1',
+      workspaceId: 'ws-1',
+    });
+    expect(mockRemoteNodeCampaignAction).toHaveBeenCalledWith('node-1', 'pause', 'camp-1');
+    expect(result.current.campaigns?.[0]?.status).toBe('paused');
+
+    warnSpy.mockRestore();
   });
 });

@@ -9,10 +9,12 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 import {
+  REMOTE_APPEARANCE_CHANGED_EVENT,
   REMOTE_ARGOS_TURN_REQUEST_EVENT,
   REMOTE_LOCALE_CHANGED_EVENT,
   REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT,
   handleArgosRemoteTurnRequest,
+  handleRemoteAppearanceChangedEvent,
   handleRemoteLocaleChangedEvent,
   handleRemoteProactiveResolveRequest,
   initArgosRemoteBridge,
@@ -372,7 +374,7 @@ describe('argosRemoteBridge', () => {
     });
 
     cleanup();
-    expect(unlistenSpy).toHaveBeenCalledTimes(3);
+    expect(unlistenSpy).toHaveBeenCalledTimes(4);
   });
 
   it('subscribes to remote:argos-turn-request via Tauri listen and cleans up cleanly', async () => {
@@ -417,7 +419,7 @@ describe('argosRemoteBridge', () => {
     });
 
     cleanup();
-    expect(unlistenSpy).toHaveBeenCalledTimes(3);
+    expect(unlistenSpy).toHaveBeenCalledTimes(4);
   });
 
   it('handles remote:locale-changed without echoing and bridges proactive voice reports once', async () => {
@@ -483,11 +485,28 @@ describe('argosRemoteBridge', () => {
 
     await vi.waitFor(() => {
       expect(listeners.has(REMOTE_LOCALE_CHANGED_EVENT)).toBe(true);
+      expect(listeners.has(REMOTE_APPEARANCE_CHANGED_EVENT)).toBe(true);
       expect(listeners.has(REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT)).toBe(true);
     });
 
     listeners.get(REMOTE_LOCALE_CHANGED_EVENT)!({ payload: { locale: 'en' } });
     expect(getAppLocale()).toBe('en');
+
+    const themeEvents: CustomEvent[] = [];
+    const onTheme = (ev: Event) => themeEvents.push(ev as CustomEvent);
+    window.addEventListener('kite:theme-changed', onTheme);
+    handleRemoteAppearanceChangedEvent({
+      appearanceMode: 'light',
+      lightThemeId: 'kite-light',
+      wallpaperId: 'aurora-mesh',
+      translucentGlass: true,
+      pixelPreset: 'prowl',
+      pixelFxBudget: 'eco',
+    });
+    window.removeEventListener('kite:theme-changed', onTheme);
+    expect(themeEvents.length).toBe(1);
+    expect(themeEvents[0].detail.source).toBe('remote');
+    expect(themeEvents[0].detail.appearanceMode).toBe('light');
 
     listeners.get(REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT)!({
       payload: {
@@ -517,6 +536,6 @@ describe('argosRemoteBridge', () => {
     expect(forbiddenRes?.errorCode).toBe('forbidden_operation');
 
     cleanup();
-    expect(unlistenSpy).toHaveBeenCalledTimes(3);
+    expect(unlistenSpy).toHaveBeenCalledTimes(4);
   });
 });

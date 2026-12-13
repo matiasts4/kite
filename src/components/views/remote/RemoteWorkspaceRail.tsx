@@ -24,6 +24,7 @@ import type {
 } from '../../../lib/ipc/remote';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
+import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import {
   extractProviderModelOptions,
   getThreadChangedFilesCount,
@@ -43,6 +44,7 @@ export interface RemoteWorkspaceRailProps {
   liveRuns: RemoteLiveRunInfo[];
   pendingApprovals: RemotePendingApprovalInfo[];
   creatorOpen: boolean;
+  initialCreatorWorkspaceId?: string;
   onSetCreatorOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onSelectWorkspace: (id: string) => Promise<void>;
   onSetThreadFilter: (filter: RemoteThreadFilter) => Promise<void>;
@@ -64,6 +66,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
   liveRuns,
   pendingApprovals,
   creatorOpen,
+  initialCreatorWorkspaceId,
   onSetCreatorOpen,
   onSelectWorkspace,
   onSetThreadFilter,
@@ -88,6 +91,9 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
   useEffect(() => {
     if (!creatorOpen) return;
     setCreatorWorkspaceId((prev) => {
+      if (initialCreatorWorkspaceId && workspaces.some((w) => w.id === initialCreatorWorkspaceId)) {
+        return initialCreatorWorkspaceId;
+      }
       if (prev && workspaces.some((w) => w.id === prev)) return prev;
       if (selectedWorkspaceId !== 'all') return selectedWorkspaceId;
       return workspaces[0]?.id ?? '';
@@ -96,7 +102,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
       if (prev && agents.some((a) => a.id === prev)) return prev;
       return agents[0]?.id ?? '';
     });
-  }, [agents, creatorOpen, selectedWorkspaceId, workspaces]);
+  }, [agents, creatorOpen, initialCreatorWorkspaceId, selectedWorkspaceId, workspaces]);
 
   useEffect(() => {
     if (!creatorModel) return;
@@ -226,7 +232,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
         <div
           role="group"
           aria-label={t('threadsListTitle')}
-          className="remote-ws__rail-segmented"
+          className="ui-segmented remote-ws__rail-segmented"
         >
           <button
             type="button"
@@ -235,11 +241,12 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
             aria-pressed={threadFilter === 'all'}
             className={
               threadFilter === 'all'
-                ? 'remote-ws__rail-seg-btn is-active'
-                : 'remote-ws__rail-seg-btn'
+                ? 'ui-segmented__item remote-ws__rail-seg-btn is-active'
+                : 'ui-segmented__item remote-ws__rail-seg-btn'
             }
           >
-            {t('threadFilterAll')}
+            {threadFilter === 'all' && <SegmentedIndicator group="remote-rail-filter" />}
+            <span className="remote-ws__seg-content">{t('threadFilterAll')}</span>
           </button>
           <button
             type="button"
@@ -248,12 +255,15 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
             aria-pressed={threadFilter === 'agents'}
             className={
               threadFilter === 'agents'
-                ? 'remote-ws__rail-seg-btn is-active'
-                : 'remote-ws__rail-seg-btn'
+                ? 'ui-segmented__item remote-ws__rail-seg-btn is-active'
+                : 'ui-segmented__item remote-ws__rail-seg-btn'
             }
           >
-            <Bot size={12} strokeWidth={1.6} aria-hidden="true" />
-            <span>{t('threadFilterAgents')}</span>
+            {threadFilter === 'agents' && <SegmentedIndicator group="remote-rail-filter" />}
+            <span className="remote-ws__seg-content">
+              <Bot size={12} strokeWidth={1.6} aria-hidden="true" />
+              <span>{t('threadFilterAgents')}</span>
+            </span>
           </button>
         </div>
 

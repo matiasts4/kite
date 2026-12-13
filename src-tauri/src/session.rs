@@ -160,6 +160,7 @@ pub fn save_theme_preferences(preferences: Option<serde_json::Value>) -> serde_j
     if let Some(pref) = preferences {
         if let Ok(serialized) = serde_json::to_string(&pref) {
             app_state_set("themeCustomizations", &serialized);
+            crate::remote::gallery_sync::publish_desktop_appearance_changed();
             return serde_json::json!({ "ok": true });
         }
     }

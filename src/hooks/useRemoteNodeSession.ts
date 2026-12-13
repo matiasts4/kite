@@ -3,21 +3,33 @@ import {
   onRemoteNodeEvent,
   remoteNodeApprove,
   remoteNodeBootstrap,
+  remoteNodeCampaignAction,
   remoteNodeCancelThread,
   remoteNodeConfigureThread,
+  remoteNodeContextSummary,
   remoteNodeCreateThread,
   remoteNodeFileDiff,
+  remoteNodeListCampaigns,
+  remoteNodeListPlaybooks,
+  remoteNodeListSubagents,
   remoteNodeListThreads,
   remoteNodeLoadThread,
+  remoteNodeRunPlaybook,
   remoteNodeSendMessage,
+  remoteNodeStopSubagent,
   remoteNodeWorkspaceBranches,
   remoteNodeWorkspaceChanges,
   type RemoteAgentInfo,
   type RemoteApprovalDecision,
   type RemoteBootstrapPayload,
+  type RemoteCampaignInfo,
+  type RemoteContextSummaryResult,
   type RemoteLiveRunInfo,
   type RemoteNodeEventEnvelope,
   type RemotePendingApprovalInfo,
+  type RemotePlaybookInfo,
+  type RemotePlaybookRunInfo,
+  type RemoteSubagentListResult,
   type RemoteThreadDetail,
   type RemoteThreadSendResult,
   type RemoteThreadSummary,
@@ -76,12 +88,19 @@ export function useRemoteNodeSession(
   const [activeThread, setActiveThread] = useState<RemoteThreadDetail | null>(null);
   const [streamingDelta, setStreamingDelta] = useState<string>('');
   const [branchInfo, setBranchInfo] = useState<RemoteWorkspaceBranchesResult | null>(null);
+  const [changesUpstream, setChangesUpstream] = useState<{ ahead: number; behind: number } | null>(null);
   const [changes, setChanges] = useState<RemoteWorkspaceChangeEntry[]>([]);
   const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null);
   const [activeDiff, setActiveDiff] = useState<string | null>(null);
   const [diffBinary, setDiffBinary] = useState<boolean>(false);
   const [diffTruncated, setDiffTruncated] = useState<boolean>(false);
   const [diffLoading, setDiffLoading] = useState<boolean>(false);
+  const [contextSummary, setContextSummary] = useState<RemoteContextSummaryResult | null>(null);
+  const [subagentsSnapshot, setSubagentsSnapshot] = useState<RemoteSubagentListResult | null>(null);
+  const [playbooks, setPlaybooks] = useState<RemotePlaybookInfo[]>([]);
+  const [playbookRuns, setPlaybookRuns] = useState<RemotePlaybookRunInfo[]>([]);
+  const [campaigns, setCampaigns] = useState<RemoteCampaignInfo[]>([]);
+  const [overviewLoading, setOverviewLoading] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [threadLoading, setThreadLoading] = useState<boolean>(false);
   const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
@@ -98,6 +117,7 @@ export function useRemoteNodeSession(
   const listSeqRef = useRef<number>(0);
   const branchSeqRef = useRef<number>(0);
   const changesSeqRef = useRef<number>(0);
+  const overviewSeqRef = useRef<number>(0);
 
   const activeNodeIdRef = useRef<string | null>(trimmedNodeId);
   const selectedWorkspaceIdRef = useRef<string>(selectedWorkspaceId);
@@ -383,6 +403,7 @@ export function useRemoteNodeSession(
     listSeqRef.current += 1;
     branchSeqRef.current += 1;
     changesSeqRef.current += 1;
+    overviewSeqRef.current += 1;
     const epoch = sessionEpochRef.current;
 
     clearPendingRefresh();
@@ -402,12 +423,19 @@ export function useRemoteNodeSession(
       setActiveThread(null);
       setStreamingDelta('');
       setBranchInfo(null);
+      setChangesUpstream(null);
       setChanges([]);
       setSelectedDiffPath(null);
       setActiveDiff(null);
       setDiffBinary(false);
       setDiffTruncated(false);
       setDiffLoading(false);
+      setContextSummary(null);
+      setSubagentsSnapshot(null);
+      setPlaybooks([]);
+      setPlaybookRuns([]);
+      setCampaigns([]);
+      setOverviewLoading(false);
       setLoading(false);
       setThreadLoading(false);
       setLoadingOlder(false);
@@ -439,12 +467,19 @@ export function useRemoteNodeSession(
     setActiveThread(null);
     setStreamingDelta('');
     setBranchInfo(null);
+    setChangesUpstream(null);
     setChanges([]);
     setSelectedDiffPath(null);
     setActiveDiff(null);
     setDiffBinary(false);
     setDiffTruncated(false);
     setDiffLoading(false);
+    setContextSummary(null);
+    setSubagentsSnapshot(null);
+    setPlaybooks([]);
+    setPlaybookRuns([]);
+    setCampaigns([]);
+    setOverviewLoading(false);
     setThreadLoading(false);
     setLoadingOlder(false);
     setSending(false);
@@ -547,6 +582,7 @@ export function useRemoteNodeSession(
       diffLoadSeqRef.current += 1;
       setSelectedWorkspaceId(nextWorkspaceId);
       setBranchInfo(null);
+      setChangesUpstream(null);
       setChanges([]);
       setSelectedDiffPath(null);
       setActiveDiff(null);
@@ -915,6 +951,7 @@ export function useRemoteNodeSession(
 
         const normalized = normalizeWorkspaceChanges(result);
         setChanges(normalized);
+        setChangesUpstream(result.upstream ?? null);
         if (result.branch !== undefined) {
           setBranchInfo((prev) =>
             prev
@@ -995,6 +1032,152 @@ export function useRemoteNodeSession(
     []
   );
 
+  const loadOverview = useCallback(async (workspaceId?: string): Promise<void> => {
+    const targetNodeId = activeNodeIdRef.current;
+    if (!targetNodeId) return;
+    const epoch = sessionEpochRef.current;
+    const seq = ++overviewSeqRef.current;
+    const scopedWorkspaceId =
+      workspaceId?.trim() ||
+      (selectedWorkspaceIdRef.current !== 'all' ? selectedWorkspaceIdRef.current : undefined);
+
+    setOverviewLoading(true);
+    try {
+      const [ctxRes, subRes, pbRes, campRes] = await Promise.allSettled([
+        remoteNodeContextSummary(targetNodeId, scopedWorkspaceId),
+        remoteNodeListSubagents(targetNodeId, {
+          ...(scopedWorkspaceId ? { workspaceId: scopedWorkspaceId } : {}),
+          limit: 40,
+        }),
+        remoteNodeListPlaybooks(targetNodeId),
+        remoteNodeListCampaigns(targetNodeId),
+      ]);
+
+      if (
+        !mountedRef.current ||
+        sessionEpochRef.current !== epoch ||
+        overviewSeqRef.current !== seq
+      ) {
+        return;
+      }
+
+      if (ctxRes.status === 'fulfilled') {
+        setContextSummary(ctxRes.value ?? null);
+      } else {
+        console.warn('[useRemoteNodeSession] Optional context.summary unavailable:', ctxRes.reason);
+      }
+
+      if (subRes.status === 'fulfilled') {
+        setSubagentsSnapshot(subRes.value ?? null);
+      } else {
+        console.warn('[useRemoteNodeSession] Optional subagent.list unavailable:', subRes.reason);
+      }
+
+      if (pbRes.status === 'fulfilled') {
+        setPlaybooks(Array.isArray(pbRes.value?.playbooks) ? pbRes.value.playbooks : []);
+        setPlaybookRuns(Array.isArray(pbRes.value?.runs) ? pbRes.value.runs : []);
+      } else {
+        console.warn('[useRemoteNodeSession] Optional agent.playbooks.list unavailable:', pbRes.reason);
+      }
+
+      if (campRes.status === 'fulfilled') {
+        setCampaigns(Array.isArray(campRes.value?.campaigns) ? campRes.value.campaigns : []);
+      } else {
+        console.warn('[useRemoteNodeSession] Optional campaign.list unavailable:', campRes.reason);
+      }
+    } finally {
+      if (
+        mountedRef.current &&
+        sessionEpochRef.current === epoch &&
+        overviewSeqRef.current === seq
+      ) {
+        setOverviewLoading(false);
+      }
+    }
+  }, []);
+
+  const stopSubagent = useCallback(
+    async (threadId: string, subagentId: string): Promise<boolean> => {
+      const targetNodeId = activeNodeIdRef.current;
+      if (!targetNodeId || !threadId.trim() || !subagentId.trim()) return false;
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      try {
+        const res = await remoteNodeStopSubagent(targetNodeId, threadId, subagentId);
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return false;
+        if (!res.ok && res.error) {
+          setActionError(res.error);
+          return false;
+        }
+        void loadOverview();
+        return Boolean(res.ok);
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to stop remote subagent:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not stop remote subagent.'));
+        }
+        return false;
+      }
+    },
+    [loadOverview]
+  );
+
+  const runPlaybook = useCallback(
+    async (playbookId: string, workspaceId?: string): Promise<boolean> => {
+      const targetNodeId = activeNodeIdRef.current;
+      if (!targetNodeId || !playbookId.trim()) return false;
+      const epoch = sessionEpochRef.current;
+      const targetWs =
+        workspaceId?.trim() ||
+        (selectedWorkspaceIdRef.current !== 'all' ? selectedWorkspaceIdRef.current : undefined);
+      setActionError(null);
+      try {
+        const res = await remoteNodeRunPlaybook(targetNodeId, {
+          playbookId,
+          ...(targetWs ? { workspaceId: targetWs } : {}),
+        });
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return false;
+        void refreshListAndBootstrap(targetNodeId, epoch);
+        void loadOverview(targetWs);
+        return Boolean(res.ok);
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to run remote playbook:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not run remote playbook.'));
+        }
+        return false;
+      }
+    },
+    [loadOverview, refreshListAndBootstrap]
+  );
+
+  const controlCampaign = useCallback(
+    async (campaignId: string, action: 'start' | 'pause' | 'resume'): Promise<boolean> => {
+      const targetNodeId = activeNodeIdRef.current;
+      if (!targetNodeId || !campaignId.trim()) return false;
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      try {
+        const res = await remoteNodeCampaignAction(targetNodeId, action, campaignId);
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return false;
+        if (res.campaign) {
+          const updated = res.campaign;
+          setCampaigns((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+        } else {
+          void loadOverview();
+        }
+        return true;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to update remote campaign:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not update remote campaign.'));
+        }
+        return false;
+      }
+    },
+    [loadOverview]
+  );
+
   const clearError = useCallback(() => {
     setError(null);
     setActionError(null);
@@ -1013,12 +1196,19 @@ export function useRemoteNodeSession(
     activeThread,
     streamingDelta,
     branchInfo,
+    changesUpstream,
     changes,
     selectedDiffPath,
     activeDiff,
     diffBinary,
     diffTruncated,
     diffLoading,
+    contextSummary,
+    subagentsSnapshot,
+    playbooks,
+    playbookRuns,
+    campaigns,
+    overviewLoading,
     loading,
     threadLoading,
     loadingOlder,
@@ -1026,6 +1216,10 @@ export function useRemoteNodeSession(
     error,
     actionError,
     refresh,
+    loadOverview,
+    stopSubagent,
+    runPlaybook,
+    controlCampaign,
     selectWorkspace,
     setThreadFilter,
     selectThread,

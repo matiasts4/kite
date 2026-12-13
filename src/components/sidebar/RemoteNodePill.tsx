@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { motion } from 'motion/react';
 import {
   ArrowLeftRight,
+  LayoutGrid,
   Plug,
   RefreshCw,
   Server,
@@ -197,13 +199,16 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
   const totalLiveRuns = nodes.reduce((acc, n) => acc + (n.liveRunCount ?? 0), 0);
 
   const popoverElement = isOpen ? (
-    <div
+    <motion.div
       ref={popoverRef}
       role="dialog"
       aria-label={t('remoteNodesTitle')}
       data-testid="remote-node-popover"
       className="remote-node-pill__popover"
       style={popoverStyle}
+      initial={{ opacity: 0, y: 4, scale: 0.985 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
     >
       <div className="remote-node-pill__popover-head">
         <div className="remote-node-pill__popover-title-wrap">
@@ -315,14 +320,33 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                     </div>
                   )}
                   {node.pendingApprovalCount != null && (
-                    <div className="remote-node-pill__metric">
-                      <span className="remote-node-pill__metric-label">
-                        {t('remoteNodesApprovalsLabel')}
-                      </span>
-                      <strong className="remote-node-pill__metric-value">
-                        {node.pendingApprovalCount}
-                      </strong>
-                    </div>
+                    node.pendingApprovalCount > 0 ? (
+                      <button
+                        type="button"
+                        aria-label={t('remoteNodesOpenApprovalsAria', { name: node.name })}
+                        onClick={() => {
+                          setIsOpen(false);
+                          openRemoteWorkspace({ nodeId: node.id, tab: 'approvals' });
+                        }}
+                        className="remote-node-pill__metric remote-node-pill__metric--btn"
+                      >
+                        <span className="remote-node-pill__metric-label">
+                          {t('remoteNodesApprovalsLabel')}
+                        </span>
+                        <strong className="remote-node-pill__metric-value remote-node-pill__metric-value--amber">
+                          {node.pendingApprovalCount}
+                        </strong>
+                      </button>
+                    ) : (
+                      <div className="remote-node-pill__metric">
+                        <span className="remote-node-pill__metric-label">
+                          {t('remoteNodesApprovalsLabel')}
+                        </span>
+                        <strong className="remote-node-pill__metric-value">
+                          {node.pendingApprovalCount}
+                        </strong>
+                      </div>
+                    )
                   )}
                 </div>
               )}
@@ -340,7 +364,7 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                 </div>
               )}
 
-              <div className="remote-node-pill__actions">
+              <div className="remote-node-pill__primary-row">
                 <button
                   type="button"
                   aria-label={t('remoteNodesOpenWorkspaceAria', { name: node.name })}
@@ -350,10 +374,26 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                   }}
                   className="remote-node-pill__action-btn remote-node-pill__action-btn--primary"
                 >
-                  <Terminal size={11} aria-hidden="true" />
+                  <Terminal size={12} strokeWidth={1.7} aria-hidden="true" />
                   <span>{t('remoteNodesOpenWorkspaceBtn')}</span>
                 </button>
 
+                <button
+                  type="button"
+                  aria-label={t('remoteNodesOpenOverviewAria', { name: node.name })}
+                  title={t('remoteNodesOpenOverviewBtn')}
+                  onClick={() => {
+                    setIsOpen(false);
+                    openRemoteWorkspace({ nodeId: node.id, tab: 'overview' });
+                  }}
+                  className="remote-node-pill__action-btn remote-node-pill__action-btn--overview"
+                >
+                  <LayoutGrid size={12} strokeWidth={1.7} aria-hidden="true" />
+                  <span>{t('remoteNodesOpenOverviewBtn')}</span>
+                </button>
+              </div>
+
+              <div className="remote-node-pill__utility-row">
                 <button
                   type="button"
                   disabled={Boolean(busyNodeId)}
@@ -363,12 +403,12 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                       : t('remoteNodesConnectAria', { name: node.name })
                   }
                   onClick={() => void connect(node.id)}
-                  className="remote-node-pill__action-btn"
+                  className="remote-node-pill__util-btn"
                 >
                   {isConnected ? (
-                    <RefreshCw size={11} aria-hidden="true" />
+                    <RefreshCw size={11} strokeWidth={1.7} aria-hidden="true" />
                   ) : (
-                    <Plug size={11} aria-hidden="true" />
+                    <Plug size={11} strokeWidth={1.7} aria-hidden="true" />
                   )}
                   <span>
                     {isBusy && busyAction === 'connect'
@@ -379,15 +419,30 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                   </span>
                 </button>
 
+                <button
+                  type="button"
+                  disabled={Boolean(busyNodeId)}
+                  aria-label={t('remoteNodesSyncAria', { name: node.name })}
+                  onClick={() => void syncConfig(node.id, 'merge')}
+                  className="remote-node-pill__util-btn"
+                >
+                  <ArrowLeftRight size={11} strokeWidth={1.7} aria-hidden="true" />
+                  <span>
+                    {isBusy && busyAction === 'sync'
+                      ? t('remoteNodesSyncingBtn')
+                      : t('remoteNodesSyncBtn')}
+                  </span>
+                </button>
+
                 {canDisconnect && (
                   <button
                     type="button"
                     disabled={Boolean(busyNodeId)}
                     aria-label={t('remoteNodesDisconnectAria', { name: node.name })}
                     onClick={() => void disconnect(node.id)}
-                    className="remote-node-pill__action-btn"
+                    className="remote-node-pill__util-btn"
                   >
-                    <Unplug size={11} aria-hidden="true" />
+                    <Unplug size={11} strokeWidth={1.7} aria-hidden="true" />
                     <span>
                       {isBusy && busyAction === 'disconnect'
                         ? t('remoteNodesDisconnectingBtn')
@@ -395,21 +450,6 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                     </span>
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  disabled={Boolean(busyNodeId)}
-                  aria-label={t('remoteNodesSyncAria', { name: node.name })}
-                  onClick={() => void syncConfig(node.id, 'merge')}
-                  className="remote-node-pill__action-btn"
-                >
-                  <ArrowLeftRight size={11} aria-hidden="true" />
-                  <span>
-                    {isBusy && busyAction === 'sync'
-                      ? t('remoteNodesSyncingBtn')
-                      : t('remoteNodesSyncBtn')}
-                  </span>
-                </button>
               </div>
             </div>
           );
@@ -428,7 +468,7 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
         <Settings2 size={12} aria-hidden="true" />
         <span>{t('remoteNodesManageBtn')}</span>
       </button>
-    </div>
+    </motion.div>
   ) : null;
 
   return (

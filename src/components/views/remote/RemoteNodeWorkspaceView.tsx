@@ -16,6 +16,7 @@ import type { RemoteWorkspaceTab } from '../../../lib/remoteNodeNav';
 import { openSettingsTab } from '../../../lib/settingsNav';
 import { RemoteApprovalsPane } from './RemoteApprovalsPane';
 import { RemoteChangesPane } from './RemoteChangesPane';
+import { RemoteOverviewPane } from './RemoteOverviewPane';
 import { RemoteThreadPane } from './RemoteThreadPane';
 import { RemoteWorkspaceHeader } from './RemoteWorkspaceHeader';
 import { RemoteWorkspaceRail } from './RemoteWorkspaceRail';
@@ -59,6 +60,8 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
   const [activeNodeId, setActiveNodeId] = useState<string>(nodeId.trim());
   const [activeTab, setActiveTab] = useState<RemoteWorkspaceTab>(initialTab);
   const [creatorOpen, setCreatorOpen] = useState(false);
+  const [creatorWorkspaceSeed, setCreatorWorkspaceSeed] = useState<string | undefined>(undefined);
+  const [railCollapsed, setRailCollapsed] = useState(false);
 
   useEffect(() => {
     const trimmed = nodeId.trim();
@@ -124,10 +127,60 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
     }
   }, [activeTab, effectiveNodeId, session.selectedWorkspaceId, session.loadChanges]);
 
+  useEffect(() => {
+    if (activeTab === 'overview' && effectiveNodeId && session.loadOverview) {
+      void session.loadOverview(
+        session.selectedWorkspaceId !== 'all' ? session.selectedWorkspaceId : undefined
+      );
+    }
+  }, [activeTab, effectiveNodeId, session.selectedWorkspaceId, session.loadOverview]);
+
   const handleSelectNode = (nextId: string) => {
     setActiveNodeId(nextId);
     setCreatorOpen(false);
+    setCreatorWorkspaceSeed(undefined);
     onSelectNode?.(nextId);
+  };
+
+  const handleRefreshAll = async () => {
+    await session.refresh();
+    if (activeTab === 'overview' && session.loadOverview) {
+      await session.loadOverview(
+        session.selectedWorkspaceId !== 'all' ? session.selectedWorkspaceId : undefined
+      );
+    }
+  };
+
+  const handleOpenWorkspaceThreads = (workspaceId: string) => {
+    setActiveTab('thread');
+    void session.selectWorkspace(workspaceId);
+  };
+
+  const handleOpenWorkspaceChanges = (workspaceId: string) => {
+    setActiveTab('changes');
+    void session.selectWorkspace(workspaceId);
+  };
+
+  const handleNewThreadInWorkspace = (workspaceId: string) => {
+    setRailCollapsed(false);
+    setCreatorWorkspaceSeed(workspaceId);
+    setCreatorOpen(true);
+    setActiveTab('thread');
+  };
+
+  const handleStartAgentThread = async (agentId: string) => {
+    const targetWs =
+      session.selectedWorkspaceId !== 'all'
+        ? session.selectedWorkspaceId
+        : session.workspaces[0]?.id;
+    const created = await session.createThread({
+      kind: 'agent',
+      agentId,
+      ...(targetWs ? { workspaceId: targetWs } : {}),
+    });
+    if (created) {
+      setActiveTab('thread');
+    }
   };
 
   const handleReconnect = async () => {
@@ -151,6 +204,15 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
     setActiveTab('thread');
     void session.selectThread(threadId);
   };
+
+  const activeThreadWorkspaceName = useMemo(() => {
+    const wsId =
+      session.activeThread?.workspaceId ||
+      (session.selectedWorkspaceId !== 'all' ? session.selectedWorkspaceId : null);
+    if (!wsId) return null;
+    const found = session.workspaces.find((w) => w.id === wsId);
+    return found ? found.displayName || found.name : null;
+  }, [session.activeThread?.workspaceId, session.selectedWorkspaceId, session.workspaces]);
 
   if (nodes.length === 0 && !nodesLoading && !session.bootstrap && !session.loading) {
     return (
@@ -214,15 +276,19 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         activeNode={activeNode}
         activeStatus={activeStatus}
         currentBranch={currentBranch}
+        branchInfo={session.branchInfo}
+        changesUpstream={session.changesUpstream}
         activeTab={activeTab}
+        railCollapsed={railCollapsed}
         pendingApprovalsCount={session.pendingApprovals.length}
         changesCount={session.changes.length}
         isSyncBusy={isSyncBusy}
         sessionLoading={session.loading}
         onSelectNode={handleSelectNode}
         onSwitchTab={handleSwitchTab}
+        onToggleRail={() => setRailCollapsed((prev) => !prev)}
         onSyncConfig={handleSyncConfig}
-        onRefresh={session.refresh}
+        onRefresh={handleRefreshAll}
         onManageNodes={() => openSettingsTab('remote')}
         onClose={onClose}
         t={t}
@@ -330,31 +396,75 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
       )}
 
       <div className="remote-ws__body">
-        <RemoteWorkspaceRail
-          workspaces={session.workspaces}
-          agents={session.agents}
-          providerIds={providerIds}
-          providerModels={session.bootstrap?.providerModels}
-          selectedWorkspaceId={session.selectedWorkspaceId}
-          threadFilter={session.threadFilter}
-          threads={session.threads}
-          selectedThreadId={session.selectedThreadId}
-          liveRuns={session.liveRuns}
-          pendingApprovals={session.pendingApprovals}
-          creatorOpen={creatorOpen}
-          onSetCreatorOpen={setCreatorOpen}
-          onSelectWorkspace={session.selectWorkspace}
-          onSetThreadFilter={session.setThreadFilter}
-          onSelectThread={session.selectThread}
-          onCreateThread={session.createThread}
-          onThreadOpened={() => setActiveTab('thread')}
-          t={t}
-        />
+        {!railCollapsed && (
+          <RemoteWorkspaceRail
+            workspaces={session.workspaces}
+            agents={session.agents}
+            providerIds={providerIds}
+            providerModels={session.bootstrap?.providerModels}
+            selectedWorkspaceId={session.selectedWorkspaceId}
+            threadFilter={session.threadFilter}
+            threads={session.threads}
+            selectedThreadId={session.selectedThreadId}
+            liveRuns={session.liveRuns}
+            pendingApprovals={session.pendingApprovals}
+            creatorOpen={creatorOpen}
+            initialCreatorWorkspaceId={creatorWorkspaceSeed}
+            onSetCreatorOpen={setCreatorOpen}
+            onSelectWorkspace={session.selectWorkspace}
+            onSetThreadFilter={session.setThreadFilter}
+            onSelectThread={session.selectThread}
+            onCreateThread={session.createThread}
+            onThreadOpened={() => setActiveTab('thread')}
+            t={t}
+          />
+        )}
 
         <main className="remote-ws__main">
+          {activeTab === 'overview' && (
+            <RemoteOverviewPane
+              activeNode={activeNode}
+              activeStatus={activeStatus}
+              bootstrap={session.bootstrap}
+              workspaces={session.workspaces}
+              selectedWorkspaceId={session.selectedWorkspaceId}
+              branchInfo={session.branchInfo}
+              agents={session.agents}
+              threads={session.threads}
+              liveRuns={session.liveRuns}
+              pendingApprovals={session.pendingApprovals}
+              contextSummary={session.contextSummary}
+              subagentsSnapshot={session.subagentsSnapshot}
+              playbooks={session.playbooks}
+              campaigns={session.campaigns}
+              overviewLoading={session.overviewLoading}
+              onRefreshOverview={
+                session.loadOverview
+                  ? () =>
+                      session.loadOverview!(
+                        session.selectedWorkspaceId !== 'all'
+                          ? session.selectedWorkspaceId
+                          : undefined
+                      )
+                  : undefined
+              }
+              onOpenWorkspaceThreads={handleOpenWorkspaceThreads}
+              onOpenWorkspaceChanges={handleOpenWorkspaceChanges}
+              onNewThreadInWorkspace={handleNewThreadInWorkspace}
+              onOpenThread={handleOpenThreadFromApproval}
+              onOpenApprovals={() => setActiveTab('approvals')}
+              onStartAgentThread={(agentId) => void handleStartAgentThread(agentId)}
+              onStopSubagent={session.stopSubagent}
+              onRunPlaybook={session.runPlaybook}
+              onControlCampaign={session.controlCampaign}
+              t={t}
+            />
+          )}
+
           {activeTab === 'thread' && (
             <RemoteThreadPane
               activeThread={session.activeThread}
+              workspaceName={activeThreadWorkspaceName}
               liveRuns={session.liveRuns}
               pendingApprovals={session.pendingApprovals}
               providerModels={session.bootstrap?.providerModels}
@@ -368,6 +478,11 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               onResolveApproval={session.resolveApproval}
               onLoadEarlierMessages={session.loadEarlierMessages}
               onConfigureThread={session.configureThread}
+              onOpenOverview={() => setActiveTab('overview')}
+              onOpenNewThread={() => {
+                setRailCollapsed(false);
+                setCreatorOpen(true);
+              }}
               t={t}
             />
           )}
@@ -386,6 +501,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               workspaces={session.workspaces}
               selectedWorkspaceId={session.selectedWorkspaceId}
               branchInfo={session.branchInfo}
+              changesUpstream={session.changesUpstream}
               changes={session.changes}
               selectedDiffPath={session.selectedDiffPath}
               activeDiff={session.activeDiff}

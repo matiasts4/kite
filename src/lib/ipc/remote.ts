@@ -444,16 +444,115 @@ export interface RemotePendingApprovalInfo {
   approval: Record<string, unknown>;
 }
 
+export interface RemoteNodeEstopSnapshot {
+  active?: boolean;
+  reason?: string | null;
+  activatedAtUnixMs?: number | null;
+  activatedBy?: string | null;
+}
+
+export interface RemoteContextLedgerSnapshot {
+  totalRequests: number;
+  totalTokensSaved: number;
+  rawTokens: number;
+  compressedTokens: number;
+  savingsPercent: number;
+  cacheHits: number;
+  cacheHitRate: number;
+  estimatedUsdSaved: number;
+  activeCcrCount?: number;
+  activeToolCacheCount?: number;
+  sharedEntries?: number;
+  readRecords?: number;
+  savedTokens30d?: number;
+  proEquivalentPct?: number;
+  tier5xPct?: number;
+  tier20xPct?: number;
+}
+
+export interface RemoteContextSummaryResult {
+  workspaceId?: string | null;
+  pulse?: Record<string, unknown> | null;
+  ledger?: RemoteContextLedgerSnapshot | null;
+}
+
+export interface RemoteSubagentRunInfo {
+  subagentId?: string;
+  id?: string;
+  threadId?: string;
+  parentThreadId?: string;
+  threadTitle?: string;
+  workspaceId?: string;
+  role?: string;
+  typeName?: string;
+  status?: string;
+  provider?: string;
+  model?: string;
+  latestActivity?: string;
+  prompt?: string;
+  startedAtUnixMs?: number;
+  finishedAtUnixMs?: number;
+}
+
+export interface RemoteSubagentListResult {
+  runs: RemoteSubagentRunInfo[];
+  totalCount?: number;
+  activeCount?: number;
+  waitingCount?: number;
+  historyCount?: number;
+}
+
+export interface RemotePlaybookInfo {
+  id: string;
+  name: string;
+  description?: string;
+  stages?: Array<{ id?: string; title?: string; agentProfileId?: string }>;
+}
+
+export interface RemotePlaybookRunInfo {
+  runId: string;
+  playbookId: string;
+  playbookName?: string;
+  status: string;
+  startedAtUnixMs?: number;
+  finishedAtUnixMs?: number | null;
+  workspaceId?: string | null;
+}
+
+export interface RemotePlaybooksListResult {
+  playbooks: RemotePlaybookInfo[];
+  runs: RemotePlaybookRunInfo[];
+}
+
+export interface RemoteCampaignInfo {
+  id: string;
+  name: string;
+  goal?: string | null;
+  agentId?: string;
+  workspaceId?: string | null;
+  status: string;
+  currentStage?: string;
+  pauseReason?: string | null;
+  dryRun?: boolean;
+  updatedAtUnixMs?: number;
+}
+
+export interface RemoteCampaignListResult {
+  campaigns: RemoteCampaignInfo[];
+}
+
 export interface RemoteBootstrapPayload {
   protocol: string;
   locale?: string;
   hostName: string;
   appVersion: string;
+  candidateUrls?: string[];
   workspaces: RemoteWorkspaceInfo[];
   agents: RemoteAgentInfo[];
   providerModels?: Record<string, unknown[]>;
   liveRuns: RemoteLiveRunInfo[];
   pendingApprovals: RemotePendingApprovalInfo[];
+  estop?: RemoteNodeEstopSnapshot | null;
 }
 
 export interface RemoteThreadSummary {
@@ -798,6 +897,128 @@ export async function remoteNodeFileDiff(
     path: trimmedPath,
     ...(untracked !== undefined ? { untracked } : {}),
   });
+}
+
+/**
+ * Reads lightweight context-optimization ledger & workspace pulse from a remote node (`context.summary`).
+ */
+export async function remoteNodeContextSummary(
+  nodeId: string,
+  workspaceId?: string
+): Promise<RemoteContextSummaryResult> {
+  const trimmedWs = workspaceId?.trim();
+  return callRemoteNodeRpc<RemoteContextSummaryResult>(
+    nodeId,
+    'context.summary',
+    trimmedWs ? { workspaceId: trimmedWs } : {}
+  );
+}
+
+/**
+ * Lists live and recent subagent runs executing on a remote node (`subagent.list`).
+ */
+export async function remoteNodeListSubagents(
+  nodeId: string,
+  params?: { workspaceId?: string; threadId?: string; limit?: number }
+): Promise<RemoteSubagentListResult> {
+  return callRemoteNodeRpc<RemoteSubagentListResult>(nodeId, 'subagent.list', {
+    ...(params?.workspaceId ? { workspaceId: params.workspaceId } : {}),
+    ...(params?.threadId ? { threadId: params.threadId } : {}),
+    ...(typeof params?.limit === 'number' ? { limit: params.limit } : {}),
+  });
+}
+
+/**
+ * Stops a running subagent on a remote node (`subagent.stop`).
+ */
+export async function remoteNodeStopSubagent(
+  nodeId: string,
+  threadId: string,
+  subagentId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const trimmedThreadId = requireNonEmptyParam(threadId, 'threadId', 'remoteNodeStopSubagent');
+  const trimmedSubagentId = requireNonEmptyParam(
+    subagentId,
+    'subagentId',
+    'remoteNodeStopSubagent'
+  );
+  return callRemoteNodeRpc<{ ok: boolean; error?: string }>(nodeId, 'subagent.stop', {
+    threadId: trimmedThreadId,
+    subagentId: trimmedSubagentId,
+  });
+}
+
+/**
+ * Lists playbooks and recent playbook runs registered on a remote node (`agent.playbooks.list`).
+ */
+export async function remoteNodeListPlaybooks(
+  nodeId: string,
+  agentId?: string
+): Promise<RemotePlaybooksListResult> {
+  const trimmedAgent = agentId?.trim();
+  return callRemoteNodeRpc<RemotePlaybooksListResult>(
+    nodeId,
+    'agent.playbooks.list',
+    trimmedAgent ? { agentId: trimmedAgent } : {}
+  );
+}
+
+/**
+ * Launches a registered playbook on a remote node (`agent.playbooks.run`).
+ */
+export async function remoteNodeRunPlaybook(
+  nodeId: string,
+  params: { playbookId: string; workspaceId?: string; prompt?: string }
+): Promise<{ ok: boolean; run?: RemotePlaybookRunInfo | null }> {
+  const trimmedPlaybookId = requireNonEmptyParam(
+    params.playbookId,
+    'playbookId',
+    'remoteNodeRunPlaybook'
+  );
+  return callRemoteNodeRpc<{ ok: boolean; run?: RemotePlaybookRunInfo | null }>(
+    nodeId,
+    'agent.playbooks.run',
+    {
+      playbookId: trimmedPlaybookId,
+      ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
+      ...(params.prompt ? { prompt: params.prompt } : {}),
+    }
+  );
+}
+
+/**
+ * Lists evolution campaigns stored on a remote node (`campaign.list`).
+ */
+export async function remoteNodeListCampaigns(
+  nodeId: string,
+  agentId?: string
+): Promise<RemoteCampaignListResult> {
+  const trimmedAgent = agentId?.trim();
+  return callRemoteNodeRpc<RemoteCampaignListResult>(
+    nodeId,
+    'campaign.list',
+    trimmedAgent ? { agentId: trimmedAgent } : {}
+  );
+}
+
+/**
+ * Starts, pauses, or resumes an evolution campaign on a remote node (`campaign.{start,pause,resume}`).
+ */
+export async function remoteNodeCampaignAction(
+  nodeId: string,
+  action: 'start' | 'pause' | 'resume',
+  campaignId: string
+): Promise<{ campaign?: RemoteCampaignInfo }> {
+  const trimmedCampaignId = requireNonEmptyParam(
+    campaignId,
+    'campaignId',
+    'remoteNodeCampaignAction'
+  );
+  return callRemoteNodeRpc<{ campaign?: RemoteCampaignInfo }>(
+    nodeId,
+    `campaign.${action}`,
+    { campaignId: trimmedCampaignId }
+  );
 }
 
 /**

@@ -1,6 +1,14 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { applyAppLocaleFromRemote, isAppLocale } from '../i18n/core';
 import { isTauriEnvironment } from '../ipc/core';
+import { writeStoredPackPixelPreset } from '../pack/packPixelPack';
+import { writeStoredPixelFxBudget } from '../pixelfx/pixelFxPrefs';
+import {
+  applyThemeCustomizationsToDocument,
+  readThemeCustomizations,
+  sanitizeThemeCustomizations,
+  writeThemeCustomizations,
+} from '../themeCustomizations';
 import {
   publishRemoteProactiveEvent,
   replyRemoteArgosTurn,
@@ -22,6 +30,7 @@ import {
 
 export const REMOTE_ARGOS_TURN_REQUEST_EVENT = 'remote:argos-turn-request';
 export const REMOTE_LOCALE_CHANGED_EVENT = 'remote:locale-changed';
+export const REMOTE_APPEARANCE_CHANGED_EVENT = 'remote:appearance-changed';
 export const REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT = 'remote:proactive-resolve-request';
 export const DEFAULT_ARGOS_BRIDGE_TIMEOUT_MS = 42_000;
 
@@ -81,6 +90,16 @@ export interface ArgosRemoteBridgeDeps {
 
 export interface RemoteLocaleChangedEvent {
   locale?: unknown;
+}
+
+export interface RemoteAppearanceChangedEvent {
+  appearanceMode?: unknown;
+  darkThemeId?: unknown;
+  lightThemeId?: unknown;
+  wallpaperId?: unknown;
+  translucentGlass?: unknown;
+  pixelPreset?: unknown;
+  pixelFxBudget?: unknown;
 }
 
 export interface RemoteProactiveResolveRequestEvent {
@@ -295,6 +314,63 @@ export function handleRemoteLocaleChangedEvent(payload: RemoteLocaleChangedEvent
 }
 
 /**
+ * Applies appearance preferences pushed from mobile (`remote:appearance-changed`)
+ * locally on Desktop without echoing `save_theme_preferences` back to Rust.
+ */
+export function handleRemoteAppearanceChangedEvent(payload: RemoteAppearanceChangedEvent): void {
+  if (!payload || typeof payload !== 'object') return;
+  const current = readThemeCustomizations();
+  const nextRaw = {
+    ...current,
+    ...(payload.appearanceMode === 'dark' ||
+    payload.appearanceMode === 'light' ||
+    payload.appearanceMode === 'system'
+      ? { appearanceMode: payload.appearanceMode }
+      : {}),
+    ...(typeof payload.darkThemeId === 'string' && payload.darkThemeId.trim()
+      ? { darkThemeId: payload.darkThemeId.trim() }
+      : {}),
+    ...(typeof payload.lightThemeId === 'string' && payload.lightThemeId.trim()
+      ? { lightThemeId: payload.lightThemeId.trim() }
+      : {}),
+    backdrop: {
+      ...current.backdrop,
+      ...(typeof payload.wallpaperId === 'string' && payload.wallpaperId.trim()
+        ? { preset: payload.wallpaperId.trim() }
+        : {}),
+    },
+    surface: {
+      ...current.surface,
+      ...(typeof payload.translucentGlass === 'boolean'
+        ? { translucent: payload.translucentGlass }
+        : {}),
+    },
+  };
+  const sanitized = sanitizeThemeCustomizations(nextRaw);
+  writeThemeCustomizations(sanitized);
+  const applied = applyThemeCustomizationsToDocument(sanitized);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('kite:theme-changed', {
+        detail: {
+          theme: applied.resolvedMode,
+          palette: applied.activePalette,
+          appearanceMode: sanitized.appearanceMode,
+          customizations: sanitized,
+          source: 'remote',
+        },
+      })
+    );
+  }
+  if (typeof payload.pixelPreset === 'string' && payload.pixelPreset.trim()) {
+    writeStoredPackPixelPreset(payload.pixelPreset.trim());
+  }
+  if (typeof payload.pixelFxBudget === 'string' && payload.pixelFxBudget.trim()) {
+    writeStoredPixelFxBudget(payload.pixelFxBudget.trim());
+  }
+}
+
+/**
  * Processes one `remote:proactive-resolve-request` event via `executeResolveProactiveAction`
  * and sends the receipt back to Rust.
  */
@@ -418,6 +494,10 @@ export function initArgosRemoteBridge(deps: ArgosRemoteBridgeDeps = {}): () => v
 
   attachListener<RemoteLocaleChangedEvent>(REMOTE_LOCALE_CHANGED_EVENT, (payload) => {
     handleRemoteLocaleChangedEvent(payload);
+  });
+
+  attachListener<RemoteAppearanceChangedEvent>(REMOTE_APPEARANCE_CHANGED_EVENT, (payload) => {
+    handleRemoteAppearanceChangedEvent(payload);
   });
 
   attachListener<RemoteProactiveResolveRequestEvent>(

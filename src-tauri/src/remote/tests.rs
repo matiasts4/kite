@@ -5021,3 +5021,183 @@ fn agent_suggestions_dismiss_all_rpc_clears_pending() {
         assert_eq!(res["pendingCount"], json!(0));
     });
 }
+
+#[tokio::test]
+async fn kite_remote_v3_appearance_sync_and_capabilities_bootstrap() {
+    let ctx = make_rpc_test_ctx();
+    let mut rx = ctx.events.subscribe_events();
+
+    let boot = crate::remote::rpc::dispatch_method(&ctx, "system.bootstrap", json!({}))
+        .await
+        .expect("system.bootstrap");
+    assert_eq!(boot["protocolVersion"], json!(3));
+    let caps: Vec<&str> = boot["capabilities"]
+        .as_array()
+        .expect("capabilities array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(caps.contains(&"argosChief"));
+    assert!(caps.contains(&"remoteNodes"));
+    assert!(caps.contains(&"appearanceSync"));
+    assert!(caps.contains(&"marketplace"));
+    assert!(caps.contains(&"actionLedgerUndo"));
+    assert!(boot["appearance"].is_object());
+
+    // Invalid appearanceMode rejected cleanly
+    let bad = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "system.appearance.set",
+        json!({ "appearanceMode": "neon" }),
+    )
+    .await;
+    assert!(bad.is_err());
+
+    // Valid patch persists and publishes system.appearance_changed
+    let set_res = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "system.appearance.set",
+        json!({
+            "appearanceMode": "light",
+            "darkThemeId": "tokyo-night",
+            "lightThemeId": "kite-light",
+            "wallpaperId": "aurora-mesh",
+            "translucentGlass": false,
+            "pixelPreset": "prowl",
+            "pixelFxBudget": "eco"
+        }),
+    )
+    .await
+    .expect("system.appearance.set");
+    assert_eq!(set_res["ok"], json!(true));
+    assert_eq!(set_res["appearance"]["appearanceMode"], json!("light"));
+    assert_eq!(set_res["appearance"]["darkThemeId"], json!("tokyo-night"));
+    assert_eq!(set_res["appearance"]["wallpaperId"], json!("aurora-mesh"));
+    assert_eq!(set_res["appearance"]["translucentGlass"], json!(false));
+    assert_eq!(set_res["appearance"]["pixelPreset"], json!("prowl"));
+    assert_eq!(set_res["appearance"]["pixelFxBudget"], json!("eco"));
+
+    let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("appearance event timeout")
+        .expect("appearance event");
+    assert_eq!(ev.event, "system.appearance_changed");
+    assert_eq!(ev.payload["source"], json!("remote"));
+    assert_eq!(ev.payload["appearance"]["pixelPreset"], json!("prowl"));
+
+    let got = crate::remote::rpc::dispatch_method(&ctx, "system.appearance.get", json!({}))
+        .await
+        .expect("system.appearance.get");
+    assert_eq!(got["appearance"]["wallpaperId"], json!("aurora-mesh"));
+}
+
+#[tokio::test]
+async fn kite_remote_v3_action_ledger_remote_nodes_and_marketplace_http() {
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_dev, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
+        .unwrap();
+
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+        .await
+        .expect("authorized WS");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    // 1. thread.action_ledger returns empty list for unknown thread cleanly
+    let ledger = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "v3-ledger",
+        "thread.action_ledger",
+        json!({ "threadId": "nonexistent-thread-v3" }),
+    )
+    .await;
+    assert_eq!(ledger["ok"], json!(true));
+    assert_eq!(ledger["result"]["entries"], json!([]));
+
+    // 2. remote_nodes.list returns redacted nodes array (no secrets)
+    let nodes = ws_rpc_call(&mut ws_tx, &mut ws_rx, "v3-nodes", "remote_nodes.list", json!({})).await;
+    assert_eq!(nodes["ok"], json!(true));
+    assert!(nodes["result"]["nodes"].is_array());
+    let serialized_nodes = nodes["result"].to_string();
+    assert!(!serialized_nodes.contains("deviceToken"));
+
+    // 3. remote_nodes.sync_config rejects invalid direction
+    let bad_sync = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "v3-sync-bad",
+        "remote_nodes.sync_config",
+        json!({ "nodeId": "node-1", "direction": "drop_table" }),
+    )
+    .await;
+    assert_eq!(bad_sync["ok"], json!(false));
+    assert_eq!(bad_sync["error"]["code"], json!("invalid_params"));
+
+    // 4. marketplace.characters.catalog & marketplace.wallpapers.catalog work over WS
+    let char_cat = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "v3-chars",
+        "marketplace.characters.catalog",
+        json!({}),
+    )
+    .await;
+    assert_eq!(char_cat["ok"], json!(true), "char_cat={char_cat}");
+    assert_eq!(char_cat["result"]["builtIn"].as_array().unwrap().len(), 2);
+
+    let wp_cat = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "v3-wps",
+        "marketplace.wallpapers.catalog",
+        json!({}),
+    )
+    .await;
+    assert_eq!(wp_cat["ok"], json!(true), "wp_cat={wp_cat}");
+    assert!(wp_cat["result"]["catalog"]["entries"].is_array());
+
+    // 5. HTTP /api/v1/marketplace/* enforces auth, rejects path traversal, and serves built-in sprite PNG
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    let unauth = client
+        .get(format!("{base}/api/v1/marketplace/characters/sprite?id=pack&file=coordinator-working.png"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let traversal = client
+        .get(format!("{base}/api/v1/marketplace/characters/sprite?id=pack&file=..%2F..%2Fsecret.png"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(traversal.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let bad_wp = client
+        .get(format!("{base}/api/v1/marketplace/wallpapers/preview?id=..%2Fetc"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_wp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let builtin_sprite = client
+        .get(format!("{base}/api/v1/marketplace/characters/sprite?id=pack&file=coordinator-working.png"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(builtin_sprite.status(), reqwest::StatusCode::OK);
+    assert_eq!(builtin_sprite.headers().get("content-type").unwrap(), "image/png");
+    assert_eq!(builtin_sprite.headers().get("x-content-type-options").unwrap(), "nosniff");
+    let png_bytes = builtin_sprite.bytes().await.unwrap();
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // 6. Preview proxy reserves /api/v1/marketplace
+    assert!(super::preview_proxy::is_reserved_control_path("/api/v1/marketplace/characters/sprite"));
+}

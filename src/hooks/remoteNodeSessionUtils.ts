@@ -2,8 +2,13 @@ import type {
   RemoteAgentInfo,
   RemoteApprovalDecision,
   RemoteBootstrapPayload,
+  RemoteCampaignInfo,
+  RemoteContextSummaryResult,
   RemoteLiveRunInfo,
   RemotePendingApprovalInfo,
+  RemotePlaybookInfo,
+  RemotePlaybookRunInfo,
+  RemoteSubagentListResult,
   RemoteThreadDetail,
   RemoteThreadSendResult,
   RemoteThreadSummary,
@@ -43,12 +48,19 @@ export interface UseRemoteNodeSessionResult {
   activeThread: RemoteThreadDetail | null;
   streamingDelta: string;
   branchInfo: RemoteWorkspaceBranchesResult | null;
+  changesUpstream?: { ahead: number; behind: number } | null;
   changes: RemoteWorkspaceChangeEntry[];
   selectedDiffPath: string | null;
   activeDiff: string | null;
   diffBinary: boolean;
   diffTruncated: boolean;
   diffLoading: boolean;
+  contextSummary?: RemoteContextSummaryResult | null;
+  subagentsSnapshot?: RemoteSubagentListResult | null;
+  playbooks?: RemotePlaybookInfo[];
+  playbookRuns?: RemotePlaybookRunInfo[];
+  campaigns?: RemoteCampaignInfo[];
+  overviewLoading?: boolean;
   loading: boolean;
   threadLoading: boolean;
   loadingOlder: boolean;
@@ -56,6 +68,10 @@ export interface UseRemoteNodeSessionResult {
   error: string | null;
   actionError: string | null;
   refresh: () => Promise<void>;
+  loadOverview?: (workspaceId?: string) => Promise<void>;
+  stopSubagent?: (threadId: string, subagentId: string) => Promise<boolean>;
+  runPlaybook?: (playbookId: string, workspaceId?: string) => Promise<boolean>;
+  controlCampaign?: (campaignId: string, action: 'start' | 'pause' | 'resume') => Promise<boolean>;
   selectWorkspace: (id: string) => Promise<void>;
   setThreadFilter: (filter: RemoteThreadFilter) => Promise<void>;
   selectThread: (threadId: string) => Promise<void>;

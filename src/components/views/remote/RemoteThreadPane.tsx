@@ -5,8 +5,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Folder,
   History,
+  LayoutGrid,
   MessageSquare,
+  Plus,
   Square,
 } from 'lucide-react';
 import type {
@@ -34,6 +37,7 @@ import {
 
 export interface RemoteThreadPaneProps {
   activeThread: RemoteThreadDetail | null;
+  workspaceName?: string | null;
   liveRuns: RemoteLiveRunInfo[];
   pendingApprovals: RemotePendingApprovalInfo[];
   providerModels?: Record<string, unknown[]>;
@@ -55,6 +59,8 @@ export interface RemoteThreadPaneProps {
     model?: string;
     mode?: string;
   }) => Promise<unknown>;
+  onOpenOverview?: () => void;
+  onOpenNewThread?: () => void;
   t: TranslateFn;
 }
 
@@ -125,6 +131,7 @@ const RemoteReasoningRow: React.FC<{
 
 export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   activeThread,
+  workspaceName,
   pendingApprovals,
   providerModels,
   streamingDelta,
@@ -137,6 +144,8 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   onResolveApproval,
   onLoadEarlierMessages,
   onConfigureThread,
+  onOpenOverview,
+  onOpenNewThread,
   t,
 }) => {
   const [draft, setDraft] = useState('');
@@ -335,6 +344,32 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
         <div className="remote-ws__empty-desc">
           {t('threadEmptySelectionDesc')}
         </div>
+        {(onOpenNewThread || onOpenOverview) && (
+          <div className="remote-ws__empty-actions">
+            {onOpenNewThread && (
+              <button
+                type="button"
+                onClick={onOpenNewThread}
+                data-testid="remote-thread-empty-new-btn"
+                className="remote-ws__btn remote-ws__btn--tactile"
+              >
+                <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{t('threadEmptyStartNew')}</span>
+              </button>
+            )}
+            {onOpenOverview && (
+              <button
+                type="button"
+                onClick={onOpenOverview}
+                data-testid="remote-thread-empty-overview-btn"
+                className="remote-ws__btn"
+              >
+                <LayoutGrid size={13} strokeWidth={1.6} aria-hidden="true" />
+                <span>{t('threadEmptyOpenOverview')}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -351,19 +386,20 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
     <div data-testid="remote-thread-pane" className="remote-ws__pane">
       <div className="remote-ws__thread-bar">
         <div className="remote-ws__thread-bar-lead">
+          {workspaceName && (
+            <>
+              <span className="remote-ws__thread-ws-crumb">
+                <Folder size={12} strokeWidth={1.6} aria-hidden="true" />
+                <span className="remote-ws__truncate">{workspaceName}</span>
+              </span>
+              <span className="remote-ws__thread-crumb-sep" aria-hidden="true">/</span>
+            </>
+          )}
           <span className="remote-ws__thread-bar-title">
             {activeThread.title || activeThread.id}
           </span>
         </div>
         <div className="remote-ws__thread-bar-trail">
-          {(activeThread.provider || activeThread.model) && (
-            <span className="remote-ws__thread-model-meta">
-              {activeThread.provider && (
-                <BrandLogo engine={activeThread.provider} size={13} />
-              )}
-              <span className="remote-ws__truncate">{activeModelLabel}</span>
-            </span>
-          )}
           {isRunning && (
             <span
               data-testid="remote-thread-live-badge"

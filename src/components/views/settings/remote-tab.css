@@ -168,7 +168,7 @@
   padding: var(--space-2) var(--space-3);
   border-radius: var(--control-radius);
   border: 1px solid var(--vl-stroke);
-  background: var(--vl-surface-canvas);
+  background: var(--glass-field-bg, var(--vl-surface-canvas));
   flex-wrap: wrap;
 }
 
@@ -218,7 +218,7 @@
   padding: var(--space-1) var(--space-2);
   border-radius: var(--control-radius);
   border: 1px solid var(--vl-stroke);
-  background: var(--vl-surface-canvas);
+  background: var(--glass-field-bg, var(--vl-surface-canvas));
   min-width: 0;
 }
 
@@ -263,7 +263,7 @@
   padding: var(--space-2) var(--space-3);
   border-radius: var(--control-radius);
   border: 1px solid var(--vl-stroke);
-  background: var(--vl-surface-canvas);
+  background: var(--glass-field-bg, var(--vl-surface-canvas));
 }
 
 .remote-tab__callout[data-tone='warning'] {
@@ -401,6 +401,100 @@
   flex-wrap: wrap;
 }
 
+.remote-tab__node-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius, 9999px);
+  flex: none;
+  background: var(--text-faint, var(--text-secondary));
+}
+
+.remote-tab__node-dot[data-status='connected'] {
+  background: var(--status-running);
+}
+
+.remote-tab__node-dot[data-status='connecting'],
+.remote-tab__node-dot[data-status='reconnecting'] {
+  background: var(--warning-text);
+}
+
+.remote-tab__node-dot[data-status='error'] {
+  background: var(--status-failed);
+}
+
+.remote-tab__latency-mono {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 11.5px);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-secondary);
+}
+
+.remote-tab__node-subtitle {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 11.5px);
+}
+
+.remote-tab__nodes-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: var(--text-badge, 11px);
+  color: var(--text-secondary);
+}
+
+.remote-tab__nodes-divider::before,
+.remote-tab__nodes-divider::after {
+  content: '';
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--separator);
+}
+
+.remote-tab__sync-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke);
+  background: var(--control-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+  overflow: hidden;
+}
+
+.remote-tab__sync-btn {
+  height: var(--control-row, 28px);
+  padding: 0 10px;
+  border: 0;
+  border-right: 1px solid var(--separator);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.remote-tab__sync-btn:last-child {
+  border-right: 0;
+}
+
+.remote-tab__sync-btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.remote-tab__sync-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.remote-tab__sync-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -2px;
+}
+
 .remote-tab__nodes-metrics-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -415,10 +509,15 @@
 }
 
 .remote-tab__nodes-metric-value {
-  font-size: var(--text-caption, 12px);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-row, 13px);
   font-weight: var(--weight-semibold, 600);
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
+}
+
+.remote-tab__nodes-metric-value--amber {
+  color: var(--warning-text);
 }
 
 .remote-tab__nodes-sync-head {
@@ -449,4 +548,8 @@
   .remote-tab__nodes-card-actions {
     justify-content: flex-start;
   }
+}
+
+html[data-theme='light'] .remote-tab__nodes-metric-value--amber {
+  color: color-mix(in srgb, var(--warning-text) 82%, var(--text-primary));
 }

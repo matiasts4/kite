@@ -723,25 +723,22 @@ pub(crate) fn build_learning_review_prompt_with_env_facts(
     lines.join("\n")
 }
 
-fn emit_learning_review_finished(
+pub(crate) fn emit_learning_review_finished(
     agent_id: &str,
     thread_id: &str,
     review_thread_id: Option<&str>,
     reason: Option<&str>,
     ok: bool,
 ) {
-    if let Some(app) = crate::get_app_handle() {
-        use tauri::Emitter;
-        let _ = app.emit(
-            REVIEW_FINISHED_EVENT,
-            json!({
-                "agentId": agent_id,
-                "threadId": thread_id,
-                "reviewThreadId": review_thread_id,
-                "reason": reason,
-                "ok": ok,
-            }),
-        );
+    let payload = json!({
+        "agentId": agent_id,
+        "threadId": thread_id,
+        "reviewThreadId": review_thread_id,
+        "reason": reason,
+        "ok": ok,
+    });
+    if !crate::host_events::emit_gui_event(REVIEW_FINISHED_EVENT, &payload) {
+        crate::remote::publish_remote_event("agent_learning_review_finished", payload);
     }
 }
 

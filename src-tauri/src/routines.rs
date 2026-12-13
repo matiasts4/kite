@@ -1920,7 +1920,8 @@ fn evaluate_routine_precheck(
         };
     }
 
-    if effective_routine_mode(routine) == "look_around" {
+    let routine_mode = effective_routine_mode(routine);
+    if routine_mode == "look_around" || (routine_mode == "safe_background" && preset.is_none()) {
         let mind_root = crate::agent_mind::agents_root();
         let fp = compute_pending_items_watermark_at(&mind_root, agent_id, cwd.as_deref());
         let prev_fp = routine
@@ -7452,7 +7453,7 @@ mod tests {
         assert_eq!(effective_permission_mode(&look_around_routine), "fullAccess");
         let compiled = compile_routine_prompt("agent-nonexistent-test", &look_around_routine);
         assert!(compiled.contains("Sweep codebase"));
-        assert!(compiled.contains("[Look-Around Mode (Read-Only)]"));
+        assert!(compiled.contains("[Act-First Look-Around & Worktree Inspection]"));
 
         let ws = std::env::temp_dir().join(format!(
             "kite_routine_odd_test_{}",

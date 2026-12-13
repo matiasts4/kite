@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const AGENT_CONTRACT_VERSION: u32 = 7;
+pub const AGENT_CONTRACT_VERSION: u32 = 8;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -4240,7 +4240,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 7);
+        assert_eq!(AGENT_CONTRACT_VERSION, 8);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -4385,7 +4385,7 @@ mod tests {
 
     #[test]
     fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 7);
+        assert_eq!(AGENT_CONTRACT_VERSION, 8);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -4858,7 +4858,7 @@ mod tests {
     fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 7);
+        assert_eq!(AGENT_CONTRACT_VERSION, 8);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));

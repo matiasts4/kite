@@ -152,10 +152,6 @@ pub fn resume_estop_inner() -> EstopStatus {
         }
     }
     emit_estop_changed(&next);
-    crate::remote::client::notify_desktop_estop_activated(
-        next.reason.clone(),
-        next.activated_by.clone(),
-    );
     next
 }
 

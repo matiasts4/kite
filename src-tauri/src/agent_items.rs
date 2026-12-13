@@ -348,16 +348,13 @@ fn extract_agent_id(req: &Value) -> Result<String, String> {
     validate_agent_id(raw)
 }
 
-fn emit_agent_items_changed(agent_id: &str, summary: &AgentItemsRailSummary) {
-    if let Some(app) = crate::get_app_handle() {
-        use tauri::Emitter;
-        let _ = app.emit(
-            "kite:agent-items-changed",
-            json!({
-                "agentId": agent_id,
-                "summary": summary,
-            }),
-        );
+pub(crate) fn emit_agent_items_changed(agent_id: &str, summary: &AgentItemsRailSummary) {
+    let payload = json!({
+        "agentId": agent_id,
+        "summary": summary,
+    });
+    if !crate::host_events::emit_gui_event("kite:agent-items-changed", &payload) {
+        crate::remote::publish_remote_event("agent.items_updated", payload);
     }
 }
 

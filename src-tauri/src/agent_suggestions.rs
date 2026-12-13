@@ -624,16 +624,13 @@ fn extract_suggestion_id(req: &Value) -> Result<String, String> {
         .ok_or_else(|| "suggestionId is required.".to_string())
 }
 
-fn emit_agent_suggestions_changed(agent_id: &str, pending_count: usize) {
-    if let Some(app) = crate::get_app_handle() {
-        use tauri::Emitter;
-        let _ = app.emit(
-            "kite:agent-suggestions-changed",
-            json!({
-                "agentId": agent_id,
-                "pendingCount": pending_count,
-            }),
-        );
+pub(crate) fn emit_agent_suggestions_changed(agent_id: &str, pending_count: usize) {
+    let payload = json!({
+        "agentId": agent_id,
+        "pendingCount": pending_count,
+    });
+    if !crate::host_events::emit_gui_event("kite:agent-suggestions-changed", &payload) {
+        crate::remote::publish_remote_event("agent.suggestions_updated", payload);
     }
 }
 

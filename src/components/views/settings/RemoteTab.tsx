@@ -1460,6 +1460,9 @@ export const RemoteTab: React.FC = () => {
                         onChange={(e) => setNodePairingUriInput(e.target.value)}
                       />
                     </div>
+                    <div className="remote-tab__nodes-divider" role="separator">
+                      <span>{t('remoteNodesManualDivider')}</span>
+                    </div>
                     <div className="remote-tab__nodes-field">
                       <label htmlFor="remote-node-base-url" className="remote-tab__urls-title">
                         {t('remoteNodesBaseUrlLabel')}
@@ -1605,17 +1608,22 @@ export const RemoteTab: React.FC = () => {
                   <div className="remote-tab__nodes-card-top">
                     <div className="settings-row__copy">
                       <h3 className="settings-row__title remote-tab__device-title">
+                        <span
+                          aria-hidden="true"
+                          data-status={node.status}
+                          className="remote-tab__node-dot"
+                        />
                         <span>{node.name}</span>
                         <span className="settings-badge" data-tone={badge.tone}>
                           {badge.label}
                         </span>
                         {isNodeConnected && latencyMs != null && (
-                          <span className="settings-badge" data-tone="accent">
+                          <span className="remote-tab__latency-mono">
                             {t('remoteNodesLatencyBadge', { ms: latencyMs })}
                           </span>
                         )}
                       </h3>
-                      <p>{subtitle}</p>
+                      <p className="remote-tab__node-subtitle">{subtitle}</p>
                       {node.lastSyncedAtUnixMs != null && (
                         <p className="remote-tab__hint">
                           {t('remoteNodesLastSynced', {
@@ -1628,7 +1636,7 @@ export const RemoteTab: React.FC = () => {
                     <div className="remote-tab__nodes-card-actions">
                       <button
                         type="button"
-                        className="secondary-button remote-tab__btn"
+                        className="primary-button remote-tab__btn"
                         aria-label={t('remoteNodesOpenWorkspaceAria', { name: node.name })}
                         onClick={() => openRemoteWorkspace({ nodeId: node.id })}
                       >
@@ -1703,39 +1711,41 @@ export const RemoteTab: React.FC = () => {
 
                     <div className="remote-tab__nodes-sync-bar">
                       <span className="remote-tab__urls-title">{t('remoteNodesSyncConfigTitle')}</span>
-                      <button
-                        type="button"
-                        className="secondary-button remote-tab__copy-btn"
-                        disabled={Boolean(nodeBusyId)}
-                        aria-label={t('remoteNodesSyncMergeAria', { name: node.name })}
-                        onClick={() => void handleSyncRemoteNodeConfig(node.id, 'merge')}
-                      >
-                        {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'merge'
-                          ? t('remoteNodesSyncingBtn')
-                          : t('remoteNodesSyncMergeBtn')}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button remote-tab__copy-btn"
-                        disabled={Boolean(nodeBusyId)}
-                        aria-label={t('remoteNodesSyncPushAria', { name: node.name })}
-                        onClick={() => void handleSyncRemoteNodeConfig(node.id, 'push')}
-                      >
-                        {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'push'
-                          ? t('remoteNodesSyncingBtn')
-                          : t('remoteNodesSyncPushBtn')}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button remote-tab__copy-btn"
-                        disabled={Boolean(nodeBusyId)}
-                        aria-label={t('remoteNodesSyncPullAria', { name: node.name })}
-                        onClick={() => void handleSyncRemoteNodeConfig(node.id, 'pull')}
-                      >
-                        {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'pull'
-                          ? t('remoteNodesSyncingBtn')
-                          : t('remoteNodesSyncPullBtn')}
-                      </button>
+                      <div className="remote-tab__sync-group">
+                        <button
+                          type="button"
+                          className="remote-tab__sync-btn"
+                          disabled={Boolean(nodeBusyId)}
+                          aria-label={t('remoteNodesSyncMergeAria', { name: node.name })}
+                          onClick={() => void handleSyncRemoteNodeConfig(node.id, 'merge')}
+                        >
+                          {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'merge'
+                            ? t('remoteNodesSyncingBtn')
+                            : t('remoteNodesSyncMergeBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className="remote-tab__sync-btn"
+                          disabled={Boolean(nodeBusyId)}
+                          aria-label={t('remoteNodesSyncPushAria', { name: node.name })}
+                          onClick={() => void handleSyncRemoteNodeConfig(node.id, 'push')}
+                        >
+                          {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'push'
+                            ? t('remoteNodesSyncingBtn')
+                            : t('remoteNodesSyncPushBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className="remote-tab__sync-btn"
+                          disabled={Boolean(nodeBusyId)}
+                          aria-label={t('remoteNodesSyncPullAria', { name: node.name })}
+                          onClick={() => void handleSyncRemoteNodeConfig(node.id, 'pull')}
+                        >
+                          {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'pull'
+                            ? t('remoteNodesSyncingBtn')
+                            : t('remoteNodesSyncPullBtn')}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1765,7 +1775,13 @@ export const RemoteTab: React.FC = () => {
                         </div>
                         <div className="remote-tab__nodes-metric">
                           <span className="remote-tab__hint">{t('remoteNodesSummaryApprovals')}</span>
-                          <strong className="remote-tab__nodes-metric-value">
+                          <strong
+                            className={
+                              (pendingApprovalCount ?? 0) > 0
+                                ? 'remote-tab__nodes-metric-value remote-tab__nodes-metric-value--amber'
+                                : 'remote-tab__nodes-metric-value'
+                            }
+                          >
                             {pendingApprovalCount ?? 0}
                           </strong>
                         </div>

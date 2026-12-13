@@ -3,6 +3,7 @@ pub mod client;
 pub mod config_sync;
 pub mod events;
 pub mod file_preview;
+pub mod gallery_sync;
 pub mod mobile_update;
 pub mod preview_proxy;
 pub mod rpc;

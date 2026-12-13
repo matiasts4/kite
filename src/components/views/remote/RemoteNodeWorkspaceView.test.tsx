@@ -183,6 +183,7 @@ function makeSession(
     },
     streamingDelta: 'Compiling `kite-code`...',
     branchInfo: { current: 'feat/remote', branches: ['main', 'feat/remote'] },
+    changesUpstream: null,
     changes: [
       { path: 'src/main.ts', status: 'modified', unstaged: true, additions: 12, deletions: 4 },
       { path: 'README.md', status: 'untracked', untracked: true },
@@ -192,6 +193,12 @@ function makeSession(
     diffBinary: false,
     diffTruncated: false,
     diffLoading: false,
+    contextSummary: null,
+    subagentsSnapshot: null,
+    playbooks: [],
+    playbookRuns: [],
+    campaigns: [],
+    overviewLoading: false,
     loading: false,
     threadLoading: false,
     loadingOlder: false,
@@ -199,6 +206,10 @@ function makeSession(
     error: null,
     actionError: null,
     refresh: vi.fn().mockResolvedValue(undefined),
+    loadOverview: vi.fn().mockResolvedValue(undefined),
+    stopSubagent: vi.fn().mockResolvedValue(true),
+    runPlaybook: vi.fn().mockResolvedValue(true),
+    controlCampaign: vi.fn().mockResolvedValue(true),
     selectWorkspace: vi.fn().mockResolvedValue(undefined),
     setThreadFilter: vi.fn().mockResolvedValue(undefined),
     selectThread: vi.fn().mockResolvedValue(undefined),
@@ -486,5 +497,104 @@ describe('RemoteNodeWorkspaceView', () => {
     );
     fireEvent.click(screen.getByTestId('remote-empty-manage-nodes'));
     expect(mockOpenSettingsTab).toHaveBeenCalledWith('remote');
+  });
+
+  it('renders real-telemetry Overview tab, toggles collapsible rail, opens branch menu, and triggers real node actions', async () => {
+    const user = userEvent.setup();
+    const session = makeSession({
+      bootstrap: {
+        protocol: 'kite-remote/v1',
+        locale: 'en',
+        hostName: 'my-vps',
+        appVersion: '0.1.127',
+        workspaces: [
+          { id: 'ws-1', name: 'kite', path: '/srv/kite', branch: 'feat/remote' },
+          { id: 'ws-2', name: 'docs', path: '/srv/docs', branch: 'main' },
+        ],
+        agents: [{ id: 'ag-1', name: 'Builder', role: 'hunter', engine: 'openai' }],
+        providerModels: { openai: ['gpt-5'] },
+        liveRuns: [{ threadId: 'th-1', title: 'Fix build', status: 'running', workspaceId: 'ws-1' }],
+        pendingApprovals: [
+          {
+            threadId: 'th-1',
+            title: 'Fix build',
+            approval: { id: 'apr-1', title: 'Run cargo check' },
+          },
+        ],
+        estop: { active: true, reason: 'Operator hold' },
+      },
+      changesUpstream: { ahead: 2, behind: 1 },
+      contextSummary: {
+        workspaceId: 'ws-1',
+        ledger: {
+          totalRequests: 52,
+          totalTokensSaved: 240_000,
+          rawTokens: 400_000,
+          compressedTokens: 160_000,
+          savingsPercent: 60,
+          cacheHits: 36,
+          cacheHitRate: 0.69,
+          estimatedUsdSaved: 3.25,
+        },
+      },
+      subagentsSnapshot: {
+        runs: [
+          {
+            subagentId: 'sub-9',
+            parentThreadId: 'th-1',
+            role: 'sentinel',
+            status: 'running',
+            latestActivity: 'Auditing remote diff',
+          },
+        ],
+        activeCount: 1,
+      },
+      playbooks: [{ id: 'pb-1', name: 'Nightly Verify', stages: [{ id: 'st-1' }, { id: 'st-2' }] }],
+      campaigns: [{ id: 'camp-1', name: 'VPS Hardening', status: 'running', currentStage: 'S3' }],
+    });
+
+    mockUseRemoteNodes.mockReturnValue(makeNodesHook());
+    mockUseRemoteNodeSession.mockReturnValue(session);
+
+    render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
+
+    // Collapsible rail toggle hides & restores left rail
+    expect(screen.getByTestId('remote-left-rail')).toBeInTheDocument();
+    await user.click(screen.getByTestId('remote-rail-toggle-btn'));
+    expect(screen.queryByTestId('remote-left-rail')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('remote-rail-toggle-btn'));
+    expect(screen.getByTestId('remote-left-rail')).toBeInTheDocument();
+
+    // Branch menu lists all remote branches and shows upstream ahead/behind
+    expect(screen.getByTestId('remote-active-branch-badge')).toHaveTextContent('↑2↓1');
+    await user.click(screen.getByTestId('remote-active-branch-badge'));
+    expect(screen.getByTestId('remote-branches-menu')).toHaveTextContent('main');
+    expect(screen.getByTestId('remote-branches-menu')).toHaveTextContent('feat/remote');
+
+    // Switch to Overview tab -> loads real telemetry and renders all populated cards
+    await user.click(screen.getByTestId('remote-tab-overview'));
+    expect(session.loadOverview).toHaveBeenCalledWith('ws-1');
+    expect(screen.getByTestId('remote-overview-pane')).toBeInTheDocument();
+    expect(screen.getByTestId('remote-overview-estop-alert')).toHaveTextContent('Operator hold');
+    expect(screen.getByTestId('remote-overview-context')).toHaveTextContent('60%');
+    expect(screen.getByTestId('remote-overview-context')).toHaveTextContent('240.0K');
+    expect(screen.getByTestId('remote-overview-context')).toHaveTextContent('$3.25');
+
+    // Real actions wired to real session methods
+    await user.click(screen.getByTestId('overview-stop-subagent-sub-9'));
+    expect(session.stopSubagent).toHaveBeenCalledWith('th-1', 'sub-9');
+
+    await user.click(screen.getByTestId('overview-run-playbook-pb-1'));
+    expect(session.runPlaybook).toHaveBeenCalledWith('pb-1');
+
+    await user.click(screen.getByTestId('overview-campaign-action-camp-1'));
+    expect(session.controlCampaign).toHaveBeenCalledWith('camp-1', 'pause');
+
+    await user.click(screen.getByTestId('overview-start-agent-ag-1'));
+    expect(session.createThread).toHaveBeenCalledWith({
+      kind: 'agent',
+      agentId: 'ag-1',
+      workspaceId: 'ws-1',
+    });
   });
 });

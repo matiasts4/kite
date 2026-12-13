@@ -1361,6 +1361,104 @@ async fn handle_http_connection(
                 let _ = stream_http_file(&mut stream, &headers, &mut file).await;
             }
         }
+        (
+            "GET" | "HEAD",
+            "/api/v1/marketplace/wallpapers/preview"
+            | "/api/v1/marketplace/wallpapers/asset"
+            | "/api/v1/marketplace/characters/preview"
+            | "/api/v1/marketplace/characters/sprite",
+        ) => {
+            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
+                .await
+                .is_none()
+            {
+                return;
+            }
+            let Some(id) = parse_query_str(raw_query, "id").filter(|s| !s.trim().is_empty()) else {
+                let _ = write_http(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "id query parameter is required", "code": "invalid_params" })),
+                )
+                .await;
+                return;
+            };
+            let rel_file = parse_query_str(raw_query, "file");
+            let route_path = path.to_string();
+            let resolved_res = tokio::task::spawn_blocking(move || match route_path.as_str() {
+                "/api/v1/marketplace/wallpapers/preview" => {
+                    crate::remote::gallery_sync::resolve_wallpaper_preview_bytes(&id)
+                }
+                "/api/v1/marketplace/wallpapers/asset" => {
+                    crate::remote::gallery_sync::resolve_wallpaper_asset_bytes(
+                        &id,
+                        rel_file.as_deref(),
+                    )
+                }
+                "/api/v1/marketplace/characters/preview" => {
+                    crate::remote::gallery_sync::resolve_character_preview_bytes(&id)
+                }
+                "/api/v1/marketplace/characters/sprite" => {
+                    let file = rel_file.unwrap_or_default();
+                    crate::remote::gallery_sync::resolve_character_sprite_bytes(&id, &file)
+                }
+                _ => Err((404, "Not Found".to_string())),
+            })
+            .await;
+
+            let Ok(res) = resolved_res else {
+                let _ = write_http(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    Some(json!({ "error": "Marketplace asset resolution failed", "code": "internal_error" })),
+                )
+                .await;
+                return;
+            };
+
+            let (bytes, mime_type) = match res {
+                Ok(pair) => pair,
+                Err((status, msg)) => {
+                    let (reason, code) = match status {
+                        400 => ("Bad Request", "invalid_params"),
+                        403 => ("Forbidden", "forbidden"),
+                        404 => ("Not Found", "not_found"),
+                        413 => ("Payload Too Large", "payload_too_large"),
+                        _ => ("Internal Server Error", "internal_error"),
+                    };
+                    let _ = write_http(
+                        &mut stream,
+                        status,
+                        reason,
+                        Some(json!({ "error": msg, "code": code })),
+                    )
+                    .await;
+                    return;
+                }
+            };
+
+            let is_head = method == "HEAD";
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: {}\r\n\
+                 Content-Length: {}\r\n\
+                 X-Content-Type-Options: nosniff\r\n\
+                 Content-Security-Policy: default-src 'none'\r\n\
+                 Cache-Control: private, max-age=86400\r\n\
+                 Access-Control-Allow-Origin: *\r\n\
+                 Connection: close\r\n\r\n",
+                mime_type,
+                bytes.len(),
+            );
+            let _ = stream.write_all(headers.as_bytes()).await;
+            if !is_head {
+                let _ = stream.write_all(&bytes).await;
+            }
+            let _ = stream.flush().await;
+            let _ = stream.shutdown().await;
+        }
         ("POST", "/api/v1/pair") => {
             let body = match read_http_body(
                 &mut stream,

@@ -29,6 +29,7 @@ export interface RemoteChangesPaneProps {
   workspaces: RemoteWorkspaceInfo[];
   selectedWorkspaceId: string;
   branchInfo: RemoteWorkspaceBranchesResult | null;
+  changesUpstream?: { ahead: number; behind: number } | null;
   changes: RemoteWorkspaceChangeEntry[];
   selectedDiffPath: string | null;
   activeDiff: string | null;
@@ -45,6 +46,7 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
   workspaces,
   selectedWorkspaceId,
   branchInfo,
+  changesUpstream,
   changes,
   selectedDiffPath,
   activeDiff,
@@ -153,6 +155,25 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
           <span className="remote-ws__changes-count">
             {t('changesFilesCount', { count: changes.length })}
           </span>
+          {changesUpstream && (changesUpstream.ahead > 0 || changesUpstream.behind > 0) && (
+            <span
+              data-testid="remote-changes-upstream"
+              className="remote-ws__upstream-meta"
+              title={[
+                changesUpstream.ahead > 0
+                  ? t('upstreamAhead', { count: changesUpstream.ahead })
+                  : null,
+                changesUpstream.behind > 0
+                  ? t('upstreamBehind', { count: changesUpstream.behind })
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            >
+              {changesUpstream.ahead > 0 ? `↑${changesUpstream.ahead}` : ''}
+              {changesUpstream.behind > 0 ? ` ↓${changesUpstream.behind}` : ''}
+            </span>
+          )}
           <span className="remote-ws__bar-sep" aria-hidden="true" />
           <code className="remote-ws__pull-code" title={gitPullCommand}>
             {gitPullCommand}

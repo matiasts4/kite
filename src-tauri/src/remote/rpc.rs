@@ -134,6 +134,10 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_context_roadmap_memory(method, params).await
     } else if method.starts_with("config.") {
         handle_config_sync(method, params).await
+    } else if method.starts_with("remote_nodes.") {
+        handle_remote_nodes_rpc(method, params).await
+    } else if method.starts_with("marketplace.") {
+        crate::remote::gallery_sync::handle_marketplace_rpc(method, params).await
     } else if method.starts_with("preview.") {
         crate::remote::preview_proxy::handle_preview_rpc(ctx, method, params).await
     } else if method == "mobile.update.check" || method.starts_with("mobile.") {
@@ -180,6 +184,25 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
                 json!({ "locale": normalized, "source": "remote" }),
             );
             Ok(json!({ "ok": true, "locale": normalized }))
+        }
+        "system.appearance.get" => {
+            blocking(|| json!({ "appearance": crate::remote::gallery_sync::current_appearance_snapshot() })).await
+        }
+        "system.appearance.set" => {
+            let appearance = blocking(move || {
+                crate::remote::gallery_sync::apply_remote_appearance_patch(&params)
+                    .map_err(RpcError::invalid_params)
+            })
+            .await??;
+            if let Some(app) = crate::get_app_handle() {
+                use tauri::Emitter;
+                let _ = app.emit("remote:appearance-changed", appearance.clone());
+            }
+            ctx.events.publish(
+                "system.appearance_changed",
+                json!({ "appearance": appearance, "source": "remote" }),
+            );
+            Ok(json!({ "ok": true, "appearance": appearance }))
         }
         "system.estop.status" => {
             blocking(|| {
@@ -271,6 +294,17 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
         "liveRuns": live_runs,
         "pendingApprovals": pending_approvals,
         "estop": crate::estop::get_estop_status_snapshot(),
+        "appearance": crate::remote::gallery_sync::current_appearance_snapshot(),
+        "protocolVersion": 3,
+        "capabilities": [
+            "v2",
+            "v3",
+            "argosChief",
+            "remoteNodes",
+            "appearanceSync",
+            "marketplace",
+            "actionLedgerUndo"
+        ],
         "voiceCapabilities": {
             "cloudSttConfigured": grok_stt_configured || openai_stt_configured,
             "grokSttConfigured": grok_stt_configured,
@@ -907,6 +941,31 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
             ctx.unsubscribe_thread(&tid);
             Ok(json!({ "ok": true, "threadId": tid }))
         }
+        "thread.action_ledger" => {
+            let tid = req_str(&params, "threadId")?;
+            let tid_c = tid.clone();
+            let entries = blocking(move || crate::chat::checkpoints::list_thread_action_ledger_by_id(&tid_c)).await?;
+            Ok(json!({ "threadId": tid, "entries": entries }))
+        }
+        "thread.undo_action" => {
+            let tid = req_str(&params, "threadId")?;
+            let res = crate::chat_commands::undo_autonomous_action(Some(params)).await;
+            let restored = res.get("restored").and_then(Value::as_bool).unwrap_or(false);
+            if restored {
+                let tid_c = tid.clone();
+                if let Some(summary) = blocking(move || crate::remote::events::thread_summary_snapshot(&tid_c)).await? {
+                    ctx.events.publish_thread_summary_updated(&tid, summary);
+                }
+                let updated = crate::chat_commands::load_chat_thread(Some(json!({ "threadId": tid }))).await;
+                if let Ok(projected) = project_thread(updated).await {
+                    ctx.events.publish(
+                        "thread.snapshot",
+                        json!({ "threadId": tid, "thread": projected }),
+                    );
+                }
+            }
+            Ok(res)
+        }
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
     }
 }
@@ -935,6 +994,17 @@ fn apply_thread_load_projections(
     }
     obj.insert("truncated".to_string(), json!(truncated));
     obj.insert("totalItems".to_string(), json!(total_items));
+
+    if !obj.contains_key("actionLedger") {
+        if let Some(tid) = obj.get("id").and_then(Value::as_str) {
+            let ledger = crate::chat::checkpoints::list_thread_action_ledger_by_id(tid);
+            if !ledger.is_empty() {
+                if let Ok(val) = serde_json::to_value(ledger) {
+                    obj.insert("actionLedger".to_string(), val);
+                }
+            }
+        }
+    }
 
     if include_subagent_files == Some(false) {
         if let Some(runs) = obj.get_mut("subagentRuns").and_then(Value::as_array_mut) {
@@ -1836,6 +1906,35 @@ async fn handle_argos_brief_rpc(method: &str, params: Value) -> Result<Value, Rp
                     .map_err(|e| RpcError::new("argos_reminder_error", e))
             })
             .await?
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
+    }
+}
+
+async fn handle_remote_nodes_rpc(method: &str, params: Value) -> Result<Value, RpcError> {
+    match method {
+        "remote_nodes.list" => {
+            let nodes = crate::remote::client::remote_node_list()
+                .await
+                .map_err(RpcError::internal)?;
+            Ok(json!({ "nodes": nodes }))
+        }
+        "remote_nodes.sync_config" => {
+            let node_id = req_str(&params, "nodeId")?;
+            let direction = opt_str(&params, "direction").unwrap_or_else(|| "merge".to_string());
+            if !matches!(direction.as_str(), "push" | "pull" | "merge") {
+                return Err(RpcError::invalid_params(
+                    "direction must be 'push', 'pull', or 'merge'.",
+                ));
+            }
+            let dry_run = params.get("dryRun").and_then(Value::as_bool);
+            let res = crate::remote::client::remote_node_sync_config(node_id, direction, dry_run)
+                .await
+                .map_err(|e| RpcError::new("remote_node_sync_error", e))?;
+            serde_json::to_value(res).map_err(|e| RpcError::internal(e.to_string()))
         }
         _ => Err(RpcError::new(
             "method_not_found",

@@ -589,6 +589,7 @@ export const settingsRuntimeEn = {
     remoteNodesBaseUrlPlaceholder: 'https://my-vps.tailnet.ts.net',
     remoteNodesPairingUriLabel: 'Pairing URI (optional)',
     remoteNodesPairingUriPlaceholder: 'kite-remote://pair?v=1&host=...&port=17420&code=...&secret=...',
+    remoteNodesManualDivider: 'Or enter host details manually',
     remoteNodesCodeLabel: '6-digit code',
     remoteNodesCodePlaceholder: '123456',
     remoteNodesSecretLabel: 'Pairing secret',

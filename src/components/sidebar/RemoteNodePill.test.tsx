@@ -294,4 +294,40 @@ describe('RemoteNodePill', () => {
     fireEvent.mouseDown(document.body);
     expect(screen.queryByTestId('remote-node-popover')).not.toBeInTheDocument();
   });
+
+  it('supports direct Overview and Approvals quick-jumps from the node card', async () => {
+    const user = userEvent.setup();
+    const openEvents: CustomEvent[] = [];
+    const onOpenWorkspace = (ev: Event) => openEvents.push(ev as CustomEvent);
+    window.addEventListener(OPEN_REMOTE_WORKSPACE_EVENT, onOpenWorkspace);
+
+    mockUseRemoteNodes.mockReturnValue(
+      makeHookState({
+        nodes: [
+          makeNode({
+            id: 'node-quick',
+            name: 'Prod VPS',
+            status: 'connected',
+            pendingApprovalCount: 2,
+          }),
+        ],
+      })
+    );
+
+    try {
+      render(<RemoteNodePill onOpenSettings={vi.fn()} />);
+
+      await user.click(screen.getByTestId('remote-node-pill'));
+      await user.click(screen.getByRole('button', { name: 'Open overview for Prod VPS' }));
+      expect(openEvents[0].detail).toEqual({ nodeId: 'node-quick', tab: 'overview' });
+      expect(screen.queryByTestId('remote-node-popover')).not.toBeInTheDocument();
+
+      await user.click(screen.getByTestId('remote-node-pill'));
+      await user.click(screen.getByRole('button', { name: 'Review pending approvals for Prod VPS' }));
+      expect(openEvents[1].detail).toEqual({ nodeId: 'node-quick', tab: 'approvals' });
+      expect(screen.queryByTestId('remote-node-popover')).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener(OPEN_REMOTE_WORKSPACE_EVENT, onOpenWorkspace);
+    }
+  });
 });

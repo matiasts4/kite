@@ -7,14 +7,21 @@ import {
   Copy,
   FileDiff,
   GitBranch,
+  LayoutGrid,
   MessageSquare,
+  PanelLeft,
+  PanelLeftClose,
   RefreshCw,
   Server,
   Settings2,
   ShieldAlert,
 } from 'lucide-react';
-import type { RemoteNodeInfo } from '../../../lib/ipc/remote';
+import type {
+  RemoteNodeInfo,
+  RemoteWorkspaceBranchesResult,
+} from '../../../lib/ipc/remote';
 import type { RemoteWorkspaceTab } from '../../../lib/remoteNodeNav';
+import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import {
   buildGitPullCommand,
   copyTextToClipboard,
@@ -29,13 +36,17 @@ export interface RemoteWorkspaceHeaderProps {
   activeNode: RemoteNodeInfo | null;
   activeStatus: string;
   currentBranch: string | null;
+  branchInfo?: RemoteWorkspaceBranchesResult | null;
+  changesUpstream?: { ahead: number; behind: number } | null;
   activeTab: RemoteWorkspaceTab;
+  railCollapsed?: boolean;
   pendingApprovalsCount: number;
   changesCount: number;
   isSyncBusy: boolean;
   sessionLoading: boolean;
   onSelectNode: (nodeId: string) => void;
   onSwitchTab: (tab: RemoteWorkspaceTab) => void;
+  onToggleRail?: () => void;
   onSyncConfig: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onManageNodes: () => void;
@@ -49,13 +60,17 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   activeNode,
   activeStatus,
   currentBranch,
+  branchInfo,
+  changesUpstream,
   activeTab,
+  railCollapsed = false,
   pendingApprovalsCount,
   changesCount,
   isSyncBusy,
   sessionLoading,
   onSelectNode,
   onSwitchTab,
+  onToggleRail,
   onSyncConfig,
   onRefresh,
   onManageNodes,
@@ -63,9 +78,12 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   t,
 }) => {
   const [copiedBranchPull, setCopiedBranchPull] = useState(false);
+  const [copiedMenuBranch, setCopiedMenuBranch] = useState<string | null>(null);
   const [nodeMenuOpen, setNodeMenuOpen] = useState(false);
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nodeMenuRef = useRef<HTMLDivElement>(null);
+  const branchMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     return () => {
@@ -76,15 +94,20 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!nodeMenuOpen) return;
+    if (!nodeMenuOpen && !branchMenuOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
-      if (!nodeMenuRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (nodeMenuOpen && !nodeMenuRef.current?.contains(target)) {
         setNodeMenuOpen(false);
+      }
+      if (branchMenuOpen && !branchMenuRef.current?.contains(target)) {
+        setBranchMenuOpen(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setNodeMenuOpen(false);
+        setBranchMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -93,32 +116,59 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [nodeMenuOpen]);
+  }, [nodeMenuOpen, branchMenuOpen]);
 
   const canonicalStatus = normalizeNodeStatus(activeStatus);
   const hasMultipleNodes = nodes.length > 1;
+  const availableBranches = Array.isArray(branchInfo?.branches) ? branchInfo.branches : [];
+  const hasBranchMenu = availableBranches.length > 1;
 
-  const handleCopyBranchPull = async () => {
-    const cmd = buildGitPullCommand(currentBranch);
+  const handleCopyBranchPull = async (targetBranch?: string | null) => {
+    const branch = targetBranch !== undefined ? targetBranch : currentBranch;
+    const cmd = buildGitPullCommand(branch);
     const ok = await copyTextToClipboard(cmd);
     if (!ok) return;
-    setCopiedBranchPull(true);
+    if (targetBranch !== undefined) {
+      setCopiedMenuBranch(targetBranch || '__default__');
+    } else {
+      setCopiedBranchPull(true);
+    }
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
     }
     copyTimerRef.current = setTimeout(() => {
       setCopiedBranchPull(false);
+      setCopiedMenuBranch(null);
     }, 2000);
   };
 
   return (
     <header className="remote-ws__header" role="toolbar" aria-label={t('viewTitle')}>
       <div className="remote-ws__header-lead">
+        {onToggleRail && (
+          <button
+            type="button"
+            onClick={onToggleRail}
+            data-testid="remote-rail-toggle-btn"
+            aria-label={railCollapsed ? t('toggleRailExpand') : t('toggleRailCollapse')}
+            aria-pressed={!railCollapsed}
+            title={railCollapsed ? t('toggleRailExpand') : t('toggleRailCollapse')}
+            className="remote-ws__chrome-btn remote-ws__chrome-btn--icon"
+          >
+            {railCollapsed ? (
+              <PanelLeft size={14} strokeWidth={1.6} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={14} strokeWidth={1.6} aria-hidden="true" />
+            )}
+          </button>
+        )}
+
         {/* Signature remote node identity + compact switcher popover */}
         <div className="remote-ws__menu-anchor" ref={nodeMenuRef}>
           <button
             type="button"
             onClick={() => {
+              setBranchMenuOpen(false);
               if (hasMultipleNodes) setNodeMenuOpen((prev) => !prev);
             }}
             aria-haspopup={hasMultipleNodes ? 'menu' : undefined}
@@ -228,14 +278,97 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
           <>
             <span className="remote-ws__bar-sep" aria-hidden="true" />
             <div className="remote-ws__branch-group">
-              <span
-                data-testid="remote-active-branch-badge"
-                className="remote-ws__branch-label"
-                title={currentBranch}
-              >
-                <GitBranch size={12} strokeWidth={1.6} aria-hidden="true" className="remote-ws__branch-icon" />
-                <span className="remote-ws__truncate">{currentBranch}</span>
-              </span>
+              <div className="remote-ws__menu-anchor" ref={branchMenuRef}>
+                {hasBranchMenu ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNodeMenuOpen(false);
+                      setBranchMenuOpen((prev) => !prev);
+                    }}
+                    aria-haspopup="menu"
+                    aria-expanded={branchMenuOpen}
+                    data-testid="remote-active-branch-badge"
+                    className="remote-ws__branch-trigger"
+                    title={currentBranch}
+                  >
+                    <GitBranch size={12} strokeWidth={1.6} aria-hidden="true" className="remote-ws__branch-icon" />
+                    <span className="remote-ws__truncate">{currentBranch}</span>
+                    {changesUpstream && (changesUpstream.ahead > 0 || changesUpstream.behind > 0) && (
+                      <span className="remote-ws__upstream-meta">
+                        {changesUpstream.ahead > 0 ? `↑${changesUpstream.ahead}` : ''}
+                        {changesUpstream.behind > 0 ? `↓${changesUpstream.behind}` : ''}
+                      </span>
+                    )}
+                    <ChevronDown
+                      size={11}
+                      aria-hidden="true"
+                      className={
+                        branchMenuOpen
+                          ? 'remote-ws__chevron remote-ws__chevron--open'
+                          : 'remote-ws__chevron'
+                      }
+                    />
+                  </button>
+                ) : (
+                  <span
+                    data-testid="remote-active-branch-badge"
+                    className="remote-ws__branch-label"
+                    title={currentBranch}
+                  >
+                    <GitBranch size={12} strokeWidth={1.6} aria-hidden="true" className="remote-ws__branch-icon" />
+                    <span className="remote-ws__truncate">{currentBranch}</span>
+                    {changesUpstream && (changesUpstream.ahead > 0 || changesUpstream.behind > 0) && (
+                      <span className="remote-ws__upstream-meta">
+                        {changesUpstream.ahead > 0 ? `↑${changesUpstream.ahead}` : ''}
+                        {changesUpstream.behind > 0 ? `↓${changesUpstream.behind}` : ''}
+                      </span>
+                    )}
+                  </span>
+                )}
+
+                {branchMenuOpen && hasBranchMenu && (
+                  <div
+                    role="menu"
+                    aria-label={t('branchesListTitle')}
+                    data-testid="remote-branches-menu"
+                    className="remote-ws__popover-menu remote-ws__popover-menu--branches"
+                  >
+                    <div className="remote-ws__popover-head">{t('branchesListTitle')}</div>
+                    {availableBranches.map((branch) => {
+                      const isCurrent = branch === currentBranch;
+                      const isCopied = copiedMenuBranch === branch;
+                      return (
+                        <button
+                          key={branch}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void handleCopyBranchPull(branch)}
+                          title={buildGitPullCommand(branch)}
+                          className={
+                            isCurrent
+                              ? 'remote-ws__popover-item is-selected'
+                              : 'remote-ws__popover-item'
+                          }
+                        >
+                          <GitBranch size={12} strokeWidth={1.6} aria-hidden="true" className="remote-ws__branch-icon" />
+                          <span className="remote-ws__truncate remote-ws__popover-branch-name">
+                            {branch}
+                          </span>
+                          <span className="remote-ws__popover-item-meta">
+                            {isCopied ? (
+                              <Check size={12} aria-hidden="true" className="remote-ws__check-icon" />
+                            ) : (
+                              <Copy size={11} aria-hidden="true" />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => void handleCopyBranchPull()}
@@ -260,12 +393,31 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
         )}
       </div>
 
-      {/* Unified segmented navigation tabs inside the single header */}
+      {/* Unified native sliding segmented tabs inside the single header */}
       <div
         role="tablist"
         aria-label={t('viewTitle')}
-        className="remote-ws__segmented-tabs"
+        className="ui-segmented remote-ws__segmented-tabs"
       >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'overview'}
+          onClick={() => onSwitchTab('overview')}
+          data-testid="remote-tab-overview"
+          className={
+            activeTab === 'overview'
+              ? 'ui-segmented__item remote-ws__seg-tab is-active'
+              : 'ui-segmented__item remote-ws__seg-tab'
+          }
+        >
+          {activeTab === 'overview' && <SegmentedIndicator group="remote-workspace-tabs" />}
+          <span className="remote-ws__seg-content">
+            <LayoutGrid size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t('tabOverview')}</span>
+          </span>
+        </button>
+
         <button
           type="button"
           role="tab"
@@ -274,12 +426,15 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
           data-testid="remote-tab-thread"
           className={
             activeTab === 'thread'
-              ? 'remote-ws__seg-tab is-active'
-              : 'remote-ws__seg-tab'
+              ? 'ui-segmented__item remote-ws__seg-tab is-active'
+              : 'ui-segmented__item remote-ws__seg-tab'
           }
         >
-          <MessageSquare size={13} strokeWidth={1.6} aria-hidden="true" />
-          <span>{t('tabThread')}</span>
+          {activeTab === 'thread' && <SegmentedIndicator group="remote-workspace-tabs" />}
+          <span className="remote-ws__seg-content">
+            <MessageSquare size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t('tabThread')}</span>
+          </span>
         </button>
 
         <button
@@ -290,17 +445,20 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
           data-testid="remote-tab-approvals"
           className={
             activeTab === 'approvals'
-              ? 'remote-ws__seg-tab is-active'
-              : 'remote-ws__seg-tab'
+              ? 'ui-segmented__item remote-ws__seg-tab is-active'
+              : 'ui-segmented__item remote-ws__seg-tab'
           }
         >
-          <ShieldAlert size={13} strokeWidth={1.6} aria-hidden="true" />
-          <span>{t('tabApprovals')}</span>
-          {pendingApprovalsCount > 0 && (
-            <span className="remote-ws__seg-count remote-ws__seg-count--amber">
-              {pendingApprovalsCount}
-            </span>
-          )}
+          {activeTab === 'approvals' && <SegmentedIndicator group="remote-workspace-tabs" />}
+          <span className="remote-ws__seg-content">
+            <ShieldAlert size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t('tabApprovals')}</span>
+            {pendingApprovalsCount > 0 && (
+              <span className="remote-ws__seg-count remote-ws__seg-count--amber">
+                {pendingApprovalsCount}
+              </span>
+            )}
+          </span>
         </button>
 
         <button
@@ -311,15 +469,18 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
           data-testid="remote-tab-changes"
           className={
             activeTab === 'changes'
-              ? 'remote-ws__seg-tab is-active'
-              : 'remote-ws__seg-tab'
+              ? 'ui-segmented__item remote-ws__seg-tab is-active'
+              : 'ui-segmented__item remote-ws__seg-tab'
           }
         >
-          <FileDiff size={13} strokeWidth={1.6} aria-hidden="true" />
-          <span>{t('tabChanges')}</span>
-          {changesCount > 0 && (
-            <span className="remote-ws__seg-count">{changesCount}</span>
-          )}
+          {activeTab === 'changes' && <SegmentedIndicator group="remote-workspace-tabs" />}
+          <span className="remote-ws__seg-content">
+            <FileDiff size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t('tabChanges')}</span>
+            {changesCount > 0 && (
+              <span className="remote-ws__seg-count">{changesCount}</span>
+            )}
+          </span>
         </button>
       </div>
 

@@ -377,3 +377,30 @@ The `kite-remote/v2` feature set (`odd/tasks/kite-remote-v2-mobile-parity.md`, i
 | **Fast Thread Loading, Read State & Diffs** | `thread.mark_read` `{ threadId }`, `thread.load` additive `{ tailItems?, includeSubagentFiles? }` -> additive `{ truncated, totalItems }`, `thread.list` `ThreadSummary.changedFilesSummary` | `thread.mark_read` marks thread and matching notifications read and emits `thread.summary_updated`. `changedFilesSummary` aggregates edits across thread `items` and `subagentRuns`. Omitting `tailItems` / `includeSubagentFiles` preserves full v1 payloads. |
 | **Structured `workItemAnswer` Metadata** | `agent.items.answer` `{ agentId, itemId, answer, resumeThread? }` -> persists `ChatItem.workItemAnswer` (`{ itemId, title, decisionLabel }`) | Delivered on user transcript items returned by `thread.load`, `thread.snapshot`, and `thread.delta` so clients render localized synthetic answer chips instead of raw expanded prompts. |
 | **Voice Mode v2, Streaming STT & Argos** | `system.bootstrap.voiceCapabilities.{sttStreaming, voiceModeV2, proactiveRadar}`; `voice.stt.start` `{ sttProvider?, sampleRate?, language?, clientId?, replaceSessionId? }`, `voice.stt.chunk` `{ sessionId, pcm16Base64 }`, `voice.stt.stop` `{ sessionId, cancel? }`, `voice.tts` `{ text, ttsProvider? }`; `voice.argos.turn` (`mode?`, `sttProvider?`, `ttsProvider?`); `voice.realtime.start` (`tools?`, `language?`, `turnDetection?`), `voice.realtime.tool_result`, `voice.realtime.send_text`; `voice.proactive.resolve` | Streaming STT emits `voice.stt_partial` and compacts finalized PCM buffers for 3+ minute dictation sessions. Proactive voice reports bridge to `voice.proactive_event`. `voice.proactive.resolve` strictly forbids `accept_campaign_slice` and requires `confirmed: true` for `approve_campaign_proposal`. |
+
+---
+
+## 7. Additive `kite-remote/v3` Mobile Sync, Argos Chief, Remote Nodes & Gallery Extensions
+
+The `kite-remote/v3` extension set (`odd/tasks/kite-remote-v3-mobile-sync-and-gallery.md`) remains **100% additive and backwards-compatible** over `kite-remote/v1`, negotiated via `system.bootstrap.capabilities`:
+
+```json
+"protocolVersion": 3,
+"capabilities": [
+  "v2",
+  "v3",
+  "argosChief",
+  "remoteNodes",
+  "appearanceSync",
+  "marketplace",
+  "actionLedgerUndo"
+]
+```
+
+| Area | RPCs / HTTP Endpoints | Push Events & Security Notes |
+| :--- | :--- | :--- |
+| **Argos Chief Briefs, Reminders & Mandates** | `argos.brief.get`, `argos.brief.batch_answer`, `argos.reminders.{list,create,cancel,evaluate}`; `mandates.{list,create,approve,reject,update_status,record_spend,classify,free_budget.get,free_budget.set}` | Reuses Desktop's `argos_brief` and `mandates` engines directly over WS. |
+| **S9 Autonomous Action Ledger & Undo** | `thread.action_ledger` `{ threadId }`, `thread.undo_action` `{ threadId, entryId?, checkpointRef? }`, additive `actionLedger` array on `thread.load` | On `"restored": true`, broadcasts refreshed `thread.summary_updated` and `thread.snapshot`. |
+| **Remote Nodes (VPS) Discovery & Config Sync** | `remote_nodes.list` `{}`, `remote_nodes.sync_config` `{ nodeId, direction?: "push" \| "pull" \| "merge", dryRun?: boolean }` | Strictly redacts all node device tokens (`hasToken: boolean` only). |
+| **Bidirectional Appearance Sync** | `system.bootstrap.appearance`, `system.appearance.get`, `system.appearance.set` `{ appearanceMode?, darkThemeId?, lightThemeId?, wallpaperId?, translucentGlass?, pixelPreset?, pixelFxBudget? }` | Emits Desktop `remote:appearance-changed` and broadcasts `system.appearance_changed` `{ appearance, source: "desktop" \| "remote" }` without feedback loops. |
+| **On-Demand Marketplace (Characters + Wallpapers)** | `marketplace.characters.{catalog,install,uninstall}`, `marketplace.wallpapers.{catalog,install,uninstall}`; authenticated HTTP `GET \| HEAD /api/v1/marketplace/{wallpapers/preview,wallpapers/asset,characters/preview,characters/sprite}` | Reserved from `/__kite_preview__` reverse proxy. Enforces Bearer/`?token=` auth, canonical path containment, safe filename allowlists, magic-byte MIME verification (`image/png`, `image/jpeg`, `image/webp`), `nosniff`, and `Content-Security-Policy: default-src 'none'`. |

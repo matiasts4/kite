@@ -88,7 +88,6 @@
 
 .remote-node-pill__dot[data-status='connected'] {
   background: var(--status-running);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-running) 22%, transparent);
 }
 
 .remote-node-pill__dot[data-status='reconnecting'],
@@ -105,6 +104,7 @@
 }
 
 .remote-node-pill__latency {
+  font-family: var(--font-mono, monospace);
   font-size: var(--text-badge, 10.5px);
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
@@ -136,7 +136,7 @@
 .remote-node-pill__popover {
   position: fixed;
   z-index: 960;
-  width: min(316px, calc(100vw - 16px));
+  width: min(324px, calc(100vw - 16px));
   box-sizing: border-box;
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--glass-border, var(--vl-stroke-strong));
@@ -144,7 +144,7 @@
   -webkit-backdrop-filter: var(--glass-overlay-blur, blur(20px));
   backdrop-filter: var(--glass-overlay-blur, blur(20px));
   box-shadow: var(--vl-shadow-overlay), var(--vl-inset);
-  padding: 10px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -171,7 +171,7 @@
 
 .remote-node-pill__popover-icon {
   flex: none;
-  color: var(--accent);
+  color: var(--text-secondary);
 }
 
 .remote-node-pill__popover-title {
@@ -247,10 +247,10 @@
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--glass-card-border, var(--vl-stroke));
   background: var(--glass-elevated-bg, var(--block-fill));
-  padding: 8px 10px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .remote-node-pill__card-head {
@@ -316,7 +316,8 @@
 }
 
 .remote-node-pill__host {
-  font-size: var(--text-meta, 11.5px);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-badge, 10.5px);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -348,6 +349,26 @@
   min-width: 0;
 }
 
+.remote-node-pill__metric--btn {
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.remote-node-pill__metric--btn:hover {
+  background: var(--hover-fill);
+}
+
+.remote-node-pill__metric--btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
+}
+
 .remote-node-pill__metric-label {
   color: var(--text-secondary);
   overflow: hidden;
@@ -356,9 +377,14 @@
 }
 
 .remote-node-pill__metric-value {
+  font-family: var(--font-mono, monospace);
   font-weight: var(--weight-semibold, 600);
   color: var(--text-primary);
   flex: none;
+}
+
+.remote-node-pill__metric-value--amber {
+  color: var(--warning-text);
 }
 
 .remote-node-pill__sync-summary {
@@ -367,28 +393,27 @@
   color: var(--status-running);
 }
 
-.remote-node-pill__actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.remote-node-pill__primary-row {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  padding-top: 2px;
 }
 
 .remote-node-pill__action-btn {
-  height: var(--vl-control-sm, 26px);
-  min-height: var(--vl-control-sm, 26px);
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
   padding: 0 var(--space-2, 8px);
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--vl-stroke);
   background: var(--control-fill, color-mix(in srgb, var(--text-primary) 6%, transparent));
   color: var(--text-primary);
   font-family: inherit;
-  font-size: var(--text-meta, 11.5px);
+  font-size: var(--text-caption, 12px);
   font-weight: var(--weight-medium, 500);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
   appearance: none;
   cursor: pointer;
   white-space: nowrap;
@@ -417,19 +442,73 @@
   cursor: default;
 }
 
-.remote-node-pill__action-btn:focus-visible {
+.remote-node-pill__action-btn:focus-visible,
+.remote-node-pill__util-btn:focus-visible {
   outline: 2px solid var(--focus-ring, var(--accent));
   outline-offset: 1px;
 }
 
 .remote-node-pill__action-btn--primary {
-  border-color: color-mix(in srgb, var(--accent) 36%, var(--vl-stroke));
-  background: var(--accent-tint, color-mix(in srgb, var(--accent) 14%, transparent));
+  flex: 1 1 auto;
+  border-color: var(--vl-primary-border, var(--vl-stroke));
+  border-top-color: var(--vl-primary-border-top, var(--vl-primary-border, var(--vl-stroke)));
+  border-bottom-color: var(--vl-primary-border-bottom, var(--vl-primary-border, var(--vl-stroke)));
+  background: var(--vl-primary-bg, var(--control-fill));
+  color: var(--vl-primary-ink, var(--text-primary));
+  box-shadow: var(--vl-primary-shadow, var(--vl-inset));
 }
 
 .remote-node-pill__action-btn--primary:hover:not(:disabled) {
-  background: var(--accent-tint-strong, color-mix(in srgb, var(--accent) 22%, transparent));
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--vl-stroke));
+  border-color: var(--vl-primary-border-hover, var(--vl-stroke-strong));
+  background: linear-gradient(
+    180deg,
+    var(--vl-primary-top-hover, var(--hover-fill)),
+    var(--vl-primary-bottom-hover, var(--control-fill))
+  );
+}
+
+.remote-node-pill__action-btn--overview {
+  flex: none;
+  padding: 0 10px;
+}
+
+.remote-node-pill__utility-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+}
+
+.remote-node-pill__util-btn {
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-meta, 11.5px);
+  font-weight: var(--weight-medium, 500);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  appearance: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.remote-node-pill__util-btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.remote-node-pill__util-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .remote-node-pill__manage-btn {
@@ -467,4 +546,8 @@ html[data-theme='light'] .remote-node-pill__counter--runs,
 html[data-theme='light'] .remote-node-pill__badge[data-status='connected'] {
   background: color-mix(in srgb, var(--status-running) 10%, transparent);
   color: color-mix(in srgb, var(--status-running) 78%, var(--text-primary));
+}
+
+html[data-theme='light'] .remote-node-pill__metric-value--amber {
+  color: color-mix(in srgb, var(--warning-text) 82%, var(--text-primary));
 }

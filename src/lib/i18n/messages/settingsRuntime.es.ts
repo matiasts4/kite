@@ -591,6 +591,7 @@ export const settingsRuntimeEs: { readonly [K in keyof typeof settingsRuntimeEn]
     remoteNodesBaseUrlPlaceholder: 'https://mi-vps.tailnet.ts.net',
     remoteNodesPairingUriLabel: 'URI de emparejamiento (opcional)',
     remoteNodesPairingUriPlaceholder: 'kite-remote://pair?v=1&host=...&port=17420&code=...&secret=...',
+    remoteNodesManualDivider: 'O ingresa los datos del host manualmente',
     remoteNodesCodeLabel: 'Código de 6 dígitos',
     remoteNodesCodePlaceholder: '123456',
     remoteNodesSecretLabel: 'Secret de emparejamiento',

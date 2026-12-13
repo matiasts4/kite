@@ -856,9 +856,25 @@ pub fn answer_agent_work_item_at(root: &Path, req: &Value) -> Result<Value, Stri
                 let merge_sha = execute_worktree_merge_approval(&snapshot, req)?;
                 gate_outcome.next_status = Some("done".to_string());
                 gate_outcome.merge_sha = merge_sha;
+                if crate::persist::stores_initialized() {
+                    let _ = crate::agents::record_agent_trust_outcome_at(
+                        &crate::agent_mind::agents_root(),
+                        &snapshot.agent_id,
+                        crate::autonomy_guard::TrustOutcome::CleanIntegration,
+                        snapshot.linked_routine_id.as_deref(),
+                    );
+                }
             } else {
                 execute_worktree_discard(&snapshot, req)?;
                 gate_outcome.next_status = Some("canceled".to_string());
+                if crate::persist::stores_initialized() {
+                    let _ = crate::agents::record_agent_trust_outcome_at(
+                        &crate::agent_mind::agents_root(),
+                        &snapshot.agent_id,
+                        crate::autonomy_guard::TrustOutcome::Discard,
+                        snapshot.linked_routine_id.as_deref(),
+                    );
+                }
             }
         }
         Some("commit_approval") => {

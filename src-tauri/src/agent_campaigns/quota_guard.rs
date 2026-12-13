@@ -232,3 +232,24 @@ pub fn evaluate_quota_budget(
 
     QuotaDecision::Allow
 }
+
+/// Evaluates shared hard budgets (tokens, wall time, runs/day) for an unattended campaign
+/// using the single canonical `crate::autonomy_guard` engine shared with routines and remote nodes.
+pub fn evaluate_campaign_hard_budget(
+    policy: &crate::autonomy_guard::HardBudgetPolicy,
+    usage: &crate::autonomy_guard::BudgetUsageSnapshot,
+    now_ms: i64,
+    estimated_next_tokens: u64,
+) -> crate::autonomy_guard::BudgetCheckResult {
+    crate::autonomy_guard::evaluate_hard_budget(policy, usage, now_ms, estimated_next_tokens)
+}
+
+/// Evaluates the shared consecutive-identical-failure circuit breaker for an unattended campaign.
+pub fn evaluate_campaign_circuit_breaker(
+    state: &mut crate::autonomy_guard::CircuitBreakerState,
+    policy: &crate::autonomy_guard::HardBudgetPolicy,
+    succeeded: bool,
+    error_text: Option<&str>,
+) -> crate::autonomy_guard::CircuitBreakerDecision {
+    crate::autonomy_guard::evaluate_circuit_breaker(state, policy, succeeded, error_text)
+}

@@ -344,6 +344,50 @@ fn is_dismissed_title_match(store: &AgentSuggestionsStore, candidate_title: &str
         .any(|existing| is_semantically_similar_title(existing, candidate_title))
 }
 
+/// Persists a dismissed title into `<root>/<agent_id>/suggestions.json` so semantic
+/// rejection memory is shared between Intent Backlog and Look-Around Suggestions.
+pub fn record_dismissed_title_at(root: &Path, agent_id: &str, title: &str) -> Result<(), String> {
+    let safe_id = validate_agent_id(agent_id)?;
+    let norm = normalize_suggestion_title(title);
+    if norm.is_empty() {
+        return Ok(());
+    }
+    let _guard = suggestions_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = load_suggestions_store_at(root, &safe_id);
+    if !store
+        .dismissed_titles
+        .iter()
+        .any(|existing| is_semantically_similar_title(existing, &norm))
+    {
+        store.dismissed_titles.push(norm);
+        if store.dismissed_titles.len() > 250 {
+            let drain = store.dismissed_titles.len() - 250;
+            store.dismissed_titles.drain(..drain);
+        }
+        save_suggestions_store_at(root, &safe_id, &store)?;
+    }
+    Ok(())
+}
+
+/// Classifies a proposed improvement into `"act_first_worktree"` (small/reversible within
+/// free-lane limits) vs `"mandate_proposal"` (>1 ODD task, >400 lines, >30 min, or non-reversible).
+pub fn classify_suggestion_small_vs_mandate(
+    estimated_odd_tasks: u32,
+    estimated_lines: u32,
+    estimated_minutes: u32,
+    reversible: bool,
+) -> &'static str {
+    if reversible
+        && estimated_odd_tasks <= crate::mandates::FREE_LANE_MAX_ODD_TASKS
+        && estimated_lines <= crate::mandates::FREE_LANE_MAX_LINES
+        && estimated_minutes <= crate::mandates::FREE_LANE_MAX_MINUTES
+    {
+        "act_first_worktree"
+    } else {
+        "mandate_proposal"
+    }
+}
+
 fn find_matching_pending_index(store: &AgentSuggestionsStore, candidate_title: &str) -> Option<usize> {
     let norm = normalize_suggestion_title(candidate_title);
     if norm.is_empty() {
@@ -2233,6 +2277,43 @@ Here are findings:
         assert_eq!(all["dismissed"], json!(true));
         assert_eq!(all["dismissedCount"], json!(1));
         assert_eq!(pending_suggestions_count_at(&root, "ag-two"), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shared_semantic_dismissal_and_small_vs_mandate_classification() {
+        let root = temp_root();
+        let aid = "intent-bridge-agent";
+
+        record_dismissed_title_at(&root, aid, "Add dark neon glow animation to sidebar").unwrap();
+        let dup = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": aid,
+                "title": "Sidebar dark neon glow animation",
+                "impact": "high"
+            }),
+        )
+        .unwrap();
+        assert_eq!(dup["created"], json!(false));
+
+        assert_eq!(
+            classify_suggestion_small_vs_mandate(1, 180, 20, true),
+            "act_first_worktree"
+        );
+        assert_eq!(
+            classify_suggestion_small_vs_mandate(2, 180, 20, true),
+            "mandate_proposal"
+        );
+        assert_eq!(
+            classify_suggestion_small_vs_mandate(1, 550, 20, true),
+            "mandate_proposal"
+        );
+        assert_eq!(
+            classify_suggestion_small_vs_mandate(1, 50, 10, false),
+            "mandate_proposal"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

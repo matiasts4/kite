@@ -3533,5 +3533,163 @@ use std::time::{SystemTime, UNIX_EPOCH};
         assert!(env.footprint.reminders_chars <= crate::agent_mind::types::REMINDERS_PROMPT_MAX_CHARS);
     }
 
+    #[test]
+    fn s6_learning_loop_v2_shared_user_md_boilerplate_exclusion_auto_apply_undo_and_soul_review() {
+        let root_dir = std::env::temp_dir().join(format!("kite-s6-learning-{}", uuid::Uuid::new_v4()));
+        let agent_a = uuid::Uuid::new_v4().to_string();
+        let agent_b = uuid::Uuid::new_v4().to_string();
+        fs::create_dir_all(root_dir.join(&agent_a)).unwrap();
+        fs::create_dir_all(root_dir.join(&agent_b)).unwrap();
+
+        // 1. Pure routine boilerplate is rejected from agent writes to shared USER.md
+        let err = crate::agent_mind::memory::write_agent_memory_from_agent_at(
+            &root_dir,
+            &agent_a,
+            "user",
+            "HEARTBEAT_OK\nROUTINE EXECUTION: watermark precheck passed",
+            None,
+        )
+        .err()
+        .expect("routine boilerplate must be rejected");
+        assert_eq!(err.code, "agent_data_failed");
+
+        // 2. Low-risk shared USER.md write under fullAccess auto-applies, mirrors USER.md,
+        //    records undoable audit log, and strips mixed boilerplate lines.
+        let outcome = crate::agent_mind::memory::write_agent_memory_from_agent_at(
+            &root_dir,
+            &agent_a,
+            "user",
+            "ROUTINE EXECUTION: watermark precheck passed\nBuilder prefers concise Spanish summaries.",
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            crate::agent_mind::memory::AgentMemoryWriteOutcome::Committed(_)
+        ));
+        let user_md = fs::read_to_string(root_dir.join("USER.md")).unwrap();
+        assert!(user_md.contains("Builder prefers concise Spanish summaries."));
+        assert!(!user_md.contains("ROUTINE EXECUTION"));
+
+        // 3. Cross-agent injection: Agent B immediately sees shared USER.md without boilerplate
+        let mind_b = crate::agent_mind::load_agent_mind_at(&root_dir, &agent_b).unwrap();
+        assert_eq!(
+            mind_b["user"].as_str(),
+            Some("Builder prefers concise Spanish summaries.")
+        );
+        let compiled_b = crate::agent_mind::memory::build_compiled_agent_instructions(&root_dir, &agent_b);
+        assert!(compiled_b.contains("Builder prefers concise Spanish summaries."));
+        assert!(!compiled_b.contains("ROUTINE EXECUTION: watermark precheck passed"));
+
+        // 4. Undo restores prior shared USER.md & user.txt cleanly
+        let audits = crate::agent_mind::pending_writes::list_auto_applied_writes_at(&root_dir, &agent_a)
+            .unwrap();
+        assert_eq!(audits.len(), 1);
+        let undone = crate::agent_mind::pending_writes::undo_auto_applied_write_at(
+            &root_dir,
+            &agent_a,
+            &audits[0].id,
+        )
+        .unwrap();
+        assert!(undone.undone_at_unix_ms.is_some());
+        assert_eq!(fs::read_to_string(root_dir.join("USER.md")).unwrap(), "");
+
+        // 5. Agent-initiated SOUL.md edits ALWAYS stage for explicit review even under fullAccess
+        let staged_soul = crate::agent_mind::home::write_agent_soul_from_agent_at(
+            &root_dir,
+            &agent_a,
+            "# Soul\nAlways ship verified slices.",
+            Some("Proposed persona refinement"),
+        )
+        .unwrap();
+        assert_eq!(staged_soul.target_kind, "soul");
+        assert_eq!(staged_soul.status, "pending");
+        assert!(!root_dir.join(&agent_a).join("SOUL.md").exists());
+
+        // 6. Routine boilerplate does not trigger false user_correction_detected in review_loop
+        let items = vec![json!({
+            "kind": "user",
+            "text": "ROUTINE EXECUTION: no, do not emit HEARTBEAT_OK"
+        })];
+        let (_turns, signals, _) =
+            crate::agent_mind::review_loop::extract_episode_and_signals(&items, vec![]);
+        assert!(!signals.user_correction_detected);
+
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn s6_failure_to_skill_patch_drafting_and_per_skill_hit_rate_tracking() {
+        let root_dir = std::env::temp_dir().join(format!("kite-s6-skill-patch-{}", uuid::Uuid::new_v4()));
+        let aid = uuid::Uuid::new_v4().to_string();
+        let skills_dir = crate::agent_mind::skills::agent_skills_dir(&root_dir, &aid);
+        fs::create_dir_all(&skills_dir).unwrap();
+
+        let skill_src = "---\nname: Deploy Check\ndescription: Verify deploy readiness.\n---\nRun smoke tests before deploy.\n";
+        fs::create_dir_all(skills_dir.join("deploy-check")).unwrap();
+        fs::write(skills_dir.join("deploy-check").join("SKILL.md"), skill_src).unwrap();
+
+        // Track 1 clean use + 2 failures -> hit rate 0.333 (< 0.40 -> flagged staleOrUnused & needs_patch)
+        crate::agent_mind::skills::record_skills_used_at(
+            &root_dir,
+            &aid,
+            &["deploy-check".to_string()],
+            Some("succeeded"),
+        );
+        crate::agent_mind::skills::record_skills_used_at(
+            &root_dir,
+            &aid,
+            &["deploy-check".to_string()],
+            Some("failed"),
+        );
+        crate::agent_mind::skills::record_skills_used_at(
+            &root_dir,
+            &aid,
+            &["deploy-check".to_string()],
+            Some("error"),
+        );
+
+        let report = crate::agent_mind::skills::compute_skill_health_report_at(
+            &root_dir,
+            &aid,
+            1_765_500_000_000,
+        )
+        .unwrap();
+        let entry = report
+            .iter()
+            .find(|e| e.skill_id == "deploy-check")
+            .expect("deploy-check present");
+        assert_eq!(entry.success_count, 1);
+        assert_eq!(entry.failure_count, 2);
+        assert_eq!(entry.hit_rate, Some(0.333));
+        assert!(entry.stale_or_unused);
+        assert!(entry.needs_patch);
+
+        // Draft targeted skill patch from failure -> stages pending write without mutating user-owned skill
+        let pending = crate::agent_mind::skills::draft_skill_patch_from_failure_at(
+            &root_dir,
+            &aid,
+            "deploy-check",
+            "cargo check failed when CARGO_TARGET_DIR was overridden",
+            Some("Always inherit the warm CARGO_TARGET_DIR"),
+        )
+        .unwrap();
+        assert_eq!(pending.target_kind, "skill");
+        assert_eq!(pending.target_id, "deploy-check");
+        assert_eq!(pending.status, "pending");
+        assert!(pending.proposed_content.contains("## Known Pitfalls & Guardrails"));
+        assert!(pending
+            .proposed_content
+            .contains("Always inherit the warm CARGO_TARGET_DIR"));
+        // Disk file remains untouched until explicit builder approval
+        assert_eq!(
+            fs::read_to_string(skills_dir.join("deploy-check").join("SKILL.md")).unwrap(),
+            skill_src
+        );
+
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+
 
 

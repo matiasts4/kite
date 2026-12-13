@@ -147,6 +147,58 @@ pub fn memory_markdown_path(root: &Path, agent_id: &str) -> PathBuf {
     root.join(agent_id).join("MEMORY.md")
 }
 
+/// Shared cross-agent user profile (`<agents_root>/USER.md`) synchronized with legacy `user.txt`.
+pub fn shared_user_markdown_path(root: &Path) -> PathBuf {
+    root.join("USER.md")
+}
+
+/// Keeps shared `USER.md` and legacy `user.txt` bidirectionally synchronized at `<agents_root>`.
+pub fn sync_shared_user_files_at(root: &Path) -> Result<(), AgentMindError> {
+    let txt_path = root.join("user.txt");
+    let md_path = shared_user_markdown_path(root);
+
+    let txt_bytes = read_regular(&txt_path).map_err(|_| {
+        AgentMindError::new("agent_data_unreadable", "Shared user.txt could not be read.")
+    })?;
+    let md_bytes = read_regular(&md_path).map_err(|_| {
+        AgentMindError::new("agent_data_unreadable", "Shared USER.md could not be read.")
+    })?;
+
+    match (txt_bytes, md_bytes) {
+        (None, None) => Ok(()),
+        (Some(txt), None) => {
+            prepare_file(root, &md_path)?;
+            fs::write(&md_path, txt).map_err(|_| {
+                AgentMindError::new("agent_data_failed", "Could not sync shared USER.md.")
+            })
+        }
+        (None, Some(md)) => {
+            prepare_file(root, &txt_path)?;
+            fs::write(&txt_path, md).map_err(|_| {
+                AgentMindError::new("agent_data_failed", "Could not sync shared user.txt.")
+            })
+        }
+        (Some(txt), Some(md)) => {
+            if txt == md {
+                return Ok(());
+            }
+            let txt_mtime = modified_ms(&txt_path).unwrap_or(0);
+            let md_mtime = modified_ms(&md_path).unwrap_or(0);
+            if md_mtime >= txt_mtime {
+                prepare_file(root, &txt_path)?;
+                fs::write(&txt_path, md).map_err(|_| {
+                    AgentMindError::new("agent_data_failed", "Could not sync shared user.txt.")
+                })
+            } else {
+                prepare_file(root, &md_path)?;
+                fs::write(&md_path, txt).map_err(|_| {
+                    AgentMindError::new("agent_data_failed", "Could not sync shared USER.md.")
+                })
+            }
+        }
+    }
+}
+
 pub fn memory_topics_dir(root: &Path, agent_id: &str) -> PathBuf {
     root.join(agent_id).join("memory")
 }
@@ -422,6 +474,56 @@ pub fn write_agent_soul_at(
     let _ = sync_agent_home_metadata_at(root, agent_id);
     let _ = sync_agent_instructions(root, agent_id);
     load_agent_soul_at(root, agent_id)
+}
+
+/// Agent-initiated `SOUL.md` edits ALWAYS route through explicit builder review (`PendingMindWrite`)
+/// even under `fullAccess` (Agents v5 S6).
+pub fn write_agent_soul_from_agent_at(
+    root: &Path,
+    agent_id: &str,
+    proposed_soul: &str,
+    reason: Option<&str>,
+) -> Result<crate::agent_mind::pending_writes::PendingMindWrite, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    if proposed_soul.len() > MEMORY_BYTE_LIMIT {
+        return Err(AgentMindError::new(
+            "agent_data_too_large",
+            "SOUL.md exceeds Kite's safe limit.",
+        ));
+    }
+    let scan = kite_ctx::scan_and_sanitize_memory_text(proposed_soul);
+    if scan.blocked {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "SOUL.md edit blocked by security scan (prompt injection or exfiltration pattern).",
+        ));
+    }
+    let clean = scan.sanitized_text;
+    let current = load_agent_soul_at(root, agent_id)
+        .ok()
+        .and_then(|v| v.get("soul").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    let (summary_diff, unified) = kite_ctx::compute_compact_diff(&current, &clean);
+    crate::agent_mind::pending_writes::stage_pending_write_at(
+        root,
+        agent_id,
+        crate::agent_mind::pending_writes::NewPendingMindWrite {
+            target_kind: "soul".to_string(),
+            target_id: "SOUL.md".to_string(),
+            action: "replace".to_string(),
+            summary: format!("Proposed SOUL.md update ({summary_diff})"),
+            diff_preview: unified,
+            proposed_content: clean,
+            origin: "agent".to_string(),
+            reason: Some(
+                reason
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("SOUL.md edits always require explicit builder review.")
+                    .to_string(),
+            ),
+        },
+    )
 }
 
 fn topic_title_and_preview(slug: &str, content: &str) -> (String, String) {

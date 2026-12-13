@@ -1,4 +1,6 @@
+pub mod consolidation;
 pub mod home;
+pub mod intent_backlog;
 pub mod knowledge;
 pub mod learning;
 pub mod memory;
@@ -13,13 +15,26 @@ pub mod utils;
 #[cfg(test)]
 mod tests;
 
+pub use consolidation::{
+    consolidate_agent_memory_at, load_consolidation_state_at, should_run_nightly_consolidation_at,
+    ConsolidationState, MemoryConsolidationReport, NIGHTLY_CONSOLIDATION_INTERVAL_MS,
+};
 pub use home::{
     compute_agent_mind_turn_delta_at, count_completed_turns_for_agent,
     delete_agent_memory_topic_at, forget_memory_fact_at, list_agent_memory_topics_at,
-    load_agent_soul_at, read_agent_memory_topic_at, sync_agent_home_metadata_at,
-    sync_memory_files_at, validate_topic_slug, write_agent_memory_topic_at, write_agent_soul_at,
-    AgentMindDelta, ForgetFactResult, MemoryTopicDocument, MemoryTopicSummary, FIRST_RUN_RULES,
-    MAX_MEMORY_TOPICS, MAX_TOPIC_BYTES,
+    load_agent_soul_at, read_agent_memory_topic_at, shared_user_markdown_path,
+    sync_agent_home_metadata_at, sync_memory_files_at, sync_shared_user_files_at,
+    validate_topic_slug, write_agent_memory_topic_at, write_agent_soul_at,
+    write_agent_soul_from_agent_at, AgentMindDelta, ForgetFactResult, MemoryTopicDocument,
+    MemoryTopicSummary, FIRST_RUN_RULES, MAX_MEMORY_TOPICS, MAX_TOPIC_BYTES,
+};
+pub use intent_backlog::{
+    apply_steering_boost_at, classify_intent_route, compute_intent_score,
+    dismiss_intent_backlog_item_at, is_theme_dismissed_at, load_intent_backlog_at,
+    render_intent_backlog_section_at, route_intent_backlog_item_at,
+    seed_intent_backlog_from_workspace_at, upsert_intent_backlog_item_at, DismissedThemeRecord,
+    IntentBacklogItem, IntentBacklogStore, IntentRoute, IntentRoutingOutcome, NewIntentInput,
+    RepoSignalBundle, UpsertIntentOutcome,
 };
 pub use knowledge::{
     delete_agent_knowledge_pack, list_agent_knowledge_packs, reindex_agent_knowledge_packs,
@@ -40,23 +55,28 @@ pub use memory::{
     apply_post_turn_reflection_with_context_at, compile_snapshot_envelope_at,
     compile_snapshot_envelope_with_turn_context_at, compile_snapshot_instructions_at,
     compile_snapshot_instructions_with_context_at,
-    compile_snapshot_instructions_with_turn_context_at, load_agent_mind_at,
+    compile_snapshot_instructions_with_turn_context_at, is_routine_boilerplate_line,
+    is_routine_boilerplate_text, load_agent_mind_at, strip_routine_boilerplate,
     sync_agent_instructions, write_agent_memory_from_agent_at,
 };
 pub use pending_writes::{
-    approve_pending_write_at, batch_review_pending_writes_at, list_pending_writes_at,
-    reject_pending_write_at, stage_pending_write_at, NewPendingMindWrite, PendingMindWrite,
+    approve_pending_write_at, batch_review_pending_writes_at, list_auto_applied_writes_at,
+    list_pending_writes_at, record_auto_applied_write_at, reject_pending_write_at,
+    stage_pending_write_at, undo_auto_applied_write_at, AutoAppliedMindWriteRecord,
+    NewAutoAppliedMindWrite, NewPendingMindWrite, PendingMindWrite,
 };
 pub use service::*;
 pub use skills::{
     agent_skills_dir, apply_approved_skill_write_at, archive_skill_at, capture_skill_from_chat_at,
-    check_skill_eligibility, create_skill_package_at, discover_available_skills_at,
+    check_skill_eligibility, compute_skill_health_report_at, compute_skill_hit_rate,
+    create_skill_package_at, discover_available_skills_at, draft_skill_patch_from_failure_at,
     drain_skill_index_deltas, list_agent_skills_at, list_archived_skills_at,
     parse_skill_frontmatter, patch_skill_package_at, peek_skill_index_deltas,
-    peek_thread_viewed_skills, push_skill_index_delta, read_linked_skill_content, record_skill_friction_at,
-    record_thread_skill_viewed, restore_archived_skill_at, rollback_skill_ledger_entry_at,
-    run_agent_skill_curator_at, set_skill_flags_at, take_thread_viewed_skills, view_skill_at,
-    SkillWriteOutcome,
+    peek_thread_viewed_skills, push_skill_index_delta, read_linked_skill_content,
+    record_skill_friction_at, record_skills_used_at, record_thread_skill_viewed,
+    restore_archived_skill_at, rollback_skill_ledger_entry_at, run_agent_skill_curator_at,
+    set_skill_flags_at, take_thread_viewed_skills, view_skill_at, SkillHealthEntry,
+    SkillWriteOutcome, SKILL_UNUSED_STALE_WINDOW_MS,
 };
 pub use types::*;
 pub use utils::{agents_root, get_agent_home_dir};

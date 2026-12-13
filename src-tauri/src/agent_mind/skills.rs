@@ -76,6 +76,10 @@ pub(crate) struct SkillMeta {
     pub confirm_count: u64,
     #[serde(default)]
     pub contradict_count: u64,
+    #[serde(default)]
+    pub success_count: u64,
+    #[serde(default)]
+    pub failure_count: u64,
 }
 
 fn default_skill_enabled() -> bool {
@@ -106,8 +110,65 @@ impl Default for SkillMeta {
             fire_den: 0,
             confirm_count: 0,
             contradict_count: 0,
+            success_count: 0,
+            failure_count: 0,
         }
     }
+}
+
+/// Computes per-skill success/hit rate in `0.0..=1.0`.
+/// Prefers explicit `success_count / (success_count + failure_count)` when outcomes are recorded,
+/// falling back to `(uses - friction_count) / uses` when only usage/friction telemetry exists.
+pub fn compute_skill_hit_rate(
+    success_count: u64,
+    failure_count: u64,
+    uses: u64,
+    friction_count: u64,
+) -> Option<f64> {
+    let total_outcomes = success_count.saturating_add(failure_count);
+    if total_outcomes > 0 {
+        let rate = (success_count as f64) / (total_outcomes as f64);
+        return Some((rate * 1000.0).round() / 1000.0);
+    }
+    if uses > 0 {
+        let clean = uses.saturating_sub(friction_count.min(uses));
+        let rate = (clean as f64) / (uses as f64);
+        return Some((rate * 1000.0).round() / 1000.0);
+    }
+    None
+}
+
+/// Stale or unused threshold in milliseconds (14 days).
+pub const SKILL_UNUSED_STALE_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+fn is_skill_flagged_stale_or_unused(entry: &SkillMeta, now_ms: i64) -> bool {
+    if entry.pinned {
+        return false;
+    }
+    if entry.state == "stale" {
+        return true;
+    }
+    let total_outcomes = entry.success_count.saturating_add(entry.failure_count);
+    if total_outcomes >= 3 {
+        if let Some(hr) = compute_skill_hit_rate(
+            entry.success_count,
+            entry.failure_count,
+            entry.uses,
+            entry.friction_count,
+        ) {
+            if hr < 0.40 {
+                return true;
+            }
+        }
+    }
+    if entry.uses == 0 {
+        if let Some(created) = entry.created_at {
+            if now_ms.saturating_sub(created) >= SKILL_UNUSED_STALE_WINDOW_MS {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn now_unix_ms() -> i64 {
@@ -506,6 +567,13 @@ pub(crate) fn skill_summary_with_meta(
         .last_used
         .map(|ms| json!(ms.to_string()))
         .unwrap_or(Value::Null);
+    let hit_rate = compute_skill_hit_rate(
+        entry.success_count,
+        entry.failure_count,
+        entry.uses,
+        entry.friction_count,
+    );
+    let stale_or_unused = is_skill_flagged_stale_or_unused(entry, now_unix_ms());
     let summary = json!({
         "id": skill_id,
         "name": name,
@@ -526,6 +594,10 @@ pub(crate) fn skill_summary_with_meta(
         "views": entry.views,
         "patches": entry.patches,
         "frictionCount": entry.friction_count,
+        "successCount": entry.success_count,
+        "failureCount": entry.failure_count,
+        "hitRate": hit_rate,
+        "staleOrUnused": stale_or_unused,
         "lastPatchedAt": entry.last_patched_at,
         "createdAt": entry.created_at,
         "relatedSkills": entry.related_skills,
@@ -959,6 +1031,15 @@ pub fn record_skills_used_at(
         entry.last_used = Some(now);
         if let Some(out) = outcome {
             entry.last_outcome = Some(out.to_string());
+            let lower = out.trim().to_ascii_lowercase();
+            if matches!(lower.as_str(), "succeeded" | "success" | "ok" | "clean" | "passed") {
+                entry.success_count = entry.success_count.saturating_add(1);
+                entry.confirm_count = entry.confirm_count.saturating_add(1);
+            } else if matches!(lower.as_str(), "failed" | "error" | "friction" | "reverted") {
+                entry.failure_count = entry.failure_count.saturating_add(1);
+                entry.friction_count = entry.friction_count.saturating_add(1);
+                entry.contradict_count = entry.contradict_count.saturating_add(1);
+            }
         }
         changed = true;
     }
@@ -2330,7 +2411,169 @@ pub fn record_skill_friction_at(root: &Path, agent_id: &str, skill_id: &str) {
     let mut meta = read_skills_meta(&agent_dir);
     let entry = meta.entry(skill_id.to_string()).or_default();
     entry.friction_count = entry.friction_count.saturating_add(1);
+    entry.failure_count = entry.failure_count.saturating_add(1);
+    entry.contradict_count = entry.contradict_count.saturating_add(1);
+    entry.last_outcome = Some("friction".to_string());
     let _ = write_skills_meta(root, agent_id, &meta);
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillHealthEntry {
+    pub skill_id: String,
+    pub origin: String,
+    pub state: String,
+    pub uses: u64,
+    pub success_count: u64,
+    pub failure_count: u64,
+    pub friction_count: u64,
+    pub hit_rate: Option<f64>,
+    pub stale_or_unused: bool,
+    pub needs_patch: bool,
+}
+
+/// Evaluates per-skill usage, hit-rate, stale/unused status, and friction patch need (Agents v5 S6).
+pub fn compute_skill_health_report_at(
+    root: &Path,
+    agent_id: &str,
+    now_ms: i64,
+) -> Result<Vec<SkillHealthEntry>, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let skills_dir = agent_skills_dir(root, agent_id);
+    if !skills_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let (summaries, _) = read_skills(&skills_dir);
+    let meta = read_skills_meta(&root.join(agent_id));
+    let mut out = Vec::new();
+    for item in summaries {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        let entry = meta.get(&id).cloned().unwrap_or_default();
+        let hit_rate = compute_skill_hit_rate(
+            entry.success_count,
+            entry.failure_count,
+            entry.uses,
+            entry.friction_count,
+        );
+        let stale_or_unused = is_skill_flagged_stale_or_unused(&entry, now_ms);
+        let needs_patch = entry.friction_count >= 2
+            || (entry.failure_count >= 2 && hit_rate.is_some_and(|hr| hr < 0.6));
+        out.push(SkillHealthEntry {
+            skill_id: id,
+            origin: entry.origin,
+            state: entry.state,
+            uses: entry.uses,
+            success_count: entry.success_count,
+            failure_count: entry.failure_count,
+            friction_count: entry.friction_count,
+            hit_rate,
+            stale_or_unused,
+            needs_patch,
+        });
+    }
+    Ok(out)
+}
+
+/// Drafts a targeted skill patch proposal from an observed failure or repeated tool friction
+/// pattern (Agents v5 S6). Always stages a `PendingMindWrite` (`target_kind: "skill"`) so
+/// user-owned skills and automated failure patches require explicit builder review before applying.
+pub fn draft_skill_patch_from_failure_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id: &str,
+    failure_summary: &str,
+    corrective_step: Option<&str>,
+) -> Result<crate::agent_mind::pending_writes::PendingMindWrite, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    ensure_skill_id(skill_id)?;
+    let clean_failure: String = failure_summary
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(260)
+        .collect();
+    if clean_failure.is_empty() {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Failure summary is required to draft a skill patch.",
+        ));
+    }
+
+    let (before, entry_origin) = {
+        let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(path) = resolve_skill_file(root, agent_id, skill_id) else {
+            return Err(AgentMindError::new(
+                "skill_not_found",
+                "That skill does not exist.",
+            ));
+        };
+        let Some(before) = read_skill_source(&path)? else {
+            return Err(AgentMindError::new(
+                "skill_not_found",
+                "That skill does not exist.",
+            ));
+        };
+        let meta = read_skills_meta(&root.join(agent_id));
+        let origin = meta
+            .get(skill_id)
+            .map(|m| m.origin.clone())
+            .unwrap_or_else(|| "user".to_string());
+        (before, origin)
+    };
+
+    let clean_fix = corrective_step
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(240).collect::<String>())
+        .unwrap_or_else(|| "Verify preconditions and fallback arguments before retrying.".to_string());
+
+    let bullet = format!("- Avoid failure pattern ({clean_failure}): {clean_fix}");
+    let proposed = if before.contains(&clean_failure) {
+        before.clone()
+    } else if before.contains("## Known Pitfalls & Guardrails") {
+        format!("{}\n{bullet}\n", before.trim_end())
+    } else {
+        format!(
+            "{}\n\n## Known Pitfalls & Guardrails\n\n{bullet}\n",
+            before.trim_end()
+        )
+    };
+
+    let guard_report = kite_ctx::scan_skill_patch(skill_id, &before, &proposed);
+    if guard_report.blocked {
+        let first_msg = guard_report
+            .findings
+            .first()
+            .map(|f| f.message.as_str())
+            .unwrap_or("Drafted skill patch blocked by security scan.");
+        return Err(AgentMindError::new("agent_data_unsafe", first_msg));
+    }
+
+    let clean_source = guard_report.sanitized_source;
+    let (summary_diff, unified) = kite_ctx::compute_compact_diff(&before, &clean_source);
+    let reason = if entry_origin == "user" {
+        format!("Failure-to-skill patch draft for user-owned skill (requires explicit review): {clean_failure}")
+    } else {
+        format!("Failure-to-skill patch draft from tool friction: {clean_failure}")
+    };
+
+    crate::agent_mind::pending_writes::stage_pending_write_at(
+        root,
+        agent_id,
+        crate::agent_mind::pending_writes::NewPendingMindWrite {
+            target_kind: "skill".to_string(),
+            target_id: skill_id.to_string(),
+            action: "patch".to_string(),
+            summary: format!("Draft skill patch for `{skill_id}` ({summary_diff})"),
+            diff_preview: unified,
+            proposed_content: clean_source,
+            origin: "learning_loop_v2".to_string(),
+            reason: Some(reason),
+        },
+    )
 }
 
 pub fn run_agent_skill_curator_at(

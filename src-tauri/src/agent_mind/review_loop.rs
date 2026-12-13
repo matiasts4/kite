@@ -473,7 +473,8 @@ pub(crate) fn extract_episode_and_signals(
         }
     }
 
-    let user_correction_detected = detect_user_correction(&latest_user_text);
+    let user_correction_detected = !crate::agent_mind::memory::is_routine_boilerplate_text(&latest_user_text)
+        && detect_user_correction(&latest_user_text);
     let skill_used_with_friction =
         !turn_viewed_skills.is_empty() && (had_errors || user_correction_detected);
 
@@ -571,6 +572,38 @@ pub(crate) fn extract_episode_and_signals(
         skill_used_with_friction,
     };
     (turns, signals, episode_viewed_skills)
+}
+
+pub(crate) fn extract_primary_friction_summary(turns: &[EpisodeTurnInput]) -> String {
+    for turn in turns.iter().rev() {
+        for call in turn.tool_calls.iter().rev() {
+            if call.is_error {
+                let snippet: String = call
+                    .output
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(180)
+                    .collect();
+                if !snippet.is_empty() {
+                    return format!("Tool `{}` failed: {snippet}", call.name);
+                }
+                return format!("Tool `{}` failed during execution", call.name);
+            }
+        }
+        if turn.is_error && !turn.text.trim().is_empty() {
+            return turn
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(200)
+                .collect();
+        }
+    }
+    "Repeated tool friction or builder correction occurred while using this skill".to_string()
 }
 
 fn resolve_review_provider_and_model(agent_id: &str) -> (String, Option<String>, Option<String>) {
@@ -981,8 +1014,16 @@ pub fn maybe_enqueue_post_turn_review_at(
     }
 
     if signals.skill_used_with_friction {
+        let friction_summary = extract_primary_friction_summary(&turns);
         for skill_id in &signals.viewed_skills {
             crate::agent_mind::skills::record_skill_friction_at(root, clean_agent_id, skill_id);
+            let _ = crate::agent_mind::skills::draft_skill_patch_from_failure_at(
+                root,
+                clean_agent_id,
+                skill_id,
+                &friction_summary,
+                None,
+            );
         }
     }
 

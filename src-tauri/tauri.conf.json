@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/tooling/cli/schema.json",
   "productName": "Kite Code",
-  "version": "0.1.128",
+  "version": "0.1.129",
   "identifier": "dev.kite.code",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -42,7 +42,9 @@
     ],
     "resources": {
       "../template-packs/previews/layouts/*.webp": "template-packs/dist/previews/layouts/",
-      "../template-packs/previews/mods/*.webp": "template-packs/dist/previews/mods/"
+      "../template-packs/previews/mods/*.webp": "template-packs/dist/previews/mods/",
+      "../template-packs/previews/characters/*.png": "template-packs/dist/previews/characters/",
+      "../template-packs/previews/wallpapers/*.jpg": "template-packs/dist/previews/wallpapers/"
     },
     "createUpdaterArtifacts": true,
     "windows": {

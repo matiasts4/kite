@@ -1755,4 +1755,156 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(restoredDraft.startsWith('\u{E004}')).toBe(true);
     expect(restoredDraft.endsWith('Make this button accent colored')).toBe(true);
   });
+
+  it('renders settled HEARTBEAT_OK assistant turns as a compact localized quiet-check chip without leaking raw sentinel text', () => {
+    render(
+      <ChatItemRow
+        item={mockItem({ id: 'a-hb-1', kind: 'assistant', text: '  heartbeat_ok! ' })}
+        threadId="thread-argos"
+      />,
+    );
+
+    const chip = screen.getByTestId('chat-heartbeat-ok-chip');
+    expect(chip).toBeInTheDocument();
+    expect(screen.getByText('Quiet check')).toBeInTheDocument();
+    expect(screen.getByText('Nothing actionable to report')).toBeInTheDocument();
+    expect(screen.queryByText(/heartbeat_ok/i)).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Copy response')).not.toBeInTheDocument();
+
+    try {
+      act(() => {
+        setAppLocale('es');
+      });
+      expect(screen.getByText('Revisión silenciosa')).toBeInTheDocument();
+      expect(screen.getByText('Sin novedades para reportar')).toBeInTheDocument();
+    } finally {
+      act(() => {
+        resetAppLocaleForTests('en');
+      });
+    }
+  });
+
+  it('keeps streaming or prose-bearing HEARTBEAT_OK assistant messages as regular markdown responses', () => {
+    const { rerender } = render(
+      <ChatItemRow
+        item={mockItem({ id: 'a-hb-stream', kind: 'assistant', text: 'HEARTBEAT_OK', streaming: true })}
+      />,
+    );
+    expect(screen.queryByTestId('chat-heartbeat-ok-chip')).not.toBeInTheDocument();
+
+    rerender(
+      <ChatItemRow
+        item={mockItem({
+          id: 'a-hb-prose',
+          kind: 'assistant',
+          text: 'HEARTBEAT_OK: 2 failing tests found in routines.rs',
+          streaming: false,
+        })}
+      />,
+    );
+    expect(screen.queryByTestId('chat-heartbeat-ok-chip')).not.toBeInTheDocument();
+    expect(screen.getByText(/2 failing tests found/)).toBeInTheDocument();
+  });
+
+  it('compresses routine look-around prompts into an expandable compact chip without human bubble or edit controls', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const routinePrompt = [
+      'Inspect actionable pending Needs You items, due reminders, ready mandates, and unreviewed agent completions. Emit a concise priority digest or return HEARTBEAT_OK silently if nothing is actionable.',
+      '',
+      '[Look-Around Mode (Read-Only)]',
+      'Perform a read-only inspection of the repository, recent changes, tests, or open work without modifying files or running destructive commands.',
+      'SILENCE BY DEFAULT: Returning HEARTBEAT_OK with ZERO suggestions is the expected outcome of most runs.',
+      '',
+      'Context policy: query ODD specs and project history on demand with `kite_memory(action="search_project", query="...")` instead of relying on pushed dumps.',
+    ].join('\n');
+
+    render(
+      <ChatItemRow
+        item={mockItem({ id: 'u-routine-1', kind: 'user', text: routinePrompt })}
+        onEditUserMessage={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId('chat-routine-prompt-chip');
+    expect(card).toBeInTheDocument();
+    expect(card).not.toHaveClass('chat-user-row--bubble');
+    expect(screen.getByText('Routine · Read-only')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Inspect actionable pending Needs You items, due reminders, ready mandates, and unreviewed agent completions.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/SILENCE BY DEFAULT/)).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Edit from here')).not.toBeInTheDocument();
+
+    const toggle = screen.getByTestId('chat-routine-prompt-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-routine-prompt-details')).toHaveTextContent(
+      'SILENCE BY DEFAULT',
+    );
+
+    fireEvent.click(screen.getByTestId('chat-routine-prompt-copy'));
+    expect(writeText).toHaveBeenCalledWith(routinePrompt);
+
+    try {
+      act(() => {
+        setAppLocale('es');
+      });
+      expect(screen.getByText('Rutina · Solo lectura')).toBeInTheDocument();
+    } finally {
+      act(() => {
+        resetAppLocaleForTests('en');
+      });
+    }
+  });
+
+  it('compresses safe-background routine and learning-review prompts while leaving normal human messages intact', () => {
+    const safePrompt = [
+      'Audit uncommitted changes for secrets or hygiene risks.',
+      '',
+      '[Safe Background Routine · preset=commit_safety · isolation=none · commitPolicy=none]',
+      'Hard Safety Guardrails:',
+      '- NEVER run `git push`.',
+    ].join('\n');
+
+    const { rerender } = render(
+      <ChatItemRow item={mockItem({ id: 'u-safe-1', kind: 'user', text: safePrompt })} />,
+    );
+    expect(screen.getByTestId('chat-routine-prompt-chip')).toBeInTheDocument();
+    expect(screen.getByText('Routine · Safe background')).toBeInTheDocument();
+    expect(screen.getByText('Audit uncommitted changes for secrets or hygiene risks.')).toBeInTheDocument();
+
+    const learningPrompt = [
+      'You are running an asynchronous closed-loop background learning review (`learning-curator`).',
+      'Agent ID: a1111111-1111-4111-8111-111111111111',
+      'Source Thread ID: 50bcb9f4-e709-4c7a-96a3-665b522e3c00',
+      'Trigger Reason: tool_iterations_threshold',
+      'Tracks: skill_review=true, memory_review=true',
+    ].join('\n');
+
+    rerender(
+      <ChatItemRow item={mockItem({ id: 'u-learn-1', kind: 'user', text: learningPrompt })} />,
+    );
+    expect(screen.getByTestId('chat-routine-prompt-chip')).toBeInTheDocument();
+    expect(screen.getByText('Learning review')).toBeInTheDocument();
+    expect(screen.queryByText(/Source Thread ID:/)).not.toBeInTheDocument();
+
+    rerender(
+      <ChatItemRow
+        item={mockItem({
+          id: 'u-human-1',
+          kind: 'user',
+          text: 'Why did Argos reply HEARTBEAT_OK in look-around mode?',
+        })}
+      />,
+    );
+    expect(screen.queryByTestId('chat-routine-prompt-chip')).not.toBeInTheDocument();
+    expect(screen.getByText('Why did Argos reply HEARTBEAT_OK in look-around mode?')).toBeInTheDocument();
+  });
 });

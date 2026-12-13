@@ -78,6 +78,21 @@ function createThread(partial: Partial<ExtendedChatThread> = {}): ExtendedChatTh
         attachments: [],
       },
       {
+        id: 'tool-1',
+        kind: 'tool',
+        toolName: 'edit_file',
+        toolKind: 'edit',
+        filePath: 'src/app.ts',
+        text: 'Updated greeting helper',
+        title: 'Edit src/app.ts',
+        detail: 'src/app.ts',
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1001,
+        attachments: [],
+      },
+      {
         id: 'a-1',
         kind: 'assistant',
         text: 'Done — updated src/app.ts.',
@@ -86,7 +101,7 @@ function createThread(partial: Partial<ExtendedChatThread> = {}): ExtendedChatTh
         status: 'completed',
         streaming: false,
         exitCode: null,
-        createdAtUnixMs: 1001,
+        createdAtUnixMs: 1002,
         attachments: [],
       },
     ],
@@ -98,7 +113,7 @@ function createThread(partial: Partial<ExtendedChatThread> = {}): ExtendedChatTh
     workspaceId: 'ws-1',
     pinned: false,
     createdAtUnixMs: 1000,
-    updatedAtUnixMs: 1001,
+    updatedAtUnixMs: 1002,
     ...partial,
   };
 }
@@ -180,7 +195,7 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
     });
   });
 
-  it('renders the autonomous action ledger in SingleThreadPane and invokes undo_autonomous_action IPC on click', async () => {
+  it('keeps collapsed work groups clean without a bottom card stack and integrates inline Undo on expand', async () => {
     const entry = createLedgerEntry({
       why: {
         decidingLayer: 'thread_explicit_mode',
@@ -206,12 +221,19 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
       actionLedger: [entry],
     });
 
-    render(createElement(SingleThreadPane, { thread, ...defaultPaneProps }));
+    const { container } = render(createElement(SingleThreadPane, { thread, ...defaultPaneProps }));
 
-    expect(screen.getByTestId('autonomous-action-ledger')).toBeInTheDocument();
-    expect(screen.getByText('Edited src/app.ts')).toBeInTheDocument();
+    // Never dumps a separate card stack at the bottom of the transcript.
+    expect(screen.queryByTestId('autonomous-action-ledger')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /undo/i })).not.toBeInTheDocument();
+
+    // Expanding the normal ChatWorkGroup reveals the inline quiet Undo control on the matching row.
+    const workToggle = container.querySelector('.chat-work-group__toggle') as HTMLButtonElement;
+    expect(workToggle).toBeTruthy();
+    fireEvent.click(workToggle);
+
+    expect(screen.getByTestId('autonomous-action-inline')).toBeInTheDocument();
     expect(screen.getByText('thread mode')).toBeInTheDocument();
-    expect(screen.getByText('Allowed under effective fullAccess.')).toBeInTheDocument();
 
     const undoBtn = screen.getByRole('button', { name: /undo/i });
     fireEvent.click(undoBtn);
@@ -227,7 +249,7 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
     expect(await screen.findByText('Undone')).toBeInTheDocument();
   });
 
-  it('surfaces undo error visibly when undo_autonomous_action fails', async () => {
+  it('surfaces inline undo error visibly when undo_autonomous_action fails', async () => {
     const entry = createLedgerEntry();
     const mockedInvoke = vi.mocked(invokeCommand);
     mockedInvoke.mockImplementation(async (cmd: string) => {
@@ -245,7 +267,10 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
       actionLedger: [entry],
     });
 
-    render(createElement(SingleThreadPane, { thread, ...defaultPaneProps }));
+    const { container } = render(createElement(SingleThreadPane, { thread, ...defaultPaneProps }));
+    const workToggle = container.querySelector('.chat-work-group__toggle') as HTMLButtonElement;
+    expect(workToggle).toBeTruthy();
+    fireEvent.click(workToggle);
 
     fireEvent.click(screen.getByRole('button', { name: /undo/i }));
 
@@ -253,5 +278,45 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
       'The workspace folder is unavailable.',
     );
     expect(screen.getByRole('button', { name: /undo/i })).toBeEnabled();
+  });
+
+  it('renders inline Undo on a standalone tool ChatItemRow without a bottom ledger card', async () => {
+    const entry = createLedgerEntry();
+    const onUndo = vi.fn().mockResolvedValue(undefined);
+    const toolItem: ChatItem & { autonomousAction?: AutonomousActionLedgerEntry } = {
+      id: 'tool-1',
+      kind: 'tool',
+      toolName: 'edit_file',
+      toolKind: 'edit',
+      filePath: 'src/app.ts',
+      text: 'Updated greeting helper',
+      title: 'Edit src/app.ts',
+      detail: 'src/app.ts',
+      status: 'completed',
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 1002,
+      attachments: [],
+      autonomousAction: entry,
+    };
+
+    render(
+      <ChatItemRow
+        item={toolItem}
+        threadId="thread-auto-1"
+        onUndoAutonomousAction={onUndo}
+      />,
+    );
+
+    expect(screen.getByTestId('autonomous-action-inline')).toBeInTheDocument();
+    expect(screen.getByText('agent mode')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /undo/i }));
+
+    await waitFor(() => {
+      expect(onUndo).toHaveBeenCalledWith(
+        'ledger-1',
+        'refs/kite/checkpoints/thread-auto-1/run-auto-1',
+      );
+    });
   });
 });

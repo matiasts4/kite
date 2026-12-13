@@ -32,10 +32,10 @@ pub const TITLE_GEN_WARM_TIMEOUT: Duration = Duration::from_secs(15);
 pub const TITLE_GEN_TIMEOUT: Duration = TITLE_GEN_COLD_TIMEOUT;
 pub const TITLE_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub const TITLE_MAX_AUTO_REVISIONS: u32 = 4;
-pub const TITLE_EVOLUTION_FIRST_CHECK_TURNS: usize = 3;
-pub const TITLE_EVOLUTION_STEP_TURNS: usize = 3;
-pub const TITLE_TOPIC_DRIFT_JACCARD_MAX: f64 = 0.20;
+pub const TITLE_MAX_AUTO_REVISIONS: u32 = 3;
+pub const TITLE_EVOLUTION_FIRST_CHECK_TURNS: usize = 4;
+pub const TITLE_EVOLUTION_STEP_TURNS: usize = 5;
+pub const TITLE_TOPIC_DRIFT_JACCARD_MAX: f64 = 0.15;
 
 pub(crate) const DEFAULT_THREAD_TITLE_MAX_CHARS: usize = 60;
 const WARM_TITLE_MAX_TURNS: u32 = 32;
@@ -45,16 +45,17 @@ const ACP_CLOSE_TIMEOUT: Duration = Duration::from_millis(750);
 
 const CONTEXT_INITIAL_ANCHOR_CAP_CHARS: usize = 220;
 const CONTEXT_USER_CAP_CHARS: usize = 500;
-const CONTEXT_RECENT_USER_CAP_CHARS: usize = 260;
-const CONTEXT_LATEST_USER_CAP_CHARS: usize = 300;
-const CONTEXT_ASSISTANT_CAP_CHARS: usize = 340;
+const CONTEXT_MID_USER_CAP_CHARS: usize = 160;
+const CONTEXT_RECENT_USER_CAP_CHARS: usize = 200;
+const CONTEXT_LATEST_USER_CAP_CHARS: usize = 220;
+const CONTEXT_ASSISTANT_CAP_CHARS: usize = 220;
 const CONTEXT_TOOL_LABEL_CAP_CHARS: usize = 60;
 const CONTEXT_MAX_TOOL_LABELS: usize = 5;
 const CONTEXT_TOTAL_CAP_CHARS: usize = 1440;
 const MAX_ANCHOR_TOKENS: usize = 32;
 
-const TITLE_SYSTEM_PROMPT_INITIAL: &str = "Generate a concise 3-6 word conversation title in the conversation's language (max 60 chars, plain text only, no quotes, no trailing period).";
-const TITLE_SYSTEM_PROMPT_EVOLUTION: &str = "Decide if the conversation shifted to a clearly different topic from its current title. Reply with the exact single word KEEP if the conversation still fits the current title. Otherwise, generate an updated concise 3-6 word title in the conversation's language (max 60 chars, plain text only, no quotes, no trailing period).";
+const TITLE_SYSTEM_PROMPT_INITIAL: &str = "Generate a concise 3-6 word conversation title capturing the main subject in the conversation's language (max 60 chars, plain text only, no quotes, no trailing period). Focus on the core feature, bug, or goal rather than routine git, test, build, or wrap-up commands.";
+const TITLE_SYSTEM_PROMPT_EVOLUTION: &str = "You maintain the title of an ongoing conversation. Strongly prefer replying with the exact single word KEEP. Reply KEEP whenever the current title still fits the overall conversation, or when recent messages are merely operational, wrap-up, or follow-up steps of the same work (such as git commit, push, merge, rebase, PR, running tests, fixing lint or build errors, releasing, summarizing, or brief confirmations). Only generate a replacement title (3-6 words in the conversation's language, max 60 chars, plain text only, no quotes, no trailing period) if the main subject of the whole conversation has genuinely shifted to a clearly different sustained topic or needs a refinement to reflect the broader scope.";
 
 /// Conversational greetings and ES/EN filler preambles, ordered longest-first
 /// within logical groups and matched at word/punctuation boundaries.
@@ -644,12 +645,512 @@ pub fn derive_heuristic_thread_title(thread: &Value) -> Option<String> {
     first_cleaned_human
 }
 
-fn substantive_human_prompts(thread: &Value) -> Vec<String> {
+const OPERATIONAL_COMMAND_LEADINS: &[&str] = &[
+    "git ",
+    "push ",
+    "pushea ",
+    "pushear ",
+    "commit ",
+    "commitea ",
+    "comitea ",
+    "merge ",
+    "mergea ",
+    "fusiona ",
+    "rebase ",
+    "rebasea ",
+    "haz push",
+    "hace push",
+    "haz el push",
+    "hace el push",
+    "haz commit",
+    "hace commit",
+    "haz el commit",
+    "hace el commit",
+    "haz merge",
+    "hace merge",
+    "haz el merge",
+    "hace el merge",
+    "sube los commits",
+    "subi los commits",
+    "sube todo",
+    "subi todo",
+    "crea el pr",
+    "crea un pr",
+    "abre el pr",
+    "open a pr",
+    "create a pr",
+    "create pr",
+    "run tests",
+    "run the tests",
+    "run cargo test",
+    "run vitest",
+    "run lint",
+    "run build",
+    "corre los tests",
+    "correr los tests",
+    "ejecuta los tests",
+    "pasa los tests",
+    "corre el lint",
+    "haz build",
+    "hace build",
+    "haz el build",
+    "hace el build",
+    "haz el release",
+    "hace el release",
+    "genera el release",
+    "genera la actualizacion",
+];
+
+fn is_workflow_command_token(token: &str) -> bool {
+    matches!(
+        token,
+        "git" | "commit"
+            | "commits"
+            | "commitea"
+            | "commitear"
+            | "commitealo"
+            | "comitea"
+            | "comitear"
+            | "push"
+            | "pushea"
+            | "pushear"
+            | "pushealo"
+            | "pull"
+            | "merge"
+            | "mergea"
+            | "mergear"
+            | "mergealo"
+            | "fusiona"
+            | "fusionar"
+            | "rebase"
+            | "rebasea"
+            | "stash"
+            | "branch"
+            | "rama"
+            | "ramas"
+            | "main"
+            | "master"
+            | "origin"
+            | "remote"
+            | "remoto"
+            | "upstream"
+            | "pr"
+            | "prs"
+            | "tag"
+            | "tags"
+            | "checkout"
+            | "fetch"
+            | "squash"
+            | "cherry"
+            | "pick"
+            | "test"
+            | "tests"
+            | "testing"
+            | "vitest"
+            | "cargo"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "tsc"
+            | "eslint"
+            | "clippy"
+            | "fmt"
+            | "format"
+            | "formatea"
+            | "lint"
+            | "linter"
+            | "typecheck"
+            | "verify"
+            | "verifica"
+            | "verificar"
+            | "gate"
+            | "e2e"
+            | "cdp"
+            | "build"
+            | "compila"
+            | "compilar"
+            | "compile"
+            | "release"
+            | "version"
+            | "bump"
+            | "installer"
+            | "deploy"
+            | "despliega"
+            | "publish"
+            | "publica"
+            | "package"
+            | "empaqueta"
+            | "odd"
+            | "odds"
+            | "changelog"
+            | "sanitizer"
+            | "audit"
+    )
+}
+
+fn is_meta_steering_token(token: &str) -> bool {
+    matches!(
+        token,
+        "haz" | "hace"
+            | "hacer"
+            | "hacelo"
+            | "hazlo"
+            | "hagan"
+            | "hagamos"
+            | "hagamoslo"
+            | "corre"
+            | "correr"
+            | "corres"
+            | "ejecuta"
+            | "ejecutar"
+            | "revisa"
+            | "revisar"
+            | "revisalo"
+            | "checa"
+            | "chequea"
+            | "chequear"
+            | "mira"
+            | "mirar"
+            | "fijate"
+            | "arregla"
+            | "arreglar"
+            | "arreglalo"
+            | "corrige"
+            | "corregir"
+            | "limpia"
+            | "limpiar"
+            | "borra"
+            | "borrar"
+            | "quita"
+            | "quitar"
+            | "crea"
+            | "crear"
+            | "genera"
+            | "generar"
+            | "abre"
+            | "abrir"
+            | "cierra"
+            | "cerrar"
+            | "guarda"
+            | "guardar"
+            | "termina"
+            | "terminar"
+            | "finaliza"
+            | "finalizar"
+            | "continua"
+            | "continuar"
+            | "sigue"
+            | "segui"
+            | "seguir"
+            | "avanza"
+            | "avanzar"
+            | "procede"
+            | "proceder"
+            | "dale"
+            | "okey"
+            | "ok"
+            | "okay"
+            | "listo"
+            | "perfecto"
+            | "genial"
+            | "bueno"
+            | "vale"
+            | "claro"
+            | "exacto"
+            | "correcto"
+            | "cierto"
+            | "seguro"
+            | "entiendo"
+            | "entendido"
+            | "acuerdo"
+            | "opcion"
+            | "recomendada"
+            | "recomendado"
+            | "primera"
+            | "segunda"
+            | "cambio"
+            | "cambios"
+            | "cosas"
+            | "cosa"
+            | "parte"
+            | "resto"
+            | "ultimo"
+            | "ultimos"
+            | "ultima"
+            | "ultimas"
+            | "nuevo"
+            | "nueva"
+            | "nuevos"
+            | "nuevas"
+            | "error"
+            | "errores"
+            | "fallo"
+            | "fallos"
+            | "warning"
+            | "warnings"
+            | "pasa"
+            | "pasan"
+            | "paso"
+            | "pasen"
+            | "queda"
+            | "quedan"
+            | "falta"
+            | "faltan"
+            | "listos"
+            | "ahi"
+            | "aca"
+            | "alla"
+            | "asi"
+            | "mismo"
+            | "misma"
+            | "solo"
+            | "solamente"
+            | "tambien"
+            | "igual"
+            | "igualmente"
+            | "antes"
+            | "vez"
+            | "menos"
+            | "poco"
+            | "mejor"
+            | "peor"
+            | "prueba"
+            | "pruebas"
+            | "probar"
+            | "probaste"
+            | "confirma"
+            | "confirmar"
+            | "reintenta"
+            | "reintentar"
+            | "resume"
+            | "resumen"
+            | "resumi"
+            | "explica"
+            | "explicame"
+            | "muestra"
+            | "mostrame"
+            | "dime"
+            | "decime"
+            | "envia"
+            | "manda"
+            | "sube"
+            | "subir"
+            | "subelo"
+            | "subilo"
+            | "actualiza"
+            | "actualizar"
+            | "actualizalo"
+            | "actualizacion"
+            | "app"
+            | "aplicacion"
+            | "contiene"
+            | "run"
+            | "make"
+            | "go"
+            | "ahead"
+            | "proceed"
+            | "continue"
+            | "keep"
+            | "going"
+            | "yes"
+            | "yep"
+            | "yeah"
+            | "yup"
+            | "sure"
+            | "fine"
+            | "great"
+            | "nice"
+            | "awesome"
+            | "perfect"
+            | "good"
+            | "sounds"
+            | "looks"
+            | "lgtm"
+            | "ship"
+            | "done"
+            | "ready"
+            | "next"
+            | "again"
+            | "retry"
+            | "try"
+            | "fix"
+            | "clean"
+            | "cleanup"
+            | "clear"
+            | "remove"
+            | "delete"
+            | "create"
+            | "generate"
+            | "open"
+            | "close"
+            | "save"
+            | "finish"
+            | "complete"
+            | "wrap"
+            | "apply"
+            | "implement"
+            | "use"
+            | "pick"
+            | "option"
+            | "recommended"
+            | "first"
+            | "second"
+            | "change"
+            | "changes"
+            | "everything"
+            | "stuff"
+            | "thing"
+            | "things"
+            | "rest"
+            | "last"
+            | "latest"
+            | "new"
+            | "fail"
+            | "failing"
+            | "failed"
+            | "pass"
+            | "passing"
+            | "passed"
+            | "left"
+            | "remaining"
+            | "same"
+            | "only"
+            | "still"
+            | "already"
+            | "thanks"
+            | "thank"
+            | "thx"
+            | "ty"
+            | "summarize"
+            | "summary"
+            | "explain"
+            | "show"
+            | "tell"
+            | "send"
+            | "confirm"
+            | "approve"
+            | "approved"
+            | "accept"
+            | "accepted"
+            | "check"
+            | "checks"
+            | "update"
+            | "status"
+            | "diff"
+            | "diffs"
+            | "log"
+            | "logs"
+            | "force"
+            | "conflict"
+            | "conflicts"
+            | "conflicto"
+            | "conflictos"
+            | "docs"
+            | "readme"
+            | "rs"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "md"
+            | "css"
+            | "json"
+            | "toml"
+            | "yml"
+            | "yaml"
+    )
+}
+
+fn domain_tokens_of(text: &str) -> BTreeSet<String> {
+    tokenize_anchor_text(text)
+        .into_iter()
+        .filter(|tok| {
+            !tok.chars().all(|c| c.is_ascii_digit())
+                && !is_workflow_command_token(tok)
+                && !is_meta_steering_token(tok)
+        })
+        .collect()
+}
+
+/// Returns true when a prompt or candidate title is purely operational/workflow housekeeping
+/// (git push/commit/merge/rebase/PR, running tests/lint/build/release) or a brief confirmation/
+/// steering turn that should not hijack an ongoing thread's topic title.
+pub(crate) fn is_operational_or_meta_prompt(prompt: &str) -> bool {
+    let decoded = replace_pua_tokens(prompt);
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() || is_low_signal_greeting(trimmed) {
+        return true;
+    }
+
+    let tokens: Vec<String> = tokenize_anchor_text(trimmed)
+        .into_iter()
+        .filter(|tok| !tok.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    if tokens.is_empty() {
+        return true;
+    }
+
+    let workflow_hits = tokens.iter().filter(|t| is_workflow_command_token(t)).count();
+    let domain_count = tokens
+        .iter()
+        .filter(|t| !is_workflow_command_token(t) && !is_meta_steering_token(t))
+        .count();
+
+    if domain_count == 0 {
+        return true;
+    }
+    if workflow_hits >= 1 && domain_count <= 1 {
+        return true;
+    }
+
+    let line_count = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+    if line_count <= 2 && trimmed.chars().count() <= 140 {
+        let stripped = strip_conversational_fillers(trimmed);
+        let folded: String = stripped
+            .chars()
+            .flat_map(|ch| fold_accent_char(ch).to_lowercase())
+            .collect();
+        let folded_ws = folded.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !folded_ws.contains(" y ahora ")
+            && !folded_ws.contains(" and now ")
+            && OPERATIONAL_COMMAND_LEADINS
+                .iter()
+                .any(|lead| folded_ws.starts_with(lead))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn is_operational_tool_label(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    let trimmed = lower
+        .strip_prefix("run ")
+        .or_else(|| lower.strip_prefix("execute "))
+        .or_else(|| lower.strip_prefix("exec "))
+        .unwrap_or(&lower)
+        .trim();
+    trimmed == "git" || trimmed.starts_with("git ")
+}
+
+struct SubstantivePromptEntry {
+    item_idx: usize,
+    text: String,
+    is_topic_bearing: bool,
+}
+
+fn substantive_human_prompt_entries(thread: &Value) -> Vec<SubstantivePromptEntry> {
     let Some(items) = thread.get("items").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
-    let mut prompts = Vec::new();
-    for item in items.iter().filter(|it| is_human_user_item(it)) {
+    let mut entries = Vec::new();
+    for (item_idx, item) in items.iter().enumerate() {
+        if !is_human_user_item(item) {
+            continue;
+        }
         let Some(raw) = item.get("text").and_then(|v| v.as_str()) else {
             continue;
         };
@@ -667,44 +1168,91 @@ fn substantive_human_prompts(thread: &Value) -> Vec<String> {
         if decoded.is_empty() {
             continue;
         }
-        prompts.push(decoded);
+        let is_topic_bearing = !is_operational_or_meta_prompt(&decoded);
+        entries.push(SubstantivePromptEntry {
+            item_idx,
+            text: decoded,
+            is_topic_bearing,
+        });
     }
-    prompts
+    entries
 }
 
-/// Builds a bounded (< 1,450 chars) sliding-window conversation excerpt for semantic title
-/// generation: initial anchor (when >2 prompts), latest 2 substantive prompts, latest
-/// completed assistant excerpt, and up to 5 distinct recent tool/file titles.
+fn substantive_human_prompts(thread: &Value) -> Vec<String> {
+    substantive_human_prompt_entries(thread)
+        .into_iter()
+        .map(|e| e.text)
+        .collect()
+}
+
+fn topic_bearing_human_prompts(thread: &Value) -> Vec<String> {
+    substantive_human_prompt_entries(thread)
+        .into_iter()
+        .filter(|e| e.is_topic_bearing)
+        .map(|e| e.text)
+        .collect()
+}
+
+/// Builds a bounded (< 1,450 chars) whole-arc conversation excerpt for semantic title
+/// generation: prefers topic-bearing prompts (omitting operational git/test/wrap-up turns
+/// whenever topic prompts exist), preserves initial goal + mid-thread milestones + latest
+/// topic prompts, aligns the assistant excerpt with the latest topic-bearing turn, and
+/// filters pure git-housekeeping tool labels.
 /// Returns `None` if the thread has no substantive human user prompt.
 pub fn build_title_context(thread: &Value) -> Option<String> {
     let items = thread.get("items").and_then(|v| v.as_array())?;
-    let user_prompts = substantive_human_prompts(thread);
-    if user_prompts.is_empty() {
+    let all_entries = substantive_human_prompt_entries(thread);
+    if all_entries.is_empty() {
         return None;
     }
 
-    let mut assistant_excerpt: Option<String> = None;
-    for item in items.iter().rev() {
-        if item.get("kind").and_then(|v| v.as_str()) != Some("assistant") {
-            continue;
-        }
-        if item.get("streaming").and_then(|v| v.as_bool()) == Some(true) {
-            continue;
-        }
-        if let Some(raw) = item.get("text").and_then(|v| v.as_str()) {
-            let decoded = replace_pua_tokens(raw)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            if !decoded.is_empty() {
-                assistant_excerpt = Some(truncate_chars_boundary(
-                    &decoded,
-                    CONTEXT_ASSISTANT_CAP_CHARS,
-                ));
-                break;
+    let topic_entries: Vec<&SubstantivePromptEntry> =
+        all_entries.iter().filter(|e| e.is_topic_bearing).collect();
+    let has_topic_entries = !topic_entries.is_empty();
+    let selected_entries: Vec<&SubstantivePromptEntry> = if has_topic_entries {
+        topic_entries
+    } else {
+        all_entries.iter().collect()
+    };
+
+    let last_selected_idx = selected_entries
+        .last()
+        .map(|e| e.item_idx)
+        .unwrap_or(items.len());
+    let assistant_upper_bound = items
+        .iter()
+        .enumerate()
+        .skip(last_selected_idx.saturating_add(1))
+        .find(|(_, it)| is_human_user_item(it))
+        .map(|(idx, _)| idx)
+        .unwrap_or(items.len());
+
+    let find_assistant_in = |slice: &[Value]| -> Option<String> {
+        for item in slice.iter().rev() {
+            if item.get("kind").and_then(|v| v.as_str()) != Some("assistant") {
+                continue;
+            }
+            if item.get("streaming").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
+            if let Some(raw) = item.get("text").and_then(|v| v.as_str()) {
+                let decoded = replace_pua_tokens(raw)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !decoded.is_empty() {
+                    return Some(truncate_chars_boundary(
+                        &decoded,
+                        CONTEXT_ASSISTANT_CAP_CHARS,
+                    ));
+                }
             }
         }
-    }
+        None
+    };
+
+    let assistant_excerpt = find_assistant_in(&items[..assistant_upper_bound])
+        .or_else(|| find_assistant_in(items));
 
     let mut tool_labels: Vec<String> = Vec::new();
     let mut seen_tools: HashSet<String> = HashSet::new();
@@ -734,6 +1282,9 @@ pub fn build_title_context(thread: &Value) -> Option<String> {
         if cleaned.is_empty() {
             continue;
         }
+        if has_topic_entries && is_operational_tool_label(&cleaned) {
+            continue;
+        }
         let clipped = truncate_chars_boundary(&cleaned, CONTEXT_TOOL_LABEL_CAP_CHARS);
         let dedup_key = clipped.to_lowercase();
         if seen_tools.insert(dedup_key) {
@@ -746,28 +1297,86 @@ pub fn build_title_context(thread: &Value) -> Option<String> {
     tool_labels.reverse();
 
     let mut out = String::new();
-    match user_prompts.len() {
+    match selected_entries.len() {
         1 => {
-            let first = truncate_chars_boundary(&user_prompts[0], CONTEXT_USER_CAP_CHARS);
+            let first = truncate_chars_boundary(&selected_entries[0].text, CONTEXT_USER_CAP_CHARS);
             out.push_str("User: ");
             out.push_str(&first);
         }
         2 => {
-            let first = truncate_chars_boundary(&user_prompts[0], 300);
-            let second = truncate_chars_boundary(&user_prompts[1], 240);
+            let first = truncate_chars_boundary(&selected_entries[0].text, 300);
+            let second = truncate_chars_boundary(&selected_entries[1].text, 240);
             out.push_str("User: ");
             out.push_str(&first);
             out.push_str("\nUser follow-up: ");
             out.push_str(&second);
         }
-        n => {
-            let anchor = truncate_chars_boundary(&user_prompts[0], CONTEXT_INITIAL_ANCHOR_CAP_CHARS);
-            let prev =
-                truncate_chars_boundary(&user_prompts[n - 2], CONTEXT_RECENT_USER_CAP_CHARS);
+        3 => {
+            let anchor = truncate_chars_boundary(
+                &selected_entries[0].text,
+                CONTEXT_INITIAL_ANCHOR_CAP_CHARS,
+            );
+            let mid =
+                truncate_chars_boundary(&selected_entries[1].text, CONTEXT_RECENT_USER_CAP_CHARS);
             let latest =
-                truncate_chars_boundary(&user_prompts[n - 1], CONTEXT_LATEST_USER_CAP_CHARS);
+                truncate_chars_boundary(&selected_entries[2].text, CONTEXT_LATEST_USER_CAP_CHARS);
             out.push_str("Initial user topic: ");
             out.push_str(&anchor);
+            out.push_str("\nMid-thread user: ");
+            out.push_str(&mid);
+            out.push_str("\nLatest user: ");
+            out.push_str(&latest);
+        }
+        4 => {
+            let anchor = truncate_chars_boundary(
+                &selected_entries[0].text,
+                CONTEXT_INITIAL_ANCHOR_CAP_CHARS,
+            );
+            let mid =
+                truncate_chars_boundary(&selected_entries[1].text, CONTEXT_MID_USER_CAP_CHARS);
+            let prev =
+                truncate_chars_boundary(&selected_entries[2].text, CONTEXT_RECENT_USER_CAP_CHARS);
+            let latest =
+                truncate_chars_boundary(&selected_entries[3].text, CONTEXT_LATEST_USER_CAP_CHARS);
+            out.push_str("Initial user topic: ");
+            out.push_str(&anchor);
+            out.push_str("\nMid-thread user: ");
+            out.push_str(&mid);
+            out.push_str("\nRecent user: ");
+            out.push_str(&prev);
+            out.push_str("\nLatest user: ");
+            out.push_str(&latest);
+        }
+        n => {
+            let anchor = truncate_chars_boundary(
+                &selected_entries[0].text,
+                CONTEXT_INITIAL_ANCHOR_CAP_CHARS,
+            );
+            let mid_max = n - 3;
+            let mid1 = (n / 3).clamp(1, mid_max);
+            let mid2 = ((2 * n) / 3).clamp(1, mid_max);
+            let prev = truncate_chars_boundary(
+                &selected_entries[n - 2].text,
+                CONTEXT_RECENT_USER_CAP_CHARS,
+            );
+            let latest = truncate_chars_boundary(
+                &selected_entries[n - 1].text,
+                CONTEXT_LATEST_USER_CAP_CHARS,
+            );
+            out.push_str("Initial user topic: ");
+            out.push_str(&anchor);
+            out.push_str("\nEarlier user: ");
+            out.push_str(&truncate_chars_boundary(
+                &selected_entries[mid1].text,
+                CONTEXT_MID_USER_CAP_CHARS,
+            ));
+            if mid2 != mid1 {
+                out.push_str("\nMid-thread user: ");
+                out.push_str(&truncate_chars_boundary(
+                    &selected_entries[mid2].text,
+                    CONTEXT_MID_USER_CAP_CHARS,
+                ));
+            }
             out.push_str("\nRecent user: ");
             out.push_str(&prev);
             out.push_str("\nLatest user: ");
@@ -2392,11 +3001,35 @@ pub(crate) fn tokenize_anchor_text(text: &str) -> BTreeSet<String> {
 }
 
 fn compute_anchor_tokens(title: &str, prompts: &[String]) -> Vec<String> {
-    let mut set = tokenize_anchor_text(title);
-    for prompt in prompts.iter().rev().take(2) {
-        set.extend(tokenize_anchor_text(prompt));
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_from = |text: &str| {
+        for tok in tokenize_anchor_text(text) {
+            if out.len() >= MAX_ANCHOR_TOKENS {
+                break;
+            }
+            if seen.insert(tok.clone()) {
+                out.push(tok);
+            }
+        }
+    };
+    push_from(title);
+    if let Some(first) = prompts.first() {
+        push_from(first);
     }
-    set.into_iter().take(MAX_ANCHOR_TOKENS).collect()
+    for prompt in prompts.iter().rev().take(2) {
+        push_from(prompt);
+    }
+    out
+}
+
+fn evolution_prompt_basis(thread: &Value) -> Vec<String> {
+    let topic = topic_bearing_human_prompts(thread);
+    if !topic.is_empty() {
+        topic
+    } else {
+        substantive_human_prompts(thread)
+    }
 }
 
 fn jaccard_similarity(anchor: &BTreeSet<String>, recent: &BTreeSet<String>) -> f64 {
@@ -2460,7 +3093,16 @@ pub(crate) fn classify_title_job(thread: &Value) -> Option<TitleJob> {
         return None;
     }
 
-    let turn_count = prompts.len();
+    // Never evaluate topic drift on an operational/wrap-up/confirmation turn (e.g. git push/merge).
+    if prompts
+        .last()
+        .is_some_and(|latest| is_operational_or_meta_prompt(latest))
+    {
+        return None;
+    }
+
+    let topic_prompts = topic_bearing_human_prompts(thread);
+    let turn_count = topic_prompts.len();
     let last_checked_turns = thread
         .get("titleTurnCount")
         .and_then(Value::as_u64)
@@ -2471,7 +3113,20 @@ pub(crate) fn classify_title_job(thread: &Value) -> Option<TitleJob> {
     } else {
         last_checked_turns.saturating_add(TITLE_EVOLUTION_STEP_TURNS)
     };
-    if turn_count < next_check_at {
+    if turn_count < next_check_at || turn_count < 2 {
+        return None;
+    }
+
+    // Sustained-drift veto: if either of the latest 2 topic-bearing prompts still shares
+    // >= 2 domain terms with the current title, the conversation remains on topic.
+    let title_domain = domain_tokens_of(current_title);
+    if title_domain.len() >= 2
+        && topic_prompts
+            .iter()
+            .rev()
+            .take(2)
+            .any(|p| domain_tokens_of(p).intersection(&title_domain).count() >= 2)
+    {
         return None;
     }
 
@@ -2486,13 +3141,13 @@ pub(crate) fn classify_title_job(thread: &Value) -> Option<TitleJob> {
                 .collect()
         })
         .unwrap_or_default();
-    if anchor_set.is_empty() {
-        anchor_set.extend(tokenize_anchor_text(current_title));
-        anchor_set.extend(tokenize_anchor_text(&prompts[0]));
+    anchor_set.extend(tokenize_anchor_text(current_title));
+    if anchor_set.len() <= tokenize_anchor_text(current_title).len() {
+        anchor_set.extend(tokenize_anchor_text(&topic_prompts[0]));
     }
 
     let mut recent_set = BTreeSet::new();
-    for prompt in prompts.iter().rev().take(2) {
+    for prompt in topic_prompts.iter().rev().take(2) {
         recent_set.extend(tokenize_anchor_text(prompt));
     }
 
@@ -2551,10 +3206,10 @@ pub fn apply_provider_title_if_eligible(thread_id: &str, raw_title: &str) -> boo
             .get("titleOrigin")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if matches!(origin, "user" | "llm" | "provider" | "routine") {
+        if matches!(origin, "user" | "llm" | "provider" | "routine" | "campaign") {
             return false;
         }
-        let prompts = substantive_human_prompts(thread);
+        let prompts = evolution_prompt_basis(thread);
         if prompts.is_empty() {
             return false;
         }
@@ -2607,7 +3262,7 @@ fn apply_title_update(
                 .get("titleOrigin")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if matches!(origin, "user" | "routine") {
+            if matches!(origin, "user" | "routine" | "campaign") {
                 return None;
             }
             if !allow_evolution_overwrite && matches!(origin, "llm" | "provider") {
@@ -2615,7 +3270,7 @@ fn apply_title_update(
             }
         }
 
-        let prompts = substantive_human_prompts(thread);
+        let prompts = evolution_prompt_basis(thread);
         let prev_title = thread
             .get("title")
             .and_then(Value::as_str)
@@ -2677,7 +3332,7 @@ fn apply_keep_evolution_checkpoint(thread_id: &str) -> bool {
             .get("titleOrigin")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if matches!(origin, "user" | "routine") {
+        if matches!(origin, "user" | "routine" | "campaign") {
             return false;
         }
 
@@ -2686,23 +3341,42 @@ fn apply_keep_evolution_checkpoint(thread_id: &str) -> bool {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let prompts = substantive_human_prompts(thread);
-        let mut anchor_set: BTreeSet<String> = thread
-            .get("titleAnchorTokens")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        anchor_set.extend(tokenize_anchor_text(&current_title));
-        for prompt in prompts.iter().rev().take(2) {
-            anchor_set.extend(tokenize_anchor_text(prompt));
+        let prompts = evolution_prompt_basis(thread);
+        let mut anchor_tokens = Vec::new();
+        let mut seen = HashSet::new();
+        for tok in tokenize_anchor_text(&current_title) {
+            if anchor_tokens.len() >= MAX_ANCHOR_TOKENS {
+                break;
+            }
+            if seen.insert(tok.clone()) {
+                anchor_tokens.push(tok);
+            }
         }
-        let anchor_tokens: Vec<String> = anchor_set.into_iter().take(MAX_ANCHOR_TOKENS).collect();
+        if let Some(arr) = thread.get("titleAnchorTokens").and_then(Value::as_array) {
+            for tok in arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+            {
+                if anchor_tokens.len() >= MAX_ANCHOR_TOKENS {
+                    break;
+                }
+                if seen.insert(tok.clone()) {
+                    anchor_tokens.push(tok);
+                }
+            }
+        }
+        for prompt in prompts.iter().rev().take(2) {
+            for tok in tokenize_anchor_text(prompt) {
+                if anchor_tokens.len() >= MAX_ANCHOR_TOKENS {
+                    break;
+                }
+                if seen.insert(tok.clone()) {
+                    anchor_tokens.push(tok);
+                }
+            }
+        }
 
         thread["titleTurnCount"] = json!(prompts.len() as u64);
         thread["titleAnchorTokens"] = json!(anchor_tokens);
@@ -2726,7 +3400,14 @@ fn apply_title_job_outcome(thread_id: &str, job: &TitleJob, outcome: TitleLlmOut
         (TitleJob::Initial, TitleLlmOutcome::Title(clean)) => {
             apply_title_update(thread_id, &clean, "llm", None, false, false).is_some()
         }
-        (TitleJob::Evolution { .. }, TitleLlmOutcome::Title(clean)) => {
+        (TitleJob::Evolution { current_title }, TitleLlmOutcome::Title(clean)) => {
+            if is_operational_or_meta_prompt(&clean) {
+                chat_log(&format!(
+                    "title_gen rejected operational evolution candidate {:?} for thread {thread_id}, keeping {:?}",
+                    clean, current_title
+                ));
+                return apply_keep_evolution_checkpoint(thread_id);
+            }
             apply_title_update(thread_id, &clean, "llm", None, false, true).is_some()
         }
     }
@@ -3189,10 +3870,10 @@ mod tests {
             ]
         });
 
-        let ctx = build_title_context(&thread).expect("sliding context");
+        let ctx = build_title_context(&thread).expect("whole-arc context");
         assert!(ctx.chars().count() < 1450);
         assert!(ctx.contains("Initial user topic: Initial FTS5 search setup in SQLite"));
-        assert!(!ctx.contains("Middle turn about query escaping"));
+        assert!(ctx.contains("Mid-thread user: Middle turn about query escaping"));
         assert!(ctx.contains("Recent user: Now pivot to warm ACP title daemon"));
         assert!(ctx.contains("Latest user: Add KEEP hysteresis and evolution checks"));
         assert!(ctx.contains("Assistant: Latest completed assistant summary"));
@@ -3577,7 +4258,7 @@ mod tests {
             assert!(classify_title_job(t).is_none(), "turn 1 already titled");
         }
 
-        // Turn 2 -> Still below TITLE_EVOLUTION_FIRST_CHECK_TURNS (3)
+        // Turns 2 & 3 -> Still below TITLE_EVOLUTION_FIRST_CHECK_TURNS (4)
         {
             let mut list = threads().lock().unwrap();
             let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
@@ -3586,31 +4267,35 @@ mod tests {
                 .unwrap()
                 .push(chat_item("u2", "user", "Add Docker AWS deploy pipeline", false));
             assert!(classify_title_job(t).is_none());
-        }
-
-        // Turn 3 with same-topic overlap >= 0.20 -> no Evolution job needed
-        {
-            let mut list = threads().lock().unwrap();
-            let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
-            t["items"].as_array_mut().unwrap()[2] =
-                chat_item("u2", "user", "Check FTS5 SQLite search ranking", false);
             t["items"]
                 .as_array_mut()
                 .unwrap()
-                .push(chat_item("u3", "user", "Verify FTS5 SQLite search tests", false));
+                .push(chat_item("u3", "user", "Configure Terraform state locking", false));
+            assert!(classify_title_job(t).is_none(), "turn 3 < first check 4");
+        }
+
+        // Turn 4 with same-topic overlap -> no Evolution job needed
+        {
+            let mut list = threads().lock().unwrap();
+            let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
+            let items = t["items"].as_array_mut().unwrap();
+            items[2] = chat_item("u2", "user", "Check FTS5 SQLite search ranking", false);
+            items[3] = chat_item("u3", "user", "Refine FTS5 SQLite snippet highlights", false);
+            items.push(chat_item("u4", "user", "Verify FTS5 SQLite search queries", false));
             assert!(
                 classify_title_job(t).is_none(),
-                "high Jaccard overlap must skip evolution LLM call"
+                "high overlap with current title must skip evolution LLM call"
             );
         }
 
-        // Replace turn 2 & 3 with off-topic drift -> Jaccard < 0.20 -> Evolution triggers; test KEEP
+        // Replace turns 2..4 with sustained off-topic drift -> Jaccard < 0.15 -> Evolution triggers; test KEEP
         {
             let mut list = threads().lock().unwrap();
             let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
             let items = t["items"].as_array_mut().unwrap();
             items[2] = chat_item("u2", "user", "Fix Docker image build caching", false);
-            items[3] = chat_item("u3", "user", "Check Kubernetes ingress routing", false);
+            items[3] = chat_item("u3", "user", "Configure container registry mirrors", false);
+            items[4] = chat_item("u4", "user", "Check Kubernetes ingress routing", false);
             assert_eq!(
                 classify_title_job(t),
                 Some(TitleJob::Evolution {
@@ -3628,24 +4313,29 @@ mod tests {
             let t = list.iter().find(|t| t["id"] == tid).unwrap();
             assert_eq!(t["title"], json!("SQLite FTS5 Thread Search"));
             assert_eq!(t["titleRevision"], json!(1));
-            assert_eq!(t["titleTurnCount"], json!(3));
-            assert!(classify_title_job(t).is_none(), "KEEP advances checkpoint to +3 turns");
+            assert_eq!(t["titleTurnCount"], json!(4));
+            assert!(
+                classify_title_job(t).is_none(),
+                "KEEP advances checkpoint by +TITLE_EVOLUTION_STEP_TURNS (5)"
+            );
         }
 
-        // Turns 4, 5 stay skipped; Turn 6 with new topic shift evolves title to rev 2
+        // Turns 5..8 stay skipped; Turn 9 with sustained new topic shift evolves title to rev 2
         {
             let mut list = threads().lock().unwrap();
             let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
             {
                 let items = t["items"].as_array_mut().unwrap();
-                items.push(chat_item("u4", "user", "Configure Voice Mode audio capture", false));
-                items.push(chat_item("u5", "user", "Fix cpal microphone resampling", false));
+                items.push(chat_item("u5", "user", "Configure Voice Mode audio capture", false));
+                items.push(chat_item("u6", "user", "Fix cpal microphone resampling", false));
+                items.push(chat_item("u7", "user", "Tune noise suppression thresholds", false));
+                items.push(chat_item("u8", "user", "Add barge-in silence detection", false));
             }
-            assert!(classify_title_job(t).is_none(), "turn 5 < checkpoint 6");
+            assert!(classify_title_job(t).is_none(), "turn 8 < checkpoint 9");
             t["items"]
                 .as_array_mut()
                 .unwrap()
-                .push(chat_item("u6", "user", "Test ElevenLabs TTS voice playback", false));
+                .push(chat_item("u9", "user", "Test ElevenLabs TTS voice playback", false));
             assert_eq!(
                 classify_title_job(t),
                 Some(TitleJob::Evolution {
@@ -3663,15 +4353,17 @@ mod tests {
             assert_eq!(t["title"], json!("Voice Mode Audio Pipeline"));
             assert_eq!(t["titleOrigin"], json!("llm"));
             assert_eq!(t["titleRevision"], json!(2));
-            assert_eq!(t["titleTurnCount"], json!(6));
+            assert_eq!(t["titleTurnCount"], json!(9));
             assert_eq!(t["updatedAtUnixMs"], json!(555_000));
 
-            // Reaching TITLE_MAX_AUTO_REVISIONS (4) stops further auto-evolution
+            // Reaching TITLE_MAX_AUTO_REVISIONS (3) stops further auto-evolution
             t["titleRevision"] = json!(TITLE_MAX_AUTO_REVISIONS);
             let items = t["items"].as_array_mut().unwrap();
-            items.push(chat_item("u7", "user", "Switch to OAuth billing", false));
-            items.push(chat_item("u8", "user", "Setup Stripe webhooks", false));
-            items.push(chat_item("u9", "user", "Verify invoice PDFs", false));
+            items.push(chat_item("u10", "user", "Switch to OAuth billing", false));
+            items.push(chat_item("u11", "user", "Setup Stripe webhooks", false));
+            items.push(chat_item("u12", "user", "Add tax calculation rules", false));
+            items.push(chat_item("u13", "user", "Generate monthly receipts", false));
+            items.push(chat_item("u14", "user", "Verify invoice PDFs", false));
             assert!(classify_title_job(t).is_none());
         }
 
@@ -3888,5 +4580,154 @@ mod tests {
             campaign_thread["title"],
             json!("Blind Judge (skeptic_blast_radius): Validate SHA-256")
         );
+    }
+
+    #[test]
+    fn operational_wrapup_prompts_do_not_trigger_evolution_or_hijack_title() {
+        let tid = format!("title-op-hijack-{}", uuid::Uuid::new_v4().simple());
+        let _c = RemoveThread(tid.clone());
+
+        let mut git_merge = chat_item("t-merge", "command", "", false);
+        git_merge["title"] = json!("Run git merge feat/argos");
+        let mut git_push = chat_item("t-push", "command", "", false);
+        git_push["title"] = json!("Run git push origin main");
+        let mut edit_argos = chat_item("t-edit", "tool", "", false);
+        edit_argos["title"] = json!("Edit src/lib/argos/mandates.ts");
+
+        let thread = json!({
+            "id": tid,
+            "title": "Mejoras del asistente Argos",
+            "titleOrigin": "llm",
+            "titleRevision": 1,
+            "titleTurnCount": 1,
+            "titleAnchorTokens": ["mejoras", "asistente", "argos", "mandatos"],
+            "updatedAtUnixMs": 777_000,
+            "items": [
+                chat_item("u1", "user", "Trabajemos en las mejoras del asistente Argos y sus mandatos", false),
+                chat_item("a1", "assistant", "Analicé la arquitectura de mandatos de Argos.", false),
+                chat_item("u2", "user", "Ajusta el flujo de alertas proactivas del panel", false),
+                chat_item("a2", "assistant", "Actualicé el flujo de alertas proactivas.", false),
+                chat_item("u3", "user", "Refina el resumen de estado en el dock derecho", false),
+                edit_argos,
+                chat_item("a3", "assistant", "Terminé el resumen de estado del asistente en el dock derecho.", false),
+                chat_item("u4", "user", "Haz el push a los commits", false),
+                chat_item("a4", "assistant", "Subí los commits al remoto.", false),
+                chat_item("u5", "user", "Mergea todo a main", false),
+                git_merge,
+                git_push,
+                chat_item("a5", "assistant", "Listo, hice el merge de todo a main y el push final.", false)
+            ]
+        });
+
+        // Operational wrap-up turns must never trigger evolution on an already titled thread.
+        assert_eq!(classify_title_job(&thread), None);
+
+        // Context built for evolution or manual regenerate must preserve the substantive arc
+        // and omit trailing git push/merge wrap-up prompts, reply, and git tool noise.
+        let ctx = build_title_context(&thread).expect("whole-arc context");
+        assert!(ctx.contains("Trabajemos en las mejoras del asistente Argos"));
+        assert!(ctx.contains("Ajusta el flujo de alertas proactivas del panel"));
+        assert!(ctx.contains("Refina el resumen de estado en el dock derecho"));
+        assert!(!ctx.contains("Haz el push a los commits"));
+        assert!(!ctx.contains("Mergea todo a main"));
+        assert!(!ctx.contains("Listo, hice el merge de todo a main"));
+        assert!(ctx.contains("Terminé el resumen de estado del asistente"));
+        assert!(ctx.contains("Edit src/lib/argos/mandates.ts"));
+        assert!(!ctx.contains("Run git push origin main"));
+        assert!(!ctx.contains("Run git merge feat/argos"));
+
+        // Brand-new 1-turn operational thread still qualifies for initial titling.
+        let one_turn_git = json!({
+            "id": "title-one-turn-git",
+            "title": "New Chat",
+            "items": [
+                chat_item("u1", "user", "Haz el push a los commits de esta rama", false)
+            ]
+        });
+        assert_eq!(classify_title_job(&one_turn_git), Some(TitleJob::Initial));
+        assert!(build_title_context(&one_turn_git).is_some());
+
+        // Defense-in-depth: even if an evolution check fires on real topic drift and the LLM
+        // mistakenly suggests a purely operational title, keep the existing title intact.
+        let tid_guard = format!("title-op-guard-{}", uuid::Uuid::new_v4().simple());
+        let _c2 = RemoveThread(tid_guard.clone());
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid_guard,
+                "title": "Mejoras del asistente Argos",
+                "titleOrigin": "llm",
+                "titleRevision": 1,
+                "titleTurnCount": 1,
+                "titleAnchorTokens": ["mejoras", "asistente", "argos"],
+                "updatedAtUnixMs": 888_000,
+                "items": [
+                    chat_item("u1", "user", "Mejoras del asistente Argos", false),
+                    chat_item("u2", "user", "Configurar pipeline de audio cpal", false),
+                    chat_item("u3", "user", "Implementar captura de micrófono resampleada", false),
+                    chat_item("u4", "user", "Integrar síntesis de voz ElevenLabs TTS", false)
+                ]
+            }));
+        }
+        assert!(run_semantic_title_for_thread_with(&tid_guard, |_| {
+            Ok("Merge y push de commits".to_string())
+        }));
+        let stored = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid_guard)
+            .cloned()
+            .unwrap();
+        assert_eq!(stored["title"], json!("Mejoras del asistente Argos"));
+        assert_eq!(stored["titleRevision"], json!(1));
+    }
+
+    #[test]
+    fn compute_anchor_tokens_prioritizes_title_tokens_before_prompt_overflow() {
+        let noisy_prompt = (0..40)
+            .map(|i| format!("alpha{:02}", i))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let anchors = compute_anchor_tokens("Voice Mode Pipeline", &[noisy_prompt]);
+        assert!(anchors.iter().any(|t| t == "voice"));
+        assert!(anchors.iter().any(|t| t == "mode"));
+        assert!(anchors.iter().any(|t| t == "pipeline"));
+    }
+
+    #[test]
+    fn operational_prompt_classifier_distinguishes_wrapups_from_real_topics() {
+        // Operational / wrap-up / confirmation turns -> true
+        assert!(is_operational_or_meta_prompt("Haz el push a los commits"));
+        assert!(is_operational_or_meta_prompt("Mergea todo"));
+        assert!(is_operational_or_meta_prompt(
+            "Mergea feat/linux-port-and-remote-nodes a main y haz push"
+        ));
+        assert!(is_operational_or_meta_prompt(
+            "Okey, sí, continúa con la opción recomendada"
+        ));
+        assert!(is_operational_or_meta_prompt(
+            "Corre los tests y verifica el lint"
+        ));
+        assert!(is_operational_or_meta_prompt("Push commits to origin/main"));
+        assert!(is_operational_or_meta_prompt("Merge y push de commits"));
+
+        // Real topic-bearing prompts -> false
+        assert!(!is_operational_or_meta_prompt(
+            "Trabajemos en las mejoras del asistente Argos y sus mandatos"
+        ));
+        assert!(!is_operational_or_meta_prompt(
+            "Ahora implementemos notificaciones push para mobile en Android"
+        ));
+        assert!(!is_operational_or_meta_prompt(
+            "Fix Docker image build caching"
+        ));
+        assert!(!is_operational_or_meta_prompt(
+            "Test ElevenLabs TTS voice playback"
+        ));
+        assert!(!is_operational_or_meta_prompt("Verify invoice PDFs"));
+        assert!(!is_operational_or_meta_prompt(
+            "Haz commit y ahora pasemos a diseñar el billing con Stripe"
+        ));
     }
 }

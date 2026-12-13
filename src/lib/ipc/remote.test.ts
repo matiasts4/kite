@@ -18,6 +18,8 @@ import {
   remoteNodeContextSummary,
   remoteNodeCreateThread,
   remoteNodeFileDiff,
+  remoteNodeGitFetch,
+  remoteNodeGitPull,
   remoteNodeListCampaigns,
   remoteNodeListPlaybooks,
   remoteNodeListSubagents,
@@ -26,6 +28,7 @@ import {
   remoteNodeRunPlaybook,
   remoteNodeSendMessage,
   remoteNodeStopSubagent,
+  remoteNodeUpdate,
   remoteNodeWorkspaceBranches,
   remoteNodeWorkspaceChanges,
   removeRemoteNode,
@@ -597,6 +600,72 @@ describe('BYO Remote Nodes IPC wrappers', () => {
     expect(mockTauriInvoke).toHaveBeenLastCalledWith(
       'remote_node_rpc',
       { nodeId: 'node-1', method: 'campaign.pause', params: { campaignId: 'camp-1' } },
+      undefined
+    );
+  });
+
+  it('invokes typed S9 git fetch, git pull, and node update Tauri commands', async () => {
+    mockTauriInvoke.mockResolvedValueOnce({
+      ok: true,
+      workspaceId: 'ws-1',
+      fetched: true,
+      branch: 'main',
+      headSha: 'abc1234',
+      dirty: false,
+      ahead: 0,
+      behind: 1,
+    });
+    const fetchRes = await remoteNodeGitFetch(' node-1 ', ' ws-1 ', {
+      remote: ' origin ',
+      prune: true,
+    });
+    expect(fetchRes.fetched).toBe(true);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_git_fetch',
+      { nodeId: 'node-1', workspaceId: 'ws-1', remote: 'origin', prune: true },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce({
+      ok: true,
+      workspaceId: 'ws-1',
+      status: 'updated',
+      updated: true,
+      branch: 'main',
+      beforeSha: 'abc1234',
+      afterSha: 'def5678',
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+    });
+    const pullRes = await remoteNodeGitPull('node-1', 'ws-1', {
+      remote: 'origin',
+      branch: 'main',
+    });
+    expect(pullRes.updated).toBe(true);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_git_pull',
+      { nodeId: 'node-1', workspaceId: 'ws-1', remote: 'origin', branch: 'main' },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce({
+      ok: true,
+      action: 'pull_and_check',
+      appVersion: '0.1.131',
+      branch: 'main',
+      headSha: 'def5678',
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+      pullStatus: 'pulled_ff_only',
+      rebuildRequired: true,
+    });
+    const updRes = await remoteNodeUpdate('node-1', 'pull_and_check', 'ws-1');
+    expect(updRes.rebuildRequired).toBe(true);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_update',
+      { nodeId: 'node-1', action: 'pull_and_check', workspaceId: 'ws-1' },
       undefined
     );
   });

@@ -460,6 +460,63 @@ export function buildGitPullCommand(branch: string | null | undefined): string {
   return 'git pull --ff-only';
 }
 
+export interface RemoteVersionDriftInfo {
+  hasDrift: boolean;
+  desktopVersion: string;
+  nodeVersion: string;
+  label: string;
+  direction: 'node_behind' | 'node_ahead' | 'mismatch';
+}
+
+export function normalizeSemverString(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^v/i, '');
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function compareSemverParts(a: string, b: string): number | null {
+  const parse = (v: string): [number, number, number] | null => {
+    const core = v.split('-')[0];
+    const parts = core.split('.');
+    if (parts.length < 2 || parts.length > 3) return null;
+    const nums = parts.map((p) => Number(p));
+    if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null;
+    return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0];
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+/**
+ * Compares the remote node's reported `appVersion` against the Desktop app version.
+ * Returns `null` when versions match or either version is unavailable.
+ */
+export function computeVersionDrift(
+  nodeVersion: string | null | undefined,
+  desktopVersion: string | null | undefined
+): RemoteVersionDriftInfo | null {
+  const nodeNorm = normalizeSemverString(nodeVersion);
+  const desktopNorm = normalizeSemverString(desktopVersion);
+  if (!nodeNorm || !desktopNorm || nodeNorm === desktopNorm) {
+    return null;
+  }
+  const cmp = compareSemverParts(nodeNorm, desktopNorm);
+  const direction: RemoteVersionDriftInfo['direction'] =
+    cmp === null ? 'mismatch' : cmp < 0 ? 'node_behind' : 'node_ahead';
+  return {
+    hasDrift: true,
+    desktopVersion: desktopNorm,
+    nodeVersion: nodeNorm,
+    label: `v${nodeNorm} → v${desktopNorm}`,
+    direction,
+  };
+}
+
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
     console.warn('[RemoteNodeWorkspaceView] Clipboard API is unavailable in this environment.');

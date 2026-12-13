@@ -5,6 +5,7 @@ import type {
   RemoteCampaignInfo,
   RemoteContextSummaryResult,
   RemoteLiveRunInfo,
+  RemoteNodeUpdateResult,
   RemotePendingApprovalInfo,
   RemotePlaybookInfo,
   RemotePlaybookRunInfo,
@@ -16,6 +17,8 @@ import type {
   RemoteWorkspaceChangeEntry,
   RemoteWorkspaceChangesResult,
   RemoteWorkspaceFileDiffResult,
+  RemoteWorkspaceGitFetchResult,
+  RemoteWorkspaceGitPullResult,
   RemoteWorkspaceInfo,
 } from '../lib/ipc/remote';
 
@@ -61,6 +64,8 @@ export interface UseRemoteNodeSessionResult {
   playbookRuns?: RemotePlaybookRunInfo[];
   campaigns?: RemoteCampaignInfo[];
   overviewLoading?: boolean;
+  nodeUpdateStatus?: RemoteNodeUpdateResult | null;
+  gitActionBusy?: 'fetch' | 'pull' | 'update_status' | 'update_pull' | null;
   loading: boolean;
   threadLoading: boolean;
   loadingOlder: boolean;
@@ -72,6 +77,10 @@ export interface UseRemoteNodeSessionResult {
   stopSubagent?: (threadId: string, subagentId: string) => Promise<boolean>;
   runPlaybook?: (playbookId: string, workspaceId?: string) => Promise<boolean>;
   controlCampaign?: (campaignId: string, action: 'start' | 'pause' | 'resume') => Promise<boolean>;
+  gitFetchWorkspace?: (workspaceId?: string) => Promise<RemoteWorkspaceGitFetchResult | null>;
+  gitPullWorkspace?: (workspaceId?: string) => Promise<RemoteWorkspaceGitPullResult | null>;
+  checkNodeUpdate?: (workspaceId?: string) => Promise<RemoteNodeUpdateResult | null>;
+  runNodeUpdate?: (workspaceId?: string) => Promise<RemoteNodeUpdateResult | null>;
   selectWorkspace: (id: string) => Promise<void>;
   setThreadFilter: (filter: RemoteThreadFilter) => Promise<void>;
   selectThread: (threadId: string) => Promise<void>;

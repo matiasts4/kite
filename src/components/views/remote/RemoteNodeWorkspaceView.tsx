@@ -8,6 +8,7 @@ import {
   Settings2,
   X,
 } from 'lucide-react';
+import { CURRENT_APP_VERSION } from '../../../hooks/useAppUpdater';
 import { useRemoteNodes } from '../../../hooks/useRemoteNodes';
 import { useRemoteNodeSession } from '../../../hooks/useRemoteNodeSession';
 import { useMessages } from '../../../lib/i18n';
@@ -33,6 +34,7 @@ export interface RemoteNodeWorkspaceViewProps {
   initialWorkspaceId?: string;
   initialThreadId?: string;
   initialTab?: RemoteWorkspaceTab;
+  desktopAppVersion?: string;
   onSelectNode?: (nodeId: string) => void;
   onClose: () => void;
 }
@@ -42,6 +44,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
   initialWorkspaceId,
   initialThreadId,
   initialTab = 'thread',
+  desktopAppVersion = CURRENT_APP_VERSION,
   onSelectNode,
   onClose,
 }) => {
@@ -275,6 +278,8 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         effectiveNodeId={effectiveNodeId}
         activeNode={activeNode}
         activeStatus={activeStatus}
+        nodeAppVersion={session.bootstrap?.appVersion ?? activeNode?.appVersion ?? null}
+        desktopAppVersion={desktopAppVersion}
         currentBranch={currentBranch}
         branchInfo={session.branchInfo}
         changesUpstream={session.changesUpstream}
@@ -425,6 +430,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
             <RemoteOverviewPane
               activeNode={activeNode}
               activeStatus={activeStatus}
+              desktopAppVersion={desktopAppVersion}
               bootstrap={session.bootstrap}
               workspaces={session.workspaces}
               selectedWorkspaceId={session.selectedWorkspaceId}
@@ -438,6 +444,8 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               playbooks={session.playbooks}
               campaigns={session.campaigns}
               overviewLoading={session.overviewLoading}
+              nodeUpdateStatus={session.nodeUpdateStatus}
+              gitActionBusy={session.gitActionBusy}
               onRefreshOverview={
                 session.loadOverview
                   ? () =>
@@ -448,6 +456,10 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
                       )
                   : undefined
               }
+              onGitFetch={session.gitFetchWorkspace}
+              onGitPull={session.gitPullWorkspace}
+              onCheckNodeUpdate={session.checkNodeUpdate}
+              onRunNodeUpdate={session.runNodeUpdate}
               onOpenWorkspaceThreads={handleOpenWorkspaceThreads}
               onOpenWorkspaceChanges={handleOpenWorkspaceChanges}
               onNewThreadInWorkspace={handleNewThreadInWorkspace}

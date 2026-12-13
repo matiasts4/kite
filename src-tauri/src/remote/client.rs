@@ -2796,6 +2796,81 @@ pub async fn remote_node_rpc(
     default_store().call_node_rpc(node_id, method, params).await
 }
 
+#[tauri::command]
+pub async fn remote_node_git_fetch(
+    node_id: String,
+    workspace_id: String,
+    remote: Option<String>,
+    prune: Option<bool>,
+) -> Result<Value, String> {
+    let mut params = serde_json::Map::new();
+    params.insert("workspaceId".to_string(), json!(workspace_id.trim()));
+    if let Some(r) = remote.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        params.insert("remote".to_string(), json!(r));
+    }
+    if let Some(p) = prune {
+        params.insert("prune".to_string(), json!(p));
+    }
+    default_store()
+        .call_node_rpc(
+            node_id,
+            "workspace.git_fetch".to_string(),
+            Some(Value::Object(params)),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_git_pull(
+    node_id: String,
+    workspace_id: String,
+    remote: Option<String>,
+    branch: Option<String>,
+) -> Result<Value, String> {
+    let mut params = serde_json::Map::new();
+    params.insert("workspaceId".to_string(), json!(workspace_id.trim()));
+    if let Some(r) = remote.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        params.insert("remote".to_string(), json!(r));
+    }
+    if let Some(b) = branch.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        params.insert("branch".to_string(), json!(b));
+    }
+    default_store()
+        .call_node_rpc(
+            node_id,
+            "workspace.git_pull".to_string(),
+            Some(Value::Object(params)),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_update(
+    node_id: String,
+    action: String,
+    workspace_id: Option<String>,
+) -> Result<Value, String> {
+    let action_norm = action.trim();
+    if action_norm != "status" && action_norm != "pull_and_check" {
+        return Err("action must be 'status' or 'pull_and_check'.".to_string());
+    }
+    let mut params = serde_json::Map::new();
+    params.insert("action".to_string(), json!(action_norm));
+    if let Some(ws) = workspace_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        params.insert("workspaceId".to_string(), json!(ws));
+    }
+    default_store()
+        .call_node_rpc(
+            node_id,
+            "system.node_update".to_string(),
+            Some(Value::Object(params)),
+        )
+        .await
+}
+
 pub async fn remote_node_pair_handoff(node_id: String) -> Result<Value, String> {
     default_store().pair_handoff(node_id).await
 }
@@ -3774,6 +3849,13 @@ mod tests {
             "workspace.changes",
             "workspace.file_diff",
             "workspace.file_preview",
+            "workspace.git_fetch",
+            "workspace.git_pull",
+            "system.node_update",
+            "terminal.start",
+            "terminal.write",
+            "terminal.resize",
+            "terminal.kill",
             "thread.list",
             "thread.load",
             "thread.create",

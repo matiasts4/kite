@@ -9,6 +9,8 @@ import {
   remoteNodeContextSummary,
   remoteNodeCreateThread,
   remoteNodeFileDiff,
+  remoteNodeGitFetch,
+  remoteNodeGitPull,
   remoteNodeListCampaigns,
   remoteNodeListPlaybooks,
   remoteNodeListSubagents,
@@ -17,6 +19,7 @@ import {
   remoteNodeRunPlaybook,
   remoteNodeSendMessage,
   remoteNodeStopSubagent,
+  remoteNodeUpdate,
   remoteNodeWorkspaceBranches,
   remoteNodeWorkspaceChanges,
   type RemoteAgentInfo,
@@ -26,6 +29,7 @@ import {
   type RemoteContextSummaryResult,
   type RemoteLiveRunInfo,
   type RemoteNodeEventEnvelope,
+  type RemoteNodeUpdateResult,
   type RemotePendingApprovalInfo,
   type RemotePlaybookInfo,
   type RemotePlaybookRunInfo,
@@ -35,6 +39,8 @@ import {
   type RemoteThreadSummary,
   type RemoteWorkspaceBranchesResult,
   type RemoteWorkspaceChangeEntry,
+  type RemoteWorkspaceGitFetchResult,
+  type RemoteWorkspaceGitPullResult,
   type RemoteWorkspaceInfo,
 } from '../lib/ipc/remote';
 import {
@@ -101,6 +107,10 @@ export function useRemoteNodeSession(
   const [playbookRuns, setPlaybookRuns] = useState<RemotePlaybookRunInfo[]>([]);
   const [campaigns, setCampaigns] = useState<RemoteCampaignInfo[]>([]);
   const [overviewLoading, setOverviewLoading] = useState<boolean>(false);
+  const [nodeUpdateStatus, setNodeUpdateStatus] = useState<RemoteNodeUpdateResult | null>(null);
+  const [gitActionBusy, setGitActionBusy] = useState<
+    'fetch' | 'pull' | 'update_status' | 'update_pull' | null
+  >(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [threadLoading, setThreadLoading] = useState<boolean>(false);
   const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
@@ -1178,6 +1188,138 @@ export function useRemoteNodeSession(
     [loadOverview]
   );
 
+  const gitFetchWorkspace = useCallback(
+    async (workspaceId?: string): Promise<RemoteWorkspaceGitFetchResult | null> => {
+      const targetNodeId = activeNodeIdRef.current;
+      const targetWs =
+        workspaceId?.trim() ||
+        (selectedWorkspaceIdRef.current !== 'all'
+          ? selectedWorkspaceIdRef.current
+          : workspacesRef.current[0]?.id);
+      if (!targetNodeId || !targetWs) return null;
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      setGitActionBusy('fetch');
+      try {
+        const res = await remoteNodeGitFetch(targetNodeId, targetWs);
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return null;
+        setChangesUpstream({ ahead: res.ahead ?? 0, behind: res.behind ?? 0 });
+        return res;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to run workspace.git_fetch:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not fetch remote workspace.'));
+        }
+        return null;
+      } finally {
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setGitActionBusy(null);
+        }
+      }
+    },
+    []
+  );
+
+  const gitPullWorkspace = useCallback(
+    async (workspaceId?: string): Promise<RemoteWorkspaceGitPullResult | null> => {
+      const targetNodeId = activeNodeIdRef.current;
+      const targetWs =
+        workspaceId?.trim() ||
+        (selectedWorkspaceIdRef.current !== 'all'
+          ? selectedWorkspaceIdRef.current
+          : workspacesRef.current[0]?.id);
+      if (!targetNodeId || !targetWs) return null;
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      setGitActionBusy('pull');
+      try {
+        const res = await remoteNodeGitPull(targetNodeId, targetWs);
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return null;
+        setChangesUpstream({ ahead: res.ahead ?? 0, behind: res.behind ?? 0 });
+        void refreshListAndBootstrap(targetNodeId, epoch);
+        return res;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to run workspace.git_pull:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not pull remote workspace.'));
+        }
+        return null;
+      } finally {
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setGitActionBusy(null);
+        }
+      }
+    },
+    [refreshListAndBootstrap]
+  );
+
+  const checkNodeUpdate = useCallback(
+    async (workspaceId?: string): Promise<RemoteNodeUpdateResult | null> => {
+      const targetNodeId = activeNodeIdRef.current;
+      if (!targetNodeId) return null;
+      const targetWs =
+        workspaceId?.trim() ||
+        (selectedWorkspaceIdRef.current !== 'all'
+          ? selectedWorkspaceIdRef.current
+          : workspacesRef.current[0]?.id);
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      setGitActionBusy('update_status');
+      try {
+        const res = await remoteNodeUpdate(targetNodeId, 'status', targetWs);
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return null;
+        setNodeUpdateStatus(res);
+        setChangesUpstream({ ahead: res.ahead ?? 0, behind: res.behind ?? 0 });
+        return res;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to check system.node_update status:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not check remote node update status.'));
+        }
+        return null;
+      } finally {
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setGitActionBusy(null);
+        }
+      }
+    },
+    []
+  );
+
+  const runNodeUpdate = useCallback(
+    async (workspaceId?: string): Promise<RemoteNodeUpdateResult | null> => {
+      const targetNodeId = activeNodeIdRef.current;
+      if (!targetNodeId) return null;
+      const targetWs =
+        workspaceId?.trim() ||
+        (selectedWorkspaceIdRef.current !== 'all'
+          ? selectedWorkspaceIdRef.current
+          : workspacesRef.current[0]?.id);
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      setGitActionBusy('update_pull');
+      try {
+        const res = await remoteNodeUpdate(targetNodeId, 'pull_and_check', targetWs);
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return null;
+        setNodeUpdateStatus(res);
+        setChangesUpstream({ ahead: res.ahead ?? 0, behind: res.behind ?? 0 });
+        void refreshListAndBootstrap(targetNodeId, epoch);
+        return res;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to run system.node_update:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not run remote node update.'));
+        }
+        return null;
+      } finally {
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setGitActionBusy(null);
+        }
+      }
+    },
+    [refreshListAndBootstrap]
+  );
+
   const clearError = useCallback(() => {
     setError(null);
     setActionError(null);
@@ -1209,6 +1351,8 @@ export function useRemoteNodeSession(
     playbookRuns,
     campaigns,
     overviewLoading,
+    nodeUpdateStatus,
+    gitActionBusy,
     loading,
     threadLoading,
     loadingOlder,
@@ -1220,6 +1364,10 @@ export function useRemoteNodeSession(
     stopSubagent,
     runPlaybook,
     controlCampaign,
+    gitFetchWorkspace,
+    gitPullWorkspace,
+    checkNodeUpdate,
+    runNodeUpdate,
     selectWorkspace,
     setThreadFilter,
     selectThread,

@@ -5702,7 +5702,7 @@ async fn s9_workspace_git_fetch_pull_and_system_node_update() {
         );
     };
 
-    run(&upstream_dir, &["init", "--bare"]);
+    run(&upstream_dir, &["init", "--bare", "-b", "main"]);
     run(&seed_dir, &["init", "-b", "main"]);
     run(&seed_dir, &["config", "user.email", "test@kite.local"]);
     run(&seed_dir, &["config", "user.name", "Kite Test"]);

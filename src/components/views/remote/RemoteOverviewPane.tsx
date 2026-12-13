@@ -2,7 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
+  ArrowUpCircle,
   ArrowUpRight,
+  Download,
+  GitPullRequest,
   MessageSquare,
   RefreshCw,
   Server,
@@ -14,11 +17,14 @@ import type {
   RemoteContextSummaryResult,
   RemoteLiveRunInfo,
   RemoteNodeInfo,
+  RemoteNodeUpdateResult,
   RemotePendingApprovalInfo,
   RemotePlaybookInfo,
   RemoteSubagentListResult,
   RemoteThreadSummary,
   RemoteWorkspaceBranchesResult,
+  RemoteWorkspaceGitFetchResult,
+  RemoteWorkspaceGitPullResult,
   RemoteWorkspaceInfo,
 } from '../../../lib/ipc/remote';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
@@ -29,6 +35,7 @@ import {
   RemoteOverviewWorkspacesPanel,
 } from './RemoteOverviewPanels';
 import {
+  computeVersionDrift,
   formatRelativeLastSeen,
   getNodeStatusLabel,
   getThreadChangedFilesCount,
@@ -40,6 +47,7 @@ import {
 export interface RemoteOverviewPaneProps {
   activeNode: RemoteNodeInfo | null;
   activeStatus: string;
+  desktopAppVersion?: string | null;
   bootstrap: RemoteBootstrapPayload | null;
   workspaces: RemoteWorkspaceInfo[];
   selectedWorkspaceId: string;
@@ -53,7 +61,13 @@ export interface RemoteOverviewPaneProps {
   playbooks?: RemotePlaybookInfo[];
   campaigns?: RemoteCampaignInfo[];
   overviewLoading?: boolean;
+  nodeUpdateStatus?: RemoteNodeUpdateResult | null;
+  gitActionBusy?: 'fetch' | 'pull' | 'update_status' | 'update_pull' | null;
   onRefreshOverview?: () => Promise<void>;
+  onGitFetch?: (workspaceId?: string) => Promise<RemoteWorkspaceGitFetchResult | null>;
+  onGitPull?: (workspaceId?: string) => Promise<RemoteWorkspaceGitPullResult | null>;
+  onCheckNodeUpdate?: (workspaceId?: string) => Promise<RemoteNodeUpdateResult | null>;
+  onRunNodeUpdate?: (workspaceId?: string) => Promise<RemoteNodeUpdateResult | null>;
   onOpenWorkspaceThreads: (workspaceId: string) => void;
   onOpenWorkspaceChanges: (workspaceId: string) => void;
   onNewThreadInWorkspace: (workspaceId: string) => void;
@@ -81,6 +95,7 @@ function isSubagentActive(status: string | undefined): boolean {
 export const RemoteOverviewPane: React.FC<RemoteOverviewPaneProps> = ({
   activeNode,
   activeStatus,
+  desktopAppVersion,
   bootstrap,
   workspaces,
   selectedWorkspaceId,
@@ -94,7 +109,13 @@ export const RemoteOverviewPane: React.FC<RemoteOverviewPaneProps> = ({
   playbooks = [],
   campaigns = [],
   overviewLoading = false,
+  nodeUpdateStatus = null,
+  gitActionBusy = null,
   onRefreshOverview,
+  onGitFetch,
+  onGitPull,
+  onCheckNodeUpdate,
+  onRunNodeUpdate,
   onOpenWorkspaceThreads,
   onOpenWorkspaceChanges,
   onNewThreadInWorkspace,
@@ -109,13 +130,106 @@ export const RemoteOverviewPane: React.FC<RemoteOverviewPaneProps> = ({
   const [busySubagentId, setBusySubagentId] = useState<string | null>(null);
   const [busyPlaybookId, setBusyPlaybookId] = useState<string | null>(null);
   const [busyCampaignId, setBusyCampaignId] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<'git_pull' | 'node_update' | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
 
   const canonicalStatus = normalizeNodeStatus(activeStatus);
   const lastSeenAgo = formatRelativeLastSeen(activeNode?.lastConnectedAtUnixMs, t);
   const hostName = bootstrap?.hostName || activeNode?.hostName || activeNode?.name || '';
   const appVersion = bootstrap?.appVersion || activeNode?.appVersion || null;
+  const versionDrift = computeVersionDrift(appVersion, desktopAppVersion);
   const protocol = bootstrap?.protocol || activeNode?.protocol || null;
   const estopActive = Boolean(bootstrap?.estop?.active);
+
+  const targetWorkspace = useMemo(() => {
+    if (selectedWorkspaceId && selectedWorkspaceId !== 'all') {
+      const found = workspaces.find((ws) => ws.id === selectedWorkspaceId);
+      if (found) return found;
+    }
+    return workspaces[0] ?? null;
+  }, [selectedWorkspaceId, workspaces]);
+
+  const targetWorkspaceId = targetWorkspace?.id;
+  const targetWorkspaceLabel =
+    targetWorkspace?.displayName || targetWorkspace?.name || activeNode?.name || hostName || '';
+
+  const hasSyncControls = Boolean(onGitFetch || onGitPull || onCheckNodeUpdate || onRunNodeUpdate);
+
+  const handleGitFetch = async () => {
+    if (!onGitFetch || !targetWorkspaceId || gitActionBusy) return;
+    setPendingConfirm(null);
+    const res = await onGitFetch(targetWorkspaceId);
+    if (res) {
+      setSyncFeedback(
+        t('overviewGitFetchSuccess', {
+          branch: res.branch,
+          sha: res.headSha || 'HEAD',
+          behind: res.behind ?? 0,
+          ahead: res.ahead ?? 0,
+        })
+      );
+    }
+  };
+
+  const handleCheckNodeUpdate = async () => {
+    if (!onCheckNodeUpdate || gitActionBusy) return;
+    setPendingConfirm(null);
+    const res = await onCheckNodeUpdate(targetWorkspaceId);
+    if (res) {
+      const statusLabel =
+        res.pullStatus === 'dirty_working_tree'
+          ? t('overviewSyncDirtyTree')
+          : res.pullStatus === 'behind_upstream'
+            ? t('overviewSyncBehindUpstream', { count: res.behind ?? 0 })
+            : t('overviewSyncUpToDate');
+      setSyncFeedback(
+        t('overviewNodeUpdateChecked', {
+          version: res.appVersion,
+          branch: res.branch,
+          sha: res.headSha || 'HEAD',
+          status: statusLabel,
+        })
+      );
+    }
+  };
+
+  const handleConfirmAction = async () => {
+    if (gitActionBusy) return;
+    const action = pendingConfirm;
+    setPendingConfirm(null);
+    if (action === 'git_pull' && onGitPull && targetWorkspaceId) {
+      const res = await onGitPull(targetWorkspaceId);
+      if (res) {
+        setSyncFeedback(
+          res.updated
+            ? t('overviewGitPullUpdated', {
+                branch: res.branch,
+                before: res.beforeSha || 'HEAD',
+                after: res.afterSha || 'HEAD',
+              })
+            : t('overviewGitPullUpToDate', {
+                branch: res.branch,
+                sha: res.afterSha || 'HEAD',
+              })
+        );
+      }
+    } else if (action === 'node_update' && onRunNodeUpdate) {
+      const res = await onRunNodeUpdate(targetWorkspaceId);
+      if (res) {
+        setSyncFeedback(
+          res.updated
+            ? t('overviewNodeUpdatePulled', {
+                before: res.beforeSha || 'HEAD',
+                after: res.headSha || 'HEAD',
+              })
+            : t('overviewGitPullUpToDate', {
+                branch: res.branch,
+                sha: res.headSha || 'HEAD',
+              })
+        );
+      }
+    }
+  };
 
   const threadCountByWorkspace = useMemo(() => {
     const counts = new Map<string, number>();
@@ -259,6 +373,24 @@ export const RemoteOverviewPane: React.FC<RemoteOverviewPaneProps> = ({
                     {t('overviewHeroVersion', { version: appVersion })}
                   </span>
                 )}
+                {versionDrift && (
+                  <span
+                    data-testid="remote-overview-version-drift"
+                    title={t('versionDriftTooltip', {
+                      node: versionDrift.nodeVersion,
+                      desktop: versionDrift.desktopVersion,
+                    })}
+                    className="remote-ov__version-drift"
+                  >
+                    <ArrowUpCircle size={12} strokeWidth={1.6} aria-hidden="true" />
+                    <span>
+                      {t('versionDriftBadgeLabel', {
+                        node: versionDrift.nodeVersion,
+                        desktop: versionDrift.desktopVersion,
+                      })}
+                    </span>
+                  </span>
+                )}
                 {protocol && <span className="remote-ov__mono-item">{protocol}</span>}
                 {lastSeenAgo && (
                   <span className="remote-ov__meta-item">
@@ -300,6 +432,182 @@ export const RemoteOverviewPane: React.FC<RemoteOverviewPaneProps> = ({
               {bootstrap?.estop?.reason && <span>{bootstrap.estop.reason}</span>}
             </div>
           </div>
+        )}
+
+        {hasSyncControls && (
+          <section
+            data-testid="remote-overview-sync-card"
+            aria-label={t('overviewSyncTitle')}
+            className="remote-ov__sync-card"
+          >
+            <div className="remote-ov__sync-head">
+              <div className="remote-ov__sync-copy">
+                <strong className="remote-ov__sync-title">{t('overviewSyncTitle')}</strong>
+                <div className="remote-ov__sync-meta">
+                  {targetWorkspace && (
+                    <span className="remote-ov__mono-item">
+                      {t('overviewSyncWorkspaceLabel', { name: targetWorkspaceLabel })}
+                    </span>
+                  )}
+                  {(nodeUpdateStatus?.branch || branchInfo?.current) && (
+                    <span className="remote-ov__mono-item">
+                      {nodeUpdateStatus?.branch || branchInfo?.current}
+                      {nodeUpdateStatus?.headSha ? ` (${nodeUpdateStatus.headSha})` : ''}
+                    </span>
+                  )}
+                  {nodeUpdateStatus && (
+                    <span
+                      data-testid="remote-overview-update-status-pill"
+                      className="remote-ov__sync-pill"
+                    >
+                      {nodeUpdateStatus.rebuildRequired
+                        ? t('overviewSyncRebuildRequired')
+                        : nodeUpdateStatus.dirty
+                          ? t('overviewSyncDirtyTree')
+                          : (nodeUpdateStatus.behind ?? 0) > 0
+                            ? t('overviewSyncBehindUpstream', { count: nodeUpdateStatus.behind })
+                            : t('overviewSyncUpToDate')}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="remote-ov__sync-actions">
+                {onGitFetch && (
+                  <button
+                    type="button"
+                    disabled={!targetWorkspaceId || Boolean(gitActionBusy)}
+                    onClick={() => void handleGitFetch()}
+                    data-testid="remote-overview-git-fetch-btn"
+                    className="remote-ws__chrome-btn"
+                  >
+                    <RefreshCw
+                      size={12}
+                      strokeWidth={1.6}
+                      aria-hidden="true"
+                      className={gitActionBusy === 'fetch' ? 'remote-ws__icon--spin' : undefined}
+                    />
+                    <span>
+                      {gitActionBusy === 'fetch'
+                        ? t('overviewGitFetching')
+                        : t('overviewGitFetchButton')}
+                    </span>
+                  </button>
+                )}
+
+                {onGitPull && (
+                  <button
+                    type="button"
+                    disabled={!targetWorkspaceId || Boolean(gitActionBusy)}
+                    onClick={() => setPendingConfirm('git_pull')}
+                    data-testid="remote-overview-git-pull-btn"
+                    className="remote-ws__btn remote-ws__btn--sm"
+                  >
+                    <GitPullRequest size={12} strokeWidth={1.6} aria-hidden="true" />
+                    <span>
+                      {gitActionBusy === 'pull'
+                        ? t('overviewGitPulling')
+                        : t('overviewGitPullButton')}
+                    </span>
+                  </button>
+                )}
+
+                {onCheckNodeUpdate && (
+                  <button
+                    type="button"
+                    disabled={Boolean(gitActionBusy)}
+                    onClick={() => void handleCheckNodeUpdate()}
+                    data-testid="remote-overview-check-update-btn"
+                    className="remote-ws__chrome-btn"
+                  >
+                    <RefreshCw
+                      size={12}
+                      strokeWidth={1.6}
+                      aria-hidden="true"
+                      className={
+                        gitActionBusy === 'update_status' ? 'remote-ws__icon--spin' : undefined
+                      }
+                    />
+                    <span>
+                      {gitActionBusy === 'update_status'
+                        ? t('overviewCheckingNodeUpdate')
+                        : t('overviewCheckNodeUpdateButton')}
+                    </span>
+                  </button>
+                )}
+
+                {onRunNodeUpdate && (
+                  <button
+                    type="button"
+                    disabled={Boolean(gitActionBusy)}
+                    onClick={() => setPendingConfirm('node_update')}
+                    data-testid="remote-overview-node-update-btn"
+                    className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--primary"
+                  >
+                    <Download size={12} strokeWidth={1.6} aria-hidden="true" />
+                    <span>
+                      {gitActionBusy === 'update_pull'
+                        ? t('overviewRunningNodeUpdate')
+                        : t('overviewRunNodeUpdateButton')}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {pendingConfirm && (
+              <div
+                role="region"
+                data-testid="remote-overview-confirm-bar"
+                className="remote-ov__confirm-bar"
+              >
+                <div className="remote-ov__confirm-copy">
+                  <strong>
+                    {pendingConfirm === 'git_pull'
+                      ? t('overviewConfirmGitPullTitle', { name: targetWorkspaceLabel })
+                      : t('overviewConfirmNodeUpdateTitle', {
+                          name: activeNode?.name || hostName || targetWorkspaceLabel,
+                        })}
+                  </strong>
+                  <span>
+                    {pendingConfirm === 'git_pull'
+                      ? t('overviewConfirmGitPullDesc')
+                      : t('overviewConfirmNodeUpdateDesc')}
+                  </span>
+                </div>
+                <div className="remote-ov__confirm-actions">
+                  <button
+                    type="button"
+                    onClick={() => setPendingConfirm(null)}
+                    data-testid="remote-overview-cancel-action-btn"
+                    className="remote-ws__chrome-btn"
+                  >
+                    {t('overviewConfirmCancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmAction()}
+                    data-testid="remote-overview-confirm-action-btn"
+                    className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--primary"
+                  >
+                    {pendingConfirm === 'git_pull'
+                      ? t('overviewConfirmGitPullSubmit')
+                      : t('overviewConfirmNodeUpdateSubmit')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {syncFeedback && (
+              <div
+                role="status"
+                data-testid="remote-overview-sync-feedback"
+                className="remote-ov__sync-feedback"
+              >
+                {syncFeedback}
+              </div>
+            )}
+          </section>
         )}
 
         <section className="remote-ov__stats" aria-label={t('tabOverview')}>

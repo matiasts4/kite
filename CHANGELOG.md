@@ -6,6 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.129] - 2026-12-13
+
+> On-Demand Character Packs & Wallpapers Marketplace
+
+### Added
+- Add on-demand Character Packs pillar in Marketplace with 48x48 animated PixelFX packs (Kittens, Owls, Astrobots, Spirits, Anime Legends, Pocket Monsters), SHA-256 ZIP install, local sideloading, and jailed kite-char-pack:// serving
+- Upgrade built-in The Pack (48x48) and Side Prowl (64x48 quadruped) character strips with higher-detail silhouettes, animation frames, and live customization previews
+- Add on-demand Wallpapers pillar in Marketplace (14 scenes with lightweight 384x216 previews, SHA-256 ZIP install, local sideloading, and jailed kite-wallpaper:// protocol) removing 2.80 MB of bundled wallpapers from the base installer
+
+### Changed
+- Render clean atmospheric CSS gradient fallback in StageBackdrop when a wallpaper is not downloaded yet and keep Settings Customizations focused on built-ins plus installed scenes
+
+### Fixed
+- Preserve sibling characters and wallpapers catalogs in template-packs/dist when rebuilding layout/mod catalogs and enforce zero bundled wallpapers in verify-template-bundle
+
+---
+
 ## [0.1.128] - 2026-12-12
 
 > Argos Primary Agent, Mandates, Live Layouts & Pipeline Hardening

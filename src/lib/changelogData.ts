@@ -19,6 +19,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.129',
+    tag: 'v0.1.129',
+    date: 'Dec 12, 2026',
+    title: 'On-Demand Character Packs & Wallpapers Marketplace',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add on-demand Character Packs pillar in Marketplace with 48x48 animated PixelFX packs (Kittens, Owls, Astrobots, Spirits, Anime Legends, Pocket Monsters), SHA-256 ZIP install, local sideloading, and jailed kite-char-pack:// serving',
+      },
+      {
+        kind: 'added',
+        description: 'Upgrade built-in The Pack (48x48) and Side Prowl (64x48 quadruped) character strips with higher-detail silhouettes, animation frames, and live customization previews',
+      },
+      {
+        kind: 'added',
+        description: 'Add on-demand Wallpapers pillar in Marketplace (14 scenes with lightweight 384x216 previews, SHA-256 ZIP install, local sideloading, and jailed kite-wallpaper:// protocol) removing 2.80 MB of bundled wallpapers from the base installer',
+      },
+      {
+        kind: 'changed',
+        description: 'Render clean atmospheric CSS gradient fallback in StageBackdrop when a wallpaper is not downloaded yet and keep Settings Customizations focused on built-ins plus installed scenes',
+      },
+      {
+        kind: 'fixed',
+        description: 'Preserve sibling characters and wallpapers catalogs in template-packs/dist when rebuilding layout/mod catalogs and enforce zero bundled wallpapers in verify-template-bundle',
+      },
+    ],
+  },
+  {
     version: '0.1.128',
     tag: 'v0.1.128',
     date: 'Dec 12, 2026',

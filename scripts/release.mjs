@@ -648,6 +648,17 @@ for (const b of built) {
     fs.copyFileSync(path.join(outDir, b.assetName), path.join(installedFeedDir, b.assetName));
     fs.writeFileSync(path.join(installedFeedDir, 'latest.json'), JSON.stringify(b.manifest, null, 2));
     pruneOldArtifacts(installedFeedDir, 1);
+
+    // Local channel only: sync on-demand Marketplace dist (catalogs + ZIP packs) alongside the
+    // local updater feed so installed release builds can install Characters & Wallpapers locally
+    // without bloating the NSIS installer.
+    const localDistDir = path.join(root, 'template-packs', 'dist');
+    if (fs.existsSync(localDistDir)) {
+      const installedMarketplaceDir = path.join(installedAppDir, 'feed', 'marketplace');
+      fs.mkdirSync(installedMarketplaceDir, { recursive: true });
+      fs.cpSync(localDistDir, installedMarketplaceDir, { recursive: true, force: true });
+      console.log(`✔ Sincronizado Marketplace local en ${installedMarketplaceDir}`);
+    }
   }
 }
 pruneOldReleases(path.join(root, 'releases'), 2);

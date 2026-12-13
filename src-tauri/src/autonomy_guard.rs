@@ -346,6 +346,7 @@ pub fn record_trust_promotion_needs_you_at(
         ),
         "status": "needs_you",
         "kind": "decision",
+        "gateKind": "trust_ladder_promotion",
         "source": "trust_ladder_promotion",
         "linkedRoutineId": linked_routine_id,
         "question": format!("Promote '{scope_label}' from '{}' to '{}'?", from.as_str(), to.as_str()),

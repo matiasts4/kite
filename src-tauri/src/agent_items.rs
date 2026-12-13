@@ -928,6 +928,17 @@ pub fn answer_agent_work_item_at(root: &Path, req: &Value) -> Result<Value, Stri
                 }
             }
         }
+        Some("trust_ladder_promotion") => {
+            let chosen = option_id.as_deref().unwrap_or("").trim();
+            if crate::persist::stores_initialized() {
+                if chosen.eq_ignore_ascii_case("promote") {
+                    let _ = crate::agents::accept_agent_trust_promotion(&snapshot.agent_id);
+                } else if chosen.eq_ignore_ascii_case("keep_current") {
+                    let _ = crate::agents::decline_agent_trust_promotion(&snapshot.agent_id);
+                }
+            }
+            gate_outcome.next_status = Some("done".to_string());
+        }
         _ => {}
     }
 

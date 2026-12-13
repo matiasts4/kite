@@ -112,15 +112,20 @@ export type LayoutBottomBand = (typeof LAYOUT_BOTTOM_BANDS)[number];
 export const LAYOUT_WORKSPACE_COMPANIONS = [
   'none',
   'code-editor-top',
+  'code-editor-left',
   'review-diff-left',
   'spec-preview-right',
+  'agent-board-left',
+  'mission-array-right',
+  'zen-rail-left',
+  'plans-split',
 ] as const;
 export type LayoutWorkspaceCompanion = (typeof LAYOUT_WORKSPACE_COMPANIONS)[number];
 
 export const SHELL_COMPOSITION_BOUNDS = {
   topBandHeightPx: { min: 36, max: 420 },
   bottomBandHeightPx: { min: 26, max: 320 },
-  companionRatioPct: { min: 28, max: 65 },
+  companionRatioPct: { min: 22, max: 68 },
 } as const;
 
 export interface TemplateShellComposition {

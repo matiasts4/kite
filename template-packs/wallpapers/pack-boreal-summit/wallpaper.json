@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "pack-boreal-summit",
+  "name": "Boreal Summit",
+  "version": "1.0.0",
+  "description": "Snowy obsidian peaks beneath subtle cyan and amethyst arctic aurora.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "pack",
+  "tone": "dark",
+  "tags": ["pack", "aurora", "summit", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1376,
+  "height": 768,
+  "previewGradient": "radial-gradient(circle at 50% 24%, #2dd4bf 0%, #312e81 48%, #070b14 100%)",
+  "swatches": ["#2dd4bf", "#312e81", "#070b14"]
+}

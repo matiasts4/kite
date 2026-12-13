@@ -20,14 +20,56 @@ export type AvatarMood = 'idle' | 'curious' | 'greeting' | 'excited';
 
 export type AvatarVariant = 'avatar' | 'hero' | 'card';
 
+export type AvatarCharacterArchetype =
+  | 'coordinator'
+  | 'alpha'
+  | 'tracker'
+  | 'hunter'
+  | 'sentinel'
+  | 'arctic'
+  | 'watcher';
+
+export const AVATAR_CHARACTER_ARCHETYPES: readonly AvatarCharacterArchetype[] = [
+  'coordinator',
+  'alpha',
+  'tracker',
+  'hunter',
+  'sentinel',
+  'arctic',
+  'watcher',
+];
+
+export interface AvatarCharacterSelection {
+  packId: string;
+  archetype: AvatarCharacterArchetype;
+}
+
 export interface AvatarChoice {
   form: AvatarForm;
   swatch: number;
   eyes: AvatarEyes;
   aura?: AvatarAura;
   accessory?: AvatarAccessory;
-  /** Legacy field accepted for backwards-compatible deserialization; always renders companion. */
-  kind?: string;
+  /** `'character'` renders a PixelFX pack character; omitted/`'companion'` renders geometric shape. */
+  kind?: 'companion' | 'character' | string;
+  /** Selected PixelFX pack + archetype when `kind === 'character'`. */
+  character?: AvatarCharacterSelection;
+}
+
+const VALID_CHARACTER_PACK_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function isValidAvatarCharacterSelection(
+  raw: unknown
+): raw is AvatarCharacterSelection {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.packId !== 'string' || !VALID_CHARACTER_PACK_SLUG_RE.test(obj.packId)) {
+    return false;
+  }
+  return (
+    typeof obj.archetype === 'string' &&
+    (AVATAR_CHARACTER_ARCHETYPES as readonly string[]).includes(obj.archetype)
+  );
 }
 
 export interface AgentAvatarProps {
@@ -229,6 +271,9 @@ export function deriveAvatarChoice(
       const aura = choice.aura && AURAS.includes(choice.aura) ? choice.aura : 'none';
       const accessory =
         choice.accessory && ACCESSORIES.includes(choice.accessory) ? choice.accessory : 'none';
+      const hasValidCharacter =
+        (choice.kind === 'character' || choice.kind === undefined) &&
+        isValidAvatarCharacterSelection(choice.character);
 
       return {
         form,
@@ -236,6 +281,15 @@ export function deriveAvatarChoice(
         eyes,
         ...(aura !== 'none' || choice.aura === 'none' ? { aura } : {}),
         ...(accessory !== 'none' ? { accessory } : {}),
+        ...(hasValidCharacter && choice.character
+          ? {
+              kind: 'character' as const,
+              character: {
+                packId: choice.character.packId,
+                archetype: choice.character.archetype,
+              },
+            }
+          : {}),
       };
     }
   }

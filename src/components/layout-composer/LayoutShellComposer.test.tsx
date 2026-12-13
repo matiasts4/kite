@@ -1,6 +1,10 @@
+import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { applyTemplateToDocument } from '../../lib/templates/templateRuntime';
+import {
+  TEMPLATE_CHANGED_EVENT,
+  applyTemplateToDocument,
+} from '../../lib/templates/templateRuntime';
 import { DEFAULT_KITE_TEMPLATE, type KiteTemplateManifest } from '../../lib/templates/templateSchema';
 import { LayoutShellComposer } from './LayoutShellComposer';
 import { OPEN_LAYOUT_FILE_EVENT } from './layoutComposerTypes';
@@ -341,5 +345,225 @@ describe('LayoutShellComposer (Live-Workspace Layouts v3)', () => {
     expect(screen.getByTestId('layout-band-plans-strip')).toBeInTheDocument();
     expect(screen.getByTestId('layout-companion-spec-preview')).toBeInTheDocument();
     expect(screen.getByTestId('live-stage')).toBeInTheDocument();
+  });
+
+  it('renders side-by-side Zen Focus (`zen-rail-left`) with vertical dot rail, zero top/bottom bars, and floating needs-you pill', () => {
+    const onSelectThread = vi.fn();
+    applyTemplateToDocument(
+      makeComposedManifest('zen', {
+        topBand: 'none',
+        bottomBand: 'none',
+        workspaceCompanion: 'zen-rail-left',
+        frameWorkspace: false,
+      })
+    );
+
+    render(
+      <LayoutShellComposer
+        activeLayoutId="zen"
+        agents={AGENTS}
+        onSelectThread={onSelectThread}
+        selectedThreadId="th-working"
+        selectedWorkspaceId="ws-1"
+        threads={THREADS}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      >
+        <div data-testid="live-stage">ZEN SIDE-BY-SIDE</div>
+      </LayoutShellComposer>
+    );
+
+    expect(screen.getByTestId('layout-companion-zen-rail')).toBeInTheDocument();
+    expect(screen.queryByTestId('layout-band-zen-bar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('layout-band-zen-dots')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('layout-live-workspace-rail')).not.toBeInTheDocument();
+    expect(screen.getByTestId('live-stage')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('zen-needs-you-pill'));
+    expect(onSelectThread).toHaveBeenCalledWith('th-blocked');
+
+    fireEvent.click(screen.getByTestId('zen-rail-dot-th-done'));
+    expect(onSelectThread).toHaveBeenCalledWith('th-done');
+  });
+
+  it('renders side-by-side Agent Board (`agent-board-left`) beside flush live workspace', () => {
+    const onSelectThread = vi.fn();
+    applyTemplateToDocument(
+      makeComposedManifest('board', {
+        topBand: 'none',
+        bottomBand: 'none',
+        workspaceCompanion: 'agent-board-left',
+        companionRatioPct: 46,
+        frameWorkspace: false,
+      })
+    );
+
+    render(
+      <LayoutShellComposer
+        activeLayoutId="board"
+        agents={AGENTS}
+        onSelectThread={onSelectThread}
+        selectedThreadId="th-working"
+        selectedWorkspaceId="ws-1"
+        threads={THREADS}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      >
+        <div data-testid="live-stage">FLUSH LIVE WORKSPACE</div>
+      </LayoutShellComposer>
+    );
+
+    const board = screen.getByTestId('layout-band-agent-board');
+    expect(board).toHaveAttribute('data-orientation', 'side');
+    expect(screen.queryByTestId('layout-live-workspace-rail')).not.toBeInTheDocument();
+    expect(screen.getByTestId('live-stage')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('layout-board-card-th-blocked'));
+    expect(onSelectThread).toHaveBeenCalledWith('th-blocked');
+  });
+
+  it('renders Mission Control (`mission-header` + `mission-array-right`) side-by-side without bottom stacking', () => {
+    const onSelectThread = vi.fn();
+    applyTemplateToDocument(
+      makeComposedManifest('mission', {
+        topBand: 'mission-header',
+        topBandHeightPx: 36,
+        bottomBand: 'none',
+        workspaceCompanion: 'mission-array-right',
+        companionRatioPct: 34,
+        frameWorkspace: false,
+      })
+    );
+
+    render(
+      <LayoutShellComposer
+        activeLayoutId="mission"
+        agents={AGENTS}
+        onSelectThread={onSelectThread}
+        selectedThreadId="th-working"
+        selectedWorkspaceId="ws-1"
+        threads={THREADS}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      >
+        <div data-testid="live-stage">LIVE COMMAND FEED</div>
+      </LayoutShellComposer>
+    );
+
+    expect(screen.getByTestId('layout-band-mission-header')).toBeInTheDocument();
+    const array = screen.getByTestId('layout-band-mission-array');
+    expect(array).toHaveAttribute('data-orientation', 'side');
+    expect(screen.queryByTestId('layout-live-workspace-rail')).not.toBeInTheDocument();
+    expect(screen.getByTestId('live-stage')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('mission-array-tile-th-blocked'));
+    expect(onSelectThread).toHaveBeenCalledWith('th-blocked');
+  });
+
+  it('renders side-by-side Code Workbench (`code-editor-left`) and Plans 3-column split (`plans-split`) without remounting live workspace', () => {
+    const onMount = vi.fn();
+    const Probe: React.FC = () => {
+      React.useEffect(() => {
+        onMount();
+      }, []);
+      return <div data-testid="live-stage">INVARIANT STAGE</div>;
+    };
+
+    applyTemplateToDocument(
+      makeComposedManifest('workbench', {
+        topBand: 'none',
+        bottomBand: 'ide-status-strip',
+        bottomBandHeightPx: 26,
+        workspaceCompanion: 'code-editor-left',
+        companionRatioPct: 50,
+        frameWorkspace: false,
+      })
+    );
+
+    const { rerender } = render(
+      <LayoutShellComposer
+        activeLayoutId="workbench"
+        agents={AGENTS}
+        onSelectThread={vi.fn()}
+        selectedThreadId="th-working"
+        selectedWorkspaceId="ws-1"
+        threads={THREADS}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      >
+        <Probe />
+      </LayoutShellComposer>
+    );
+
+    expect(screen.getByTestId('layout-companion-workbench-editor')).toHaveAttribute(
+      'data-orientation',
+      'side'
+    );
+    expect(onMount).toHaveBeenCalledTimes(1);
+
+    const plansManifest = makeComposedManifest('plans', {
+      topBand: 'none',
+      bottomBand: 'none',
+      workspaceCompanion: 'plans-split',
+      companionRatioPct: 30,
+      frameWorkspace: false,
+    });
+    applyTemplateToDocument(plansManifest);
+    fireEvent(
+      window,
+      new CustomEvent(TEMPLATE_CHANGED_EVENT, {
+        detail: { templateId: 'plans', manifest: plansManifest, isPreview: false },
+      })
+    );
+
+    rerender(
+      <LayoutShellComposer
+        activeLayoutId="plans"
+        agents={AGENTS}
+        onSelectThread={vi.fn()}
+        selectedThreadId="th-working"
+        selectedWorkspaceId="ws-1"
+        threads={THREADS}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      >
+        <Probe />
+      </LayoutShellComposer>
+    );
+
+    expect(screen.getByTestId('layout-band-plans-strip')).toHaveAttribute('data-orientation', 'side');
+    expect(screen.getByTestId('layout-companion-spec-preview')).toBeInTheDocument();
+    expect(onMount).toHaveBeenCalledTimes(1);
+  });
+
+  it('toggles Review Split changed-files drawer cleanly via header button', () => {
+    applyTemplateToDocument(
+      makeComposedManifest('review', {
+        workspaceCompanion: 'review-diff-left',
+        companionRatioPct: 54,
+        frameWorkspace: false,
+      })
+    );
+
+    render(
+      <LayoutShellComposer
+        activeLayoutId="review"
+        agents={AGENTS}
+        onSelectThread={vi.fn()}
+        selectedThreadId="th-working"
+        selectedWorkspaceId="ws-1"
+        threads={THREADS}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      >
+        <div data-testid="live-stage">REVIEW STAGE</div>
+      </LayoutShellComposer>
+    );
+
+    const reviewRoot = screen.getByTestId('layout-companion-review-diff');
+    expect(reviewRoot).not.toHaveAttribute('data-files-collapsed');
+
+    fireEvent.click(screen.getByTestId('layout-review-toggle-files'));
+    expect(reviewRoot).toHaveAttribute('data-files-collapsed', 'true');
   });
 });

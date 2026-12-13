@@ -76,6 +76,7 @@
 
 .p12-seg-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 2px;

@@ -5,6 +5,7 @@ import {
   ACCESSORY_NAMES,
   AURAS,
   AURA_NAMES,
+  AVATAR_CHARACTER_ARCHETYPES,
   EYE_NAMES,
   EYES,
   FORM_NAMES,
@@ -12,9 +13,12 @@ import {
   LEGACY_FORMS,
   deriveAvatarChoice,
   getFormPath,
+  isValidAvatarCharacterSelection,
   type AgentAvatarProps,
   type AvatarAccessory,
   type AvatarAura,
+  type AvatarCharacterArchetype,
+  type AvatarCharacterSelection,
   type AvatarChoice,
   type AvatarEyes,
   type AvatarForm,
@@ -24,6 +28,13 @@ import {
 } from './agent-presence/types';
 import { PALETTES, SWATCHES, getAvatarPalette } from './agent-presence/palettes';
 import { CompanionPresenceSvg } from './agent-presence/CompanionPresenceSvg';
+import {
+  PixelCharacterV2Sprite,
+  isBakedPixelCharacterPreset,
+} from './pixelfx/PixelFxCharacterStage';
+import { useCharacterPackRegistryVersion } from '../lib/pack/characterPackRegistry';
+import { toPixelFxSpriteBudgetMode, usePixelFxBudget } from '../lib/pixelfx/pixelFxPrefs';
+import type { KiteCharacterV2State } from '../lib/pixelfx/kiteCharactersManifest.generated';
 import { useMessages } from '../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { applyElementGaze, useViewportGaze } from '../lib/useViewportGaze';
@@ -32,6 +43,8 @@ export type {
   AgentAvatarProps,
   AvatarAccessory,
   AvatarAura,
+  AvatarCharacterArchetype,
+  AvatarCharacterSelection,
   AvatarChoice,
   AvatarEyes,
   AvatarForm,
@@ -45,6 +58,7 @@ export {
   ACCESSORY_NAMES,
   AURAS,
   AURA_NAMES,
+  AVATAR_CHARACTER_ARCHETYPES,
   EYE_NAMES,
   EYES,
   FORM_NAMES,
@@ -55,7 +69,20 @@ export {
   deriveAvatarChoice,
   getAvatarPalette,
   getFormPath,
+  isValidAvatarCharacterSelection,
 };
+
+function resolveCharacterPixelState(
+  state: AvatarState,
+  mood: AvatarMood,
+  poked: boolean
+): KiteCharacterV2State {
+  if (poked || mood === 'greeting' || mood === 'excited') return 'done';
+  if (state === 'running') return 'working';
+  if (state === 'needsYou') return 'needs_you';
+  if (state === 'error') return 'issue';
+  return 'waiting';
+}
 
 export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   id,
@@ -72,6 +99,8 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   className = '',
 }) => {
   const { t } = useMessages(modsSecondaryAndArgosUiMessages);
+  useCharacterPackRegistryVersion();
+  const [pixelFxBudget] = usePixelFxBudget();
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const maskId = `agent-avatar-mask-${uid}`;
@@ -104,6 +133,14 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       pokeTimerRef.current = null;
     }, 680);
   }, []);
+
+  useEffect(() => {
+    setPoked(false);
+    if (pokeTimerRef.current !== null) {
+      window.clearTimeout(pokeTimerRef.current);
+      pokeTimerRef.current = null;
+    }
+  }, [effectiveId]);
 
   useEffect(() => {
     if (!isInteractive) return;
@@ -154,7 +191,58 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         ? 'var(--status-failed, #f85149)'
         : 'var(--warning, #f59e0b)';
 
-  const svg = (
+  const activeCharacter =
+    avatar.kind === 'character' &&
+    avatar.character &&
+    isBakedPixelCharacterPreset(avatar.character.packId)
+      ? avatar.character
+      : null;
+
+  const visual = activeCharacter ? (
+    (() => {
+      const pixelState = resolveCharacterPixelState(state, mood, poked);
+      const isProwl = activeCharacter.packId === 'prowl';
+      const spriteW = size;
+      const spriteH = isProwl ? Math.max(12, Math.round((size * 48) / 64)) : size;
+      const budgetMode =
+        !isInteractive && size < 36 && state === 'idle' && !poked
+          ? 'reduced'
+          : toPixelFxSpriteBudgetMode(pixelFxBudget);
+
+      return (
+        <span
+          aria-hidden={label === undefined}
+          aria-label={label}
+          className={`agent-avatar agent-avatar--character${stateClass}${extraClass}`}
+          data-character-archetype={activeCharacter.archetype}
+          data-character-pack={activeCharacter.packId}
+          data-kind="character"
+          data-mood={mood}
+          data-state={state}
+          data-variant={variant}
+          role={label === undefined ? 'presentation' : 'img'}
+          style={{ width: size, height: size }}
+        >
+          <PixelCharacterV2Sprite
+            archetype={activeCharacter.archetype}
+            budgetMode={budgetMode}
+            height={spriteH}
+            preset={activeCharacter.packId}
+            size={spriteH}
+            state={pixelState}
+            width={spriteW}
+          />
+          {hasBadge && (
+            <span
+              aria-hidden="true"
+              className={`agent-avatar__char-badge agent-avatar__char-badge--${state}`}
+              data-avatar-badge="true"
+            />
+          )}
+        </span>
+      );
+    })()
+  ) : (
     <svg
       aria-hidden={label === undefined}
       aria-label={label}
@@ -204,7 +292,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   );
 
   if (!isInteractive) {
-    return svg;
+    return visual;
   }
 
   return (
@@ -225,7 +313,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       tabIndex={0}
       title={label ?? t('avatarClickToPoke')}
     >
-      {svg}
+      {visual}
     </span>
   );
 };

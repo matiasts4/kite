@@ -1,4 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const fsSpecifier = ['node', 'fs'].join(':');
+const pathSpecifier = ['node', 'path'].join(':');
+const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+  existsSync: (filePath: string) => boolean;
+};
+const path = (await import(/* @vite-ignore */ pathSpecifier)) as {
+  resolve: (...segments: string[]) => string;
+  join: (...segments: string[]) => string;
+};
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import rigManifestJson from '../../../public/assets/pack/rig/rig-manifest.json';
@@ -28,10 +38,7 @@ const EXPECTED_BREEDS: PackBreedId[] = [
 
 const DISK_MANIFEST = rigManifestJson as unknown as PackRigManifest;
 const DISK_RIG_PARTS = import.meta.glob('../../../public/assets/pack/rig/*/parts/*.png');
-const DISK_LAB_ASSETS = import.meta.glob([
-  '../../../public/assets/pack/rig/rig-manifest.js',
-  '../../../public/assets/pack/rig-lab-60fps.html',
-]);
+const PUBLIC_PACK_DIR = path.resolve('public', 'assets', 'pack');
 
 function createFakeImageMap(breed: PackRigBreedManifest): PackRigImageMap {
   const files = [
@@ -216,8 +223,8 @@ describe('Pack rig manifest & exported assets', () => {
     expect(DISK_MANIFEST.version).toBe(1);
     expect(DISK_MANIFEST.breeds.map((b) => b.id)).toEqual(EXPECTED_BREEDS);
 
-    expect(DISK_LAB_ASSETS['../../../public/assets/pack/rig/rig-manifest.js']).toBeDefined();
-    expect(DISK_LAB_ASSETS['../../../public/assets/pack/rig-lab-60fps.html']).toBeDefined();
+    expect(fs.existsSync(path.join(PUBLIC_PACK_DIR, 'rig/rig-manifest.js'))).toBe(true);
+    expect(fs.existsSync(path.join(PUBLIC_PACK_DIR, 'rig-lab-60fps.html'))).toBe(true);
 
     for (const breed of DISK_MANIFEST.breeds) {
       const requiredFiles = [

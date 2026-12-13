@@ -233,9 +233,21 @@ export function getWireframeFeatureChips(
   else if (geo.stageArrangement === 'command-center') chips.push('Command Center');
   else if (geo.stageArrangement === 'plans-board') chips.push('Plans Board');
   else if (geo.stageArrangement === 'split-pair') chips.push(tr('chipSplitPair'));
-  if (geo.workspaceCompanion === 'code-editor-top') chips.push('Code + Live Agent');
-  else if (geo.workspaceCompanion === 'review-diff-left') chips.push('Diff + Live Thread');
-  else if (geo.workspaceCompanion === 'spec-preview-right') chips.push('Spec Preview');
+  if (geo.workspaceCompanion === 'code-editor-left' || geo.workspaceCompanion === 'code-editor-top') {
+    chips.push('Code + Live Agent');
+  } else if (geo.workspaceCompanion === 'agent-board-left') {
+    chips.push('Agent Board');
+  } else if (geo.workspaceCompanion === 'mission-array-right') {
+    chips.push('Agent Array');
+  } else if (geo.workspaceCompanion === 'zen-rail-left') {
+    chips.push('Zen Dot Rail');
+  } else if (geo.workspaceCompanion === 'plans-split') {
+    chips.push('Plans + Spec Split');
+  } else if (geo.workspaceCompanion === 'review-diff-left') {
+    chips.push('Diff + Live Thread');
+  } else if (geo.workspaceCompanion === 'spec-preview-right') {
+    chips.push('Spec Preview');
+  }
   if (geo.bottomBand === 'mission-array') chips.push('Agent Array');
   else if (geo.bottomBand === 'zen-dots') chips.push('Agent Dots');
   else if (geo.bottomBand === 'ide-status-strip') chips.push('IDE Status');
@@ -423,7 +435,27 @@ export const WireframePreview: React.FC<WireframePreviewProps> = ({
             )}
 
             <div className="tpl-wireframe__main">
-              {geo.stagePreset === 'agent-board' ? (
+              {geo.workspaceCompanion === 'agent-board-left' ||
+              geo.workspaceCompanion === 'review-diff-left' ||
+              geo.workspaceCompanion === 'code-editor-left' ||
+              geo.workspaceCompanion === 'mission-array-right' ||
+              geo.workspaceCompanion === 'plans-split' ? (
+                <div
+                  className="tpl-wireframe__split-pair"
+                  data-wireframe-stage={geo.workspaceCompanion}
+                >
+                  <div className="tpl-wireframe__split-col">
+                    <span className="tpl-wireframe__bar tpl-wireframe__bar--accent" />
+                    <span className="tpl-wireframe__bar" />
+                    <span className="tpl-wireframe__bar tpl-wireframe__bar--short" />
+                  </div>
+                  <div className="tpl-wireframe__split-col">
+                    <span className="tpl-wireframe__bar tpl-wireframe__bar--accent" />
+                    <span className="tpl-wireframe__bar" />
+                    <span className="tpl-wireframe__pill" />
+                  </div>
+                </div>
+              ) : geo.stagePreset === 'agent-board' ? (
                 <div className="tpl-wireframe__kanban" data-wireframe-stage="agent-board">
                   <div className="tpl-wireframe__kanban-col">
                     <span className="tpl-wireframe__kanban-card tpl-wireframe__kanban-card--accent" />

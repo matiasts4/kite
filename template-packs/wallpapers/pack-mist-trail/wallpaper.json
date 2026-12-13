@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "pack-mist-trail",
+  "name": "Mist Trail",
+  "version": "1.0.0",
+  "description": "Nocturnal boreal forest wrapped in emerald mist with moonbeams along the trail.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "pack",
+  "tone": "dark",
+  "tags": ["pack", "forest", "mist", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1376,
+  "height": 768,
+  "previewGradient": "linear-gradient(180deg, #133534 0%, #0b2224 54%, #060f12 100%)",
+  "swatches": ["#133534", "#0b2224", "#060f12"]
+}

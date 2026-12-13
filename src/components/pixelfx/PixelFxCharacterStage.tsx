@@ -7,15 +7,23 @@ import {
   normalizePackPixelPreset,
   subscribePixelPackLoad,
   type PackPixelArchetype,
+  type PackPixelPreset,
   type PackPixelPresetInput,
 } from '../../lib/pack/packPixelPack';
 import type { PackPixelState } from '../../lib/packCharacters';
 import type { KitePixelFxId } from '../../lib/pixelfx/kitePixelFxManifest.generated';
 import {
   KITE_CHARACTERS_V2_MANIFEST,
+  type KiteCharacterStripEntry,
   type KiteCharacterV2Archetype,
   type KiteCharacterV2State,
 } from '../../lib/pixelfx/kiteCharactersManifest.generated';
+import { KITE_PROWL_V3_MANIFEST } from '../../lib/pixelfx/kiteProwlManifest.generated';
+import {
+  getInstalledCharacterPackEntry,
+  isInstalledCharacterPack,
+  useCharacterPackRegistryVersion,
+} from '../../lib/pack/characterPackRegistry';
 import { PixelFxSprite, type PixelFxBudgetMode } from './PixelFxSprite';
 import './pixel-fx.css';
 
@@ -72,8 +80,39 @@ export function mapPackStateToPixelFx(state: PackPixelState): {
   }
 }
 
+export type BakedCharacterPreset = PackPixelPreset;
+
+export const BAKED_CHARACTER_MANIFESTS: Record<
+  'pack' | 'prowl',
+  Record<KiteCharacterV2Archetype, Record<KiteCharacterV2State, KiteCharacterStripEntry>>
+> = {
+  pack: KITE_CHARACTERS_V2_MANIFEST,
+  prowl: KITE_PROWL_V3_MANIFEST,
+};
+
+export function isBakedPixelCharacterPreset(
+  preset: string,
+): preset is BakedCharacterPreset {
+  return (
+    preset === 'pack' ||
+    preset === 'prowl' ||
+    isInstalledCharacterPack(preset)
+  );
+}
+
+export function getBakedCharacterEntry(
+  preset: BakedCharacterPreset,
+  archetype: PackPixelArchetype,
+  state: KiteCharacterV2State,
+): KiteCharacterStripEntry {
+  if (preset === 'prowl') return KITE_PROWL_V3_MANIFEST[archetype][state];
+  if (preset === 'pack') return KITE_CHARACTERS_V2_MANIFEST[archetype][state];
+  const dynamic = getInstalledCharacterPackEntry(preset, archetype, state);
+  if (dynamic) return dynamic;
+  return KITE_CHARACTERS_V2_MANIFEST[archetype][state];
+}
+
 function toV2Archetype(archetype: PackPixelArchetype): KiteCharacterV2Archetype {
-  if (archetype === 'alpha') return 'coordinator';
   return archetype;
 }
 
@@ -91,25 +130,38 @@ function useEnsurePixelPack(presetInput?: PackPixelPresetInput) {
 interface PixelCharacterV2SpriteProps {
   archetype: KiteCharacterV2Archetype;
   state: KiteCharacterV2State;
+  preset?: BakedCharacterPreset;
   size: number;
+  width?: number;
+  height?: number;
   budgetMode: PixelFxBudgetMode;
 }
 
 /**
- * Plays our redesigned 40x40 3/4-view 8-frame baked character strips using pure GPU compositor
- * `transform: translate3d(-100%, 0, 0)` + `steps(8, end)` with 0 JS rAF loops.
+ * Plays our sculpted 40x40 3/4-view ("The Pack") and 48x36 quadruped ("Pack · Side Prowl")
+ * 8-frame baked character strips using pure GPU compositor `transform: translate3d(-100%, 0, 0)`
+ * + `steps(8, end)` with 0 JS rAF loops.
  */
 export const PixelCharacterV2Sprite: React.FC<PixelCharacterV2SpriteProps> = React.memo(
-  ({ archetype, state, size, budgetMode }) => {
-    const entry = KITE_CHARACTERS_V2_MANIFEST[archetype][state];
+  ({ archetype, state, preset = 'pack', size, width, height, budgetMode }) => {
+    useCharacterPackRegistryVersion();
+    const entry = getBakedCharacterEntry(preset, archetype, state);
     const isStatic =
       budgetMode === 'reduced' ||
       state === 'retired' ||
       (budgetMode === 'eco' && state === 'waiting');
     const effectiveDurMs = budgetMode === 'eco' ? Math.round(entry.durationMs * 1.75) : entry.durationMs;
+    const renderHeight = height ?? size;
+    const renderWidth =
+      width ??
+      (entry.width === entry.height
+        ? renderHeight
+        : Math.round(renderHeight * (entry.width / entry.height)));
 
     const style = {
-      '--px-size': `${size}px`,
+      '--px-size': `${renderHeight}px`,
+      '--px-w': `${renderWidth}px`,
+      '--px-h': `${renderHeight}px`,
       '--px-frames': entry.frames,
       '--px-dur': `${effectiveDurMs}ms`,
       '--px-iter': 'infinite',
@@ -120,11 +172,15 @@ export const PixelCharacterV2Sprite: React.FC<PixelCharacterV2SpriteProps> = Rea
       <span
         className={[
           'kite-pxchar-v2',
+          preset === 'prowl' ? 'kite-pxchar-v2--prowl' : '',
           isStatic ? 'kite-pxfx--static' : 'kite-pxfx--playing',
-        ].join(' ')}
+        ]
+          .filter(Boolean)
+          .join(' ')}
         style={style}
         data-testid={`pixelfx-char-v2-${archetype}`}
-        data-char-engine="v2-sculpted"
+        data-char-engine={preset === 'prowl' ? 'pixelfx-prowl' : 'v2-sculpted'}
+        data-char-preset={preset}
         data-char-state={state}
       >
         <img
@@ -170,11 +226,20 @@ export const PixelFxArgosStage: React.FC<PixelFxArgosStageProps> = ({
   className = '',
 }) => {
   const resolvedPreset = useEnsurePixelPack(preset);
+  useCharacterPackRegistryVersion();
   const { fxId, pixelState, acting } = mapArgosStateToPixelFx(state);
   const spriteUri = getPackPixelSpriteDataUri('coordinator', pixelState, resolvedPreset);
   const [localBurst, setLocalBurst] = useState(0);
   const effectiveBurst = burstKey + localBurst;
-  const actorPx = characterEngine === 'v2-sculpted' ? Math.round(size * 0.68) : Math.round(size * 0.48);
+  const useBaked = characterEngine === 'v2-sculpted' && isBakedPixelCharacterPreset(resolvedPreset);
+  const bakedPreset: BakedCharacterPreset = isBakedPixelCharacterPreset(resolvedPreset)
+    ? resolvedPreset
+    : 'pack';
+  const actorPx = useBaked
+    ? bakedPreset === 'prowl'
+      ? Math.round(size * 0.58)
+      : Math.round(size * 0.68)
+    : Math.round(size * 0.48);
   const voiceScale = 1 + Math.min(1, Math.max(0, voiceLevel)) * 0.09;
 
   const handleClick = () => {
@@ -226,11 +291,12 @@ export const PixelFxArgosStage: React.FC<PixelFxArgosStageProps> = ({
         replayKey={state === 'connecting' ? effectiveBurst : 0}
       />
 
-      <span className="kite-pxstage__actor" key={`${state}-${characterEngine}-${effectiveBurst}`}>
-        {characterEngine === 'v2-sculpted' ? (
+      <span className="kite-pxstage__actor" key={`${state}-${characterEngine}-${resolvedPreset}-${effectiveBurst}`}>
+        {useBaked ? (
           <PixelCharacterV2Sprite
             archetype="coordinator"
             state={pixelState}
+            preset={bakedPreset}
             size={actorPx}
             budgetMode={budgetMode}
           />
@@ -298,11 +364,20 @@ export const PixelFxPackStage: React.FC<PixelFxPackStageProps> = React.memo(
     className = '',
   }) => {
     const resolvedPreset = useEnsurePixelPack(preset);
+    useCharacterPackRegistryVersion();
     const mapped = mapPackStateToPixelFx(state);
     const activeFxId = overrideFxId ?? mapped.fxId;
     const acting = overrideFxId === 'pack-warp' ? 'warp' : mapped.acting;
     const spriteUri = getPackPixelSpriteDataUri(archetype, state, resolvedPreset);
-    const actorPx = characterEngine === 'v2-sculpted' ? Math.round(size * 0.72) : Math.round(size * 0.5);
+    const useBaked = characterEngine === 'v2-sculpted' && isBakedPixelCharacterPreset(resolvedPreset);
+    const bakedPreset: BakedCharacterPreset = isBakedPixelCharacterPreset(resolvedPreset)
+      ? resolvedPreset
+      : 'pack';
+    const actorPx = useBaked
+      ? bakedPreset === 'prowl'
+        ? Math.round(size * 0.62)
+        : Math.round(size * 0.72)
+      : Math.round(size * 0.5);
 
     return (
       <span
@@ -340,11 +415,12 @@ export const PixelFxPackStage: React.FC<PixelFxPackStageProps> = React.memo(
           />
         )}
 
-        <span className="kite-pxstage__actor" key={`${acting}-${characterEngine}-${replayKey}`}>
-          {characterEngine === 'v2-sculpted' ? (
+        <span className="kite-pxstage__actor" key={`${acting}-${characterEngine}-${resolvedPreset}-${replayKey}`}>
+          {useBaked ? (
             <PixelCharacterV2Sprite
               archetype={toV2Archetype(archetype)}
               state={state}
+              preset={bakedPreset}
               size={actorPx}
               budgetMode={budgetMode}
             />

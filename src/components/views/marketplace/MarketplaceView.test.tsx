@@ -7,6 +7,24 @@ import { clearGalleryPreviewImageCacheForTests } from '../settings/useGalleryPre
 import { resetLayoutPreferencesForTests, resetTemplateRuntimeForTests } from '../../../lib/templates/templateRuntime';
 import { resetModRegistryForTests } from '../../../lib/mods/modRegistry';
 import { resetRegionModsState } from '../../../lib/mods/modRuntime';
+import {
+  BUILT_IN_CANINE_ARCHETYPE_META,
+  clearInstalledCharacterPacksForTest,
+} from '../../../lib/pack/characterPackRegistry';
+import { readStoredPackPixelPreset } from '../../../lib/pack/packPixelPack';
+import { clearInstalledWallpapersForTest } from '../../../lib/theme/wallpaperRegistry';
+import { readThemeCustomizations } from '../../../lib/themeCustomizations';
+import type {
+  InstalledWallpaperDto,
+  WallpaperCatalogEntryDto,
+  WallpaperCatalogFetchResult,
+} from '../../../lib/ipc/wallpaperCatalog';
+import type {
+  CharacterCatalogEntryDto,
+  CharacterCatalogFetchResult,
+  InstalledCharacterPackDto,
+  KiteCharacterPackManifestDto,
+} from '../../../lib/ipc/characterPackCatalog';
 import type {
   InstalledTemplateDto,
   TemplateCatalogEntryDto,
@@ -42,6 +60,37 @@ const modIpcMocks = vi.hoisted(() => ({
   loadInstalledModForRuntime: vi.fn(),
   hydrateInstalledModsIntoRegistry: vi.fn(),
 }));
+
+const charIpcMocks = vi.hoisted(() => ({
+  listCharacterPackCatalog: vi.fn(),
+  listInstalledCharacterPacks: vi.fn(),
+  installCharacterPack: vi.fn(),
+  uninstallCharacterPack: vi.fn(),
+  sideloadLocalCharacterPack: vi.fn(),
+  readInstalledCharacterPack: vi.fn(),
+}));
+
+const wallIpcMocks = vi.hoisted(() => ({
+  listWallpaperCatalog: vi.fn(),
+  listInstalledWallpapers: vi.fn(),
+  installWallpaperPack: vi.fn(),
+  uninstallWallpaperPack: vi.fn(),
+  sideloadLocalWallpaperPack: vi.fn(),
+}));
+
+vi.mock('../../../lib/ipc/wallpaperCatalog', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/wallpaperCatalog')>(
+    '../../../lib/ipc/wallpaperCatalog'
+  );
+  return { ...actual, ...wallIpcMocks };
+});
+
+vi.mock('../../../lib/ipc/characterPackCatalog', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/characterPackCatalog')>(
+    '../../../lib/ipc/characterPackCatalog'
+  );
+  return { ...actual, ...charIpcMocks };
+});
 
 vi.mock('../../../lib/ipc/templateCatalog', async () => {
   const actual = await vi.importActual<typeof import('../../../lib/ipc/templateCatalog')>(
@@ -325,6 +374,173 @@ describe('MarketplaceView', () => {
     resetTemplateRuntimeForTests();
     resetModRegistryForTests();
     resetRegionModsState();
+    clearInstalledCharacterPacksForTest();
+    clearInstalledWallpapersForTest();
+
+    const animeArchetypes = {
+      ...BUILT_IN_CANINE_ARCHETYPE_META,
+      coordinator: { label: 'Goku', subtitle: 'Super Saiyan · Ki Aura' },
+      alpha: { label: 'Naruto', subtitle: 'Hidden Leaf · Rasengan' },
+      tracker: { label: 'Luffy', subtitle: 'Straw Hat · Captain' },
+      hunter: { label: 'Ichigo', subtitle: 'Soul Reaper · Zangetsu' },
+    };
+    const sampleAnimeEntry: CharacterCatalogEntryDto = {
+      id: 'anime-legends',
+      name: 'Anime Legends',
+      version: '1.0.0',
+      description: '7 iconic shonen anime heroes sculpted in 48x48 animated PixelFX.',
+      author: 'Kite Studio',
+      minKiteVersion: '0.1.128',
+      category: 'anime',
+      tags: ['anime', '48px'],
+      frameWidth: 48,
+      frameHeight: 48,
+      frames: 8,
+      fps: 8,
+      archetypes: animeArchetypes,
+      swatches: ['#f59e0b', '#ef4444'],
+      downloadUrl: 'characters/anime-legends.zip',
+      downloadSizeBytes: 105_000,
+      sha256: 'f'.repeat(64),
+      previewImageUrl: 'previews/characters/anime-legends.png',
+      previewImageSha256: '1'.repeat(64),
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+    };
+    const makeStates = (arch: string) => ({
+      working: `sprites/${arch}-working.png`,
+      waiting: `sprites/${arch}-waiting.png`,
+      needs_you: `sprites/${arch}-needs_you.png`,
+      done: `sprites/${arch}-done.png`,
+      issue: `sprites/${arch}-issue.png`,
+      retired: `sprites/${arch}-retired.png`,
+    });
+    const sampleAnimeManifest: KiteCharacterPackManifestDto = {
+      schemaVersion: 1,
+      id: 'anime-legends',
+      name: 'Anime Legends',
+      version: '1.0.0',
+      description: sampleAnimeEntry.description,
+      author: 'Kite Studio',
+      minKiteVersion: '0.1.128',
+      category: 'anime',
+      tags: ['anime', '48px'],
+      frameWidth: 48,
+      frameHeight: 48,
+      frames: 8,
+      fps: 8,
+      archetypes: animeArchetypes,
+      sprites: {
+        coordinator: makeStates('coordinator'),
+        alpha: makeStates('alpha'),
+        tracker: makeStates('tracker'),
+        hunter: makeStates('hunter'),
+        sentinel: makeStates('sentinel'),
+        arctic: makeStates('arctic'),
+        watcher: makeStates('watcher'),
+      },
+      preview: { previewImage: 'preview.png', swatches: ['#f59e0b'] },
+    };
+    const sampleAnimeInstalled: InstalledCharacterPackDto = {
+      id: 'anime-legends',
+      name: 'Anime Legends',
+      version: '1.0.0',
+      description: sampleAnimeEntry.description,
+      author: 'Kite Studio',
+      minKiteVersion: '0.1.128',
+      category: 'anime',
+      tags: ['anime', '48px'],
+      frameWidth: 48,
+      frameHeight: 48,
+      frames: 8,
+      fps: 8,
+      archetypes: animeArchetypes,
+      swatches: ['#f59e0b'],
+      diskSizeBytes: 105_000,
+      sha256: 'f'.repeat(64),
+      installedAtMs: 1700000000,
+    };
+    const charCatalogResult: CharacterCatalogFetchResult = {
+      sourceUrl: 'bundled://characters/characters-catalog.json',
+      fetchedAtMs: 1700000000,
+      entries: [sampleAnimeEntry],
+      offlineFallback: false,
+      warning: null,
+    };
+    charIpcMocks.listCharacterPackCatalog.mockResolvedValue(charCatalogResult);
+    charIpcMocks.listInstalledCharacterPacks.mockResolvedValue([]);
+    charIpcMocks.installCharacterPack.mockResolvedValue(sampleAnimeInstalled);
+    charIpcMocks.readInstalledCharacterPack.mockResolvedValue({
+      id: 'anime-legends',
+      manifest: sampleAnimeManifest,
+      diskSizeBytes: 105_000,
+    });
+    charIpcMocks.uninstallCharacterPack.mockResolvedValue({
+      id: 'anime-legends',
+      removed: true,
+      revertedToDefault: true,
+    });
+
+    const sampleWallpaperEntry: WallpaperCatalogEntryDto = {
+      id: 'tokyo-rain',
+      name: 'Tokyo Rain',
+      version: '1.0.0',
+      description: 'Rainy neon Tokyo skyline with sakura reflections.',
+      author: 'Kite Studio',
+      minKiteVersion: '0.1.128',
+      category: 'atmospheric',
+      tone: 'dark',
+      tags: ['tokyo', 'neon', 'rain'],
+      image: 'wallpaper.jpg',
+      width: 1920,
+      height: 1080,
+      previewGradient: 'linear-gradient(135deg, #1a0b2e 0%, #3b1c5a 100%)',
+      swatches: ['#1a0b2e', '#3b1c5a', '#f472b6'],
+      downloadUrl: 'wallpapers/tokyo-rain.zip',
+      downloadSizeBytes: 613_100,
+      sha256: '2'.repeat(64),
+      previewImageUrl: 'previews/wallpapers/tokyo-rain.jpg',
+      previewImageSha256: '3'.repeat(64),
+      installed: false,
+      installedVersion: null,
+      updateAvailable: false,
+    };
+    const sampleInstalledWallpaper: InstalledWallpaperDto = {
+      id: 'tokyo-rain',
+      name: 'Tokyo Rain',
+      version: '1.0.0',
+      description: sampleWallpaperEntry.description,
+      author: 'Kite Studio',
+      minKiteVersion: '0.1.128',
+      category: 'atmospheric',
+      tone: 'dark',
+      tags: ['tokyo', 'neon', 'rain'],
+      image: 'wallpaper.jpg',
+      previewImage: 'preview.jpg',
+      width: 1920,
+      height: 1080,
+      previewGradient: sampleWallpaperEntry.previewGradient,
+      swatches: sampleWallpaperEntry.swatches,
+      diskSizeBytes: 613_100,
+      sha256: '2'.repeat(64),
+      installedAtMs: 1700000000,
+    };
+    const wallCatalogResult: WallpaperCatalogFetchResult = {
+      sourceUrl: 'bundled://wallpapers/wallpapers-catalog.json',
+      fetchedAtMs: 1700000000,
+      entries: [sampleWallpaperEntry],
+      offlineFallback: false,
+      warning: null,
+    };
+    wallIpcMocks.listWallpaperCatalog.mockResolvedValue(wallCatalogResult);
+    wallIpcMocks.listInstalledWallpapers.mockResolvedValue([]);
+    wallIpcMocks.installWallpaperPack.mockResolvedValue(sampleInstalledWallpaper);
+    wallIpcMocks.uninstallWallpaperPack.mockResolvedValue({
+      id: 'tokyo-rain',
+      removed: true,
+      revertedToDefault: true,
+    });
 
     (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver = undefined;
 
@@ -637,5 +853,66 @@ describe('MarketplaceView', () => {
     expect(screen.getByText('Espacios completos para tu ventana.')).toBeInTheDocument();
     expect(screen.getByTestId('marketplace-subtab-gallery')).toHaveTextContent('Explorar');
     expect(screen.getByTestId('marketplace-subtab-installed')).toHaveTextContent('Instalados');
+  });
+
+  it('supports the Characters pillar: previews, install & activate, and uninstall fallback to The Pack', async () => {
+    const user = userEvent.setup();
+    render(<MarketplaceView onClose={vi.fn()} />);
+
+    await user.click(screen.getByTestId('marketplace-pillar-characters'));
+    const grid = await screen.findByTestId('marketplace-characters-grid');
+    expect(within(grid).getByTestId('marketplace-character-tile-pack')).toBeInTheDocument();
+    expect(within(grid).getByTestId('marketplace-character-tile-prowl')).toBeInTheDocument();
+
+    const animeTile = await within(grid).findByTestId('marketplace-character-tile-anime-legends');
+    expect(animeTile).toHaveTextContent('Goku');
+    expect(animeTile).toHaveTextContent('Naruto');
+
+    // Install & activate Anime Legends
+    await user.click(within(animeTile).getByTestId('marketplace-char-install-anime-legends'));
+    await waitFor(() => {
+      expect(charIpcMocks.installCharacterPack).toHaveBeenCalledWith('anime-legends');
+      expect(readStoredPackPixelPreset()).toBe('anime-legends');
+    });
+
+    // Uninstall reverts active preset cleanly back to built-in 'pack'
+    const uninstallBtn = await within(animeTile).findByTestId('marketplace-char-uninstall-anime-legends');
+    await user.click(uninstallBtn);
+    await waitFor(() => {
+      expect(charIpcMocks.uninstallCharacterPack).toHaveBeenCalledWith('anime-legends', 'anime-legends');
+      expect(readStoredPackPixelPreset()).toBe('pack');
+    });
+  });
+
+  it('supports the Wallpapers pillar: previews, install & apply, and uninstall fallback to Clean Canvas', async () => {
+    const user = userEvent.setup();
+    render(<MarketplaceView onClose={vi.fn()} />);
+
+    await user.click(screen.getByTestId('marketplace-pillar-wallpapers'));
+    const grid = await screen.findByTestId('marketplace-wallpapers-grid');
+    const tokyoTile = await within(grid).findByTestId('marketplace-wallpaper-tile-tokyo-rain');
+    expect(tokyoTile).toHaveTextContent('Tokyo Rain');
+    expect(tokyoTile).toHaveTextContent('1920×1080');
+
+    // Preview image resolves via readGalleryPreviewImage('wallpaper', 'tokyo-rain')
+    await waitFor(() => {
+      const img = within(tokyoTile).getByRole('img', { name: /Tokyo Rain/i });
+      expect(img).toHaveAttribute('src', 'data:image/webp;base64,wallpaper-tokyo-rain-default');
+    });
+
+    // Install & apply Tokyo Rain
+    await user.click(within(tokyoTile).getByTestId('marketplace-wall-install-tokyo-rain'));
+    await waitFor(() => {
+      expect(wallIpcMocks.installWallpaperPack).toHaveBeenCalledWith('tokyo-rain');
+      expect(readThemeCustomizations().backdrop.preset).toBe('tokyo-rain');
+    });
+
+    // Uninstall reverts active backdrop cleanly back to 'none'
+    const uninstallBtn = await within(tokyoTile).findByTestId('marketplace-wall-uninstall-tokyo-rain');
+    await user.click(uninstallBtn);
+    await waitFor(() => {
+      expect(wallIpcMocks.uninstallWallpaperPack).toHaveBeenCalledWith('tokyo-rain', 'tokyo-rain');
+      expect(readThemeCustomizations().backdrop.preset).toBe('none');
+    });
   });
 });

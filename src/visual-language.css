@@ -1403,11 +1403,11 @@ body.kite-app .sidebar > .sidebar__grip {
   min-width: 6px;
 }
 
-body.kite-app .workspace-shell > .main-pane .pane,
-body.kite-app .workspace-shell > .main-pane .chat-surface,
-body.kite-app .workspace-shell > .main-pane .code-pane-panel,
-body.kite-app .workspace-shell > .main-pane .empty-surface:not(.empty-surface--embedded),
-body.kite-app .workspace-shell > .main-pane .terminal-view-container {
+body.kite-app .workspace-shell .main-pane .pane,
+body.kite-app .workspace-shell .main-pane .chat-surface,
+body.kite-app .workspace-shell .main-pane .code-pane-panel,
+body.kite-app .workspace-shell .main-pane .empty-surface:not(.empty-surface--embedded),
+body.kite-app .workspace-shell .main-pane .terminal-view-container {
   border: 0;
   border-radius: 0;
   box-shadow: none;

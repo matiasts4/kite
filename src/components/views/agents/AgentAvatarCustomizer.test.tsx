@@ -13,13 +13,87 @@ import {
   getFormPath,
 } from './AgentAvatarCustomizer';
 import type { AvatarChoice } from '../../AgentAvatar';
+import {
+  BUILT_IN_CANINE_ARCHETYPE_META,
+  clearInstalledCharacterPacksForTest,
+  registerInstalledCharacterPackRuntime,
+} from '../../../lib/pack/characterPackRegistry';
+import { OPEN_MARKETPLACE_EVENT } from '../../../lib/marketplaceNav';
+import type {
+  InstalledCharacterPackDto,
+  KiteCharacterPackManifestDto,
+} from '../../../lib/ipc/characterPackCatalog';
+
+function registerAnimeLegendsPackForTest(): void {
+  const archetypes = {
+    ...BUILT_IN_CANINE_ARCHETYPE_META,
+    coordinator: { label: 'Goku', subtitle: 'Super Saiyan · Ki Aura' },
+    alpha: { label: 'Naruto', subtitle: 'Hidden Leaf · Rasengan' },
+  };
+  const makeStates = (arch: string) => ({
+    working: `sprites/${arch}-working.png`,
+    waiting: `sprites/${arch}-waiting.png`,
+    needs_you: `sprites/${arch}-needs_you.png`,
+    done: `sprites/${arch}-done.png`,
+    issue: `sprites/${arch}-issue.png`,
+    retired: `sprites/${arch}-retired.png`,
+  });
+  const dto: InstalledCharacterPackDto = {
+    id: 'anime-legends',
+    name: 'Anime Legends',
+    version: '1.0.0',
+    description: 'Shonen heroes',
+    author: 'Kite Studio',
+    minKiteVersion: '0.1.128',
+    category: 'anime',
+    tags: ['anime'],
+    frameWidth: 48,
+    frameHeight: 48,
+    frames: 8,
+    fps: 8,
+    archetypes,
+    swatches: ['#f59e0b'],
+    diskSizeBytes: 102_000,
+    sha256: 'b'.repeat(64),
+    installedAtMs: 1700000000,
+  };
+  const manifest: KiteCharacterPackManifestDto = {
+    schemaVersion: 1,
+    id: 'anime-legends',
+    name: 'Anime Legends',
+    version: '1.0.0',
+    description: 'Shonen heroes',
+    author: 'Kite Studio',
+    minKiteVersion: '0.1.128',
+    category: 'anime',
+    tags: ['anime'],
+    frameWidth: 48,
+    frameHeight: 48,
+    frames: 8,
+    fps: 8,
+    archetypes,
+    sprites: {
+      coordinator: makeStates('coordinator'),
+      alpha: makeStates('alpha'),
+      tracker: makeStates('tracker'),
+      hunter: makeStates('hunter'),
+      sentinel: makeStates('sentinel'),
+      arctic: makeStates('arctic'),
+      watcher: makeStates('watcher'),
+    },
+    preview: { previewImage: 'preview.png', swatches: ['#f59e0b'] },
+  };
+  registerInstalledCharacterPackRuntime(dto, manifest);
+}
 
 describe('AgentAvatarCustomizer (Companion Studio)', () => {
   beforeEach(() => {
     resetAppLocaleForTests();
+    clearInstalledCharacterPacksForTest();
   });
 
   afterEach(() => {
+    clearInstalledCharacterPacksForTest();
     resetAppLocaleForTests();
   });
 
@@ -162,5 +236,109 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
 
     expect(screen.getByText('Face')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+  });
+
+  it('allows selecting PixelFX characters from built-in and installed Marketplace packs, opens Marketplace, shuffles characters, and switches back to Shapes', () => {
+    registerAnimeLegendsPackForTest();
+    const onUpdateAvatar = vi.fn();
+    const onResetAvatar = vi.fn();
+    const onOpenMarketplace = vi.fn();
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
+
+    try {
+      const { rerender } = render(
+        <AgentAvatarCustomizer
+          effectiveId="agent-hero"
+          customAvatar={null}
+          onUpdateAvatar={onUpdateAvatar}
+          onResetAvatar={onResetAvatar}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+
+      // Switch to Characters tab
+      fireEvent.click(screen.getByTestId('agent-avatar-mode-character'));
+      expect(screen.getByTestId('agent-avatar-character-studio')).toBeInTheDocument();
+      expect(screen.getByTestId('agent-avatar-pack-pack')).toBeInTheDocument();
+      expect(screen.getByTestId('agent-avatar-pack-prowl')).toBeInTheDocument();
+      expect(screen.getByTestId('agent-avatar-pack-anime-legends')).toBeInTheDocument();
+
+      // Switch to downloaded Anime Legends pack and select Goku
+      fireEvent.click(screen.getByTestId('agent-avatar-pack-anime-legends'));
+      const gokuBtn = screen.getByTestId('agent-avatar-char-anime-legends-coordinator');
+      expect(gokuBtn).toHaveTextContent('Goku');
+      fireEvent.click(gokuBtn);
+
+      expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: 'character',
+          character: { packId: 'anime-legends', archetype: 'coordinator' },
+        })
+      );
+
+      const savedCharacterChoice = onUpdateAvatar.mock.calls[
+        onUpdateAvatar.mock.calls.length - 1
+      ][0] as AvatarChoice;
+      rerender(
+        <AgentAvatarCustomizer
+          effectiveId="agent-hero"
+          customAvatar={savedCharacterChoice}
+          onUpdateAvatar={onUpdateAvatar}
+          onResetAvatar={onResetAvatar}
+        />
+      );
+      expect(screen.getByText('Goku · Anime Legends')).toBeInTheDocument();
+
+      // Browse Marketplace dispatches characters pillar navigation
+      fireEvent.click(screen.getByTestId('agent-avatar-browse-marketplace'));
+      expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
+      const detail = (onOpenMarketplace.mock.calls[0][0] as CustomEvent).detail;
+      expect(detail).toEqual({ pillar: 'characters', subTab: 'gallery' });
+
+      // Shuffle in Characters mode picks another character
+      fireEvent.click(screen.getByRole('button', { name: 'Shuffle' }));
+      expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: 'character',
+          character: expect.objectContaining({
+            packId: expect.any(String),
+            archetype: expect.any(String),
+          }),
+        })
+      );
+
+      // Switching back to Shapes and choosing a form clears character override
+      fireEvent.click(screen.getByTestId('agent-avatar-mode-companion'));
+      fireEvent.click(screen.getByRole('button', { name: 'Diamond' }));
+      const shapeCall = onUpdateAvatar.mock.calls[
+        onUpdateAvatar.mock.calls.length - 1
+      ][0] as AvatarChoice;
+      expect(shapeCall.form).toBe('diamond');
+      expect(shapeCall.character).toBeUndefined();
+      expect(shapeCall.kind).toBeUndefined();
+    } finally {
+      window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
+    }
+  });
+
+  it('shows uninstalled pack fallback notice when an agent references a removed Marketplace pack', () => {
+    render(
+      <AgentAvatarCustomizer
+        effectiveId="agent-missing"
+        customAvatar={{
+          form: 'squircle',
+          swatch: 0,
+          eyes: 'oval',
+          kind: 'character',
+          character: { packId: 'pocket-monsters', archetype: 'coordinator' },
+        }}
+        onUpdateAvatar={vi.fn()}
+        onResetAvatar={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+    expect(screen.getByTestId('agent-avatar-missing-pack')).toHaveTextContent('pocket-monsters');
   });
 });

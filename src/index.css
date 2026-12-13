@@ -78,15 +78,16 @@
 }
 
 /* Hide background workspace panes and sidebar while RightDock is maximized fullscreen */
-.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .main-pane,
+.workspace-shell:has(> .app-browser-sidebar--fullscreen) .main-pane,
+.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .lsc-root--active,
 .workspace-shell:has(> .app-browser-sidebar--fullscreen) > .sidebar {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
 }
 
-.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .main-pane .workspace-tab-layer--active,
-.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .main-pane .main-pane__layer--visible {
+.workspace-shell:has(> .app-browser-sidebar--fullscreen) .main-pane .workspace-tab-layer--active,
+.workspace-shell:has(> .app-browser-sidebar--fullscreen) .main-pane .main-pane__layer--visible {
   visibility: hidden !important;
   opacity: 0;
   pointer-events: none !important;

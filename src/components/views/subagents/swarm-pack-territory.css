@@ -66,6 +66,12 @@
   background: color-mix(in srgb, var(--block-fill) 78%, transparent);
 }
 
+.swarm-territory__preset-switch {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+
 .swarm-territory__mode-btn,
 .swarm-territory__zoom-btn {
   display: inline-flex;

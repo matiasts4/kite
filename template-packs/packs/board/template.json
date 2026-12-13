@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "id": "board",
   "name": "Agent Board",
-  "version": "3.0.0",
-  "description": "Tablero Kanban vivo de 4 columnas arriba (Needs you, Working, Done, Idle) con tu conversación o terminal activo siempre visible abajo.",
+  "version": "3.1.0",
+  "description": "Full-height side-by-side Agent Board on the left (Needs you, Working, Done, Idle) with your live conversation or terminal flush on the right.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["board", "kanban", "triage", "live-workspace", "agents"],
@@ -20,10 +20,10 @@
       "sidebarMode": "hidden",
       "sideDockSplit": false,
       "bottomDrawerVisibility": "closed",
-      "topBand": "agent-board",
+      "topBand": "none",
       "bottomBand": "none",
-      "workspaceCompanion": "none",
-      "frameWorkspace": true,
+      "workspaceCompanion": "agent-board-left",
+      "frameWorkspace": false,
       "recommendedMods": ["approvals-triage", "agent-trail"],
       "accent": "#818cf8",
       "surface": "#0b1120",
@@ -67,42 +67,34 @@
       "bottomDockHeightPx": 210
     },
     "shellComposition": {
-      "topBand": "agent-board",
-      "topBandHeightPx": 272,
+      "topBand": "none",
       "bottomBand": "none",
-      "workspaceCompanion": "none",
-      "frameWorkspace": true
+      "workspaceCompanion": "agent-board-left",
+      "companionRatioPct": 46,
+      "frameWorkspace": false
     },
     "recommendedMods": ["approvals-triage", "agent-trail"],
     "defaultDockPanels": ["diffs", "files", "show"]
   },
   "options": [
     {
-      "id": "columns",
-      "label": "Columnas del tablero",
+      "id": "board-density",
+      "label": "Board layout",
       "kind": "choice",
-      "defaultValue": "4-col",
+      "defaultValue": "2-col",
       "choices": [
-        { "value": "4-col", "label": "4 columnas", "patch": {} },
-        { "value": "3-col", "label": "3 columnas", "patch": {} }
+        { "value": "2-col", "label": "2 Columns", "patch": {} },
+        { "value": "lanes", "label": "Vertical Lanes", "patch": {} }
       ]
     },
     {
-      "id": "sidebar-mode",
-      "label": "Barra lateral",
+      "id": "stage-view",
+      "label": "Live workspace",
       "kind": "choice",
-      "defaultValue": "hidden",
+      "defaultValue": "single",
       "choices": [
-        {
-          "value": "hidden",
-          "label": "Oculta",
-          "patch": { "sidebarMode": "hidden", "sidebarVisibility": "hidden" }
-        },
-        {
-          "value": "icon-rail",
-          "label": "Icon Rail",
-          "patch": { "sidebarMode": "icon-rail", "sidebarVisibility": "visible" }
-        }
+        { "value": "single", "label": "Single", "patch": { "stageArrangement": "single" } },
+        { "value": "split-pair", "label": "Split Pair", "patch": { "stageArrangement": "split-pair" } }
       ]
     }
   ],

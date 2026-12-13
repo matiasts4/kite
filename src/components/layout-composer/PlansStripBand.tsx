@@ -15,6 +15,7 @@ import {
   type PlanBoardItem,
   type PlanBoardSourceFilter,
 } from '../../lib/stages/plansBoardData';
+import { useLayoutOptions } from '../../lib/templates/useSurfaceSlot';
 import {
   openLayoutsSettings,
   SELECT_LAYOUT_SPEC_EVENT,
@@ -22,17 +23,26 @@ import {
   type SelectLayoutSpecDetail,
 } from './layoutComposerTypes';
 
+export interface PlansStripBandProps extends LayoutBandBaseProps {
+  orientation?: 'side' | 'top';
+}
+
 const PLAN_COLUMNS: ReadonlyArray<{ id: PlanBoardColumnId; title: string; tone: string }> = [
-  { id: 'pending', title: 'Pending', tone: 'neutral' },
   { id: 'in-progress', title: 'In Progress', tone: 'accent' },
+  { id: 'pending', title: 'Pending', tone: 'neutral' },
   { id: 'done', title: 'Done', tone: 'ok' },
 ];
 
-export const PlansStripBand: React.FC<LayoutBandBaseProps> = ({
+export const PlansStripBand: React.FC<PlansStripBandProps> = ({
+  orientation = 'top',
   workspaces,
   selectedWorkspaceId,
   onSelectThread,
 }) => {
+  const layoutOptions = useLayoutOptions('plans');
+  const defaultSource: PlanBoardSourceFilter =
+    layoutOptions['source-default'] === 'spec' ? 'spec' : 'all';
+
   const activeWorkspace = useMemo(
     () => workspaces.find((ws) => ws.id === selectedWorkspaceId) ?? workspaces[0] ?? null,
     [workspaces, selectedWorkspaceId]
@@ -40,9 +50,13 @@ export const PlansStripBand: React.FC<LayoutBandBaseProps> = ({
 
   const { columns, totalCount, loading, refresh } = usePlansBoardData(activeWorkspace?.id ?? null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [sourceFilter, setSourceFilter] = useState<PlanBoardSourceFilter>('all');
+  const [sourceFilter, setSourceFilter] = useState<PlanBoardSourceFilter>(defaultSource);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const autoSelectedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setSourceFilter(defaultSource);
+  }, [defaultSource]);
 
   const filtered = useMemo(
     () => filterPlansBoardColumns(columns, searchQuery, sourceFilter),
@@ -89,46 +103,50 @@ export const PlansStripBand: React.FC<LayoutBandBaseProps> = ({
 
   return (
     <section
-      aria-label="Plans and tasks strip"
-      className="lsc-plans"
+      aria-label="Plans and tasks navigator"
+      className={`lsc-plans${orientation === 'side' ? ' lsc-plans--side' : ''}`}
+      data-orientation={orientation}
       data-testid="layout-band-plans-strip"
     >
       <header className="lsc-plans__bar">
         <div className="lsc-plans__identity">
-          <span className="lsc-plans__emblem" aria-hidden="true">
-            <FolderKanban size={13} />
-          </span>
+          <FolderKanban size={13} className="lsc-plans__icon" aria-hidden="true" />
           <span className="lsc-plans__title">Plans &amp; Specs</span>
-          {activeWorkspace && <span className="lsc-chip">{activeWorkspace.displayName}</span>}
-          <span className="lsc-plans__count">{totalCount} items</span>
-
-          <div className="lsc-plans__filters" role="group" aria-label="Filter source">
-            {(['all', 'spec', 'ticket'] as const).map((src) => (
-              <button
-                key={src}
-                aria-pressed={sourceFilter === src}
-                className={`lsc-chip${sourceFilter === src ? ' lsc-chip--active' : ''}`}
-                onClick={() => setSourceFilter(src)}
-                type="button"
-              >
-                {src === 'all' ? 'All' : src === 'spec' ? 'Specs' : 'Tasks'}
-              </button>
-            ))}
-          </div>
+          <span className="lsc-plans__count">{totalCount}</span>
+          {orientation === 'top' && activeWorkspace && (
+            <span className="lsc-chip">{activeWorkspace.displayName}</span>
+          )}
+          {orientation === 'top' && (
+            <div className="lsc-plans__filters" role="group" aria-label="Filter source">
+              {(['all', 'spec', 'ticket'] as const).map((src) => (
+                <button
+                  key={src}
+                  aria-pressed={sourceFilter === src}
+                  className={`lsc-chip${sourceFilter === src ? ' lsc-chip--active' : ''}`}
+                  onClick={() => setSourceFilter(src)}
+                  type="button"
+                >
+                  {src === 'all' ? 'All' : src === 'spec' ? 'Specs' : 'Tasks'}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="lsc-plans__actions">
-          <label className="lsc-search">
-            <Search size={12} aria-hidden="true" />
-            <input
-              aria-label="Filter plans and tasks"
-              className="lsc-search__input"
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter specs..."
-              type="search"
-              value={searchQuery}
-            />
-          </label>
+          {orientation === 'top' && (
+            <label className="lsc-search">
+              <Search size={12} aria-hidden="true" />
+              <input
+                aria-label="Filter plans and tasks"
+                className="lsc-search__input"
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter specs..."
+                type="search"
+                value={searchQuery}
+              />
+            </label>
+          )}
           <button
             aria-label="Refresh plans"
             className="lsc-icon-btn"
@@ -150,6 +168,35 @@ export const PlansStripBand: React.FC<LayoutBandBaseProps> = ({
           </button>
         </div>
       </header>
+
+      {orientation === 'side' && (
+        <div className="lsc-plans__toolbar">
+          <label className="lsc-search lsc-search--full">
+            <Search size={12} aria-hidden="true" />
+            <input
+              aria-label="Filter plans and tasks"
+              className="lsc-search__input"
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter specs..."
+              type="search"
+              value={searchQuery}
+            />
+          </label>
+          <div className="lsc-seg lsc-seg--full" role="group" aria-label="Filter source">
+            {(['all', 'spec', 'ticket'] as const).map((src) => (
+              <button
+                key={src}
+                aria-pressed={sourceFilter === src}
+                className={`lsc-seg__btn${sourceFilter === src ? ' lsc-seg__btn--active' : ''}`}
+                onClick={() => setSourceFilter(src)}
+                type="button"
+              >
+                {src === 'all' ? 'All' : src === 'spec' ? 'Specs' : 'Tasks'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="lsc-plans__cols">
         {PLAN_COLUMNS.map((col) => {
@@ -182,6 +229,7 @@ export const PlansStripBand: React.FC<LayoutBandBaseProps> = ({
                       <button
                         key={item.id}
                         className={`lsc-plans__card${isSelected ? ' lsc-plans__card--active' : ''}`}
+                        data-plan-source={item.source}
                         data-testid={`layout-plans-card-${item.id}`}
                         onClick={() => handleSelectItem(item)}
                         type="button"

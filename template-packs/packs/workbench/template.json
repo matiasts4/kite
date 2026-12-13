@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "id": "workbench",
   "name": "Code Workbench",
-  "version": "3.0.0",
-  "description": "Entorno IDE limpio: explorador de archivos a la izquierda, visor interactivo de código y diffs arriba, tu agente o terminal vivo debajo y barra IDE.",
+  "version": "3.1.0",
+  "description": "Side-by-side IDE workflow: Files Explorer on the left, full-height interactive Code & Diff viewer in the center, live agent or terminal on the right, and a neutral status strip.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["workbench", "ide", "files-first", "code", "live-workspace"],
@@ -22,7 +22,7 @@
       "bottomDrawerVisibility": "closed",
       "topBand": "none",
       "bottomBand": "ide-status-strip",
-      "workspaceCompanion": "code-editor-top",
+      "workspaceCompanion": "code-editor-left",
       "frameWorkspace": false,
       "recommendedMods": ["scripts-runner", "git-timeline", "local-ports-watcher"],
       "accent": "#2dd4bf",
@@ -62,7 +62,7 @@
     },
     "statusBar": "hidden",
     "proportions": {
-      "sidebarWidthPx": 248,
+      "sidebarWidthPx": 236,
       "dockRatioPct": 32,
       "bottomDockHeightPx": 200
     },
@@ -70,8 +70,8 @@
       "topBand": "none",
       "bottomBand": "ide-status-strip",
       "bottomBandHeightPx": 26,
-      "workspaceCompanion": "code-editor-top",
-      "companionRatioPct": 44,
+      "workspaceCompanion": "code-editor-left",
+      "companionRatioPct": 50,
       "frameWorkspace": false
     },
     "recommendedMods": ["scripts-runner", "git-timeline", "local-ports-watcher"],
@@ -79,31 +79,31 @@
   },
   "options": [
     {
-      "id": "sidebar-mode",
-      "label": "Panel lateral",
+      "id": "editor-position",
+      "label": "Code viewer",
       "kind": "choice",
-      "defaultValue": "files-first",
+      "defaultValue": "side",
       "choices": [
-        { "value": "files-first", "label": "Explorador", "patch": { "sidebarMode": "files-first" } },
-        { "value": "workspace-tree", "label": "Workspaces", "patch": { "sidebarMode": "workspace-tree" } }
+        {
+          "value": "side",
+          "label": "Side by Side",
+          "patch": { "shellComposition": { "workspaceCompanion": "code-editor-left" } }
+        },
+        {
+          "value": "stacked",
+          "label": "Stacked Above",
+          "patch": { "shellComposition": { "workspaceCompanion": "code-editor-top" } }
+        }
       ]
     },
     {
-      "id": "editor-pane",
-      "label": "Visor superior",
+      "id": "sidebar-mode",
+      "label": "Left sidebar",
       "kind": "choice",
-      "defaultValue": "code-editor-top",
+      "defaultValue": "files-first",
       "choices": [
-        {
-          "value": "code-editor-top",
-          "label": "Código + Agente",
-          "patch": { "shellComposition": { "workspaceCompanion": "code-editor-top" } }
-        },
-        {
-          "value": "none",
-          "label": "Solo Workspace",
-          "patch": { "shellComposition": { "workspaceCompanion": "none" } }
-        }
+        { "value": "files-first", "label": "Files Explorer", "patch": { "sidebarMode": "files-first" } },
+        { "value": "workspace-tree", "label": "Workspaces", "patch": { "sidebarMode": "workspace-tree" } }
       ]
     }
   ],

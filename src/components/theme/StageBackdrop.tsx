@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BACKDROP_PRESETS,
   BACKDROP_WALLPAPER_URLS,
   getActivePaletteForState,
   getThemePackById,
@@ -8,6 +9,11 @@ import {
   type ConcreteBackdropPresetId,
   type KiteThemeCustomizations,
 } from '../../lib/themeCustomizations';
+import {
+  getInstalledWallpaperRuntime,
+  resolveInstalledWallpaperUrl,
+  useWallpaperRegistryVersion,
+} from '../../lib/theme/wallpaperRegistry';
 
 export interface StageBackdropProps {
   customizations: KiteThemeCustomizations;
@@ -212,6 +218,7 @@ const StageBackdropInner: React.FC<StageBackdropProps> = ({
   overridePreset,
   className = '',
 }) => {
+  useWallpaperRegistryVersion();
   const activePaletteId = getActivePaletteForState(customizations);
   const pack = getThemePackById(activePaletteId);
   const effectivePreset: ConcreteBackdropPresetId =
@@ -219,7 +226,15 @@ const StageBackdropInner: React.FC<StageBackdropProps> = ({
 
   const safeCustomImageUrl = sanitizeCustomImageUrl(customizations.backdrop.customImageUrl);
   const presetWallpaperUrl =
-    effectivePreset === 'none' ? undefined : BACKDROP_WALLPAPER_URLS[effectivePreset];
+    effectivePreset === 'none'
+      ? undefined
+      : (resolveInstalledWallpaperUrl(effectivePreset) ??
+        BACKDROP_WALLPAPER_URLS[effectivePreset]);
+  const fallbackGradient =
+    effectivePreset === 'none' || effectivePreset === 'custom-image'
+      ? undefined
+      : (getInstalledWallpaperRuntime(effectivePreset)?.dto.previewGradient ??
+        BACKDROP_PRESETS.find((item) => item.id === effectivePreset)?.previewGradient);
   const activeImageUrl =
     effectivePreset === 'none'
       ? null
@@ -286,10 +301,13 @@ const StageBackdropInner: React.FC<StageBackdropProps> = ({
         style={
           blurPx > 0 && !isPreBlurredReady
             ? {
+                ...(fallbackGradient && !displayWallpaperUrl ? { background: fallbackGradient } : {}),
                 filter: `blur(${blurPx}px)`,
                 transform: 'scale(1.04)',
               }
-            : undefined
+            : fallbackGradient && !displayWallpaperUrl
+              ? { background: fallbackGradient }
+              : undefined
         }
       >
         {displayWallpaperUrl && (

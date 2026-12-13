@@ -28,6 +28,7 @@ import {
 export interface WorkbenchEditorCompanionProps {
   workspaceId: string | null;
   workspaceName?: string | null;
+  orientation?: 'side' | 'top';
   collapsed: boolean;
   onToggleCollapse: () => void;
 }
@@ -46,6 +47,7 @@ function baseName(p: string): string {
 export const WorkbenchEditorCompanion: React.FC<WorkbenchEditorCompanionProps> = ({
   workspaceId,
   workspaceName,
+  orientation = 'top',
   collapsed,
   onToggleCollapse,
 }) => {
@@ -180,7 +182,7 @@ export const WorkbenchEditorCompanion: React.FC<WorkbenchEditorCompanionProps> =
 
   const codeLines = useMemo(() => {
     if (!fileText) return [];
-    return fileText.split(/\r?\n/).slice(0, 260);
+    return fileText.split(/\r?\n/).slice(0, 400);
   }, [fileText]);
 
   const handleCloseTab = (e: React.MouseEvent, tabPath: string) => {
@@ -206,7 +208,10 @@ export const WorkbenchEditorCompanion: React.FC<WorkbenchEditorCompanionProps> =
   return (
     <section
       aria-label="Workbench code viewer"
-      className={`lsc-editor${collapsed ? ' lsc-editor--collapsed' : ''}`}
+      className={`lsc-editor${orientation === 'side' ? ' lsc-editor--side' : ''}${
+        collapsed ? ' lsc-editor--collapsed' : ''
+      }`}
+      data-orientation={orientation}
       data-testid="layout-companion-workbench-editor"
     >
       <div className="lsc-editor__bar">
@@ -293,14 +298,16 @@ export const WorkbenchEditorCompanion: React.FC<WorkbenchEditorCompanionProps> =
           >
             <RefreshCw size={12} />
           </button>
-          <button
-            aria-label={collapsed ? 'Expand code viewer' : 'Collapse code viewer'}
-            className="lsc-icon-btn"
-            onClick={onToggleCollapse}
-            type="button"
-          >
-            {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
-          </button>
+          {orientation === 'top' && (
+            <button
+              aria-label={collapsed ? 'Expand code viewer' : 'Collapse code viewer'}
+              className="lsc-icon-btn"
+              onClick={onToggleCollapse}
+              type="button"
+            >
+              {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+            </button>
+          )}
         </div>
       </div>
 
@@ -319,11 +326,12 @@ export const WorkbenchEditorCompanion: React.FC<WorkbenchEditorCompanionProps> =
               <div className="lsc-editor__empty">Loading {activePath}...</div>
             ) : !activePath ? (
               <div className="lsc-editor__empty">
-                Click any file in the Explorer on the left to inspect it above your live agent.
+                Click any file in the Explorer on the left to inspect it{' '}
+                {orientation === 'side' ? 'beside' : 'above'} your live agent.
               </div>
             ) : viewMode === 'diff' && diffLines.length > 0 ? (
               <div className="lsc-code-lines">
-                {diffLines.slice(0, 260).map((line, idx) => (
+                {diffLines.slice(0, 400).map((line, idx) => (
                   <div key={idx} className={`lsc-diff-line lsc-diff-line--${line.kind}`}>
                     <span className="lsc-line-num">{line.oldNumber ?? ''}</span>
                     <span className="lsc-line-num">{line.newNumber ?? ''}</span>

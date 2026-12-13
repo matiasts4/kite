@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "event-horizon",
+  "name": "Event Horizon",
+  "version": "1.0.0",
+  "description": "Supermassive black hole in deep space with photon ring and accretion disk.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "cosmos",
+  "tone": "dark",
+  "tags": ["space", "cosmos", "black-hole", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1920,
+  "height": 1072,
+  "previewGradient": "radial-gradient(circle at 50% 44%, #f59e0b 0%, #6366f1 32%, #090d16 78%)",
+  "swatches": ["#f59e0b", "#6366f1", "#090d16"]
+}

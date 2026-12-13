@@ -1,0 +1,310 @@
+import { useSyncExternalStore } from 'react';
+import { isTauriEnvironment } from '../ipc/core';
+import {
+  listInstalledCharacterPacks,
+  readInstalledCharacterPack,
+  resolveCharacterPackSpriteUrl,
+  type CharacterArchetypeMetaDto,
+  type InstalledCharacterPackDto,
+  type KiteCharacterPackManifestDto,
+} from '../ipc/characterPackCatalog';
+import type {
+  KiteCharacterStripEntry,
+  KiteCharacterV2Archetype,
+  KiteCharacterV2State,
+} from '../pixelfx/kiteCharactersManifest.generated';
+import {
+  BUILT_IN_PACK_PIXEL_PRESETS,
+  PACK_PIXEL_PRESET_CHANGE_EVENT,
+  PACK_PIXEL_PRESET_STORAGE_KEY,
+  readStoredPackPixelPreset,
+  registerDynamicPackPresetId,
+  unregisterDynamicPackPresetId,
+  writeStoredPackPixelPreset,
+  type PackPixelArchetype,
+  type PackPixelPreset,
+} from './packPixelPack';
+
+export interface InstalledCharacterPackRuntime {
+  dto: InstalledCharacterPackDto;
+  manifest: KiteCharacterPackManifestDto;
+  entries: Record<KiteCharacterV2Archetype, Record<KiteCharacterV2State, KiteCharacterStripEntry>>;
+}
+
+export interface AvailableCharacterPresetItem {
+  id: PackPixelPreset;
+  name: string;
+  builtIn: boolean;
+  version?: string;
+  category?: string;
+}
+
+const ARCHETYPES: readonly KiteCharacterV2Archetype[] = [
+  'coordinator',
+  'alpha',
+  'tracker',
+  'hunter',
+  'sentinel',
+  'arctic',
+  'watcher',
+];
+
+const STATES: readonly KiteCharacterV2State[] = [
+  'working',
+  'waiting',
+  'needs_you',
+  'done',
+  'issue',
+  'retired',
+];
+
+export const BUILT_IN_CANINE_ARCHETYPE_META: Record<
+  PackPixelArchetype,
+  CharacterArchetypeMetaDto
+> = {
+  coordinator: { label: 'Argos Lead', subtitle: 'Obsidian & Gold · Guardian' },
+  alpha: { label: 'Timber Wolf', subtitle: 'Silver-Cream · Amber Gaze' },
+  tracker: { label: 'Sighthound', subtitle: 'Aerodynamic Silver · Cyan Optics' },
+  hunter: { label: 'Doberman', subtitle: 'Jet-Black & Rust · Violet Focus' },
+  sentinel: { label: 'Belgian Shepherd', subtitle: 'Sable & Charcoal · Emerald Guard' },
+  arctic: { label: 'Arctic Wolf', subtitle: 'Glacier White · Frost Blue' },
+  watcher: { label: 'Nocturnal Wolf', subtitle: 'Moonlit Indigo · Vigilant' },
+};
+
+const installedPacksMap = new Map<string, InstalledCharacterPackRuntime>();
+const listeners = new Set<() => void>();
+let registryVersion = 0;
+let cachedListSnapshot: readonly InstalledCharacterPackRuntime[] = [];
+let hydrationPromise: Promise<readonly InstalledCharacterPackRuntime[]> | null = null;
+let autoHydrationStarted = false;
+
+function emitChange(): void {
+  registryVersion += 1;
+  cachedListSnapshot = Array.from(installedPacksMap.values()).sort((a, b) =>
+    a.dto.name.localeCompare(b.dto.name),
+  );
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+export function subscribeCharacterPackRegistry(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getCharacterPackRegistryVersion(): number {
+  return registryVersion;
+}
+
+export function getInstalledCharacterPacksSnapshot(): readonly InstalledCharacterPackRuntime[] {
+  return cachedListSnapshot;
+}
+
+export function getInstalledCharacterPackRuntime(
+  id: string,
+): InstalledCharacterPackRuntime | null {
+  return installedPacksMap.get(id) ?? null;
+}
+
+export function isInstalledCharacterPack(id: string): boolean {
+  return installedPacksMap.has(id);
+}
+
+function buildRuntimeEntries(
+  manifest: KiteCharacterPackManifestDto,
+): Record<KiteCharacterV2Archetype, Record<KiteCharacterV2State, KiteCharacterStripEntry>> {
+  const durationMs = Math.max(
+    125,
+    Math.round((manifest.frames / Math.max(1, manifest.fps)) * 1000),
+  );
+  const out = {} as Record<
+    KiteCharacterV2Archetype,
+    Record<KiteCharacterV2State, KiteCharacterStripEntry>
+  >;
+  for (const arch of ARCHETYPES) {
+    const stateMap = {} as Record<KiteCharacterV2State, KiteCharacterStripEntry>;
+    for (const st of STATES) {
+      const relPath = manifest.sprites[arch][st];
+      stateMap[st] = {
+        src: resolveCharacterPackSpriteUrl(manifest.id, relPath, manifest.version),
+        width: manifest.frameWidth,
+        height: manifest.frameHeight,
+        frames: manifest.frames,
+        fps: manifest.fps,
+        durationMs,
+        bytes: 0,
+      };
+    }
+    out[arch] = stateMap;
+  }
+  return out;
+}
+
+export function registerInstalledCharacterPackRuntime(
+  dto: InstalledCharacterPackDto,
+  manifest: KiteCharacterPackManifestDto,
+): InstalledCharacterPackRuntime {
+  const runtime: InstalledCharacterPackRuntime = {
+    dto,
+    manifest,
+    entries: buildRuntimeEntries(manifest),
+  };
+  installedPacksMap.set(dto.id, runtime);
+  registerDynamicPackPresetId(dto.id);
+  emitChange();
+  return runtime;
+}
+
+export function unregisterInstalledCharacterPackRuntime(id: string): void {
+  const existed = installedPacksMap.delete(id);
+  unregisterDynamicPackPresetId(id);
+  if (existed) {
+    if (typeof window !== 'undefined') {
+      const active = readStoredPackPixelPreset();
+      if (active === id) {
+        writeStoredPackPixelPreset('pack');
+      }
+    }
+    emitChange();
+  }
+}
+
+export function clearInstalledCharacterPacksForTest(): void {
+  for (const id of installedPacksMap.keys()) {
+    unregisterDynamicPackPresetId(id);
+  }
+  installedPacksMap.clear();
+  hydrationPromise = null;
+  autoHydrationStarted = false;
+  emitChange();
+}
+
+export async function hydrateInstalledCharacterPacks(
+  force = false,
+): Promise<readonly InstalledCharacterPackRuntime[]> {
+  if (!isTauriEnvironment()) {
+    return cachedListSnapshot;
+  }
+  if (!force && hydrationPromise) {
+    return hydrationPromise;
+  }
+  hydrationPromise = (async () => {
+    try {
+      const dtos = await listInstalledCharacterPacks();
+      const loaded = await Promise.all(
+        dtos.map(async (dto) => {
+          try {
+            const manifestDto = await readInstalledCharacterPack(dto.id);
+            return { dto, manifest: manifestDto.manifest };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      for (const prevId of installedPacksMap.keys()) {
+        unregisterDynamicPackPresetId(prevId);
+      }
+      installedPacksMap.clear();
+      for (const item of loaded) {
+        if (!item) continue;
+        installedPacksMap.set(item.dto.id, {
+          dto: item.dto,
+          manifest: item.manifest,
+          entries: buildRuntimeEntries(item.manifest),
+        });
+        registerDynamicPackPresetId(item.dto.id);
+      }
+      emitChange();
+
+      // Re-notify active preset if localStorage holds a custom sideloaded slug now registered
+      if (typeof window !== 'undefined') {
+        try {
+          const rawStored = window.localStorage.getItem(PACK_PIXEL_PRESET_STORAGE_KEY);
+          if (rawStored && installedPacksMap.has(rawStored)) {
+            window.dispatchEvent(
+              new CustomEvent<PackPixelPreset>(PACK_PIXEL_PRESET_CHANGE_EVENT, {
+                detail: rawStored,
+              }),
+            );
+          }
+        } catch {
+          // Ignore restricted storage.
+        }
+      }
+      return cachedListSnapshot;
+    } finally {
+      hydrationPromise = null;
+    }
+  })();
+  return hydrationPromise;
+}
+
+export function ensureCharacterPackRegistryHydrated(): void {
+  if (autoHydrationStarted || !isTauriEnvironment()) return;
+  autoHydrationStarted = true;
+  void hydrateInstalledCharacterPacks().catch(() => {
+    // Allow non-Tauri or partially mocked test environments to fall back gracefully.
+  });
+}
+
+export function getInstalledCharacterPackEntry(
+  preset: string,
+  archetype: KiteCharacterV2Archetype,
+  state: KiteCharacterV2State,
+): KiteCharacterStripEntry | null {
+  const runtime = installedPacksMap.get(preset);
+  if (!runtime) return null;
+  return runtime.entries[archetype]?.[state] ?? null;
+}
+
+export function getCharacterPackArchetypeMeta(
+  preset: string,
+  archetype: PackPixelArchetype,
+): CharacterArchetypeMetaDto {
+  const runtime = installedPacksMap.get(preset);
+  if (runtime?.manifest.archetypes?.[archetype]) {
+    return runtime.manifest.archetypes[archetype];
+  }
+  return BUILT_IN_CANINE_ARCHETYPE_META[archetype];
+}
+
+export function useInstalledCharacterPacks(): readonly InstalledCharacterPackRuntime[] {
+  ensureCharacterPackRegistryHydrated();
+  return useSyncExternalStore(
+    subscribeCharacterPackRegistry,
+    getInstalledCharacterPacksSnapshot,
+    getInstalledCharacterPacksSnapshot,
+  );
+}
+
+export function useCharacterPackRegistryVersion(): number {
+  ensureCharacterPackRegistryHydrated();
+  return useSyncExternalStore(
+    subscribeCharacterPackRegistry,
+    getCharacterPackRegistryVersion,
+    getCharacterPackRegistryVersion,
+  );
+}
+
+export function useAvailableCharacterPresets(labels: {
+  pack: string;
+  prowl: string;
+}): readonly AvailableCharacterPresetItem[] {
+  const installed = useInstalledCharacterPacks();
+  const builtins: AvailableCharacterPresetItem[] = BUILT_IN_PACK_PIXEL_PRESETS.map((id) => ({
+    id,
+    name: id === 'prowl' ? labels.prowl : labels.pack,
+    builtIn: true,
+  }));
+  const dynamic: AvailableCharacterPresetItem[] = installed.map((item) => ({
+    id: item.dto.id,
+    name: item.dto.name,
+    builtIn: false,
+    version: item.dto.version,
+    category: item.dto.category,
+  }));
+  return [...builtins, ...dynamic];
+}

@@ -7,7 +7,7 @@ import {
 import type { ModCategory, ModExtensionSlot, ModRegion } from '../../../lib/mods/modTypes';
 import { SearchIcon, XIcon } from './icons';
 
-export type GalleryPillar = 'layouts' | 'mods';
+export type GalleryPillar = 'layouts' | 'mods' | 'characters' | 'wallpapers';
 export type GallerySubTab = 'installed' | 'gallery';
 export type ModRegionFilter = 'all' | 'dock' | 'sidebar' | 'status-bar' | 'composer';
 export type ModCategoryFilter = 'all' | ModCategory;
@@ -58,7 +58,13 @@ export function consumeGalleryDeepLinkHints(): {
   const rawPillar = readAndClearStorageKey(GALLERY_INITIAL_PILLAR_KEY);
   const rawSubTab = readAndClearStorageKey(GALLERY_INITIAL_SUBTAB_KEY);
   return {
-    pillar: rawPillar === 'mods' || rawPillar === 'layouts' ? rawPillar : null,
+    pillar:
+      rawPillar === 'mods' ||
+      rawPillar === 'layouts' ||
+      rawPillar === 'characters' ||
+      rawPillar === 'wallpapers'
+        ? rawPillar
+        : null,
     subTab: rawSubTab === 'gallery' || rawSubTab === 'installed' ? rawSubTab : null,
   };
 }

@@ -18,7 +18,9 @@ import {
   loadPixelPack,
   mapKiteArchetypeToPixel,
   normalizePackPixelPreset,
+  registerDynamicPackPresetId,
   resolvePixelToneFill,
+  unregisterDynamicPackPresetId,
   type PackPixelArchetype,
   type PackPixelPreset,
 } from './packPixelPack';
@@ -43,17 +45,34 @@ const STATES: readonly PackPixelState[] = [
   'retired',
 ];
 
-const PRESETS: readonly PackPixelPreset[] = PACK_PIXEL_PRESETS;
+const PRESETS: readonly PackPixelPreset[] = [
+  'pack',
+  'prowl',
+  'kittens',
+  'owls',
+  'bots',
+  'spirits',
+  'anime-legends',
+  'pocket-monsters',
+];
 
 describe('packPixelPack', () => {
-  it('normalizes legacy arcade preset to kittens and defaults unknown values to pack', () => {
+  it('keeps core built-in presets lean, accepts Marketplace and registered sideload slugs, and defaults unknown values to pack', () => {
+    expect(PACK_PIXEL_PRESETS).toEqual(['pack', 'prowl']);
     expect(normalizePackPixelPreset()).toBe('pack');
     expect(normalizePackPixelPreset('arcade')).toBe('kittens');
     expect(normalizePackPixelPreset('prowl')).toBe('prowl');
     expect(normalizePackPixelPreset('kittens')).toBe('kittens');
     expect(normalizePackPixelPreset('owls')).toBe('owls');
     expect(normalizePackPixelPreset('bots')).toBe('bots');
+    expect(normalizePackPixelPreset('spirits')).toBe('spirits');
+    expect(normalizePackPixelPreset('anime-legends')).toBe('anime-legends');
+    expect(normalizePackPixelPreset('pocket-monsters')).toBe('pocket-monsters');
     expect(normalizePackPixelPreset('unknown')).toBe('pack');
+    registerDynamicPackPresetId('custom-community-pack');
+    expect(normalizePackPixelPreset('custom-community-pack')).toBe('custom-community-pack');
+    unregisterDynamicPackPresetId('custom-community-pack');
+    expect(normalizePackPixelPreset('custom-community-pack')).toBe('pack');
     expect(ARCADE_PIXEL_GRID_SIZE).toBe(KITTENS_PIXEL_GRID_SIZE);
   });
 
@@ -67,7 +86,7 @@ describe('packPixelPack', () => {
     expect(mapKiteArchetypeToPixel('watcher')).toBe('watcher');
   });
 
-  it('supports lazy loading and builds valid bounded pixel sprites for all 7 archetypes x 6 states x 5 presets', async () => {
+  it('supports lazy loading and builds valid bounded pixel sprites for all 7 archetypes x 6 states x 8 presets', async () => {
     expect(isPixelPackLoaded('pack')).toBe(true);
     await loadPixelPack('prowl');
     expect(isPixelPackLoaded('prowl')).toBe(true);

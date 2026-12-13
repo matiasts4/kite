@@ -76,12 +76,22 @@ const BOTTOM_MODE_KEYS: Record<DerivedWireframeGeometry['bottomDrawerVisibility'
 type TranslatorFn = (key: SettingsCustomizationMessageKey, params?: MessageParams) => string;
 
 function getStageLabel(geo: DerivedWireframeGeometry, t: TranslatorFn): string {
-  if (geo.topBand === 'agent-board') return 'Agent Board + Live Workspace';
-  if (geo.topBand === 'mission-header') return 'Mission Feeds + Agent Array';
-  if (geo.topBand === 'zen-bar') return 'Zen Focus + Agent Dots';
-  if (geo.topBand === 'plans-strip') return 'Plans Strip + Live Workspace';
-  if (geo.workspaceCompanion === 'code-editor-top') return 'Code Viewer + Live Workspace';
-  if (geo.workspaceCompanion === 'review-diff-left') return 'Diff Split + Live Thread';
+  if (geo.workspaceCompanion === 'agent-board-left' || geo.topBand === 'agent-board') {
+    return 'Agent Board | Live Workspace';
+  }
+  if (geo.workspaceCompanion === 'mission-array-right' || geo.topBand === 'mission-header') {
+    return 'Command Feed | Agent Array';
+  }
+  if (geo.workspaceCompanion === 'zen-rail-left' || geo.topBand === 'zen-bar') {
+    return 'Zen Rail | Focused Workspace';
+  }
+  if (geo.workspaceCompanion === 'plans-split' || geo.topBand === 'plans-strip') {
+    return 'Plans | Live Thread | Spec';
+  }
+  if (geo.workspaceCompanion === 'code-editor-left' || geo.workspaceCompanion === 'code-editor-top') {
+    return 'Code Viewer | Live Workspace';
+  }
+  if (geo.workspaceCompanion === 'review-diff-left') return 'Diff Split | Live Thread';
   if (geo.stagePreset === 'agent-board') return t('stageLabelAgentBoard');
   if (geo.stagePreset === 'review-studio') return t('stageLabelReviewStudio');
   if (geo.stageArrangement === 'command-center') return t('stageLabelCommandCenter');

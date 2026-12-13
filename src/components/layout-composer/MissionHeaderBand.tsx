@@ -78,55 +78,43 @@ export const MissionHeaderBand: React.FC<LayoutBandBaseProps> = ({
       className="lsc-mission-head"
       data-testid="layout-band-mission-header"
     >
-      <div className="lsc-mission-head__clock-group">
-        <span className="lsc-mission-head__eyebrow">MISSION ELAPSED</span>
+      <div className="lsc-mission-head__left">
+        <Radar size={13} className="lsc-mission-head__icon" aria-hidden="true" />
+        <span className="lsc-mission-head__title">Mission Control</span>
+        <span className="lsc-mission-head__live">
+          <span className="lsc-mission-head__live-dot" aria-hidden="true" />
+          <span>Live</span>
+        </span>
+        <span className="lsc-mission-head__divider" aria-hidden="true" />
         <span className="lsc-mission-head__clock" data-testid="mission-elapsed-clock">
           T+ {elapsed}
-        </span>
-      </div>
-
-      <span className="lsc-mission-head__divider" aria-hidden="true" />
-
-      <div className="lsc-mission-head__brand">
-        <div className="lsc-mission-head__title-row">
-          <Radar size={14} className="lsc-mission-head__icon" aria-hidden="true" />
-          <span className="lsc-mission-head__title">MISSION CONTROL</span>
-          <span className="lsc-mission-head__live-badge">
-            <span className="lsc-mission-head__live-dot" aria-hidden="true" />
-            LIVE
-          </span>
-        </div>
-        <span className="lsc-mission-head__sub">
-          AUTONOMOUS OPERATIONS · {workspaces.length} WORKSPACE
-          {workspaces.length === 1 ? '' : 'S'}
         </span>
       </div>
 
       <div className="lsc-mission-head__stats">
         {typeof quotaPct === 'number' && (
           <div
-            className={`lsc-mission-stat lsc-mission-stat--quota lsc-mission-stat--${quotasSlice.statusTone}`}
+            className={`lsc-mission-metric lsc-mission-metric--${quotasSlice.statusTone}`}
             title={quotasSlice.activeLabel}
           >
-            <span className="lsc-mission-stat__label">
-              <Gauge size={10} aria-hidden="true" /> QUOTA
-            </span>
-            <span className="lsc-mission-stat__value">{Math.round(quotaPct)}%</span>
+            <Gauge size={11} aria-hidden="true" />
+            <span className="lsc-mission-metric__label">Quota</span>
+            <span className="lsc-mission-metric__value">{Math.round(quotaPct)}%</span>
           </div>
         )}
-        <div className="lsc-mission-stat lsc-mission-stat--accent">
-          <span className="lsc-mission-stat__label">ACTIVE</span>
-          <span className="lsc-mission-stat__value">{counts.active}</span>
+        <div className="lsc-mission-metric lsc-mission-metric--accent">
+          <span className="lsc-mission-metric__label">Active</span>
+          <span className="lsc-mission-metric__value">{counts.active}</span>
         </div>
         <div
-          className={`lsc-mission-stat${counts.needsYou > 0 ? ' lsc-mission-stat--danger' : ''}`}
+          className={`lsc-mission-metric${counts.needsYou > 0 ? ' lsc-mission-metric--danger' : ''}`}
         >
-          <span className="lsc-mission-stat__label">NEEDS YOU</span>
-          <span className="lsc-mission-stat__value">{counts.needsYou}</span>
+          <span className="lsc-mission-metric__label">Needs you</span>
+          <span className="lsc-mission-metric__value">{counts.needsYou}</span>
         </div>
-        <div className="lsc-mission-stat lsc-mission-stat--ok">
-          <span className="lsc-mission-stat__label">COMPLETE</span>
-          <span className="lsc-mission-stat__value">{counts.complete}</span>
+        <div className="lsc-mission-metric lsc-mission-metric--ok">
+          <span className="lsc-mission-metric__label">Done</span>
+          <span className="lsc-mission-metric__value">{counts.complete}</span>
         </div>
         <button
           aria-label="Layouts & Mods"

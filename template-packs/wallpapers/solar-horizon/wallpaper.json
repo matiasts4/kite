@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "solar-horizon",
+  "name": "Solar Horizon",
+  "version": "1.0.0",
+  "description": "Amber-terracotta planetary corona with star rings over dark dunes.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "cosmos",
+  "tone": "dark",
+  "tags": ["solar", "cosmos", "amber", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1376,
+  "height": 768,
+  "previewGradient": "radial-gradient(circle at 50% 80%, #ea580c 0%, #7c2d12 45%, #1c1917 100%)",
+  "swatches": ["#ea580c", "#7c2d12", "#1c1917"]
+}

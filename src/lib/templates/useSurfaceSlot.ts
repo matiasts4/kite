@@ -72,6 +72,10 @@ function areLayoutStructuresEqual(
     shallowEqualRecord(
       prev.resizeOverrides as Record<string, unknown>,
       next.resizeOverrides as Record<string, unknown>
+    ) &&
+    shallowEqualRecord(
+      (prev.shellComposition ?? {}) as Record<string, unknown>,
+      (next.shellComposition ?? {}) as Record<string, unknown>
     )
   );
 }

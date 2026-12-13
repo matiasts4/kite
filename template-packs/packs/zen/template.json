@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "id": "zen",
   "name": "Zen Focus",
-  "version": "3.0.0",
-  "description": "Un solo agente a la vez, centrado y sin distracciones: barra mínima superior con salto rápido a bloqueados y tira inferior de puntos para cambiar de hilo.",
+  "version": "3.1.0",
+  "description": "Distraction-free single-agent focus: whisper-quiet vertical dot rail on the far left and a full-height centered conversation with zero top or bottom bars.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["zen", "focus", "minimal", "single-agent", "live-workspace"],
@@ -20,10 +20,10 @@
       "sidebarMode": "hidden",
       "sideDockSplit": false,
       "bottomDrawerVisibility": "closed",
-      "topBand": "zen-bar",
-      "bottomBand": "zen-dots",
-      "workspaceCompanion": "none",
-      "frameWorkspace": true,
+      "topBand": "none",
+      "bottomBand": "none",
+      "workspaceCompanion": "zen-rail-left",
+      "frameWorkspace": false,
       "recommendedMods": ["focus-timer", "context-cost-meter"],
       "accent": "#a78bfa",
       "surface": "#0e1018",
@@ -63,35 +63,33 @@
       "sidebarWidthPx": 200
     },
     "shellComposition": {
-      "topBand": "zen-bar",
-      "topBandHeightPx": 42,
-      "bottomBand": "zen-dots",
-      "bottomBandHeightPx": 40,
-      "workspaceCompanion": "none",
-      "frameWorkspace": true
+      "topBand": "none",
+      "bottomBand": "none",
+      "workspaceCompanion": "zen-rail-left",
+      "frameWorkspace": false
     },
     "recommendedMods": ["focus-timer", "context-cost-meter"],
     "defaultDockPanels": ["agents", "diffs", "files"]
   },
   "options": [
     {
-      "id": "reading-measure",
-      "label": "Columna de lectura",
+      "id": "rail-labels",
+      "label": "Left rail",
       "kind": "choice",
-      "defaultValue": "focused",
+      "defaultValue": "dots",
       "choices": [
-        { "value": "focused", "label": "Centrada", "patch": { "readingMeasure": "focused" } },
-        { "value": "fluid", "label": "Completa", "patch": { "readingMeasure": "fluid" } }
+        { "value": "dots", "label": "Minimal Dots", "patch": {} },
+        { "value": "expanded", "label": "Named Rail", "patch": {} }
       ]
     },
     {
       "id": "stage-view",
-      "label": "Vista central",
+      "label": "Stage view",
       "kind": "choice",
       "defaultValue": "single",
       "choices": [
-        { "value": "single", "label": "Un agente", "patch": { "stageArrangement": "single" } },
-        { "value": "split-pair", "label": "Par dividido", "patch": { "stageArrangement": "split-pair" } }
+        { "value": "single", "label": "Single Thread", "patch": { "stageArrangement": "single" } },
+        { "value": "split-pair", "label": "Split Pair", "patch": { "stageArrangement": "split-pair" } }
       ]
     }
   ],

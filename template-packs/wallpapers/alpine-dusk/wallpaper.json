@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "alpine-dusk",
+  "name": "Alpine Dusk",
+  "version": "1.0.0",
+  "description": "Snowy alpine range at winter dusk with indigo mist and starry skies.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "nature",
+  "tone": "dark",
+  "tags": ["alpine", "mountains", "nature", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1920,
+  "height": 1072,
+  "previewGradient": "linear-gradient(180deg, #1e1b4b 0%, #4c1d95 55%, #0f172a 100%)",
+  "swatches": ["#1e1b4b", "#4c1d95", "#0f172a"]
+}

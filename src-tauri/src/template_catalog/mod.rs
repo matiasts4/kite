@@ -4,9 +4,11 @@
 //! Thin submodule shims below bind default-root operations to `crate::persist::roaming_app_dir()`
 //! so `kite-code` tests stay isolated from real `%APPDATA%`.
 
+pub mod character_commands;
 pub mod commands;
 pub mod mod_commands;
-pub use kite_templates::{mod_schema, schema, version};
+pub mod wallpaper_commands;
+pub use kite_templates::{character_schema, mod_schema, schema, version, wallpaper_schema};
 
 pub mod store {
     pub use kite_templates::store::*;
@@ -189,6 +191,154 @@ pub mod mod_state {
             &crate::persist::roaming_app_dir(),
             mod_id,
             workspace_id,
+        )
+    }
+}
+
+pub mod character_store {
+    pub use kite_templates::character_store::*;
+    use std::path::PathBuf;
+
+    pub fn characters_dir() -> PathBuf {
+        kite_templates::character_store::characters_dir_at(&crate::persist::roaming_app_dir())
+    }
+
+    pub fn list_installed_character_packs() -> Result<Vec<InstalledCharacterPackDto>, String> {
+        kite_templates::character_store::list_installed_character_packs_in(
+            &crate::persist::roaming_app_dir(),
+        )
+    }
+
+    pub fn read_installed_character_pack(
+        id: &str,
+    ) -> Result<InstalledCharacterPackManifestDto, String> {
+        kite_templates::character_store::read_installed_character_pack_in(
+            &crate::persist::roaming_app_dir(),
+            id,
+        )
+    }
+
+    pub fn sideload_local_character_pack(
+        folder_path: &str,
+    ) -> Result<InstalledCharacterPackDto, String> {
+        kite_templates::character_store::sideload_local_character_pack_in(
+            &crate::persist::roaming_app_dir(),
+            folder_path,
+        )
+    }
+
+    pub fn uninstall_character_pack(
+        id: &str,
+        active_pack_id: &str,
+    ) -> Result<UninstallCharacterPackResultDto, String> {
+        kite_templates::character_store::uninstall_character_pack_in(
+            &crate::persist::roaming_app_dir(),
+            id,
+            active_pack_id,
+        )
+    }
+
+    pub fn resolve_character_pack_sprite_path(
+        id: &str,
+        rel_path: &str,
+    ) -> Result<PathBuf, String> {
+        kite_templates::character_store::resolve_character_pack_sprite_path_in(
+            &crate::persist::roaming_app_dir(),
+            id,
+            rel_path,
+        )
+    }
+}
+
+pub mod character_catalog {
+    pub use kite_templates::character_catalog::*;
+    use kite_templates::character_store::InstalledCharacterPackDto;
+
+    pub fn fetch_character_catalog(
+        feed_url_override: Option<&str>,
+    ) -> Result<CharacterCatalogFetchResult, String> {
+        kite_templates::character_catalog::fetch_character_catalog_in(
+            &crate::persist::roaming_app_dir(),
+            feed_url_override,
+        )
+    }
+
+    pub fn install_character_pack_from_catalog(
+        id: &str,
+        feed_url_override: Option<&str>,
+    ) -> Result<InstalledCharacterPackDto, String> {
+        kite_templates::character_catalog::install_character_pack_from_catalog_in(
+            &crate::persist::roaming_app_dir(),
+            id,
+            feed_url_override,
+        )
+    }
+}
+
+pub mod wallpaper_store {
+    pub use kite_templates::wallpaper_store::*;
+    use std::path::PathBuf;
+
+    pub fn wallpapers_dir() -> PathBuf {
+        kite_templates::wallpaper_store::wallpapers_dir_at(&crate::persist::roaming_app_dir())
+    }
+
+    pub fn list_installed_wallpapers() -> Result<Vec<InstalledWallpaperDto>, String> {
+        kite_templates::wallpaper_store::list_installed_wallpapers_in(
+            &crate::persist::roaming_app_dir(),
+        )
+    }
+
+    pub fn sideload_local_wallpaper_pack(
+        folder_path: &str,
+    ) -> Result<InstalledWallpaperDto, String> {
+        kite_templates::wallpaper_store::sideload_local_wallpaper_pack_in(
+            &crate::persist::roaming_app_dir(),
+            folder_path,
+        )
+    }
+
+    pub fn uninstall_wallpaper_pack(
+        id: &str,
+        active_backdrop_id: &str,
+    ) -> Result<UninstallWallpaperResultDto, String> {
+        kite_templates::wallpaper_store::uninstall_wallpaper_pack_in(
+            &crate::persist::roaming_app_dir(),
+            id,
+            active_backdrop_id,
+        )
+    }
+
+    pub fn resolve_wallpaper_asset_path(id: &str, rel_path: &str) -> Result<PathBuf, String> {
+        kite_templates::wallpaper_store::resolve_wallpaper_asset_path_in(
+            &crate::persist::roaming_app_dir(),
+            id,
+            rel_path,
+        )
+    }
+}
+
+pub mod wallpaper_catalog {
+    pub use kite_templates::wallpaper_catalog::*;
+    use kite_templates::wallpaper_store::InstalledWallpaperDto;
+
+    pub fn fetch_wallpaper_catalog(
+        feed_url_override: Option<&str>,
+    ) -> Result<WallpaperCatalogFetchResult, String> {
+        kite_templates::wallpaper_catalog::fetch_wallpaper_catalog_in(
+            &crate::persist::roaming_app_dir(),
+            feed_url_override,
+        )
+    }
+
+    pub fn install_wallpaper_from_catalog(
+        id: &str,
+        feed_url_override: Option<&str>,
+    ) -> Result<InstalledWallpaperDto, String> {
+        kite_templates::wallpaper_catalog::install_wallpaper_from_catalog_in(
+            &crate::persist::roaming_app_dir(),
+            id,
+            feed_url_override,
         )
     }
 }

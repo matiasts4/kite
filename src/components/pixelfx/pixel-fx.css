@@ -95,8 +95,8 @@
 
 .kite-pxchar-v2 {
   display: block;
-  width: var(--px-size, 72px);
-  height: var(--px-size, 72px);
+  width: var(--px-w, var(--px-size, 72px));
+  height: var(--px-h, var(--px-size, 72px));
   overflow: hidden;
   pointer-events: none;
   user-select: none;

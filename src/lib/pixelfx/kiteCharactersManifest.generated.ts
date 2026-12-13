@@ -2,6 +2,7 @@
 
 export type KiteCharacterV2Archetype =
   | 'coordinator'
+  | 'alpha'
   | 'tracker'
   | 'hunter'
   | 'sentinel'
@@ -33,339 +34,395 @@ export const KITE_CHARACTERS_V2_MANIFEST: Record<
   "coordinator": {
     "working": {
       "src": "/assets/pixelfx/chars/coordinator-working.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1736
+      "bytes": 2556
     },
     "waiting": {
       "src": "/assets/pixelfx/chars/coordinator-waiting.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1385
+      "bytes": 1888
     },
     "needs_you": {
       "src": "/assets/pixelfx/chars/coordinator-needs_you.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1931
+      "bytes": 2824
     },
     "done": {
       "src": "/assets/pixelfx/chars/coordinator-done.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1725
+      "bytes": 2637
     },
     "issue": {
       "src": "/assets/pixelfx/chars/coordinator-issue.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 2345
+      "bytes": 2734
     },
     "retired": {
       "src": "/assets/pixelfx/chars/coordinator-retired.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1006
+      "bytes": 1161
+    }
+  },
+  "alpha": {
+    "working": {
+      "src": "/assets/pixelfx/chars/alpha-working.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2289
+    },
+    "waiting": {
+      "src": "/assets/pixelfx/chars/alpha-waiting.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1772
+    },
+    "needs_you": {
+      "src": "/assets/pixelfx/chars/alpha-needs_you.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2685
+    },
+    "done": {
+      "src": "/assets/pixelfx/chars/alpha-done.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2435
+    },
+    "issue": {
+      "src": "/assets/pixelfx/chars/alpha-issue.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2583
+    },
+    "retired": {
+      "src": "/assets/pixelfx/chars/alpha-retired.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1224
     }
   },
   "tracker": {
     "working": {
       "src": "/assets/pixelfx/chars/tracker-working.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1511
+      "bytes": 2152
     },
     "waiting": {
       "src": "/assets/pixelfx/chars/tracker-waiting.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1128
+      "bytes": 1684
     },
     "needs_you": {
       "src": "/assets/pixelfx/chars/tracker-needs_you.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1609
+      "bytes": 2449
     },
     "done": {
       "src": "/assets/pixelfx/chars/tracker-done.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1462
+      "bytes": 2163
     },
     "issue": {
       "src": "/assets/pixelfx/chars/tracker-issue.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 2015
+      "bytes": 2451
     },
     "retired": {
       "src": "/assets/pixelfx/chars/tracker-retired.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 870
+      "bytes": 1019
     }
   },
   "hunter": {
     "working": {
       "src": "/assets/pixelfx/chars/hunter-working.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1336
+      "bytes": 1826
     },
     "waiting": {
       "src": "/assets/pixelfx/chars/hunter-waiting.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1003
-    },
-    "needs_you": {
-      "src": "/assets/pixelfx/chars/hunter-needs_you.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1467
-    },
-    "done": {
-      "src": "/assets/pixelfx/chars/hunter-done.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1334
-    },
-    "issue": {
-      "src": "/assets/pixelfx/chars/hunter-issue.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1887
-    },
-    "retired": {
-      "src": "/assets/pixelfx/chars/hunter-retired.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 916
-    }
-  },
-  "sentinel": {
-    "working": {
-      "src": "/assets/pixelfx/chars/sentinel-working.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1660
-    },
-    "waiting": {
-      "src": "/assets/pixelfx/chars/sentinel-waiting.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1290
-    },
-    "needs_you": {
-      "src": "/assets/pixelfx/chars/sentinel-needs_you.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1842
-    },
-    "done": {
-      "src": "/assets/pixelfx/chars/sentinel-done.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1720
-    },
-    "issue": {
-      "src": "/assets/pixelfx/chars/sentinel-issue.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 2228
-    },
-    "retired": {
-      "src": "/assets/pixelfx/chars/sentinel-retired.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 953
-    }
-  },
-  "arctic": {
-    "working": {
-      "src": "/assets/pixelfx/chars/arctic-working.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1354
-    },
-    "waiting": {
-      "src": "/assets/pixelfx/chars/arctic-waiting.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1011
-    },
-    "needs_you": {
-      "src": "/assets/pixelfx/chars/arctic-needs_you.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1550
-    },
-    "done": {
-      "src": "/assets/pixelfx/chars/arctic-done.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1380
-    },
-    "issue": {
-      "src": "/assets/pixelfx/chars/arctic-issue.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1931
-    },
-    "retired": {
-      "src": "/assets/pixelfx/chars/arctic-retired.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 923
-    }
-  },
-  "watcher": {
-    "working": {
-      "src": "/assets/pixelfx/chars/watcher-working.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 1176
-    },
-    "waiting": {
-      "src": "/assets/pixelfx/chars/watcher-waiting.png",
-      "width": 40,
-      "height": 40,
-      "frames": 8,
-      "fps": 8,
-      "durationMs": 1000,
-      "bytes": 893
-    },
-    "needs_you": {
-      "src": "/assets/pixelfx/chars/watcher-needs_you.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
       "bytes": 1454
     },
-    "done": {
-      "src": "/assets/pixelfx/chars/watcher-done.png",
-      "width": 40,
-      "height": 40,
+    "needs_you": {
+      "src": "/assets/pixelfx/chars/hunter-needs_you.png",
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1274
+      "bytes": 2146
+    },
+    "done": {
+      "src": "/assets/pixelfx/chars/hunter-done.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1867
+    },
+    "issue": {
+      "src": "/assets/pixelfx/chars/hunter-issue.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2168
+    },
+    "retired": {
+      "src": "/assets/pixelfx/chars/hunter-retired.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1062
+    }
+  },
+  "sentinel": {
+    "working": {
+      "src": "/assets/pixelfx/chars/sentinel-working.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2401
+    },
+    "waiting": {
+      "src": "/assets/pixelfx/chars/sentinel-waiting.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1887
+    },
+    "needs_you": {
+      "src": "/assets/pixelfx/chars/sentinel-needs_you.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2720
+    },
+    "done": {
+      "src": "/assets/pixelfx/chars/sentinel-done.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2588
+    },
+    "issue": {
+      "src": "/assets/pixelfx/chars/sentinel-issue.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2716
+    },
+    "retired": {
+      "src": "/assets/pixelfx/chars/sentinel-retired.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1228
+    }
+  },
+  "arctic": {
+    "working": {
+      "src": "/assets/pixelfx/chars/arctic-working.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2299
+    },
+    "waiting": {
+      "src": "/assets/pixelfx/chars/arctic-waiting.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1723
+    },
+    "needs_you": {
+      "src": "/assets/pixelfx/chars/arctic-needs_you.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2612
+    },
+    "done": {
+      "src": "/assets/pixelfx/chars/arctic-done.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2358
+    },
+    "issue": {
+      "src": "/assets/pixelfx/chars/arctic-issue.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2491
+    },
+    "retired": {
+      "src": "/assets/pixelfx/chars/arctic-retired.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1130
+    }
+  },
+  "watcher": {
+    "working": {
+      "src": "/assets/pixelfx/chars/watcher-working.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2332
+    },
+    "waiting": {
+      "src": "/assets/pixelfx/chars/watcher-waiting.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 1852
+    },
+    "needs_you": {
+      "src": "/assets/pixelfx/chars/watcher-needs_you.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2699
+    },
+    "done": {
+      "src": "/assets/pixelfx/chars/watcher-done.png",
+      "width": 48,
+      "height": 48,
+      "frames": 8,
+      "fps": 8,
+      "durationMs": 1000,
+      "bytes": 2432
     },
     "issue": {
       "src": "/assets/pixelfx/chars/watcher-issue.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 1783
+      "bytes": 2610
     },
     "retired": {
       "src": "/assets/pixelfx/chars/watcher-retired.png",
-      "width": 40,
-      "height": 40,
+      "width": 48,
+      "height": 48,
       "frames": 8,
       "fps": 8,
       "durationMs": 1000,
-      "bytes": 614
+      "bytes": 1179
     }
   }
 } as const;
 
-export const KITE_CHARACTERS_V2_TOTAL_BYTES = 51702;
+export const KITE_CHARACTERS_V2_TOTAL_BYTES = 88486;

@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "id": "review",
   "name": "Review Split",
-  "version": "3.0.0",
-  "description": "Revisión lado a lado sin esconder tu conversación: lista de cambios y diff amplio a la izquierda con tu agente vivo a la derecha para pedir ajustes al instante.",
+  "version": "3.1.0",
+  "description": "Side-by-side diff review beside your live agent: collapsible changed-files drawer and unified or split diffs on the left, live thread flush on the right.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["review", "diffs", "split", "code-review", "live-workspace"],
@@ -77,31 +77,23 @@
   },
   "options": [
     {
-      "id": "diff-view",
-      "label": "Modo de diff",
+      "id": "diff-style",
+      "label": "Diff style",
       "kind": "choice",
       "defaultValue": "unified",
       "choices": [
-        { "value": "unified", "label": "Unificado", "patch": {} },
-        { "value": "split", "label": "Dividido", "patch": {} }
+        { "value": "unified", "label": "Unified", "patch": {} },
+        { "value": "split", "label": "Split", "patch": {} }
       ]
     },
     {
-      "id": "sidebar-mode",
-      "label": "Barra lateral",
+      "id": "file-list",
+      "label": "Changed files",
       "kind": "choice",
-      "defaultValue": "hidden",
+      "defaultValue": "open",
       "choices": [
-        {
-          "value": "hidden",
-          "label": "Oculta",
-          "patch": { "sidebarMode": "hidden", "sidebarVisibility": "hidden" }
-        },
-        {
-          "value": "triage-inbox",
-          "label": "Triage Inbox",
-          "patch": { "sidebarMode": "triage-inbox", "sidebarVisibility": "visible" }
-        }
+        { "value": "open", "label": "Open", "patch": {} },
+        { "value": "collapsed", "label": "Collapsed", "patch": {} }
       ]
     }
   ],

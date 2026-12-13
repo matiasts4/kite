@@ -613,6 +613,30 @@ fn main() {
                 });
             },
         )
+        .register_asynchronous_uri_scheme_protocol(
+            "kite-char-pack",
+            |_ctx, request, responder| {
+                std::thread::spawn(move || {
+                    let response =
+                        crate::template_catalog::character_commands::handle_character_pack_protocol_request(
+                            request,
+                        );
+                    responder.respond(response);
+                });
+            },
+        )
+        .register_asynchronous_uri_scheme_protocol(
+            "kite-wallpaper",
+            |_ctx, request, responder| {
+                std::thread::spawn(move || {
+                    let response =
+                        crate::template_catalog::wallpaper_commands::handle_wallpaper_protocol_request(
+                            request,
+                        );
+                    responder.respond(response);
+                });
+            },
+        )
         .setup(move |app| {
             let _ = APP_HANDLE.set(app.handle().clone());
             log_trace(&format!(
@@ -1216,6 +1240,17 @@ fn main() {
             template_catalog::mod_commands::write_mod_state,
             template_catalog::mod_commands::delete_mod_state,
             template_catalog::mod_commands::sideload_local_mod_pack,
+            template_catalog::character_commands::list_character_pack_catalog,
+            template_catalog::character_commands::list_installed_character_packs,
+            template_catalog::character_commands::install_character_pack,
+            template_catalog::character_commands::uninstall_character_pack,
+            template_catalog::character_commands::sideload_local_character_pack,
+            template_catalog::character_commands::read_installed_character_pack,
+            template_catalog::wallpaper_commands::list_wallpaper_catalog,
+            template_catalog::wallpaper_commands::list_installed_wallpapers,
+            template_catalog::wallpaper_commands::install_wallpaper_pack,
+            template_catalog::wallpaper_commands::uninstall_wallpaper_pack,
+            template_catalog::wallpaper_commands::sideload_local_wallpaper_pack,
             get_agent_updates_summary,
             start_agent_tool_job,
             get_active_agent_tool_jobs,

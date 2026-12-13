@@ -455,6 +455,13 @@
   user-select: none;
 }
 
+.subagent-role-icon__v2-crop--prowl {
+  width: var(--role-icon-size, 18px);
+  height: calc(var(--role-icon-size, 18px) * 0.75);
+  transform: scale(1.08);
+  transform-origin: 50% 52%;
+}
+
 .subagent-role-icon__v2-strip {
   display: block;
   width: calc(var(--px-frames, 8) * 100%);

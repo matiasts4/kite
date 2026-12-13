@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { PixelFxSprite } from './PixelFxSprite';
 import {
+  BAKED_CHARACTER_MANIFESTS,
   PixelFxArgosStage,
   PixelFxPackStage,
+  isBakedPixelCharacterPreset,
   mapArgosStateToPixelFx,
   mapPackStateToPixelFx,
 } from './PixelFxCharacterStage';
@@ -11,28 +13,120 @@ import {
   KITE_PIXELFX_MANIFEST,
   KITE_PIXELFX_TOTAL_BYTES,
 } from '../../lib/pixelfx/kitePixelFxManifest.generated';
+import { KITE_CHARACTERS_V2_TOTAL_BYTES } from '../../lib/pixelfx/kiteCharactersManifest.generated';
+import { KITE_PROWL_V3_TOTAL_BYTES } from '../../lib/pixelfx/kiteProwlManifest.generated';
+import { BUILT_IN_PACK_PIXEL_PRESETS } from '../../lib/pack/packPixelPack';
 import {
-  KITE_CHARACTERS_V2_MANIFEST,
-  KITE_CHARACTERS_V2_TOTAL_BYTES,
-} from '../../lib/pixelfx/kiteCharactersManifest.generated';
+  BUILT_IN_CANINE_ARCHETYPE_META,
+  clearInstalledCharacterPacksForTest,
+  registerInstalledCharacterPackRuntime,
+  unregisterInstalledCharacterPackRuntime,
+} from '../../lib/pack/characterPackRegistry';
+import type {
+  InstalledCharacterPackDto,
+  KiteCharacterPackManifestDto,
+} from '../../lib/ipc/characterPackCatalog';
 
-describe('Kite PixelFX + Pack V2 40x40 3/4 Character Engine', () => {
-  it('keeps total baked 12-fps FX + 36 animated 40x40 Pack V2 character strips under 220 KB combined', () => {
+function makeMockMarketplacePack(id: string, name: string): {
+  dto: InstalledCharacterPackDto;
+  manifest: KiteCharacterPackManifestDto;
+} {
+  const archetypes = { ...BUILT_IN_CANINE_ARCHETYPE_META };
+  const makeStates = (arch: string) => ({
+    working: `sprites/${arch}-working.png`,
+    waiting: `sprites/${arch}-waiting.png`,
+    needs_you: `sprites/${arch}-needs_you.png`,
+    done: `sprites/${arch}-done.png`,
+    issue: `sprites/${arch}-issue.png`,
+    retired: `sprites/${arch}-retired.png`,
+  });
+  const manifest: KiteCharacterPackManifestDto = {
+    schemaVersion: 1,
+    id,
+    name,
+    version: '1.0.0',
+    description: `${name} test pack`,
+    author: 'Kite Studio',
+    minKiteVersion: '0.1.128',
+    category: 'anime',
+    tags: ['anime', '48px'],
+    frameWidth: 48,
+    frameHeight: 48,
+    frames: 8,
+    fps: 8,
+    archetypes,
+    sprites: {
+      coordinator: makeStates('coordinator'),
+      alpha: makeStates('alpha'),
+      tracker: makeStates('tracker'),
+      hunter: makeStates('hunter'),
+      sentinel: makeStates('sentinel'),
+      arctic: makeStates('arctic'),
+      watcher: makeStates('watcher'),
+    },
+    preview: {
+      previewImage: 'preview.png',
+      swatches: ['#f59e0b', '#38bdf8'],
+    },
+  };
+  const dto: InstalledCharacterPackDto = {
+    id,
+    name,
+    version: '1.0.0',
+    description: manifest.description,
+    author: manifest.author,
+    minKiteVersion: manifest.minKiteVersion,
+    category: manifest.category,
+    tags: manifest.tags,
+    frameWidth: 48,
+    frameHeight: 48,
+    frames: 8,
+    fps: 8,
+    archetypes,
+    swatches: manifest.preview.swatches,
+    diskSizeBytes: 105_000,
+    sha256: 'a'.repeat(64),
+    installedAtMs: 1_700_000_000_000,
+  };
+  return { dto, manifest };
+}
+
+describe('Kite PixelFX + Built-In Core V4 (48x48 / 64x48) & Dynamic Marketplace Character Engine', () => {
+  afterEach(() => {
+    clearInstalledCharacterPacksForTest();
+  });
+
+  it('keeps the 2 built-in core packs (48x48 The Pack + 64x48 Side Prowl) + 9 depth FX lean and schema-valid', () => {
     expect(Object.keys(KITE_PIXELFX_MANIFEST)).toHaveLength(9);
-    expect(Object.keys(KITE_CHARACTERS_V2_MANIFEST)).toHaveLength(6);
-    expect(KITE_CHARACTERS_V2_TOTAL_BYTES).toBeGreaterThan(20_000);
-    expect(KITE_CHARACTERS_V2_TOTAL_BYTES).toBeLessThan(80_000);
-    expect(KITE_PIXELFX_TOTAL_BYTES + KITE_CHARACTERS_V2_TOTAL_BYTES).toBeLessThan(220_000);
+    expect(BUILT_IN_PACK_PIXEL_PRESETS).toEqual(['pack', 'prowl']);
+    expect(Object.keys(BAKED_CHARACTER_MANIFESTS)).toEqual(['pack', 'prowl']);
 
-    for (const states of Object.values(KITE_CHARACTERS_V2_MANIFEST)) {
-      expect(Object.keys(states)).toHaveLength(6);
-      for (const entry of Object.values(states)) {
-        expect(entry.width).toBe(40);
-        expect(entry.height).toBe(40);
-        expect(entry.frames).toBe(8);
-        expect(entry.src).toMatch(/^\/assets\/pixelfx\/chars\/.+\.png$/);
+    const coreSpecs = [
+      { id: 'pack' as const, dir: 'chars', w: 48, h: 48, bytes: KITE_CHARACTERS_V2_TOTAL_BYTES, maxBytes: 160_000 },
+      { id: 'prowl' as const, dir: 'prowl', w: 64, h: 48, bytes: KITE_PROWL_V3_TOTAL_BYTES, maxBytes: 180_000 },
+    ];
+
+    let coreTotal = KITE_PIXELFX_TOTAL_BYTES;
+    for (const spec of coreSpecs) {
+      expect(isBakedPixelCharacterPreset(spec.id)).toBe(true);
+      expect(spec.bytes).toBeGreaterThan(30_000);
+      expect(spec.bytes).toBeLessThan(spec.maxBytes);
+      coreTotal += spec.bytes;
+
+      const manifest = BAKED_CHARACTER_MANIFESTS[spec.id];
+      expect(Object.keys(manifest)).toHaveLength(7);
+      const srcPattern = new RegExp(`^/assets/pixelfx/${spec.dir}/.+\\.png$`);
+      for (const states of Object.values(manifest)) {
+        expect(Object.keys(states)).toHaveLength(6);
+        for (const entry of Object.values(states)) {
+          expect(entry.width).toBe(spec.w);
+          expect(entry.height).toBe(spec.h);
+          expect(entry.frames).toBe(8);
+          expect(entry.src).toMatch(srcPattern);
+        }
       }
     }
+    expect(coreTotal).toBeLessThan(480_000);
   });
 
   it('renders GPU-composited strip with zero canvas elements and honors eco/reduced budgets', () => {
@@ -49,18 +143,37 @@ describe('Kite PixelFX + Pack V2 40x40 3/4 Character Engine', () => {
     expect(screen.getByTestId('pixelfx-argos-listening-front').className).toContain('kite-pxfx--static');
   });
 
-  it('defaults to 40x40 3/4 Pack V2 characters wrapped inside back and front PixelFX depth layers', () => {
+  it('renders built-in 48x48/64x48 core strips and dynamically registered Marketplace character packs', () => {
     render(<PixelFxArgosStage state="speaking" budgetMode="balanced" />);
     expect(screen.getByTestId('pixelfx-argos-stage').getAttribute('data-char-engine')).toBe('v2-sculpted');
     expect(screen.getByTestId('pixelfx-char-v2-coordinator')).toBeInTheDocument();
     expect(screen.getByTestId('pixelfx-argos-speaking-back')).toBeInTheDocument();
     expect(screen.getByTestId('pixelfx-argos-speaking-front')).toBeInTheDocument();
 
-    render(<PixelFxPackStage archetype="sentinel" state="needs_you" overrideFxId={null} budgetMode="balanced" />);
-    expect(screen.getByTestId('pixelfx-pack-stage-sentinel')).toBeInTheDocument();
-    expect(screen.getByTestId('pixelfx-char-v2-sentinel')).toBeInTheDocument();
-    expect(screen.getByTestId('pixelfx-pack-alert-back')).toBeInTheDocument();
-    expect(screen.getByTestId('pixelfx-pack-alert-front')).toBeInTheDocument();
+    render(<PixelFxPackStage archetype="alpha" state="working" preset="prowl" budgetMode="balanced" />);
+    const alphaProwl = screen.getByTestId('pixelfx-char-v2-alpha');
+    expect(alphaProwl).toHaveAttribute('data-char-engine', 'pixelfx-prowl');
+    expect(alphaProwl).toHaveAttribute('data-char-preset', 'prowl');
+    expect(alphaProwl.querySelector('img')?.getAttribute('src')).toBe('/assets/pixelfx/prowl/alpha-working.png');
+
+    // Before installing anime-legends, it is not treated as a baked pack
+    expect(isBakedPixelCharacterPreset('anime-legends')).toBe(false);
+
+    // Register dynamic Marketplace pack and verify live rendering via kite-char-pack protocol
+    const { dto, manifest } = makeMockMarketplacePack('anime-legends', 'Anime Legends');
+    registerInstalledCharacterPackRuntime(dto, manifest);
+    expect(isBakedPixelCharacterPreset('anime-legends')).toBe(true);
+
+    render(<PixelFxPackStage archetype="tracker" state="done" preset="anime-legends" budgetMode="balanced" />);
+    const animeTracker = screen.getByTestId('pixelfx-char-v2-tracker');
+    expect(animeTracker).toHaveAttribute('data-char-engine', 'v2-sculpted');
+    expect(animeTracker).toHaveAttribute('data-char-preset', 'anime-legends');
+    expect(animeTracker.querySelector('img')?.getAttribute('src')).toContain(
+      'anime-legends/sprites/tracker-done.png',
+    );
+
+    unregisterInstalledCharacterPackRuntime('anime-legends');
+    expect(isBakedPixelCharacterPreset('anime-legends')).toBe(false);
   });
 
   it('maps every Argos and Pack state cleanly without collapsing retired into active FX', () => {

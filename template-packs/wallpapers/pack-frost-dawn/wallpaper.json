@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "pack-frost-dawn",
+  "name": "Frost Dawn",
+  "version": "1.0.0",
+  "description": "Bright snowy mountain range in porcelain and frost blue, designed for light themes.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "light",
+  "tone": "light",
+  "tags": ["pack", "snow", "light", "dawn"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1376,
+  "height": 768,
+  "previewGradient": "linear-gradient(180deg, #e0f2fe 0%, #f1f5f9 55%, #cbd5e1 100%)",
+  "swatches": ["#e0f2fe", "#f1f5f9", "#cbd5e1"]
+}

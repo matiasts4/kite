@@ -46,15 +46,15 @@ html:root[data-shell-dock-pos='bottom'] .workspace-shell > .sidebar,
   min-height: 0;
 }
 
-html:root[data-layout-template]:not([data-layout-template='default']) .workspace-shell > .main-pane,
+html:root[data-layout-template]:not([data-layout-template='default']) .workspace-shell .main-pane,
 html:root[data-layout-template]:not([data-layout-template='default']) .workspace-shell > .lsc-root--active,
-html:root[data-shell-sidebar-pos='right'] .workspace-shell > .main-pane,
+html:root[data-shell-sidebar-pos='right'] .workspace-shell .main-pane,
 html:root[data-shell-sidebar-pos='right'] .workspace-shell > .lsc-root--active,
-html:root[data-shell-dock-pos='bottom'] .workspace-shell > .main-pane,
+html:root[data-shell-dock-pos='bottom'] .workspace-shell .main-pane,
 html:root[data-shell-dock-pos='bottom'] .workspace-shell > .lsc-root--active,
-.workspace-shell.workspace-shell--has-bottom-drawer > .main-pane,
+.workspace-shell.workspace-shell--has-bottom-drawer .main-pane,
 .workspace-shell.workspace-shell--has-bottom-drawer > .lsc-root--active,
-.workspace-shell:has(> .bottom-drawer-host) > .main-pane,
+.workspace-shell:has(> .bottom-drawer-host) .main-pane,
 .workspace-shell:has(> .bottom-drawer-host) > .lsc-root--active {
   grid-area: main-stage;
   width: 100%;
@@ -492,11 +492,11 @@ html:root[data-shell-sidebar-visibility='hidden']
    -------------------------------------------------------------------------- */
 html:root[data-shell-reading-measure='focused']
   .workspace-shell
-  > .main-pane
+  .main-pane
   .chat-surface--thread:not(.chat-surface--grid-pane)
   :is(.chat-thread-layout__body, .kite-composer-shell),
 .workspace-shell
-  > .main-pane[data-reading-measure='focused']
+  .main-pane[data-reading-measure='focused']
   .chat-surface--thread:not(.chat-surface--grid-pane)
   :is(.chat-thread-layout__body, .kite-composer-shell) {
   width: 100%;

@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "id": "spirits",
+  "name": "Cozy Spirits",
+  "version": "2.0.0",
+  "description": "Seven handcrafted 48px collectible folklore figurines: porcelain kitsune, lucky daruma fox, lotus leaf sprite, obsidian oni, mossy golem, snow bunny, and twilight lantern.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "figurines",
+  "tags": [
+    "spirits",
+    "figurines",
+    "cozy",
+    "48px"
+  ],
+  "frameWidth": 48,
+  "frameHeight": 48,
+  "frames": 8,
+  "fps": 8,
+  "archetypes": {
+    "coordinator": {
+      "label": "Kitsune Shrine",
+      "subtitle": "Porcelain Mask · Cobalt Ribbon"
+    },
+    "alpha": {
+      "label": "Daruma Fox",
+      "subtitle": "Vermilion Lacquer · Gold Brows"
+    },
+    "tracker": {
+      "label": "Leaf Sprite",
+      "subtitle": "Mint Wisp · Lotus Leaf Cap"
+    },
+    "hunter": {
+      "label": "Oni Mask Mini",
+      "subtitle": "Obsidian Lacquer · Ivory Horns"
+    },
+    "sentinel": {
+      "label": "Moss Golem",
+      "subtitle": "Carved Basalt · Sprout Rune"
+    },
+    "arctic": {
+      "label": "Yuki Bunny",
+      "subtitle": "Snow Figurine · Ice-Tipped Ears"
+    },
+    "watcher": {
+      "label": "Star Lantern",
+      "subtitle": "Twilight Paper · Gold Finial"
+    }
+  },
+  "sprites": {
+    "coordinator": {
+      "working": "sprites/coordinator-working.png",
+      "waiting": "sprites/coordinator-waiting.png",
+      "needs_you": "sprites/coordinator-needs_you.png",
+      "done": "sprites/coordinator-done.png",
+      "issue": "sprites/coordinator-issue.png",
+      "retired": "sprites/coordinator-retired.png"
+    },
+    "alpha": {
+      "working": "sprites/alpha-working.png",
+      "waiting": "sprites/alpha-waiting.png",
+      "needs_you": "sprites/alpha-needs_you.png",
+      "done": "sprites/alpha-done.png",
+      "issue": "sprites/alpha-issue.png",
+      "retired": "sprites/alpha-retired.png"
+    },
+    "tracker": {
+      "working": "sprites/tracker-working.png",
+      "waiting": "sprites/tracker-waiting.png",
+      "needs_you": "sprites/tracker-needs_you.png",
+      "done": "sprites/tracker-done.png",
+      "issue": "sprites/tracker-issue.png",
+      "retired": "sprites/tracker-retired.png"
+    },
+    "hunter": {
+      "working": "sprites/hunter-working.png",
+      "waiting": "sprites/hunter-waiting.png",
+      "needs_you": "sprites/hunter-needs_you.png",
+      "done": "sprites/hunter-done.png",
+      "issue": "sprites/hunter-issue.png",
+      "retired": "sprites/hunter-retired.png"
+    },
+    "sentinel": {
+      "working": "sprites/sentinel-working.png",
+      "waiting": "sprites/sentinel-waiting.png",
+      "needs_you": "sprites/sentinel-needs_you.png",
+      "done": "sprites/sentinel-done.png",
+      "issue": "sprites/sentinel-issue.png",
+      "retired": "sprites/sentinel-retired.png"
+    },
+    "arctic": {
+      "working": "sprites/arctic-working.png",
+      "waiting": "sprites/arctic-waiting.png",
+      "needs_you": "sprites/arctic-needs_you.png",
+      "done": "sprites/arctic-done.png",
+      "issue": "sprites/arctic-issue.png",
+      "retired": "sprites/arctic-retired.png"
+    },
+    "watcher": {
+      "working": "sprites/watcher-working.png",
+      "waiting": "sprites/watcher-waiting.png",
+      "needs_you": "sprites/watcher-needs_you.png",
+      "done": "sprites/watcher-done.png",
+      "issue": "sprites/watcher-issue.png",
+      "retired": "sprites/watcher-retired.png"
+    }
+  },
+  "preview": {
+    "previewImage": "preview.png",
+    "swatches": [
+      "#f97316",
+      "#2dd4bf",
+      "#a855f7",
+      "#38bdf8"
+    ]
+  }
+}

@@ -910,6 +910,7 @@ export async function run(ctx) {
 
     if (tab.id === 'changelog') {
       const releaseCards = pane.locator('section.settings-changelog__release');
+      await releaseCards.first().waitFor({ state: 'visible', timeout: 8_000 });
       const initialCount = await releaseCards.count();
       if (initialCount !== 2) {
         throw new Error(`Expected ChangelogTab to render 2 releases initially, got ${initialCount}`);

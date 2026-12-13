@@ -138,19 +138,25 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
   const [postureError, setPostureError] = useState<string | null>(null);
   const postureRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const [customAvatar, setCustomAvatar] = useState<AvatarChoice | null>(() => {
-    if (settingsDraft.avatar) {
-      if (typeof settingsDraft.avatar === 'string') {
-        try {
-          return JSON.parse(settingsDraft.avatar);
-        } catch {
-          return null;
-        }
+  const parseAvatarDraft = (raw: AvatarChoice | string | null | undefined): AvatarChoice | null => {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      try {
+        return JSON.parse(raw) as AvatarChoice;
+      } catch {
+        return null;
       }
-      return settingsDraft.avatar;
     }
-    return null;
-  });
+    return raw;
+  };
+
+  const [customAvatar, setCustomAvatar] = useState<AvatarChoice | null>(() =>
+    parseAvatarDraft(settingsDraft.avatar)
+  );
+
+  useEffect(() => {
+    setCustomAvatar(parseAvatarDraft(settingsDraft.avatar));
+  }, [agentId, settingsDraft.avatar]);
 
   useEffect(() => {
     if (agentId) {

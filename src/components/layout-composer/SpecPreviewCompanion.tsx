@@ -135,11 +135,44 @@ export const SpecPreviewCompanion: React.FC<SpecPreviewCompanionProps> = ({
           <div className="lsc-editor__empty">Loading spec...</div>
         ) : !effectiveSpec ? (
           <div className="lsc-editor__empty">
-            Select a spec or task above to inspect it beside your live thread.
+            Select a spec or task from the list to inspect it beside your live thread.
           </div>
         ) : lines.length === 0 ? (
-          <div className="lsc-editor__empty">
-            No markdown file linked to &ldquo;{effectiveSpec.title}&rdquo;.
+          <div className="lsc-spec__task-card" data-testid="layout-spec-task-summary">
+            <div className="lsc-spec__task-kicker">
+              {effectiveSpec.source === 'ticket' ? 'Workspace Task' : 'Specification'}
+            </div>
+            <h3 className="lsc-spec__task-title">{effectiveSpec.title}</h3>
+            {typeof effectiveSpec.totalChecks === 'number' && effectiveSpec.totalChecks > 0 ? (
+              <div className="lsc-spec__task-progress">
+                <div className="lsc-spec__task-progress-row">
+                  <span>Checklist progress</span>
+                  <span className="lsc-spec__task-ratio">
+                    {effectiveSpec.completedChecks ?? 0}/{effectiveSpec.totalChecks}
+                  </span>
+                </div>
+                <div className="lsc-plans__progress" aria-hidden="true">
+                  <span
+                    className="lsc-plans__progress-fill"
+                    style={{
+                      width: `${Math.round(((effectiveSpec.completedChecks ?? 0) / effectiveSpec.totalChecks) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <p className="lsc-spec__p">
+                Tracked task without a separate markdown spec file. Continue execution directly in the adjacent live thread.
+              </p>
+            )}
+            <button
+              className="lsc-action-btn lsc-action-btn--primary"
+              onClick={handleContinueInThread}
+              type="button"
+            >
+              <MessageSquarePlus size={12} aria-hidden="true" />
+              <span>Send to live thread</span>
+            </button>
           </div>
         ) : (
           <div className="lsc-spec__md">

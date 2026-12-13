@@ -13,7 +13,7 @@ export {
   type GalleryPreviewVariant,
 };
 
-export type GalleryPreviewKind = 'layout' | 'mod';
+export type GalleryPreviewKind = 'layout' | 'mod' | 'character' | 'wallpaper';
 
 export type GalleryPreviewSource = 'local-dist' | 'installed-pack' | 'cache' | 'remote';
 

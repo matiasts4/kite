@@ -3,7 +3,7 @@ import { readKitePref, writeKitePref } from './kitePrefs';
 export type AppearanceMode = 'dark' | 'light' | 'system';
 export type ResolvedThemeMode = 'dark' | 'light';
 
-export type BackdropPresetId =
+export type BuiltInBackdropPresetId =
   | 'theme-default'
   | 'none'
   | 'aurora-mesh'
@@ -21,6 +21,8 @@ export type BackdropPresetId =
   | 'pack-twilight-steppe'
   | 'pack-frost-dawn'
   | 'custom-image';
+
+export type BackdropPresetId = BuiltInBackdropPresetId | (string & {});
 
 export type ConcreteBackdropPresetId = Exclude<BackdropPresetId, 'theme-default'>;
 
@@ -906,22 +908,12 @@ export const CODE_FONT_OPTIONS: readonly FontOptionDescriptor[] = [
   },
 ] as const;
 
-export const BACKDROP_WALLPAPER_URLS: Partial<Record<ConcreteBackdropPresetId, string>> = {
-  'aurora-mesh': '/wallpapers/aurora-mesh.jpg',
-  'alpine-dusk': '/wallpapers/alpine-dusk.jpg',
-  'solar-horizon': '/wallpapers/solar-horizon.jpg',
-  'event-horizon': '/wallpapers/event-horizon.jpg',
-  'lunar-eclipse': '/wallpapers/lunar-eclipse.jpg',
-  'astral-nebula': '/wallpapers/astral-nebula.jpg',
-  'tokyo-rain': '/wallpapers/tokyo-rain.jpg',
-  'misty-forest': '/wallpapers/misty-forest.jpg',
-  'cloud-sea': '/wallpapers/cloud-sea.jpg',
-  'pack-moon-ridge': '/wallpapers/pack-moon-ridge.jpg',
-  'pack-mist-trail': '/wallpapers/pack-mist-trail.jpg',
-  'pack-boreal-summit': '/wallpapers/pack-boreal-summit.jpg',
-  'pack-twilight-steppe': '/wallpapers/pack-twilight-steppe.jpg',
-  'pack-frost-dawn': '/wallpapers/pack-frost-dawn.jpg',
-};
+/**
+ * Bundled wallpaper URLs map — intentionally empty now that all full-resolution
+ * wallpapers are downloaded on demand through the Marketplace (`wallpapers` pillar)
+ * and resolved live via `resolveInstalledWallpaperUrl(...)` (`kite-wallpaper://`).
+ */
+export const BACKDROP_WALLPAPER_URLS: Partial<Record<ConcreteBackdropPresetId, string>> = {};
 
 export const DEFAULT_THEME_CUSTOMIZATIONS: KiteThemeCustomizations = {
   schemaVersion: 1,
@@ -959,9 +951,31 @@ export const DEFAULT_THEME_CUSTOMIZATIONS: KiteThemeCustomizations = {
   },
 };
 
-const VALID_BACKDROP_PRESETS = new Set<BackdropPresetId>(
+const VALID_BACKDROP_PRESETS = new Set<string>(
   BACKDROP_PRESETS.map((item) => item.id)
 );
+const DYNAMIC_BACKDROP_PRESETS = new Set<string>();
+const STRICT_WALLPAPER_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function registerDynamicBackdropPresetId(id: string): void {
+  if (
+    STRICT_WALLPAPER_SLUG_RE.test(id) &&
+    id !== 'default' &&
+    id !== 'theme-default' &&
+    id !== 'none' &&
+    id !== 'custom-image'
+  ) {
+    DYNAMIC_BACKDROP_PRESETS.add(id);
+  }
+}
+
+export function unregisterDynamicBackdropPresetId(id: string): void {
+  DYNAMIC_BACKDROP_PRESETS.delete(id);
+}
+
+export function isValidBackdropPresetId(id: string): boolean {
+  return VALID_BACKDROP_PRESETS.has(id) || DYNAMIC_BACKDROP_PRESETS.has(id);
+}
 const LEGACY_BACKDROP_MIGRATIONS: Record<string, BackdropPresetId> = {
   'cyber-prism': 'aurora-mesh',
   'architect-grid': 'alpine-dusk',
@@ -1203,9 +1217,7 @@ export function sanitizeThemeCustomizations(raw: unknown): KiteThemeCustomizatio
       : {};
   const rawPreset = typeof rawBackdrop.preset === 'string' ? rawBackdrop.preset : '';
   const migratedPreset = LEGACY_BACKDROP_MIGRATIONS[rawPreset] ?? rawPreset;
-  const preset: BackdropPresetId = VALID_BACKDROP_PRESETS.has(
-    migratedPreset as BackdropPresetId
-  )
+  const preset: BackdropPresetId = isValidBackdropPresetId(migratedPreset)
     ? (migratedPreset as BackdropPresetId)
     : DEFAULT_THEME_CUSTOMIZATIONS.backdrop.preset;
   const customImageUrl = sanitizeCustomImageUrl(rawBackdrop.customImageUrl);

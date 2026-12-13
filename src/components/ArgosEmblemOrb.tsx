@@ -7,11 +7,14 @@ import {
 } from '../lib/pixelfx/pixelFxPrefs';
 import {
   PixelCharacterV2Sprite,
+  isBakedPixelCharacterPreset,
   mapArgosStateToPixelFx,
   type ArgosPixelFxState,
+  type BakedCharacterPreset,
 } from './pixelfx/PixelFxCharacterStage';
 import { PixelFxSprite } from './pixelfx/PixelFxSprite';
 import { usePackPixelPreset } from './ui/PackCharacterAvatar';
+import { useCharacterPackRegistryVersion } from '../lib/pack/characterPackRegistry';
 
 export interface ArgosEmblemOrbProps {
   state?: string;
@@ -89,19 +92,38 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
 }) => {
   const [pixelPreset] = usePackPixelPreset();
   const [pixelFxBudget] = usePixelFxBudget();
+  useCharacterPackRegistryVersion();
   const tone = resolveEmblemTone(state);
   const pixelState = resolveEmblemPixelState(state);
   const fxState = resolveArgosPixelFxState(state);
   const { fxId } = mapArgosStateToPixelFx(fxState);
 
-  const useV2Sculpted = pixelPreset === 'pack';
+  const useBakedStrip = isBakedPixelCharacterPreset(pixelPreset);
+  const bakedPreset: BakedCharacterPreset | null = useBakedStrip ? pixelPreset : null;
   const effectiveBudget = thumbnail ? 'reduced' : toPixelFxSpriteBudgetMode(pixelFxBudget);
   const showPixelFx = pixelFxBudget !== 'off' && state !== 'muted';
   const fxSize = Math.round(size * 0.96);
-  const actorSize = useV2Sculpted ? Math.round(size * 0.66) : Math.round(size * 0.56);
-  const legacySpriteUri = useV2Sculpted
+  const actorWidth =
+    bakedPreset === 'prowl'
+      ? Math.round(size * 0.86)
+      : useBakedStrip
+        ? size === 72
+          ? 48
+          : Math.round(size * 0.67)
+        : Math.round(size * 0.56);
+  const actorHeight =
+    bakedPreset === 'prowl'
+      ? Math.round(actorWidth * (48 / 64))
+      : actorWidth;
+  const legacySpriteUri = useBakedStrip
     ? ''
     : getPackPixelSpriteDataUri('coordinator', pixelState, pixelPreset);
+  const engineAttr =
+    bakedPreset === 'prowl'
+      ? 'pixelfx-prowl'
+      : useBakedStrip
+        ? 'v2-sculpted'
+        : 'preset-svg';
 
   return (
     <span
@@ -109,7 +131,8 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
         'argos-emblem',
         `argos-emblem--${state}`,
         thumbnail ? 'argos-emblem--thumbnail' : '',
-        useV2Sculpted ? 'argos-emblem--v2' : '',
+        useBakedStrip ? 'argos-emblem--v2' : '',
+        bakedPreset === 'prowl' ? 'argos-emblem--prowl' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -117,7 +140,7 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
       data-emblem-state={state}
       data-pack-render="pixel"
       data-pack-preset={pixelPreset}
-      data-pack-engine={useV2Sculpted ? 'v2-sculpted' : 'preset-svg'}
+      data-pack-engine={engineAttr}
       data-pixelfx-budget={pixelFxBudget}
       aria-hidden="true"
     >
@@ -136,19 +159,22 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
         )}
 
         <span className="argos-emblem__actor">
-          {useV2Sculpted ? (
+          {bakedPreset ? (
             <PixelCharacterV2Sprite
               archetype="coordinator"
               state={pixelState}
-              size={actorSize}
+              preset={bakedPreset}
+              size={actorHeight}
+              width={actorWidth}
+              height={actorHeight}
               budgetMode={effectiveBudget}
             />
           ) : (
             <img
               src={legacySpriteUri}
               alt=""
-              width={actorSize}
-              height={actorSize}
+              width={actorWidth}
+              height={actorHeight}
               className="argos-emblem__img argos-emblem__img--pixel"
               data-pack-render="pixel"
               data-pack-preset={pixelPreset}

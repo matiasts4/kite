@@ -32,24 +32,19 @@ import {
   type PixelSpan,
 } from '../../lib/pack/packPixelPack';
 import {
-  KITE_CHARACTERS_V2_MANIFEST,
-  type KiteCharacterV2Archetype,
-} from '../../lib/pixelfx/kiteCharactersManifest.generated';
-import {
   toPixelFxSpriteBudgetMode,
   usePixelFxBudget,
 } from '../../lib/pixelfx/pixelFxPrefs';
 import {
   PixelCharacterV2Sprite,
+  getBakedCharacterEntry,
+  isBakedPixelCharacterPreset,
   mapPackStateToPixelFx,
+  type BakedCharacterPreset,
 } from '../pixelfx/PixelFxCharacterStage';
+import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
 import { PixelFxSprite, type PixelFxBudgetMode } from '../pixelfx/PixelFxSprite';
 import './pack-characters.css';
-
-function toV2PackArchetype(archetype: PackPixelArchetype): KiteCharacterV2Archetype {
-  if (archetype === 'alpha') return 'coordinator';
-  return archetype;
-}
 
 function subscribePackPixelPreset(onStoreChange: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -131,6 +126,7 @@ const PackCharacterAvatarBase: React.FC<PackCharacterAvatarProps> = ({
   className = '',
 }) => {
   const [storedPreset] = usePackPixelPreset();
+  useCharacterPackRegistryVersion();
   const resolvedPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
   usePixelPackReady(resolvedPreset);
   const input = { name, role, systemRole, typeName, isCoordinator };
@@ -143,11 +139,12 @@ const PackCharacterAvatarBase: React.FC<PackCharacterAvatarProps> = ({
     (systemRole ?? '').trim().toLowerCase() === 'coordinator';
   const resolvedPixelArchetype =
     pixelArchetypeProp ?? mapKiteArchetypeToPixel(meta.id, effectiveCoordinator);
-  const useV2Sculpted = resolvedPreset === 'pack';
-  const v2Entry = useV2Sculpted
-    ? KITE_CHARACTERS_V2_MANIFEST[toV2PackArchetype(resolvedPixelArchetype)][resolvedPixelState]
+  const useBakedStrip = isBakedPixelCharacterPreset(resolvedPreset);
+  const bakedPreset: BakedCharacterPreset | null = useBakedStrip ? resolvedPreset : null;
+  const v2Entry = bakedPreset
+    ? getBakedCharacterEntry(bakedPreset, resolvedPixelArchetype, resolvedPixelState)
     : null;
-  const spriteUri = useV2Sculpted
+  const spriteUri = useBakedStrip
     ? ''
     : getPackPixelSpriteDataUri(
         resolvedPixelArchetype,
@@ -155,10 +152,16 @@ const PackCharacterAvatarBase: React.FC<PackCharacterAvatarProps> = ({
         resolvedPreset,
       );
   const dotVisible = showStateDot && (normalizedState === 'working' || normalizedState === 'alert');
+  const engineAttr =
+    resolvedPreset === 'prowl'
+      ? 'pixelfx-prowl'
+      : useBakedStrip
+        ? 'v2-sculpted'
+        : 'preset-svg';
 
   const avatarEl = (
     <span
-      className={`pack-avatar pack-avatar--${size} ${meta.toneClass} pack-avatar--state-${normalizedState} pack-avatar--pixel-${resolvedPixelState}${useV2Sculpted ? ' pack-avatar--v2' : ''}${className ? ` ${className}` : ''}`}
+      className={`pack-avatar pack-avatar--${size} ${meta.toneClass} pack-avatar--state-${normalizedState} pack-avatar--pixel-${resolvedPixelState}${useBakedStrip ? ' pack-avatar--v2' : ''}${resolvedPreset === 'prowl' ? ' pack-avatar--prowl' : ''}${className ? ` ${className}` : ''}`}
       data-testid="pack-character-avatar"
       data-pack-archetype={meta.id}
       data-pack-pixel-archetype={resolvedPixelArchetype}
@@ -166,12 +169,12 @@ const PackCharacterAvatarBase: React.FC<PackCharacterAvatarProps> = ({
       data-pack-pixel-state={resolvedPixelState}
       data-pack-render="pixel"
       data-pack-preset={resolvedPreset}
-      data-pack-engine={useV2Sculpted ? 'v2-sculpted' : 'preset-svg'}
+      data-pack-engine={engineAttr}
       title={`${meta.name} · ${meta.roleTitle}`}
     >
       {v2Entry ? (
         <span
-          className="pack-avatar__v2-crop"
+          className={`pack-avatar__v2-crop${resolvedPreset === 'prowl' ? ' pack-avatar__v2-crop--prowl' : ''}`}
           style={{ '--px-frames': v2Entry.frames } as React.CSSProperties}
         >
           <img
@@ -238,9 +241,9 @@ export interface PackPoseFigureProps extends ResolvePackCharacterInput {
 }
 
 const DEFAULT_STAGE_PX: Record<PackPoseSize, number> = {
-  sm: 52,
-  md: 68,
-  stage: 84,
+  sm: 56,
+  md: 72,
+  stage: 96,
 };
 
 function resolveStagePx(size: PackPoseSize, rigSize?: number): number {
@@ -248,9 +251,9 @@ function resolveStagePx(size: PackPoseSize, rigSize?: number): number {
     return DEFAULT_STAGE_PX[size];
   }
   if (size === 'stage') {
-    return Math.max(68, Math.min(96, Math.round(rigSize * 0.72)));
+    return Math.max(76, Math.min(112, Math.round(rigSize * 0.78)));
   }
-  return Math.max(44, Math.min(84, Math.round(rigSize)));
+  return Math.max(48, Math.min(96, Math.round(rigSize)));
 }
 
 interface PackPixelLayerProps {
@@ -310,10 +313,19 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
 }) => {
   const [storedPreset] = usePackPixelPreset();
   const [pixelFxBudget] = usePixelFxBudget();
+  useCharacterPackRegistryVersion();
   const resolvedPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
   const packReady = usePixelPackReady(resolvedPreset);
-  const effectivePreset: PackPixelPreset = packReady ? resolvedPreset : 'pack';
-  const useV2Sculpted = effectivePreset === 'pack';
+  const effectivePreset: PackPixelPreset =
+    isBakedPixelCharacterPreset(resolvedPreset) || packReady ? resolvedPreset : 'pack';
+  const useBakedStrip = isBakedPixelCharacterPreset(effectivePreset);
+  const bakedPreset: BakedCharacterPreset | null = useBakedStrip ? effectivePreset : null;
+  const engineAttr =
+    effectivePreset === 'prowl'
+      ? 'pixelfx-prowl'
+      : useBakedStrip
+        ? 'v2-sculpted'
+        : 'preset-svg';
   const rawUid = useId();
   const safeUid = rawUid.replace(/[^a-zA-Z0-9_-]/g, '');
   const input = {
@@ -344,11 +356,15 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
 
   const stagePx = resolveStagePx(size, rigSize);
   const spritePx = Math.round(stagePx * 0.76);
-  const v2ActorPx = Math.round(stagePx * 0.86);
+  const v2ActorPx =
+    size === 'stage' ? 96 : size === 'md' ? 64 : Math.max(48, Math.round(stagePx * 0.86));
+  const prowlActorH = size === 'stage' ? 72 : size === 'md' ? 48 : Math.round(stagePx * 0.76);
+  const prowlActorW = Math.round(prowlActorH * (64 / 48));
   const fxSizePx = Math.round(stagePx * 1.18);
   const spriteWidthPx =
-    resolvedPreset === 'prowl' ? Math.round(spritePx * (sprite.width / sprite.height)) : spritePx;
-  const spriteHeightPx = spritePx;
+    resolvedPreset === 'prowl' ? prowlActorW : spritePx;
+  const spriteHeightPx =
+    resolvedPreset === 'prowl' ? prowlActorH : spritePx;
   const fxMapping = mapPackStateToPixelFx(pixelState);
   const showPixelFx = pixelFxBudget !== 'off' && fxMapping.fxId !== null;
   const spriteBudgetMode: PixelFxBudgetMode = !animated
@@ -395,7 +411,7 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   const pedRimId = `kite-pack-rim-${safeUid}`;
 
   const motionClass =
-    !useV2Sculpted && isMotionActive
+    !useBakedStrip && isMotionActive
       ? pixelState === 'working'
         ? resolvedPreset === 'prowl'
           ? ''
@@ -403,9 +419,12 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
         : 'pack-pose-stage__sprite-wrap--alert'
       : '';
 
+  const stageActorW = bakedPreset === 'prowl' ? prowlActorW : useBakedStrip ? v2ActorPx : spriteWidthPx;
+  const stageActorH = bakedPreset === 'prowl' ? prowlActorH : useBakedStrip ? v2ActorPx : spriteHeightPx;
+
   return (
     <span
-      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${useV2Sculpted ? ' pack-pose-stage--v2' : ''}${className ? ` ${className}` : ''}`}
+      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${useBakedStrip ? ' pack-pose-stage--v2' : ''}${bakedPreset === 'prowl' ? ' pack-pose-stage--prowl' : ''}${className ? ` ${className}` : ''}`}
       data-testid="pack-pose-figure"
       data-pack-pose={pose.id}
       data-pack-archetype={meta.id}
@@ -415,7 +434,7 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
       data-pack-gait={gait ?? 'static'}
       data-pack-render="pixel"
       data-pack-preset={resolvedPreset}
-      data-pack-engine={useV2Sculpted ? 'v2-sculpted' : 'preset-svg'}
+      data-pack-engine={engineAttr}
       data-pixelfx-budget={pixelFxBudget}
       data-pack-pixel-state={pixelState}
       title={`${meta.name} · ${pose.label}`}
@@ -425,9 +444,9 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
         style={
           {
             '--pack-stage-size': `${stagePx}px`,
-            '--pack-sprite-size': `${useV2Sculpted ? v2ActorPx : spritePx}px`,
-            '--pack-sprite-w': `${useV2Sculpted ? v2ActorPx : spriteWidthPx}px`,
-            '--pack-sprite-h': `${useV2Sculpted ? v2ActorPx : spriteHeightPx}px`,
+            '--pack-sprite-size': `${stageActorH}px`,
+            '--pack-sprite-w': `${stageActorW}px`,
+            '--pack-sprite-h': `${stageActorH}px`,
           } as React.CSSProperties
         }
       >
@@ -513,11 +532,14 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
           role="img"
           aria-label={ariaLabel ?? `${meta.name} — ${pose.label}`}
         >
-          {useV2Sculpted ? (
+          {bakedPreset ? (
             <PixelCharacterV2Sprite
-              archetype={toV2PackArchetype(pixelArchetype)}
+              archetype={pixelArchetype}
               state={pixelState}
-              size={v2ActorPx}
+              preset={bakedPreset}
+              size={stageActorH}
+              width={stageActorW}
+              height={stageActorH}
               budgetMode={spriteBudgetMode}
             />
           ) : (

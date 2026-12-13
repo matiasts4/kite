@@ -13,6 +13,7 @@ import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
 import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../../ui/PackCharacterAvatar';
+import { useAvailableCharacterPresets } from '../../../lib/pack/characterPackRegistry';
 import { formatCompactSwarmActivity } from './swarmBoardHelpers';
 import { buildSwarmLivingModel, type SwarmLivingMember, type SwarmTerritoryCell } from './swarmPackModel';
 import './swarm-pack-territory.css';
@@ -263,6 +264,10 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
 
   const [territoryMode, setTerritoryMode] = useState<TerritoryLayoutMode>('open');
   const [pixelPreset, setPixelPreset] = usePackPixelPreset();
+  const availablePresets = useAvailableCharacterPresets({
+    pack: locale === 'es' ? 'La Manada' : 'The Pack',
+    prowl: locale === 'es' ? 'Manada · 4 Patas' : 'Pack · Side Prowl',
+  });
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
@@ -522,53 +527,20 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
             role="group"
             aria-label={locale === 'es' ? 'Estilo de sprites de la manada' : 'Pack sprite preset'}
           >
-            <button
-              type="button"
-              data-testid="swarm-territory-preset-pack"
-              aria-pressed={pixelPreset === 'pack'}
-              className={`swarm-territory__mode-btn${pixelPreset === 'pack' ? ' swarm-territory__mode-btn--active' : ''}`}
-              onClick={() => setPixelPreset('pack')}
-            >
-              <PackCrestIcon size={12} aria-hidden="true" />
-              <span>{locale === 'es' ? 'La Manada' : 'The Pack'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="swarm-territory-preset-prowl"
-              aria-pressed={pixelPreset === 'prowl'}
-              className={`swarm-territory__mode-btn${pixelPreset === 'prowl' ? ' swarm-territory__mode-btn--active' : ''}`}
-              onClick={() => setPixelPreset('prowl')}
-            >
-              <span>{locale === 'es' ? 'Manada · 4 Patas' : 'Pack · Side Prowl'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="swarm-territory-preset-kittens"
-              aria-pressed={pixelPreset === 'kittens'}
-              className={`swarm-territory__mode-btn${pixelPreset === 'kittens' ? ' swarm-territory__mode-btn--active' : ''}`}
-              onClick={() => setPixelPreset('kittens')}
-            >
-              <GridMorphIcon size={12} aria-hidden="true" />
-              <span>{locale === 'es' ? 'Gatitos' : 'Kittens'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="swarm-territory-preset-owls"
-              aria-pressed={pixelPreset === 'owls'}
-              className={`swarm-territory__mode-btn${pixelPreset === 'owls' ? ' swarm-territory__mode-btn--active' : ''}`}
-              onClick={() => setPixelPreset('owls')}
-            >
-              <span>{locale === 'es' ? 'Búhos' : 'Night Owls'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="swarm-territory-preset-bots"
-              aria-pressed={pixelPreset === 'bots'}
-              className={`swarm-territory__mode-btn${pixelPreset === 'bots' ? ' swarm-territory__mode-btn--active' : ''}`}
-              onClick={() => setPixelPreset('bots')}
-            >
-              <span>Astro Bots</span>
-            </button>
+            {availablePresets.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`swarm-territory-preset-${item.id}`}
+                aria-pressed={pixelPreset === item.id}
+                className={`swarm-territory__mode-btn${pixelPreset === item.id ? ' swarm-territory__mode-btn--active' : ''}`}
+                onClick={() => setPixelPreset(item.id)}
+              >
+                {item.id === 'pack' && <PackCrestIcon size={12} aria-hidden="true" />}
+                {item.id === 'kittens' && <GridMorphIcon size={12} aria-hidden="true" />}
+                <span>{item.name}</span>
+              </button>
+            ))}
           </div>
           <div className="swarm-territory__zoom" data-testid="swarm-territory-zoom">
             <button type="button" className="swarm-territory__zoom-btn" aria-label={t('zoomOutAria')} onClick={() => setZoom((z) => clampZoom(z - 0.15))}>

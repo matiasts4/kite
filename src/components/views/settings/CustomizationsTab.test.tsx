@@ -10,14 +10,20 @@ import {
   sanitizeThemeCustomizations,
   type KiteThemeCustomizations,
 } from '../../../lib/themeCustomizations';
+import {
+  clearInstalledWallpapersForTest,
+  registerInstalledWallpaperRuntime,
+} from '../../../lib/theme/wallpaperRegistry';
 
 describe('CustomizationsTab UI overhaul', () => {
   beforeEach(() => {
     localStorage.clear();
+    clearInstalledWallpapersForTest();
     resetAppLocaleForTests('es');
   });
 
   afterEach(() => {
+    clearInstalledWallpapersForTest();
     cleanup();
     resetAppLocaleForTests();
   });
@@ -90,6 +96,33 @@ describe('CustomizationsTab UI overhaul', () => {
       />
     );
 
+    // Only built-ins + installed wallpapers + Browse Wallpapers Marketplace CTA appear in Settings
+    expect(screen.getByTestId('customizations-browse-wallpaper-marketplace')).toBeInTheDocument();
+    expect(screen.queryByTestId('backdrop-preset-aurora-mesh')).not.toBeInTheDocument();
+
+    act(() => {
+      registerInstalledWallpaperRuntime({
+        id: 'aurora-mesh',
+        name: 'Aurora Mesh',
+        version: '1.0.0',
+        description: 'Aurora curtains over midnight indigo.',
+        author: 'Kite Studio',
+        minKiteVersion: '0.1.128',
+        category: 'atmospheric',
+        tone: 'dark',
+        tags: ['aurora'],
+        image: 'wallpaper.jpg',
+        previewImage: 'preview.jpg',
+        width: 1920,
+        height: 1080,
+        previewGradient: 'linear-gradient(135deg, #061326 0%, #0d3b66 100%)',
+        swatches: ['#061326', '#0d3b66'],
+        diskSizeBytes: 228_300,
+        sha256: 'a'.repeat(64),
+        installedAtMs: 1700000000,
+      });
+    });
+
     const auroraPreset = BACKDROP_PRESETS.find((p) => p.id === 'aurora-mesh');
     expect(auroraPreset).toBeDefined();
     expect(BACKDROP_PRESETS.map((p) => p.label)).toEqual([
@@ -111,9 +144,9 @@ describe('CustomizationsTab UI overhaul', () => {
       'Nieve de Alba',
       'Imagen personalizada',
     ]);
-    await user.click(
-      screen.getByRole('button', { name: new RegExp(`^${auroraPreset!.label}`, 'i') })
-    );
+    const auroraBtn = screen.getByTestId('backdrop-preset-aurora-mesh');
+    expect(auroraBtn).toHaveTextContent(auroraPreset!.label);
+    await user.click(auroraBtn);
     expect(onUpdateCustomizations).toHaveBeenCalledWith(
       expect.objectContaining({
         backdrop: expect.objectContaining({ preset: 'aurora-mesh' }),

@@ -467,6 +467,18 @@ export const agentConfigSkillsMessages = defineMessages({
     avatarAcc_cap: 'Cap',
     avatarAcc_headphones: 'Headset',
     avatarAcc_glasses: 'Goggles',
+    avatarModeAria: 'Avatar style',
+    avatarModeCharacters: 'Characters',
+    avatarModeShapes: 'Shapes',
+    avatarPackRowLabel: 'Pack',
+    avatarCharacterRowLabel: 'Character',
+    avatarPackBuiltinPack: 'The Pack',
+    avatarPackBuiltinProwl: 'Side Prowl',
+    avatarBrowseMarketplaceBtn: 'Marketplace',
+    avatarBrowseMarketplaceTitle: 'Browse and install more character packs in the Marketplace',
+    avatarCharacterMissingPack:
+      'Pack "{packId}" is not installed — showing fallback shape until reinstalled.',
+    avatarShuffleCharacterTitle: 'Pick a random character from your installed packs',
 
     // AgentBundleModal
     bundleDialogAria: 'Portable Bundles & Templates — {agentName}',
@@ -989,6 +1001,18 @@ export const agentConfigSkillsMessages = defineMessages({
     avatarAcc_cap: 'Gorra',
     avatarAcc_headphones: 'Auriculares',
     avatarAcc_glasses: 'Gafas',
+    avatarModeAria: 'Estilo de avatar',
+    avatarModeCharacters: 'Personajes',
+    avatarModeShapes: 'Formas',
+    avatarPackRowLabel: 'Paquete',
+    avatarCharacterRowLabel: 'Personaje',
+    avatarPackBuiltinPack: 'La Manada',
+    avatarPackBuiltinProwl: 'Acecho Lateral',
+    avatarBrowseMarketplaceBtn: 'Marketplace',
+    avatarBrowseMarketplaceTitle: 'Explorar e instalar más paquetes de personajes en el Marketplace',
+    avatarCharacterMissingPack:
+      'El paquete "{packId}" no está instalado — se muestra la forma de respaldo hasta reinstalarlo.',
+    avatarShuffleCharacterTitle: 'Elegir un personaje al azar entre tus paquetes instalados',
 
     // AgentBundleModal
     bundleDialogAria: 'Paquetes portables y plantillas — {agentName}',

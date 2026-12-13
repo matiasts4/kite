@@ -10,6 +10,11 @@ import {
   PACK_PIXEL_PRESET_STORAGE_KEY,
   writeStoredPackPixelPreset,
 } from '../lib/pack/packPixelPack';
+import {
+  BUILT_IN_CANINE_ARCHETYPE_META,
+  clearInstalledCharacterPacksForTest,
+  registerInstalledCharacterPackRuntime,
+} from '../lib/pack/characterPackRegistry';
 
 const mockRender = vi.fn();
 const mockDispose = vi.fn();
@@ -171,15 +176,95 @@ describe('ArgosOrb — rAF Pause/Resume & Compositor Invariants', () => {
     expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).toBeNull();
     expect(container.querySelector('.kite-pxchar-v2.kite-pxfx--static')).not.toBeNull();
 
-    // Alternate preset switches actor cleanly while keeping PixelFX working when re-enabled
+    // Side Prowl preset renders baked 48x36 PixelFX quadruped strip cleanly inside ArgosEmblemOrb
     act(() => {
       writeStoredPixelFxBudget('balanced');
+      writeStoredPackPixelPreset('prowl');
+    });
+    const prowlEmblem = container.querySelector('.argos-emblem');
+    expect(prowlEmblem).toHaveAttribute('data-pack-preset', 'prowl');
+    expect(prowlEmblem).toHaveAttribute('data-pack-engine', 'pixelfx-prowl');
+    expect(container.querySelector('[data-testid="pixelfx-char-v2-coordinator"]')).toHaveAttribute(
+      'data-char-preset',
+      'prowl',
+    );
+    expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).not.toBeNull();
+
+    // Uninstalled alternate preset falls back cleanly to SVG while keeping PixelFX working
+    act(() => {
       writeStoredPackPixelPreset('kittens');
     });
-    const emblem = container.querySelector('.argos-emblem');
-    expect(emblem).toHaveAttribute('data-pack-preset', 'kittens');
-    expect(emblem).toHaveAttribute('data-pack-engine', 'preset-svg');
-    expect(container.querySelector('img.argos-emblem__img--pixel')).not.toBeNull();
+    expect(container.querySelector('.argos-emblem')).toHaveAttribute('data-pack-engine', 'preset-svg');
     expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).not.toBeNull();
+
+    // Installed Marketplace pack upgrades live to baked 48x48 strip inside ArgosEmblemOrb
+    const makeStates = (arch: string) => ({
+      working: `sprites/${arch}-working.png`,
+      waiting: `sprites/${arch}-waiting.png`,
+      needs_you: `sprites/${arch}-needs_you.png`,
+      done: `sprites/${arch}-done.png`,
+      issue: `sprites/${arch}-issue.png`,
+      retired: `sprites/${arch}-retired.png`,
+    });
+    act(() => {
+      registerInstalledCharacterPackRuntime(
+        {
+          id: 'anime-legends',
+          name: 'Anime Legends',
+          version: '1.0.0',
+          description: 'Anime pack',
+          author: 'Kite Studio',
+          minKiteVersion: '0.1.128',
+          category: 'anime',
+          tags: ['anime'],
+          frameWidth: 48,
+          frameHeight: 48,
+          frames: 8,
+          fps: 8,
+          archetypes: { ...BUILT_IN_CANINE_ARCHETYPE_META },
+          swatches: ['#f59e0b'],
+          diskSizeBytes: 102_000,
+          sha256: 'c'.repeat(64),
+          installedAtMs: 1_700_000_000_000,
+        },
+        {
+          schemaVersion: 1,
+          id: 'anime-legends',
+          name: 'Anime Legends',
+          version: '1.0.0',
+          description: 'Anime pack',
+          author: 'Kite Studio',
+          minKiteVersion: '0.1.128',
+          category: 'anime',
+          tags: ['anime'],
+          frameWidth: 48,
+          frameHeight: 48,
+          frames: 8,
+          fps: 8,
+          archetypes: { ...BUILT_IN_CANINE_ARCHETYPE_META },
+          sprites: {
+            coordinator: makeStates('coordinator'),
+            alpha: makeStates('alpha'),
+            tracker: makeStates('tracker'),
+            hunter: makeStates('hunter'),
+            sentinel: makeStates('sentinel'),
+            arctic: makeStates('arctic'),
+            watcher: makeStates('watcher'),
+          },
+          preview: { previewImage: 'preview.png', swatches: ['#f59e0b'] },
+        },
+      );
+      writeStoredPackPixelPreset('anime-legends');
+    });
+    const emblem = container.querySelector('.argos-emblem');
+    expect(emblem).toHaveAttribute('data-pack-preset', 'anime-legends');
+    expect(emblem).toHaveAttribute('data-pack-engine', 'v2-sculpted');
+    const charEl = container.querySelector('[data-testid="pixelfx-char-v2-coordinator"]');
+    expect(charEl).toHaveAttribute('data-char-preset', 'anime-legends');
+    expect(charEl?.querySelector('img')?.getAttribute('src')).toContain(
+      'anime-legends/sprites/coordinator-working.png',
+    );
+    expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).not.toBeNull();
+    clearInstalledCharacterPacksForTest();
   });
 });

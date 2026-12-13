@@ -20,6 +20,34 @@ import {
   writeThemeCustomizations,
   type ConcreteBackdropPresetId,
 } from '../../lib/themeCustomizations';
+import {
+  clearInstalledWallpapersForTest,
+  registerInstalledWallpaperRuntime,
+} from '../../lib/theme/wallpaperRegistry';
+import type { InstalledWallpaperDto } from '../../lib/ipc/wallpaperCatalog';
+
+function makeInstalledWallpaperDto(id: string): InstalledWallpaperDto {
+  return {
+    id,
+    name: id,
+    version: '1.0.0',
+    description: `${id} test wallpaper`,
+    author: 'Kite Studio',
+    minKiteVersion: '0.1.128',
+    category: 'atmospheric',
+    tone: 'dark',
+    tags: ['test'],
+    image: 'wallpaper.jpg',
+    previewImage: 'preview.jpg',
+    width: 1920,
+    height: 1080,
+    previewGradient: 'linear-gradient(135deg, #0b1020 0%, #1e293b 100%)',
+    swatches: ['#0b1020', '#1e293b'],
+    diskSizeBytes: 120_000,
+    sha256: 'a'.repeat(64),
+    installedAtMs: 1700000000,
+  };
+}
 
 vi.mock('../views/chat/useChatSession', () => ({
   useChatSession: () => ({
@@ -34,10 +62,12 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     localStorage.clear();
     document.documentElement.removeAttribute('data-motion');
     clearBlurredBackdropCacheForTest();
+    clearInstalledWallpapersForTest();
   });
 
   afterEach(() => {
     clearBlurredBackdropCacheForTest();
+    clearInstalledWallpapersForTest();
     vi.restoreAllMocks();
   });
 
@@ -354,8 +384,10 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
         expect(backdrop.getAttribute('data-backdrop-preset')).toBe(preset);
         expect(screen.getByTestId(`stage-backdrop-scene-${preset}`)).toBeTruthy();
         if (preset !== 'custom-image') {
-          const wall = screen.getByTestId(`stage-backdrop-wallpaper-${preset}`);
-          expect(wall.getAttribute('style')).toContain(`/wallpapers/${preset}.jpg`);
+          // When not yet downloaded from Marketplace, renders CSS gradient fallback on scene with zero /wallpapers/*.jpg image nodes
+          const sceneEl = screen.getByTestId(`stage-backdrop-scene-${preset}`);
+          expect(sceneEl.getAttribute('style')).toContain('gradient');
+          expect(screen.queryByTestId(`stage-backdrop-wallpaper-${preset}`)).toBeNull();
           expect(container.querySelector('.stage-backdrop__svg')).toBeNull();
         }
         const scrim = container.querySelector('.stage-backdrop__scrim') as HTMLElement | null;
@@ -507,6 +539,11 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     URL.revokeObjectURL = revokeSpy;
 
     try {
+      const lunarRuntime = registerInstalledWallpaperRuntime(makeInstalledWallpaperDto('lunar-eclipse'));
+      registerInstalledWallpaperRuntime(makeInstalledWallpaperDto('aurora-mesh'));
+      registerInstalledWallpaperRuntime(makeInstalledWallpaperDto('alpine-dusk'));
+      registerInstalledWallpaperRuntime(makeInstalledWallpaperDto('tokyo-rain'));
+
       const rasterizer = vi.fn(async (url: string, blur: number) => {
         return `blob:preblurred-${encodeURIComponent(url)}-${blur}`;
       });
@@ -565,7 +602,7 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
       });
       expect(revokeSpy).toHaveBeenCalledTimes(1);
       expect(revokeSpy).toHaveBeenCalledWith(
-        'blob:preblurred-%2Fwallpapers%2Flunar-eclipse.jpg-5'
+        `blob:preblurred-${encodeURIComponent(lunarRuntime.imageUrl)}-5`
       );
 
       // Re-rendering cached 'aurora-mesh|5' hits cache without re-invoking rasterizer

@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "id": "pocket-monsters",
+  "name": "Pocket Monsters",
+  "version": "1.0.0",
+  "description": "7 iconic elemental pocket monsters sculpted in 48x48 animated PixelFX.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "monsters",
+  "tags": [
+    "pokemon",
+    "monsters",
+    "retro",
+    "48px"
+  ],
+  "frameWidth": 48,
+  "frameHeight": 48,
+  "frames": 8,
+  "fps": 8,
+  "archetypes": {
+    "coordinator": {
+      "label": "Pikachu",
+      "subtitle": "Electric · Volt Spark"
+    },
+    "alpha": {
+      "label": "Charizard",
+      "subtitle": "Fire · Flame Wing"
+    },
+    "tracker": {
+      "label": "Squirtle",
+      "subtitle": "Water · Shell Dash"
+    },
+    "hunter": {
+      "label": "Gengar",
+      "subtitle": "Ghost · Shadow Grin"
+    },
+    "sentinel": {
+      "label": "Bulbasaur",
+      "subtitle": "Grass · Vine Guard"
+    },
+    "arctic": {
+      "label": "Mewtwo",
+      "subtitle": "Psychic · Psystrike"
+    },
+    "watcher": {
+      "label": "Umbreon",
+      "subtitle": "Dark · Moonlight Rings"
+    }
+  },
+  "sprites": {
+    "coordinator": {
+      "working": "sprites/coordinator-working.png",
+      "waiting": "sprites/coordinator-waiting.png",
+      "needs_you": "sprites/coordinator-needs_you.png",
+      "done": "sprites/coordinator-done.png",
+      "issue": "sprites/coordinator-issue.png",
+      "retired": "sprites/coordinator-retired.png"
+    },
+    "alpha": {
+      "working": "sprites/alpha-working.png",
+      "waiting": "sprites/alpha-waiting.png",
+      "needs_you": "sprites/alpha-needs_you.png",
+      "done": "sprites/alpha-done.png",
+      "issue": "sprites/alpha-issue.png",
+      "retired": "sprites/alpha-retired.png"
+    },
+    "tracker": {
+      "working": "sprites/tracker-working.png",
+      "waiting": "sprites/tracker-waiting.png",
+      "needs_you": "sprites/tracker-needs_you.png",
+      "done": "sprites/tracker-done.png",
+      "issue": "sprites/tracker-issue.png",
+      "retired": "sprites/tracker-retired.png"
+    },
+    "hunter": {
+      "working": "sprites/hunter-working.png",
+      "waiting": "sprites/hunter-waiting.png",
+      "needs_you": "sprites/hunter-needs_you.png",
+      "done": "sprites/hunter-done.png",
+      "issue": "sprites/hunter-issue.png",
+      "retired": "sprites/hunter-retired.png"
+    },
+    "sentinel": {
+      "working": "sprites/sentinel-working.png",
+      "waiting": "sprites/sentinel-waiting.png",
+      "needs_you": "sprites/sentinel-needs_you.png",
+      "done": "sprites/sentinel-done.png",
+      "issue": "sprites/sentinel-issue.png",
+      "retired": "sprites/sentinel-retired.png"
+    },
+    "arctic": {
+      "working": "sprites/arctic-working.png",
+      "waiting": "sprites/arctic-waiting.png",
+      "needs_you": "sprites/arctic-needs_you.png",
+      "done": "sprites/arctic-done.png",
+      "issue": "sprites/arctic-issue.png",
+      "retired": "sprites/arctic-retired.png"
+    },
+    "watcher": {
+      "working": "sprites/watcher-working.png",
+      "waiting": "sprites/watcher-waiting.png",
+      "needs_you": "sprites/watcher-needs_you.png",
+      "done": "sprites/watcher-done.png",
+      "issue": "sprites/watcher-issue.png",
+      "retired": "sprites/watcher-retired.png"
+    }
+  },
+  "preview": {
+    "previewImage": "preview.png",
+    "swatches": [
+      "#facc15",
+      "#f97316",
+      "#38bdf8",
+      "#a855f7"
+    ]
+  }
+}

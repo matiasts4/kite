@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, RefreshCw, Search, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, FolderUp, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { DEFAULT_KITE_TEMPLATE } from '../../../lib/templates/templateSchema';
 import { filterLegacyV1InstalledLayouts } from '../../../lib/templates/legacyPacks';
 import {
@@ -8,6 +8,13 @@ import {
   type OpenMarketplaceDetail,
 } from '../../../lib/marketplaceNav';
 import type { ModCategory } from '../../../lib/mods/modTypes';
+import type { CharacterPackCategory } from '../../../lib/ipc/characterPackCatalog';
+import type { WallpaperCategory } from '../../../lib/ipc/wallpaperCatalog';
+import { isTauriEnvironment } from '../../../lib/ipc/core';
+import { BUILT_IN_CANINE_ARCHETYPE_META } from '../../../lib/pack/characterPackRegistry';
+import { applyBackdropPresetGlobally } from '../../../lib/theme/wallpaperRegistry';
+import { readThemeCustomizations, type BackdropPresetId } from '../../../lib/themeCustomizations';
+import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
 import { useMessages } from '../../../lib/i18n';
 import {
@@ -25,10 +32,62 @@ import { ModsPillarView } from '../settings/ModGalleryCards';
 import { matchesModFilters, type ModCategoryFilter, type ModRegionFilter } from '../settings/ModGalleryToolbar';
 import { useGalleryMarketplaceState } from './useGalleryMarketplaceState';
 import { MarketplaceLayoutTile, MarketplaceModTile } from './MarketplaceVisualCard';
+import { MarketplaceCharacterTile } from './MarketplaceCharacterTile';
+import { MarketplaceWallpaperTile } from './MarketplaceWallpaperTile';
 import './marketplace-view.css';
 
 type LayoutTagFilter = 'all' | 'board' | 'code' | 'review' | 'focus' | 'swarm';
+type CharacterCategoryFilter = 'all' | CharacterPackCategory;
+type WallpaperCategoryFilter = 'all' | WallpaperCategory;
 type SortOrder = 'featured' | 'name' | 'size';
+
+const WALLPAPER_CATEGORY_FILTERS: ReadonlyArray<{
+  id: WallpaperCategoryFilter;
+  labelKey: BrowserMarketplacePanelsMessageKey;
+}> = [
+  { id: 'all', labelKey: 'mktFilterWallCatAll' },
+  { id: 'atmospheric', labelKey: 'mktFilterWallCatAtmospheric' },
+  { id: 'cosmos', labelKey: 'mktFilterWallCatCosmos' },
+  { id: 'nature', labelKey: 'mktFilterWallCatNature' },
+  { id: 'pack', labelKey: 'mktFilterWallCatPack' },
+  { id: 'light', labelKey: 'mktFilterWallCatLight' },
+];
+
+const CHARACTER_CATEGORY_FILTERS: ReadonlyArray<{
+  id: CharacterCategoryFilter;
+  labelKey: BrowserMarketplacePanelsMessageKey;
+}> = [
+  { id: 'all', labelKey: 'mktFilterCharCatAll' },
+  { id: 'anime', labelKey: 'mktFilterCharCatAnime' },
+  { id: 'monsters', labelKey: 'mktFilterCharCatMonsters' },
+  { id: 'pets', labelKey: 'mktFilterCharCatPets' },
+  { id: 'scifi', labelKey: 'mktFilterCharCatScifi' },
+  { id: 'figurines', labelKey: 'mktFilterCharCatFigurines' },
+  { id: 'fantasy', labelKey: 'mktFilterCharCatFantasy' },
+];
+
+const BUILT_IN_CHARACTER_CARDS = [
+  {
+    id: 'pack',
+    name: 'The Pack',
+    author: 'Kite Studio',
+    description: '7 sculpted 3/4 canine guardians across all Kite archetypes.',
+    category: 'pets' as CharacterPackCategory,
+    frameWidth: 48,
+    frameHeight: 48,
+    archetypes: BUILT_IN_CANINE_ARCHETYPE_META,
+  },
+  {
+    id: 'prowl',
+    name: 'Pack · Side Prowl',
+    author: 'Kite Studio',
+    description: '7 animated 4-legged side-prowl canine guardians.',
+    category: 'pets' as CharacterPackCategory,
+    frameWidth: 64,
+    frameHeight: 48,
+    archetypes: BUILT_IN_CANINE_ARCHETYPE_META,
+  },
+] as const;
 
 const LAYOUT_FILTERS: ReadonlyArray<{
   id: LayoutTagFilter;
@@ -103,7 +162,26 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
   const [layoutFilter, setLayoutFilter] = useState<LayoutTagFilter>('all');
   const [modCategoryFilter, setModCategoryFilter] = useState<ModCategoryFilter>('all');
   const [modRegionFilter, setModRegionFilter] = useState<ModRegionFilter>('all');
+  const [charCategoryFilter, setCharCategoryFilter] = useState<CharacterCategoryFilter>('all');
+  const [sideloadCharPath, setSideloadCharPath] = useState('');
+  const [wallCategoryFilter, setWallCategoryFilter] = useState<WallpaperCategoryFilter>('all');
+  const [sideloadWallPath, setSideloadWallPath] = useState('');
+  const [activeBackdropPreset, setActiveBackdropPreset] = useState<BackdropPresetId>(
+    () => readThemeCustomizations().backdrop.preset,
+  );
+  const [activePixelPreset, setActivePixelPreset] = usePackPixelPreset();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncBackdrop = () => setActiveBackdropPreset(readThemeCustomizations().backdrop.preset);
+    window.addEventListener('kite:theme-changed', syncBackdrop);
+    window.addEventListener('storage', syncBackdrop);
+    return () => {
+      window.removeEventListener('kite:theme-changed', syncBackdrop);
+      window.removeEventListener('storage', syncBackdrop);
+    };
+  }, []);
 
   const applyHint = (hint: OpenMarketplaceDetail | null) => {
     if (!hint) return;
@@ -278,12 +356,105 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
     [filteredGalleryMods]
   );
 
+  const installedCharacterIdSet = useMemo(
+    () => new Set(state.installedCharacterRuntimes.map((r) => r.dto.id)),
+    [state.installedCharacterRuntimes]
+  );
+
+  const filteredGalleryCharacters = useMemo(() => {
+    const builtins = BUILT_IN_CHARACTER_CARDS.filter((card) => {
+      if (charCategoryFilter !== 'all' && card.category !== charCategoryFilter) return false;
+      if (!normalizedQuery) return true;
+      const hay = `${card.name} ${card.id} ${card.description} canine wolf pack`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    }).map((card) => ({
+      kind: 'builtin' as const,
+      ...card,
+      installed: true,
+      updateAvailable: false,
+      sizeBytes: 0,
+      previewImageUrl: null as string | null,
+      previewImageSha256: null as string | null,
+      catalogEntry: null,
+    }));
+
+    const catalogItems = (state.characterCatalog?.entries ?? [])
+      .filter((entry) => {
+        if (charCategoryFilter !== 'all' && entry.category !== charCategoryFilter) return false;
+        if (!normalizedQuery) return true;
+        const archText = Object.values(entry.archetypes)
+          .map((a) => `${a.label} ${a.subtitle}`)
+          .join(' ');
+        const hay = `${entry.name} ${entry.id} ${entry.description} ${entry.tags.join(' ')} ${archText}`.toLowerCase();
+        return hay.includes(normalizedQuery);
+      })
+      .map((entry) => ({
+        kind: 'catalog' as const,
+        id: entry.id,
+        name: entry.name,
+        author: entry.author || 'Kite Studio',
+        description: entry.description,
+        category: entry.category,
+        frameWidth: entry.frameWidth,
+        frameHeight: entry.frameHeight,
+        archetypes: entry.archetypes,
+        installed: entry.installed || installedCharacterIdSet.has(entry.id),
+        updateAvailable: entry.updateAvailable,
+        sizeBytes: entry.downloadSizeBytes || 0,
+        previewImageUrl: entry.previewImageUrl ?? null,
+        previewImageSha256: entry.previewImageSha256 ?? null,
+        catalogEntry: entry,
+      }));
+
+    const merged = [...builtins, ...catalogItems];
+    if (sortOrder === 'name') return merged.sort((a, b) => a.name.localeCompare(b.name));
+    if (sortOrder === 'size') return merged.sort((a, b) => a.sizeBytes - b.sizeBytes);
+    return merged;
+  }, [state.characterCatalog, installedCharacterIdSet, charCategoryFilter, normalizedQuery, sortOrder]);
+
+  const installedWallpaperIdSet = useMemo(
+    () => new Set(state.installedWallpaperRuntimes.map((r) => r.dto.id)),
+    [state.installedWallpaperRuntimes]
+  );
+
+  const filteredGalleryWallpapers = useMemo(() => {
+    const items = (state.wallpaperCatalog?.entries ?? [])
+      .filter((entry) => {
+        if (wallCategoryFilter !== 'all' && entry.category !== wallCategoryFilter) return false;
+        if (!normalizedQuery) return true;
+        const hay =
+          `${entry.name} ${entry.id} ${entry.description} ${entry.tags.join(' ')} ${entry.category} ${entry.tone}`.toLowerCase();
+        return hay.includes(normalizedQuery);
+      })
+      .map((entry) => ({
+        entry,
+        installed: entry.installed || installedWallpaperIdSet.has(entry.id),
+      }));
+    if (sortOrder === 'name') return items.sort((a, b) => a.entry.name.localeCompare(b.entry.name));
+    if (sortOrder === 'size') {
+      return items.sort(
+        (a, b) => (a.entry.downloadSizeBytes || 0) - (b.entry.downloadSizeBytes || 0),
+      );
+    }
+    return items;
+  }, [state.wallpaperCatalog, installedWallpaperIdSet, wallCategoryFilter, normalizedQuery, sortOrder]);
+
   const layoutCount = (state.layoutCatalog?.entries.length ?? 0) + 1;
   const installedLayoutCount = state.installedLayouts.length + 1;
   const modCount = officialBuiltInMods.length + (state.modCatalog?.entries.length ?? 0);
   const installedModCount = state.availableMods.length;
+  const characterCount = BUILT_IN_CHARACTER_CARDS.length + (state.characterCatalog?.entries.length ?? 0);
+  const installedCharacterCount = BUILT_IN_CHARACTER_CARDS.length + state.installedCharacterRuntimes.length;
+  const wallpaperCount = state.wallpaperCatalog?.entries.length ?? 0;
+  const installedWallpaperCount = state.installedWallpaperRuntimes.length;
   const footprintBytes =
-    state.pillar === 'layouts' ? state.totalInstalledLayoutBytes : state.totalInstalledModBytes;
+    state.pillar === 'layouts'
+      ? state.totalInstalledLayoutBytes
+      : state.pillar === 'characters'
+        ? state.totalInstalledCharacterBytes
+        : state.pillar === 'wallpapers'
+          ? state.totalInstalledWallpaperBytes
+          : state.totalInstalledModBytes;
 
   const quickPreviewActiveIndex = useMemo(() => {
     if (!state.quickPreview || state.quickPreviewItems.length === 0) return 0;
@@ -304,7 +475,27 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
   const isLoading =
     state.pillar === 'layouts'
       ? state.layoutCatalogLoading || state.installedLayoutsLoading
-      : state.modCatalogLoading || state.installedModsLoading;
+      : state.pillar === 'characters'
+        ? state.characterCatalogLoading || state.installedCharactersLoading
+        : state.pillar === 'wallpapers'
+          ? state.wallpaperCatalogLoading || state.installedWallpapersLoading
+          : state.modCatalogLoading || state.installedModsLoading;
+
+  const handleSideloadLocalCharacterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = sideloadCharPath.trim();
+    if (!trimmed || !isTauriEnvironment()) return;
+    await state.handleSideloadCharacterPack(trimmed);
+    setSideloadCharPath('');
+  };
+
+  const handleSideloadLocalWallpaperSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = sideloadWallPath.trim();
+    if (!trimmed || !isTauriEnvironment()) return;
+    await state.handleSideloadWallpaper(trimmed);
+    setSideloadWallPath('');
+  };
 
   return (
     <section
@@ -336,7 +527,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               <p className="mkt-hero__tagline">
                 {state.pillar === 'layouts'
                   ? t('mktHeroTaglineLayouts')
-                  : t('mktHeroTaglineMods')}
+                  : state.pillar === 'characters'
+                    ? t('mktHeroTaglineCharacters')
+                    : state.pillar === 'wallpapers'
+                      ? t('mktHeroTaglineWallpapers')
+                      : t('mktHeroTaglineMods')}
               </p>
             </div>
 
@@ -344,7 +539,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               <p className="mkt-hero__copy">
                 {state.pillar === 'layouts'
                   ? t('mktHeroCopyLayouts')
-                  : t('mktHeroCopyMods')}
+                  : state.pillar === 'characters'
+                    ? t('mktHeroCopyCharacters')
+                    : state.pillar === 'wallpapers'
+                      ? t('mktHeroCopyWallpapers')
+                      : t('mktHeroCopyMods')}
               </p>
               <div className="mkt-hero__actions">
                 <button
@@ -391,6 +590,34 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               <span>{t('mktTabMods')}</span>
               <span className="mkt-tab-count">{modCount}</span>
             </button>
+            <button
+              aria-selected={state.pillar === 'characters'}
+              className={`mkt-pillar-tab${state.pillar === 'characters' ? ' mkt-pillar-tab--active' : ''}`}
+              data-testid="marketplace-pillar-characters"
+              onClick={() => {
+                state.setPillar('characters');
+                setQuery('');
+              }}
+              role="tab"
+              type="button"
+            >
+              <span>{t('mktTabCharacters')}</span>
+              <span className="mkt-tab-count">{characterCount}</span>
+            </button>
+            <button
+              aria-selected={state.pillar === 'wallpapers'}
+              className={`mkt-pillar-tab${state.pillar === 'wallpapers' ? ' mkt-pillar-tab--active' : ''}`}
+              data-testid="marketplace-pillar-wallpapers"
+              onClick={() => {
+                state.setPillar('wallpapers');
+                setQuery('');
+              }}
+              role="tab"
+              type="button"
+            >
+              <span>{t('mktTabWallpapers')}</span>
+              <span className="mkt-tab-count">{wallpaperCount}</span>
+            </button>
           </div>
 
           {/* Tier 2: Source Sub-tabs + Search + Sort */}
@@ -406,7 +633,13 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               >
                 <span>{t('mktSubTabExplore')}</span>
                 <span className="mkt-tab-count">
-                  {state.pillar === 'layouts' ? layoutCount : modCount}
+                  {state.pillar === 'layouts'
+                    ? layoutCount
+                    : state.pillar === 'characters'
+                      ? characterCount
+                      : state.pillar === 'wallpapers'
+                        ? wallpaperCount
+                        : modCount}
                 </span>
               </button>
               <button
@@ -419,7 +652,13 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               >
                 <span>{t('mktSubTabInstalled')}</span>
                 <span className="mkt-tab-count">
-                  {state.pillar === 'layouts' ? installedLayoutCount : installedModCount}
+                  {state.pillar === 'layouts'
+                    ? installedLayoutCount
+                    : state.pillar === 'characters'
+                      ? installedCharacterCount
+                      : state.pillar === 'wallpapers'
+                        ? installedWallpaperCount
+                        : installedModCount}
                 </span>
               </button>
             </div>
@@ -433,7 +672,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     aria-label={
                       state.pillar === 'layouts'
                         ? t('mktSearchLayoutsAria')
-                        : t('mktSearchModsAria')
+                        : state.pillar === 'characters'
+                          ? t('mktSearchCharactersAria')
+                          : state.pillar === 'wallpapers'
+                            ? t('mktSearchWallpapersAria')
+                            : t('mktSearchModsAria')
                     }
                     className="mkt-search__input"
                     data-testid="marketplace-search-input"
@@ -441,7 +684,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     placeholder={
                       state.pillar === 'layouts'
                         ? t('mktSearchLayoutsPlaceholder')
-                        : t('mktSearchModsPlaceholder')
+                        : state.pillar === 'characters'
+                          ? t('mktSearchCharactersPlaceholder')
+                          : state.pillar === 'wallpapers'
+                            ? t('mktSearchWallpapersPlaceholder')
+                            : t('mktSearchModsPlaceholder')
                     }
                     type="search"
                     value={query}
@@ -531,6 +778,40 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {state.subTab === 'gallery' && state.pillar === 'characters' && (
+            <div className="mkt-filter-bar" role="group" aria-label={t('mktFilterCharCatAria')}>
+              {CHARACTER_CATEGORY_FILTERS.map((chip) => (
+                <button
+                  key={chip.id}
+                  aria-pressed={charCategoryFilter === chip.id}
+                  className={`mkt-chip${charCategoryFilter === chip.id ? ' mkt-chip--active' : ''}`}
+                  data-testid={`marketplace-char-cat-${chip.id}`}
+                  onClick={() => setCharCategoryFilter(chip.id)}
+                  type="button"
+                >
+                  {t(chip.labelKey)}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {state.subTab === 'gallery' && state.pillar === 'wallpapers' && (
+            <div className="mkt-filter-bar" role="group" aria-label={t('mktFilterWallCatAria')}>
+              {WALLPAPER_CATEGORY_FILTERS.map((chip) => (
+                <button
+                  key={chip.id}
+                  aria-pressed={wallCategoryFilter === chip.id}
+                  className={`mkt-chip${wallCategoryFilter === chip.id ? ' mkt-chip--active' : ''}`}
+                  data-testid={`marketplace-wall-cat-${chip.id}`}
+                  onClick={() => setWallCategoryFilter(chip.id)}
+                  type="button"
+                >
+                  {t(chip.labelKey)}
+                </button>
+              ))}
             </div>
           )}
 
@@ -799,6 +1080,265 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   >
                     {t('commonResetFilters')}
                   </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {state.pillar === 'characters' && state.subTab === 'gallery' && (
+            <div className="mkt-grid" data-testid="marketplace-characters-grid">
+              {filteredGalleryCharacters.map((item) => (
+                <MarketplaceCharacterTile
+                  key={item.id}
+                  archetypes={item.archetypes}
+                  author={item.author}
+                  builtIn={item.kind === 'builtin'}
+                  busy={state.busyPackId === item.id}
+                  category={item.category}
+                  description={item.description}
+                  frameHeight={item.frameHeight}
+                  frameWidth={item.frameWidth}
+                  id={item.id}
+                  installed={item.installed}
+                  isActive={activePixelPreset === item.id}
+                  name={item.name}
+                  onApply={() => setActivePixelPreset(item.id)}
+                  onInstall={
+                    item.catalogEntry
+                      ? () => void state.handleInstallCharacterPack(item.catalogEntry!, true)
+                      : undefined
+                  }
+                  onUninstall={
+                    item.kind === 'catalog'
+                      ? () => void state.handleUninstallCharacterPack(item.id)
+                      : undefined
+                  }
+                  previewImageSha256={item.previewImageSha256}
+                  previewImageUrl={item.previewImageUrl}
+                  sizeBytes={item.sizeBytes}
+                  updateAvailable={item.updateAvailable}
+                />
+              ))}
+
+              {filteredGalleryCharacters.length === 0 && (
+                <div className="mkt-empty">
+                  <Sparkles aria-hidden="true" size={18} />
+                  <p>{t('mktEmptyCharacters')}</p>
+                  <button
+                    className="secondary-button"
+                    onClick={() => {
+                      setQuery('');
+                      setCharCategoryFilter('all');
+                    }}
+                    type="button"
+                  >
+                    {t('commonResetFilters')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {state.pillar === 'characters' && state.subTab === 'installed' && (
+            <div className="mkt-installed-wrap">
+              <form
+                className="mkt-char-sideload-bar"
+                onSubmit={(e) => void handleSideloadLocalCharacterSubmit(e)}
+              >
+                <span className="mkt-char-sideload-bar__hint">{t('mktCharSideloadHint')}</span>
+                <div className="mkt-char-sideload-bar__controls">
+                  <input
+                    type="text"
+                    className="ui-field mkt-char-sideload-bar__input"
+                    data-testid="marketplace-char-sideload-input"
+                    placeholder="C:\path\to\my-character-pack"
+                    value={sideloadCharPath}
+                    onChange={(e) => setSideloadCharPath(e.target.value)}
+                    disabled={state.busyPackId !== null || !isTauriEnvironment()}
+                  />
+                  <button
+                    type="submit"
+                    className="secondary-button mkt-char-btn"
+                    data-testid="marketplace-char-sideload-btn"
+                    disabled={
+                      state.busyPackId !== null ||
+                      !isTauriEnvironment() ||
+                      sideloadCharPath.trim().length === 0
+                    }
+                  >
+                    <FolderUp aria-hidden="true" size={13} />
+                    <span>{t('mktCharSideloadBtn')}</span>
+                  </button>
+                </div>
+              </form>
+              <div className="mkt-grid" data-testid="marketplace-installed-characters-grid">
+                {BUILT_IN_CHARACTER_CARDS.map((card) => (
+                  <MarketplaceCharacterTile
+                    key={card.id}
+                    archetypes={card.archetypes}
+                    author={card.author}
+                    builtIn
+                    category={card.category}
+                    description={card.description}
+                    frameHeight={card.frameHeight}
+                    frameWidth={card.frameWidth}
+                    id={card.id}
+                    installed
+                    isActive={activePixelPreset === card.id}
+                    name={card.name}
+                    onApply={() => setActivePixelPreset(card.id)}
+                  />
+                ))}
+                {state.installedCharacterRuntimes.map((runtime) => {
+                  const catEntry = state.characterCatalogById.get(runtime.dto.id);
+                  return (
+                    <MarketplaceCharacterTile
+                      key={runtime.dto.id}
+                      archetypes={runtime.dto.archetypes}
+                      author={runtime.dto.author}
+                      busy={state.busyPackId === runtime.dto.id}
+                      category={runtime.dto.category}
+                      description={runtime.dto.description}
+                      frameHeight={runtime.dto.frameHeight}
+                      frameWidth={runtime.dto.frameWidth}
+                      id={runtime.dto.id}
+                      installed
+                      isActive={activePixelPreset === runtime.dto.id}
+                      name={runtime.dto.name}
+                      onApply={() => setActivePixelPreset(runtime.dto.id)}
+                      onInstall={
+                        catEntry && catEntry.updateAvailable
+                          ? () => void state.handleInstallCharacterPack(catEntry, false)
+                          : undefined
+                      }
+                      onUninstall={() => void state.handleUninstallCharacterPack(runtime.dto.id)}
+                      previewImageSha256={catEntry?.previewImageSha256 ?? null}
+                      previewImageUrl={catEntry?.previewImageUrl ?? null}
+                      sizeBytes={runtime.dto.diskSizeBytes}
+                      updateAvailable={Boolean(catEntry?.updateAvailable)}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {state.pillar === 'wallpapers' && state.subTab === 'gallery' && (
+            <div className="mkt-grid" data-testid="marketplace-wallpapers-grid">
+              {filteredGalleryWallpapers.map(({ entry, installed }) => (
+                <MarketplaceWallpaperTile
+                  key={entry.id}
+                  author={entry.author || 'Kite Studio'}
+                  busy={state.busyPackId === entry.id}
+                  category={entry.category}
+                  description={entry.description}
+                  height={entry.height}
+                  id={entry.id}
+                  installed={installed}
+                  isActive={activeBackdropPreset === entry.id}
+                  name={entry.name}
+                  onApply={() => applyBackdropPresetGlobally(entry.id)}
+                  onInstall={() => void state.handleInstallWallpaper(entry, true)}
+                  onUninstall={() => void state.handleUninstallWallpaper(entry.id)}
+                  previewGradient={entry.previewGradient}
+                  previewImageSha256={entry.previewImageSha256 ?? null}
+                  previewImageUrl={entry.previewImageUrl ?? null}
+                  sizeBytes={entry.downloadSizeBytes || 0}
+                  tone={entry.tone}
+                  updateAvailable={entry.updateAvailable}
+                  width={entry.width}
+                />
+              ))}
+
+              {filteredGalleryWallpapers.length === 0 && (
+                <div className="mkt-empty">
+                  <Sparkles aria-hidden="true" size={18} />
+                  <p>{t('mktEmptyWallpapers')}</p>
+                  <button
+                    className="secondary-button"
+                    onClick={() => {
+                      setQuery('');
+                      setWallCategoryFilter('all');
+                    }}
+                    type="button"
+                  >
+                    {t('commonResetFilters')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {state.pillar === 'wallpapers' && state.subTab === 'installed' && (
+            <div className="mkt-installed-wrap">
+              <form
+                className="mkt-char-sideload-bar"
+                onSubmit={(e) => void handleSideloadLocalWallpaperSubmit(e)}
+              >
+                <span className="mkt-char-sideload-bar__hint">{t('mktWallSideloadHint')}</span>
+                <div className="mkt-char-sideload-bar__controls">
+                  <input
+                    type="text"
+                    className="ui-field mkt-char-sideload-bar__input"
+                    data-testid="marketplace-wall-sideload-input"
+                    placeholder="C:\path\to\my-wallpaper"
+                    value={sideloadWallPath}
+                    onChange={(e) => setSideloadWallPath(e.target.value)}
+                    disabled={state.busyPackId !== null || !isTauriEnvironment()}
+                  />
+                  <button
+                    type="submit"
+                    className="secondary-button mkt-char-btn"
+                    data-testid="marketplace-wall-sideload-btn"
+                    disabled={
+                      state.busyPackId !== null ||
+                      !isTauriEnvironment() ||
+                      sideloadWallPath.trim().length === 0
+                    }
+                  >
+                    <FolderUp aria-hidden="true" size={13} />
+                    <span>{t('mktWallSideloadBtn')}</span>
+                  </button>
+                </div>
+              </form>
+              {state.installedWallpaperRuntimes.length === 0 ? (
+                <div className="mkt-empty">
+                  <Sparkles aria-hidden="true" size={18} />
+                  <p>{t('mktWallEmptyInstalled')}</p>
+                </div>
+              ) : (
+                <div className="mkt-grid" data-testid="marketplace-installed-wallpapers-grid">
+                  {state.installedWallpaperRuntimes.map((runtime) => {
+                    const catEntry = state.wallpaperCatalogById.get(runtime.dto.id);
+                    return (
+                      <MarketplaceWallpaperTile
+                        key={runtime.dto.id}
+                        author={runtime.dto.author}
+                        busy={state.busyPackId === runtime.dto.id}
+                        category={runtime.dto.category}
+                        description={runtime.dto.description}
+                        height={runtime.dto.height}
+                        id={runtime.dto.id}
+                        installed
+                        isActive={activeBackdropPreset === runtime.dto.id}
+                        name={runtime.dto.name}
+                        onApply={() => applyBackdropPresetGlobally(runtime.dto.id)}
+                        onInstall={
+                          catEntry && catEntry.updateAvailable
+                            ? () => void state.handleInstallWallpaper(catEntry, false)
+                            : undefined
+                        }
+                        onUninstall={() => void state.handleUninstallWallpaper(runtime.dto.id)}
+                        previewGradient={runtime.dto.previewGradient}
+                        previewImageSha256={catEntry?.previewImageSha256 ?? null}
+                        previewImageUrl={catEntry?.previewImageUrl ?? null}
+                        sizeBytes={runtime.dto.diskSizeBytes}
+                        tone={runtime.dto.tone}
+                        updateAvailable={Boolean(catEntry?.updateAvailable)}
+                        width={runtime.dto.width}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>

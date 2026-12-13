@@ -12,10 +12,15 @@ import {
   type KitePixelFxId,
 } from '../../../../lib/pixelfx/kitePixelFxManifest.generated';
 import { KITE_CHARACTERS_V2_TOTAL_BYTES } from '../../../../lib/pixelfx/kiteCharactersManifest.generated';
+import { KITE_PROWL_V3_TOTAL_BYTES } from '../../../../lib/pixelfx/kiteProwlManifest.generated';
 import {
-  PACK_PIXEL_PRESETS,
-  type PackPixelArchetype,
-  type PackPixelPreset,
+  getCharacterPackArchetypeMeta,
+  useAvailableCharacterPresets,
+  useInstalledCharacterPacks,
+} from '../../../../lib/pack/characterPackRegistry';
+import type {
+  PackPixelArchetype,
+  PackPixelPreset,
 } from '../../../../lib/pack/packPixelPack';
 import type { PackPixelState } from '../../../../lib/packCharacters';
 import { CompareScene, SceneButton, type CompareView } from '../../frame';
@@ -44,21 +49,24 @@ const PACK_ROSTER: readonly {
   role: string;
   defaultState: PackPixelState;
 }[] = [
-  { archetype: 'coordinator', name: 'Coordinator', role: 'Lead · Cape + Crown', defaultState: 'working' },
-  { archetype: 'tracker', name: 'Tracker', role: 'Recon · Visor + Antenna', defaultState: 'working' },
-  { archetype: 'hunter', name: 'Hunter', role: 'Striker · Forge Armor', defaultState: 'needs_you' },
-  { archetype: 'sentinel', name: 'Sentinel', role: 'Aegis · Hex Shield', defaultState: 'done' },
-  { archetype: 'arctic', name: 'Scout', role: 'Arctic · Wind Scarf', defaultState: 'issue' },
-  { archetype: 'watcher', name: 'Watcher', role: 'Hood · Radar Orb', defaultState: 'waiting' },
+  { archetype: 'coordinator', name: 'Coordinator', role: 'Argos · Obsidian & Gold', defaultState: 'working' },
+  { archetype: 'alpha', name: 'Alpha', role: 'Timber Wolf · Amber Gaze', defaultState: 'working' },
+  { archetype: 'tracker', name: 'Tracker', role: 'Sighthound · Cyan Optics', defaultState: 'working' },
+  { archetype: 'hunter', name: 'Hunter', role: 'Doberman · Violet Focus', defaultState: 'needs_you' },
+  { archetype: 'sentinel', name: 'Sentinel', role: 'Belgian Shepherd · Emerald', defaultState: 'done' },
+  { archetype: 'arctic', name: 'Scout', role: 'Arctic Wolf · Frost Blue', defaultState: 'issue' },
+  { archetype: 'watcher', name: 'Watcher', role: 'Nocturnal Wolf · Moonlit', defaultState: 'waiting' },
 ];
 
-const PIXEL_PRESET_LABELS: Record<PackPixelPreset, string> = {
-  pack: 'Wolves (24px)',
-  prowl: 'Prowl',
-  kittens: 'Kittens',
-  owls: 'Owls',
-  bots: 'Bots',
-};
+const CORE_PACK_ROWS: readonly {
+  preset: PackPixelPreset;
+  label: string;
+  fps: number;
+  bytes: number;
+}[] = [
+  { preset: 'pack', label: 'chars/* (42 The Pack V4 48×48)', fps: 8, bytes: KITE_CHARACTERS_V2_TOTAL_BYTES },
+  { preset: 'prowl', label: 'prowl/* (42 Side Prowl V4 64×48)', fps: 10, bytes: KITE_PROWL_V3_TOTAL_BYTES },
+];
 
 const BUDGET_MODES: { id: PixelFxBudgetMode; label: string; fpsLabel: string }[] = [
   { id: 'balanced', label: 'Balanced (12fps)', fpsLabel: '12 fps FX · 8 fps Char · 0 rAF' },
@@ -79,10 +87,25 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
   const [packReplayKey, setPackReplayKey] = useState(0);
 
   const [stressCount, setStressCount] = useState<1 | 6 | 12>(6);
+  const availablePresets = useAvailableCharacterPresets({
+    pack: 'The Pack',
+    prowl: 'Side Prowl',
+  });
+  const installedPacks = useInstalledCharacterPacks();
+  const bakedPackRows = [
+    ...CORE_PACK_ROWS,
+    ...installedPacks.map((item) => ({
+      preset: item.dto.id,
+      label: `${item.dto.id}/* (42 ${item.dto.name} ${item.dto.frameWidth}×${item.dto.frameHeight})`,
+      fps: item.dto.fps,
+      bytes: item.dto.diskSizeBytes,
+    })),
+  ];
 
   const fxKb = (KITE_PIXELFX_TOTAL_BYTES / 1024).toFixed(1);
-  const charsKb = (KITE_CHARACTERS_V2_TOTAL_BYTES / 1024).toFixed(1);
-  const grandTotalKb = ((KITE_PIXELFX_TOTAL_BYTES + KITE_CHARACTERS_V2_TOTAL_BYTES) / 1024).toFixed(1);
+  const coreCharsBytes = CORE_PACK_ROWS.reduce((sum, row) => sum + row.bytes, 0);
+  const allCharsKb = (coreCharsBytes / 1024).toFixed(1);
+  const grandTotalKb = ((KITE_PIXELFX_TOTAL_BYTES + coreCharsBytes) / 1024).toFixed(1);
   const manifestList = Object.values(KITE_PIXELFX_MANIFEST);
 
   return (
@@ -138,38 +161,23 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
               </div>
 
               <div className="p12-controls-bar">
-                <span className="p12-label">Character Rig</span>
+                <span className="p12-label">Engine</span>
                 <div className="p12-seg-group" role="group" aria-label="Character engine">
                   <button
                     type="button"
                     className={`p12-seg-btn${characterEngine === 'v2-sculpted' ? ' p12-seg-btn--active' : ''}`}
                     onClick={() => setCharacterEngine('v2-sculpted')}
                   >
-                    Pack V2 (40×40 3/4 ★)
+                    PixelFX V3 (8 Packs ★)
                   </button>
                   <button
                     type="button"
                     className={`p12-seg-btn${characterEngine === 'legacy-24px' ? ' p12-seg-btn--active' : ''}`}
                     onClick={() => setCharacterEngine('legacy-24px')}
                   >
-                    Legacy 24px Packs
+                    Legacy 24px SVG
                   </button>
                 </div>
-
-                {characterEngine === 'legacy-24px' && (
-                  <div className="p12-seg-group" role="group" aria-label="Character pack preset">
-                    {PACK_PIXEL_PRESETS.map((presetId) => (
-                      <button
-                        key={presetId}
-                        type="button"
-                        className={`p12-seg-btn${pixelPreset === presetId ? ' p12-seg-btn--active' : ''}`}
-                        onClick={() => setPixelPreset(presetId)}
-                      >
-                        {PIXEL_PRESET_LABELS[presetId] ?? presetId}
-                      </button>
-                    ))}
-                  </div>
-                )}
 
                 <SceneButton
                   mode="animate"
@@ -178,6 +186,23 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
                 >
                   Trigger Pixel Burst
                 </SceneButton>
+              </div>
+
+              <div className="p12-controls-bar">
+                <span className="p12-label">Pack</span>
+                <div className="p12-seg-group" role="group" aria-label="Character pack preset">
+                  {availablePresets.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`p12-preset-${item.id}`}
+                      className={`p12-seg-btn${pixelPreset === item.id ? ' p12-seg-btn--active' : ''}`}
+                      onClick={() => setPixelPreset(item.id)}
+                    >
+                      {item.name}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="p12-argos-stage-wrap">
@@ -222,7 +247,7 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
         }}
         meta={{
           kite: 'flat 24x24 symmetric boxes',
-          animate: '6 unique silhouettes · 50.5 KB total',
+          animate: `8 packs · 336 strips · ${allCharsKb} KB`,
         }}
       >
         {(mode) =>
@@ -303,6 +328,7 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
               <div className="p12-pack-grid">
                 {PACK_ROSTER.map((member) => {
                   const state = packStateMode === 'mixed' ? member.defaultState : packStateMode;
+                  const meta = getCharacterPackArchetypeMeta(pixelPreset, member.archetype);
                   return (
                     <div key={`pxfx-${member.archetype}`} className="p12-pack-cell">
                       <PixelFxPackStage
@@ -310,15 +336,15 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
                         state={state}
                         characterEngine={characterEngine}
                         preset={pixelPreset}
-                        size={104}
+                        size={112}
                         budgetMode={budgetMode}
                         overrideFxId={packOverrideFx}
                         replayKey={packReplayKey}
-                        label={`${member.name} — ${state}`}
+                        label={`${meta.label} — ${state}`}
                       />
-                      <span className="p12-pack-cell__name">{member.name}</span>
+                      <span className="p12-pack-cell__name">{meta.label}</span>
                       <span className="p12-pack-cell__state">
-                        {member.role} · {packOverrideFx ? packOverrideFx : state}
+                        {meta.subtitle} · {packOverrideFx ? packOverrideFx : state}
                       </span>
                     </div>
                   );
@@ -332,9 +358,9 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
       {/* 12.3 Consumption & Performance Equilibrium */}
       <CompareScene
         index="12.3"
-        title="Consumption & Performance Equilibrium — Pack V2 (50.5 KB) + PixelFX (139.1 KB)"
-        target="scripts/pixelfx/bake-kite-characters.mjs & bake-kite-pixelfx.mjs"
-        note="Verify combined CPU/RAM budget across all 36 animated 40×40 character strips + all 9 depth-layered PixelFX under 1, 6, or 12 simultaneous Swarm characters."
+        title={`Consumption & Performance Equilibrium — 8 Packs (${allCharsKb} KB) + PixelFX (${fxKb} KB)`}
+        target="scripts/pixelfx/bake-kite-*.mjs"
+        note="Verify combined CPU/RAM budget across all 336 animated character strips (8 packs x 7 breeds x 6 states) + all 9 depth-layered PixelFX under 1, 6, or 12 simultaneous Swarm characters."
         view={view}
         labels={{
           kite: 'Naive Live JS Canvas Sim',
@@ -405,8 +431,8 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
                   <span>Pure GPU transform steps()</span>
                 </div>
                 <div className="p12-metric-card">
-                  <strong>{charsKb} KB + {fxKb} KB</strong>
-                  <span>36 char strips + 9 back/front FX</span>
+                  <strong>{allCharsKb} + {fxKb} KB</strong>
+                  <span>336 Strips (8 Packs) + 9 FX</span>
                 </div>
                 <div className="p12-metric-card">
                   <strong>{BUDGET_MODES.find((b) => b.id === budgetMode)?.fpsLabel}</strong>
@@ -442,13 +468,15 @@ export const PixelFxShowcaseSection: React.FC<{ view: CompareView }> = ({ view }
                   </tr>
                 </thead>
                 <tbody>
-                  <tr>
-                    <td>chars/* (36 Pack V2 40×40 strips)</td>
-                    <td>8f ea</td>
-                    <td>8 fps</td>
-                    <td>loop</td>
-                    <td>{charsKb} KB</td>
-                  </tr>
+                  {bakedPackRows.map((row) => (
+                    <tr key={row.preset}>
+                      <td>{row.label}</td>
+                      <td>8f ea</td>
+                      <td>{row.fps} fps</td>
+                      <td>loop</td>
+                      <td>{(row.bytes / 1024).toFixed(1)} KB</td>
+                    </tr>
+                  ))}
                   {manifestList.map((entry) => (
                     <tr key={entry.id}>
                       <td>{entry.id}</td>

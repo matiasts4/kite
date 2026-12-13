@@ -55,7 +55,9 @@
 }
 
 .lsc-middle--split-left,
-.lsc-middle--split-right {
+.lsc-middle--split-right,
+.lsc-middle--zen-rail,
+.lsc-middle--plans-split {
   flex-direction: row;
 }
 
@@ -87,11 +89,22 @@
 
 .lsc-companion--left,
 .lsc-companion--right {
-  flex: 0 0 var(--lsc-companion-pct, 50%);
+  flex: 0 0 var(--lsc-companion-pct, 48%);
   max-width: 66%;
 }
 
+.lsc-companion--zen-rail {
+  flex: 0 0 auto;
+}
+
+.lsc-companion--plans-nav {
+  flex: 0 0 var(--lsc-plans-nav-px, 248px);
+  min-width: 200px;
+  max-width: 360px;
+}
+
 .lsc-workspace-slot {
+  position: relative;
   flex: 1 1 0%;
   display: flex;
   flex-direction: column;
@@ -101,13 +114,13 @@
 }
 
 .lsc-workspace-slot--framed {
-  padding: 6px 10px 8px;
-  gap: 6px;
+  padding: 0;
+  gap: 0;
 }
 
 .lsc-workspace-slot--framed > .lsc-workspace-slot__body {
-  border: 1px solid var(--shell-seam, var(--block-stroke));
-  border-radius: var(--card-radius, 12px);
+  border: 0;
+  border-radius: 0;
   background: var(--pane);
   overflow: hidden;
 }
@@ -349,9 +362,40 @@
   color: var(--text-primary);
 }
 
+.lsc-icon-btn--active {
+  background: var(--selected-fill);
+  color: var(--text-primary);
+}
+
 .lsc-icon-btn:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.lsc-floating-spec-btn {
+  position: absolute;
+  bottom: 14px;
+  right: 16px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border: 1px solid var(--block-stroke);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--pane) 92%, var(--bg));
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.lsc-floating-spec-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--block-stroke));
 }
 
 .lsc-search {
@@ -389,6 +433,16 @@
   border-radius: var(--control-radius, 8px);
   background: color-mix(in srgb, var(--surface, var(--pane)) 75%, transparent);
   gap: 2px;
+}
+
+.lsc-seg--full {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+
+.lsc-seg--full .lsc-seg__btn {
+  justify-content: center;
 }
 
 .lsc-seg__btn {

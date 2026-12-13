@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "pack-moon-ridge",
+  "name": "Pack Moon",
+  "version": "1.0.0",
+  "description": "Silver full moon over boreal ridges and dark pines with a distant watcher silhouette.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "pack",
+  "tone": "dark",
+  "tags": ["pack", "moon", "boreal", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1376,
+  "height": 768,
+  "previewGradient": "radial-gradient(circle at 52% 28%, #cbd5e1 0%, #1e293b 46%, #070a12 100%)",
+  "swatches": ["#cbd5e1", "#1e293b", "#070a12"]
+}

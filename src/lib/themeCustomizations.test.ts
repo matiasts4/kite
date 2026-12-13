@@ -19,6 +19,9 @@ import {
   getActivePaletteForState,
   resolveEffectiveBackdropPreset,
   resolveEffectiveHeroFigure,
+  registerDynamicBackdropPresetId,
+  unregisterDynamicBackdropPresetId,
+  isValidBackdropPresetId,
   sanitizeThemeCustomizations,
   readThemeCustomizations,
   writeThemeCustomizations,
@@ -119,22 +122,22 @@ describe('themeCustomizations engine', () => {
       'Nieve de Alba',
       'Imagen personalizada',
     ]);
-    expect(Object.keys(BACKDROP_WALLPAPER_URLS)).toEqual([
-      'aurora-mesh',
-      'alpine-dusk',
-      'solar-horizon',
-      'event-horizon',
-      'lunar-eclipse',
-      'astral-nebula',
-      'tokyo-rain',
-      'misty-forest',
-      'cloud-sea',
-      'pack-moon-ridge',
-      'pack-mist-trail',
-      'pack-boreal-summit',
-      'pack-twilight-steppe',
-      'pack-frost-dawn',
-    ]);
+    // Full-res wallpapers are downloaded on demand via the Marketplace (zero pre-bundled /wallpapers/* URLs)
+    expect(BACKDROP_WALLPAPER_URLS).toEqual({});
+
+    // Dynamic third-party wallpaper slugs register cleanly and reject reserved/traversal IDs
+    registerDynamicBackdropPresetId('custom-sideload-sky');
+    expect(isValidBackdropPresetId('custom-sideload-sky')).toBe(true);
+    expect(
+      sanitizeThemeCustomizations({ backdrop: { preset: 'custom-sideload-sky' } }).backdrop.preset
+    ).toBe('custom-sideload-sky');
+    unregisterDynamicBackdropPresetId('custom-sideload-sky');
+    expect(isValidBackdropPresetId('custom-sideload-sky')).toBe(false);
+
+    registerDynamicBackdropPresetId('../escape');
+    registerDynamicBackdropPresetId('default');
+    expect(isValidBackdropPresetId('../escape')).toBe(false);
+    expect(isValidBackdropPresetId('default')).toBe(false);
     expect(HERO_FIGURE_OPTIONS.map((f) => ({ id: f.id, label: f.label, family: f.family }))).toEqual([
       { id: 'theme-default', label: 'Predeterminado del tema', family: 'default' },
       { id: 'argos-presence', label: 'Argos', family: 'companion' },

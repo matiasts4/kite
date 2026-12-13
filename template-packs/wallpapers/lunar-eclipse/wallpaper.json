@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "lunar-eclipse",
+  "name": "Moonlight",
+  "version": "1.0.0",
+  "description": "Luminous full moon through night clouds over an open ocean horizon.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "cosmos",
+  "tone": "dark",
+  "tags": ["moon", "cosmos", "ocean", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1920,
+  "height": 1072,
+  "previewGradient": "radial-gradient(circle at 50% 30%, #bae6fd 0%, #334155 44%, #090d16 100%)",
+  "swatches": ["#bae6fd", "#334155", "#090d16"]
+}

@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "id": "threads",
   "name": "Threads Inbox",
-  "version": "3.0.0",
-  "description": "Bandeja de triaje calma con Needs you, Snooze, Settle y Undo a la izquierda, hilo despejado al centro y revisión de Diffs/Files bajo demanda.",
+  "version": "3.1.0",
+  "description": "Calm side-by-side triage inbox with Needs you, Snooze, Settle, and Undo on the left, flush live thread on the right, and a slim utility strip for Diffs, Files, and Terminal.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["threads", "inbox", "triage", "calm", "live-workspace"],
@@ -24,7 +24,7 @@
       "topBand": "threads-header",
       "bottomBand": "none",
       "workspaceCompanion": "none",
-      "frameWorkspace": true,
+      "frameWorkspace": false,
       "recommendedMods": ["approvals-triage", "git-worktree-pulse"],
       "accent": "#60a5fa",
       "surface": "#0b0d12",
@@ -69,10 +69,10 @@
     },
     "shellComposition": {
       "topBand": "threads-header",
-      "topBandHeightPx": 40,
+      "topBandHeightPx": 36,
       "bottomBand": "none",
       "workspaceCompanion": "none",
-      "frameWorkspace": true
+      "frameWorkspace": false
     },
     "recommendedMods": ["approvals-triage", "git-worktree-pulse"],
     "defaultDockPanels": ["diffs", "files", "agents"]
@@ -80,17 +80,17 @@
   "options": [
     {
       "id": "review-panel",
-      "label": "Panel de revisión",
+      "label": "Review dock",
       "kind": "choice",
       "defaultValue": "on-demand",
       "choices": [
-        { "value": "on-demand", "label": "Bajo demanda", "patch": { "dockVisibility": "hidden" } },
-        { "value": "open", "label": "Abierto", "patch": { "dockVisibility": "visible" } }
+        { "value": "on-demand", "label": "On Demand", "patch": { "dockVisibility": "hidden" } },
+        { "value": "open", "label": "Open", "patch": { "dockVisibility": "visible" } }
       ]
     },
     {
       "id": "sidebar-mode",
-      "label": "Barra lateral",
+      "label": "Left sidebar",
       "kind": "choice",
       "defaultValue": "triage-inbox",
       "choices": [

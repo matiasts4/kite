@@ -109,6 +109,13 @@
   user-select: none;
 }
 
+.pack-avatar__v2-crop--prowl {
+  width: 100%;
+  height: 75%;
+  transform: scale(1.06);
+  transform-origin: 50% 52%;
+}
+
 .pack-avatar__v2-strip {
   display: block;
   width: calc(var(--px-frames, 8) * 100%);

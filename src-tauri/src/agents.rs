@@ -1493,6 +1493,9 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
     let name = req.and_then(|r| r.get("name")).and_then(|v| v.as_str()).unwrap_or("");
     let brief = req.and_then(|r| r.get("brief")).or_else(|| req.and_then(|r| r.get("purpose"))).and_then(|v| v.as_str()).unwrap_or("");
     let new_engine = req.and_then(|r| r.get("engine")).and_then(|v| v.as_str());
+    let has_avatar_key = req
+        .and_then(|r| r.as_object())
+        .is_some_and(|o| o.contains_key("avatar"));
     let avatar = req.and_then(|r| r.get("avatar")).and_then(|v| if v.is_null() { None } else if v.is_string() { v.as_str().map(|s| s.to_string()) } else { Some(v.to_string()) });
     let memory_budget = req.and_then(|r| r.get("memoryBudget")).and_then(|v| v.as_i64());
     let reflection_mode = req.and_then(|r| r.get("reflectionMode")).and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -1593,7 +1596,7 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
                 agent.default_provider_options = vec![];
             }
         }
-        if avatar.is_some() {
+        if has_avatar_key {
             agent.avatar = avatar;
         }
         if let Some(mb) = memory_budget {
@@ -3938,6 +3941,45 @@ mod tests {
         assert!(opts.iter().any(|o| o.get("id").and_then(Value::as_str) == Some("effort") && o.get("value").and_then(Value::as_str) == Some("high")));
 
         // Clean up from in-memory roster
+        let mut items = agents().lock().unwrap();
+        items.retain(|a| a.id != id);
+    }
+
+    #[test]
+    fn update_agent_profile_persists_character_avatar_and_resets_on_null() {
+        let created = create_agent(Some(json!({
+            "name": "Character Avatar Agent",
+            "engine": "claude-code",
+            "purpose": "Verify character avatar update and reset"
+        })));
+        let id = created.get("id").and_then(Value::as_str).unwrap().to_string();
+
+        let char_json = r#"{"form":"squircle","swatch":0,"eyes":"oval","kind":"character","character":{"packId":"anime-legends","archetype":"coordinator"}}"#;
+        let updated = update_agent_profile(Some(json!({
+            "agentId": id,
+            "name": "Character Avatar Agent",
+            "brief": "Verify character avatar update and reset",
+            "avatar": char_json
+        })));
+        assert_eq!(updated.get("avatar").and_then(Value::as_str), Some(char_json));
+
+        // Omitting `avatar` preserves the stored character avatar
+        let partial = update_agent_profile(Some(json!({
+            "agentId": id,
+            "name": "Character Avatar Agent Renamed",
+            "brief": "Verify character avatar update and reset"
+        })));
+        assert_eq!(partial.get("avatar").and_then(Value::as_str), Some(char_json));
+
+        // Passing explicit `"avatar": null` clears the stored avatar cleanly
+        let reset = update_agent_profile(Some(json!({
+            "agentId": id,
+            "name": "Character Avatar Agent Renamed",
+            "brief": "Verify character avatar update and reset",
+            "avatar": Value::Null
+        })));
+        assert!(reset.get("avatar").is_none_or(Value::is_null));
+
         let mut items = agents().lock().unwrap();
         items.retain(|a| a.id != id);
     }

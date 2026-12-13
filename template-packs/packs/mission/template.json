@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "id": "mission",
   "name": "Mission Control",
-  "version": "3.0.0",
-  "description": "Ventana táctica de operaciones: reloj T+ y telemetría arriba, feed vivo de tu agente o swarm en el centro y matriz de agentes debajo.",
+  "version": "3.1.0",
+  "description": "Tactical operations cockpit: compact T+ telemetry strip on top, full-height live command feed on the left, and scrollable Operations Agent Array on the right.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["mission", "telemetry", "swarm", "live-workspace", "operations"],
@@ -21,9 +21,9 @@
       "sideDockSplit": false,
       "bottomDrawerVisibility": "closed",
       "topBand": "mission-header",
-      "bottomBand": "mission-array",
-      "workspaceCompanion": "none",
-      "frameWorkspace": true,
+      "bottomBand": "none",
+      "workspaceCompanion": "mission-array-right",
+      "frameWorkspace": false,
       "recommendedMods": ["swarm-mini-tree", "session-radar"],
       "accent": "#34d399",
       "surface": "#060d0a",
@@ -65,34 +65,34 @@
     },
     "shellComposition": {
       "topBand": "mission-header",
-      "topBandHeightPx": 74,
-      "bottomBand": "mission-array",
-      "bottomBandHeightPx": 176,
-      "workspaceCompanion": "none",
-      "frameWorkspace": true
+      "topBandHeightPx": 36,
+      "bottomBand": "none",
+      "workspaceCompanion": "mission-array-right",
+      "companionRatioPct": 34,
+      "frameWorkspace": false
     },
     "recommendedMods": ["swarm-mini-tree", "session-radar"],
     "defaultDockPanels": ["agents", "diffs", "show"]
   },
   "options": [
     {
-      "id": "feeds",
-      "label": "Feeds centrales",
+      "id": "feed-mode",
+      "label": "Command feed",
       "kind": "choice",
       "defaultValue": "single",
       "choices": [
-        { "value": "single", "label": "Feed único", "patch": { "stageArrangement": "single" } },
+        { "value": "single", "label": "Single Feed", "patch": { "stageArrangement": "single" } },
         { "value": "split", "label": "Dual Feed (Swarm)", "patch": { "stageArrangement": "split-pair" } }
       ]
     },
     {
       "id": "array-density",
-      "label": "Matriz inferior",
+      "label": "Operations array",
       "kind": "choice",
-      "defaultValue": "cards",
+      "defaultValue": "detailed",
       "choices": [
-        { "value": "cards", "label": "Tarjetas", "patch": {} },
-        { "value": "compact", "label": "Compacta", "patch": {} }
+        { "value": "detailed", "label": "Detailed Cards", "patch": {} },
+        { "value": "compact", "label": "Compact", "patch": {} }
       ]
     }
   ],

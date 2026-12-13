@@ -516,8 +516,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "board",
       "name": "Agent Board",
-      "version": "3.0.0",
-      "description": "Tablero Kanban vivo de 4 columnas arriba (Needs you, Working, Done, Idle) con tu conversación o terminal activo siempre visible abajo.",
+      "version": "3.1.0",
+      "description": "Full-height side-by-side Agent Board on the left (Needs you, Working, Done, Idle) with your live conversation or terminal flush on the right.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -529,13 +529,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/board.json",
-      "downloadSizeBytes": 3935,
-      "sha256": "5a70f505af651dcff9edecd36833995d3cfbe4915a2dbb19ffe1f0a465002b09",
+      "downloadSizeBytes": 3880,
+      "sha256": "c727ec2f3bdf2381c39d247cf991a67ecb0f8433e50b0422b57b57e1f99cdc72",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/board.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/board.webp"
       },
-      "previewImageSha256": "af2629657049b6c04fb20a72e9c1eeebc10b5c673cd71f684846b8d1b66464d9",
+      "previewImageSha256": "5dc2628ab9f0b1cd0e92bf59e398fe261d566923d743ce8202491b2d1f147af1",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -548,10 +548,10 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "sidebarMode": "hidden",
         "sideDockSplit": false,
         "bottomDrawerVisibility": "closed",
-        "topBand": "agent-board",
+        "topBand": "none",
         "bottomBand": "none",
-        "workspaceCompanion": "none",
-        "frameWorkspace": true,
+        "workspaceCompanion": "agent-board-left",
+        "frameWorkspace": false,
         "recommendedMods": [
           "approvals-triage",
           "agent-trail"
@@ -580,8 +580,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "mission",
       "name": "Mission Control",
-      "version": "3.0.0",
-      "description": "Ventana táctica de operaciones: reloj T+ y telemetría arriba, feed vivo de tu agente o swarm en el centro y matriz de agentes debajo.",
+      "version": "3.1.0",
+      "description": "Tactical operations cockpit: compact T+ telemetry strip on top, full-height live command feed on the left, and scrollable Operations Agent Array on the right.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -593,13 +593,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/mission.json",
-      "downloadSizeBytes": 3833,
-      "sha256": "15503b643100c4c9bf79b5128f335ab7cf612886bf483ce36f4fe0fad5e38dc3",
+      "downloadSizeBytes": 3881,
+      "sha256": "12b23d7a422f745383b42ae297ae5fda48982123713d64798d4bac015e1e8046",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/mission.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/mission.webp"
       },
-      "previewImageSha256": "7903ae4c00c09591b291830e877e5ec1df003094eae439dd282796ff693af1d6",
+      "previewImageSha256": "599d133b03b6348b7f5b8e8f16aa2271fd4c7bf6f392ce95316816f97a312609",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -613,9 +613,9 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "sideDockSplit": false,
         "bottomDrawerVisibility": "closed",
         "topBand": "mission-header",
-        "bottomBand": "mission-array",
-        "workspaceCompanion": "none",
-        "frameWorkspace": true,
+        "bottomBand": "none",
+        "workspaceCompanion": "mission-array-right",
+        "frameWorkspace": false,
         "recommendedMods": [
           "swarm-mini-tree",
           "session-radar"
@@ -644,8 +644,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "plans",
       "name": "Plans & Execution",
-      "version": "3.0.0",
-      "description": "Planificación y ejecución en una ventana: tablero compacto de specs y tareas arriba, tu hilo vivo abajo a la izquierda y la spec en vivo a la derecha.",
+      "version": "3.1.0",
+      "description": "Three-column planning and execution workspace: vertical Plans & Specs navigator on the left, full-height live thread in the center, and collapsible Spec Preview on the right.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -657,13 +657,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/plans.json",
-      "downloadSizeBytes": 4191,
-      "sha256": "ac263f1c0acd6a88f4c7b831ea852968654612aa67421c87c2c368359d3d0151",
+      "downloadSizeBytes": 3705,
+      "sha256": "36c24c7ee7d4fb284c487f9439da52e06dfc2a2d9217c2622976b3c54885b0da",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp"
       },
-      "previewImageSha256": "a063e5051f4529467e63bff4bbff69a8678765f3ede1bc00941a79d3c370cbaa",
+      "previewImageSha256": "a73c9b634c96086c3c412f1cafe34398f98d13af74410aac6be1c03b526d72c1",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -676,10 +676,10 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "sidebarMode": "hidden",
         "sideDockSplit": false,
         "bottomDrawerVisibility": "closed",
-        "topBand": "plans-strip",
+        "topBand": "none",
         "bottomBand": "none",
-        "workspaceCompanion": "spec-preview-right",
-        "frameWorkspace": true,
+        "workspaceCompanion": "plans-split",
+        "frameWorkspace": false,
         "recommendedMods": [
           "git-worktree-pulse",
           "quality-gate-pulse"
@@ -708,8 +708,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "review",
       "name": "Review Split",
-      "version": "3.0.0",
-      "description": "Revisión lado a lado sin esconder tu conversación: lista de cambios y diff amplio a la izquierda con tu agente vivo a la derecha para pedir ajustes al instante.",
+      "version": "3.1.0",
+      "description": "Side-by-side diff review beside your live agent: collapsible changed-files drawer and unified or split diffs on the left, live thread flush on the right.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -721,13 +721,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/review.json",
-      "downloadSizeBytes": 3994,
-      "sha256": "5698f5e1af4cf3dfc9afdea1dbdaf67122c07988e8ac4f8d468b4da7f6c991ee",
+      "downloadSizeBytes": 3777,
+      "sha256": "c078dadde121e49222da329b3f080dafe16b38a9ecc3cdfdbb2c545e4a598291",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/review.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/review.webp"
       },
-      "previewImageSha256": "d80990b5e4ff83b343775154bf71fbffdc16e2124091dccc7ee2a91c414b1d84",
+      "previewImageSha256": "71b0051627b5dc93d5055f2a23f03ffd38c9c3a3b095ce8a84bf5c9fc83dfde2",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -773,8 +773,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "threads",
       "name": "Threads Inbox",
-      "version": "3.0.0",
-      "description": "Bandeja de triaje calma con Needs you, Snooze, Settle y Undo a la izquierda, hilo despejado al centro y revisión de Diffs/Files bajo demanda.",
+      "version": "3.1.0",
+      "description": "Calm side-by-side triage inbox with Needs you, Snooze, Settle, and Undo on the left, flush live thread on the right, and a slim utility strip for Diffs, Files, and Terminal.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -786,13 +786,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/threads.json",
-      "downloadSizeBytes": 4073,
-      "sha256": "51737530bec1614d9b3c218a0fb5319e39eb23dbdbcd30d0401185a371a0392e",
+      "downloadSizeBytes": 4092,
+      "sha256": "454e89cfac233a0cf87af20d297446e8f0f757822b7c40492aa97b068507fc79",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp"
       },
-      "previewImageSha256": "4013952903f3c2e52fcaa8ac92a25b06d07b8dc0554539b1beadbbb2b6b0bd74",
+      "previewImageSha256": "708a6e202278b4734126825275964e2e6dc6c8750112a92bf8b055cf3d4284cc",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -809,7 +809,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "topBand": "threads-header",
         "bottomBand": "none",
         "workspaceCompanion": "none",
-        "frameWorkspace": true,
+        "frameWorkspace": false,
         "recommendedMods": [
           "approvals-triage",
           "git-worktree-pulse"
@@ -837,8 +837,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "workbench",
       "name": "Code Workbench",
-      "version": "3.0.0",
-      "description": "Entorno IDE limpio: explorador de archivos a la izquierda, visor interactivo de código y diffs arriba, tu agente o terminal vivo debajo y barra IDE.",
+      "version": "3.1.0",
+      "description": "Side-by-side IDE workflow: Files Explorer on the left, full-height interactive Code & Diff viewer in the center, live agent or terminal on the right, and a neutral status strip.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -850,14 +850,14 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/workbench.json",
-      "downloadSizeBytes": 4353,
-      "sha256": "a0e469630acb58adde343dfaef09e960f81a24464ca80bad061c35052edfa223",
+      "downloadSizeBytes": 4375,
+      "sha256": "5980bb36ac73b1fe78ec86c9ef814fe16c5e14d39cf7e898c079ee077a3c77d6",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
         "code": "https://templates.kitecode.dev/v1/previews/layouts/workbench--code.webp"
       },
-      "previewImageSha256": "db233fc43f651e88dd63e9eae4f2e82ccf6075ae62f21f98f02e52826cf70024",
+      "previewImageSha256": "b72c8caa3cfdb514934ba7f21926e543b19f646698a9caa9fa9304a50622196b",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -872,7 +872,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "bottomDrawerVisibility": "closed",
         "topBand": "none",
         "bottomBand": "ide-status-strip",
-        "workspaceCompanion": "code-editor-top",
+        "workspaceCompanion": "code-editor-left",
         "frameWorkspace": false,
         "recommendedMods": [
           "scripts-runner",
@@ -903,8 +903,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "zen",
       "name": "Zen Focus",
-      "version": "3.0.0",
-      "description": "Un solo agente a la vez, centrado y sin distracciones: barra mínima superior con salto rápido a bloqueados y tira inferior de puntos para cambiar de hilo.",
+      "version": "3.1.0",
+      "description": "Distraction-free single-agent focus: whisper-quiet vertical dot rail on the far left and a full-height centered conversation with zero top or bottom bars.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -916,13 +916,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/zen.json",
-      "downloadSizeBytes": 3895,
-      "sha256": "cbe55d7fa03b545345519de0449966f29667d1ac8b8b57206665c17d1469a7fb",
+      "downloadSizeBytes": 3727,
+      "sha256": "8ba18c6647da3630beffcd3401a4f9f56a4aecfeb6ca43856c9ae70aaf0c8a9f",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp"
       },
-      "previewImageSha256": "ff50862a2b027d6c2d38591776c9f3db88cd6c7ffe427ce95edbacbec2da73e3",
+      "previewImageSha256": "dba0ebb2c9f4c8eb81ceecb5f049e7f2b3c4c6a3326c8333204d1f9af36a44ae",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -935,10 +935,10 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "sidebarMode": "hidden",
         "sideDockSplit": false,
         "bottomDrawerVisibility": "closed",
-        "topBand": "zen-bar",
-        "bottomBand": "zen-dots",
-        "workspaceCompanion": "none",
-        "frameWorkspace": true,
+        "topBand": "none",
+        "bottomBand": "none",
+        "workspaceCompanion": "zen-rail-left",
+        "frameWorkspace": false,
         "recommendedMods": [
           "focus-timer",
           "context-cost-meter"
@@ -989,6 +989,7 @@ pub(crate) fn find_bundled_dist_file_in_exe_dir(exe_dir: &Path, filename: &str) 
         exe_dir.join("template-packs").join("dist"),
         exe_dir.join("resources").join("template-packs").join("dist"),
         exe_dir.join("_up_").join("template-packs").join("dist"),
+        exe_dir.join("feed").join("marketplace"),
     ] {
         let candidate = root.join(rel_path);
         if candidate.is_file() {

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "astral-nebula",
+  "name": "Astral Nebula",
+  "version": "1.0.0",
+  "description": "Sapphire, emerald, and amethyst cosmic clouds among star clusters.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "cosmos",
+  "tone": "dark",
+  "tags": ["nebula", "cosmos", "stars", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1376,
+  "height": 768,
+  "previewGradient": "radial-gradient(circle at 52% 45%, #2dd4bf 0%, #6366f1 42%, #070b16 100%)",
+  "swatches": ["#2dd4bf", "#6366f1", "#070b16"]
+}

@@ -3,7 +3,7 @@
    100% semantic design tokens, zero hardcoded hex colors.
    ========================================================================== */
 
-/* --- 1. Workbench Top Code/Diff Companion (`workbench`) --- */
+/* --- 1. Workbench Side / Top Code & Diff Companion (`workbench`) --- */
 .lsc-editor {
   display: flex;
   flex-direction: column;
@@ -11,6 +11,10 @@
   min-height: 0;
   background: var(--pane);
   border-bottom: 1px solid var(--shell-seam, var(--separator));
+}
+
+.lsc-editor--side {
+  border-bottom: 0;
 }
 
 .lsc-editor--collapsed {
@@ -22,11 +26,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: var(--vl-control-md, 32px);
-  min-height: var(--vl-control-md, 32px);
+  height: 36px;
+  min-height: 36px;
   padding: 0 8px;
-  border-bottom: 1px solid var(--separator);
-  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 88%, transparent);
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--sidebar-fill, var(--pane));
   flex: 0 0 auto;
 }
 
@@ -155,6 +159,22 @@
   text-align: center;
 }
 
+.lsc-editor--side .lsc-code-lines {
+  font-size: var(--text-caption, 11.5px);
+  line-height: 1.5;
+}
+
+.lsc-editor--side .lsc-code-line,
+.lsc-editor--side .lsc-diff-line {
+  gap: 8px;
+  padding: 0 8px;
+}
+
+.lsc-editor--side .lsc-line-num {
+  width: 28px;
+  flex: 0 0 28px;
+}
+
 /* Shared monospace code & diff line renderer */
 .lsc-code-lines {
   display: flex;
@@ -219,10 +239,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--separator);
-  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 90%, transparent);
+  height: 40px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--sidebar-fill, var(--pane));
   flex: 0 0 auto;
+}
+
+.lsc-review--files-collapsed .lsc-review__files {
+  display: none;
+}
+
+.lsc-review--files-collapsed .lsc-review__compact-picker {
+  display: flex;
 }
 
 .lsc-review__identity,
@@ -280,7 +309,7 @@
 }
 
 .lsc-review__files {
-  flex: 0 0 184px;
+  flex: 0 0 208px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -350,11 +379,30 @@
   padding: 0;
 }
 
-.lsc-review__file-path {
+.lsc-review__file-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  line-height: 1.25;
+}
+
+.lsc-review__file-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
+  font-size: var(--text-caption, 11.5px);
+  color: var(--text-primary);
+}
+
+.lsc-review__file-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-micro, 10px);
+  color: var(--text-faint);
 }
 
 .lsc-status-tag {
@@ -462,7 +510,6 @@
   height: 100%;
   min-height: 0;
   background: var(--pane);
-  border-left: 1px solid var(--shell-seam, var(--separator));
 }
 
 .lsc-spec__head {
@@ -470,9 +517,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--separator);
-  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 90%, transparent);
+  height: 40px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--sidebar-fill, var(--pane));
   flex: 0 0 auto;
 }
 
@@ -564,4 +612,50 @@
 
 .lsc-spec__spacer {
   height: 4px;
+}
+
+.lsc-spec__task-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--bg) 52%, var(--pane));
+}
+
+.lsc-spec__task-kicker {
+  font-size: var(--text-micro, 11px);
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.lsc-spec__task-title {
+  margin: 0;
+  font-size: var(--text-body, 13.5px);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.lsc-spec__task-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.lsc-spec__task-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--text-caption, 11.5px);
+  color: var(--text-secondary);
+}
+
+.lsc-spec__task-ratio {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
 }

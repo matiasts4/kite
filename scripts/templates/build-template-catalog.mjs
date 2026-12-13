@@ -360,7 +360,12 @@ export function buildTemplateCatalog(options = {}) {
   const outPacksDir = path.join(outDir, 'packs');
   const outModsDir = path.join(outDir, 'mods');
   const outPreviewsDir = path.join(outDir, 'previews');
-  fs.rmSync(outDir, { recursive: true, force: true });
+  // Clean only layout/mod directories owned by this packager so sibling pillars
+  // (characters/, wallpapers/, and their catalogs/previews) are preserved.
+  fs.rmSync(outPacksDir, { recursive: true, force: true });
+  fs.rmSync(outModsDir, { recursive: true, force: true });
+  fs.rmSync(path.join(outPreviewsDir, 'layouts'), { recursive: true, force: true });
+  fs.rmSync(path.join(outPreviewsDir, 'mods'), { recursive: true, force: true });
   fs.mkdirSync(outPacksDir, { recursive: true });
   fs.mkdirSync(outModsDir, { recursive: true });
 

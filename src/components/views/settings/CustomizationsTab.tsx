@@ -27,10 +27,19 @@ import {
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
 import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import {
-  PACK_PIXEL_PRESETS,
   ensureAllPixelPacksLoaded,
-  type PackPixelPreset,
+  type PackPixelArchetype,
 } from '../../../lib/pack/packPixelPack';
+import {
+  getCharacterPackArchetypeMeta,
+  isInstalledCharacterPack,
+  useAvailableCharacterPresets,
+} from '../../../lib/pack/characterPackRegistry';
+import { openMarketplace } from '../../../lib/marketplaceNav';
+import {
+  resolveInstalledWallpaperUrl,
+  useInstalledWallpapers,
+} from '../../../lib/theme/wallpaperRegistry';
 import {
   PIXELFX_BUDGET_OPTIONS,
   usePixelFxBudget,
@@ -193,12 +202,14 @@ const CHARACTER_COPY_KEYS: Record<
   'argos-pack-watcher': { labelKey: 'charWatcherLabel', shortKey: 'charWatcherShort', blurbKey: 'charWatcherBlurb' },
 };
 
-const PIXEL_PRESET_LABEL_KEYS: Record<PackPixelPreset, SettingsCustomizationMessageKey> = {
-  pack: 'pixelPresetPack',
-  prowl: 'pixelPresetProwl',
-  kittens: 'pixelPresetKittens',
-  owls: 'pixelPresetOwls',
-  bots: 'pixelPresetBots',
+const HERO_ID_TO_ARCHETYPE: Record<HeroCharacterId, PackPixelArchetype> = {
+  'argos-hound-profile': 'coordinator',
+  'argos-pack-alpha': 'alpha',
+  'argos-pack-tracker': 'tracker',
+  'argos-pack-hunter': 'hunter',
+  'argos-pack-sentinel': 'sentinel',
+  'argos-pack-arctic': 'arctic',
+  'argos-pack-watcher': 'watcher',
 };
 
 const PIXELFX_BUDGET_LABEL_KEYS: Record<PixelFxBudget, SettingsCustomizationMessageKey> = {
@@ -411,6 +422,11 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
   const indicatorColor = useAgentActivityIndicatorColor();
   const [packPixelPreset, setPackPixelPreset] = usePackPixelPreset();
   const [pixelFxBudget, setPixelFxBudget] = usePixelFxBudget();
+  const installedWallpapers = useInstalledWallpapers();
+  const availableCharacterPresets = useAvailableCharacterPresets({
+    pack: t('pixelPresetPack'),
+    prowl: t('pixelPresetProwl'),
+  });
   useEffect(() => {
     void ensureAllPixelPacksLoaded();
   }, []);
@@ -860,12 +876,19 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
       {/* 3. Stage Backdrop & Atmosphere */}
       <section className="settings-group">
         <h2 className="settings-group__title">{t('backdropHeading')}</h2>
-        <div className="customizations-picker-grid">
-          {BACKDROP_PRESETS.map((preset) => {
+        <div className="customizations-picker-grid" data-testid="backdrop-picker-grid">
+          {BACKDROP_PRESETS.filter(
+            (preset) =>
+              preset.id === 'theme-default' ||
+              preset.id === 'none' ||
+              preset.id === 'custom-image',
+          ).map((preset) => {
             const active = customizations.backdrop.preset === preset.id;
             const resolvedPresetId: ConcreteBackdropPresetId =
               preset.id === 'theme-default' ? activePack.defaultBackdrop : preset.id;
-            const wallpaperUrl = BACKDROP_WALLPAPER_URLS[resolvedPresetId];
+            const wallpaperUrl =
+              resolveInstalledWallpaperUrl(resolvedPresetId) ??
+              BACKDROP_WALLPAPER_URLS[resolvedPresetId];
             const copyKeys = BACKDROP_COPY_KEYS[preset.id];
             const label = copyKeys ? t(copyKeys.labelKey) : preset.label;
             const blurb = copyKeys ? t(copyKeys.blurbKey) : preset.blurb;
@@ -874,6 +897,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                 key={preset.id}
                 aria-pressed={active}
                 className="customizations-preset-tile"
+                data-testid={`backdrop-preset-${preset.id}`}
                 onClick={() => updateBackdrop({ preset: preset.id })}
                 type="button"
               >
@@ -897,6 +921,59 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
               </button>
             );
           })}
+
+          {installedWallpapers.map((item) => {
+            const active = customizations.backdrop.preset === item.dto.id;
+            const copyKeys = BACKDROP_COPY_KEYS[item.dto.id];
+            const label = copyKeys ? t(copyKeys.labelKey) : item.dto.name;
+            const blurb = copyKeys ? t(copyKeys.blurbKey) : item.dto.description;
+            return (
+              <button
+                key={item.dto.id}
+                aria-pressed={active}
+                className="customizations-preset-tile"
+                data-testid={`backdrop-preset-${item.dto.id}`}
+                onClick={() => updateBackdrop({ preset: item.dto.id })}
+                type="button"
+              >
+                <span
+                  aria-hidden="true"
+                  className="customizations-preset-tile__swatch"
+                  style={{
+                    backgroundImage: `url("${item.previewUrl}"), ${item.dto.previewGradient}`,
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
+                  }}
+                />
+                <span className="customizations-preset-tile__copy">
+                  <span className="customizations-preset-tile__label">{label}</span>
+                  <span className="customizations-preset-tile__blurb">{blurb}</span>
+                </span>
+              </button>
+            );
+          })}
+
+          <button
+            className="customizations-preset-tile customizations-preset-tile--marketplace"
+            data-testid="customizations-browse-wallpaper-marketplace"
+            onClick={() => openMarketplace({ pillar: 'wallpapers', subTab: 'gallery' })}
+            type="button"
+          >
+            <span
+              aria-hidden="true"
+              className="customizations-preset-tile__swatch customizations-preset-tile__swatch--marketplace"
+            >
+              +
+            </span>
+            <span className="customizations-preset-tile__copy">
+              <span className="customizations-preset-tile__label">
+                {t('backdropBrowseMarketplaceLabel')}
+              </span>
+              <span className="customizations-preset-tile__blurb">
+                {t('backdropBrowseMarketplaceBlurb')}
+              </span>
+            </span>
+          </button>
         </div>
 
         <div className="ui-card">
@@ -1170,7 +1247,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   </div>
                 </div>
 
-                <div className="ui-card__row settings-row">
+                <div className="ui-card__row settings-row settings-row--stacked">
                   <div className="settings-row__copy">
                     <h3 className="settings-row__title">{t('pixelPresetTitle')}</h3>
                     <p>{t('pixelPresetDesc')}</p>
@@ -1181,18 +1258,26 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                     data-testid="customizations-pixel-preset-toggle"
                     role="group"
                   >
-                    {PACK_PIXEL_PRESETS.map((presetId) => (
+                    {availableCharacterPresets.map((item) => (
                       <button
-                        key={presetId}
-                        aria-pressed={packPixelPreset === presetId}
+                        key={item.id}
+                        aria-pressed={packPixelPreset === item.id}
                         className="customizations-lab__state-pill"
-                        data-testid={`customizations-pixel-preset-${presetId}`}
-                        onClick={() => setPackPixelPreset(presetId)}
+                        data-testid={`customizations-pixel-preset-${item.id}`}
+                        onClick={() => setPackPixelPreset(item.id)}
                         type="button"
                       >
-                        {t(PIXEL_PRESET_LABEL_KEYS[presetId])}
+                        {item.name}
                       </button>
                     ))}
+                    <button
+                      className="customizations-lab__state-pill customizations-lab__state-pill--marketplace"
+                      data-testid="customizations-browse-character-marketplace"
+                      onClick={() => openMarketplace({ pillar: 'characters', subTab: 'gallery' })}
+                      type="button"
+                    >
+                      {t('pixelPresetBrowseMarketplace')}
+                    </button>
                   </div>
                 </div>
 
@@ -1224,12 +1309,27 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
               </div>
 
               <div className="customizations-figure-grid" data-testid="figure-gallery">
-                {ARGOS_FIGURE_OPTIONS.map((variantOpt) => {
+                {ARGOS_FIGURE_OPTIONS.map((variantOpt, idx) => {
                   const active =
                     normalizedStyle !== 'none' && activeCharacterId === variantOpt.id;
                   const charKeys = CHARACTER_COPY_KEYS[variantOpt.id];
-                  const label = charKeys ? t(charKeys.labelKey) : variantOpt.label;
-                  const blurb = charKeys ? t(charKeys.blurbKey) : variantOpt.blurb;
+                  const isCustomPack = isInstalledCharacterPack(packPixelPreset);
+                  const customMeta = isCustomPack
+                    ? getCharacterPackArchetypeMeta(
+                        packPixelPreset,
+                        HERO_ID_TO_ARCHETYPE[variantOpt.id],
+                      )
+                    : null;
+                  const label = customMeta
+                    ? `${idx + 1} · ${customMeta.label}`
+                    : charKeys
+                      ? t(charKeys.labelKey)
+                      : variantOpt.label;
+                  const blurb = customMeta
+                    ? customMeta.subtitle
+                    : charKeys
+                      ? t(charKeys.blurbKey)
+                      : variantOpt.blurb;
                   return (
                     <button
                       key={variantOpt.id}

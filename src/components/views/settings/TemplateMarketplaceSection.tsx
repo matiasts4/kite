@@ -131,6 +131,8 @@ export const TemplateMarketplaceSection: React.FC = () => {
   const [subTabByPillar, setSubTabByPillar] = useState<Record<GalleryPillar, GallerySubTab>>({
     layouts: 'installed',
     mods: 'installed',
+    characters: 'installed',
+    wallpapers: 'installed',
   });
   const subTab = subTabByPillar[pillar];
 

@@ -154,4 +154,23 @@ describe('Visual Language & Settings CSS contracts', () => {
     expect(chatCoreCss).toMatch(/\.chat-thread-layout__composer[\s\S]*transition:\s*none;/);
     expect(agentSurfaceCss).toMatch(/\.chat-thread-layout__composer\s*\{[^}]*transition:\s*none;/);
   });
+
+  it('keeps main thread and workspace panes flush with zero border-radius even when wrapped by LayoutShellComposer', () => {
+    const layoutComposerCss = fs.readFileSync(
+      path.resolve('src/components/layout-composer/layout-composer.css'),
+      'utf8'
+    );
+    const shellVariantsCss = fs.readFileSync(
+      path.resolve('src/styles/shell-layout-variants.css'),
+      'utf8'
+    );
+    const indexCss = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+
+    expect(visualLanguageCss).toContain('body.kite-app .workspace-shell .main-pane .pane,');
+    expect(visualLanguageCss).toContain('body.kite-app .workspace-shell .main-pane .chat-surface,');
+    expect(visualLanguageCss).not.toContain('.workspace-shell > .main-pane');
+    expect(shellVariantsCss).not.toContain('.workspace-shell > .main-pane');
+    expect(indexCss).not.toContain('.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .main-pane');
+    expect(layoutComposerCss).toMatch(/\.lsc-workspace-slot--framed\s*>\s*\.lsc-workspace-slot__body\s*\{[^}]*border-radius:\s*0;/);
+  });
 });

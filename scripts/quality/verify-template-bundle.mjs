@@ -15,12 +15,17 @@ const FORBIDDEN_DIR_NAMES = new Set([
   'marketplace-templates',
   'mods',
   'mod-packs',
+  'wallpapers',
 ]);
 const FORBIDDEN_PACK_FILES = new Set([
   'template.json',
   'catalog.json',
   'mod.json',
   'mods-catalog.json',
+  'character-pack.json',
+  'characters-catalog.json',
+  'wallpaper.json',
+  'wallpapers-catalog.json',
 ]);
 const FORBIDDEN_PATH_FRAGMENT_RE =
   /(?:^|\/)(?:templates|template-packs|template-previews|marketplace-templates|mods|mod-packs)(?:\/|$)|template-pack|mod-pack|\.(?:template|mod)\.json$/i;
@@ -66,18 +71,30 @@ function walkFiles(dirPath, rootDir, findings, label) {
   }
 }
 
-const ALLOWED_PREVIEW_SOURCE_RE =
-  /^(?:\.\.\/)+template-packs\/(?:dist\/)?previews\/(layouts|mods)\/(?:\*|[a-z0-9][a-z0-9._-]*)\.webp$/;
-const ALLOWED_PREVIEW_TARGET_RE =
-  /^template-packs\/dist\/previews\/(layouts|mods)\/(?:[a-z0-9][a-z0-9._-]*\.webp)?$/;
+const ALLOWED_PREVIEW_RULES = [
+  {
+    sourceRe: /^(?:\.\.\/)+template-packs\/(?:dist\/)?previews\/(layouts|mods)\/(?:\*|[a-z0-9][a-z0-9._-]*)\.webp$/,
+    targetRe: /^template-packs\/dist\/previews\/(layouts|mods)\/(?:[a-z0-9][a-z0-9._-]*\.webp)?$/,
+  },
+  {
+    sourceRe: /^(?:\.\.\/)+template-packs\/(?:dist\/)?previews\/(characters)\/(?:\*|[a-z0-9][a-z0-9._-]*)\.png$/,
+    targetRe: /^template-packs\/dist\/previews\/(characters)\/(?:[a-z0-9][a-z0-9._-]*\.png)?$/,
+  },
+  {
+    sourceRe: /^(?:\.\.\/)+template-packs\/(?:dist\/)?previews\/(wallpapers)\/(?:\*|[a-z0-9][a-z0-9._-]*)\.(?:jpg|jpeg|webp)$/,
+    targetRe: /^template-packs\/dist\/previews\/(wallpapers)\/(?:[a-z0-9][a-z0-9._-]*\.(?:jpg|jpeg|webp))?$/,
+  },
+];
 
 function isAllowedPreviewResourceMapping(source, target) {
   if (typeof source !== 'string' || typeof target !== 'string') return false;
   const src = source.replace(/\\/g, '/').trim().toLowerCase();
   const dst = target.replace(/\\/g, '/').trim().toLowerCase();
-  const srcMatch = src.match(ALLOWED_PREVIEW_SOURCE_RE);
-  const dstMatch = dst.match(ALLOWED_PREVIEW_TARGET_RE);
-  return Boolean(srcMatch && dstMatch && srcMatch[1] === dstMatch[1]);
+  return ALLOWED_PREVIEW_RULES.some(({ sourceRe, targetRe }) => {
+    const srcMatch = src.match(sourceRe);
+    const dstMatch = dst.match(targetRe);
+    return Boolean(srcMatch && dstMatch && srcMatch[1] === dstMatch[1]);
+  });
 }
 
 function isForbiddenResourceString(entry) {

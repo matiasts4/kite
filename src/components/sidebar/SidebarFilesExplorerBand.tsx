@@ -43,7 +43,9 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
   const [loading, setLoading] = useState(false);
   const { t } = useMessages(sidebarNavigationMessages);
   const layoutStructure = useEffectiveLayoutStructure();
-  const hasTopCodeCompanion = layoutStructure.shellComposition?.workspaceCompanion === 'code-editor-top';
+  const hasCodeCompanion =
+    layoutStructure.shellComposition?.workspaceCompanion === 'code-editor-left' ||
+    layoutStructure.shellComposition?.workspaceCompanion === 'code-editor-top';
 
   const loadRoot = useCallback(async () => {
     if (!workspaceId || !isTauriEnvironment()) {
@@ -91,7 +93,7 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
   };
 
   const handleSelectFile = (relativePath: string) => {
-    if (hasTopCodeCompanion && typeof window !== 'undefined') {
+    if (hasCodeCompanion && typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent(OPEN_LAYOUT_FILE_EVENT, {
           detail: { relativePath, workspaceId },

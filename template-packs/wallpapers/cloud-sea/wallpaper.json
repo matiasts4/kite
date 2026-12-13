@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "cloud-sea",
+  "name": "Celestial Meadow",
+  "version": "1.0.0",
+  "description": "Sunlit green hills under a wide blue sky with bright clouds, ideal for light themes.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "light",
+  "tone": "light",
+  "tags": ["meadow", "clouds", "light", "daylight"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1920,
+  "height": 1072,
+  "previewGradient": "linear-gradient(180deg, #38bdf8 0%, #bae6fd 54%, #4ade80 100%)",
+  "swatches": ["#38bdf8", "#bae6fd", "#4ade80"]
+}

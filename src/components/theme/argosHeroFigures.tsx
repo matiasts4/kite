@@ -3,6 +3,8 @@ import type { HeroCharacterId } from '../../lib/themeCustomizations';
 import type { PackPixelState } from '../../lib/packCharacters';
 import type { PackPixelArchetype } from '../../lib/pack/packPixelPack';
 import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../ui/PackCharacterAvatar';
+import { isBakedPixelCharacterPreset } from '../pixelfx/PixelFxCharacterStage';
+import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
 import { usePixelFxBudget } from '../../lib/pixelfx/pixelFxPrefs';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
@@ -288,6 +290,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
   const { t } = useMessages(rightDockChromeMessages);
   const [pixelPreset] = usePackPixelPreset();
   const [pixelFxBudget] = usePixelFxBudget();
+  useCharacterPackRegistryVersion();
   const flags = deriveExpressionFlags(status, voiceState, reaction, mood);
   const spec = ARGOS_FIGURE_SPECS[character] ?? ARGOS_FIGURE_SPECS['argos-hound-profile'];
   const lightColor = flags.isError
@@ -304,11 +307,12 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
         : 'stage';
   const poseRigSize =
     variant === 'assistant'
-      ? 50
+      ? 56
       : variant === 'card'
-        ? 58
+        ? 72
         : 132;
-  const hasPackV2PixelFx = pixelPreset === 'pack' && pixelFxBudget !== 'off';
+  const hasPackV2PixelFx =
+    isBakedPixelCharacterPreset(pixelPreset) && pixelFxBudget !== 'off';
   const shouldAnimate =
     variant === 'hero' &&
     (hasPackV2PixelFx ||

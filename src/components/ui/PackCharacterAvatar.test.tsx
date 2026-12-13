@@ -9,14 +9,78 @@ import {
   PIXELFX_BUDGET_STORAGE_KEY,
   writeStoredPixelFxBudget,
 } from '../../lib/pixelfx/pixelFxPrefs';
+import {
+  BUILT_IN_CANINE_ARCHETYPE_META,
+  clearInstalledCharacterPacksForTest,
+  registerInstalledCharacterPackRuntime,
+} from '../../lib/pack/characterPackRegistry';
+
+function registerTestPack(id: string, name: string) {
+  const makeStates = (arch: string) => ({
+    working: `sprites/${arch}-working.png`,
+    waiting: `sprites/${arch}-waiting.png`,
+    needs_you: `sprites/${arch}-needs_you.png`,
+    done: `sprites/${arch}-done.png`,
+    issue: `sprites/${arch}-issue.png`,
+    retired: `sprites/${arch}-retired.png`,
+  });
+  registerInstalledCharacterPackRuntime(
+    {
+      id,
+      name,
+      version: '1.0.0',
+      description: `${name} pack`,
+      author: 'Kite Studio',
+      minKiteVersion: '0.1.128',
+      category: 'anime',
+      tags: ['48px'],
+      frameWidth: 48,
+      frameHeight: 48,
+      frames: 8,
+      fps: 8,
+      archetypes: { ...BUILT_IN_CANINE_ARCHETYPE_META },
+      swatches: ['#f59e0b'],
+      diskSizeBytes: 100_000,
+      sha256: 'b'.repeat(64),
+      installedAtMs: 1_700_000_000_000,
+    },
+    {
+      schemaVersion: 1,
+      id,
+      name,
+      version: '1.0.0',
+      description: `${name} pack`,
+      author: 'Kite Studio',
+      minKiteVersion: '0.1.128',
+      category: 'anime',
+      tags: ['48px'],
+      frameWidth: 48,
+      frameHeight: 48,
+      frames: 8,
+      fps: 8,
+      archetypes: { ...BUILT_IN_CANINE_ARCHETYPE_META },
+      sprites: {
+        coordinator: makeStates('coordinator'),
+        alpha: makeStates('alpha'),
+        tracker: makeStates('tracker'),
+        hunter: makeStates('hunter'),
+        sentinel: makeStates('sentinel'),
+        arctic: makeStates('arctic'),
+        watcher: makeStates('watcher'),
+      },
+      preview: { previewImage: 'preview.png', swatches: ['#f59e0b'] },
+    },
+  );
+}
 
 describe('PackCharacterAvatar & PackPoseFigure', () => {
   afterEach(() => {
     window.localStorage.removeItem(PACK_PIXEL_PRESET_STORAGE_KEY);
     window.localStorage.removeItem(PIXELFX_BUDGET_STORAGE_KEY);
+    clearInstalledCharacterPacksForTest();
   });
 
-  it('renders Pack V2 frame-0 medallion by default and preserves SVG data-URI fallback for alternate presets', async () => {
+  it('renders built-in Pack V4 frame-0 medallion, dynamic installed Marketplace packs, and SVG fallback when uninstalled', async () => {
     await ensureAllPixelPacksLoaded();
     const { rerender } = render(
       <PackCharacterAvatar
@@ -42,6 +106,7 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     expect(v2Img).not.toBeNull();
     expect(v2Img?.getAttribute('src')).toBe('/assets/pixelfx/chars/sentinel-working.png');
 
+    // Uninstalled alternate preset falls back safely to SVG data URI
     rerender(
       <PackCharacterAvatar
         name="reviewer"
@@ -51,12 +116,30 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
         pixelPreset="kittens"
       />,
     );
-    const altAvatar = screen.getByTestId('pack-character-avatar');
-    expect(altAvatar).toHaveAttribute('data-pack-preset', 'kittens');
-    expect(altAvatar).toHaveAttribute('data-pack-engine', 'preset-svg');
-    const altImg = altAvatar.querySelector('img');
-    expect(altImg?.getAttribute('src')?.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
-    expect(altImg?.getAttribute('src')).not.toContain('/assets/pack/');
+    expect(screen.getByTestId('pack-character-avatar')).toHaveAttribute('data-pack-engine', 'preset-svg');
+
+    // Installing Marketplace packs upgrades rendering live to baked 48x48 PixelFX strips
+    act(() => {
+      registerTestPack('anime-legends', 'Anime Legends');
+      registerTestPack('pocket-monsters', 'Pocket Monsters');
+    });
+    for (const preset of ['anime-legends', 'pocket-monsters'] as const) {
+      rerender(
+        <PackCharacterAvatar
+          name="reviewer"
+          role="Security Reviewer"
+          state="working"
+          size="md"
+          pixelPreset={preset}
+        />,
+      );
+      const altAvatar = screen.getByTestId('pack-character-avatar');
+      expect(altAvatar).toHaveAttribute('data-pack-preset', preset);
+      expect(altAvatar).toHaveAttribute('data-pack-engine', 'v2-sculpted');
+      const altImg = altAvatar.querySelector('img.pack-avatar__v2-strip');
+      expect(altImg).not.toBeNull();
+      expect(altImg?.getAttribute('src')).toContain(`${preset}/sprites/sentinel-working.png`);
+    }
   });
 
   it('renders Pack V2 40x40 3/4 PackPoseFigure with depth-layered PixelFX, respects budget prefs, and preserves alternate SVG presets', async () => {
@@ -138,7 +221,7 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
       writeStoredPixelFxBudget('balanced');
     });
 
-    // Prowl 32x24 preset still renders 4-frame inline SVG run gait and normalizes arcade -> kittens
+    // Prowl 48x36 preset renders baked PixelFX 8-frame quadruped strip keeping alpha distinct from coordinator
     rerender(
       <PackPoseFigure
         name="alpha"
@@ -150,12 +233,34 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     );
     const prowlFig = screen.getByTestId('pack-pose-figure');
     expect(prowlFig).toHaveAttribute('data-pack-preset', 'prowl');
-    expect(prowlFig).toHaveAttribute('data-pack-engine', 'preset-svg');
-    const prowlSvg = prowlFig.querySelector('[data-slot="pack-pixel-sprite"]');
-    expect(prowlSvg).toHaveAttribute('viewBox', '0 0 32 24');
-    expect(prowlSvg).toHaveAttribute('data-frame-count', '4');
+    expect(prowlFig).toHaveAttribute('data-pack-engine', 'pixelfx-prowl');
+    const prowlChar = prowlFig.querySelector('[data-testid="pixelfx-char-v2-alpha"]');
+    expect(prowlChar).not.toBeNull();
+    expect(prowlChar).toHaveAttribute('data-char-preset', 'prowl');
+    expect(prowlChar?.querySelector('img')?.getAttribute('src')).toBe('/assets/pixelfx/prowl/alpha-working.png');
 
+    // Legacy arcade alias normalizes to kittens; installing kittens switches live to baked 48x48 strip
+    act(() => {
+      registerTestPack('kittens', 'Kittens');
+      registerTestPack('pocket-monsters', 'Pocket Monsters');
+    });
     rerender(<PackPoseFigure name="alpha" state="working" pixelPreset="arcade" size="sm" />);
-    expect(screen.getByTestId('pack-pose-figure')).toHaveAttribute('data-pack-preset', 'kittens');
+    const kittensFig = screen.getByTestId('pack-pose-figure');
+    expect(kittensFig).toHaveAttribute('data-pack-preset', 'kittens');
+    expect(kittensFig).toHaveAttribute('data-pack-engine', 'v2-sculpted');
+    const kittensChar = kittensFig.querySelector('[data-testid="pixelfx-char-v2-alpha"]');
+    expect(kittensChar).toHaveAttribute('data-char-preset', 'kittens');
+    expect(kittensChar?.querySelector('img')?.getAttribute('src')).toContain(
+      'kittens/sprites/alpha-working.png',
+    );
+
+    // Installed Marketplace packs render their sculpted 48x48 strips with PixelFX
+    rerender(<PackPoseFigure name="alpha" state="done" pixelPreset="pocket-monsters" size="sm" />);
+    const monstersFig = screen.getByTestId('pack-pose-figure');
+    expect(monstersFig).toHaveAttribute('data-pack-preset', 'pocket-monsters');
+    expect(monstersFig).toHaveAttribute('data-pack-engine', 'v2-sculpted');
+    expect(
+      monstersFig.querySelector('[data-testid="pixelfx-char-v2-alpha"] img')?.getAttribute('src'),
+    ).toContain('pocket-monsters/sprites/alpha-done.png');
   });
 });

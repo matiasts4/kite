@@ -21,7 +21,7 @@ export const LAYOUT_RESIZE_OVERRIDE_BOUNDS = {
   bottomDrawerHeightPx: { min: 120, max: 560 },
   topBandHeightPx: { min: 140, max: 460 },
   bottomBandHeightPx: { min: 110, max: 360 },
-  companionRatioPct: { min: 26, max: 68 },
+  companionRatioPct: { min: 22, max: 68 },
 } as const;
 
 export type LayoutPreferencesChangedDetail =

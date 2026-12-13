@@ -1,10 +1,12 @@
-//! Safe bounded gallery preview image resolver with WebP/PNG magic-byte verification
+//! Safe bounded gallery preview image resolver with WebP/PNG/JPEG magic-byte verification
 //! and atomic AppData disk caching.
 
 use crate::catalog::{
     find_bundled_dist_file, http_get_bytes, is_file_url, is_trusted_https_url,
     parse_file_url_to_path, read_local_bounded, HttpFetchError,
 };
+use crate::character_schema::is_valid_character_pack_id;
+use crate::character_store::characters_dir_at;
 use crate::mod_store::mods_dir_at;
 use crate::schema::{
     contains_unsafe_injection, is_allowed_preview_variant, is_valid_strict_slug,
@@ -13,6 +15,8 @@ use crate::schema::{
 use crate::store::{
     default_roaming_app_dir, normalize_sha256_hex, sha256_hex, templates_dir_at,
 };
+use crate::wallpaper_schema::is_valid_wallpaper_id;
+use crate::wallpaper_store::wallpapers_dir_at;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -38,6 +42,8 @@ pub struct PreviewImageRoots {
     pub dist_previews_root: Option<PathBuf>,
     pub templates_root: PathBuf,
     pub mods_root: PathBuf,
+    pub characters_root: PathBuf,
+    pub wallpapers_root: PathBuf,
     pub cache_root: PathBuf,
 }
 
@@ -45,6 +51,8 @@ pub struct PreviewImageRoots {
 enum PreviewKind {
     Layout,
     Mod,
+    Character,
+    Wallpaper,
 }
 
 impl PreviewKind {
@@ -52,12 +60,21 @@ impl PreviewKind {
         match raw {
             "layout" => Ok(Self::Layout),
             "mod" => Ok(Self::Mod),
-            _ => Err(format!("Invalid gallery preview kind '{raw}' (expected 'layout' or 'mod').")),
+            "character" => Ok(Self::Character),
+            "wallpaper" => Ok(Self::Wallpaper),
+            _ => Err(format!(
+                "Invalid gallery preview kind '{raw}' (expected 'layout', 'mod', 'character', or 'wallpaper')."
+            )),
         }
     }
 
     fn dir_name(self) -> &'static str {
-        if self == Self::Layout { "layouts" } else { "mods" }
+        match self {
+            Self::Layout => "layouts",
+            Self::Mod => "mods",
+            Self::Character => "characters",
+            Self::Wallpaper => "wallpapers",
+        }
     }
 
     fn uses_primary_fallback(self, variant: &str) -> bool {
@@ -83,7 +100,8 @@ pub fn detect_preview_image_mime(bytes: &[u8]) -> Result<&'static str, String> {
     }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { return Ok("image/webp"); }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Ok("image/png"); }
-    Err("Preview image failed WebP/PNG magic-byte verification.".to_string())
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF { return Ok("image/jpeg"); }
+    Err("Preview image failed WebP/PNG/JPEG magic-byte verification.".to_string())
 }
 
 pub fn encode_preview_image_dto(
@@ -108,6 +126,8 @@ fn validate_preview_id(kind: PreviewKind, id: &str) -> Result<(), String> {
         && match kind {
             PreviewKind::Layout => id == DEFAULT_TEMPLATE_ID || is_valid_strict_slug(id),
             PreviewKind::Mod => id != DEFAULT_TEMPLATE_ID && is_valid_strict_slug(id),
+            PreviewKind::Character => is_valid_character_pack_id(id),
+            PreviewKind::Wallpaper => is_valid_wallpaper_id(id),
         };
     if !valid {
         return Err(format!("Invalid gallery preview id '{id}'."));
@@ -126,9 +146,12 @@ fn validate_preview_variant(variant: Option<&str>) -> Result<&str, String> {
     Ok(resolved)
 }
 
-fn is_webp_or_png(name: &str) -> bool {
+fn is_supported_preview_ext(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".webp") || lower.ends_with(".png")
+    lower.ends_with(".webp")
+        || lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
 }
 
 pub(crate) fn resolve_dist_previews_dir_in_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
@@ -199,8 +222,8 @@ fn validate_preview_url(
     if is_file_url(trimmed) {
         let local_path = parse_file_url_to_path(trimmed)?;
         let file_name = local_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if !is_webp_or_png(file_name) {
-            return Err("file:// previewUrl must reference a .webp or .png file.".to_string());
+        if !is_supported_preview_ext(file_name) {
+            return Err("file:// previewUrl must reference a .webp, .png, .jpg, or .jpeg file.".to_string());
         }
         let canonical_dist = resolve_dist_previews_dir(roots).ok_or_else(|| {
             "file:// previewUrl rejected: bundled dist previews directory not found.".to_string()
@@ -232,9 +255,9 @@ fn validate_preview_url(
     }
 
     let clean_rel = validate_relative_raster_asset_path("previewUrl", trimmed)?;
-    if !clean_rel.starts_with("previews/") || !is_webp_or_png(&clean_rel) {
+    if !clean_rel.starts_with("previews/") || !is_supported_preview_ext(&clean_rel) {
         return Err(format!(
-            "Relative previewUrl '{clean_rel}' must live under 'previews/' and end in .webp or .png."
+            "Relative previewUrl '{clean_rel}' must live under 'previews/' and end in .webp, .png, .jpg, or .jpeg."
         ));
     }
     Ok(ValidatedPreviewUrl::RelativeDist(clean_rel))
@@ -242,26 +265,51 @@ fn validate_preview_url(
 
 fn candidate_dist_filenames(kind: PreviewKind, id: &str, variant: &str) -> Vec<String> {
     if variant == "default" {
-        return vec![format!("{id}.webp"), format!("{id}.png")];
+        return vec![
+            format!("{id}.webp"),
+            format!("{id}.png"),
+            format!("{id}.jpg"),
+            format!("{id}.jpeg"),
+        ];
     }
-    let mut out = vec![format!("{id}--{variant}.webp"), format!("{id}--{variant}.png")];
+    let mut out = vec![
+        format!("{id}--{variant}.webp"),
+        format!("{id}--{variant}.png"),
+        format!("{id}--{variant}.jpg"),
+        format!("{id}--{variant}.jpeg"),
+    ];
     if kind.uses_primary_fallback(variant) {
         out.push(format!("{id}.webp"));
         out.push(format!("{id}.png"));
+        out.push(format!("{id}.jpg"));
+        out.push(format!("{id}.jpeg"));
     }
     out
 }
 
 fn candidate_pack_rel_paths(kind: PreviewKind, variant: &str) -> Vec<String> {
-    let base = ["preview.webp", "preview.png", "assets/preview.webp", "assets/preview.png"];
+    let base = [
+        "preview.webp",
+        "preview.png",
+        "preview.jpg",
+        "preview.jpeg",
+        "assets/preview.webp",
+        "assets/preview.png",
+        "assets/preview.jpg",
+        "assets/preview.jpeg",
+    ];
     if variant == "default" {
         return base.into_iter().map(str::to_string).collect();
     }
     let mut out = vec![
         format!("preview--{variant}.webp"),
         format!("preview--{variant}.png"),
+        format!("preview--{variant}.jpg"),
+        format!("preview--{variant}.jpeg"),
         format!("assets/preview--{variant}.webp"),
         format!("assets/preview--{variant}.png"),
+        format!("assets/preview--{variant}.jpg"),
+        format!("assets/preview--{variant}.jpeg"),
     ];
     if kind.uses_primary_fallback(variant) {
         out.extend(base.into_iter().map(str::to_string));
@@ -348,6 +396,8 @@ where
         let pack_dir = match parsed_kind {
             PreviewKind::Layout => roots.templates_root.join(id),
             PreviewKind::Mod => roots.mods_root.join(id),
+            PreviewKind::Character => roots.characters_root.join(id),
+            PreviewKind::Wallpaper => roots.wallpapers_root.join(id),
         };
         if let Some(canon_root) = pack_dir.is_dir().then(|| fs::canonicalize(&pack_dir).ok()).flatten() {
             for rel in candidate_pack_rel_paths(parsed_kind, resolved_variant) {
@@ -394,7 +444,11 @@ where
         match fetcher(&url, PREVIEW_IMAGE_HTTP_TIMEOUT_SECS, MAX_PREVIEW_IMAGE_BYTES) {
             Ok(bytes) => {
                 let dto = encode_preview_image_dto(&bytes, "remote", resolved_variant)?;
-                let ext = if dto.mime_type == "image/png" { "png" } else { "webp" };
+                let ext = match dto.mime_type.as_str() {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    _ => "webp",
+                };
                 let filename = if resolved_variant == "default" {
                     format!("{id}.{ext}")
                 } else {
@@ -442,6 +496,8 @@ pub fn read_gallery_preview_image_in(
         dist_previews_root: None,
         templates_root: templates_dir_at(roaming_root),
         mods_root: mods_dir_at(roaming_root),
+        characters_root: characters_dir_at(roaming_root),
+        wallpapers_root: wallpapers_dir_at(roaming_root),
         cache_root: gallery_previews_cache_dir_at(roaming_root),
     };
     read_gallery_preview_image_at(&roots, kind, id, variant, preview_url, expected_sha256)

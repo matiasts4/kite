@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { FileDiff, FolderOpen, GitBranch, LayoutGrid, TerminalSquare } from 'lucide-react';
+import { FileDiff, FolderOpen, LayoutGrid, TerminalSquare } from 'lucide-react';
 import { openPanelInRegion } from '../../lib/panels/panelCommands';
 import { useModHostSlice } from '../../lib/mods/useModHostSlice';
 import { openLayoutsSettings, type LayoutBandBaseProps } from './layoutComposerTypes';
@@ -10,9 +10,7 @@ export interface ThreadsHeaderBandProps extends LayoutBandBaseProps {
 }
 
 export const ThreadsHeaderBand: React.FC<ThreadsHeaderBandProps> = ({
-  workspaces,
   threads,
-  selectedWorkspaceId,
   selectedThreadId,
   onToggleRightDock,
   rightDockOpen,
@@ -23,10 +21,24 @@ export const ThreadsHeaderBand: React.FC<ThreadsHeaderBandProps> = ({
     () => threads.find((t) => t.id === selectedThreadId) ?? null,
     [threads, selectedThreadId]
   );
-  const activeWorkspace = useMemo(() => {
-    const wsId = activeThread?.workspaceId ?? selectedWorkspaceId;
-    return workspaces.find((ws) => ws.id === wsId) ?? workspaces[0] ?? null;
-  }, [activeThread?.workspaceId, selectedWorkspaceId, workspaces]);
+
+  const inboxCounts = useMemo(() => {
+    let needsYou = 0;
+    let working = 0;
+    for (const thread of threads) {
+      if (
+        thread.pendingApproval ||
+        thread.pendingUserInput ||
+        thread.status === 'waiting' ||
+        thread.status === 'error'
+      ) {
+        needsYou += 1;
+      } else if (thread.status === 'running') {
+        working += 1;
+      }
+    }
+    return { needsYou, working, total: threads.length };
+  }, [threads]);
 
   const statusTone =
     activeThread?.pendingApproval ||
@@ -59,25 +71,20 @@ export const ThreadsHeaderBand: React.FC<ThreadsHeaderBandProps> = ({
 
   return (
     <header
-      aria-label="Active thread context"
+      aria-label="Thread triage tools"
       className="lsc-threads-head"
       data-testid="layout-band-threads-header"
     >
       <div className="lsc-threads-head__crumbs">
-        <span className="lsc-threads-head__ws">{activeWorkspace?.displayName || 'Workspace'}</span>
-        <span className="lsc-threads-head__slash" aria-hidden="true">
-          /
+        <span className={`lsc-threads-head__status lsc-threads-head__status--${statusTone}`}>
+          <span className="lsc-threads-head__dot" aria-hidden="true" />
+          <span>{statusText}</span>
         </span>
-        <span className="lsc-threads-head__title" title={activeThread?.title || 'Active thread'}>
-          {activeThread?.title?.trim() || 'Active thread'}
+        <span className="lsc-threads-head__divider" aria-hidden="true" />
+        <span className="lsc-threads-head__summary">
+          {inboxCounts.needsYou > 0 ? `${inboxCounts.needsYou} need you · ` : ''}
+          {inboxCounts.working} active · {inboxCounts.total} threads
         </span>
-        <span className={`lsc-pill lsc-pill--${statusTone}`}>{statusText}</span>
-        {gitSlice.branch && (
-          <span className="lsc-threads-head__branch">
-            <GitBranch size={11} aria-hidden="true" />
-            <span>{gitSlice.branch}</span>
-          </span>
-        )}
       </div>
 
       <div className="lsc-threads-head__actions">

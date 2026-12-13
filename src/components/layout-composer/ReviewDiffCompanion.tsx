@@ -8,6 +8,7 @@ import {
   GitBranch,
   LayoutGrid,
   MessageSquarePlus,
+  PanelLeft,
   RefreshCw,
   Rows2,
   Search,
@@ -78,7 +79,10 @@ export const ReviewDiffCompanion: React.FC<ReviewDiffCompanionProps> = ({
 }) => {
   const layoutOptions = useLayoutOptions('review');
   const defaultDiffMode: DiffViewMode =
-    layoutOptions['diff-view'] === 'split' ? 'split' : 'unified';
+    layoutOptions['diff-style'] === 'split' || layoutOptions['diff-view'] === 'split'
+      ? 'split'
+      : 'unified';
+  const defaultFilesCollapsed = layoutOptions['file-list'] === 'collapsed';
   const gitSlice = useModHostSlice('git');
 
   const [changes, setChanges] = useState<WorkspaceChanges | null>(null);
@@ -87,6 +91,7 @@ export const ReviewDiffCompanion: React.FC<ReviewDiffCompanionProps> = ({
   const [diffLines, setDiffLines] = useState<DiffLine[]>([]);
   const [diffLoading, setDiffLoading] = useState(false);
   const [viewMode, setViewMode] = useState<DiffViewMode>(defaultDiffMode);
+  const [filesCollapsed, setFilesCollapsed] = useState<boolean>(defaultFilesCollapsed);
   const [query, setQuery] = useState('');
   const [reviewedPaths, setReviewedPaths] = useState<Record<string, boolean>>({});
   const [busyStagePath, setBusyStagePath] = useState<string | null>(null);
@@ -94,6 +99,10 @@ export const ReviewDiffCompanion: React.FC<ReviewDiffCompanionProps> = ({
   useEffect(() => {
     setViewMode(defaultDiffMode);
   }, [defaultDiffMode]);
+
+  useEffect(() => {
+    setFilesCollapsed(defaultFilesCollapsed);
+  }, [defaultFilesCollapsed]);
 
   const loadChanges = useCallback(async () => {
     if (!workspaceId || !isTauriEnvironment()) {
@@ -201,11 +210,23 @@ export const ReviewDiffCompanion: React.FC<ReviewDiffCompanionProps> = ({
   return (
     <section
       aria-label="Review diff companion"
-      className="lsc-review"
+      className={`lsc-review${filesCollapsed ? ' lsc-review--files-collapsed' : ''}`}
+      data-files-collapsed={filesCollapsed ? 'true' : undefined}
       data-testid="layout-companion-review-diff"
     >
       <header className="lsc-review__head">
         <div className="lsc-review__identity">
+          <button
+            aria-label={filesCollapsed ? 'Show changed files list' : 'Hide changed files list'}
+            aria-pressed={!filesCollapsed}
+            className={`lsc-icon-btn${!filesCollapsed ? ' lsc-icon-btn--active' : ''}`}
+            data-testid="layout-review-toggle-files"
+            onClick={() => setFilesCollapsed((prev) => !prev)}
+            title={filesCollapsed ? 'Show changed files' : 'Hide changed files for wider diff'}
+            type="button"
+          >
+            <PanelLeft size={13} aria-hidden="true" />
+          </button>
           <FileDiff size={13} className="lsc-review__icon" aria-hidden="true" />
           <span className="lsc-review__title">Review Diff</span>
           <span className="lsc-chip">
@@ -303,6 +324,9 @@ export const ReviewDiffCompanion: React.FC<ReviewDiffCompanionProps> = ({
                 const badge = STATUS_CODE[file.status];
                 const isSelected = file.path === activePath;
                 const isReviewed = Boolean(reviewedPaths[file.path]);
+                const lastSlash = file.path.lastIndexOf('/');
+                const fileName = lastSlash >= 0 ? file.path.slice(lastSlash + 1) : file.path;
+                const parentDir = lastSlash > 0 ? file.path.slice(0, lastSlash) : '';
                 return (
                   <div
                     key={file.path}
@@ -332,7 +356,10 @@ export const ReviewDiffCompanion: React.FC<ReviewDiffCompanionProps> = ({
                       <span className={`lsc-status-tag lsc-status-tag--${badge.tone}`}>
                         {badge.code}
                       </span>
-                      <span className="lsc-review__file-path">{file.path}</span>
+                      <span className="lsc-review__file-meta">
+                        <span className="lsc-review__file-name">{fileName}</span>
+                        {parentDir && <span className="lsc-review__file-dir">{parentDir}</span>}
+                      </span>
                     </button>
                   </div>
                 );

@@ -185,8 +185,13 @@ pub enum LayoutWorkspaceCompanion {
     #[default]
     None,
     CodeEditorTop,
+    CodeEditorLeft,
     ReviewDiffLeft,
     SpecPreviewRight,
+    AgentBoardLeft,
+    MissionArrayRight,
+    ZenRailLeft,
+    PlansSplit,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -993,8 +998,8 @@ pub fn validate_shell_composition(
     validate_bounded_f32(
         &format!("{label}.companionRatioPct"),
         comp.companion_ratio_pct,
-        28.0,
-        65.0,
+        22.0,
+        68.0,
     )?;
     Ok(())
 }

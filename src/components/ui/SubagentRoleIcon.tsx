@@ -7,19 +7,14 @@ import {
 import {
   getPackPixelSpriteDataUri,
   mapKiteArchetypeToPixel,
-  type PackPixelArchetype,
 } from '../../lib/pack/packPixelPack';
 import {
-  KITE_CHARACTERS_V2_MANIFEST,
-  type KiteCharacterV2Archetype,
-} from '../../lib/pixelfx/kiteCharactersManifest.generated';
+  getBakedCharacterEntry,
+  isBakedPixelCharacterPreset,
+} from '../pixelfx/PixelFxCharacterStage';
 import { usePackPixelPreset } from './PackCharacterAvatar';
+import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
 import './agent-indicators.css';
-
-function toV2RoleArchetype(archetype: PackPixelArchetype): KiteCharacterV2Archetype {
-  if (archetype === 'alpha') return 'coordinator';
-  return archetype;
-}
 
 export type AgentRoleKind =
   | 'browser'
@@ -118,6 +113,7 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   className = '',
 }) => {
   const [pixelPreset] = usePackPixelPreset();
+  useCharacterPackRegistryVersion();
   const kind = resolveAgentRoleKind({ typeName, role, id, name });
   const normalizedStatus = (status ?? '').trim().toLowerCase();
   const statusClass =
@@ -155,17 +151,23 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   });
   const pixelArchetype = mapKiteArchetypeToPixel(packChar.id, isCoordinator);
   const pixelState = resolveRolePixelState(status);
-  const useV2Sculpted = pixelPreset === 'pack';
-  const v2Entry = useV2Sculpted
-    ? KITE_CHARACTERS_V2_MANIFEST[toV2RoleArchetype(pixelArchetype)][pixelState]
+  const useBakedStrip = isBakedPixelCharacterPreset(pixelPreset);
+  const v2Entry = useBakedStrip
+    ? getBakedCharacterEntry(pixelPreset, pixelArchetype, pixelState)
     : null;
-  const spriteUri = useV2Sculpted
+  const spriteUri = useBakedStrip
     ? ''
     : getPackPixelSpriteDataUri(pixelArchetype, pixelState, pixelPreset);
   const spritePx =
     variant === 'badge'
       ? Math.max(16, Math.round(size * 1.25))
       : Math.max(14, Math.round(size * 1.15));
+  const engineAttr =
+    pixelPreset === 'prowl'
+      ? 'pixelfx-prowl'
+      : useBakedStrip
+        ? 'v2-sculpted'
+        : 'preset-svg';
 
   return (
     <span
@@ -173,7 +175,7 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
       data-testid="subagent-role-icon"
       data-role-kind={kind}
       data-pack-render="pixel"
-      data-pack-engine={useV2Sculpted ? 'v2-sculpted' : 'preset-svg'}
+      data-pack-engine={engineAttr}
       data-pack-pixel-archetype={pixelArchetype}
       data-pack-pixel-state={pixelState}
       data-pack-preset={pixelPreset}
@@ -181,7 +183,7 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
     >
       {v2Entry ? (
         <span
-          className="subagent-role-icon__v2-crop"
+          className={`subagent-role-icon__v2-crop${pixelPreset === 'prowl' ? ' subagent-role-icon__v2-crop--prowl' : ''}`}
           style={
             {
               '--role-icon-size': `${spritePx}px`,

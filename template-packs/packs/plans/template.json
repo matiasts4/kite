@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "id": "plans",
   "name": "Plans & Execution",
-  "version": "3.0.0",
-  "description": "Planificación y ejecución en una ventana: tablero compacto de specs y tareas arriba, tu hilo vivo abajo a la izquierda y la spec en vivo a la derecha.",
+  "version": "3.1.0",
+  "description": "Three-column planning and execution workspace: vertical Plans & Specs navigator on the left, full-height live thread in the center, and collapsible Spec Preview on the right.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["plans", "specs", "tasks", "odd", "live-workspace"],
@@ -20,10 +20,10 @@
       "sidebarMode": "hidden",
       "sideDockSplit": false,
       "bottomDrawerVisibility": "closed",
-      "topBand": "plans-strip",
+      "topBand": "none",
       "bottomBand": "none",
-      "workspaceCompanion": "spec-preview-right",
-      "frameWorkspace": true,
+      "workspaceCompanion": "plans-split",
+      "frameWorkspace": false,
       "recommendedMods": ["git-worktree-pulse", "quality-gate-pulse"],
       "accent": "#e07a5f",
       "surface": "#12100e",
@@ -64,12 +64,11 @@
       "dockRatioPct": 34
     },
     "shellComposition": {
-      "topBand": "plans-strip",
-      "topBandHeightPx": 236,
+      "topBand": "none",
       "bottomBand": "none",
-      "workspaceCompanion": "spec-preview-right",
-      "companionRatioPct": 38,
-      "frameWorkspace": true
+      "workspaceCompanion": "plans-split",
+      "companionRatioPct": 30,
+      "frameWorkspace": false
     },
     "recommendedMods": ["git-worktree-pulse", "quality-gate-pulse"],
     "defaultDockPanels": ["files", "diffs", "tasks"]
@@ -77,38 +76,22 @@
   "options": [
     {
       "id": "spec-pane",
-      "label": "Vista de Spec",
+      "label": "Spec preview",
       "kind": "choice",
-      "defaultValue": "spec-preview-right",
+      "defaultValue": "open",
       "choices": [
-        {
-          "value": "spec-preview-right",
-          "label": "Workspace + Spec",
-          "patch": { "shellComposition": { "workspaceCompanion": "spec-preview-right" } }
-        },
-        {
-          "value": "none",
-          "label": "Solo Workspace",
-          "patch": { "shellComposition": { "workspaceCompanion": "none" } }
-        }
+        { "value": "open", "label": "Open", "patch": {} },
+        { "value": "collapsed", "label": "Collapsed", "patch": {} }
       ]
     },
     {
-      "id": "sidebar-mode",
-      "label": "Barra lateral",
+      "id": "source-default",
+      "label": "Navigator filter",
       "kind": "choice",
-      "defaultValue": "hidden",
+      "defaultValue": "all",
       "choices": [
-        {
-          "value": "hidden",
-          "label": "Oculta",
-          "patch": { "sidebarMode": "hidden", "sidebarVisibility": "hidden" }
-        },
-        {
-          "value": "workspace-tree",
-          "label": "Workspaces",
-          "patch": { "sidebarMode": "workspace-tree", "sidebarVisibility": "visible" }
-        }
+        { "value": "all", "label": "Specs + Tasks", "patch": {} },
+        { "value": "spec", "label": "Specs Only", "patch": {} }
       ]
     }
   ],

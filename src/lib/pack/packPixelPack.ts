@@ -2,26 +2,24 @@ import {
   ARCADE_PIXEL_GRID_SIZE,
   KITTENS_PIXEL_GRID_SIZE,
   PACK_PIXEL_GRID_SIZE,
-  PACK_PIXEL_PRESETS,
   PROWL_PIXEL_GRID_HEIGHT,
   PROWL_PIXEL_GRID_WIDTH,
   clearPixelPackCaches,
   compileSpansToPathGroups,
   ensureAllPixelPacksLoaded,
-  getPackPixelSprite,
-  getPackPixelStateLayer,
+  getPackPixelSprite as getCantoPackPixelSprite,
+  getPackPixelStateLayer as getCantoPackPixelStateLayer,
   getPixelPackVersion,
   getPixelSpriteCacheSize,
   getPixelStateCacheSize,
-  isPixelPackLoaded,
-  loadPixelPack,
-  normalizePackPixelPreset,
+  isPixelPackLoaded as isCantoPixelPackLoaded,
+  loadPixelPack as loadCantoPixelPack,
+  normalizePackPixelPreset as normalizeCantoPackPixelPreset,
   registerPixelPack,
   subscribePixelPackLoad,
   type PackArchetypeId,
   type PackMemberState,
-  type PackPixelPreset,
-  type PackPixelPresetInput,
+  type PackPixelPreset as CantoPackPixelPreset,
   type PackPixelSprite,
   type PackPixelStateLayer,
   type PackPixelTone,
@@ -33,30 +31,106 @@ import type {
   PackPixelState,
 } from '../packCharacters';
 
+export const BUILT_IN_PACK_PIXEL_PRESETS = ['pack', 'prowl'] as const;
+export type BuiltinPackPixelPreset = (typeof BUILT_IN_PACK_PIXEL_PRESETS)[number];
+
+/**
+ * Built-in character presets bundled with the Kite core binary.
+ * Additional character packs (Kittens, Night Owls, Astro Bots, Cozy Spirits,
+ * Anime Legends, Pocket Monsters, and community sideloads) are lazily installed
+ * from the Character Packs Marketplace without bloating the base app.
+ */
+export const PACK_PIXEL_PRESETS = BUILT_IN_PACK_PIXEL_PRESETS;
+
+export type PackPixelPreset = BuiltinPackPixelPreset | (string & {});
+export type PackPixelPresetInput = PackPixelPreset | 'arcade';
+
+const BUILT_IN_PRESET_SET = new Set<string>(BUILT_IN_PACK_PIXEL_PRESETS);
+const CANTO_SVG_PRESET_SET = new Set<string>(['pack', 'prowl', 'kittens', 'owls', 'bots']);
+const KNOWN_MARKETPLACE_PRESET_SET = new Set<string>([
+  'kittens',
+  'owls',
+  'bots',
+  'spirits',
+  'anime-legends',
+  'pocket-monsters',
+]);
+const REGISTERED_DYNAMIC_PRESETS = new Set<string>();
+const STRICT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function isBuiltInPackPixelPreset(preset: string): preset is BuiltinPackPixelPreset {
+  return BUILT_IN_PRESET_SET.has(preset);
+}
+
+export function registerDynamicPackPresetId(id: string): void {
+  if (STRICT_SLUG_RE.test(id) && id !== 'default' && !BUILT_IN_PRESET_SET.has(id)) {
+    REGISTERED_DYNAMIC_PRESETS.add(id);
+  }
+}
+
+export function unregisterDynamicPackPresetId(id: string): void {
+  REGISTERED_DYNAMIC_PRESETS.delete(id);
+}
+
+export function isDynamicPackPixelPreset(preset: string): boolean {
+  return !BUILT_IN_PRESET_SET.has(preset);
+}
+
+export function normalizePackPixelPreset(raw?: string): PackPixelPreset {
+  if (!raw) return 'pack';
+  if (raw === 'arcade') return 'kittens';
+  if (BUILT_IN_PRESET_SET.has(raw)) return raw as BuiltinPackPixelPreset;
+  if (REGISTERED_DYNAMIC_PRESETS.has(raw) || KNOWN_MARKETPLACE_PRESET_SET.has(raw)) {
+    return raw;
+  }
+  return normalizeCantoPackPixelPreset(raw);
+}
+
+function toCantoPresetFallback(preset: PackPixelPreset): CantoPackPixelPreset {
+  return CANTO_SVG_PRESET_SET.has(preset) ? (preset as CantoPackPixelPreset) : 'pack';
+}
+
+export function isPixelPackLoaded(preset: PackPixelPreset): boolean {
+  if (!CANTO_SVG_PRESET_SET.has(preset)) return true;
+  return isCantoPixelPackLoaded(preset as CantoPackPixelPreset);
+}
+
+export async function loadPixelPack(preset: PackPixelPreset): Promise<void> {
+  if (!CANTO_SVG_PRESET_SET.has(preset)) return;
+  await loadCantoPixelPack(preset as CantoPackPixelPreset);
+}
+
+export function getPackPixelSprite(
+  archetype: PackArchetypeId,
+  preset: PackPixelPreset = 'pack',
+): PackPixelSprite {
+  return getCantoPackPixelSprite(archetype, toCantoPresetFallback(preset));
+}
+
+export function getPackPixelStateLayer(
+  state: PackMemberState,
+  preset: PackPixelPreset = 'pack',
+  archetype: PackArchetypeId = 'coordinator',
+): PackPixelStateLayer {
+  return getCantoPackPixelStateLayer(state, toCantoPresetFallback(preset), archetype);
+}
+
 export {
   ARCADE_PIXEL_GRID_SIZE,
   KITTENS_PIXEL_GRID_SIZE,
   PACK_PIXEL_GRID_SIZE,
-  PACK_PIXEL_PRESETS,
   PROWL_PIXEL_GRID_HEIGHT,
   PROWL_PIXEL_GRID_WIDTH,
   clearPixelPackCaches,
   compileSpansToPathGroups,
   ensureAllPixelPacksLoaded,
-  getPackPixelSprite,
-  getPackPixelStateLayer,
   getPixelPackVersion,
   getPixelSpriteCacheSize,
   getPixelStateCacheSize,
-  isPixelPackLoaded,
-  loadPixelPack,
-  normalizePackPixelPreset,
   registerPixelPack,
   subscribePixelPackLoad,
   type PackArchetypeId,
   type PackMemberState,
-  type PackPixelPreset,
-  type PackPixelPresetInput,
   type PackPixelSprite,
   type PackPixelStateLayer,
   type PackPixelTone,

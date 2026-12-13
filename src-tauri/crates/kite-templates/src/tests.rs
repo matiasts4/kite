@@ -2162,6 +2162,8 @@ fn read_gallery_preview_image_enforces_security_boundaries_and_resolution_cascad
         dist_previews_root: Some(dist_previews.clone()),
         templates_root: templates_root.clone(),
         mods_root: mods_root.clone(),
+        characters_root: tmp.path.join("characters"),
+        wallpapers_root: tmp.path.join("wallpapers"),
         cache_root: cache_root.clone(),
     };
 
@@ -2441,6 +2443,8 @@ fn gallery_preview_sha256_cache_validation_and_composer_context_variants() {
         dist_previews_root: Some(dist_previews.clone()),
         templates_root,
         mods_root,
+        characters_root: tmp.path.join("characters"),
+        wallpapers_root: tmp.path.join("wallpapers"),
         cache_root: cache_root.clone(),
     };
 
@@ -2720,6 +2724,8 @@ fn hybrid_release_exe_dir_resolves_webp_previews_offline_without_catalog_json() 
         dist_previews_root: Some(resolved_previews),
         templates_root: nsis_exe.path.join("templates"),
         mods_root: nsis_exe.path.join("mods"),
+        characters_root: nsis_exe.path.join("characters"),
+        wallpapers_root: nsis_exe.path.join("wallpapers"),
         cache_root: nsis_exe.path.join("cache"),
     };
 
@@ -2883,14 +2889,33 @@ fn template_schema_validates_shell_composition_and_rejects_invalid_values() {
         ("topBandHeightPx", 420.1),
         ("bottomBandHeightPx", 25.9),
         ("bottomBandHeightPx", 320.1),
-        ("companionRatioPct", 27.9),
-        ("companionRatioPct", 65.1),
+        ("companionRatioPct", 21.9),
+        ("companionRatioPct", 68.1),
     ] {
         let mut bad = valid.clone();
         bad["layout"]["shellComposition"][field] = json!(bad_val);
         assert!(
             parse_and_validate_manifest(&serde_json::to_vec(&bad).unwrap(), false).is_err(),
             "expected layout.shellComposition.{field}={bad_val} to fail"
+        );
+    }
+
+    // 3b. Side-by-side companion variants deserialize cleanly.
+    for (raw_variant, expected_variant) in [
+        ("code-editor-left", LayoutWorkspaceCompanion::CodeEditorLeft),
+        ("agent-board-left", LayoutWorkspaceCompanion::AgentBoardLeft),
+        ("mission-array-right", LayoutWorkspaceCompanion::MissionArrayRight),
+        ("zen-rail-left", LayoutWorkspaceCompanion::ZenRailLeft),
+        ("plans-split", LayoutWorkspaceCompanion::PlansSplit),
+    ] {
+        let mut side = valid.clone();
+        side["layout"]["shellComposition"]["workspaceCompanion"] = json!(raw_variant);
+        side["preview"]["wireframe"]["workspaceCompanion"] = json!(raw_variant);
+        let parsed_side = parse_and_validate_manifest(&serde_json::to_vec(&side).unwrap(), false)
+            .expect("side-by-side companion should validate");
+        assert_eq!(
+            parsed_side.layout.shell_composition.as_ref().and_then(|c| c.workspace_companion),
+            Some(expected_variant)
         );
     }
 

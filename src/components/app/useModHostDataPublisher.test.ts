@@ -47,7 +47,7 @@ describe('useModHostDataPublisher — buildAskSlice', () => {
     expect(asks[0]).toMatchObject({
       id: 'live-approval:run-orion',
       kind: 'approval',
-      title: 'Orion requiere aprobación',
+      title: 'Orion requires approval',
       summary: 'Awaiting shell command approval',
       threadId: 'thread-orion',
       threadTitle: 'Orion',

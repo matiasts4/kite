@@ -4,7 +4,7 @@ Every first-party Layout and Mod in Kite Code must deliver a verifiable structur
 
 ## Quick Verification Path
 
-1. Build and validate the catalog, 7-axis structural distance, and schema normalization:
+1. Build and validate the catalog, 10-axis structural distance, and schema normalization:
    ```bash
    node scripts/templates/build-template-catalog.mjs
    ```
@@ -48,7 +48,7 @@ A Layout pack is eligible for the Kite Code catalog only when it satisfies all f
 | `readingMeasure` | `layout.readingMeasure` | `'fluid'`, `'focused'` |
 | `topBand` | `layout.shellComposition.topBand` | `'none'`, `'agent-board'`, `'mission-header'`, `'zen-bar'`, `'plans-strip'`, `'threads-header'` |
 | `bottomBand` | `layout.shellComposition.bottomBand` | `'none'`, `'mission-array'`, `'zen-dots'`, `'ide-status-strip'` |
-| `workspaceCompanion` | `layout.shellComposition.workspaceCompanion` | `'none'`, `'code-editor-top'`, `'review-diff-left'`, `'spec-preview-right'` |
+| `workspaceCompanion` | `layout.shellComposition.workspaceCompanion` | `'none'`, `'code-editor-left'`, `'code-editor-top'`, `'agent-board-left'`, `'mission-array-right'`, `'zen-rail-left'`, `'review-diff-left'`, `'plans-split'`, `'spec-preview-right'` |
 
 ---
 

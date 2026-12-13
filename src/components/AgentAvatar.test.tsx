@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import {
   AgentAvatar,
@@ -9,6 +9,79 @@ import {
   ACCESSORIES,
   type AvatarChoice,
 } from './AgentAvatar';
+import {
+  BUILT_IN_CANINE_ARCHETYPE_META,
+  clearInstalledCharacterPacksForTest,
+  registerInstalledCharacterPackRuntime,
+} from '../lib/pack/characterPackRegistry';
+import type {
+  InstalledCharacterPackDto,
+  KiteCharacterPackManifestDto,
+} from '../lib/ipc/characterPackCatalog';
+
+function makeTestInstalledPack(id: string, name: string, coordLabel: string): {
+  dto: InstalledCharacterPackDto;
+  manifest: KiteCharacterPackManifestDto;
+} {
+  const archetypes = {
+    ...BUILT_IN_CANINE_ARCHETYPE_META,
+    coordinator: { label: coordLabel, subtitle: 'Test Hero' },
+  };
+  const makeStates = (arch: string) => ({
+    working: `sprites/${arch}-working.png`,
+    waiting: `sprites/${arch}-waiting.png`,
+    needs_you: `sprites/${arch}-needs_you.png`,
+    done: `sprites/${arch}-done.png`,
+    issue: `sprites/${arch}-issue.png`,
+    retired: `sprites/${arch}-retired.png`,
+  });
+  const dto: InstalledCharacterPackDto = {
+    id,
+    name,
+    version: '1.0.0',
+    description: `${name} pack`,
+    author: 'Kite Studio',
+    minKiteVersion: '0.1.128',
+    category: 'anime',
+    tags: ['anime'],
+    frameWidth: 48,
+    frameHeight: 48,
+    frames: 8,
+    fps: 8,
+    archetypes,
+    swatches: ['#f59e0b'],
+    diskSizeBytes: 98_000,
+    sha256: 'a'.repeat(64),
+    installedAtMs: 1700000000,
+  };
+  const manifest: KiteCharacterPackManifestDto = {
+    schemaVersion: 1,
+    id,
+    name,
+    version: '1.0.0',
+    description: `${name} pack`,
+    author: 'Kite Studio',
+    minKiteVersion: '0.1.128',
+    category: 'anime',
+    tags: ['anime'],
+    frameWidth: 48,
+    frameHeight: 48,
+    frames: 8,
+    fps: 8,
+    archetypes,
+    sprites: {
+      coordinator: makeStates('coordinator'),
+      alpha: makeStates('alpha'),
+      tracker: makeStates('tracker'),
+      hunter: makeStates('hunter'),
+      sentinel: makeStates('sentinel'),
+      arctic: makeStates('arctic'),
+      watcher: makeStates('watcher'),
+    },
+    preview: { previewImage: 'preview.png', swatches: ['#f59e0b'] },
+  };
+  return { dto, manifest };
+}
 
 describe('deriveAvatarChoice', () => {
   it('derives deterministic choices from agent id', () => {
@@ -56,9 +129,50 @@ describe('deriveAvatarChoice', () => {
     const derived = deriveAvatarChoice('agent-2', choice);
     expect(derived).toMatchObject(choice);
   });
+
+  it('preserves valid PixelFX character selections and rejects invalid pack slugs or archetypes', () => {
+    const fromCharJson = deriveAvatarChoice(
+      'agent-goku',
+      JSON.stringify({
+        form: 'squircle',
+        swatch: 2,
+        eyes: 'oval',
+        kind: 'character',
+        character: { packId: 'anime-legends', archetype: 'coordinator' },
+      })
+    );
+    expect(fromCharJson.kind).toBe('character');
+    expect(fromCharJson.character).toEqual({
+      packId: 'anime-legends',
+      archetype: 'coordinator',
+    });
+
+    const invalidPack = deriveAvatarChoice('agent-bad', {
+      form: 'hex',
+      swatch: 1,
+      eyes: 'dot',
+      kind: 'character',
+      character: { packId: '../escape', archetype: 'coordinator' },
+    });
+    expect(invalidPack.kind).toBeUndefined();
+    expect(invalidPack.character).toBeUndefined();
+
+    const invalidArch = deriveAvatarChoice('agent-bad2', {
+      form: 'hex',
+      swatch: 1,
+      eyes: 'dot',
+      kind: 'character',
+      character: { packId: 'pack', archetype: 'unknown' as never },
+    });
+    expect(invalidArch.kind).toBeUndefined();
+    expect(invalidArch.character).toBeUndefined();
+  });
 });
 
 describe('AgentAvatar (Reactive Living Companion)', () => {
+  afterEach(() => {
+    clearInstalledCharacterPacksForTest();
+  });
   it('renders all 8 companion forms, 5 eye/visor styles, and 5 accessories cleanly', () => {
     for (const form of FORMS) {
       const { container, unmount } = render(
@@ -174,5 +288,91 @@ describe('AgentAvatar (Reactive Living Companion)', () => {
     expect(svg).toHaveAttribute('data-mood', 'curious');
     expect(svg).toHaveAttribute('role', 'img');
     expect(svg).toHaveAttribute('aria-label', 'Orion avatar');
+  });
+
+  it('renders built-in and downloaded Marketplace PixelFX characters with reactive states, badges, poke, and graceful fallback when uninstalled', () => {
+    // 1. Built-in The Pack character
+    const { container, rerender } = render(
+      <AgentAvatar
+        id="agent-pack"
+        choice={{
+          form: 'squircle',
+          swatch: 0,
+          eyes: 'oval',
+          kind: 'character',
+          character: { packId: 'pack', archetype: 'alpha' },
+        }}
+        size={48}
+        state="running"
+        variant="card"
+        interactive
+        label="Alpha Wolf"
+      />
+    );
+    const charEl = container.querySelector('.agent-avatar--character');
+    expect(charEl).toBeInTheDocument();
+    expect(charEl).toHaveAttribute('data-kind', 'character');
+    expect(charEl).toHaveAttribute('data-character-pack', 'pack');
+    expect(charEl).toHaveAttribute('data-character-archetype', 'alpha');
+    expect(charEl).toHaveAttribute('role', 'img');
+    expect(charEl).toHaveAttribute('aria-label', 'Alpha Wolf');
+    expect(container.querySelector('[data-testid="pixelfx-char-v2-alpha"]')).toHaveAttribute(
+      'data-char-state',
+      'working'
+    );
+    expect(container.querySelector('[data-avatar-badge="true"]')).toBeInTheDocument();
+
+    // Poke triggers celebratory 'done' sprite state
+    const wrap = container.querySelector('[data-interactive="true"]') as HTMLElement;
+    fireEvent.click(wrap);
+    expect(wrap).toHaveAttribute('data-poked', 'true');
+    expect(container.querySelector('[data-testid="pixelfx-char-v2-alpha"]')).toHaveAttribute(
+      'data-char-state',
+      'done'
+    );
+
+    // 2. Installed Marketplace character pack (Anime Legends -> Goku)
+    const { dto, manifest } = makeTestInstalledPack('anime-legends', 'Anime Legends', 'Goku');
+    registerInstalledCharacterPackRuntime(dto, manifest);
+    rerender(
+      <AgentAvatar
+        id="agent-goku"
+        choice={{
+          form: 'hex',
+          swatch: 2,
+          eyes: 'visor',
+          kind: 'character',
+          character: { packId: 'anime-legends', archetype: 'coordinator' },
+        }}
+        size={32}
+        state="needsYou"
+      />
+    );
+    const dynamicChar = container.querySelector('.agent-avatar--character');
+    expect(dynamicChar).toHaveAttribute('data-character-pack', 'anime-legends');
+    expect(container.querySelector('[data-testid="pixelfx-char-v2-coordinator"]')).toHaveAttribute(
+      'data-char-state',
+      'needs_you'
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toContain('anime-legends');
+
+    // 3. Uninstalled Marketplace pack gracefully falls back to geometric companion with zero broken images
+    clearInstalledCharacterPacksForTest();
+    rerender(
+      <AgentAvatar
+        id="agent-goku"
+        choice={{
+          form: 'hex',
+          swatch: 2,
+          eyes: 'visor',
+          kind: 'character',
+          character: { packId: 'anime-legends', archetype: 'coordinator' },
+        }}
+        size={32}
+        state="idle"
+      />
+    );
+    expect(container.querySelector('.agent-avatar--character')).toBeNull();
+    expect(container.querySelector('svg.agent-avatar')).toHaveAttribute('data-kind', 'companion');
   });
 });

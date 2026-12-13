@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "aurora-mesh",
+  "name": "Aurora Borealis",
+  "version": "1.0.0",
+  "description": "Luminous northern lights ribbons over nocturnal reflections.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "atmospheric",
+  "tone": "dark",
+  "tags": ["aurora", "dark", "atmospheric"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1376,
+  "height": 768,
+  "previewGradient": "radial-gradient(circle at 20% 20%, #38bdf8 0%, #6366f1 45%, #0f172a 100%)",
+  "swatches": ["#38bdf8", "#6366f1", "#0f172a"]
+}

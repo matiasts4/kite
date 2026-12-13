@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "tokyo-rain",
+  "name": "Tokyo Sakura",
+  "version": "1.0.0",
+  "description": "Illuminated sakura trees along a nocturnal Tokyo canal with soft reflections.",
+  "author": "Kite Studio",
+  "minKiteVersion": "0.1.128",
+  "category": "atmospheric",
+  "tone": "dark",
+  "tags": ["tokyo", "sakura", "atmospheric", "dark"],
+  "image": "wallpaper.jpg",
+  "previewImage": "preview.jpg",
+  "width": 1920,
+  "height": 1072,
+  "previewGradient": "radial-gradient(circle at 48% 36%, #f9a8d4 0%, #6366f1 42%, #0f172a 100%)",
+  "swatches": ["#f9a8d4", "#6366f1", "#0f172a"]
+}

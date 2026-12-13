@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanelRight } from 'lucide-react';
+import { FileText, PanelRight } from 'lucide-react';
 import {
   resetLayoutResizeOverrides,
   setLayoutResizeOverride,
 } from '../../lib/templates/layoutPreferences';
-import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
+import { useEffectiveLayoutStructure, useLayoutOptions } from '../../lib/templates/useSurfaceSlot';
+import type { LayoutWorkspaceCompanion } from '../../lib/templates/surfaceSlotTypes';
 import { AgentBoardBand } from './AgentBoardBand';
 import { IdeStatusBand } from './IdeStatusBand';
 import { MissionArrayBand } from './MissionArrayBand';
@@ -15,6 +16,7 @@ import { SpecPreviewCompanion } from './SpecPreviewCompanion';
 import { ThreadsHeaderBand } from './ThreadsHeaderBand';
 import { WorkbenchEditorCompanion } from './WorkbenchEditorCompanion';
 import { ZenBarBand } from './ZenBarBand';
+import { ZenDotRail } from './ZenDotRail';
 import { ZenDotsBand } from './ZenDotsBand';
 import type { LayoutBandBaseProps } from './layoutComposerTypes';
 import './layout-composer.css';
@@ -31,7 +33,15 @@ export interface LayoutShellComposerProps extends LayoutBandBaseProps {
   children: React.ReactNode;
 }
 
-type DragAxis = 'top-band' | 'bottom-band' | 'companion-vertical' | 'companion-horizontal';
+type DragAxis =
+  | 'top-band'
+  | 'bottom-band'
+  | 'companion-vertical'
+  | 'companion-horizontal'
+  | 'plans-nav';
+
+const NARROW_PLANS_BREAKPOINT_PX = 1040;
+const DEFAULT_PLANS_NAV_PX = 248;
 
 export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
   activeLayoutId,
@@ -50,14 +60,30 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
   children,
 }) => {
   const layout = useEffectiveLayoutStructure();
+  const workbenchOptions = useLayoutOptions('workbench');
+  const plansOptions = useLayoutOptions('plans');
   const comp = layout.shellComposition;
 
   const topBand = comp?.topBand && comp.topBand !== 'none' ? comp.topBand : null;
   const bottomBand = comp?.bottomBand && comp.bottomBand !== 'none' ? comp.bottomBand : null;
-  const workspaceCompanion =
+
+  const rawCompanion: LayoutWorkspaceCompanion | null =
     comp?.workspaceCompanion && comp.workspaceCompanion !== 'none'
       ? comp.workspaceCompanion
       : null;
+
+  // Honor workbench's `editor-position` option (`side` | `stacked`) live.
+  const workspaceCompanion: LayoutWorkspaceCompanion | null = useMemo(() => {
+    if (
+      activeLayoutId === 'workbench' &&
+      (rawCompanion === 'code-editor-left' || rawCompanion === 'code-editor-top')
+    ) {
+      if (workbenchOptions['editor-position'] === 'stacked') return 'code-editor-top';
+      if (workbenchOptions['editor-position'] === 'side') return 'code-editor-left';
+    }
+    return rawCompanion;
+  }, [activeLayoutId, rawCompanion, workbenchOptions]);
+
   const frameWorkspace = Boolean(comp?.frameWorkspace);
 
   const isComposed =
@@ -65,23 +91,49 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
     activeLayoutId !== 'default' &&
     Boolean(topBand || bottomBand || workspaceCompanion || frameWorkspace);
 
+  const defaultSpecHidden =
+    activeLayoutId === 'plans' && plansOptions['spec-pane'] === 'collapsed';
+
   const [editorCollapsed, setEditorCollapsed] = useState(false);
-  const [specHidden, setSpecHidden] = useState(false);
+  const [specHidden, setSpecHidden] = useState<boolean>(defaultSpecHidden);
+  const [specUserToggled, setSpecUserToggled] = useState(false);
+  const [isNarrowMiddle, setIsNarrowMiddle] = useState(false);
   const [dragging, setDragging] = useState<DragAxis | null>(null);
   const [liveTopPx, setLiveTopPx] = useState<number | null>(null);
   const [liveBottomPx, setLiveBottomPx] = useState<number | null>(null);
   const [liveCompanionPct, setLiveCompanionPct] = useState<number | null>(null);
+  const [plansNavPx, setPlansNavPx] = useState<number>(DEFAULT_PLANS_NAV_PX);
 
   const middleRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     setEditorCollapsed(false);
-    setSpecHidden(false);
+    setSpecHidden(defaultSpecHidden);
+    setSpecUserToggled(false);
     setLiveTopPx(null);
     setLiveBottomPx(null);
     setLiveCompanionPct(null);
-  }, [activeLayoutId]);
+    setPlansNavPx(DEFAULT_PLANS_NAV_PX);
+  }, [activeLayoutId, defaultSpecHidden]);
+
+  useEffect(() => {
+    const el = middleRef.current;
+    if (!el || workspaceCompanion !== 'plans-split' || typeof ResizeObserver === 'undefined') {
+      setIsNarrowMiddle(false);
+      return;
+    }
+    const updateWidth = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) {
+        setIsNarrowMiddle(w <= NARROW_PLANS_BREAKPOINT_PX);
+      }
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [workspaceCompanion, isComposed]);
 
   useEffect(() => {
     return () => {
@@ -122,6 +174,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
       const startTop = effectiveTopPx;
       const startBottom = effectiveBottomPx;
       const startPct = effectiveCompanionPct;
+      const startPlansNav = plansNavPx;
       const middleRect = middleRef.current?.getBoundingClientRect();
 
       let latestVal: number | null = null;
@@ -138,15 +191,26 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
           );
           latestVal = next;
           setLiveBottomPx(next);
+        } else if (axis === 'plans-nav') {
+          const next = Math.min(
+            360,
+            Math.max(200, Math.round(startPlansNav + (ev.clientX - startX)))
+          );
+          latestVal = next;
+          setPlansNavPx(next);
         } else if (axis === 'companion-vertical' && middleRect && middleRect.height > 0) {
           const deltaPct = ((ev.clientY - startY) / middleRect.height) * 100;
           const next = Math.min(66, Math.max(26, Math.round(startPct + deltaPct)));
           latestVal = next;
           setLiveCompanionPct(next);
         } else if (axis === 'companion-horizontal' && middleRect && middleRect.width > 0) {
-          const direction = workspaceCompanion === 'spec-preview-right' ? -1 : 1;
+          const isRightSide =
+            workspaceCompanion === 'spec-preview-right' ||
+            workspaceCompanion === 'mission-array-right' ||
+            workspaceCompanion === 'plans-split';
+          const direction = isRightSide ? -1 : 1;
           const deltaPct = (((ev.clientX - startX) * direction) / middleRect.width) * 100;
-          const next = Math.min(66, Math.max(28, Math.round(startPct + deltaPct)));
+          const next = Math.min(66, Math.max(22, Math.round(startPct + deltaPct)));
           latestVal = next;
           setLiveCompanionPct(next);
         }
@@ -167,7 +231,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
             setLayoutResizeOverride(activeLayoutId, { topBandHeightPx: latestVal });
           } else if (axis === 'bottom-band') {
             setLayoutResizeOverride(activeLayoutId, { bottomBandHeightPx: latestVal });
-          } else {
+          } else if (axis !== 'plans-nav') {
             setLayoutResizeOverride(activeLayoutId, { companionRatioPct: latestVal });
           }
         }
@@ -186,6 +250,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
       effectiveBottomPx,
       effectiveCompanionPct,
       effectiveTopPx,
+      plansNavPx,
       workspaceCompanion,
     ]
   );
@@ -205,7 +270,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
   const renderTopBand = () => {
     switch (topBand) {
       case 'agent-board':
-        return <AgentBoardBand {...bandProps} />;
+        return <AgentBoardBand {...bandProps} orientation="top" />;
       case 'mission-header':
         return <MissionHeaderBand {...bandProps} />;
       case 'zen-bar':
@@ -219,7 +284,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
           />
         );
       case 'plans-strip':
-        return <PlansStripBand {...bandProps} />;
+        return <PlansStripBand {...bandProps} orientation="top" />;
       default:
         return null;
     }
@@ -228,7 +293,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
   const renderBottomBand = () => {
     switch (bottomBand) {
       case 'mission-array':
-        return <MissionArrayBand {...bandProps} />;
+        return <MissionArrayBand {...bandProps} orientation="bottom" />;
       case 'zen-dots':
         return <ZenDotsBand {...bandProps} />;
       case 'ide-status-strip':
@@ -251,19 +316,253 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
         ? 'LIVE TERMINAL'
         : 'LIVE WORKSPACE';
 
-  const activeCompanion =
-    workspaceCompanion === 'spec-preview-right' && specHidden ? null : workspaceCompanion;
+  const hasSpecPane =
+    workspaceCompanion === 'spec-preview-right' || workspaceCompanion === 'plans-split';
+  const effectiveSpecHidden =
+    specHidden || (workspaceCompanion === 'plans-split' && isNarrowMiddle && !specUserToggled);
 
-  const isHorizontalCompanion =
-    activeCompanion === 'review-diff-left' || activeCompanion === 'spec-preview-right';
+  const activeCompanion =
+    workspaceCompanion === 'spec-preview-right' && effectiveSpecHidden
+      ? null
+      : workspaceCompanion;
+
+  const isLeftSplitCompanion =
+    activeCompanion === 'review-diff-left' ||
+    activeCompanion === 'agent-board-left' ||
+    activeCompanion === 'code-editor-left';
+  const isRightSplitCompanion =
+    activeCompanion === 'spec-preview-right' || activeCompanion === 'mission-array-right';
+  const isZenRail = activeCompanion === 'zen-rail-left';
+  const isPlansSplit = activeCompanion === 'plans-split';
   const isVerticalCompanion = activeCompanion === 'code-editor-top';
+
+  const middleClassName = !isComposed
+    ? 'lsc-middle lsc-middle--passthrough'
+    : isLeftSplitCompanion
+      ? 'lsc-middle lsc-middle--split-left'
+      : isRightSplitCompanion
+        ? 'lsc-middle lsc-middle--split-right'
+        : isZenRail
+          ? 'lsc-middle lsc-middle--zen-rail'
+          : isPlansSplit
+            ? 'lsc-middle lsc-middle--plans-split'
+            : isVerticalCompanion
+              ? editorCollapsed
+                ? 'lsc-middle lsc-middle--split-top-collapsed'
+                : 'lsc-middle lsc-middle--split-top'
+              : 'lsc-middle';
 
   const middleStyle = useMemo<React.CSSProperties | undefined>(() => {
     if (!isComposed || !activeCompanion) return undefined;
     return {
       '--lsc-companion-pct': `${effectiveCompanionPct}%`,
+      '--lsc-plans-nav-px': `${plansNavPx}px`,
     } as React.CSSProperties;
-  }, [isComposed, activeCompanion, effectiveCompanionPct]);
+  }, [isComposed, activeCompanion, effectiveCompanionPct, plansNavPx]);
+
+  const handleToggleSpec = (hidden: boolean) => {
+    setSpecUserToggled(true);
+    setSpecHidden(hidden);
+  };
+
+  // Positional slot 0: left or top companion (always rendered in index 0 so slot 1 never remounts!)
+  const renderBeforeWorkspace = () => {
+    if (!isComposed || !activeCompanion) return null;
+
+    if (activeCompanion === 'code-editor-top') {
+      return (
+        <>
+          <div className="lsc-companion lsc-companion--top">
+            <WorkbenchEditorCompanion
+              collapsed={editorCollapsed}
+              onToggleCollapse={() => setEditorCollapsed((prev) => !prev)}
+              orientation="top"
+              workspaceId={selectedWorkspaceId}
+              workspaceName={activeWorkspace?.displayName}
+            />
+          </div>
+          {!editorCollapsed && (
+            <div
+              aria-label="Resize code viewer"
+              aria-orientation="horizontal"
+              className="lsc-grip lsc-grip--ns"
+              data-dragging={dragging === 'companion-vertical' ? 'true' : undefined}
+              onDoubleClick={() =>
+                resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+              }
+              onPointerDown={(e) => startDrag('companion-vertical', e)}
+              role="separator"
+              tabIndex={0}
+            />
+          )}
+        </>
+      );
+    }
+
+    if (activeCompanion === 'zen-rail-left') {
+      return (
+        <div className="lsc-companion lsc-companion--zen-rail">
+          <ZenDotRail {...bandProps} />
+        </div>
+      );
+    }
+
+    if (activeCompanion === 'plans-split') {
+      return (
+        <>
+          <div className="lsc-companion lsc-companion--plans-nav">
+            <PlansStripBand {...bandProps} orientation="side" />
+          </div>
+          <div
+            aria-label="Resize plans navigator"
+            aria-orientation="vertical"
+            className="lsc-grip lsc-grip--ew"
+            data-dragging={dragging === 'plans-nav' ? 'true' : undefined}
+            onDoubleClick={() => setPlansNavPx(DEFAULT_PLANS_NAV_PX)}
+            onPointerDown={(e) => startDrag('plans-nav', e)}
+            role="separator"
+            tabIndex={0}
+          />
+        </>
+      );
+    }
+
+    if (activeCompanion === 'agent-board-left') {
+      return (
+        <>
+          <div className="lsc-companion lsc-companion--left">
+            <AgentBoardBand {...bandProps} orientation="side" />
+          </div>
+          <div
+            aria-label="Resize agent board"
+            aria-orientation="vertical"
+            className="lsc-grip lsc-grip--ew"
+            data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
+            onDoubleClick={() =>
+              resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+            }
+            onPointerDown={(e) => startDrag('companion-horizontal', e)}
+            role="separator"
+            tabIndex={0}
+          />
+        </>
+      );
+    }
+
+    if (activeCompanion === 'code-editor-left') {
+      return (
+        <>
+          <div className="lsc-companion lsc-companion--left">
+            <WorkbenchEditorCompanion
+              collapsed={false}
+              onToggleCollapse={() => {}}
+              orientation="side"
+              workspaceId={selectedWorkspaceId}
+              workspaceName={activeWorkspace?.displayName}
+            />
+          </div>
+          <div
+            aria-label="Resize code viewer"
+            aria-orientation="vertical"
+            className="lsc-grip lsc-grip--ew"
+            data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
+            onDoubleClick={() =>
+              resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+            }
+            onPointerDown={(e) => startDrag('companion-horizontal', e)}
+            role="separator"
+            tabIndex={0}
+          />
+        </>
+      );
+    }
+
+    if (activeCompanion === 'review-diff-left') {
+      return (
+        <>
+          <div className="lsc-companion lsc-companion--left">
+            <ReviewDiffCompanion
+              workspaceId={selectedWorkspaceId}
+              workspaceName={activeWorkspace?.displayName}
+            />
+          </div>
+          <div
+            aria-label="Resize diff review split"
+            aria-orientation="vertical"
+            className="lsc-grip lsc-grip--ew"
+            data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
+            onDoubleClick={() =>
+              resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+            }
+            onPointerDown={(e) => startDrag('companion-horizontal', e)}
+            role="separator"
+            tabIndex={0}
+          />
+        </>
+      );
+    }
+
+    return null;
+  };
+
+  // Positional slot 2: right companion
+  const renderAfterWorkspace = () => {
+    if (!isComposed || !activeCompanion) return null;
+
+    if (activeCompanion === 'mission-array-right') {
+      return (
+        <>
+          <div
+            aria-label="Resize operations array"
+            aria-orientation="vertical"
+            className="lsc-grip lsc-grip--ew"
+            data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
+            onDoubleClick={() =>
+              resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+            }
+            onPointerDown={(e) => startDrag('companion-horizontal', e)}
+            role="separator"
+            tabIndex={0}
+          />
+          <div className="lsc-companion lsc-companion--right">
+            <MissionArrayBand {...bandProps} orientation="side" />
+          </div>
+        </>
+      );
+    }
+
+    if (
+      (activeCompanion === 'spec-preview-right' || activeCompanion === 'plans-split') &&
+      !effectiveSpecHidden
+    ) {
+      return (
+        <>
+          <div
+            aria-label="Resize spec preview"
+            aria-orientation="vertical"
+            className="lsc-grip lsc-grip--ew"
+            data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
+            onDoubleClick={() =>
+              resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+            }
+            onPointerDown={(e) => startDrag('companion-horizontal', e)}
+            role="separator"
+            tabIndex={0}
+          />
+          <div className="lsc-companion lsc-companion--right">
+            <SpecPreviewCompanion
+              onCollapse={() => handleToggleSpec(true)}
+              workspaceId={selectedWorkspaceId}
+            />
+          </div>
+        </>
+      );
+    }
+
+    return null;
+  };
+
+  const isHorizontalDrag = dragging === 'companion-horizontal' || dragging === 'plans-nav';
 
   return (
     <div
@@ -295,77 +594,12 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
         </>
       )}
 
-      <div
-        ref={middleRef}
-        className={
-          isComposed
-            ? `lsc-middle${
-                isHorizontalCompanion
-                  ? activeCompanion === 'review-diff-left'
-                    ? ' lsc-middle--split-left'
-                    : ' lsc-middle--split-right'
-                  : isVerticalCompanion
-                    ? editorCollapsed
-                      ? ' lsc-middle--split-top-collapsed'
-                      : ' lsc-middle--split-top'
-                    : ''
-              }`
-            : 'lsc-middle lsc-middle--passthrough'
-        }
-        style={middleStyle}
-      >
-        {isComposed && activeCompanion === 'code-editor-top' && (
-          <>
-            <div className="lsc-companion lsc-companion--top">
-              <WorkbenchEditorCompanion
-                collapsed={editorCollapsed}
-                onToggleCollapse={() => setEditorCollapsed((prev) => !prev)}
-                workspaceId={selectedWorkspaceId}
-                workspaceName={activeWorkspace?.displayName}
-              />
-            </div>
-            {!editorCollapsed && (
-              <div
-                aria-label="Resize code viewer"
-                aria-orientation="horizontal"
-                className="lsc-grip lsc-grip--ns"
-                data-dragging={dragging === 'companion-vertical' ? 'true' : undefined}
-                onDoubleClick={() =>
-                  resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
-                }
-                onPointerDown={(e) => startDrag('companion-vertical', e)}
-                role="separator"
-                tabIndex={0}
-              />
-            )}
-          </>
-        )}
-
-        {isComposed && activeCompanion === 'review-diff-left' && (
-          <>
-            <div className="lsc-companion lsc-companion--left">
-              <ReviewDiffCompanion
-                workspaceId={selectedWorkspaceId}
-                workspaceName={activeWorkspace?.displayName}
-              />
-            </div>
-            <div
-              aria-label="Resize diff review split"
-              aria-orientation="vertical"
-              className="lsc-grip lsc-grip--ew"
-              data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
-              onDoubleClick={() =>
-                resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
-              }
-              onPointerDown={(e) => startDrag('companion-horizontal', e)}
-              role="separator"
-              tabIndex={0}
-            />
-          </>
-        )}
+      <div ref={middleRef} className={middleClassName} style={middleStyle}>
+        {renderBeforeWorkspace()}
 
         {/* Always-mounted live workspace slot: children (<AppMainStage />) never remounts */}
         <div
+          key="live-workspace-slot"
           className={
             isComposed
               ? `lsc-workspace-slot${frameWorkspace ? ' lsc-workspace-slot--framed' : ''}`
@@ -383,10 +617,10 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
                 </span>
               </div>
               <div className="lsc-workspace-rail__right">
-                {workspaceCompanion === 'spec-preview-right' && specHidden && (
+                {hasSpecPane && effectiveSpecHidden && (
                   <button
                     className="lsc-action-btn"
-                    onClick={() => setSpecHidden(false)}
+                    onClick={() => handleToggleSpec(false)}
                     type="button"
                   >
                     Show Spec
@@ -406,33 +640,30 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
               </div>
             </div>
           )}
-          <div className={isComposed ? 'lsc-workspace-slot__body' : 'lsc-workspace-slot__passthrough'}>
+
+          {isComposed && !showLiveRail && hasSpecPane && effectiveSpecHidden && (
+            <button
+              className="lsc-floating-spec-btn"
+              data-testid="layout-show-spec-btn"
+              onClick={() => handleToggleSpec(false)}
+              title="Open specification preview"
+              type="button"
+            >
+              <FileText size={12} aria-hidden="true" />
+              <span>Spec</span>
+            </button>
+          )}
+
+          <div
+            className={
+              isComposed ? 'lsc-workspace-slot__body' : 'lsc-workspace-slot__passthrough'
+            }
+          >
             {children}
           </div>
         </div>
 
-        {isComposed && activeCompanion === 'spec-preview-right' && (
-          <>
-            <div
-              aria-label="Resize spec preview"
-              aria-orientation="vertical"
-              className="lsc-grip lsc-grip--ew"
-              data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
-              onDoubleClick={() =>
-                resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
-              }
-              onPointerDown={(e) => startDrag('companion-horizontal', e)}
-              role="separator"
-              tabIndex={0}
-            />
-            <div className="lsc-companion lsc-companion--right">
-              <SpecPreviewCompanion
-                onCollapse={() => setSpecHidden(true)}
-                workspaceId={selectedWorkspaceId}
-              />
-            </div>
-          </>
-        )}
+        {renderAfterWorkspace()}
       </div>
 
       {isComposed && bottomBand && (
@@ -463,9 +694,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
       {dragging && (
         <div
           aria-hidden="true"
-          className={`lsc-drag-overlay lsc-drag-overlay--${
-            dragging === 'companion-horizontal' ? 'ew' : 'ns'
-          }`}
+          className={`lsc-drag-overlay lsc-drag-overlay--${isHorizontalDrag ? 'ew' : 'ns'}`}
         />
       )}
     </div>

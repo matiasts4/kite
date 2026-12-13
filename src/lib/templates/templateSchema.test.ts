@@ -549,15 +549,16 @@ describe('templateSchema (S1)', () => {
     ]);
   });
 
-  it('first-party template packs omit inert slots blocks and focus-studio avoids inaccurate floating-island composer claims', () => {
+  it('first-party template packs omit inert slots blocks, preserve live workspace stage, and zen avoids inaccurate floating-island composer claims', () => {
     const packsDir = path.resolve('template-packs', 'packs');
     const packIds = [
-      'focus-studio',
-      'mission-control',
-      'plans-workspace',
-      'threads-inbox',
-      'code-cockpit',
-      'swarm-deck',
+      'board',
+      'mission',
+      'threads',
+      'zen',
+      'workbench',
+      'review',
+      'plans',
     ] as const;
 
     for (const id of packIds) {
@@ -565,7 +566,18 @@ describe('templateSchema (S1)', () => {
         fs.readFileSync(path.join(packsDir, id, 'template.json'), 'utf8')
       ) as Record<string, unknown>;
       expect(raw.slots, `pack '${id}' should not include dead slots config`).toBeUndefined();
-      if (id === 'focus-studio') {
+      const layout = raw.layout as Record<string, unknown> | undefined;
+      expect(layout?.stagePreset, `pack '${id}' must preserve live workspace stage`).toBe('default');
+      const comp = layout?.shellComposition as Record<string, unknown> | undefined;
+      expect(comp, `pack '${id}' must declare shellComposition`).toBeDefined();
+      expect(
+        comp?.frameWorkspace,
+        `pack '${id}' must keep live workspace flush (frameWorkspace: false)`
+      ).toBe(false);
+      if (id === 'zen') {
+        expect(comp?.workspaceCompanion).toBe('zen-rail-left');
+        expect(comp?.topBand).toBe('none');
+        expect(comp?.bottomBand).toBe('none');
         expect(String(raw.description)).not.toMatch(/floating-island/i);
         expect(Array.isArray(raw.tags) ? raw.tags : []).not.toContain('floating-island');
       }

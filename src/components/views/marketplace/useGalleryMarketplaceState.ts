@@ -23,6 +23,41 @@ import {
   type ModCatalogFetchResult,
 } from '../../../lib/ipc/modCatalog';
 import {
+  installCharacterPack,
+  listCharacterPackCatalog,
+  readInstalledCharacterPack,
+  sideloadLocalCharacterPack,
+  uninstallCharacterPack,
+  type CharacterCatalogEntryDto,
+  type CharacterCatalogFetchResult,
+} from '../../../lib/ipc/characterPackCatalog';
+import {
+  hydrateInstalledCharacterPacks,
+  registerInstalledCharacterPackRuntime,
+  unregisterInstalledCharacterPackRuntime,
+  useInstalledCharacterPacks,
+} from '../../../lib/pack/characterPackRegistry';
+import {
+  installWallpaperPack,
+  listWallpaperCatalog,
+  sideloadLocalWallpaperPack,
+  uninstallWallpaperPack,
+  type WallpaperCatalogEntryDto,
+  type WallpaperCatalogFetchResult,
+} from '../../../lib/ipc/wallpaperCatalog';
+import {
+  applyBackdropPresetGlobally,
+  hydrateInstalledWallpapers,
+  registerInstalledWallpaperRuntime,
+  unregisterInstalledWallpaperRuntime,
+  useInstalledWallpapers,
+} from '../../../lib/theme/wallpaperRegistry';
+import { readThemeCustomizations } from '../../../lib/themeCustomizations';
+import {
+  readStoredPackPixelPreset,
+  writeStoredPackPixelPreset,
+} from '../../../lib/pack/packPixelPack';
+import {
   getRegisteredModById,
   registerInstalledMod,
   unregisterInstalledMod,
@@ -119,6 +154,8 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
   const [subTabByPillar, setSubTabByPillar] = useState<Record<GalleryPillar, GallerySubTab>>({
     layouts: initialSubTab,
     mods: initialSubTab,
+    characters: initialSubTab,
+    wallpapers: initialSubTab,
   });
   const subTab = subTabByPillar[pillar];
 
@@ -134,6 +171,18 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
   const [modCatalog, setModCatalog] = useState<ModCatalogFetchResult | null>(null);
   const [modCatalogLoading, setModCatalogLoading] = useState<boolean>(false);
   const modsHydratedRef = useRef<boolean>(false);
+
+  const installedCharacterRuntimes = useInstalledCharacterPacks();
+  const [installedCharactersLoading, setInstalledCharactersLoading] = useState<boolean>(false);
+  const [characterCatalog, setCharacterCatalog] = useState<CharacterCatalogFetchResult | null>(null);
+  const [characterCatalogLoading, setCharacterCatalogLoading] = useState<boolean>(false);
+  const charactersHydratedRef = useRef<boolean>(false);
+
+  const installedWallpaperRuntimes = useInstalledWallpapers();
+  const [installedWallpapersLoading, setInstalledWallpapersLoading] = useState<boolean>(false);
+  const [wallpaperCatalog, setWallpaperCatalog] = useState<WallpaperCatalogFetchResult | null>(null);
+  const [wallpaperCatalogLoading, setWallpaperCatalogLoading] = useState<boolean>(false);
+  const wallpapersHydratedRef = useRef<boolean>(false);
 
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -197,18 +246,88 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
     }
   }, []);
 
+  const refreshInstalledCharacters = useCallback(async () => {
+    setInstalledCharactersLoading(true);
+    try {
+      await hydrateInstalledCharacterPacks(true);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Could not load installed character packs.'
+      );
+    } finally {
+      setInstalledCharactersLoading(false);
+    }
+  }, []);
+
+  const loadCharacterCatalog = useCallback(async () => {
+    setCharacterCatalogLoading(true);
+    setActionError(null);
+    try {
+      setCharacterCatalog(await listCharacterPackCatalog());
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Could not fetch the character packs catalog.'
+      );
+    } finally {
+      setCharacterCatalogLoading(false);
+    }
+  }, []);
+
+  const refreshInstalledWallpapers = useCallback(async () => {
+    setInstalledWallpapersLoading(true);
+    try {
+      await hydrateInstalledWallpapers(true);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Could not load installed wallpapers.'
+      );
+    } finally {
+      setInstalledWallpapersLoading(false);
+    }
+  }, []);
+
+  const loadWallpaperCatalog = useCallback(async () => {
+    setWallpaperCatalogLoading(true);
+    setActionError(null);
+    try {
+      setWallpaperCatalog(await listWallpaperCatalog());
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Could not fetch the wallpapers catalog.'
+      );
+    } finally {
+      setWallpaperCatalogLoading(false);
+    }
+  }, []);
+
   const ensureModsHydrated = useCallback(() => {
     if (modsHydratedRef.current) return;
     modsHydratedRef.current = true;
     void refreshInstalledMods();
   }, [refreshInstalledMods]);
 
+  const ensureCharactersHydrated = useCallback(() => {
+    if (charactersHydratedRef.current) return;
+    charactersHydratedRef.current = true;
+    void refreshInstalledCharacters();
+  }, [refreshInstalledCharacters]);
+
+  const ensureWallpapersHydrated = useCallback(() => {
+    if (wallpapersHydratedRef.current) return;
+    wallpapersHydratedRef.current = true;
+    void refreshInstalledWallpapers();
+  }, [refreshInstalledWallpapers]);
+
   useEffect(() => {
     void refreshInstalledLayouts();
     ensureModsHydrated();
+    ensureCharactersHydrated();
+    ensureWallpapersHydrated();
     if (eagerCatalogs) {
       void loadLayoutCatalog();
       void loadModCatalog();
+      void loadCharacterCatalog();
+      void loadWallpaperCatalog();
     }
     // Initial hydration on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -281,6 +400,24 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
   const totalInstalledModBytes = useMemo(
     () => installedModsDto.reduce((sum, item) => sum + (item.diskSizeBytes || 0), 0),
     [installedModsDto]
+  );
+  const totalInstalledCharacterBytes = useMemo(
+    () =>
+      installedCharacterRuntimes.reduce((sum, item) => sum + (item.dto.diskSizeBytes || 0), 0),
+    [installedCharacterRuntimes]
+  );
+  const characterCatalogById = useMemo(
+    () => new Map((characterCatalog?.entries ?? []).map((entry) => [entry.id, entry])),
+    [characterCatalog]
+  );
+  const totalInstalledWallpaperBytes = useMemo(
+    () =>
+      installedWallpaperRuntimes.reduce((sum, item) => sum + (item.dto.diskSizeBytes || 0), 0),
+    [installedWallpaperRuntimes]
+  );
+  const wallpaperCatalogById = useMemo(
+    () => new Map((wallpaperCatalog?.entries ?? []).map((entry) => [entry.id, entry])),
+    [wallpaperCatalog]
   );
 
   const resolveLayoutName = useCallback(
@@ -580,6 +717,146 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
     [disableRegionMod]
   );
 
+  const handleInstallCharacterPack = useCallback(
+    async (entry: CharacterCatalogEntryDto, activateAfter: boolean) => {
+      setBusyPackId(entry.id);
+      setActionError(null);
+      try {
+        const installedDto = await installCharacterPack(entry.id);
+        const manifestDto = await readInstalledCharacterPack(entry.id);
+        registerInstalledCharacterPackRuntime(installedDto, manifestDto.manifest);
+        setCharacterCatalog((prev) =>
+          prev
+            ? {
+                ...prev,
+                entries: patchCatalogInstallState(prev.entries, entry.id, true, installedDto.version),
+              }
+            : prev
+        );
+        if (activateAfter) {
+          writeStoredPackPixelPreset(entry.id);
+        }
+      } catch (err) {
+        setActionError(
+          err instanceof Error ? err.message : `Could not install character pack '${entry.name}'.`
+        );
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    []
+  );
+
+  const handleUninstallCharacterPack = useCallback(async (id: string) => {
+    setBusyPackId(id);
+    setActionError(null);
+    try {
+      const activeId = readStoredPackPixelPreset();
+      await uninstallCharacterPack(id, activeId);
+      unregisterInstalledCharacterPackRuntime(id);
+      setCharacterCatalog((prev) =>
+        prev
+          ? {
+              ...prev,
+              entries: patchCatalogInstallState(prev.entries, id, false, null),
+            }
+          : prev
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : `Could not uninstall character pack '${id}'.`
+      );
+    } finally {
+      setBusyPackId(null);
+    }
+  }, []);
+
+  const handleSideloadCharacterPack = useCallback(async (folderPath: string) => {
+    setBusyPackId('__sideload__');
+    setActionError(null);
+    try {
+      const installedDto = await sideloadLocalCharacterPack(folderPath);
+      const manifestDto = await readInstalledCharacterPack(installedDto.id);
+      registerInstalledCharacterPackRuntime(installedDto, manifestDto.manifest);
+      writeStoredPackPixelPreset(installedDto.id);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Could not sideload local character pack.'
+      );
+    } finally {
+      setBusyPackId(null);
+    }
+  }, []);
+
+  const handleInstallWallpaper = useCallback(
+    async (entry: WallpaperCatalogEntryDto, activateAfter: boolean) => {
+      setBusyPackId(entry.id);
+      setActionError(null);
+      try {
+        const installedDto = await installWallpaperPack(entry.id);
+        registerInstalledWallpaperRuntime(installedDto);
+        setWallpaperCatalog((prev) =>
+          prev
+            ? {
+                ...prev,
+                entries: patchCatalogInstallState(prev.entries, entry.id, true, installedDto.version),
+              }
+            : prev
+        );
+        if (activateAfter) {
+          applyBackdropPresetGlobally(entry.id);
+        }
+      } catch (err) {
+        setActionError(
+          err instanceof Error ? err.message : `Could not install wallpaper '${entry.name}'.`
+        );
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    []
+  );
+
+  const handleUninstallWallpaper = useCallback(async (id: string) => {
+    setBusyPackId(id);
+    setActionError(null);
+    try {
+      const activeBackdrop = readThemeCustomizations().backdrop.preset;
+      await uninstallWallpaperPack(id, activeBackdrop);
+      unregisterInstalledWallpaperRuntime(id);
+      setWallpaperCatalog((prev) =>
+        prev
+          ? {
+              ...prev,
+              entries: patchCatalogInstallState(prev.entries, id, false, null),
+            }
+          : prev
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : `Could not uninstall wallpaper '${id}'.`
+      );
+    } finally {
+      setBusyPackId(null);
+    }
+  }, []);
+
+  const handleSideloadWallpaper = useCallback(async (folderPath: string) => {
+    setBusyPackId('__sideload_wall__');
+    setActionError(null);
+    try {
+      const installedDto = await sideloadLocalWallpaperPack(folderPath);
+      registerInstalledWallpaperRuntime(installedDto);
+      applyBackdropPresetGlobally(installedDto.id);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Could not sideload local wallpaper.'
+      );
+    } finally {
+      setBusyPackId(null);
+    }
+  }, []);
+
   const handleSelectPillar = useCallback(
     (next: GalleryPillar) => {
       setPillar(next);
@@ -588,11 +865,33 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
       if (next === 'mods') {
         ensureModsHydrated();
         if (modCatalog === null && !modCatalogLoading) void loadModCatalog();
+      } else if (next === 'characters') {
+        ensureCharactersHydrated();
+        if (characterCatalog === null && !characterCatalogLoading) void loadCharacterCatalog();
+      } else if (next === 'wallpapers') {
+        ensureWallpapersHydrated();
+        if (wallpaperCatalog === null && !wallpaperCatalogLoading) void loadWallpaperCatalog();
       } else if (layoutCatalog === null && !layoutCatalogLoading) {
         void loadLayoutCatalog();
       }
     },
-    [ensureModsHydrated, modCatalog, modCatalogLoading, loadModCatalog, layoutCatalog, layoutCatalogLoading, loadLayoutCatalog]
+    [
+      ensureModsHydrated,
+      modCatalog,
+      modCatalogLoading,
+      loadModCatalog,
+      ensureCharactersHydrated,
+      characterCatalog,
+      characterCatalogLoading,
+      loadCharacterCatalog,
+      ensureWallpapersHydrated,
+      wallpaperCatalog,
+      wallpaperCatalogLoading,
+      loadWallpaperCatalog,
+      layoutCatalog,
+      layoutCatalogLoading,
+      loadLayoutCatalog,
+    ]
   );
 
   const handleSelectSubTab = useCallback(
@@ -604,9 +903,36 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
       } else if (pillar === 'mods') {
         ensureModsHydrated();
         if (next === 'gallery' && modCatalog === null && !modCatalogLoading) void loadModCatalog();
+      } else if (pillar === 'characters') {
+        ensureCharactersHydrated();
+        if (next === 'gallery' && characterCatalog === null && !characterCatalogLoading) {
+          void loadCharacterCatalog();
+        }
+      } else if (pillar === 'wallpapers') {
+        ensureWallpapersHydrated();
+        if (next === 'gallery' && wallpaperCatalog === null && !wallpaperCatalogLoading) {
+          void loadWallpaperCatalog();
+        }
       }
     },
-    [pillar, layoutCatalog, layoutCatalogLoading, loadLayoutCatalog, ensureModsHydrated, modCatalog, modCatalogLoading, loadModCatalog]
+    [
+      pillar,
+      layoutCatalog,
+      layoutCatalogLoading,
+      loadLayoutCatalog,
+      ensureModsHydrated,
+      modCatalog,
+      modCatalogLoading,
+      loadModCatalog,
+      ensureCharactersHydrated,
+      characterCatalog,
+      characterCatalogLoading,
+      loadCharacterCatalog,
+      ensureWallpapersHydrated,
+      wallpaperCatalog,
+      wallpaperCatalogLoading,
+      loadWallpaperCatalog,
+    ]
   );
 
   const handleRefreshAll = useCallback(() => {
@@ -616,12 +942,30 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
     if (pillar === 'layouts') {
       void refreshInstalledLayouts();
       void loadLayoutCatalog();
+    } else if (pillar === 'characters') {
+      charactersHydratedRef.current = true;
+      void refreshInstalledCharacters();
+      void loadCharacterCatalog();
+    } else if (pillar === 'wallpapers') {
+      wallpapersHydratedRef.current = true;
+      void refreshInstalledWallpapers();
+      void loadWallpaperCatalog();
     } else {
       modsHydratedRef.current = true;
       void refreshInstalledMods();
       void loadModCatalog();
     }
-  }, [pillar, refreshInstalledLayouts, loadLayoutCatalog, refreshInstalledMods, loadModCatalog]);
+  }, [
+    pillar,
+    refreshInstalledLayouts,
+    loadLayoutCatalog,
+    refreshInstalledCharacters,
+    loadCharacterCatalog,
+    refreshInstalledWallpapers,
+    loadWallpaperCatalog,
+    refreshInstalledMods,
+    loadModCatalog,
+  ]);
 
   const markImageFailed = useCallback((id: string) => {
     setFailedImages((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
@@ -706,8 +1050,20 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
     modCatalogLoading,
     modCatalogById,
     installedModSizeById,
+    installedCharacterRuntimes,
+    installedCharactersLoading,
+    characterCatalog,
+    characterCatalogLoading,
+    characterCatalogById,
+    installedWallpaperRuntimes,
+    installedWallpapersLoading,
+    wallpaperCatalog,
+    wallpaperCatalogLoading,
+    wallpaperCatalogById,
     totalInstalledLayoutBytes,
     totalInstalledModBytes,
+    totalInstalledCharacterBytes,
+    totalInstalledWallpaperBytes,
     busyPackId,
     actionError,
     setActionError,
@@ -728,6 +1084,12 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
     handleCleanupLegacyLayouts,
     handleInstallMod,
     handleUninstallMod,
+    handleInstallCharacterPack,
+    handleUninstallCharacterPack,
+    handleSideloadCharacterPack,
+    handleInstallWallpaper,
+    handleUninstallWallpaper,
+    handleSideloadWallpaper,
     handleRefreshAll,
     handleModSideloaded,
   };

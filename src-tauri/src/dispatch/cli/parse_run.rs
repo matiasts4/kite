@@ -236,6 +236,7 @@ pub(super) fn parse_run_detailed<'a>(
     let mut effort = None;
     let mut workspace = None;
     let mut cwd = None;
+    let mut host = None;
     let mut override_stack = false;
     let mut name = None;
     let mut explicit_name = false;
@@ -309,6 +310,14 @@ pub(super) fn parse_run_detailed<'a>(
                 }
                 cwd = Some(trimmed.to_string());
             }
+            "--host" => {
+                let raw = need_flag_detailed(items, "--host", inline_val)?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(bad_args("`--host` value cannot be empty."));
+                }
+                host = Some(trimmed.to_string());
+            }
             "--override-stack" if inline_val.is_none() => override_stack = true,
             "--name" => {
                 name = Some(need_flag_detailed(items, "--name", inline_val)?);
@@ -361,9 +370,12 @@ pub(super) fn parse_run_detailed<'a>(
             other => positionals.push(other.to_string()),
         }
     }
-    if explicit_via && via == Family::Terminal && (provider.is_some() || workspace.is_some()) {
+    if explicit_via
+        && via == Family::Terminal
+        && (provider.is_some() || workspace.is_some() || host.is_some())
+    {
         return Err(bad_args(
-            "`--provider` and `--workspace` require `--via thread` (not `--via terminal`).",
+            "`--provider`, `--workspace`, and `--host` require `--via thread` (not `--via terminal`).",
         ));
     }
     if explicit_via && via == Family::Thread {
@@ -399,6 +411,7 @@ pub(super) fn parse_run_detailed<'a>(
         effort,
         workspace,
         cwd,
+        host,
         override_stack,
         name,
         explicit_name,

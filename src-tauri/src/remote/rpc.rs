@@ -200,6 +200,8 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
     RpcMethodSpec { method: "agent.pending_writes.approve", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
     RpcMethodSpec { method: "agent.pending_writes.reject", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
     RpcMethodSpec { method: "subagent.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "subagent.run", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "subagent.wait", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "subagent.send", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
     RpcMethodSpec { method: "subagent.stop", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
     RpcMethodSpec { method: "swarm.state", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
@@ -442,7 +444,34 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
             }
             serde_json::to_value(snap).map_err(|e| RpcError::internal(e.to_string()))
         }
-        "workspace.list" => Ok(json!({ "workspaces": blocking(crate::persist::list_workspaces_snapshot).await? })),
+        "workspace.list" => {
+            let enriched = blocking(|| {
+                let list = crate::persist::list_workspaces_snapshot();
+                list.into_iter()
+                    .map(|ws| {
+                        let mut val = serde_json::to_value(&ws).unwrap_or_else(|_| json!({}));
+                        if let Some(dir_str) = crate::persist::workspace_path(&ws.id) {
+                            let dir = std::path::Path::new(&dir_str);
+                            if dir.is_dir() {
+                                if let Some(remote_url) =
+                                    crate::dispatch::execution_host::read_local_git_remote_url(dir)
+                                {
+                                    val["gitRemoteUrl"] = json!(remote_url);
+                                }
+                                if let Some(branch) =
+                                    crate::dispatch::execution_host::read_local_git_branch(dir)
+                                {
+                                    val["gitBranch"] = json!(branch);
+                                }
+                            }
+                        }
+                        val
+                    })
+                    .collect::<Vec<Value>>()
+            })
+            .await?;
+            Ok(json!({ "workspaces": enriched }))
+        }
         "workspace.branches" => { let _ = req_str(&params, "workspaceId")?; git_err(crate::git::list_workspace_branches(Some(params)).await) }
         "workspace.changes" => { let _ = req_str(&params, "workspaceId")?; git_err(crate::git::read_workspace_changes(Some(params)).await) }
         "workspace.file_diff" => {
@@ -1941,6 +1970,8 @@ async fn handle_agents_swarms(ctx: &RpcContext, method: &str, params: Value) -> 
                 normalize_subagent_snapshot_runs(snap, tid.as_deref())
             }).await
         }
+        "subagent.run" => handle_subagent_run(params).await,
+        "subagent.wait" => handle_subagent_wait(params).await,
         "subagent.send" => {
             let (tid, sid, msg) = (req_str(&params, "threadId")?, req_str(&params, "subagentId")?, req_str(&params, "message")?);
             blocking(move || match crate::chat::subagents::steer_subagent_thread(&tid, &sid, &msg) {
@@ -1979,6 +2010,328 @@ async fn handle_agents_swarms(ctx: &RpcContext, method: &str, params: Value) -> 
         }
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
     }
+}
+
+fn extract_thread_ids_from_receipt(receipt: &crate::dispatch::Receipt) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |tid: &str| {
+        let clean = tid
+            .trim()
+            .trim_end_matches(|c: char| matches!(c, ']' | ')' | ',' | '.' | ';'));
+        if !clean.is_empty() && !out.iter().any(|existing| existing == clean) {
+            out.push(clean.to_string());
+        }
+    };
+    if let Some(tid) = receipt.address.trim().strip_prefix("thread:") {
+        push_unique(tid);
+    }
+    if let Some(ref text) = receipt.text {
+        for tok in text.split_whitespace() {
+            let cleaned = tok.trim_matches(|c: char| {
+                matches!(c, '[' | ']' | '(' | ')' | '"' | '\'' | ',')
+            });
+            if let Some(tid) = cleaned.strip_prefix("thread:") {
+                push_unique(tid);
+            }
+        }
+    }
+    out
+}
+
+fn inspect_local_subagent_thread_state(tid: &str) -> (bool, String, String) {
+    let running = crate::chat::is_turn_running(tid);
+    if running {
+        return (false, "working".to_string(), String::new());
+    }
+    let persisted_status = {
+        let threads = crate::persist::threads()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        threads
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))
+            .map(|t| {
+                t.get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("done")
+                    .to_string()
+            })
+    };
+    let Some(status_str) = persisted_status else {
+        return (true, "not_found".to_string(), String::new());
+    };
+    if status_str == "running" || status_str == "working" {
+        return (false, "working".to_string(), String::new());
+    }
+    let text = crate::chat::subagents::extract_final_assistant_text(tid);
+    let normalized = match status_str.as_str() {
+        "error" | "failed" => "error",
+        "canceled" | "cancelled" => "canceled",
+        _ => "done",
+    };
+    (true, normalized.to_string(), text)
+}
+
+async fn wait_for_local_subagent_threads(
+    thread_ids: &[String],
+    timeout_ms: u64,
+) -> Result<Value, RpcError> {
+    let clamped_ms =
+        timeout_ms.clamp(500, crate::dispatch::execution_host::MAX_REMOTE_WAIT_TOTAL_MS);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(clamped_ms);
+    let ids = thread_ids.to_vec();
+    loop {
+        let ids_c = ids.clone();
+        let states = blocking(move || {
+            ids_c
+                .into_iter()
+                .map(|tid| {
+                    let (settled, state, text) = inspect_local_subagent_thread_state(&tid);
+                    (tid, settled, state, text)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?;
+
+        let all_settled = states.iter().all(|(_, settled, _, _)| *settled);
+        let timed_out = !all_settled && tokio::time::Instant::now() >= deadline;
+        if all_settled || timed_out {
+            let results: Vec<Value> = states
+                .iter()
+                .map(|(tid, settled, state, text)| {
+                    json!({
+                        "threadId": tid,
+                        "settled": settled,
+                        "state": state,
+                        "text": text,
+                    })
+                })
+                .collect();
+            let first_tid = states.first().map(|(t, _, _, _)| t.as_str()).unwrap_or("");
+            let first_state = states
+                .first()
+                .map(|(_, _, s, _)| s.as_str())
+                .unwrap_or("unknown");
+            let combined_text = if states.len() == 1 {
+                states[0].3.clone()
+            } else {
+                states
+                    .iter()
+                    .map(|(tid, _, state, text)| format!("[thread:{tid} | {state}]\n{text}"))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+            return Ok(json!({
+                "ok": true,
+                "settled": all_settled,
+                "timedOut": timed_out,
+                "threadId": first_tid,
+                "state": first_state,
+                "text": combined_text,
+                "results": results,
+            }));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+async fn handle_subagent_run(params: Value) -> Result<Value, RpcError> {
+    if crate::estop::is_estop_active() {
+        return Err(RpcError::new(
+            "estop_active",
+            "Global ESTOP is active on this node; subagent execution is halted.",
+        ));
+    }
+    let ws_id = req_str(&params, "workspaceId")?;
+    let ws_id_c = ws_id.clone();
+    let ws_dir = blocking(move || resolve_git_workspace_dir(Some(&ws_id_c))).await??;
+
+    let task = opt_str(&params, "task").or_else(|| opt_str(&params, "prompt"));
+    let tasks: Vec<String> = params
+        .get("tasks")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(8)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if task.is_none() && tasks.is_empty() {
+        return Err(RpcError::invalid_params(
+            "subagent.run requires either 'task' or a non-empty 'tasks' array.",
+        ));
+    }
+
+    let count = params
+        .get("n")
+        .or_else(|| params.get("count"))
+        .and_then(Value::as_u64)
+        .map(|n| (n.clamp(1, 8)) as usize);
+    let role = opt_str(&params, "role");
+    let provider = match opt_str(&params, "provider") {
+        Some(raw) => Some(
+            crate::dispatch::cli::canonical_thread_provider(&raw)
+                .ok_or_else(|| RpcError::invalid_params(format!("Unknown provider '{raw}'.")))?
+                .to_string(),
+        ),
+        None => None,
+    };
+    let model = opt_str(&params, "model");
+    let effort = match opt_str(&params, "effort") {
+        Some(raw) => Some(
+            crate::dispatch::cli::normalize_effort(&raw)
+                .ok_or_else(|| RpcError::invalid_params(format!("Invalid effort '{raw}'.")))?,
+        ),
+        None => None,
+    };
+    let workspace_mode = match opt_str(&params, "workspace") {
+        Some(raw) => Some(
+            crate::dispatch::cli::normalize_workspace_mode(&raw)
+                .ok_or_else(|| RpcError::invalid_params(format!("Invalid workspace mode '{raw}'.")))?,
+        ),
+        None => Some("inherit".to_string()),
+    };
+    let override_stack = params
+        .get("overrideStack")
+        .or_else(|| params.get("override_stack"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let wait = params.get("wait").and_then(Value::as_bool).unwrap_or(false);
+    let timeout_ms = params
+        .get("timeoutMs")
+        .or_else(|| params.get("timeout_ms"))
+        .and_then(Value::as_u64)
+        .unwrap_or(crate::dispatch::execution_host::MAX_REMOTE_WAIT_SLICE_MS)
+        .clamp(1_000, crate::dispatch::execution_host::MAX_REMOTE_WAIT_TOTAL_MS);
+
+    let effective_task = task.or_else(|| tasks.first().cloned());
+    let command = crate::dispatch::cli::Command::Run {
+        via: crate::dispatch::Family::Thread,
+        explicit_via: true,
+        engine: None,
+        provider,
+        model,
+        effort,
+        workspace: workspace_mode,
+        cwd: Some(ws_dir.to_string_lossy().to_string()),
+        host: None,
+        override_stack,
+        name: None,
+        explicit_name: false,
+        parent: opt_str(&params, "parentThreadId"),
+        outlive: false,
+        explicit_role: role.is_some(),
+        role,
+        file: None,
+        task: effective_task,
+        tasks,
+        count,
+        wait: false,
+        timeout_ms: Some(timeout_ms),
+        hidden: true,
+        pane: false,
+        program: None,
+        words: Vec::new(),
+    };
+    let req_id = format!("remote-subagent-{}", uuid::Uuid::new_v4().simple());
+    let dispatch_req = json!({
+        "caller": "agent",
+        "from": "agent",
+        "workspaceId": ws_id,
+    });
+    let receipt = blocking(move || {
+        crate::dispatch_wire::execute_remote_subagent_run_local(&dispatch_req, &command, &req_id)
+    })
+    .await?
+    .map_err(RpcError::invalid_params)?;
+
+    let rejected = matches!(
+        receipt.status,
+        crate::dispatch::ReceiptStatus::Rejected | crate::dispatch::ReceiptStatus::Failed
+    );
+    if rejected {
+        return Err(RpcError::new(
+            receipt.error.as_deref().unwrap_or("subagent_run_failed"),
+            receipt
+                .text
+                .unwrap_or_else(|| "Remote subagent execution was rejected.".to_string()),
+        ));
+    }
+
+    let thread_ids = extract_thread_ids_from_receipt(&receipt);
+    let addresses: Vec<String> = thread_ids.iter().map(|t| format!("thread:{t}")).collect();
+    let primary_tid = thread_ids.first().cloned().unwrap_or_default();
+    let primary_addr = if !primary_tid.is_empty() {
+        format!("thread:{primary_tid}")
+    } else {
+        receipt.address.clone()
+    };
+
+    if wait && !thread_ids.is_empty() {
+        let wait_res = wait_for_local_subagent_threads(&thread_ids, timeout_ms).await?;
+        return Ok(json!({
+            "ok": true,
+            "status": if wait_res["settled"].as_bool().unwrap_or(false) { "settled" } else { "timed_out" },
+            "threadId": primary_tid,
+            "address": primary_addr,
+            "addresses": addresses,
+            "workspaceId": ws_id,
+            "settled": wait_res["settled"],
+            "timedOut": wait_res["timedOut"],
+            "text": wait_res["text"],
+            "results": wait_res["results"],
+        }));
+    }
+
+    Ok(json!({
+        "ok": true,
+        "status": "submitted",
+        "threadId": primary_tid,
+        "address": primary_addr,
+        "addresses": addresses,
+        "workspaceId": ws_id,
+        "settled": false,
+        "timedOut": false,
+        "text": receipt.text.unwrap_or_default(),
+    }))
+}
+
+async fn handle_subagent_wait(params: Value) -> Result<Value, RpcError> {
+    let mut thread_ids: Vec<String> = params
+        .get("threadIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().strip_prefix("thread:").unwrap_or(s.trim()))
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if thread_ids.is_empty() {
+        if let Some(tid) = opt_str(&params, "threadId") {
+            let clean = tid.strip_prefix("thread:").unwrap_or(&tid).trim().to_string();
+            if !clean.is_empty() {
+                thread_ids.push(clean);
+            }
+        }
+    }
+    if thread_ids.is_empty() {
+        return Err(RpcError::invalid_params(
+            "subagent.wait requires 'threadId' or a non-empty 'threadIds' array.",
+        ));
+    }
+    let timeout_ms = params
+        .get("timeoutMs")
+        .or_else(|| params.get("timeout_ms"))
+        .and_then(Value::as_u64)
+        .unwrap_or(crate::dispatch::execution_host::MAX_REMOTE_WAIT_SLICE_MS);
+    wait_for_local_subagent_threads(&thread_ids, timeout_ms).await
 }
 
 async fn handle_campaigns(method: &str, params: Value) -> Result<Value, RpcError> {

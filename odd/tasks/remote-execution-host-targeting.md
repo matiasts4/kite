@@ -46,8 +46,8 @@ Does not change protected zones (`TitleBar.tsx` mode switcher).
 
 ## Tasks
 
-- [ ] **T1** (`S1`, Risk: `item 3 (dispatch Port contract), item 4 (async boundary/locks)`, route: `delegated`): `ExecutionTarget`/`ExecutionHost` + Local/Worktree/Remote hosts + tests.
-- [ ] **T2** (`S2`, Risk: `item 3 (MCP schema + CLI flag)`, route: `delegated`): `subagent.run`/`wait` RPCs, `host` param on MCP + CLI, dock badge, contract bump.
+- [x] **T1** (`S1`, Risk: `item 3 (dispatch Port contract), item 4 (async boundary/locks)`, route: `delegated`): `ExecutionTarget`/`ExecutionHost` + Local/Worktree/Remote hosts + tests.
+- [x] **T2** (`S2`, Risk: `item 3 (MCP schema + CLI flag)`, route: `delegated`): `subagent.run`/`wait` RPCs, `host` param on MCP + CLI, lock-free `dispatch_wire` routing, contract bump (note: UI dock badge follows with T4/T5).
 - [ ] **T3** (`S3`, Risk: `item 2 (credential boundary)`, route: `delegated`): Cross-host workspace resolver + "Clone on node".
 - [ ] **T4** (`S4`, Risk: `item 3 (role file schema)`, route: `delegated`): Host selector + `default_node_id` + Doctor rule.
 - [ ] **T5** (`S5`, Risk: `none`, route: `delegated`): Remote threads in the main sidebar.
@@ -64,3 +64,5 @@ Does not change protected zones (`TitleBar.tsx` mode switcher).
 - **L2 (2026-12-12 — Verbatim follow-up)**:
   > "Me gustaría dejar planteado las cosas que comentas, como ODDs o en bueno, básicamente actualización de la de las de los ODS que hicimos, para luego proceder con estos. Porque bueno, son cosas bastante lógicas las que me comentas."
 - **L3 (2026-12-12 — Rationale)**: The integration-seams subagent found that no subsystem (subagents, swarm, routines, campaigns, terminal, browser discovery, background tasks) is remote-aware, and that `dispatch::Port` is the narrowest common seam. Doing this wave before the always-on wave avoids duplicating per-subsystem remote branches. Depends on `remote-nodes-hardening-and-parity` (S3 auth and S5 allowlist).
+- **L4 (2026-12-13 — ExecutionHost VPS Dispatch Bridge S1–S3 backend landed)**:
+  - Implemented `src-tauri/src/dispatch/execution_host.rs` (`ExecutionTarget`, `ExecutionHost`, `LocalHost`, `WorktreeHost`, lock-free `RemoteNodeHost`, credential-stripped Git remote URL workspace matching, and outbound local-path leak guard), `subagent.run`/`subagent.wait` + enriched `workspace.list` (`gitRemoteUrl`/`gitBranch`) in `src-tauri/src/remote/rpc.rs`, `call_node_rpc_with_timeout` in `src-tauri/src/remote/client.rs`, optional `host` / `--host` on `kite_subagent_run` (`dispatch/mcp.rs`, `dispatch/cli/parse_run.rs`, `dispatch/cli/docs.rs`), and pre-lock remote interception in `src-tauri/src/dispatch_wire/server.rs`. Keeping `T3` open for the interactive "Clone on node" UI action; `T4–T8` follow in Wave B.

@@ -82,6 +82,7 @@ pub fn execute<P: Port>(
             effort,
             workspace,
             cwd: explicit_cwd,
+            host: _,
             override_stack: _,
             name,
             explicit_name,

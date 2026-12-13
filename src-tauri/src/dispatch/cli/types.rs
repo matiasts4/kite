@@ -101,6 +101,8 @@ pub enum Command {
         workspace: Option<String>,
         /// Optional explicit workspace directory override (`--cwd` / `--workspace-path`).
         cwd: Option<String>,
+        /// Optional execution host override (`--host <node-id-or-name>`; omit or `local` for local).
+        host: Option<String>,
         override_stack: bool,
         name: Option<String>,
         explicit_name: bool,

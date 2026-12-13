@@ -157,7 +157,7 @@ Live Provider & Model Discovery (Run Before Picking a Custom Provider):
 - Use `--override-stack` only when the user explicitly requests a provider/model outside the curated `Settings -> Subagents` stack (`ask` override policy).{config_section}
 
 Cross-provider subagents (`--via thread` & `kite_subagent_*` MCP tools):
-- First-class MCP tools (`kite dispatch mcp`): prefer `kite_subagent_run` (`task`, `tasks`, `n`, `role`, `provider`, `model`, `effort`, `workspace`, `wait`, `timeout_ms` [default 120000, max 150000], `override_stack`), `kite_subagent_send` (`target`, `message`, `wait`, `timeout_ms`), `kite_subagent_wait` (`targets`, `children`, `timeout_ms` — if a wait slice elapses while subagents are still active, call `kite_subagent_wait` again instead of polling `kite_subagent_read`), `kite_subagent_read` (`target`, `last`, `lines`; bounded to 8000 chars), and `kite_swarm` (`action`, `members`, `fork`, `wait_for`, `until`, `merge`, `analytics`) when available.
+- First-class MCP tools (`kite dispatch mcp`): prefer `kite_subagent_run` (`task`, `tasks`, `n`, `role`, `host` [optional paired remote node ID/name; omit for local], `provider`, `model`, `effort`, `workspace`, `wait`, `timeout_ms` [default 120000, max 150000], `override_stack`), `kite_subagent_send` (`target`, `message`, `wait`, `timeout_ms`), `kite_subagent_wait` (`targets`, `children`, `timeout_ms` — if a wait slice elapses while subagents are still active, call `kite_subagent_wait` again instead of polling `kite_subagent_read`), `kite_subagent_read` (`target`, `last`, `lines`; bounded to 8000 chars), and `kite_swarm` (`action`, `members`, `fork`, `wait_for`, `until`, `merge`, `analytics`) when available.
 - Inside Thread Mode (`KITE_ADDRESS=thread:<id>`), `--via` defaults to `thread` (or pass `--via thread` explicitly). Keep the main orchestrator on a heavy reasoning model and delegate focused tasks to the user's configured default subagent or curated stack (`--provider`, `--model`, optional `--effort minimal|low|medium|high|xhigh|max|ultra`).
 - Always pass a crisp `--role \"<title>\"` (or a configured role slug from `Settings -> Subagents`) and quote prompts cleanly (never embed shell redirections like `2>&1` or pipes as unquoted prompt words).
 - Single blocking call using configured default (`--wait` prints the child's final reply and `[subagent_id: thread:<id>]`):
@@ -388,7 +388,7 @@ pub fn compose_thread_rules_markdown_with(
 
 When `KITE_DISPATCH=1` (`KITE_ADDRESS=thread:<id>`), use Kite (`RightDock`):
 - MCP:
-  - `kite_subagent_run` (`task|tasks`, `n:1..8`, `role`, `workspace: inherit|share|branch`, `wait`, `provider`, `model`, `effort`, `override_stack`)
+  - `kite_subagent_run` (`task|tasks`, `n:1..8`, `role`, `host`, `workspace: inherit|share|branch`, `wait`, `provider`, `model`, `effort`, `override_stack`)
   - `kite_subagent_send` (`target:\"thread:<id>\"`, `message`, `wait:true`)
   - `kite_subagent_wait` (`targets` | `children: all|any`)
   - `kite_subagent_read` (`target:\"thread:<id>\"`, `last:true`)

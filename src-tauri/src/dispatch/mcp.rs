@@ -276,6 +276,10 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional explicit workspace directory path override (normally inherited automatically from the parent thread or workspace; never pass a plugin directory)."
                     },
+                    "host": {
+                        "type": "string",
+                        "description": "Optional execution host: omit or pass 'local' for local execution, or pass a paired remote node ID or unique name (e.g. 'vps') to run the subagent directly on that remote node without leaking local filesystem paths."
+                    },
                     "wait": {
                         "type": "boolean",
                         "default": true,
@@ -3065,6 +3069,15 @@ pub fn build_subagent_run_argv(args: &Value) -> Result<Vec<String>, String> {
     {
         argv.push("--cwd".to_string());
         argv.push(ws_path.to_string());
+    }
+    if let Some(host) = args
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        argv.push("--host".to_string());
+        argv.push(host.to_string());
     }
     if let Some(parent_raw) = args
         .get("parent_thread_id")
@@ -10538,6 +10551,86 @@ mod tests {
                 .windows(2)
                 .any(|w| w[0] == "--cwd" && w[1] == r"C:\Users\PC\Desktop\Proyectos\kite"),
             "expected --cwd flag in argv: {argv_with_cwd:?}"
+        );
+    }
+
+    #[test]
+    fn subagent_run_host_param_omitted_is_byte_identical_and_remote_targets_preserve_address() {
+        let defs = tool_definitions();
+        let sub_def = defs.iter().find(|t| t["name"] == "kite_subagent_run").unwrap();
+        assert!(
+            sub_def["inputSchema"]["properties"].get("host").is_some(),
+            "kite_subagent_run schema must expose optional host"
+        );
+
+        let argv_without_host = build_subagent_run_argv(&json!({
+            "role": "backend",
+            "workspace": "share",
+            "task": "Run unit tests",
+            "wait": true,
+            "timeout_ms": 60000
+        }))
+        .unwrap();
+        assert_eq!(
+            argv_without_host,
+            vec![
+                "kite",
+                "dispatch",
+                "run",
+                "--via",
+                "thread",
+                "--role",
+                "backend",
+                "--workspace",
+                "share",
+                "--wait",
+                "--timeout-ms",
+                "60000",
+                "Run unit tests"
+            ]
+        );
+
+        let argv_with_host = build_subagent_run_argv(&json!({
+            "role": "backend",
+            "workspace": "share",
+            "host": "vps-eu-1",
+            "task": "Run unit tests",
+            "wait": true,
+            "timeout_ms": 60000
+        }))
+        .unwrap();
+        assert!(
+            argv_with_host
+                .windows(2)
+                .any(|w| w[0] == "--host" && w[1] == "vps-eu-1"),
+            "expected --host flag in argv: {argv_with_host:?}"
+        );
+
+        let parsed = crate::dispatch::cli::parse_args_detailed(&argv_with_host).unwrap();
+        match parsed {
+            crate::dispatch::cli::Command::Run { host, .. } => {
+                assert_eq!(host.as_deref(), Some("vps-eu-1"));
+            }
+            other => panic!("expected Command::Run, got {other:?}"),
+        }
+
+        // Terminal family rejects --host cleanly.
+        let term_err = crate::dispatch::cli::parse_args_detailed(&[
+            "kite".into(),
+            "dispatch".into(),
+            "run".into(),
+            "--via".into(),
+            "terminal".into(),
+            "--host".into(),
+            "vps-eu-1".into(),
+            "bash".into(),
+        ]);
+        assert!(term_err.is_err());
+
+        // Remote thread addresses pass through normalize_thread_target intact.
+        assert_eq!(
+            normalize_thread_target("remote:vps-eu-1:thread:th-99"),
+            "remote:vps-eu-1:thread:th-99"
         );
     }
 

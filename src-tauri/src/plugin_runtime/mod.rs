@@ -15,9 +15,10 @@ pub mod sidecar;
 pub mod sidecar_sdk_shim;
 pub mod types;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::logger::log_trace;
 use crate::plugin_runtime::proxy::{
@@ -25,11 +26,13 @@ use crate::plugin_runtime::proxy::{
 };
 use crate::plugin_runtime::registry::{
     discover_plugins, install_from_archive, install_from_folder, install_from_git,
-    load_runtime_settings, save_runtime_settings, set_plugin_enabled, uninstall_plugin,
+    load_plugin_config_values, load_runtime_settings, save_plugin_config_values,
+    save_runtime_settings, set_plugin_enabled, uninstall_plugin,
 };
 use crate::plugin_runtime::sidecar::{global_sidecar_supervisor, SidecarSupervisor};
 use crate::plugin_runtime::types::{
-    DiscoveredPlugin, PluginMcpSummaryDto, PluginMcpTransport, PluginRecordDto,
+    DiscoveredPlugin, PluginConfigFieldStatusDto, PluginConfigSaveResultDto, PluginMcpServer,
+    PluginMcpSummaryDto, PluginMcpTestResultDto, PluginMcpTransport, PluginRecordDto,
     PluginRuntimeSettings, PluginSkillSummaryDto, SidecarSpec, SidecarStateKind,
     SidecarStatusSnapshot,
 };
@@ -259,9 +262,12 @@ fn to_record_dto(plugin: &DiscoveredPlugin) -> PluginRecordDto {
                     PluginMcpTransport::Stdio { .. } => "stdio".to_string(),
                     PluginMcpTransport::Http { .. } => "http".to_string(),
                 },
+                needs_config: m.needs_config,
             })
             .collect(),
         sidecars,
+        config_schema: plugin.config_schema.clone(),
+        missing_required_config: plugin.missing_required_config.clone(),
     }
 }
 
@@ -565,6 +571,322 @@ pub fn shutdown_plugin_runtime() {
     crate::plugin_runtime::mcp_bridge::sync_plugin_mcp_hub(&[]);
     global_sidecar_supervisor().shutdown_all();
     global_sidecar_proxy_pool().shutdown_all();
+}
+
+fn build_plugin_config_status(plugin: &DiscoveredPlugin) -> Vec<PluginConfigFieldStatusDto> {
+    let stored = load_plugin_config_values(&plugin.data_path);
+    plugin
+        .config_schema
+        .iter()
+        .map(|field| {
+            let stored_val = stored
+                .get(&field.key)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            let effective = stored_val.or_else(|| {
+                field
+                    .default_value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+            let is_set = effective.is_some();
+            // NEVER return raw secret values to frontend.
+            let value = if field.secret {
+                None
+            } else {
+                effective.map(str::to_string)
+            };
+            PluginConfigFieldStatusDto {
+                key: field.key.clone(),
+                label: field.label.clone(),
+                description: field.description.clone(),
+                placeholder: field.placeholder.clone(),
+                secret: field.secret,
+                required: field.required,
+                is_set,
+                value,
+            }
+        })
+        .collect()
+}
+
+fn resolve_plugin_by_dir_id(
+    dir_id: &str,
+    workspace_dir: Option<&Path>,
+) -> Result<DiscoveredPlugin, String> {
+    let trimmed = dir_id.trim();
+    if trimmed.is_empty() {
+        return Err("Plugin identifier is required.".to_string());
+    }
+    let cached = cached_discovered_plugins();
+    if let Some(found) = find_plugin_for_dir(&cached, trimmed) {
+        return Ok(found.clone());
+    }
+    let refreshed = sync_runtime_with_workspace(workspace_dir);
+    find_plugin_for_dir(&refreshed, trimmed)
+        .cloned()
+        .ok_or_else(|| format!("Plugin '{trimmed}' was not found."))
+}
+
+pub fn get_plugin_config_status(
+    dir_id: &str,
+    workspace_dir: Option<&Path>,
+) -> Result<Vec<PluginConfigFieldStatusDto>, String> {
+    let plugin = resolve_plugin_by_dir_id(dir_id, workspace_dir)?;
+    Ok(build_plugin_config_status(&plugin))
+}
+
+pub fn save_plugin_config_and_sync(
+    dir_id: &str,
+    updates: &BTreeMap<String, String>,
+    clear_keys: &[String],
+    workspace_dir: Option<&Path>,
+) -> Result<PluginConfigSaveResultDto, String> {
+    let plugin = resolve_plugin_by_dir_id(dir_id, workspace_dir)?;
+    save_plugin_config_values(&plugin.data_path, updates, clear_keys)?;
+    let plugins = sync_runtime_with_workspace(workspace_dir);
+    let updated_plugin = find_plugin_for_dir(&plugins, &plugin.dir_id)
+        .cloned()
+        .unwrap_or(plugin);
+    let fields = build_plugin_config_status(&updated_plugin);
+    let plugins_dto = plugins.iter().map(to_record_dto).collect();
+    Ok(PluginConfigSaveResultDto {
+        fields,
+        plugins: plugins_dto,
+    })
+}
+
+fn sanitize_secret_values(raw: &str, secrets: &[&str]) -> String {
+    let mut out = raw.to_string();
+    for s in secrets {
+        let trimmed = s.trim();
+        if trimmed.len() >= 4 && out.contains(trimmed) {
+            out = out.replace(trimmed, "[REDACTED]");
+        }
+    }
+    out
+}
+
+fn resolve_mcp_server_for_test(
+    server_id: &str,
+    workspace_dir: Option<&Path>,
+) -> Result<PluginMcpServer, String> {
+    let trimmed = server_id.trim();
+    if trimmed.is_empty() {
+        return Err("MCP server identifier is required.".to_string());
+    }
+    let mut plugins = cached_discovered_plugins();
+    if plugins.is_empty() {
+        plugins = sync_runtime_with_workspace(workspace_dir);
+    }
+    for plugin in &plugins {
+        if let Some(srv) = plugin
+            .mcp_servers
+            .iter()
+            .find(|s| s.id.eq_ignore_ascii_case(trimmed) || s.server_name.eq_ignore_ascii_case(trimmed))
+        {
+            return Ok(srv.clone());
+        }
+    }
+    let refreshed = sync_runtime_with_workspace(workspace_dir);
+    for plugin in &refreshed {
+        if let Some(srv) = plugin
+            .mcp_servers
+            .iter()
+            .find(|s| s.id.eq_ignore_ascii_case(trimmed) || s.server_name.eq_ignore_ascii_case(trimmed))
+        {
+            return Ok(srv.clone());
+        }
+    }
+    Err(format!("MCP server '{trimmed}' was not found."))
+}
+
+pub async fn test_plugin_mcp_server(
+    server_id: &str,
+    workspace_dir: Option<&Path>,
+) -> Result<PluginMcpTestResultDto, String> {
+    let srv = resolve_mcp_server_for_test(server_id, workspace_dir)?;
+    let transport_label = match &srv.config {
+        PluginMcpTransport::Http { .. } => "http".to_string(),
+        PluginMcpTransport::Stdio { .. } => "stdio".to_string(),
+    };
+    if srv.needs_config {
+        return Ok(PluginMcpTestResultDto {
+            server_id: srv.id,
+            server_name: srv.server_name,
+            transport: transport_label,
+            ok: false,
+            tool_count: 0,
+            tool_names: Vec::new(),
+            latency_ms: 0,
+            message: "Server requires configuration before testing.".to_string(),
+        });
+    }
+
+    let started = Instant::now();
+    let probe_timeout = Duration::from_secs(10);
+
+    match &srv.config {
+        PluginMcpTransport::Http { url, headers } => {
+            let secret_refs: Vec<&str> = headers.values().map(String::as_str).collect();
+            let client =
+                crate::native_agent::mcp_client::NativeMcpClient::connect_http_with_headers(
+                    url.clone(),
+                    headers,
+                );
+            let probe = tokio::time::timeout(probe_timeout, async {
+                client.initialize().await?;
+                client.list_tools().await
+            })
+            .await;
+            let latency_ms = started.elapsed().as_millis() as u64;
+            match probe {
+                Ok(Ok(tools)) => {
+                    let tool_names: Vec<String> = tools
+                        .iter()
+                        .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(str::to_string))
+                        .collect();
+                    let tool_count = tool_names.len();
+                    Ok(PluginMcpTestResultDto {
+                        server_id: srv.id,
+                        server_name: srv.server_name,
+                        transport: transport_label,
+                        ok: true,
+                        tool_count,
+                        tool_names,
+                        latency_ms,
+                        message: format!("Connected ({tool_count} tool(s) discovered)."),
+                    })
+                }
+                Ok(Err(err)) => Ok(PluginMcpTestResultDto {
+                    server_id: srv.id,
+                    server_name: srv.server_name,
+                    transport: transport_label,
+                    ok: false,
+                    tool_count: 0,
+                    tool_names: Vec::new(),
+                    latency_ms,
+                    message: sanitize_secret_values(&err, &secret_refs),
+                }),
+                Err(_) => Ok(PluginMcpTestResultDto {
+                    server_id: srv.id,
+                    server_name: srv.server_name,
+                    transport: transport_label,
+                    ok: false,
+                    tool_count: 0,
+                    tool_names: Vec::new(),
+                    latency_ms,
+                    message: "Connection probe timed out after 10s.".to_string(),
+                }),
+            }
+        }
+        PluginMcpTransport::Stdio { command, args, env } => {
+            let secret_refs: Vec<&str> = env.values().map(String::as_str).collect();
+            let hub = crate::dispatch::mcp_hub::global_stdio_mcp_hub();
+            if !hub.has_registered_server(&srv.id) {
+                let env_vec: Vec<(String, String)> =
+                    env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                hub.register_server(&srv.id, command, args, &env_vec);
+            }
+            let scope = crate::dispatch::mcp_hub::McpHubRequestScope::default();
+            let init_req = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": { "name": "kite-plugin-probe", "version": "1.0" }
+                }
+            });
+            let list_req = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {}
+            });
+            let probe = tokio::time::timeout(probe_timeout, async {
+                hub.forward_jsonrpc_with_scope(
+                    &srv.id,
+                    "plugin-test-probe",
+                    &init_req,
+                    probe_timeout,
+                    &scope,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                hub.forward_jsonrpc_with_scope(
+                    &srv.id,
+                    "plugin-test-probe",
+                    &list_req,
+                    probe_timeout,
+                    &scope,
+                )
+                .await
+                .map_err(|e| e.to_string())
+            })
+            .await;
+            let latency_ms = started.elapsed().as_millis() as u64;
+            match probe {
+                Ok(Ok(Some(resp))) => {
+                    let tool_names: Vec<String> = resp
+                        .get("result")
+                        .and_then(|r| r.get("tools"))
+                        .and_then(|t| t.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| {
+                                    item.get("name").and_then(|v| v.as_str()).map(str::to_string)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let tool_count = tool_names.len();
+                    Ok(PluginMcpTestResultDto {
+                        server_id: srv.id,
+                        server_name: srv.server_name,
+                        transport: transport_label,
+                        ok: true,
+                        tool_count,
+                        tool_names,
+                        latency_ms,
+                        message: format!("Connected ({tool_count} tool(s) discovered)."),
+                    })
+                }
+                Ok(Ok(None)) => Ok(PluginMcpTestResultDto {
+                    server_id: srv.id,
+                    server_name: srv.server_name,
+                    transport: transport_label,
+                    ok: false,
+                    tool_count: 0,
+                    tool_names: Vec::new(),
+                    latency_ms,
+                    message: "Empty response from stdio MCP server.".to_string(),
+                }),
+                Ok(Err(err)) => Ok(PluginMcpTestResultDto {
+                    server_id: srv.id,
+                    server_name: srv.server_name,
+                    transport: transport_label,
+                    ok: false,
+                    tool_count: 0,
+                    tool_names: Vec::new(),
+                    latency_ms,
+                    message: sanitize_secret_values(&err, &secret_refs),
+                }),
+                Err(_) => Ok(PluginMcpTestResultDto {
+                    server_id: srv.id,
+                    server_name: srv.server_name,
+                    transport: transport_label,
+                    ok: false,
+                    tool_count: 0,
+                    tool_names: Vec::new(),
+                    latency_ms,
+                    message: "Connection probe timed out after 10s.".to_string(),
+                }),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

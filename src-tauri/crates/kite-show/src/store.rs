@@ -813,6 +813,82 @@ pub fn format_answer_text(
                 .unwrap_or(label);
             format!("In the blueprint, about «{label}» (box {node}): {text}")
         }
+        "prototype" => {
+            let val = req.value.as_ref();
+            let action = val
+                .and_then(|v| v.get("action").and_then(Value::as_str))
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_else(|| "feedback".to_string());
+            let note = val
+                .and_then(|v| {
+                    v.get("note")
+                        .or_else(|| v.get("text"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let pick_str = |key: &str| -> Option<String> {
+                block
+                    .and_then(|b| b.get(key).and_then(Value::as_str))
+                    .or_else(|| val.and_then(|v| v.get(key).and_then(Value::as_str)))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+
+            let title_or_variant = pick_str("variantLabel")
+                .or_else(|| pick_str("caption"))
+                .or_else(|| {
+                    if !label.is_empty() {
+                        Some(label.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| format!("block #{}", req.block_index + 1));
+
+            let screen_id = pick_str("screenId");
+            let html_path = pick_str("htmlPath").or_else(|| pick_str("path"));
+            let screenshot_path = pick_str("screenshotPath");
+
+            let mut refs = Vec::new();
+            if let Some(ref sid) = screen_id {
+                refs.push(format!("screenId: {sid}"));
+            }
+            if let Some(ref hp) = html_path {
+                refs.push(format!("htmlPath: {hp}"));
+            }
+            if let Some(ref sp) = screenshot_path {
+                refs.push(format!("screenshotPath: {sp}"));
+            }
+            let refs_suffix = if refs.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", refs.join(", "))
+            };
+
+            if action == "implement" {
+                let note_suffix = note
+                    .map(|n| format!(" Note: {n}"))
+                    .unwrap_or_default();
+                format!(
+                    "In the {pane} view, I approved implementing prototype \"{title_or_variant}\" into modular production code.{refs_suffix}{note_suffix}"
+                )
+            } else {
+                let feedback_text = note.unwrap_or_else(|| {
+                    if !label.is_empty() {
+                        label
+                    } else {
+                        "Please adjust this prototype."
+                    }
+                });
+                format!(
+                    "In the {pane} view, I requested an adjustment on prototype \"{title_or_variant}\": {feedback_text}{refs_suffix}"
+                )
+            }
+        }
         _ => format!("In the {pane} view ({answer_type}): {label}"),
     }
 }

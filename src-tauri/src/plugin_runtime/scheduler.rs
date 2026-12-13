@@ -733,6 +733,8 @@ mod tests {
             skills: Vec::new(),
             rules: Vec::new(),
             agents: Vec::new(),
+            config_schema: Vec::new(),
+            missing_required_config: Vec::new(),
         }
     }
 

@@ -1198,6 +1198,8 @@ mod tests {
             skills: Vec::new(),
             rules: Vec::new(),
             agents: Vec::new(),
+            config_schema: Vec::new(),
+            missing_required_config: Vec::new(),
         }
     }
 
@@ -1211,6 +1213,7 @@ mod tests {
                 args: vec![],
                 env: BTreeMap::new(),
             },
+            needs_config: false,
         }
     }
 
@@ -1626,6 +1629,7 @@ mod tests {
                 url: format!("http://{addr}/mcp"),
                 headers: BTreeMap::new(),
             },
+            needs_config: false,
         };
         let plugins = vec![
             make_test_plugin(

@@ -215,7 +215,7 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent diff <status|file_diff> [--path <file>] [--workspace-id <id>] [--staged]` (`kite_diff`)
 - `kite browser <discover|tabs|open|close|snapshot|act|batch|replay|save_recipe|console|network|errors|screenshot|eval|takeover|resume|receipt> ...` (`kite_browser`; built-in `--role browser` subagent uses lightweight routing + Kite's embedded RightDock browser with 1-turn `open` snapshots, `kite-ctx` AX diffs, Set-of-Mark screenshots, and 0-token replay recipes)
 - `kite android <discover|emulator|open|launch|snapshot|act|batch|save_recipe|replay|screenshot|logs|errors|takeover|resume|receipt> ...` (`kite_android`; built-in `--role android` subagent reuses lightweight routing + Device Hub mirroring with 1-turn `open` layout compression, `@aN`/`#N` targets, logcat crushing, and replay recipes)
-- `kite show --payload '<json>'` (`kite_show`; proactively render KPIs/`stats`, `chart`s, large `table`s, `flow`/`sequence`/`mermaid` diagrams, living `blueprint` plans, `diff`s, `image`/`compare` media, live `log`s, and interactive `choice`/`confirm` prompts in RightDock Show instead of raw Markdown tables or ad-hoc HTML; reuse the same `pane` slug to update in place)
+- `kite show --payload '<json>'` (`kite_show`; proactively render KPIs/`stats`, `chart`s, large `table`s, `flow`/`sequence`/`mermaid` diagrams, living `blueprint` plans, `diff`s, `image`/`compare` media, live `prototype` UI previews, live `log`s, and interactive `choice`/`confirm` prompts in RightDock Show instead of raw Markdown tables or ad-hoc HTML; reuse the same `pane` slug to update in place)
 
 Envelope:
 [kite from=\"<alias-or-address>\"]

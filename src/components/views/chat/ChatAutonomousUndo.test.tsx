@@ -5,7 +5,6 @@ import { ChatItemRow } from './ChatItemRow';
 import { SingleThreadPane } from './SingleThreadPane';
 import type { AutonomousActionLedgerEntry, ExtendedChatThread } from './types';
 import type { ChatItem } from '../../../types';
-import { invokeCommand } from '../../../lib/ipc/core';
 
 vi.mock('../../../lib/toast', () => ({ toast: { error: vi.fn() } }));
 
@@ -195,7 +194,7 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
     });
   });
 
-  it('keeps collapsed work groups clean without a bottom card stack and integrates inline Undo on expand', async () => {
+  it('keeps both collapsed and expanded work groups in SingleThreadPane free of thread mode badges, inline Undo buttons, and bottom ledger cards', () => {
     const entry = createLedgerEntry({
       why: {
         decidingLayer: 'thread_explicit_mode',
@@ -203,19 +202,6 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
         reason: 'Allowed under effective fullAccess.',
       },
     });
-    const mockedInvoke = vi.mocked(invokeCommand);
-    mockedInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'undo_autonomous_action') {
-        return {
-          restored: true,
-          undoneEntryId: 'ledger-1',
-          checkpointRef: 'refs/kite/checkpoints/thread-auto-1/run-auto-1',
-          error: null,
-        };
-      }
-      return null;
-    });
-
     const thread = createThread({
       checkpointRef: 'refs/kite/checkpoints/thread-auto-1/run-auto-1',
       actionLedger: [entry],
@@ -223,66 +209,29 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
 
     const { container } = render(createElement(SingleThreadPane, { thread, ...defaultPaneProps }));
 
-    // Never dumps a separate card stack at the bottom of the transcript.
     expect(screen.queryByTestId('autonomous-action-ledger')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('autonomous-action-inline')).not.toBeInTheDocument();
+    expect(screen.queryByText('thread mode')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /undo/i })).not.toBeInTheDocument();
 
-    // Expanding the normal ChatWorkGroup reveals the inline quiet Undo control on the matching row.
+    // Expanding the normal ChatWorkGroup keeps execution history completely clean like before S9.
     const workToggle = container.querySelector('.chat-work-group__toggle') as HTMLButtonElement;
     expect(workToggle).toBeTruthy();
     fireEvent.click(workToggle);
 
-    expect(screen.getByTestId('autonomous-action-inline')).toBeInTheDocument();
-    expect(screen.getByText('thread mode')).toBeInTheDocument();
-
-    const undoBtn = screen.getByRole('button', { name: /undo/i });
-    fireEvent.click(undoBtn);
-
-    await waitFor(() => {
-      expect(mockedInvoke).toHaveBeenCalledWith('undo_autonomous_action', {
-        threadId: 'thread-auto-1',
-        entryId: 'ledger-1',
-        checkpointRef: 'refs/kite/checkpoints/thread-auto-1/run-auto-1',
-      });
-    });
-
-    expect(await screen.findByText('Undone')).toBeInTheDocument();
+    expect(screen.queryByTestId('autonomous-action-inline')).not.toBeInTheDocument();
+    expect(screen.queryByText('thread mode')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /undo/i })).not.toBeInTheDocument();
   });
 
-  it('surfaces inline undo error visibly when undo_autonomous_action fails', async () => {
-    const entry = createLedgerEntry();
-    const mockedInvoke = vi.mocked(invokeCommand);
-    mockedInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'undo_autonomous_action') {
-        return {
-          restored: false,
-          error: 'The workspace folder is unavailable.',
-        };
-      }
-      return null;
+  it('keeps standalone tool and command ChatItemRow entries free of thread mode and Undo controls', () => {
+    const entry = createLedgerEntry({
+      why: {
+        decidingLayer: 'thread_explicit_mode',
+        decidingLabel: 'thread mode',
+        reason: 'Allowed under effective fullAccess.',
+      },
     });
-
-    const thread = createThread({
-      checkpointRef: 'refs/kite/checkpoints/thread-auto-1/run-auto-1',
-      actionLedger: [entry],
-    });
-
-    const { container } = render(createElement(SingleThreadPane, { thread, ...defaultPaneProps }));
-    const workToggle = container.querySelector('.chat-work-group__toggle') as HTMLButtonElement;
-    expect(workToggle).toBeTruthy();
-    fireEvent.click(workToggle);
-
-    fireEvent.click(screen.getByRole('button', { name: /undo/i }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The workspace folder is unavailable.',
-    );
-    expect(screen.getByRole('button', { name: /undo/i })).toBeEnabled();
-  });
-
-  it('renders inline Undo on a standalone tool ChatItemRow without a bottom ledger card', async () => {
-    const entry = createLedgerEntry();
-    const onUndo = vi.fn().mockResolvedValue(undefined);
     const toolItem: ChatItem & { autonomousAction?: AutonomousActionLedgerEntry } = {
       id: 'tool-1',
       kind: 'tool',
@@ -300,23 +249,10 @@ describe('Autonomous action ledger & one-click Undo (S9)', () => {
       autonomousAction: entry,
     };
 
-    render(
-      <ChatItemRow
-        item={toolItem}
-        threadId="thread-auto-1"
-        onUndoAutonomousAction={onUndo}
-      />,
-    );
+    render(<ChatItemRow item={toolItem} threadId="thread-auto-1" />);
 
-    expect(screen.getByTestId('autonomous-action-inline')).toBeInTheDocument();
-    expect(screen.getByText('agent mode')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /undo/i }));
-
-    await waitFor(() => {
-      expect(onUndo).toHaveBeenCalledWith(
-        'ledger-1',
-        'refs/kite/checkpoints/thread-auto-1/run-auto-1',
-      );
-    });
+    expect(screen.queryByTestId('autonomous-action-inline')).not.toBeInTheDocument();
+    expect(screen.queryByText('thread mode')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /undo/i })).not.toBeInTheDocument();
   });
 });

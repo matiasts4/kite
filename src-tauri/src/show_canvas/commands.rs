@@ -1,6 +1,6 @@
 //! Tauri IPC commands and live event emission for the Interactive Show Canvas.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -13,6 +13,7 @@ use super::types::{
 };
 
 const MAX_LOCAL_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_LOCAL_HTML_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn emit_show_updated(thread_id: &str, pane: &str, action: &str) {
     emit_show_updated_meta(thread_id, pane, action, None, None);
@@ -247,9 +248,88 @@ pub async fn show_read_local_image(path: String) -> Result<String, String> {
         .map_err(|e| format!("show_read_local_image task failed: {e}"))?
 }
 
+fn allowed_html_roots() -> Vec<PathBuf> {
+    let app_dir = crate::persist::roaming_app_dir();
+    let mut roots = vec![app_dir.join("show"), app_dir.join("plugin_data")];
+    if let Ok(paths) = crate::persist::paths().lock() {
+        for raw in paths.values() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let ws = PathBuf::from(trimmed);
+                roots.push(ws.join(".stitch"));
+                roots.push(ws.join(".kite").join("prototypes"));
+            }
+        }
+    }
+    if let Some(ws) = crate::plugin_runtime::current_workspace_dir() {
+        roots.push(ws.join(".stitch"));
+        roots.push(ws.join(".kite").join("prototypes"));
+    }
+    roots
+}
+
+pub fn read_local_html_confined_in(
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<String, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("HTML path cannot be empty.".to_string());
+    }
+    let path = Path::new(trimmed);
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "html" | "htm") {
+        return Err(format!(
+            "Unsupported HTML extension '.{ext}'. Allowed: html, htm."
+        ));
+    }
+    let canonical_path = std::fs::canonicalize(path)
+        .map_err(|e| format!("HTML file not found or inaccessible ({trimmed}): {e}"))?;
+    if !canonical_path.is_file() {
+        return Err(format!("HTML path is not a file: {trimmed}"));
+    }
+
+    let is_allowed = allowed_roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|canon_root| canonical_path.starts_with(&canon_root));
+    if !is_allowed {
+        return Err(format!(
+            "Access denied: HTML path '{trimmed}' is outside allowed prototype directories."
+        ));
+    }
+
+    let meta = std::fs::metadata(&canonical_path)
+        .map_err(|e| format!("Failed to inspect HTML file {trimmed}: {e}"))?;
+    if meta.len() > MAX_LOCAL_HTML_BYTES {
+        return Err(format!(
+            "HTML file exceeds 2 MiB limit ({} bytes).",
+            meta.len()
+        ));
+    }
+
+    std::fs::read_to_string(&canonical_path)
+        .map_err(|e| format!("Failed to read HTML file {trimmed}: {e}"))
+}
+
+pub fn read_local_html_confined(raw_path: &str) -> Result<String, String> {
+    read_local_html_confined_in(raw_path, &allowed_html_roots())
+}
+
+#[tauri::command]
+pub async fn show_read_local_html(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_local_html_confined(&path))
+        .await
+        .map_err(|e| format!("show_read_local_html task failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
-    use super::read_local_image_data_url;
+    use super::{read_local_html_confined_in, read_local_image_data_url, MAX_LOCAL_HTML_BYTES};
 
     #[test]
     fn read_local_image_data_url_checks_extension_and_encodes_base64() {
@@ -263,5 +343,54 @@ mod tests {
         let data_url = read_local_image_data_url(&png_path.to_string_lossy()).unwrap();
         assert!(data_url.starts_with("data:image/png;base64,"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_local_html_confined_enforces_roots_extension_and_size_cap() {
+        let base = std::env::temp_dir().join(format!(
+            "kite-show-html-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let allowed = base.join("allowed");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let ok_html = allowed.join("preview.html");
+        std::fs::write(&ok_html, "<html><body>ok</body></html>").unwrap();
+        let ok_htm = allowed.join("legacy.HTM");
+        std::fs::write(&ok_htm, "<html><body>htm</body></html>").unwrap();
+        let outside_html = outside.join("secret.html");
+        std::fs::write(&outside_html, "<html><body>secret</body></html>").unwrap();
+        let bad_ext = allowed.join("script.js");
+        std::fs::write(&bad_ext, "console.log(1)").unwrap();
+        let too_big = allowed.join("huge.html");
+        std::fs::write(&too_big, vec![b'a'; (MAX_LOCAL_HTML_BYTES as usize) + 1]).unwrap();
+
+        let roots = vec![allowed.clone()];
+
+        assert_eq!(
+            read_local_html_confined_in(&ok_html.to_string_lossy(), &roots).unwrap(),
+            "<html><body>ok</body></html>"
+        );
+        assert_eq!(
+            read_local_html_confined_in(&ok_htm.to_string_lossy(), &roots).unwrap(),
+            "<html><body>htm</body></html>"
+        );
+
+        let traversal = allowed.join("..").join("outside").join("secret.html");
+        let err_trav = read_local_html_confined_in(&traversal.to_string_lossy(), &roots).unwrap_err();
+        assert!(err_trav.contains("outside allowed"), "got: {err_trav}");
+
+        let err_outside = read_local_html_confined_in(&outside_html.to_string_lossy(), &roots).unwrap_err();
+        assert!(err_outside.contains("outside allowed"), "got: {err_outside}");
+
+        let err_ext = read_local_html_confined_in(&bad_ext.to_string_lossy(), &roots).unwrap_err();
+        assert!(err_ext.contains("Unsupported HTML extension"), "got: {err_ext}");
+
+        let err_size = read_local_html_confined_in(&too_big.to_string_lossy(), &roots).unwrap_err();
+        assert!(err_size.contains("2 MiB"), "got: {err_size}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

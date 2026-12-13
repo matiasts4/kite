@@ -172,7 +172,7 @@ fn kite_android_tool_definition() -> Value {
 fn kite_show_tool_definition() -> Value {
     json!({
         "name": "kite_show",
-        "description": "Render interactive visual blocks inside Kite's RightDock Show canvas (or Browser export) for the active thread. Supports 14 block types: markdown, stats (1-8 KPIs), table (up to 5000 rows), chart (line|area|bar|donut), flow (1-60 nodes), sequence, mermaid, blueprint (living Mermaid flowchart synced to <pane>.mmd), image, compare, diff (patch or repo+base), log (user-approved shell tail), choice (>=2 options), and confirm. Reuse the same pane slug to update an existing view in place.",
+        "description": "Render interactive visual blocks inside Kite's RightDock Show canvas (or Browser export) for the active thread. Supports 15 block types: markdown, stats (1-8 KPIs), table (up to 5000 rows), chart (line|area|bar|donut), flow (1-60 nodes), sequence, mermaid, blueprint (living Mermaid flowchart synced to <pane>.mmd), image, compare, diff (patch or repo+base), log (user-approved shell tail), prototype (sandboxed live HTML/screenshot UI preview), choice (>=2 options), and confirm. Reuse the same pane slug to update an existing view in place.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -205,7 +205,7 @@ fn kite_show_tool_definition() -> Value {
                 "blocks": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "Ordered visual blocks. Supported types: markdown {text}, stats {items:[{label,value,note?,delta?,good?,spark?}]}, table {columns,rows}, chart {kind:line|area|bar|donut,horizontal?,stacked?,percent?,show_values?,unit?,x?,y}, flow {direction?,nodes:[{id,label,kind?:box|round|decision}],edges?:[{from,to,label?}]}, sequence {actors?,messages:[{from,to,label?,reply?}|{note,over}]}, mermaid {text}, blueprint {text (flowchart|graph, max 1 per view)}, image {path|url,width?,caption?}, compare {before,after}, diff {patch|repo,base?}, log {command,every>=1,lines>=1}, choice {question?,options:[{label,preview?}]}, confirm {summary}.",
+                    "description": "Ordered visual blocks. Supported types: markdown {text}, stats {items:[{label,value,note?,delta?,good?,spark?}]}, table {columns,rows}, chart {kind:line|area|bar|donut,horizontal?,stacked?,percent?,show_values?,unit?,x?,y}, flow {direction?,nodes:[{id,label,kind?:box|round|decision}],edges?:[{from,to,label?}]}, sequence {actors?,messages:[{from,to,label?,reply?}|{note,over}]}, mermaid {text}, blueprint {text (flowchart|graph, max 1 per view)}, image {path|url,width?,caption?}, compare {before,after}, diff {patch|repo,base?}, log {command,every>=1,lines>=1}, prototype {html|htmlPath,screenshotPath?,screenshotUrl?,viewport?:desktop|tablet|mobile,width?,height?,caption?,variantLabel?,screenId?,projectId?,source?,allowExternalAssets?}, choice {question?,options:[{label,preview?}]}, confirm {summary}.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -214,7 +214,7 @@ fn kite_show_tool_definition() -> Value {
                                 "enum": [
                                     "markdown", "stats", "table", "chart", "flow", "sequence",
                                     "mermaid", "blueprint", "image", "compare", "diff",
-                                    "log", "choice", "confirm"
+                                    "log", "prototype", "choice", "confirm"
                                 ]
                             }
                         },
@@ -9025,7 +9025,7 @@ fn handle_jsonrpc_message_with_permissions_and_context_impl<'a>(
                         "name": SERVER_NAME,
                         "version": SERVER_VERSION
                     },
-                    "instructions": "Use `kite_show` proactively to render KPIs (`stats`), trends (`chart`), structured datasets (`table`), architecture/workflows (`flow`, `sequence`, `mermaid`), living plans (`blueprint`), code reviews (`diff`), media (`image`, `compare`), tail commands (`log`), and interactive decisions (`choice`, `confirm`) in RightDock Show instead of raw Markdown tables or ad-hoc HTML files. Reuse the same `pane` slug to update an existing view in place."
+                    "instructions": "Use `kite_show` proactively to render KPIs (`stats`), trends (`chart`), structured datasets (`table`), architecture/workflows (`flow`, `sequence`, `mermaid`), living plans (`blueprint`), code reviews (`diff`), media (`image`, `compare`), live UI previews (`prototype`), tail commands (`log`), and interactive decisions (`choice`, `confirm`) in RightDock Show instead of raw Markdown tables or ad-hoc HTML files. Reuse the same `pane` slug to update an existing view in place."
                 }
             }))
         }

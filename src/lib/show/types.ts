@@ -19,7 +19,8 @@ export type ShowBlockType =
   | 'diff'
   | 'log'
   | 'choice'
-  | 'confirm';
+  | 'confirm'
+  | 'prototype';
 
 export interface ShowStatItem {
   label: string;
@@ -228,6 +229,26 @@ export interface ShowMarkdownBlock {
   body: string;
 }
 
+export type ShowPrototypeViewport = 'desktop' | 'tablet' | 'mobile';
+
+export interface ShowPrototypeBlock {
+  type: 'prototype';
+  title?: string;
+  html?: string;
+  htmlPath?: string;
+  screenshotPath?: string;
+  screenshotUrl?: string;
+  viewport?: ShowPrototypeViewport;
+  width?: number;
+  height?: number;
+  caption?: string;
+  source?: string;
+  projectId?: string;
+  screenId?: string;
+  variantLabel?: string;
+  allowExternalAssets?: boolean;
+}
+
 export type ShowBlock =
   | ShowMarkdownBlock
   | ShowStatsBlock
@@ -242,7 +263,8 @@ export type ShowBlock =
   | ShowDiffBlock
   | ShowLogBlock
   | ShowChoiceBlock
-  | ShowConfirmBlock;
+  | ShowConfirmBlock
+  | ShowPrototypeBlock;
 
 export interface ShowViewSpec {
   pane: string;
@@ -285,7 +307,12 @@ export interface ShowUpsertResult {
   requiresLogApproval?: boolean;
 }
 
-export type ShowAnswerKind = 'choice' | 'confirm' | 'diff_comment' | 'blueprint_change';
+export type ShowAnswerKind =
+  | 'choice'
+  | 'confirm'
+  | 'diff_comment'
+  | 'blueprint_change'
+  | 'prototype';
 
 export interface ShowDiffCommentInput {
   file: string;
@@ -309,6 +336,12 @@ export interface ShowAnswerRequest {
   nodeId?: string;
   nodeLabel?: string;
   changeRequest?: string;
+  prototypeAction?: 'implement' | 'feedback';
+  prototypeLabel?: string;
+  screenId?: string;
+  variantLabel?: string;
+  htmlPath?: string;
+  screenshotPath?: string;
 }
 
 export interface ShowAnswerResult {
@@ -381,6 +414,7 @@ const BLOCK_TYPE_LABELS: Record<ShowBlockType, string> = {
   log: 'Log en vivo',
   choice: 'Selección',
   confirm: 'Confirmación',
+  prototype: 'Prototipo',
 };
 
 /** Returns true when a view contains at least one unanswered interactive choice or confirm block. */

@@ -2,7 +2,8 @@
 //! Shared Stdio MCP Hub and exposing active stdio/HTTP endpoints to agents and UI.
 
 use crate::dispatch::mcp_hub::{
-    register_pooled_server, unregister_pooled_server, SharedStdioMcpHub,
+    register_pooled_http_server, register_pooled_server, unregister_pooled_http_server,
+    unregister_pooled_server, SharedStdioMcpHub,
 };
 use crate::plugin_runtime::types::{DiscoveredPlugin, PluginMcpTransport};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ struct SyncedStdioServer {
     args: Vec<String>,
     env: Vec<(String, String)>,
     source_path: String,
+    needs_config: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +42,7 @@ struct SyncedHttpServer {
     plugin_name: String,
     plugin_label: String,
     source_path: String,
+    needs_config: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +54,7 @@ enum SyncedCatalogEntry {
 #[derive(Default)]
 struct BridgeRegistryState {
     registered_stdio_ids: HashSet<String>,
+    registered_http_ids: HashSet<String>,
     catalog: Vec<SyncedCatalogEntry>,
     http_servers: Vec<PluginHttpMcpEntry>,
 }
@@ -77,26 +81,49 @@ impl PluginMcpBridge {
     }
 
     pub fn sync_with_hub(&self, plugins: &[DiscoveredPlugin], hub: &SharedStdioMcpHub) {
-        self.sync_with_ops(
+        self.sync_with_all_ops(
             plugins,
             |name, command, args, env| hub.register_server(name, command, args, env),
             |name| {
                 let _ = hub.unregister_server(name);
             },
+            |name, url, headers| hub.register_http_server(name, url, headers),
+            |name| {
+                let _ = hub.unregister_http_server(name);
+            },
         );
     }
 
-    fn sync_with_ops<R, U>(&self, plugins: &[DiscoveredPlugin], mut register: R, mut unregister: U)
+    #[cfg(test)]
+    fn sync_with_ops<R, U>(&self, plugins: &[DiscoveredPlugin], register: R, unregister: U)
     where
         R: FnMut(&str, &str, &[String], &[(String, String)]),
         U: FnMut(&str),
     {
+        self.sync_with_all_ops(plugins, register, unregister, |_, _, _| {}, |_| {});
+    }
+
+    fn sync_with_all_ops<R, U, RH, UH>(
+        &self,
+        plugins: &[DiscoveredPlugin],
+        mut register: R,
+        mut unregister: U,
+        mut register_http: RH,
+        mut unregister_http: UH,
+    ) where
+        R: FnMut(&str, &str, &[String], &[(String, String)]),
+        U: FnMut(&str),
+        RH: FnMut(&str, &str, &[(String, String)]),
+        UH: FnMut(&str),
+    {
         let _sync_guard = self.sync_lock.lock().unwrap_or_else(|p| p.into_inner());
 
         let mut next_stdio_ids = HashSet::new();
+        let mut next_http_ids = HashSet::new();
         let mut seen_catalog_ids = HashSet::new();
         let mut desired_stdio = Vec::new();
         let mut desired_http = Vec::new();
+        let mut desired_http_ready = Vec::new();
         let mut desired_catalog = Vec::new();
 
         for plugin in plugins {
@@ -151,9 +178,12 @@ impl PluginMcpBridge {
                             args: resolved_args,
                             env: env_vec,
                             source_path: source_path.clone(),
+                            needs_config: srv.needs_config,
                         };
-                        next_stdio_ids.insert(id);
-                        desired_stdio.push(entry.clone());
+                        if !srv.needs_config {
+                            next_stdio_ids.insert(id);
+                            desired_stdio.push(entry.clone());
+                        }
                         desired_catalog.push(SyncedCatalogEntry::Stdio(entry));
                     }
                     PluginMcpTransport::Http { url, headers } => {
@@ -170,27 +200,35 @@ impl PluginMcpBridge {
                             continue;
                         }
                         let http_entry = PluginHttpMcpEntry {
-                            id,
+                            id: id.clone(),
                             plugin_id,
                             server_name,
                             url: clean_url.to_string(),
                             headers: headers.clone(),
                         };
-                        desired_http.push(http_entry.clone());
+                        if !srv.needs_config {
+                            next_http_ids.insert(id);
+                            desired_http.push(http_entry.clone());
+                            desired_http_ready.push(http_entry.clone());
+                        }
                         desired_catalog.push(SyncedCatalogEntry::Http(SyncedHttpServer {
                             entry: http_entry,
                             plugin_name: plugin.name.clone(),
                             plugin_label: plugin_label.clone(),
                             source_path: source_path.clone(),
+                            needs_config: srv.needs_config,
                         }));
                     }
                 }
             }
         }
 
-        let prev_stdio_ids = {
+        let (prev_stdio_ids, prev_http_ids) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.registered_stdio_ids.clone()
+            (
+                guard.registered_stdio_ids.clone(),
+                guard.registered_http_ids.clone(),
+            )
         };
 
         let mut stale_ids: Vec<String> = prev_stdio_ids
@@ -202,12 +240,30 @@ impl PluginMcpBridge {
             unregister(stale_id);
         }
 
+        let mut stale_http_ids: Vec<String> = prev_http_ids
+            .difference(&next_http_ids)
+            .cloned()
+            .collect();
+        stale_http_ids.sort();
+        for stale_id in &stale_http_ids {
+            unregister_http(stale_id);
+        }
+
         for stdio in &desired_stdio {
             register(&stdio.id, &stdio.command, &stdio.args, &stdio.env);
+        }
+        for http in &desired_http_ready {
+            let headers_vec: Vec<(String, String)> = http
+                .headers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            register_http(&http.id, &http.url, &headers_vec);
         }
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.registered_stdio_ids = next_stdio_ids;
+        guard.registered_http_ids = next_http_ids;
         guard.catalog = desired_catalog;
         guard.http_servers = desired_http;
     }
@@ -233,7 +289,8 @@ impl PluginMcpBridge {
                         "provider": "kite",
                         "providerLabel": "Extension",
                         "transport": "stdio",
-                        "status": "configured",
+                        "status": if srv.needs_config { "needs_config" } else { "configured" },
+                        "needsConfig": srv.needs_config,
                         "enabled": true,
                         "builtin": false,
                         "pluginId": srv.plugin_id,
@@ -259,7 +316,8 @@ impl PluginMcpBridge {
                         "provider": "kite",
                         "providerLabel": "Extension",
                         "transport": "http",
-                        "status": "configured",
+                        "status": if srv.needs_config { "needs_config" } else { "configured" },
+                        "needsConfig": srv.needs_config,
                         "enabled": true,
                         "builtin": false,
                         "pluginId": srv.entry.plugin_id,
@@ -281,13 +339,14 @@ impl PluginMcpBridge {
             .iter()
             .filter_map(|item| match item {
                 SyncedCatalogEntry::Http(srv)
-                    if !is_server_disabled(
-                        disabled_plugin_ids,
-                        &srv.entry.id,
-                        &srv.entry.plugin_id,
-                        &srv.plugin_name,
-                        &srv.entry.server_name,
-                    ) =>
+                    if !srv.needs_config
+                        && !is_server_disabled(
+                            disabled_plugin_ids,
+                            &srv.entry.id,
+                            &srv.entry.plugin_id,
+                            &srv.plugin_name,
+                            &srv.entry.server_name,
+                        ) =>
                 {
                     Some(srv.entry.clone())
                 }
@@ -625,11 +684,15 @@ pub fn sync_external_antigravity_mcp_servers_opt_in(
 /// Reconciles active enabled plugin Stdio servers with `SharedStdioMcpHub` and
 /// updates the active HTTP MCP server list.
 pub fn sync_plugin_mcp_hub(plugins: &[DiscoveredPlugin]) {
-    global_plugin_mcp_bridge().sync_with_ops(
+    global_plugin_mcp_bridge().sync_with_all_ops(
         plugins,
         register_pooled_server,
         |name| {
             let _ = unregister_pooled_server(name);
+        },
+        register_pooled_http_server,
+        |name| {
+            let _ = unregister_pooled_http_server(name);
         },
     );
     #[cfg(not(test))]
@@ -712,6 +775,8 @@ mod tests {
             skills: Vec::new(),
             rules: Vec::new(),
             agents: Vec::new(),
+            config_schema: Vec::new(),
+            missing_required_config: Vec::new(),
         }
     }
 
@@ -725,6 +790,7 @@ mod tests {
                 args: vec!["--stdio".to_string()],
                 env: BTreeMap::from([("TOKEN".to_string(), "abc".to_string())]),
             },
+            needs_config: false,
         }
     }
 
@@ -737,6 +803,7 @@ mod tests {
                 url: url.to_string(),
                 headers: BTreeMap::from([("Authorization".to_string(), "Bearer tok".to_string())]),
             },
+            needs_config: false,
         }
     }
 
@@ -1178,6 +1245,7 @@ mod tests {
                         ],
                         env: BTreeMap::new(),
                     },
+                    needs_config: false,
                 },
                 PluginMcpServer {
                     id: "gentle-ai-engram_bad".to_string(),
@@ -1192,6 +1260,7 @@ mod tests {
                         ],
                         env: BTreeMap::new(),
                     },
+                    needs_config: false,
                 },
             ],
         );
@@ -1255,5 +1324,39 @@ mod tests {
         assert!(bridge
             .list_active_servers(&["mcp:antigravity:engram".to_string()])
             .is_empty());
+    }
+
+    #[test]
+    fn syncs_ready_http_servers_to_hub_and_skips_unconfigured_or_disabled() {
+        let hub = SharedStdioMcpHub::new();
+        let bridge = PluginMcpBridge::new();
+
+        let mut unconfigured = http_server("remote-ui", "svc", "https://example.invalid/mcp");
+        unconfigured.needs_config = true;
+        let ready = http_server("ready-ui", "svc", "https://ready.invalid/mcp");
+
+        let plugins_v1 = vec![
+            make_plugin("remote-ui", "Remote UI", true, vec![unconfigured]),
+            make_plugin("ready-ui", "Ready UI", true, vec![ready]),
+        ];
+
+        bridge.sync_with_hub(&plugins_v1, &hub);
+
+        assert_eq!(
+            hub.registered_http_server_names(),
+            vec!["ready-ui_svc".to_string()]
+        );
+        assert!(hub.get_http_server("remote-ui_svc").is_none());
+
+        let active = bridge.list_active_servers(&[]);
+        assert_eq!(active.len(), 2);
+        let unconf_row = active.iter().find(|v| v["id"] == "remote-ui_svc").unwrap();
+        assert_eq!(unconf_row["status"], "needs_config");
+        assert_eq!(unconf_row["needsConfig"], true);
+
+        // Disable ready-ui -> unregistered from hub
+        let plugins_v2 = vec![make_plugin("ready-ui", "Ready UI", false, vec![http_server("ready-ui", "svc", "https://ready.invalid/mcp")])];
+        bridge.sync_with_hub(&plugins_v2, &hub);
+        assert!(hub.registered_http_server_names().is_empty());
     }
 }

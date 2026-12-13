@@ -1,0 +1,35 @@
+{
+  "name": "google-stitch",
+  "displayName": "Google Stitch",
+  "version": "1.0.0",
+  "description": "Generate UI screens and design variants via Google Stitch MCP, sync workspace DESIGN.md tokens, and render sandboxed live previews in RightDock Show.",
+  "author": "Kite Code",
+  "homepage": "https://stitch.withgoogle.com",
+  "license": "Apache-2.0",
+  "logo": "assets/stitch-logo.svg",
+  "keywords": ["stitch", "google", "ui", "design", "prototype", "mcp"],
+  "suggestedPrompts": [
+    "Sync this workspace's design tokens into .stitch/DESIGN.md and generate 3 dashboard variants in Google Stitch.",
+    "Design a clean settings & billing view in Google Stitch matching our DESIGN.md and preview all variants in Show.",
+    "Redesign our active view with 2 layout alternatives in Google Stitch, compare them in Show, and implement the approved one."
+  ],
+  "configSchema": [
+    {
+      "key": "STITCH_API_KEY",
+      "label": "Google Stitch API Key",
+      "description": "API key generated at stitch.withgoogle.com (Profile -> API Keys).",
+      "placeholder": "Paste your Stitch API key",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "STITCH_ENDPOINT",
+      "label": "Stitch MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Google Stitch.",
+      "placeholder": "https://stitch.googleapis.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://stitch.googleapis.com/mcp"
+    }
+  ]
+}

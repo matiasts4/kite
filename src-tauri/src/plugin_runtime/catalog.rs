@@ -24,6 +24,11 @@ const ARCHIVE_DOWNLOAD_TIMEOUT_SECS: u64 = 120;
 const MAX_CATALOG_JSON_BYTES: usize = 10 * 1024 * 1024;
 const MAX_ARCHIVE_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
 
+pub const OFFICIAL_CATALOG_SOURCE_ID: &str = "kite-official";
+pub const OFFICIAL_CATALOG_SOURCE_NAME: &str = "Kite Official Extensions";
+pub const OFFICIAL_CATALOG_REMOTE_URL: &str = "https://templates.kitecode.dev/v1/plugins-catalog.json";
+const OFFICIAL_CATALOG_URL_ENV: &str = "KITE_PLUGIN_CATALOG_URL";
+
 fn default_true() -> bool {
     true
 }
@@ -264,8 +269,93 @@ pub fn save_catalog_sources_at(
     Ok(normalized)
 }
 
+fn find_local_plugins_catalog(start: &Path) -> Option<PathBuf> {
+    let direct = start.join("plugins-catalog.json");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let mut cursor = Some(start);
+    for _ in 0..5 {
+        let dir = cursor?;
+        let dist = dir
+            .join("template-packs")
+            .join("dist")
+            .join("plugins-catalog.json");
+        if dist.is_file() {
+            return Some(dist);
+        }
+        cursor = dir.parent();
+    }
+    None
+}
+
+/// Resolves the official optional plugin catalog URL:
+/// `KITE_PLUGIN_CATALOG_URL` -> local bundled/repo `plugins-catalog.json` -> CDN URL.
+pub fn resolve_official_catalog_url(workspace_dir: Option<&Path>) -> String {
+    if let Ok(env_url) = std::env::var(OFFICIAL_CATALOG_URL_ENV) {
+        let trimmed = env_url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    if let Some(ws) = workspace_dir {
+        if let Some(found) = find_local_plugins_catalog(ws) {
+            return found.to_string_lossy().into_owned();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if let Some(found) = find_local_plugins_catalog(exe_dir) {
+                return found.to_string_lossy().into_owned();
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(found) = find_local_plugins_catalog(&cwd) {
+            return found.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        if let Some(found) = find_local_plugins_catalog(repo_root) {
+            return found.to_string_lossy().into_owned();
+        }
+    }
+
+    OFFICIAL_CATALOG_REMOTE_URL.to_string()
+}
+
+/// Returns the default discoverable official plugin catalog source (never auto-installed).
+pub fn default_official_catalog_source() -> PluginCatalogSource {
+    default_official_catalog_source_for(None)
+}
+
+fn default_official_catalog_source_for(workspace_dir: Option<&Path>) -> PluginCatalogSource {
+    PluginCatalogSource {
+        id: OFFICIAL_CATALOG_SOURCE_ID.to_string(),
+        name: OFFICIAL_CATALOG_SOURCE_NAME.to_string(),
+        url: resolve_official_catalog_url(workspace_dir),
+        enabled: true,
+    }
+}
+
+fn effective_catalog_sources_at(
+    app_dir: &Path,
+    workspace_dir: Option<&Path>,
+) -> Result<Vec<PluginCatalogSource>, String> {
+    let mut sources = list_catalog_sources_at(app_dir)?;
+    if !sources
+        .iter()
+        .any(|s| s.id.eq_ignore_ascii_case(OFFICIAL_CATALOG_SOURCE_ID))
+    {
+        sources.insert(0, default_official_catalog_source_for(workspace_dir));
+    }
+    Ok(sources)
+}
+
 pub fn list_catalog_sources() -> Result<Vec<PluginCatalogSource>, String> {
-    list_catalog_sources_at(&roaming_app_dir())
+    let ws = crate::plugin_runtime::current_workspace_dir();
+    effective_catalog_sources_at(&roaming_app_dir(), ws.as_deref())
 }
 
 pub fn save_catalog_sources(
@@ -774,7 +864,7 @@ pub fn fetch_catalog_at(
 
 pub fn fetch_catalog(workspace_dir: Option<&Path>) -> Result<PluginCatalogFetchResult, String> {
     let app_dir = roaming_app_dir();
-    let sources = list_catalog_sources_at(&app_dir)?;
+    let sources = effective_catalog_sources_at(&app_dir, workspace_dir)?;
     let installed = discover_plugins(workspace_dir);
 
     let mut entries = Vec::new();
@@ -812,6 +902,7 @@ fn find_catalog_entry(
     app_dir: &Path,
     source_id: &str,
     entry_id: &str,
+    workspace_dir: Option<&Path>,
 ) -> Result<PluginCatalogEntry, String> {
     let trimmed_source = source_id.trim();
     let trimmed_entry = entry_id.trim();
@@ -819,7 +910,7 @@ fn find_catalog_entry(
         return Err("Both sourceId and entryId are required.".to_string());
     }
 
-    let sources = list_catalog_sources_at(app_dir)?;
+    let sources = effective_catalog_sources_at(app_dir, workspace_dir)?;
     let source = sources
         .iter()
         .find(|s| s.id == trimmed_source || s.id.eq_ignore_ascii_case(trimmed_source))
@@ -875,7 +966,7 @@ pub fn install_catalog_entry_at(
     source_id: &str,
     entry_id: &str,
 ) -> Result<DiscoveredPlugin, String> {
-    let entry = find_catalog_entry(app_dir, source_id, entry_id)?;
+    let entry = find_catalog_entry(app_dir, source_id, entry_id, None)?;
     match entry.install_kind {
         PluginCatalogInstallKind::Git => install_from_git_at(
             app_dir,
@@ -900,7 +991,7 @@ pub fn install_catalog_entry(
     workspace_dir: Option<&Path>,
 ) -> Result<PluginRecordDto, String> {
     let app_dir = roaming_app_dir();
-    let entry = find_catalog_entry(&app_dir, source_id, entry_id)?;
+    let entry = find_catalog_entry(&app_dir, source_id, entry_id, workspace_dir)?;
 
     match entry.install_kind {
         PluginCatalogInstallKind::Git => crate::plugin_runtime::install_git_and_sync(
@@ -1239,5 +1330,45 @@ mod tests {
             Some("1.3.0")
         );
         assert!(!after_update.entries[0].update_available);
+    }
+
+    #[test]
+    fn official_catalog_surfaces_google_stitch_uninstalled_and_installs_cleanly() {
+        let tmp = TempTestDir::new("official-stitch");
+        let app_dir = tmp.path.join("roaming");
+        let settings = PluginRuntimeSettings {
+            enable_shared_system_roots: false,
+            extra_plugin_dirs: Vec::new(),
+            auto_start_ui_sidecars: false,
+        };
+
+        // Clean boot: zero plugins pre-installed, but official catalog source is discoverable.
+        let initial_plugins = discover_plugins_at(&app_dir, None, None, &settings);
+        assert!(initial_plugins.is_empty(), "zero plugins should be pre-installed");
+
+        let sources = effective_catalog_sources_at(&app_dir, None).expect("resolve effective sources");
+        let official = sources
+            .iter()
+            .find(|s| s.id == OFFICIAL_CATALOG_SOURCE_ID)
+            .expect("official catalog source should be present");
+        assert!(official.enabled);
+
+        let entries = fetch_single_source(official).expect("fetch official local catalog");
+        let mut stitch = entries
+            .into_iter()
+            .find(|e| e.id == "google-stitch")
+            .expect("google-stitch should be listed in official catalog");
+        apply_installed_parity(&mut stitch, &initial_plugins);
+        assert!(!stitch.installed, "google-stitch must start uninstalled by default");
+        assert_eq!(stitch.install_kind, PluginCatalogInstallKind::Archive);
+
+        let installed =
+            install_catalog_entry_at(&app_dir, OFFICIAL_CATALOG_SOURCE_ID, "google-stitch")
+                .expect("google-stitch should install cleanly from zip archive");
+        assert_eq!(installed.dir_id, "google-stitch");
+        assert_eq!(installed.name, "google-stitch");
+        assert_eq!(installed.version.as_deref(), Some("1.0.0"));
+        assert!(installed.mcp_servers.iter().any(|s| s.server_name == "stitch"));
+        assert!(installed.skills.iter().any(|s| s.id == "stitch-ui-design"));
     }
 }

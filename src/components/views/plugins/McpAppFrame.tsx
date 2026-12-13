@@ -5,9 +5,12 @@ import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages
 import {
   pluginMcpAppCallTool,
   pluginMcpAppReadResource,
-  type McpAppCspDto,
   type McpAppResourcePayload,
 } from '../../../lib/ipc/pluginRuntime';
+import {
+  buildMcpAppCspPolicy,
+  injectCspMetaIntoHtml,
+} from '../../../lib/security/htmlSandboxCsp';
 import { RefreshIcon } from './pluginIcons';
 import './mcp-app-frame.css';
 
@@ -45,98 +48,7 @@ function resolveDocumentTheme(): 'dark' | 'light' {
   return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
 }
 
-function sanitizeBareOrigin(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed || /[\s*;,'"<>\\]/.test(trimmed)) return null;
-  const sep = trimmed.indexOf('://');
-  if (sep <= 0) return null;
-  const scheme = trimmed.slice(0, sep).toLowerCase();
-  if (scheme !== 'http' && scheme !== 'https' && scheme !== 'ws' && scheme !== 'wss') {
-    return null;
-  }
-  const rest = trimmed.slice(sep + 3);
-  if (!rest || /[/?#@]/.test(rest)) return null;
-  try {
-    const parsed = new URL(`${scheme}://${rest}`);
-    if (parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password) {
-      return null;
-    }
-    return `${scheme}://${parsed.host.toLowerCase()}`;
-  } catch {
-    return null;
-  }
-}
-
-function sanitizeOriginArray(list: string[] | undefined): string[] {
-  if (!Array.isArray(list)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of list) {
-    if (typeof item !== 'string') continue;
-    const clean = sanitizeBareOrigin(item);
-    if (clean && !seen.has(clean)) {
-      seen.add(clean);
-      out.push(clean);
-    }
-  }
-  return out;
-}
-
-export function buildMcpAppCspPolicy(csp?: McpAppCspDto | null): string {
-  const connect = sanitizeOriginArray(csp?.connectDomains);
-  const resources = sanitizeOriginArray(csp?.resourceDomains);
-  const frames = sanitizeOriginArray(csp?.frameDomains);
-  const baseUri = sanitizeOriginArray(csp?.baseUriDomains);
-
-  const resourceTail = resources.length > 0 ? ` ${resources.join(' ')}` : '';
-  const directives = [
-    "default-src 'none'",
-    `script-src 'unsafe-inline'${resourceTail}`,
-    `style-src 'unsafe-inline'${resourceTail}`,
-    `img-src data: blob:${resourceTail}`,
-    `font-src data:${resourceTail}`,
-    `media-src data: blob:${resourceTail}`,
-    `connect-src ${connect.length > 0 ? connect.join(' ') : "'none'"}`,
-    `frame-src ${frames.length > 0 ? frames.join(' ') : "'none'"}`,
-    `base-uri ${baseUri.length > 0 ? baseUri.join(' ') : "'none'"}`,
-    "object-src 'none'",
-    "form-action 'none'",
-  ];
-  return directives.join('; ');
-}
-
-function escapeHtmlAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-export function injectCspMetaIntoHtml(html: string, csp?: McpAppCspDto | null): string {
-  const policy = buildMcpAppCspPolicy(csp);
-  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(policy)}">`;
-
-  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
-  if (headMatch) {
-    const insertAt = headMatch.index + headMatch[0].length;
-    return `${html.slice(0, insertAt)}${metaTag}${html.slice(insertAt)}`;
-  }
-
-  const htmlMatch = /<html(?:\s[^>]*)?>/i.exec(html);
-  if (htmlMatch) {
-    const insertAt = htmlMatch.index + htmlMatch[0].length;
-    return `${html.slice(0, insertAt)}<head>${metaTag}</head>${html.slice(insertAt)}`;
-  }
-
-  const doctypeMatch = /^\s*<!doctype\s+[^>]*>/i.exec(html);
-  if (doctypeMatch) {
-    const insertAt = doctypeMatch[0].length;
-    return `${html.slice(0, insertAt)}<head>${metaTag}</head>${html.slice(insertAt)}`;
-  }
-
-  return `<head>${metaTag}</head>${html}`;
-}
+export { buildMcpAppCspPolicy, injectCspMetaIntoHtml };
 
 export function clampInlineAppHeight(rawHeight: unknown): number | null {
   if (typeof rawHeight !== 'number' || !Number.isFinite(rawHeight) || rawHeight <= 0) {

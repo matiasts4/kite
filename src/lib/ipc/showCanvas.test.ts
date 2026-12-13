@@ -7,8 +7,10 @@ import {
   getShowView,
   listShowVersions,
   listShowViews,
+  normalizeShowBlock,
   normalizeShowView,
   OPEN_SHOW_PANE_EVENT,
+  readShowLocalHtml,
   readShowLocalImage,
   requestOpenShowPane,
   runShowLogCommand,
@@ -423,5 +425,94 @@ describe('showCanvas IPC & showStore', () => {
     });
     expect(result.current.views.some((v) => v.pane === 'live-pane')).toBe(false);
     unmount();
+  });
+
+  it('normalizes prototype blocks, reads confined local HTML, and submits prototype answers', async () => {
+    await expect(readShowLocalHtml('C:/show/index.html')).rejects.toThrow(
+      'Local prototype HTML loading requires the desktop runtime.'
+    );
+
+    const normalized = normalizeShowBlock({
+      type: 'prototype',
+      title: 'Pricing',
+      path: 'C:/show/pricing.html',
+      screenshot_path: 'C:/show/pricing.png',
+      screenshot_url: 'https://example.com/pricing.png',
+      viewport: 'tablet',
+      width: 768,
+      height: 900,
+      project_id: 'proj-1',
+      screen_id: 'scr-1',
+      variant_label: 'V1',
+      allow_external_assets: true,
+    });
+
+    expect(normalized).toEqual({
+      type: 'prototype',
+      title: 'Pricing',
+      htmlPath: 'C:/show/pricing.html',
+      screenshotPath: 'C:/show/pricing.png',
+      screenshotUrl: 'https://example.com/pricing.png',
+      viewport: 'tablet',
+      width: 768,
+      height: 900,
+      projectId: 'proj-1',
+      screenId: 'scr-1',
+      variantLabel: 'V1',
+      allowExternalAssets: true,
+    });
+
+    installTauriMock();
+    invokeMock.mockResolvedValueOnce('<html><body>Ok</body></html>');
+    await expect(readShowLocalHtml('C:/show/pricing.html')).resolves.toBe(
+      '<html><body>Ok</body></html>'
+    );
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      'show_read_local_html',
+      { path: 'C:/show/pricing.html' },
+      undefined
+    );
+
+    const view = makeView('proto-pane', 7000);
+    invokeMock.mockResolvedValueOnce({
+      view,
+      dispatched: true,
+      formattedMessage: 'Feedback sent',
+    });
+
+    const ans = await submitShowAnswer({
+      threadId: 'thread-1',
+      pane: 'proto-pane',
+      blockIndex: 0,
+      kind: 'prototype',
+      prototypeAction: 'feedback',
+      prototypeLabel: 'V1',
+      note: 'Use rounded cards',
+      screenId: 'scr-1',
+      variantLabel: 'V1',
+      htmlPath: 'C:/show/pricing.html',
+    });
+
+    expect(ans.dispatched).toBe(true);
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      'show_submit_answer',
+      {
+        request: {
+          threadId: 'thread-1',
+          pane: 'proto-pane',
+          blockIndex: 0,
+          answerType: 'prototype',
+          label: 'V1',
+          value: {
+            action: 'feedback',
+            note: 'Use rounded cards',
+            screenId: 'scr-1',
+            variantLabel: 'V1',
+            htmlPath: 'C:/show/pricing.html',
+          },
+        },
+      },
+      undefined
+    );
   });
 });

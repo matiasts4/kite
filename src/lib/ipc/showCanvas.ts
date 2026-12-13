@@ -420,6 +420,74 @@ export function normalizeShowBlock(raw: unknown): ShowBlock {
       };
     }
 
+    case 'prototype': {
+      const htmlPath =
+        typeof b.htmlPath === 'string'
+          ? b.htmlPath
+          : typeof b.html_path === 'string'
+            ? b.html_path
+            : typeof b.path === 'string'
+              ? b.path
+              : undefined;
+      const screenshotPath =
+        typeof b.screenshotPath === 'string'
+          ? b.screenshotPath
+          : typeof b.screenshot_path === 'string'
+            ? b.screenshot_path
+            : undefined;
+      const screenshotUrl =
+        typeof b.screenshotUrl === 'string'
+          ? b.screenshotUrl
+          : typeof b.screenshot_url === 'string'
+            ? b.screenshot_url
+            : undefined;
+      const projectId =
+        typeof b.projectId === 'string'
+          ? b.projectId
+          : typeof b.project_id === 'string'
+            ? b.project_id
+            : undefined;
+      const screenId =
+        typeof b.screenId === 'string'
+          ? b.screenId
+          : typeof b.screen_id === 'string'
+            ? b.screen_id
+            : undefined;
+      const variantLabel =
+        typeof b.variantLabel === 'string'
+          ? b.variantLabel
+          : typeof b.variant_label === 'string'
+            ? b.variant_label
+            : undefined;
+      const allowExternalAssets =
+        typeof b.allowExternalAssets === 'boolean'
+          ? b.allowExternalAssets
+          : typeof b.allow_external_assets === 'boolean'
+            ? b.allow_external_assets
+            : undefined;
+      const viewport =
+        b.viewport === 'desktop' || b.viewport === 'tablet' || b.viewport === 'mobile'
+          ? b.viewport
+          : undefined;
+      return {
+        type: 'prototype',
+        ...(title ? { title } : {}),
+        ...(typeof b.html === 'string' ? { html: b.html } : {}),
+        ...(htmlPath ? { htmlPath } : {}),
+        ...(screenshotPath ? { screenshotPath } : {}),
+        ...(screenshotUrl ? { screenshotUrl } : {}),
+        ...(viewport ? { viewport } : {}),
+        ...(typeof b.width === 'number' ? { width: b.width } : {}),
+        ...(typeof b.height === 'number' ? { height: b.height } : {}),
+        ...(typeof b.caption === 'string' ? { caption: b.caption } : {}),
+        ...(typeof b.source === 'string' ? { source: b.source } : {}),
+        ...(projectId ? { projectId } : {}),
+        ...(screenId ? { screenId } : {}),
+        ...(variantLabel ? { variantLabel } : {}),
+        ...(allowExternalAssets !== undefined ? { allowExternalAssets } : {}),
+      };
+    }
+
     default:
       return raw as ShowBlock;
   }
@@ -440,6 +508,7 @@ const VALID_SHOW_BLOCK_TYPES = new Set<ShowBlockType>([
   'log',
   'choice',
   'confirm',
+  'prototype',
 ]);
 
 function normalizePositiveInt(value: unknown, fallback: number): number {
@@ -674,6 +743,26 @@ function toBackendAnswerPayload(
       },
     };
   }
+  if (request.kind === 'prototype') {
+    const action = request.prototypeAction === 'feedback' ? 'feedback' : 'implement';
+    return {
+      threadId,
+      pane,
+      blockIndex: request.blockIndex,
+      answerType: 'prototype',
+      label:
+        request.prototypeLabel?.trim() ||
+        (action === 'implement' ? 'Implement this view' : 'Request adjustment'),
+      value: {
+        action,
+        ...(request.note?.trim() ? { note: request.note.trim() } : {}),
+        ...(request.screenId ? { screenId: request.screenId } : {}),
+        ...(request.variantLabel ? { variantLabel: request.variantLabel } : {}),
+        ...(request.htmlPath ? { htmlPath: request.htmlPath } : {}),
+        ...(request.screenshotPath ? { screenshotPath: request.screenshotPath } : {}),
+      },
+    };
+  }
   const comments = request.diffComments ?? [];
   if (comments.length === 1) {
     return {
@@ -789,6 +878,20 @@ export async function readShowLocalImage(pathOrUrl: string): Promise<string> {
     return normalized;
   }
   return invokeFlatCommand<string>('show_read_local_image', {
+    path: normalized,
+  });
+}
+
+/**
+ * Loads a confined local prototype HTML file via Tauri (`show_read_local_html`).
+ * Rejects outside the desktop runtime so callers can surface a clear error or fallback.
+ */
+export async function readShowLocalHtml(path: string): Promise<string> {
+  const normalized = normalizeRequiredString(path, 'path');
+  if (!isTauriEnvironment()) {
+    throw new Error('Local prototype HTML loading requires the desktop runtime.');
+  }
+  return invokeFlatCommand<string>('show_read_local_html', {
     path: normalized,
   });
 }

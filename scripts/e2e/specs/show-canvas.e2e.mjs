@@ -525,6 +525,97 @@ export async function run({ page, artifactsDir }) {
     if (body) body.scrollTop = 0;
   });
 
+  // 3c. Upsert a sandboxed `prototype` block view and verify Live iframe sandbox, mode & viewport toggles,
+  //     round-trip feedback composer, and zero overflow at 1366x840 & 960x680
+  await page.evaluate(async (tid) => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const sampleHtml = [
+      '<!doctype html><html><head><meta charset="utf-8"><style>',
+      'body{margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;}',
+      '.shell{max-width:1120px;margin:0 auto;display:grid;gap:20px;}',
+      '.hero{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:24px;}',
+      '.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;}',
+      '.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;}',
+      '.kpi{font-size:28px;font-weight:700;color:#38bdf8;margin-top:8px;}',
+      '</style></head><body><div class="shell">',
+      '<div class="hero"><h1 style="margin:0 0 8px">Quota Policy Console</h1><p style="margin:0;color:#94a3b8">Sandboxed interactive UI prototype rendered inside Kite Show.</p></div>',
+      '<div class="grid"><div class="card"><div>Daily Cap</div><div class="kpi">100k req</div></div><div class="card"><div>P99 Latency</div><div class="kpi">42 ms</div></div><div class="card"><div>Error Rate</div><div class="kpi">0.08%</div></div></div>',
+      '</div></body></html>',
+    ].join('');
+    await invoke('show_upsert_view', {
+      input: {
+        thread_id: tid,
+        pane: 'ui-prototype',
+        title: 'Quota Console Prototype',
+        placement: 'right',
+        blocks: [
+          {
+            type: 'prototype',
+            title: 'Variant A — High Contrast Dashboard',
+            html: sampleHtml,
+            viewport: 'desktop',
+            width: 1280,
+            height: 760,
+            caption: 'Interactive sandboxed HTML prototype preview',
+            source: 'local',
+            variantLabel: 'Variant A',
+            screenId: 'screen-quota-v1',
+            allowExternalAssets: false,
+          },
+        ],
+      },
+    });
+  }, SEEDED_THREAD_ID);
+
+  const prototypeBlock = page.locator('[data-testid="show-prototype-block"]').first();
+  await prototypeBlock.waitFor({ state: 'visible', timeout: 8_000 });
+  const protoIframe = page.locator('[data-testid="show-prototype-iframe"]').first();
+  await protoIframe.waitFor({ state: 'visible', timeout: 5_000 });
+  const sandboxAttr = await protoIframe.getAttribute('sandbox');
+  if (sandboxAttr !== 'allow-scripts') {
+    throw new Error(`Expected prototype iframe sandbox="allow-scripts", got "${sandboxAttr}"`);
+  }
+
+  // Toggle Mobile viewport preset & open inline adjustment composer
+  await page.locator('[data-testid="show-prototype-vp-mobile"]').first().click();
+  await page.waitForTimeout(160);
+  await page.locator('[data-testid="show-prototype-vp-desktop"]').first().click();
+  await page.waitForTimeout(160);
+  await page.locator('[data-testid="show-prototype-feedback-toggle"]').first().click();
+  await page.locator('[data-testid="show-prototype-feedback-input"]').first().waitFor({ state: 'visible', timeout: 4_000 });
+
+  await assertShowFillsRightDock(page, 'Show prototype block view');
+  await assertNoHorizontalOverflow(page, 'Show prototype view (1366x840)', [
+    '[data-testid="app-browser-sidebar"]',
+    '[data-testid="show-panel"]',
+    '[data-testid="show-prototype-block"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '03d-show-prototype-1366x840');
+
+  // Verify HTML mode switches cleanly and switch back to Live
+  await page.locator('[data-testid="show-prototype-mode-html"]').first().click();
+  await page.locator('[data-testid="show-prototype-html-view"]').first().waitFor({ state: 'visible', timeout: 4_000 });
+  await page.locator('[data-testid="show-prototype-mode-live"]').first().click();
+  await protoIframe.waitFor({ state: 'visible', timeout: 4_000 });
+
+  // Verify optional Official Plugin Catalog exposes google-stitch as uninstalled by default (decoupled)
+  const stitchCatalogCheck = await page.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const res = await invoke('plugin_catalog_fetch', { request: {} });
+    const entries = Array.isArray(res?.entries) ? res.entries : [];
+    const stitch = entries.find((e) => e.id === 'google-stitch' || e.name === 'google-stitch');
+    return {
+      sourceIds: (res?.sources ?? []).map((s) => s.id),
+      hasStitch: Boolean(stitch),
+      installed: stitch?.installed ?? null,
+    };
+  });
+  if (!stitchCatalogCheck.hasStitch || stitchCatalogCheck.installed !== false) {
+    throw new Error(
+      `Expected optional google-stitch entry (installed=false) in official catalog, got: ${JSON.stringify(stitchCatalogCheck)}`
+    );
+  }
+
   // 4. Compact viewport check (960x680)
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(220);
@@ -563,6 +654,7 @@ export async function run({ page, artifactsDir }) {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     await invoke('show_delete_view', { threadId: tid, pane: 'quota-telemetry' }).catch(() => {});
     await invoke('show_delete_view', { threadId: tid, pane: 'quota-plan' }).catch(() => {});
+    await invoke('show_delete_view', { threadId: tid, pane: 'ui-prototype' }).catch(() => {});
     localStorage.removeItem('kite.regionModsState.v1');
     window.dispatchEvent(
       new CustomEvent('kite:region-mods-changed', { detail: { state: { enabledById: {} } } })

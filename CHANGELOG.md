@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.131] - 2026-12-13
+
+> Kite Code v0.1.131
+
+### Added
+- Quarantined legacy Mobile v0.6.0 OTA upgrade bridge via Desktop Tailscale Funnel; added: 1-tap Connect VPS pairing handoff (remote_nodes.pair_handoff + system.pairing.create); fixed: Linux Antigravity OAuth discovery and remote subagent error text
+
+---
+
 ## [0.1.130] - 2026-12-13
 
 > Unified Triage Inbox, Act-First Autonomy & VPS Execution Bridge

@@ -256,9 +256,16 @@ function extractFilePayload(result, kind) {
   }
 
   const content = Array.isArray(result.content) ? result.content : [];
+  const structured =
+    result.structuredContent && typeof result.structuredContent === 'object'
+      ? result.structuredContent
+      : null;
 
   if (kind === 'html') {
     if (typeof result.html === 'string') return Buffer.from(result.html, 'utf8');
+    if (structured && typeof structured.html === 'string') {
+      return Buffer.from(structured.html, 'utf8');
+    }
     if (typeof result.content === 'string') return Buffer.from(result.content, 'utf8');
 
     for (const block of content) {
@@ -286,6 +293,15 @@ function extractFilePayload(result, kind) {
   }
 
   // kind === 'png'
+  const directB64 =
+    result.image ??
+    structured?.image ??
+    structured?.data ??
+    structured?.base64 ??
+    structured?.bytes;
+  if (typeof directB64 === 'string' && directB64.trim().length > 0) {
+    return Buffer.from(directB64.trim(), 'base64');
+  }
   for (const block of content) {
     if (block?.type === 'image' && typeof block.data === 'string') {
       return Buffer.from(block.data, 'base64');
@@ -298,9 +314,9 @@ function extractFilePayload(result, kind) {
     if (block?.type === 'text' && typeof block.text === 'string') {
       const parsed = tryParseJson(block.text);
       if (parsed && typeof parsed === 'object') {
-        const b64 = parsed.data ?? parsed.base64 ?? parsed.bytes;
-        if (typeof b64 === 'string') {
-          return Buffer.from(b64, 'base64');
+        const b64 = parsed.image ?? parsed.data ?? parsed.base64 ?? parsed.bytes;
+        if (typeof b64 === 'string' && b64.trim().length > 0) {
+          return Buffer.from(b64.trim(), 'base64');
         }
       }
       const trimmed = block.text.trim();

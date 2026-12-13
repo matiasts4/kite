@@ -25,6 +25,7 @@ describe('stitch-assets', () => {
   const hubToken = 'test-hub-secret-token-123';
   const recordedRequests = [];
   let nextHtmlPayload = '<!doctype html><html><head><script src="https://cdn.tailwindcss.com"></script></head><body><h1>Variant A</h1></body></html>';
+  let nextDownloadMode = 'default';
   const samplePngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]).toString('base64');
 
   before(async () => {
@@ -84,21 +85,43 @@ describe('stitch-assets', () => {
         if (body.method === 'tools/call' && body.params?.name === 'download_file') {
           const fileName = body.params.arguments?.name || '';
           if (fileName.endsWith('/html')) {
+            const result =
+              nextDownloadMode === 'live-stitch-structured'
+                ? { structuredContent: { html: nextHtmlPayload } }
+                : { content: [{ type: 'text', text: nextHtmlPayload }] };
             res.end(
               JSON.stringify({
                 jsonrpc: '2.0',
                 id: body.id,
-                result: { content: [{ type: 'text', text: nextHtmlPayload }] },
+                result,
               }),
             );
             return;
           }
           if (fileName.endsWith('/screenshot')) {
+            const result =
+              nextDownloadMode === 'live-stitch-structured'
+                ? {
+                    content: [
+                      {
+                        type: 'text',
+                        text: JSON.stringify({
+                          image: samplePngBase64,
+                          imageMetadata: { mimeType: 'png' },
+                        }),
+                      },
+                    ],
+                    structuredContent: {
+                      image: samplePngBase64,
+                      imageMetadata: { mimeType: 'png' },
+                    },
+                  }
+                : { content: [{ type: 'image', mimeType: 'image/png', data: samplePngBase64 }] };
             res.end(
               JSON.stringify({
                 jsonrpc: '2.0',
                 id: body.id,
-                result: { content: [{ type: 'image', mimeType: 'image/png', data: samplePngBase64 }] },
+                result,
               }),
             );
             return;
@@ -157,6 +180,25 @@ describe('stitch-assets', () => {
     assert.equal(out.prototypeBlock.variantLabel, 'Option A');
     assert.equal(out.prototypeBlock.projectId, 'proj-1');
     assert.equal(out.prototypeBlock.screenId, 'scr-alpha');
+  });
+
+  it('extracts PNG and HTML from live Stitch download_file image and structuredContent payloads', async () => {
+    const pluginData = path.join(tmpRoot, 'plugin-data-live-shape');
+    nextDownloadMode = 'live-stitch-structured';
+    try {
+      const out = await fetchScreen({
+        screen: 'projects/proj-2/screens/scr-live',
+        thread: 'thread-live',
+        pluginData,
+        variantLabel: 'Live Shape',
+      });
+      assert.ok(fs.existsSync(out.htmlPath));
+      assert.ok(fs.existsSync(out.screenshotPath));
+      assert.deepEqual(fs.readFileSync(out.screenshotPath), Buffer.from(samplePngBase64, 'base64'));
+      assert.equal(fs.readFileSync(out.htmlPath, 'utf8'), nextHtmlPayload);
+    } finally {
+      nextDownloadMode = 'default';
+    }
   });
 
   it('rejects path traversal slugs and oversized HTML payloads', async () => {

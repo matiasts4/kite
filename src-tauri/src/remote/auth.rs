@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -9,7 +9,37 @@ use uuid::Uuid;
 
 pub const DEFAULT_REMOTE_PORT: u16 = 17420;
 pub const PAIRING_TTL_SECS: u64 = 300;
+pub const WS_TICKET_TTL_SECS: u64 = 60;
 const MAX_PAIRING_ATTEMPTS: u8 = 8;
+pub const ALL_DEVICE_SCOPES: [&str; 4] = ["observe", "steer", "approve", "admin"];
+
+pub fn default_device_scopes() -> Vec<String> {
+    ALL_DEVICE_SCOPES.iter().map(|s| (*s).to_string()).collect()
+}
+
+pub fn normalize_device_scopes(raw: &[String]) -> Result<Vec<String>, String> {
+    let mut selected = HashSet::new();
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            continue;
+        }
+        if !ALL_DEVICE_SCOPES.contains(&norm.as_str()) {
+            return Err(format!(
+                "Invalid device scope '{item}'. Allowed scopes: observe, steer, approve, admin."
+            ));
+        }
+        selected.insert(norm);
+    }
+    if selected.is_empty() {
+        return Err("At least one device scope is required.".to_string());
+    }
+    Ok(ALL_DEVICE_SCOPES
+        .iter()
+        .filter(|s| selected.contains(**s))
+        .map(|s| (*s).to_string())
+        .collect())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +53,8 @@ pub struct PairedDevice {
     pub created_at_unix_ms: i64,
     #[serde(alias = "last_seen_unix_ms")]
     pub last_seen_unix_ms: i64,
+    #[serde(default = "default_device_scopes")]
+    pub scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,10 +67,17 @@ pub struct PairedDeviceInfo {
     pub last_seen_unix_ms: i64,
     #[serde(default)]
     pub connected: bool,
+    #[serde(default = "default_device_scopes")]
+    pub scopes: Vec<String>,
 }
 
 impl From<&PairedDevice> for PairedDeviceInfo {
     fn from(d: &PairedDevice) -> Self {
+        let scopes = if d.scopes.is_empty() {
+            default_device_scopes()
+        } else {
+            d.scopes.clone()
+        };
         Self {
             id: d.id.clone(),
             name: d.name.clone(),
@@ -46,6 +85,7 @@ impl From<&PairedDevice> for PairedDeviceInfo {
             created_at_unix_ms: d.created_at_unix_ms,
             last_seen_unix_ms: d.last_seen_unix_ms,
             connected: false,
+            scopes,
         }
     }
 }
@@ -117,9 +157,16 @@ pub enum PairError {
     Gone(String),
 }
 
+#[derive(Debug, Clone)]
+struct WsTicketEntry {
+    device_id: String,
+    expires_at_unix_ms: i64,
+}
+
 struct AuthState {
     config: RemoteGatewayConfig,
     active_pairing: Option<PairingSession>,
+    ws_tickets: HashMap<String, WsTicketEntry>,
 }
 
 pub struct AuthStore {
@@ -144,7 +191,32 @@ impl AuthStore {
             .public_url
             .as_deref()
             .and_then(|u| crate::remote::tailscale::validate_public_url(u).ok().flatten());
-        Self { config_path, state: Mutex::new(AuthState { config, active_pairing: None }) }
+        let mut migrated_scopes = false;
+        for device in &mut config.devices {
+            if device.scopes.is_empty() {
+                device.scopes = default_device_scopes();
+                migrated_scopes = true;
+            } else if let Ok(norm) = normalize_device_scopes(&device.scopes) {
+                if norm != device.scopes {
+                    device.scopes = norm;
+                    migrated_scopes = true;
+                }
+            } else {
+                device.scopes = default_device_scopes();
+                migrated_scopes = true;
+            }
+        }
+        if migrated_scopes && config_path.is_file() {
+            let _ = save_config_to_disk(&config_path, &config);
+        }
+        Self {
+            config_path,
+            state: Mutex::new(AuthState {
+                config,
+                active_pairing: None,
+                ws_tickets: HashMap::new(),
+            }),
+        }
     }
 
     fn lock_state(&self) -> MutexGuard<'_, AuthState> {
@@ -306,6 +378,17 @@ impl AuthStore {
         device_name: &str,
         platform: &str,
     ) -> Result<(PairedDeviceInfo, String), PairError> {
+        self.verify_and_consume_pairing_with_scopes(code, secret, device_name, platform, None)
+    }
+
+    pub fn verify_and_consume_pairing_with_scopes(
+        &self,
+        code: &str,
+        secret: &str,
+        device_name: &str,
+        platform: &str,
+        scopes: Option<Vec<String>>,
+    ) -> Result<(PairedDeviceInfo, String), PairError> {
         let trimmed_name = device_name.trim();
         if trimmed_name.is_empty() || trimmed_name.chars().count() > 128 {
             return Err(PairError::BadRequest("deviceName must be between 1 and 128 characters.".into()));
@@ -314,6 +397,10 @@ impl AuthStore {
         if !matches!(norm_platform.as_str(), "android" | "ios" | "web") {
             return Err(PairError::BadRequest("platform must be 'android', 'ios', or 'web'.".into()));
         }
+        let resolved_scopes = match scopes {
+            Some(raw) => normalize_device_scopes(&raw).map_err(PairError::BadRequest)?,
+            None => default_device_scopes(),
+        };
 
         let now = now_unix_ms();
         let mut guard = self.lock_state();
@@ -342,6 +429,7 @@ impl AuthStore {
             token_hash_sha256: sha256_hex(device_token.as_bytes()),
             created_at_unix_ms: now,
             last_seen_unix_ms: now,
+            scopes: resolved_scopes,
         };
         let info = PairedDeviceInfo::from(&device);
         guard.config.devices.push(device);
@@ -401,8 +489,99 @@ impl AuthStore {
         let before = guard.config.devices.len();
         guard.config.devices.retain(|d| d.id != target);
         let removed = guard.config.devices.len() != before;
-        if removed { save_config_to_disk(&self.config_path, &guard.config)?; }
+        if removed {
+            guard.ws_tickets.retain(|_, entry| entry.device_id != target);
+            save_config_to_disk(&self.config_path, &guard.config)?;
+        }
         Ok(removed)
+    }
+
+    pub fn get_device_scopes(&self, device_id: &str) -> Option<Vec<String>> {
+        let target = device_id.trim();
+        if target.is_empty() {
+            return None;
+        }
+        let guard = self.lock_state();
+        guard
+            .config
+            .devices
+            .iter()
+            .find(|d| d.id == target)
+            .map(|d| {
+                if d.scopes.is_empty() {
+                    default_device_scopes()
+                } else {
+                    d.scopes.clone()
+                }
+            })
+    }
+
+    pub fn update_device_scopes(
+        &self,
+        device_id: &str,
+        scopes: Vec<String>,
+    ) -> Result<PairedDeviceInfo, String> {
+        let target = device_id.trim();
+        if target.is_empty() {
+            return Err("deviceId is required.".to_string());
+        }
+        let normalized = normalize_device_scopes(&scopes)?;
+        let mut guard = self.lock_state();
+        let idx = guard
+            .config
+            .devices
+            .iter()
+            .position(|d| d.id == target)
+            .ok_or_else(|| format!("Paired device '{target}' not found."))?;
+        guard.config.devices[idx].scopes = normalized;
+        let info = PairedDeviceInfo::from(&guard.config.devices[idx]);
+        save_config_to_disk(&self.config_path, &guard.config)?;
+        Ok(info)
+    }
+
+    pub fn issue_ws_ticket(&self, device_id: &str) -> (String, i64) {
+        self.issue_ws_ticket_with_ttl(device_id, WS_TICKET_TTL_SECS)
+    }
+
+    pub fn issue_ws_ticket_with_ttl(&self, device_id: &str, ttl_secs: u64) -> (String, i64) {
+        let now = now_unix_ms();
+        let expires_at = now.saturating_add((ttl_secs.min(60) as i64).saturating_mul(1000));
+        let ticket = generate_hex_token_32();
+        let mut guard = self.lock_state();
+        guard.ws_tickets.retain(|_, v| v.expires_at_unix_ms >= now);
+        if guard.ws_tickets.len() >= 1024 {
+            guard.ws_tickets.clear();
+        }
+        guard.ws_tickets.insert(
+            ticket.clone(),
+            WsTicketEntry {
+                device_id: device_id.to_string(),
+                expires_at_unix_ms: expires_at,
+            },
+        );
+        (ticket, expires_at)
+    }
+
+    pub fn consume_ws_ticket(&self, ticket: &str) -> Option<(PairedDeviceInfo, bool)> {
+        let trimmed = ticket.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let now = now_unix_ms();
+        let mut guard = self.lock_state();
+        let entry = guard.ws_tickets.remove(trimmed)?;
+        if now > entry.expires_at_unix_ms {
+            return None;
+        }
+        let idx = guard
+            .config
+            .devices
+            .iter()
+            .position(|d| d.id == entry.device_id)?;
+        let should_persist = now.saturating_sub(guard.config.devices[idx].last_seen_unix_ms) >= 60_000;
+        guard.config.devices[idx].last_seen_unix_ms = now;
+        let info = PairedDeviceInfo::from(&guard.config.devices[idx]);
+        Some((info, should_persist))
     }
 
     #[cfg(test)]
@@ -446,21 +625,64 @@ fn bytes_to_lower_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn csprng_sha256_bytes() -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(Uuid::new_v4().as_bytes());
-    hasher.update(Uuid::new_v4().as_bytes());
-    hasher.finalize().into()
+fn fill_os_csprng(buf: &mut [u8]) {
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        // SAFETY: `buf` is a valid mutable byte slice of length `buf.len()`, and passing null
+        // algorithm handle with `BCRYPT_USE_SYSTEM_PREFERRED_RNG` is documented by Windows CNG.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            return;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(buf).is_ok() {
+                return;
+            }
+        }
+    }
+    for chunk in buf.chunks_mut(16) {
+        let u = Uuid::new_v4();
+        let b = u.as_bytes();
+        chunk.copy_from_slice(&b[..chunk.len()]);
+    }
 }
 
-fn generate_hex_secret_16() -> String { bytes_to_lower_hex(&csprng_sha256_bytes()[..16]) }
-fn generate_hex_token_32() -> String { bytes_to_lower_hex(&csprng_sha256_bytes()) }
+fn csprng_bytes_32() -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    fill_os_csprng(&mut bytes);
+    bytes
+}
+
+fn generate_hex_secret_16() -> String { bytes_to_lower_hex(&csprng_bytes_32()[..16]) }
+fn generate_hex_token_32() -> String { bytes_to_lower_hex(&csprng_bytes_32()) }
 
 fn generate_six_digit_code() -> String {
     const LIMIT: u32 = 4_294_000_000;
     loop {
-        let b = *Uuid::new_v4().as_bytes();
-        let val = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let mut b = [0u8; 4];
+        fill_os_csprng(&mut b);
+        let val = u32::from_le_bytes(b);
         if val < LIMIT { return format!("{:06}", val % 1_000_000); }
     }
 }
@@ -646,16 +868,14 @@ fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
 fn detect_tailscale_ipv4s() -> Vec<String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(out) = std::process::Command::new("ipconfig").creation_flags(CREATE_NO_WINDOW).output() {
+        if let Ok(out) = crate::hidden_exec::hidden_command("ipconfig").output() {
             return parse_tailscale_ipv4_from_text(&String::from_utf8_lossy(&out.stdout));
         }
         Vec::new()
     }
     #[cfg(not(windows))]
     {
-        if let Ok(out) = std::process::Command::new("tailscale").args(["ip", "-4"]).output() {
+        if let Ok(out) = crate::hidden_exec::hidden_command("tailscale").args(["ip", "-4"]).output() {
             if out.status.success() { return parse_tailscale_ipv4_from_text(&String::from_utf8_lossy(&out.stdout)); }
         }
         Vec::new()

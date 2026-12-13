@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -379,18 +379,11 @@ struct CliOutput {
 }
 
 fn run_tailscale_cli(cli: &Path, args: &[&str], timeout: Duration) -> Result<CliOutput, String> {
-    let mut cmd = Command::new(cli);
+    let mut cmd = crate::hidden_exec::hidden_command(cli);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
     let mut child = cmd
         .spawn()

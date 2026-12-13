@@ -69,6 +69,8 @@ struct RemoteGatewayRuntime {
     actual_port: AtomicU16,
     last_error: Mutex<Option<String>>,
     realtime_bridge_installed: AtomicBool,
+    headless_bridge_installed: AtomicBool,
+    tauri_bridge_installed: AtomicBool,
 }
 
 static RUNTIME: OnceLock<Arc<RemoteGatewayRuntime>> = OnceLock::new();
@@ -119,18 +121,44 @@ fn runtime() -> &'static Arc<RemoteGatewayRuntime> {
             actual_port: AtomicU16::new(0),
             last_error: Mutex::new(None),
             realtime_bridge_installed: AtomicBool::new(false),
+            headless_bridge_installed: AtomicBool::new(false),
+            tauri_bridge_installed: AtomicBool::new(false),
         })
     })
 }
 
-fn ensure_realtime_event_bridge(rt: &RemoteGatewayRuntime) {
-    if rt.realtime_bridge_installed.swap(true, Ordering::SeqCst) {
-        return;
+fn map_host_event_to_remote(event_name: &str, payload: Value) -> (&'static str, Value) {
+    match event_name {
+        "kite:agent-campaigns-changed" => ("campaign.updated", payload),
+        "kite:agent-suggestions-changed" => ("agent.suggestions_updated", payload),
+        "kite:agent-items-changed" => ("agent.items_updated", payload),
+        "voice:proactive-event" => ("voice.proactive_event", payload),
+        "voice:realtime-status"
+        | "voice:realtime-clear-audio"
+        | "voice:realtime-audio-delta"
+        | "voice:realtime-user-speech"
+        | "voice:realtime-transcript"
+        | "voice:realtime-tool-call" => (
+            "voice.realtime_event",
+            json!({ "eventType": event_name, "payload": payload }),
+        ),
+        _ => ("", payload),
     }
+}
+
+fn ensure_realtime_event_bridge(rt: &RemoteGatewayRuntime) {
+    rt.headless_bridge_installed.store(true, Ordering::SeqCst);
+    rt.realtime_bridge_installed.store(true, Ordering::SeqCst);
+    rt.events.ensure_governance_event_bridge();
+
     let Some(app) = crate::get_app_handle() else {
-        rt.realtime_bridge_installed.store(false, Ordering::SeqCst);
+        // Headless mode (`kite-code --server` / tests): host_events publishes directly to
+        // `RemoteEventBus` via `publish_remote_event` without a Tauri `AppHandle`.
         return;
     };
+    if rt.tauri_bridge_installed.swap(true, Ordering::SeqCst) {
+        return;
+    }
     use tauri::Listener;
     for event_name in [
         "voice:realtime-status",
@@ -167,9 +195,28 @@ fn ensure_realtime_event_bridge(rt: &RemoteGatewayRuntime) {
 }
 
 pub fn publish_remote_event(event: &str, payload: Value) {
-    if let Some(rt) = RUNTIME.get() {
-        rt.events.publish(event, payload);
+    let rt = runtime();
+    ensure_realtime_event_bridge(rt);
+    if rt.events.forward_internal_governance_event(event, payload.clone()) {
+        return;
     }
+    let (mapped, mapped_payload) = map_host_event_to_remote(event, payload);
+    if !mapped.is_empty() {
+        rt.events.publish(mapped, mapped_payload);
+    } else {
+        rt.events.publish(event, mapped_payload);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn boot_headless_event_bridge_for_test() -> (Arc<RemoteEventBus>, bool) {
+    let rt = runtime();
+    ensure_realtime_event_bridge(rt);
+    (
+        Arc::clone(&rt.events),
+        rt.realtime_bridge_installed.load(Ordering::SeqCst)
+            && rt.headless_bridge_installed.load(Ordering::SeqCst),
+    )
 }
 
 impl RemoteGatewayRuntime {

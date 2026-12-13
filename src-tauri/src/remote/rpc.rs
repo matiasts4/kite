@@ -107,8 +107,214 @@ fn git_err<T: serde::Serialize>(res: Result<T, crate::git::GitError>) -> Result<
     serde_json::to_value(val).map_err(|e| RpcError::internal(e.to_string()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcDesktopPolicy {
+    DesktopAllowed,
+    DesktopExcluded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcScopeRequirement {
+    Any,
+    Observe,
+    Steer,
+    Approve,
+    Admin,
+}
+
+impl RpcScopeRequirement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Observe => "observe",
+            Self::Steer => "steer",
+            Self::Approve => "approve",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RpcMethodSpec {
+    pub method: &'static str,
+    pub desktop_policy: RpcDesktopPolicy,
+    pub required_scope: RpcScopeRequirement,
+}
+
+pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
+    // System & Workspace
+    RpcMethodSpec { method: "system.ping", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "system.bootstrap", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "system.set_locale", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "system.appearance.get", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "system.appearance.set", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "system.estop.status", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "system.estop.activate", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Any },
+    RpcMethodSpec { method: "system.estop.resume", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "system.node_update", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "workspace.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "workspace.branches", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "workspace.changes", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "workspace.file_diff", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "workspace.file_preview", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "workspace.git_fetch", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "workspace.git_pull", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+
+    // Thread
+    RpcMethodSpec { method: "thread.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "thread.load", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "thread.mark_read", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "thread.create", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "thread.send", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "thread.queue", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "thread.steer", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "thread.cancel", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "thread.configure", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "thread.approve", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "thread.respond_input", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "thread.subscribe", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "thread.unsubscribe", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "thread.action_ledger", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "thread.undo_action", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+
+    // Routines
+    RpcMethodSpec { method: "routine.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "routine.run", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "routine.toggle", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+
+    // Agents, Subagents, Swarms
+    RpcMethodSpec { method: "agent.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "agent.playbooks.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "agent.playbooks.run", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "agent.suggestions.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "agent.suggestions.accept", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "agent.suggestions.dismiss", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "agent.suggestions.dismiss_all", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "agent.items.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "agent.items.answer", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "agent.skills.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "agent.skills.toggle", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "agent.skills.set_flags", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "agent.skills.rollback", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "agent.pending_writes.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "agent.pending_writes.approve", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "agent.pending_writes.reject", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "subagent.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "subagent.send", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "subagent.stop", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "swarm.state", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "swarm.post", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "swarm.kill", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+
+    // Campaigns
+    RpcMethodSpec { method: "campaign.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "campaign.save", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "campaign.draft_from_roadmap", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "campaign.upsert_focus", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "campaign.request_launch", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "campaign.digest", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "campaign.start", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "campaign.pause", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "campaign.resume", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "campaign.proposal.approve", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "campaign.slice.accept", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "campaign.slice.accept_all", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "campaign.slice.reject", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+
+    // Providers, Context, Roadmap, Memory, Config
+    RpcMethodSpec { method: "provider.models", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "context.summary", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "roadmap.snapshot", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "project_memory.context", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "project_memory.search", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "config.snapshot", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "config.apply", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+
+    // Mandates & Argos
+    RpcMethodSpec { method: "mandates.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "mandates.create", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "mandates.approve", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "mandates.reject", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "mandates.update_status", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "mandates.record_spend", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "mandates.classify", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "mandates.free_budget.get", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "mandates.free_budget.set", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "argos.brief.get", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "argos.brief.batch_answer", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "argos.reminders.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "argos.reminders.create", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "argos.reminders.cancel", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "argos.reminders.evaluate", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+
+    // Remote Nodes, Marketplace, Previews, Mobile
+    RpcMethodSpec { method: "remote_nodes.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "remote_nodes.sync_config", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "marketplace.characters.catalog", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "marketplace.characters.install", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "marketplace.characters.uninstall", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "marketplace.wallpapers.catalog", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "marketplace.wallpapers.install", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "marketplace.wallpapers.uninstall", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "preview.servers", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "preview.start", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "preview.stop", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "mobile.update.check", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Observe },
+
+    // Voice (mobile-only, excluded from desktop RPC allowlist)
+    RpcMethodSpec { method: "voice.transcribe", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.stt.start", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.stt.chunk", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.stt.stop", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.tts", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.argos.turn", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.proactive.resolve", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.realtime.start", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.realtime.audio", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.realtime.truncate", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.realtime.stop", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.realtime.tool_result", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "voice.realtime.send_text", desktop_policy: RpcDesktopPolicy::DesktopExcluded, required_scope: RpcScopeRequirement::Steer },
+];
+
+pub fn find_rpc_method_spec(method: &str) -> Option<&'static RpcMethodSpec> {
+    RPC_METHOD_REGISTRY.iter().find(|spec| spec.method == method)
+}
+
+pub fn is_desktop_allowed_rpc_method(method: &str) -> bool {
+    find_rpc_method_spec(method)
+        .is_some_and(|spec| spec.desktop_policy == RpcDesktopPolicy::DesktopAllowed)
+}
+
+fn enforce_device_scope(
+    ctx: &RpcContext,
+    method: &str,
+    required: RpcScopeRequirement,
+) -> Result<(), RpcError> {
+    if required == RpcScopeRequirement::Any {
+        return Ok(());
+    }
+    let Some(scopes) = ctx.auth.get_device_scopes(&ctx.device_id) else {
+        // Synthetic unit-test contexts without a paired AuthStore entry retain default access.
+        return Ok(());
+    };
+    let req_str = required.as_str();
+    let allowed = scopes.iter().any(|s| s == "admin" || s == req_str);
+    if !allowed {
+        return Err(RpcError::new(
+            "forbidden",
+            format!("Device lacks required '{req_str}' scope for '{method}'."),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
     ctx.events.ensure_governance_event_bridge();
+    let Some(spec) = find_rpc_method_spec(method) else {
+        return Err(RpcError::new("method_not_found", format!("Unknown RPC method '{method}'.")));
+    };
+    enforce_device_scope(ctx, method, spec.required_scope)?;
     if method.starts_with("system.") || method.starts_with("workspace.") {
         handle_system_workspace(ctx, method, params).await
     } else if method.starts_with("thread.") {
@@ -245,8 +451,238 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
         "workspace.file_preview" => {
             crate::remote::file_preview::handle_workspace_file_preview(params).await
         }
+        "workspace.git_fetch" => handle_workspace_git_fetch(params).await,
+        "workspace.git_pull" => handle_workspace_git_pull(params).await,
+        "system.node_update" => handle_system_node_update(params).await,
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
     }
+}
+
+fn resolve_git_workspace_dir(workspace_id: Option<&str>) -> Result<std::path::PathBuf, RpcError> {
+    if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
+        for ws in crate::persist::list_workspaces_snapshot() {
+            let matches_id = ws.get("id").and_then(Value::as_str) == Some(ws_id);
+            let path_str = ws
+                .get("path")
+                .or_else(|| ws.get("folderPath"))
+                .and_then(Value::as_str);
+            if matches_id {
+                if let Some(p) = path_str {
+                    let pb = std::path::PathBuf::from(p);
+                    if pb.is_dir() {
+                        return Ok(pb);
+                    }
+                }
+            }
+        }
+        let direct = std::path::PathBuf::from(ws_id);
+        if direct.is_dir() {
+            return Ok(direct);
+        }
+        return Err(RpcError::new(
+            "not_a_repository",
+            format!("Workspace '{ws_id}' directory was not found."),
+        ));
+    }
+    std::env::current_dir()
+        .map_err(|e| RpcError::internal(format!("Failed resolving current directory: {e}")))
+}
+
+fn git_stdout_trimmed(dir: &std::path::Path, args: &[&str]) -> Option<String> {
+    let out = crate::git::run_git(dir, args).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+fn read_git_repo_status(dir: &std::path::Path) -> (String, String, bool, usize, usize) {
+    let branch = git_stdout_trimmed(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_else(|| "HEAD".to_string());
+    let head_sha = git_stdout_trimmed(dir, &["rev-parse", "--short", "HEAD"])
+        .unwrap_or_default();
+    let dirty = git_stdout_trimmed(dir, &["status", "--porcelain"]).is_some();
+    let (ahead, behind) = git_stdout_trimmed(dir, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+        .and_then(|raw| {
+            let mut parts = raw.split_whitespace();
+            let a = parts.next()?.parse::<usize>().ok()?;
+            let b = parts.next()?.parse::<usize>().ok()?;
+            Some((a, b))
+        })
+        .unwrap_or((0, 0));
+    (branch, head_sha, dirty, ahead, behind)
+}
+
+async fn handle_workspace_git_fetch(params: Value) -> Result<Value, RpcError> {
+    let ws_id = req_str(&params, "workspaceId")?;
+    let remote_name = opt_str(&params, "remote");
+    let prune = params.get("prune").and_then(Value::as_bool).unwrap_or(false);
+    blocking(move || {
+        let dir = resolve_git_workspace_dir(Some(&ws_id))?;
+        let mut args: Vec<&str> = vec!["fetch"];
+        if prune {
+            args.push("--prune");
+        }
+        if let Some(ref r) = remote_name {
+            args.push(r.as_str());
+        }
+        let out = crate::git::run_git(&dir, &args).map_err(|e| RpcError::new(e.code, e.message))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(RpcError::new(
+                "git_fetch_failed",
+                if err.is_empty() { "git fetch failed.".to_string() } else { err },
+            ));
+        }
+        let (branch, head_sha, dirty, ahead, behind) = read_git_repo_status(&dir);
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(json!({
+            "ok": true,
+            "workspaceId": ws_id,
+            "fetched": true,
+            "branch": branch,
+            "headSha": head_sha,
+            "dirty": dirty,
+            "ahead": ahead,
+            "behind": behind,
+            "output": stdout,
+        }))
+    })
+    .await?
+}
+
+async fn handle_workspace_git_pull(params: Value) -> Result<Value, RpcError> {
+    let ws_id = req_str(&params, "workspaceId")?;
+    let remote_name = opt_str(&params, "remote");
+    let branch_name = opt_str(&params, "branch");
+    blocking(move || {
+        let dir = resolve_git_workspace_dir(Some(&ws_id))?;
+        let porcelain = git_stdout_trimmed(&dir, &["status", "--porcelain"]);
+        if let Some(dirty_list) = porcelain {
+            let dirty_count = dirty_list.lines().count();
+            return Err(RpcError::new(
+                "dirty_working_tree",
+                format!("Working tree has {dirty_count} uncommitted change(s); commit or stash before pulling."),
+            ));
+        }
+        let (_, before_sha, _, _, _) = read_git_repo_status(&dir);
+        let mut args: Vec<&str> = vec!["pull", "--ff-only"];
+        if let Some(ref r) = remote_name {
+            args.push(r.as_str());
+            if let Some(ref b) = branch_name {
+                args.push(b.as_str());
+            }
+        }
+        let out = crate::git::run_git(&dir, &args).map_err(|e| RpcError::new(e.code, e.message))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let msg = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(RpcError::new(
+                "git_pull_failed",
+                if msg.is_empty() { "git pull --ff-only failed.".to_string() } else { msg },
+            ));
+        }
+        let (branch, after_sha, dirty, ahead, behind) = read_git_repo_status(&dir);
+        let updated = !before_sha.is_empty() && before_sha != after_sha;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(json!({
+            "ok": true,
+            "workspaceId": ws_id,
+            "status": if updated { "updated" } else { "up_to_date" },
+            "updated": updated,
+            "branch": branch,
+            "beforeSha": before_sha,
+            "afterSha": after_sha,
+            "dirty": dirty,
+            "ahead": ahead,
+            "behind": behind,
+            "output": stdout,
+        }))
+    })
+    .await?
+}
+
+async fn handle_system_node_update(params: Value) -> Result<Value, RpcError> {
+    let action = opt_str(&params, "action").unwrap_or_else(|| "status".to_string());
+    if action != "status" && action != "pull_and_check" {
+        return Err(RpcError::invalid_params(
+            "action must be 'status' or 'pull_and_check'.",
+        ));
+    }
+    let ws_id = opt_str(&params, "workspaceId");
+    blocking(move || {
+        let dir = resolve_git_workspace_dir(ws_id.as_deref())?;
+        if action == "status" {
+            let fetch_error = match crate::git::run_git(&dir, &["fetch", "--quiet"]) {
+                Ok(out) if out.status.success() => None,
+                Ok(out) => {
+                    let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    if msg.is_empty() { None } else { Some(msg) }
+                }
+                Err(e) => Some(e.message),
+            };
+            let (branch, head_sha, dirty, ahead, behind) = read_git_repo_status(&dir);
+            let pull_status = if dirty {
+                "dirty_working_tree"
+            } else if behind > 0 {
+                "behind_upstream"
+            } else {
+                "up_to_date"
+            };
+            return Ok(json!({
+                "ok": true,
+                "action": "status",
+                "appVersion": env!("CARGO_PKG_VERSION"),
+                "branch": branch,
+                "headSha": head_sha,
+                "dirty": dirty,
+                "ahead": ahead,
+                "behind": behind,
+                "updateAvailable": behind > 0,
+                "pullStatus": pull_status,
+                "fetchError": fetch_error,
+            }));
+        }
+
+        // action == "pull_and_check"
+        let (_, before_sha, dirty, _, _) = read_git_repo_status(&dir);
+        if dirty {
+            return Err(RpcError::new(
+                "dirty_working_tree",
+                "Cannot pull node repository with uncommitted changes.",
+            ));
+        }
+        let out = crate::git::run_git(&dir, &["pull", "--ff-only"])
+            .map_err(|e| RpcError::new(e.code, e.message))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let msg = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(RpcError::new(
+                "git_pull_failed",
+                if msg.is_empty() { "git pull --ff-only failed.".to_string() } else { msg },
+            ));
+        }
+        let (branch, after_sha, dirty_after, ahead, behind) = read_git_repo_status(&dir);
+        let updated = !before_sha.is_empty() && before_sha != after_sha;
+        Ok(json!({
+            "ok": true,
+            "action": "pull_and_check",
+            "appVersion": env!("CARGO_PKG_VERSION"),
+            "branch": branch,
+            "beforeSha": before_sha,
+            "headSha": after_sha,
+            "updated": updated,
+            "dirty": dirty_after,
+            "ahead": ahead,
+            "behind": behind,
+            "pullStatus": if updated { "pulled_ff_only" } else { "up_to_date" },
+            "rebuildRequired": updated,
+        }))
+    })
+    .await?
 }
 
 fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {

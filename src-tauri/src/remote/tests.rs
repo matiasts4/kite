@@ -3,7 +3,7 @@ use super::auth::{
     DEFAULT_REMOTE_PORT,
 };
 use super::events::RemoteEventBus;
-use super::server::{start_server, ServerHandle};
+use super::server::{start_server, start_server_with_feed_dir, ServerHandle};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -55,10 +55,11 @@ impl Drop for ServerGuard {
 async fn spawn_test_gateway(dir: &TempDirGuard) -> (Arc<AuthStore>, Arc<RemoteEventBus>, SocketAddr, ServerGuard) {
     let auth = Arc::new(AuthStore::new(dir.config_path()));
     let events = RemoteEventBus::new();
-    let handle = start_server(
+    let handle = start_server_with_feed_dir(
         SocketAddr::from(([127, 0, 0, 1], 0)),
         Arc::clone(&auth),
         Arc::clone(&events),
+        Some(dir.0.join("mobile-updates")),
     )
     .await
     .expect("start loopback remote server");
@@ -6055,4 +6056,194 @@ async fn s2_s3_subagent_run_wait_and_workspace_list_git_metadata_contract() {
         .lock()
         .unwrap()
         .retain(|w| w.id != ws_id);
+}
+
+#[tokio::test]
+async fn quarantined_legacy_mobile_ota_upgrade_bridge() {
+    let dir = TempDirGuard::new();
+    let feed_dir = dir.0.join("mobile-updates");
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+
+    let pairing_android = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_android_dev, android_token) = auth
+        .verify_and_consume_pairing(
+            &pairing_android.code,
+            &pairing_android.secret,
+            "Pixel",
+            "android",
+        )
+        .unwrap();
+
+    let pairing_web = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_web_dev, web_token) = auth
+        .verify_and_consume_pairing(&pairing_web.code, &pairing_web.secret, "Browser", "web")
+        .unwrap();
+
+    // 1. Missing manifest -> android ?token= still rejected with 401
+    let missing_err = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/ws?token={android_token}"
+    ))
+    .await
+    .unwrap_err();
+    match missing_err {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+        other => panic!("expected 401 without manifest, got {other:?}"),
+    }
+
+    // 2. Stage valid mobile update manifest + APK
+    std::fs::create_dir_all(&feed_dir).unwrap();
+    std::fs::write(feed_dir.join("kite-mobile-0.6.1.apk"), b"apk-bytes").unwrap();
+    std::fs::write(
+        feed_dir.join("manifest.json"),
+        json!({
+            "versionName": "0.6.1",
+            "versionCode": 61,
+            "filename": "kite-mobile-0.6.1.apk",
+            "sha256": "abc123sha",
+            "sizeBytes": 9,
+            "releaseNotes": "Ticket WS auth"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 3. Non-mobile platform (?token= with web) still rejected with 401
+    let web_err =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={web_token}"))
+            .await
+            .unwrap_err();
+    match web_err {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+        other => panic!("expected 401 for web ?token=, got {other:?}"),
+    }
+
+    // 4. Android with staged manifest connects in quarantined update_only mode
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/ws?token={android_token}"
+    ))
+    .await
+    .expect("android legacy ?token= connects when manifest staged");
+
+    // 5. Invalid token rejected with 401 (after valid connect resets IP failure counter)
+    let bad_err = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=not-valid"))
+        .await
+        .unwrap_err();
+    match bad_err {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+        other => panic!("expected 401 for invalid ?token=, got {other:?}"),
+    }
+
+    // Immediately receives mobile.update_available push event
+    let first_msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .expect("push timeout")
+        .expect("ws stream open")
+        .expect("valid ws frame");
+    let push_txt = match first_msg {
+        Message::Text(t) => t,
+        other => panic!("expected text push frame, got {other:?}"),
+    };
+    let push_json: Value = serde_json::from_str(&push_txt).unwrap();
+    assert_eq!(push_json["type"], "event");
+    assert_eq!(push_json["event"], "mobile.update_available");
+    assert_eq!(push_json["payload"]["versionName"], "0.6.1");
+    assert_eq!(push_json["payload"]["versionCode"], 61);
+    assert_eq!(push_json["payload"]["sha256"], "abc123sha");
+
+    // Helper to send RPC req and read matching res
+    async fn send_rpc<S>(ws: &mut S, id: &str, method: &str) -> Value
+    where
+        S: SinkExt<Message, Error = WsError> + StreamExt<Item = Result<Message, WsError>> + Unpin,
+    {
+        let req = json!({ "type": "req", "id": id, "method": method, "params": {} }).to_string();
+        ws.send(Message::Text(req)).await.unwrap();
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .expect("rpc reply timeout")
+                .expect("ws stream open")
+                .expect("valid ws frame");
+            if let Message::Text(t) = msg {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v.get("type").and_then(Value::as_str) == Some("res")
+                    && v.get("id").and_then(Value::as_str) == Some(id)
+                {
+                    return v;
+                }
+            }
+        }
+    }
+
+    // Allows system.ping and mobile.update.check
+    let ping_res = send_rpc(&mut ws, "1", "system.ping").await;
+    assert_eq!(ping_res["ok"], json!(true));
+
+    let check_res = send_rpc(&mut ws, "2", "mobile.update.check").await;
+    assert_eq!(check_res["ok"], json!(true));
+
+    // Rejects thread.send with upgrade_required
+    let send_res = send_rpc(&mut ws, "3", "thread.send").await;
+    assert_eq!(send_res["ok"], json!(false));
+    assert_eq!(send_res["error"]["code"], json!("upgrade_required"));
+}
+
+#[tokio::test]
+async fn system_pairing_create_admin_scope_and_round_trip() {
+    let dir = TempDirGuard::new();
+    let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let events = RemoteEventBus::new();
+    let preview_sessions = Arc::new(crate::remote::preview_proxy::PreviewSessionStore::new());
+
+    let p_obs = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (obs_dev, _) = auth
+        .verify_and_consume_pairing_with_scopes(
+            &p_obs.code,
+            &p_obs.secret,
+            "Viewer",
+            "web",
+            Some(vec!["observe".to_string()]),
+        )
+        .unwrap();
+
+    let p_adm = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (adm_dev, _) = auth
+        .verify_and_consume_pairing(&p_adm.code, &p_adm.secret, "Desktop", "web")
+        .unwrap();
+
+    let obs_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: obs_dev.id,
+        preview_sessions: Arc::clone(&preview_sessions),
+    };
+    let adm_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: adm_dev.id,
+        preview_sessions,
+    };
+
+    let obs_err = super::rpc::dispatch_method(&obs_ctx, "system.pairing.create", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(obs_err.code, "forbidden");
+
+    let created = super::rpc::dispatch_method(&adm_ctx, "system.pairing.create", json!({}))
+        .await
+        .expect("admin can create pairing");
+    let code = created["code"].as_str().expect("code string");
+    let secret = created["secret"].as_str().expect("secret string");
+    assert!(!code.is_empty());
+    assert!(!secret.is_empty());
+    assert!(created["expiresAtUnixMs"].as_i64().unwrap_or(0) > 0);
+    assert!(created["pairingUri"].as_str().is_some());
+    assert!(created["candidateUrls"].as_array().is_some());
+
+    let (paired_mobile, mobile_tok) = auth
+        .verify_and_consume_pairing(code, secret, "Phone", "android")
+        .expect("returned code+secret pairs new device");
+    assert_eq!(paired_mobile.platform, "android");
+    assert!(!mobile_tok.is_empty());
 }

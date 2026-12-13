@@ -55,6 +55,14 @@ impl RpcContext {
 }
 
 pub async fn dispatch_frame(ctx: &RpcContext, raw: &str) -> Option<String> {
+    dispatch_frame_with_options(ctx, raw, false).await
+}
+
+pub async fn dispatch_frame_with_options(
+    ctx: &RpcContext,
+    raw: &str,
+    update_only: bool,
+) -> Option<String> {
     let parsed: Value = match serde_json::from_str(raw) {
         Ok(v) => v,
         Err(err) => return Some(err_frame("", RpcError::new("invalid_json", format!("Malformed JSON: {err}")))),
@@ -67,6 +75,20 @@ pub async fn dispatch_frame(ctx: &RpcContext, raw: &str) -> Option<String> {
             let method = parsed.get("method").and_then(Value::as_str).unwrap_or("").trim();
             if method.is_empty() {
                 return Some(err_frame(&id, RpcError::invalid_params("RPC method is required.")));
+            }
+            if update_only
+                && !matches!(
+                    method,
+                    "system.ping" | "system.bootstrap" | "mobile.update.check"
+                )
+            {
+                return Some(err_frame(
+                    &id,
+                    RpcError::new(
+                        "upgrade_required",
+                        "Legacy query-token session is restricted to mobile OTA updates. Update Kite Mobile to v0.6.1+ to reconnect with WS ticket auth.",
+                    ),
+                ));
             }
             let params = parsed.get("params").cloned().unwrap_or_else(|| json!({}));
             Some(match dispatch_method(ctx, method, params).await {
@@ -152,6 +174,7 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
     RpcMethodSpec { method: "system.estop.activate", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Any },
     RpcMethodSpec { method: "system.estop.resume", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
     RpcMethodSpec { method: "system.node_update", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "system.pairing.create", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
     RpcMethodSpec { method: "workspace.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "workspace.branches", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "workspace.changes", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
@@ -252,6 +275,7 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
     // Remote Nodes, Marketplace, Previews, Mobile
     RpcMethodSpec { method: "remote_nodes.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "remote_nodes.sync_config", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "remote_nodes.pair_handoff", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
     RpcMethodSpec { method: "marketplace.characters.catalog", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "marketplace.characters.install", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
     RpcMethodSpec { method: "marketplace.characters.uninstall", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
@@ -485,6 +509,28 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
         "workspace.git_fetch" => handle_workspace_git_fetch(params).await,
         "workspace.git_pull" => handle_workspace_git_pull(params).await,
         "system.node_update" => handle_system_node_update(params).await,
+        "system.pairing.create" => {
+            let auth = Arc::clone(&ctx.auth);
+            let port = crate::remote::current_port();
+            let pairing = blocking(move || {
+                let effective_port = if port > 0 {
+                    port
+                } else {
+                    crate::remote::auth::DEFAULT_REMOTE_PORT
+                };
+                auth.create_pairing(Some(effective_port))
+            })
+            .await?
+            .map_err(RpcError::internal)?;
+            Ok(json!({
+                "code": pairing.code,
+                "secret": pairing.secret,
+                "expiresAtUnixMs": pairing.expires_at_unix_ms,
+                "hostName": pairing.host_name,
+                "candidateUrls": pairing.candidate_urls,
+                "pairingUri": pairing.uri,
+            }))
+        }
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
     }
 }
@@ -2782,6 +2828,12 @@ async fn handle_remote_nodes_rpc(method: &str, params: Value) -> Result<Value, R
                 .await
                 .map_err(|e| RpcError::new("remote_node_sync_error", e))?;
             serde_json::to_value(res).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        "remote_nodes.pair_handoff" => {
+            let node_id = req_str(&params, "nodeId")?;
+            crate::remote::client::remote_node_pair_handoff(node_id)
+                .await
+                .map_err(|e| RpcError::new("remote_node_pair_handoff_error", e))
         }
         _ => Err(RpcError::new(
             "method_not_found",

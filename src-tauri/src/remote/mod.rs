@@ -363,6 +363,20 @@ pub fn current_candidate_urls() -> Vec<String> {
     )
 }
 
+pub fn current_port() -> u16 {
+    let rt = runtime();
+    let actual = rt.actual_port.load(Ordering::Relaxed);
+    if actual > 0 {
+        return actual;
+    }
+    let cfg_port = rt.auth.config_snapshot().port;
+    if cfg_port > 0 {
+        cfg_port
+    } else {
+        auth::DEFAULT_REMOTE_PORT
+    }
+}
+
 fn devices_snapshot_with_connected(rt: &RemoteGatewayRuntime) -> Vec<PairedDeviceInfo> {
     let connected_ids = rt.events.connected_device_ids();
     rt.auth

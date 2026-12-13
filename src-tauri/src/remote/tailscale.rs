@@ -600,7 +600,10 @@ pub fn apply_tailscale_mode(
 ) -> Result<TailscaleStatus, String> {
     let norm_mode = normalize_tailscale_mode(mode)?;
     let Some(cli) = find_tailscale_cli() else {
+        #[cfg(target_os = "windows")]
         let msg = "Tailscale CLI no está instalado en este equipo. Instálalo con: winget install Tailscale.Tailscale".to_string();
+        #[cfg(not(target_os = "windows"))]
+        let msg = "Tailscale CLI no está instalado en este equipo. Instálalo desde https://tailscale.com/download (o con tu gestor de paquetes, p. ej. curl -fsSL https://tailscale.com/install.sh | sh).".to_string();
         set_apply_feedback(Some(msg.clone()), None);
         invalidate_cache();
         return Err(msg);

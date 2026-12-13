@@ -10,6 +10,7 @@ import {
   GitBranch,
   Image as ImageIcon,
   Layers,
+  LayoutTemplate,
   ListChecks,
   Map as MapIcon,
   Maximize2,
@@ -35,11 +36,8 @@ import {
   ShowLogBlockView,
   type ShowChoiceAnswerPayload,
 } from './ShowInteractiveBlock';
-import {
-  ShowCompareBlockView,
-  ShowImageBlockView,
-  ShowMarkdownBlockView,
-} from './ShowMediaBlock';
+import { ShowCompareBlockView, ShowImageBlockView, ShowMarkdownBlockView } from './ShowMediaBlock';
+import { ShowPrototypeBlock } from './ShowPrototypeBlock';
 import { ShowStatsBlock } from './ShowStatsBlock';
 import { ShowTableBlock } from './ShowTableBlock';
 
@@ -51,6 +49,7 @@ export const WIDE_STAGE_BLOCK_TYPES = new Set<ShowBlockType>([
   'table',
   'diff',
   'log',
+  'prototype',
 ]);
 
 export function getLocalizedBlockTypeLabel(
@@ -86,6 +85,8 @@ export function getLocalizedBlockTypeLabel(
       return translate(modsPrimaryMessages, 'showBlockTypeChoice', undefined, locale);
     case 'confirm':
       return translate(modsPrimaryMessages, 'showBlockTypeConfirm', undefined, locale);
+    case 'prototype':
+      return translate(modsPrimaryMessages, 'showBlockTypePrototype', undefined, locale);
     default:
       return type;
   }
@@ -149,6 +150,8 @@ export function BlockTypeIcon({ type }: { type: ShowBlockType }): React.ReactEle
       return <CheckSquare size={size} aria-hidden="true" />;
     case 'log':
       return <Terminal size={size} aria-hidden="true" />;
+    case 'prototype':
+      return <LayoutTemplate size={size} aria-hidden="true" />;
   }
 }
 
@@ -172,6 +175,8 @@ export interface ShowBlockFrameProps {
   onToggleCollapse: (idx: number) => void;
   onExpandBlockToStage: (idx: number) => void;
   onDispatchAnswer: ShowBlockAnswerDispatcher;
+  onOpenBrowserUrl?: (url: string, title?: string) => void;
+  onExportBrowser?: () => void;
 }
 
 function ShowBlockContent({
@@ -181,6 +186,8 @@ function ShowBlockContent({
   isHistorical,
   submittingKey,
   onDispatchAnswer,
+  onOpenBrowserUrl,
+  onExportBrowser,
 }: {
   block: ShowBlock;
   idx: number;
@@ -188,6 +195,8 @@ function ShowBlockContent({
   isHistorical: boolean;
   submittingKey: string | null;
   onDispatchAnswer: ShowBlockAnswerDispatcher;
+  onOpenBrowserUrl?: (url: string, title?: string) => void;
+  onExportBrowser?: () => void;
 }): React.ReactNode {
   const isSubmittingThis = Boolean(
     submittingKey?.startsWith(`${displayedView.pane}:${idx}:`)
@@ -287,6 +296,18 @@ function ShowBlockContent({
           readOnly={isHistorical}
         />
       );
+    case 'prototype':
+      return (
+        <ShowPrototypeBlock
+          block={block}
+          submitting={disabledByHistory}
+          onSubmitAnswer={
+            isHistorical ? undefined : (request) => onDispatchAnswer(idx, request)
+          }
+          onOpenBrowserUrl={onOpenBrowserUrl}
+          onExportBrowser={onExportBrowser}
+        />
+      );
   }
 }
 
@@ -305,6 +326,8 @@ export const ShowBlockFrame: React.FC<ShowBlockFrameProps> = ({
   onToggleCollapse,
   onExpandBlockToStage,
   onDispatchAnswer,
+  onOpenBrowserUrl,
+  onExportBrowser,
 }) => {
   const { locale, t } = useMessages(modsPrimaryMessages);
   const showFrameTitle =
@@ -385,6 +408,8 @@ export const ShowBlockFrame: React.FC<ShowBlockFrameProps> = ({
           isHistorical={isHistorical}
           submittingKey={submittingKey}
           onDispatchAnswer={onDispatchAnswer}
+          onOpenBrowserUrl={onOpenBrowserUrl}
+          onExportBrowser={onExportBrowser}
         />
       ) : null}
     </div>

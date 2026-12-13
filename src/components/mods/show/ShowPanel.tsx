@@ -535,6 +535,8 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
           setStageState({ open: true, blockIndex: blockIdx });
         }}
         onDispatchAnswer={dispatchAnswer}
+        onOpenBrowserUrl={onOpenBrowserUrl}
+        onExportBrowser={handleOpenInBrowser}
       />
     );
   };

@@ -4,7 +4,12 @@ import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages
 import type { AgentProfile } from '../../../types';
 import {
   fetchSidecarLogs,
+  getPluginConfig,
+  savePluginConfig,
+  testPluginMcpServer,
+  type PluginConfigFieldStatusDto,
   type PluginManifestFormat,
+  type PluginMcpTestResultDto,
   type PluginRecordDto,
   type SidecarStateKind,
   type SidecarStatusSnapshot,
@@ -27,6 +32,7 @@ export interface InstalledPluginDrawerProps {
   ) => Promise<SidecarStatusSnapshot>;
   onFetchLogs?: (namespacedId: string, tailLines?: number) => Promise<string[]>;
   onUninstall: (dirId: string) => Promise<void>;
+  onPluginsUpdated?: () => Promise<void> | void;
   agents: AgentProfile[];
   isPluginEnabledForAgent: (agentId: string, pluginId: string) => boolean;
   onTogglePluginForAgent: (agentId: string, pluginId: string, enable: boolean) => Promise<void>;
@@ -89,6 +95,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
   onSidecarAction,
   onFetchLogs,
   onUninstall,
+  onPluginsUpdated,
   agents,
   isPluginEnabledForAgent,
   onTogglePluginForAgent,
@@ -100,6 +107,14 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
   const [logsBySidecar, setLogsBySidecar] = useState<Record<string, string[]>>({});
   const [logsLoading, setLogsLoading] = useState<Record<string, boolean>>({});
   const [logoError, setLogoError] = useState(false);
+  const [configFields, setConfigFields] = useState<PluginConfigFieldStatusDto[]>([]);
+  const [configDrafts, setConfigDrafts] = useState<Record<string, string>>({});
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configSavedNotice, setConfigSavedNotice] = useState(false);
+  const [mcpTestResults, setMcpTestResults] = useState<Record<string, PluginMcpTestResultDto>>({});
+  const [mcpTestingId, setMcpTestingId] = useState<string | null>(null);
+
+  const hasConfigSchema = Boolean(plugin?.configSchema && plugin.configSchema.length > 0);
 
   useEffect(() => {
     setActionError(null);
@@ -108,7 +123,38 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
     setLogsBySidecar({});
     setLogsLoading({});
     setLogoError(false);
+    setConfigFields([]);
+    setConfigDrafts({});
+    setConfigSavedNotice(false);
+    setMcpTestResults({});
+    setMcpTestingId(null);
   }, [plugin?.dirId, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !plugin || !hasConfigSchema) return undefined;
+    let active = true;
+    setConfigLoading(true);
+    getPluginConfig(plugin.dirId)
+      .then((fields) => {
+        if (!active) return;
+        setConfigFields(fields);
+        const initialDrafts: Record<string, string> = {};
+        for (const f of fields) {
+          initialDrafts[f.key] = f.secret ? '' : (f.value ?? f.defaultValue ?? '');
+        }
+        setConfigDrafts(initialDrafts);
+        setConfigLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.warn('[InstalledPluginDrawer] Failed loading plugin config:', err);
+        setActionError(formatDrawerError(err, locale));
+        setConfigLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, plugin?.dirId, hasConfigSchema, locale]);
 
   if (!isOpen || !plugin) return null;
 
@@ -185,6 +231,98 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
       setActionError(formatDrawerError(err, locale));
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const effectiveConfigFields: PluginConfigFieldStatusDto[] =
+    configFields.length > 0
+      ? configFields
+      : (plugin.configSchema ?? []).map((schema) => ({
+          key: schema.key,
+          label: schema.label,
+          description: schema.description ?? null,
+          placeholder: schema.placeholder ?? null,
+          secret: Boolean(schema.secret),
+          required: Boolean(schema.required),
+          defaultValue: schema.defaultValue ?? null,
+          isSet: !(plugin.missingRequiredConfig ?? []).includes(schema.key) && Boolean(schema.defaultValue),
+          value: schema.secret ? null : (schema.defaultValue ?? null),
+        }));
+
+  const handleSaveConfig = async () => {
+    if (busyKey === 'save-config') return;
+    setActionError(null);
+    setConfigSavedNotice(false);
+    setBusyKey('save-config');
+    try {
+      const valuesToSave: Record<string, string> = {};
+      for (const field of effectiveConfigFields) {
+        const draft = configDrafts[field.key] ?? '';
+        if (field.secret) {
+          if (draft.trim().length > 0) {
+            valuesToSave[field.key] = draft;
+          }
+        } else {
+          valuesToSave[field.key] = draft;
+        }
+      }
+      const res = await savePluginConfig(plugin.dirId, valuesToSave);
+      setConfigFields(res.fields);
+      const nextDrafts: Record<string, string> = {};
+      for (const f of res.fields) {
+        nextDrafts[f.key] = f.secret ? '' : (f.value ?? f.defaultValue ?? '');
+      }
+      setConfigDrafts(nextDrafts);
+      setConfigSavedNotice(true);
+      await onPluginsUpdated?.();
+    } catch (err) {
+      console.warn('[InstalledPluginDrawer] Failed saving plugin config:', err);
+      setActionError(formatDrawerError(err, locale));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleClearConfigKey = async (key: string) => {
+    if (busyKey === 'save-config') return;
+    setActionError(null);
+    setConfigSavedNotice(false);
+    setBusyKey('save-config');
+    try {
+      const res = await savePluginConfig(plugin.dirId, {}, [key]);
+      setConfigFields(res.fields);
+      setConfigDrafts((prev) => ({ ...prev, [key]: '' }));
+      setConfigSavedNotice(true);
+      await onPluginsUpdated?.();
+    } catch (err) {
+      console.warn('[InstalledPluginDrawer] Failed clearing plugin config key:', err);
+      setActionError(formatDrawerError(err, locale));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleTestMcpServer = async (serverId: string) => {
+    setActionError(null);
+    setMcpTestingId(serverId);
+    try {
+      const res = await testPluginMcpServer(serverId);
+      setMcpTestResults((prev) => ({ ...prev, [serverId]: res }));
+    } catch (err) {
+      console.warn('[InstalledPluginDrawer] Failed testing MCP server:', err);
+      setMcpTestResults((prev) => ({
+        ...prev,
+        [serverId]: {
+          serverId,
+          ok: false,
+          transport: 'unknown',
+          toolCount: null,
+          latencyMs: 0,
+          error: formatDrawerError(err, locale),
+        },
+      }));
+    } finally {
+      setMcpTestingId(null);
     }
   };
 
@@ -313,6 +451,110 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
             </div>
           ) : null}
         </section>
+
+        {hasConfigSchema ? (
+          <section className="installed-drawer__section" data-testid="installed-drawer-config-section">
+            <h3 className="installed-drawer__section-title">{t('installedDrawerConfigTitle')}</h3>
+            {configLoading ? (
+              <p className="installed-drawer__empty">{t('installedDrawerConfigLoading')}</p>
+            ) : (
+              <div className="installed-drawer__config-card">
+                {effectiveConfigFields.map((field) => {
+                  const inputId = `plugin-cfg-${plugin.dirId}-${field.key}`;
+                  const placeholder =
+                    field.secret && field.isSet
+                      ? t('installedDrawerConfigKeepSecretPlaceholder')
+                      : field.placeholder ?? '';
+                  return (
+                    <div key={field.key} className="installed-drawer__config-field">
+                      <div className="installed-drawer__config-head">
+                        <label htmlFor={inputId} className="installed-drawer__config-label">
+                          {field.label}
+                        </label>
+                        <div className="installed-drawer__mcp-badges">
+                          {field.required ? (
+                            <span className="installed-drawer__chip">
+                              {t('installedDrawerConfigRequired')}
+                            </span>
+                          ) : null}
+                          {field.isSet ? (
+                            <span
+                              className="installed-drawer__chip installed-drawer__chip--ok"
+                              data-testid={`plugin-cfg-status-${field.key}`}
+                            >
+                              {t('installedDrawerConfigSet')}
+                            </span>
+                          ) : field.required ? (
+                            <span
+                              className="installed-drawer__chip installed-drawer__chip--warn"
+                              data-testid={`plugin-cfg-status-${field.key}`}
+                            >
+                              {t('installedDrawerConfigMissing')}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      {field.description ? (
+                        <p className="installed-drawer__config-desc">{field.description}</p>
+                      ) : null}
+                      <div className="installed-drawer__config-input-row">
+                        <input
+                          id={inputId}
+                          type={field.secret ? 'password' : 'text'}
+                          className="install-plugin-modal__input"
+                          value={configDrafts[field.key] ?? ''}
+                          placeholder={placeholder}
+                          autoComplete="off"
+                          disabled={busyKey === 'save-config'}
+                          onChange={(e) => {
+                            setConfigSavedNotice(false);
+                            setConfigDrafts((prev) => ({
+                              ...prev,
+                              [field.key]: e.target.value,
+                            }));
+                          }}
+                          data-testid={`plugin-cfg-input-${field.key}`}
+                        />
+                        {field.isSet ? (
+                          <button
+                            type="button"
+                            className="secondary-button installed-drawer__action-btn"
+                            disabled={busyKey === 'save-config'}
+                            onClick={() => handleClearConfigKey(field.key)}
+                            data-testid={`plugin-cfg-clear-${field.key}`}
+                          >
+                            {t('installedDrawerConfigClear')}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="installed-drawer__config-footer">
+                  <button
+                    type="button"
+                    className="primary-button installed-drawer__config-save-btn"
+                    disabled={busyKey === 'save-config'}
+                    onClick={handleSaveConfig}
+                    data-testid="plugin-cfg-save-btn"
+                  >
+                    {busyKey === 'save-config'
+                      ? t('installedDrawerConfigSaving')
+                      : t('installedDrawerConfigSave')}
+                  </button>
+                  {configSavedNotice ? (
+                    <span
+                      className="installed-drawer__config-saved"
+                      data-testid="plugin-cfg-saved-notice"
+                    >
+                      {t('installedDrawerConfigSaved')}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            )}
+          </section>
+        ) : null}
 
         <section className="installed-drawer__section">
           <h3 className="installed-drawer__section-title">
@@ -450,12 +692,64 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
                 <p className="installed-drawer__empty">{t('installedDrawerNoMcp')}</p>
               ) : (
                 <ul className="installed-drawer__cap-list">
-                  {plugin.mcpServers.map((mcp) => (
-                    <li key={mcp.id} className="installed-drawer__cap-row">
-                      <span>{mcp.id}</span>
-                      <span className="installed-drawer__chip">{mcp.transport}</span>
-                    </li>
-                  ))}
+                  {plugin.mcpServers.map((mcp) => {
+                    const probe = mcpTestResults[mcp.id];
+                    const isTesting = mcpTestingId === mcp.id;
+                    return (
+                      <li key={mcp.id} className="installed-drawer__mcp-item">
+                        <div className="installed-drawer__cap-row">
+                          <span>{mcp.id}</span>
+                          <div className="installed-drawer__mcp-badges">
+                            {mcp.needsConfig ? (
+                              <span
+                                className="installed-drawer__chip installed-drawer__chip--warn"
+                                data-testid={`plugin-mcp-needs-config-${mcp.id}`}
+                              >
+                                {t('installedDrawerMcpNeedsConfig')}
+                              </span>
+                            ) : null}
+                            <span className="installed-drawer__chip">{mcp.transport}</span>
+                          </div>
+                        </div>
+                        <div className="installed-drawer__mcp-probe">
+                          <button
+                            type="button"
+                            className="secondary-button installed-drawer__action-btn"
+                            disabled={!plugin.enabled || isTesting}
+                            onClick={() => handleTestMcpServer(mcp.id)}
+                            data-testid={`plugin-mcp-test-${mcp.id}`}
+                          >
+                            {isTesting
+                              ? t('installedDrawerMcpTestingBtn')
+                              : t('installedDrawerMcpTestBtn')}
+                          </button>
+                          {probe ? (
+                            <span
+                              className={`installed-drawer__mcp-result ${
+                                probe.ok
+                                  ? 'installed-drawer__mcp-result--ok'
+                                  : 'installed-drawer__mcp-result--err'
+                              }`}
+                              data-testid={`plugin-mcp-result-${mcp.id}`}
+                            >
+                              {probe.ok
+                                ? t('installedDrawerMcpTestConnected', {
+                                    tools: probe.toolCount ?? 0,
+                                    ms: probe.latencyMs,
+                                  })
+                                : t('installedDrawerMcpTestFailed', {
+                                    ms: probe.latencyMs,
+                                    error:
+                                      probe.error ??
+                                      probe.message ??
+                                      t('installedDrawerActionError'),
+                                  })}
+                            </span>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

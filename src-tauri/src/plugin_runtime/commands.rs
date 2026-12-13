@@ -6,9 +6,11 @@ use crate::plugin_runtime::mcp_apps::{McpAppEntrypointDto, McpAppResourcePayload
 use crate::plugin_runtime::registry::load_runtime_settings;
 use crate::plugin_runtime::scheduler::ScheduledSidecarStatusDto;
 use crate::plugin_runtime::types::{
+    PluginConfigFieldStatusDto, PluginConfigSaveResultDto, PluginMcpTestResultDto,
     PluginRecordDto, PluginRuntimeSettings, SidecarStatusSnapshot,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn resolve_workspace_from_req(req: Option<&Value>) -> Option<PathBuf> {
@@ -422,4 +424,77 @@ pub async fn plugin_scheduled_sidecars_status(
     })
     .await
     .map_err(|e| format!("plugin_scheduled_sidecars_status task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn plugin_runtime_get_config(
+    request: Option<Value>,
+) -> Result<Vec<PluginConfigFieldStatusDto>, String> {
+    let req = body(&request)
+        .cloned()
+        .ok_or_else(|| "Missing plugin config request payload.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir_id = required_str_field(&req, &["dirId", "dir_id", "id"], "dirId")?;
+        let ws = resolve_workspace_from_req(Some(&req));
+        crate::plugin_runtime::get_plugin_config_status(dir_id, ws.as_deref())
+    })
+    .await
+    .map_err(|e| format!("plugin_runtime_get_config task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn plugin_runtime_save_config(
+    request: Option<Value>,
+) -> Result<PluginConfigSaveResultDto, String> {
+    let req = body(&request)
+        .cloned()
+        .ok_or_else(|| "Missing plugin config save payload.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir_id = required_str_field(&req, &["dirId", "dir_id", "id"], "dirId")?;
+        let mut updates = BTreeMap::new();
+        if let Some(obj) = req
+            .get("values")
+            .or_else(|| req.get("updates"))
+            .and_then(Value::as_object)
+        {
+            for (k, v) in obj {
+                if let Some(s) = v.as_str() {
+                    updates.insert(k.clone(), s.to_string());
+                }
+            }
+        }
+        let clear_keys = req
+            .get("clearKeys")
+            .or_else(|| req.get("clear_keys"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let ws = resolve_workspace_from_req(Some(&req));
+        crate::plugin_runtime::save_plugin_config_and_sync(
+            dir_id,
+            &updates,
+            &clear_keys,
+            ws.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("plugin_runtime_save_config task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn plugin_runtime_test_mcp_server(
+    request: Option<Value>,
+) -> Result<PluginMcpTestResultDto, String> {
+    let req = body(&request)
+        .cloned()
+        .ok_or_else(|| "Missing MCP server test payload.".to_string())?;
+    let server_id =
+        required_str_field(&req, &["serverId", "server_id", "id"], "serverId")?.to_string();
+    let ws = resolve_workspace_from_req(Some(&req));
+    crate::plugin_runtime::test_plugin_mcp_server(&server_id, ws.as_deref()).await
 }

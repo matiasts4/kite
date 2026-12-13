@@ -607,3 +607,208 @@ fn legacy_view_without_history_backfills_on_update_and_lists_single_version() {
     assert_eq!(backfilled_v1.title, "Legacy Title");
     assert_eq!(backfilled_v1.version_count, 2);
 }
+
+#[test]
+fn validates_prototype_block_constraints_and_remediation_pointers() {
+    use super::validation::MAX_PROTOTYPE_HTML_BYTES;
+
+    let valid_inline = json!({
+        "pane": "proto-inline",
+        "title": "Inline Prototype",
+        "blocks": [{
+            "type": "prototype",
+            "html": "<!doctype html><html><body><h1>Hello</h1></body></html>",
+            "viewport": "Tablet",
+            "width": 768,
+            "height": 1024,
+            "caption": "Tablet preview",
+            "variantLabel": "V1",
+            "screenId": "scr-1",
+            "projectId": "proj-1",
+            "source": "generator",
+            "allowExternalAssets": false
+        }]
+    });
+    validate_view_input(&valid_inline).expect("valid inline prototype should pass");
+
+    let valid_file = json!({
+        "pane": "proto-file",
+        "title": "File Prototype",
+        "blocks": [{
+            "type": "prototype",
+            "htmlPath": "/tmp/prototypes/index.HTM",
+            "screenshotPath": "/tmp/prototypes/preview.png",
+            "screenshotUrl": "https://example.com/preview.png",
+            "viewport": "mobile"
+        }]
+    });
+    validate_view_input(&valid_file).expect("valid file prototype should pass");
+
+    let missing_source = json!({
+        "pane": "proto-empty",
+        "title": "Empty",
+        "blocks": [{ "type": "prototype", "caption": "No source" }]
+    });
+    let err = validate_view_input(&missing_source).unwrap_err();
+    assert!(err.starts_with("at /blocks/0:"), "got: {err}");
+
+    let oversized = "a".repeat(MAX_PROTOTYPE_HTML_BYTES + 1);
+    let too_big = json!({
+        "pane": "proto-big",
+        "title": "Big",
+        "blocks": [{ "type": "prototype", "html": oversized }]
+    });
+    let err = validate_view_input(&too_big).unwrap_err();
+    assert!(err.starts_with("at /blocks/0/html:"), "got: {err}");
+
+    let bad_ext = json!({
+        "pane": "proto-ext",
+        "title": "Bad Ext",
+        "blocks": [{ "type": "prototype", "htmlPath": "/tmp/prototypes/app.js" }]
+    });
+    let err = validate_view_input(&bad_ext).unwrap_err();
+    assert!(err.starts_with("at /blocks/0/htmlPath:"), "got: {err}");
+
+    let traversal = json!({
+        "pane": "proto-trav",
+        "title": "Traversal",
+        "blocks": [{ "type": "prototype", "path": "/tmp/../etc/index.html" }]
+    });
+    let err = validate_view_input(&traversal).unwrap_err();
+    assert!(err.starts_with("at /blocks/0/path:"), "got: {err}");
+
+    let relative_path = json!({
+        "pane": "proto-rel",
+        "title": "Relative",
+        "blocks": [{ "type": "prototype", "htmlPath": "relative/index.html" }]
+    });
+    let err = validate_view_input(&relative_path).unwrap_err();
+    assert!(err.starts_with("at /blocks/0/htmlPath:"), "got: {err}");
+
+    let bad_viewport = json!({
+        "pane": "proto-vp",
+        "title": "Viewport",
+        "blocks": [{ "type": "prototype", "html": "<p>ok</p>", "viewport": "watch" }]
+    });
+    let err = validate_view_input(&bad_viewport).unwrap_err();
+    assert!(err.starts_with("at /blocks/0/viewport:"), "got: {err}");
+
+    let bad_width = json!({
+        "pane": "proto-width",
+        "title": "Width",
+        "blocks": [{ "type": "prototype", "html": "<p>ok</p>", "width": 50 }]
+    });
+    let err = validate_view_input(&bad_width).unwrap_err();
+    assert!(err.starts_with("at /blocks/0/width:"), "got: {err}");
+
+    let bad_screenshot_url = json!({
+        "pane": "proto-ss-url",
+        "title": "SS URL",
+        "blocks": [{ "type": "prototype", "html": "<p>ok</p>", "screenshotUrl": "ftp://example.com/a.png" }]
+    });
+    let err = validate_view_input(&bad_screenshot_url).unwrap_err();
+    assert!(err.starts_with("at /blocks/0/screenshotUrl:"), "got: {err}");
+}
+
+#[test]
+fn prototype_answers_are_repeatable_and_format_implement_and_feedback_prompts() {
+    let tmp = TempDirGuard::new("prototype-answers");
+    upsert_view_in(
+        &tmp.path,
+        &json!({
+            "pane": "landing-proto",
+            "title": "Landing Prototype",
+            "thread_id": "th-proto",
+            "blocks": [{
+                "type": "prototype",
+                "htmlPath": "/tmp/screens/landing/index.html",
+                "screenshotPath": "/tmp/screens/landing/preview.png",
+                "screenId": "scr-landing-01",
+                "variantLabel": "Hero Split"
+            }]
+        }),
+    )
+    .unwrap();
+
+    let (feedback_prompt, view_after_feedback) = record_answer_in(
+        &tmp.path,
+        &ShowAnswerRequest {
+            thread_id: "th-proto".to_string(),
+            pane: "landing-proto".to_string(),
+            block_index: 0,
+            answer_type: "prototype".to_string(),
+            label: "Pedir ajuste".to_string(),
+            value: Some(json!({
+                "action": "feedback",
+                "note": "Make the primary CTA higher contrast"
+            })),
+        },
+    )
+    .unwrap();
+    assert!(
+        feedback_prompt.contains("Hero Split")
+            && feedback_prompt.contains("Make the primary CTA higher contrast")
+            && feedback_prompt.contains("scr-landing-01")
+            && feedback_prompt.contains("/tmp/screens/landing/index.html"),
+        "got: {feedback_prompt}"
+    );
+    assert!(
+        view_after_feedback.blocks[0].get("answered").is_none(),
+        "prototype answers must remain repeatable without locking 'answered'"
+    );
+
+    let (implement_prompt, view_after_implement) = record_answer_in(
+        &tmp.path,
+        &ShowAnswerRequest {
+            thread_id: "th-proto".to_string(),
+            pane: "landing-proto".to_string(),
+            block_index: 0,
+            answer_type: "prototype".to_string(),
+            label: "Implementar esta vista".to_string(),
+            value: Some(json!({
+                "action": "implement",
+                "note": "Use existing token variables"
+            })),
+        },
+    )
+    .unwrap();
+    assert!(
+        implement_prompt.contains("approved implementing prototype")
+            && implement_prompt.contains("Hero Split")
+            && implement_prompt.contains("scr-landing-01")
+            && implement_prompt.contains("/tmp/screens/landing/preview.png")
+            && implement_prompt.contains("Use existing token variables"),
+        "got: {implement_prompt}"
+    );
+    assert!(view_after_implement.blocks[0].get("answered").is_none());
+}
+
+#[test]
+fn browser_export_renders_prototype_in_sandboxed_escaped_srcdoc_iframe() {
+    let tmp = TempDirGuard::new("prototype-export");
+    upsert_view_in(
+        &tmp.path,
+        &json!({
+            "pane": "proto-export",
+            "title": "Exportable Prototype",
+            "thread_id": "th-export",
+            "placement": "browser",
+            "blocks": [{
+                "type": "prototype",
+                "html": "<html><body><h1>Hi</h1><script>alert('xss')</script></body></html>",
+                "viewport": "desktop",
+                "variantLabel": "Clean Card",
+                "caption": "Preview <escaped>"
+            }]
+        }),
+    )
+    .unwrap();
+
+    let exported = export_browser_page_in(&tmp.path, "th-export", "proto-export").unwrap();
+    let html = std::fs::read_to_string(&exported.file_path).unwrap();
+    assert!(html.contains(r#"<iframe class="prototype-frame" sandbox="allow-scripts" srcdoc="#));
+    assert!(html.contains("&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"));
+    assert!(!html.contains("<script>alert('xss')</script>"));
+    assert!(html.contains("Preview &lt;escaped&gt;"));
+    assert!(html.contains("Clean Card"));
+}

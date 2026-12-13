@@ -77,11 +77,66 @@ pub enum PluginMcpTransport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PluginConfigFieldSchema {
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConfigFieldStatusDto {
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    pub secret: bool,
+    pub required: bool,
+    pub is_set: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConfigSaveResultDto {
+    pub fields: Vec<PluginConfigFieldStatusDto>,
+    pub plugins: Vec<PluginRecordDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMcpTestResultDto {
+    pub server_id: String,
+    pub server_name: String,
+    pub transport: String,
+    pub ok: bool,
+    pub tool_count: usize,
+    pub tool_names: Vec<String>,
+    pub latency_ms: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PluginMcpServer {
     pub id: String,
     pub server_name: String,
     pub plugin_id: String,
     pub config: PluginMcpTransport,
+    #[serde(default)]
+    pub needs_config: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +200,10 @@ pub struct DiscoveredPlugin {
     pub skills: Vec<PluginSkillInfo>,
     pub rules: Vec<PluginRuleInfo>,
     pub agents: Vec<PluginAgentProfileInfo>,
+    #[serde(default)]
+    pub config_schema: Vec<PluginConfigFieldSchema>,
+    #[serde(default)]
+    pub missing_required_config: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -222,6 +281,8 @@ pub struct PluginMcpSummaryDto {
     pub id: String,
     pub server_name: String,
     pub transport: String,
+    #[serde(default)]
+    pub needs_config: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,4 +311,8 @@ pub struct PluginRecordDto {
     pub agent_slugs: Vec<String>,
     pub mcp_servers: Vec<PluginMcpSummaryDto>,
     pub sidecars: Vec<SidecarStatusSnapshot>,
+    #[serde(default)]
+    pub config_schema: Vec<PluginConfigFieldSchema>,
+    #[serde(default)]
+    pub missing_required_config: Vec<String>,
 }

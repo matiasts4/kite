@@ -424,6 +424,33 @@
 .installed-drawer__cap-item strong { color: var(--text-primary); }
 .installed-drawer__cap-item small { color: var(--text-secondary); font-size: var(--text-caption, 11px); }
 .installed-drawer__cap-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-row, 12px); color: var(--text-primary); }
+.installed-drawer__mcp-item { display: flex; flex-direction: column; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--separator); }
+.installed-drawer__mcp-item:last-child { padding-bottom: 0; border-bottom: 0; }
+.installed-drawer__mcp-badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.installed-drawer__chip--warn { color: var(--warning-text, var(--warning)); background-color: var(--warning-tint); border-color: var(--warning-tint-strong); }
+.installed-drawer__chip--ok { color: var(--running-text, var(--status-running)); background-color: var(--running-tint); border-color: color-mix(in srgb, var(--status-running) 30%, transparent); }
+.installed-drawer__mcp-probe { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.installed-drawer__mcp-result { font-size: var(--text-caption, 11px); color: var(--text-secondary); }
+.installed-drawer__mcp-result--ok { color: var(--running-text, var(--status-running)); }
+.installed-drawer__mcp-result--err { color: var(--danger-ink); }
+
+.installed-drawer__config-card {
+  padding: 12px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--block-stroke);
+  background-color: var(--block-fill);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.installed-drawer__config-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.installed-drawer__config-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.installed-drawer__config-label { font-size: var(--text-row, 12px); font-weight: var(--weight-semibold, 600); color: var(--text-primary); }
+.installed-drawer__config-desc { margin: 0; font-size: var(--text-caption, 11px); color: var(--text-secondary); line-height: 1.4; }
+.installed-drawer__config-input-row { display: flex; align-items: center; gap: 8px; }
+.installed-drawer__config-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+.installed-drawer__config-save-btn { height: var(--vl-control-md, 32px); padding: 0 12px; border-radius: var(--control-radius, 8px); font-size: var(--text-row, 12px); cursor: pointer; }
+.installed-drawer__config-saved { font-size: var(--text-caption, 11px); color: var(--running-text, var(--status-running)); }
 
 .installed-drawer__agent-info { display: flex; align-items: center; gap: 10px; }
 .installed-drawer__agent-name { display: block; font-size: var(--text-row, 12px); color: var(--text-primary); }

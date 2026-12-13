@@ -2779,6 +2779,8 @@ fn swarm_v2_benchmark_before_vs_after() {
             skills,
             rules,
             agents: vec![],
+            config_schema: vec![],
+            missing_required_config: vec![],
         }
     }
 

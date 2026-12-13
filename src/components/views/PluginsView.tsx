@@ -424,6 +424,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
             onSidecarAction={installedRuntime.runSidecar}
             onFetchLogs={installedRuntime.getLogs}
             onUninstall={installedRuntime.uninstall}
+            onPluginsUpdated={() => void installedRuntime.refresh(true)}
             agents={coverage.agents}
             isPluginEnabledForAgent={coverage.isPluginEnabledForAgent}
             onTogglePluginForAgent={coverage.togglePluginForAgent}

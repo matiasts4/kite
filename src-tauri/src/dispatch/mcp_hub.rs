@@ -69,6 +69,13 @@ pub struct PooledServerSpec {
     pub env_fingerprint: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpUpstreamSpec {
+    pub name: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
 impl PooledServerSpec {
     pub fn key(&self) -> PooledServerKey {
         PooledServerKey {
@@ -741,6 +748,7 @@ impl UpstreamSlot {
 struct HubRegistry {
     specs_by_name: HashMap<String, PooledServerSpec>,
     upstreams: HashMap<PooledServerKey, Arc<UpstreamSlot>>,
+    http_servers: HashMap<String, HttpUpstreamSpec>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -940,6 +948,106 @@ impl SharedStdioMcpHub {
             .collect();
         names.sort();
         names
+    }
+
+    /// Returns sorted names of all currently registered HTTP upstream MCP servers.
+    pub fn registered_http_server_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .http_servers
+            .keys()
+            .cloned()
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Returns sorted, deduplicated union of stdio and HTTP upstream MCP server names.
+    pub fn registered_all_server_names(&self) -> Vec<String> {
+        let reg = self.registry.lock().unwrap_or_else(|p| p.into_inner());
+        let mut names: Vec<String> = reg
+            .specs_by_name
+            .keys()
+            .chain(reg.http_servers.keys())
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Registers (or updates) a named HTTP upstream MCP server definition.
+    pub fn register_http_server(&self, name: &str, url: &str, headers: &[(String, String)]) {
+        let clean_name = name.trim().to_string();
+        let clean_url = url.trim().to_string();
+        if clean_name.is_empty() || clean_url.is_empty() {
+            return;
+        }
+        let spec = HttpUpstreamSpec {
+            name: clean_name.clone(),
+            url: clean_url,
+            headers: headers.to_vec(),
+        };
+        let mut reg = self.registry.lock().unwrap_or_else(|p| p.into_inner());
+        reg.http_servers.insert(clean_name, spec);
+    }
+
+    /// Unregisters a named HTTP upstream MCP server definition.
+    pub fn unregister_http_server(&self, server_name: &str) -> bool {
+        let clean_name = server_name.trim();
+        if clean_name.is_empty() {
+            return false;
+        }
+        let mut reg = self.registry.lock().unwrap_or_else(|p| p.into_inner());
+        reg.http_servers.remove(clean_name).is_some()
+    }
+
+    /// Returns a cloned HTTP upstream specification if registered.
+    pub fn get_http_server(&self, server_name: &str) -> Option<HttpUpstreamSpec> {
+        let clean_name = server_name.trim();
+        if clean_name.is_empty() {
+            return None;
+        }
+        let reg = self.registry.lock().unwrap_or_else(|p| p.into_inner());
+        reg.http_servers.get(clean_name).cloned()
+    }
+
+    /// Compresses an oversized HTTP upstream JSON-RPC response using `kite-ctx`.
+    pub fn maybe_compress_http_response(
+        &self,
+        msg: Value,
+        server_name: &str,
+        session_id: &str,
+    ) -> Value {
+        if !LiveUpstream::mcp_proxy_compression_enabled() {
+            return msg;
+        }
+        let Some(engine) = self.ctx_engine.as_deref() else {
+            return msg;
+        };
+        let Ok(raw_line) = serde_json::to_string(&msg) else {
+            return msg;
+        };
+        if !raw_line.contains("\"result\"") || !raw_line.contains("\"content\"") {
+            return msg;
+        }
+        let compressed = kite_ctx::mcp_proxy::compress_mcp_jsonrpc_line(
+            engine,
+            &raw_line,
+            server_name,
+            self.min_compress_bytes,
+            session_id,
+            "kite-mcp-hub",
+            "mcp",
+            server_name,
+        );
+        if compressed == raw_line {
+            msg
+        } else {
+            serde_json::from_str(&compressed).unwrap_or(msg)
+        }
     }
 
     /// Registers (or updates) a named stdio MCP server definition without spawning it yet.
@@ -1509,6 +1617,14 @@ pub fn register_pooled_server(
 
 pub fn unregister_pooled_server(name: &str) -> bool {
     global_stdio_mcp_hub().unregister_server(name)
+}
+
+pub fn register_pooled_http_server(name: &str, url: &str, headers: &[(String, String)]) {
+    global_stdio_mcp_hub().register_http_server(name, url, headers);
+}
+
+pub fn unregister_pooled_http_server(name: &str) -> bool {
+    global_stdio_mcp_hub().unregister_http_server(name)
 }
 
 pub fn reap_idle_upstream_servers(idle_timeout: Duration) -> usize {
@@ -2816,5 +2932,44 @@ mod tests {
         assert_eq!(names_a_after, vec!["read_file", "mock_alpha", "mock_beta"]);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn http_upstream_registry_registers_unregisters_and_dedups_all_names() {
+        let hub = SharedStdioMcpHub::new();
+        hub.register_server("alpha-stdio", "echo", &[], &[]);
+        hub.register_http_server(
+            "beta-http",
+            "https://example.invalid/mcp",
+            &[("X-Api-Key".to_string(), "secret-123".to_string())],
+        );
+        // Same name as stdio tests dedup in registered_all_server_names.
+        hub.register_http_server("alpha-stdio", "https://example.invalid/dup", &[]);
+
+        assert_eq!(
+            hub.registered_http_server_names(),
+            vec!["alpha-stdio".to_string(), "beta-http".to_string()]
+        );
+        assert_eq!(
+            hub.registered_all_server_names(),
+            vec!["alpha-stdio".to_string(), "beta-http".to_string()]
+        );
+        let spec = hub.get_http_server("beta-http").expect("beta-http spec");
+        assert_eq!(spec.url, "https://example.invalid/mcp");
+        assert_eq!(
+            spec.headers,
+            vec![("X-Api-Key".to_string(), "secret-123".to_string())]
+        );
+
+        assert!(hub.unregister_http_server("alpha-stdio"));
+        assert!(!hub.unregister_http_server("non-existent"));
+        assert_eq!(
+            hub.registered_http_server_names(),
+            vec!["beta-http".to_string()]
+        );
+        assert_eq!(
+            hub.registered_all_server_names(),
+            vec!["alpha-stdio".to_string(), "beta-http".to_string()]
+        );
     }
 }

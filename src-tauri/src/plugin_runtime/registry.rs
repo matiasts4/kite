@@ -4,7 +4,8 @@ use crate::hidden_exec;
 use crate::persist::roaming_app_dir;
 use crate::plugin_runtime::manifest::{
     find_manifest_file, is_safe_single_segment, parse_jsonc_value, parse_plugin_bundle,
-    parse_plugin_bundle_with_dir_id, validate_relative_path_inside_root,
+    parse_plugin_bundle_with_config, parse_plugin_bundle_with_dir_id,
+    parse_plugin_bundle_with_dir_id_and_config, validate_relative_path_inside_root,
 };
 use crate::plugin_runtime::types::{
     DiscoveredPlugin, PluginManifestFormat, PluginRuntimeSettings, PluginSourceKind,
@@ -65,6 +66,66 @@ pub fn global_plugins_dir_at(app_dir: &Path) -> PathBuf {
 
 pub fn plugin_data_root_at(app_dir: &Path) -> PathBuf {
     app_dir.join("plugin_data")
+}
+
+pub fn plugin_config_path_for_data(plugin_data: &Path) -> PathBuf {
+    plugin_data.join(".config.json")
+}
+
+pub fn load_plugin_config_values(plugin_data: &Path) -> BTreeMap<String, String> {
+    let path = plugin_config_path_for_data(plugin_data);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return BTreeMap::new();
+    };
+    let Ok(val) = parse_jsonc_value(&raw) else {
+        return BTreeMap::new();
+    };
+    let Some(obj) = val.as_object() else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(s) = v.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.insert(key.to_string(), trimmed.to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn save_plugin_config_values(
+    plugin_data: &Path,
+    updates: &BTreeMap<String, String>,
+    clear_keys: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut current = load_plugin_config_values(plugin_data);
+    for raw_key in clear_keys {
+        let key = raw_key.trim();
+        if !key.is_empty() {
+            current.remove(key);
+        }
+    }
+    for (raw_key, raw_val) in updates {
+        let key = raw_key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let val = raw_val.trim();
+        if val.is_empty() {
+            current.remove(key);
+        } else {
+            current.insert(key.to_string(), val.to_string());
+        }
+    }
+    let path = plugin_config_path_for_data(plugin_data);
+    atomic_write_json(&path, &current)?;
+    Ok(current)
 }
 
 fn resolve_home_dir() -> Option<PathBuf> {
@@ -424,11 +485,12 @@ fn scan_plugins_parent_dir(
             .then_with(|| a.0.cmp(&b.0))
     });
 
-    for (_, plugin_dir) in subdirs {
+    for (dir_id, plugin_dir) in subdirs {
         if find_manifest_file(&plugin_dir).is_none() {
             continue;
         }
-        if let Ok(plugin) = parse_plugin_bundle(&plugin_dir, data_root, source) {
+        let stored_cfg = load_plugin_config_values(&data_root.join(&dir_id));
+        if let Ok(plugin) = parse_plugin_bundle_with_config(&plugin_dir, data_root, source, &stored_cfg) {
             try_register_plugin(
                 plugin,
                 state,
@@ -615,11 +677,13 @@ pub fn discover_plugins_at(
                 .join("plugins")
                 .join("swarm");
             if agy_builtin_swarm.join("plugin.json").is_file() {
-                if let Ok(plugin) = parse_plugin_bundle_with_dir_id(
+                let stored_cfg = load_plugin_config_values(&data_root.join("swarm"));
+                if let Ok(plugin) = parse_plugin_bundle_with_dir_id_and_config(
                     &agy_builtin_swarm,
                     "swarm",
                     &data_root,
                     PluginSourceKind::SharedSystem,
+                    &stored_cfg,
                 ) {
                     try_register_plugin(
                         plugin,
@@ -1872,6 +1936,75 @@ mod tests {
             .expect("global swarm plugin");
         assert_eq!(winning.source, PluginSourceKind::GlobalKite);
         assert_eq!(winning.description, "Global override");
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn saves_loads_clears_plugin_config_and_expands_during_discovery() {
+        let temp = make_temp_dir("plugin-config-vault");
+        let app_dir = temp.join("app");
+        let plugin_dir = global_plugins_dir_at(&app_dir).join("http-ext");
+        let plugin_data = plugin_data_root_at(&app_dir).join("http-ext");
+        fs::create_dir_all(&plugin_dir).unwrap();
+
+        fs::write(
+            plugin_dir.join("plugin.json"),
+            r#"{
+                "name": "http-ext",
+                "configSchema": [
+                    { "key": "API_TOKEN", "label": "API Token", "secret": true, "required": true },
+                    { "key": "ENV_TAG", "label": "Env", "required": false }
+                ]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            plugin_dir.join("mcp_config.json"),
+            r#"{
+                "mcpServers": {
+                    "svc": {
+                        "url": "https://example.invalid/mcp",
+                        "headers": {
+                            "Authorization": "Bearer ${PLUGIN_CONFIG.API_TOKEN}",
+                            "X-Env": "${PLUGIN_CONFIG.ENV_TAG}"
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let mut updates = BTreeMap::new();
+        updates.insert("API_TOKEN".to_string(), "tok-123".to_string());
+        updates.insert("ENV_TAG".to_string(), "staging".to_string());
+        let saved = save_plugin_config_values(&plugin_data, &updates, &[]).unwrap();
+        assert_eq!(saved.get("API_TOKEN").map(String::as_str), Some("tok-123"));
+        assert_eq!(saved.get("ENV_TAG").map(String::as_str), Some("staging"));
+
+        // Omitted keys are preserved; clear_keys removes targeted key.
+        let mut partial = BTreeMap::new();
+        partial.insert("ENV_TAG".to_string(), "prod".to_string());
+        let updated = save_plugin_config_values(&plugin_data, &partial, &["API_TOKEN".to_string()]).unwrap();
+        assert!(!updated.contains_key("API_TOKEN"));
+        assert_eq!(updated.get("ENV_TAG").map(String::as_str), Some("prod"));
+
+        // Restore API_TOKEN and verify discover_plugins_at loads .config.json.
+        let mut restore = BTreeMap::new();
+        restore.insert("API_TOKEN".to_string(), "tok-999".to_string());
+        save_plugin_config_values(&plugin_data, &restore, &[]).unwrap();
+
+        let discovered = discover_plugins_at(&app_dir, None, None, &PluginRuntimeSettings::default());
+        let found = discovered.iter().find(|p| p.dir_id == "http-ext").unwrap();
+        assert!(found.missing_required_config.is_empty());
+        assert!(!found.mcp_servers[0].needs_config);
+        match &found.mcp_servers[0].config {
+            crate::plugin_runtime::types::PluginMcpTransport::Http { headers, .. } => {
+                assert_eq!(headers.get("Authorization").map(String::as_str), Some("Bearer tok-999"));
+                assert_eq!(headers.get("X-Env").map(String::as_str), Some("prod"));
+            }
+            _ => panic!("expected http transport"),
+        }
 
         let _ = fs::remove_dir_all(&temp);
     }

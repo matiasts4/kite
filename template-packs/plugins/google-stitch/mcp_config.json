@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "stitch": {
+      "url": "${PLUGIN_CONFIG.STITCH_ENDPOINT}",
+      "headers": {
+        "X-Goog-Api-Key": "${PLUGIN_CONFIG.STITCH_API_KEY}"
+      }
+    }
+  }
+}

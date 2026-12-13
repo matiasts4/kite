@@ -3015,7 +3015,7 @@ impl SessionTransport for AgyAcpSessionHandle {
             session_cwd,
             self.tier,
             crate::dispatch::mcp_http::active_mcp_http_hub_endpoint(),
-            &crate::dispatch::mcp_hub::global_stdio_mcp_hub().registered_server_names(),
+            &crate::dispatch::mcp_hub::global_stdio_mcp_hub().registered_all_server_names(),
             &already_configured,
         );
 

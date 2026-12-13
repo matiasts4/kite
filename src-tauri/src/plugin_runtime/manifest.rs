@@ -3,9 +3,9 @@
 use crate::agent_mind::skills::parse_skill_frontmatter;
 use crate::dispatch::role::{normalize_agent_slug, parse_role};
 use crate::plugin_runtime::types::{
-    DiscoveredPlugin, PluginAgentProfileInfo, PluginManifestFormat, PluginMcpServer,
-    PluginMcpTransport, PluginRuleInfo, PluginSkillInfo, PluginSourceKind, SidecarRestartPolicy,
-    SidecarSpec, SidecarUiView,
+    DiscoveredPlugin, PluginAgentProfileInfo, PluginConfigFieldSchema, PluginManifestFormat,
+    PluginMcpServer, PluginMcpTransport, PluginRuleInfo, PluginSkillInfo, PluginSourceKind,
+    SidecarRestartPolicy, SidecarSpec, SidecarUiView,
 };
 use base64::Engine as _;
 use serde_json::Value;
@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MAX_LOGO_BYTES: usize = 512 * 1024;
 pub const MAX_SUGGESTED_PROMPTS: usize = 3;
+pub const MAX_CONFIG_SCHEMA_FIELDS: usize = 32;
 
 const MANIFEST_CANDIDATES: &[(&[&str], PluginManifestFormat)] = &[
     (&["plugin.json"], PluginManifestFormat::Native),
@@ -159,11 +160,69 @@ pub fn find_manifest_file(plugin_root: &Path) -> Option<(PathBuf, PluginManifest
     None
 }
 
-pub fn expand_plugin_vars(raw: &str, plugin_root: &Path, plugin_data: &Path) -> String {
+pub fn is_valid_config_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+pub fn expand_plugin_vars_with_config(
+    raw: &str,
+    plugin_root: &Path,
+    plugin_data: &Path,
+    config: &BTreeMap<String, String>,
+) -> (String, Vec<String>) {
     let root_str = plugin_root.to_string_lossy();
     let data_str = plugin_data.to_string_lossy();
-    raw.replace("${PLUGIN_ROOT}", root_str.as_ref())
-        .replace("${PLUGIN_DATA}", data_str.as_ref())
+    let base = raw
+        .replace("${PLUGIN_ROOT}", root_str.as_ref())
+        .replace("${PLUGIN_DATA}", data_str.as_ref());
+
+    const PREFIX: &str = "${PLUGIN_CONFIG.";
+    if !base.contains(PREFIX) {
+        return (base, Vec::new());
+    }
+
+    let mut out = String::with_capacity(base.len());
+    let mut unresolved = Vec::new();
+    let mut rest = base.as_str();
+
+    while let Some(start) = rest.find(PREFIX) {
+        out.push_str(&rest[..start]);
+        let after_prefix = &rest[start + PREFIX.len()..];
+        if let Some(end) = after_prefix.find('}') {
+            let key = &after_prefix[..end];
+            if is_valid_config_key(key) {
+                if let Some(val) = config.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    out.push_str(val);
+                } else {
+                    out.push_str(PREFIX);
+                    out.push_str(key);
+                    out.push('}');
+                    if !unresolved.iter().any(|k| k == key) {
+                        unresolved.push(key.to_string());
+                    }
+                }
+            } else {
+                out.push_str(PREFIX);
+                out.push_str(key);
+                out.push('}');
+            }
+            rest = &after_prefix[end + 1..];
+        } else {
+            out.push_str(PREFIX);
+            rest = after_prefix;
+            break;
+        }
+    }
+    out.push_str(rest);
+    (out, unresolved)
+}
+
+pub fn expand_plugin_vars(raw: &str, plugin_root: &Path, plugin_data: &Path) -> String {
+    expand_plugin_vars_with_config(raw, plugin_root, plugin_data, &BTreeMap::new()).0
 }
 
 pub fn is_safe_single_segment(raw: &str) -> bool {
@@ -347,10 +406,16 @@ fn parse_restart_policy(val: &Value) -> SidecarRestartPolicy {
     }
 }
 
-fn scalar_env_map(val: Option<&Value>, plugin_root: &Path, plugin_data: &Path) -> BTreeMap<String, String> {
+fn scalar_env_map_with_config(
+    val: Option<&Value>,
+    plugin_root: &Path,
+    plugin_data: &Path,
+    config: &BTreeMap<String, String>,
+) -> (BTreeMap<String, String>, bool) {
     let mut map = BTreeMap::new();
+    let mut has_unresolved = false;
     let Some(obj) = val.and_then(Value::as_object) else {
-        return map;
+        return (map, has_unresolved);
     };
     for (k, v) in obj {
         let key = k.trim();
@@ -363,12 +428,93 @@ fn scalar_env_map(val: Option<&Value>, plugin_root: &Path, plugin_data: &Path) -
             Value::Bool(b) => b.to_string(),
             _ => continue,
         };
-        map.insert(
-            key.to_string(),
-            expand_plugin_vars(&raw_val, plugin_root, plugin_data),
-        );
+        let (expanded, unresolved) =
+            expand_plugin_vars_with_config(&raw_val, plugin_root, plugin_data, config);
+        if !unresolved.is_empty() {
+            has_unresolved = true;
+        }
+        map.insert(key.to_string(), expanded);
     }
-    map
+    (map, has_unresolved)
+}
+
+fn parse_config_schema(manifest: &Value) -> Vec<PluginConfigFieldSchema> {
+    let Some(arr) = manifest
+        .get("configSchema")
+        .or_else(|| manifest.get("config_schema"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen_keys = HashSet::new();
+    for item in arr {
+        if out.len() >= MAX_CONFIG_SCHEMA_FIELDS {
+            break;
+        }
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(raw_key) = non_empty_str(obj.get("key")) else {
+            continue;
+        };
+        if !is_valid_config_key(&raw_key) || !seen_keys.insert(raw_key.clone()) {
+            continue;
+        }
+        let label = non_empty_str(obj.get("label")).unwrap_or_else(|| raw_key.clone());
+        let description = non_empty_str(obj.get("description"));
+        let placeholder = non_empty_str(obj.get("placeholder"));
+        let secret = obj.get("secret").and_then(Value::as_bool).unwrap_or(false);
+        let required = obj.get("required").and_then(Value::as_bool).unwrap_or(false);
+        let default_value = non_empty_str(obj.get("defaultValue"))
+            .or_else(|| non_empty_str(obj.get("default_value")));
+        out.push(PluginConfigFieldSchema {
+            key: raw_key,
+            label,
+            description,
+            placeholder,
+            secret,
+            required,
+            default_value,
+        });
+    }
+    out
+}
+
+fn compute_effective_config_and_missing(
+    schema: &[PluginConfigFieldSchema],
+    stored: &BTreeMap<String, String>,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let mut effective = BTreeMap::new();
+    for (k, v) in stored {
+        let key = k.trim();
+        let val = v.trim();
+        if !key.is_empty() && !val.is_empty() {
+            effective.insert(key.to_string(), val.to_string());
+        }
+    }
+    let mut missing_required = Vec::new();
+    for field in schema {
+        if !effective.contains_key(&field.key) {
+            if let Some(default_val) = field
+                .default_value
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                effective.insert(field.key.clone(), default_val.to_string());
+            }
+        }
+        if field.required
+            && effective
+                .get(&field.key)
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+        {
+            missing_required.push(field.key.clone());
+        }
+    }
+    (effective, missing_required)
 }
 
 fn parse_sidecar_views(val: &Value, default_title: &str) -> Vec<SidecarUiView> {
@@ -405,6 +551,7 @@ fn parse_single_sidecar(
     plugin_name: &str,
     plugin_root: &Path,
     plugin_data: &Path,
+    config: &BTreeMap<String, String>,
 ) -> Option<SidecarSpec> {
     if !is_safe_single_segment(sidecar_id) {
         return None;
@@ -415,7 +562,7 @@ fn parse_single_sidecar(
 
     let builtin = non_empty_str(obj.get("builtin"));
     let command = non_empty_str(obj.get("command"))
-        .map(|c| expand_plugin_vars(&c, plugin_root, plugin_data))
+        .map(|c| expand_plugin_vars_with_config(&c, plugin_root, plugin_data, config).0)
         .unwrap_or_default();
     if command.is_empty() && builtin.is_none() {
         return None;
@@ -427,12 +574,12 @@ fn parse_single_sidecar(
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
-                .map(|s| expand_plugin_vars(s, plugin_root, plugin_data))
+                .map(|s| expand_plugin_vars_with_config(s, plugin_root, plugin_data, config).0)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
 
-    let env = scalar_env_map(obj.get("env"), plugin_root, plugin_data);
+    let (env, _) = scalar_env_map_with_config(obj.get("env"), plugin_root, plugin_data, config);
 
     let ui_display_name = obj
         .get("ui_config")
@@ -487,6 +634,7 @@ fn parse_sidecars(
     dir_id: &str,
     plugin_name: &str,
     plugin_data: &Path,
+    config: &BTreeMap<String, String>,
 ) -> Vec<SidecarSpec> {
     let mut specs = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -527,6 +675,7 @@ fn parse_sidecars(
                     plugin_name,
                     plugin_root,
                     plugin_data,
+                    config,
                 ) {
                     if seen_ids.insert(sidecar_id.to_ascii_lowercase())
                         && seen_canonical_files.insert(canonical_json)
@@ -630,6 +779,7 @@ fn parse_sidecars(
                         plugin_name,
                         plugin_root,
                         plugin_data,
+                        config,
                     ) {
                         seen_ids.insert(resolved_id.to_ascii_lowercase());
                         seen_canonical_files.insert(canonical_json);
@@ -674,6 +824,7 @@ fn append_mcp_servers_from_map(
     dir_id: &str,
     plugin_root: &Path,
     plugin_data: &Path,
+    config: &BTreeMap<String, String>,
     seen_names: &mut HashSet<String>,
     out: &mut Vec<PluginMcpServer>,
 ) {
@@ -693,27 +844,48 @@ fn append_mcp_servers_from_map(
             .or_else(|| non_empty_str(obj.get("serverUrl")))
             .or_else(|| non_empty_str(obj.get("server_url")));
 
-        let transport = if let Some(raw_url) = url {
-            let expanded_url = expand_plugin_vars(&raw_url, plugin_root, plugin_data);
-            let headers = scalar_env_map(obj.get("headers"), plugin_root, plugin_data);
-            PluginMcpTransport::Http {
-                url: expanded_url,
-                headers,
-            }
+        let (transport, needs_config) = if let Some(raw_url) = url {
+            let (expanded_url, url_unresolved) =
+                expand_plugin_vars_with_config(&raw_url, plugin_root, plugin_data, config);
+            let (headers, headers_unresolved) =
+                scalar_env_map_with_config(obj.get("headers"), plugin_root, plugin_data, config);
+            let missing = !url_unresolved.is_empty() || headers_unresolved;
+            (
+                PluginMcpTransport::Http {
+                    url: expanded_url,
+                    headers,
+                },
+                missing,
+            )
         } else if let Some(raw_cmd) = non_empty_str(obj.get("command")) {
-            let command = expand_plugin_vars(&raw_cmd, plugin_root, plugin_data);
+            let (command, cmd_unresolved) =
+                expand_plugin_vars_with_config(&raw_cmd, plugin_root, plugin_data, config);
+            let mut args_unresolved = false;
             let args = obj
                 .get("args")
                 .and_then(Value::as_array)
                 .map(|arr| {
                     arr.iter()
                         .filter_map(Value::as_str)
-                        .map(|s| expand_plugin_vars(s, plugin_root, plugin_data))
+                        .map(|s| {
+                            let (expanded, u) = expand_plugin_vars_with_config(
+                                s,
+                                plugin_root,
+                                plugin_data,
+                                config,
+                            );
+                            if !u.is_empty() {
+                                args_unresolved = true;
+                            }
+                            expanded
+                        })
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let env = scalar_env_map(obj.get("env"), plugin_root, plugin_data);
-            PluginMcpTransport::Stdio { command, args, env }
+            let (env, env_unresolved) =
+                scalar_env_map_with_config(obj.get("env"), plugin_root, plugin_data, config);
+            let missing = !cmd_unresolved.is_empty() || args_unresolved || env_unresolved;
+            (PluginMcpTransport::Stdio { command, args, env }, missing)
         } else {
             continue;
         };
@@ -723,6 +895,7 @@ fn append_mcp_servers_from_map(
             server_name: name.to_string(),
             plugin_id: dir_id.to_string(),
             config: transport,
+            needs_config,
         });
     }
 }
@@ -733,6 +906,7 @@ fn parse_mcp_servers(
     manifest_val: &Value,
     dir_id: &str,
     plugin_data: &Path,
+    config: &BTreeMap<String, String>,
 ) -> Vec<PluginMcpServer> {
     let mut out = Vec::new();
     let mut seen_names = HashSet::new();
@@ -748,6 +922,7 @@ fn parse_mcp_servers(
                             dir_id,
                             plugin_root,
                             plugin_data,
+                            config,
                             &mut seen_names,
                             &mut out,
                         );
@@ -763,6 +938,7 @@ fn parse_mcp_servers(
             dir_id,
             plugin_root,
             plugin_data,
+            config,
             &mut seen_names,
             &mut out,
         );
@@ -1177,11 +1353,49 @@ pub fn parse_plugin_bundle(
     parse_plugin_bundle_with_dir_id(plugin_root, &dir_id, data_root, source)
 }
 
+pub fn parse_plugin_bundle_with_config(
+    plugin_root: &Path,
+    data_root: &Path,
+    source: PluginSourceKind,
+    config_values: &BTreeMap<String, String>,
+) -> Result<DiscoveredPlugin, String> {
+    let dir_id = plugin_root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "Cannot derive plugin directory ID from {}",
+                plugin_root.display()
+            )
+        })?
+        .to_string();
+    parse_plugin_bundle_with_dir_id_and_config(
+        plugin_root,
+        &dir_id,
+        data_root,
+        source,
+        config_values,
+    )
+}
+
 pub fn parse_plugin_bundle_with_dir_id(
     plugin_root: &Path,
     dir_id: &str,
     data_root: &Path,
     source: PluginSourceKind,
+) -> Result<DiscoveredPlugin, String> {
+    let stored = crate::plugin_runtime::registry::load_plugin_config_values(&data_root.join(dir_id));
+    parse_plugin_bundle_with_dir_id_and_config(plugin_root, dir_id, data_root, source, &stored)
+}
+
+pub fn parse_plugin_bundle_with_dir_id_and_config(
+    plugin_root: &Path,
+    dir_id: &str,
+    data_root: &Path,
+    source: PluginSourceKind,
+    config_values: &BTreeMap<String, String>,
 ) -> Result<DiscoveredPlugin, String> {
     if !plugin_root.is_dir() {
         return Err(format!(
@@ -1250,13 +1464,24 @@ pub fn parse_plugin_bundle_with_dir_id(
     let logo_data_uri = load_logo_data_uri(plugin_root, &canonical_root, logo_raw);
 
     let data_path = data_root.join(dir_id);
-    let sidecars = parse_sidecars(plugin_root, &canonical_root, dir_id, &name, &data_path);
+    let config_schema = parse_config_schema(&manifest_val);
+    let (effective_config, missing_required_config) =
+        compute_effective_config_and_missing(&config_schema, config_values);
+    let sidecars = parse_sidecars(
+        plugin_root,
+        &canonical_root,
+        dir_id,
+        &name,
+        &data_path,
+        &effective_config,
+    );
     let mcp_servers = parse_mcp_servers(
         plugin_root,
         &canonical_root,
         &manifest_val,
         dir_id,
         &data_path,
+        &effective_config,
     );
     let skills = scan_skills(plugin_root, &canonical_root, dir_id);
     let rules = scan_rules(plugin_root, &canonical_root, format, &manifest_val);
@@ -1290,6 +1515,8 @@ pub fn parse_plugin_bundle_with_dir_id(
         skills,
         rules,
         agents,
+        config_schema,
+        missing_required_config,
     })
 }
 
@@ -1652,6 +1879,89 @@ mod tests {
         assert_eq!(parsed.agents[0].provider.as_deref(), Some("codex"));
         assert_eq!(parsed.agents[0].model.as_deref(), Some("o3"));
         assert_eq!(parsed.agents[0].body, "Review carefully.");
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn parses_config_schema_validates_keys_and_expands_plugin_config_vars() {
+        let temp = make_temp_dir("config-schema");
+        let root = temp.join("remote-design");
+        let data_root = temp.join("plugin_data");
+        fs::create_dir_all(&root).unwrap();
+
+        fs::write(
+            root.join("plugin.json"),
+            r#"{
+                "name": "remote-design",
+                "configSchema": [
+                    {
+                        "key": "API_KEY",
+                        "label": "API Key",
+                        "secret": true,
+                        "required": true
+                    },
+                    {
+                        "key": "ENDPOINT",
+                        "label": "Endpoint",
+                        "required": true,
+                        "defaultValue": "https://example.invalid/mcp"
+                    },
+                    {
+                        "key": "bad-key-lowercase",
+                        "label": "Should be ignored"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        fs::write(
+            root.join("mcp_config.json"),
+            r#"{
+                "mcpServers": {
+                    "remote": {
+                        "url": "${PLUGIN_CONFIG.ENDPOINT}",
+                        "headers": {
+                            "X-Api-Key": "${PLUGIN_CONFIG.API_KEY}"
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        // Without stored config: ENDPOINT uses defaultValue, API_KEY is missing -> needs_config = true
+        let parsed_unconfigured =
+            parse_plugin_bundle_with_config(&root, &data_root, PluginSourceKind::GlobalKite, &BTreeMap::new())
+                .unwrap();
+        assert_eq!(parsed_unconfigured.config_schema.len(), 2);
+        assert_eq!(parsed_unconfigured.missing_required_config, vec!["API_KEY".to_string()]);
+        assert_eq!(parsed_unconfigured.mcp_servers.len(), 1);
+        assert!(parsed_unconfigured.mcp_servers[0].needs_config);
+        match &parsed_unconfigured.mcp_servers[0].config {
+            PluginMcpTransport::Http { url, headers } => {
+                assert_eq!(url, "https://example.invalid/mcp");
+                assert_eq!(headers.get("X-Api-Key").map(String::as_str), Some("${PLUGIN_CONFIG.API_KEY}"));
+            }
+            _ => panic!("expected HTTP transport"),
+        }
+
+        // With stored API_KEY: needs_config = false, missing_required_config empty
+        let mut cfg = BTreeMap::new();
+        cfg.insert("API_KEY".to_string(), "sk-test-secret".to_string());
+        let parsed_ready =
+            parse_plugin_bundle_with_config(&root, &data_root, PluginSourceKind::GlobalKite, &cfg)
+                .unwrap();
+        assert!(parsed_ready.missing_required_config.is_empty());
+        assert!(!parsed_ready.mcp_servers[0].needs_config);
+        match &parsed_ready.mcp_servers[0].config {
+            PluginMcpTransport::Http { url, headers } => {
+                assert_eq!(url, "https://example.invalid/mcp");
+                assert_eq!(headers.get("X-Api-Key").map(String::as_str), Some("sk-test-secret"));
+            }
+            _ => panic!("expected HTTP transport"),
+        }
 
         let _ = fs::remove_dir_all(&temp);
     }

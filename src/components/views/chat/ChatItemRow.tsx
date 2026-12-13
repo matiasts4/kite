@@ -413,8 +413,6 @@ export interface ChatItemRowProps {
   onEditUserMessage?: (text: string) => void;
   onRewindTranscript?: (messageId: string) => void | Promise<void>;
   onRestoreFiles?: (messageId: string) => void | Promise<void>;
-  autonomousAction?: AutonomousActionLedgerEntry | null;
-  autonomousActionUndone?: boolean;
   onUndoAutonomousAction?: (entryId: string, checkpointRef?: string | null) => void | Promise<void>;
   fileRestoreEnabled?: boolean;
   /** False when the restore command cannot be invoked. Defaults to available. */
@@ -432,8 +430,6 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   onEditUserMessage,
   onRewindTranscript,
   onRestoreFiles,
-  autonomousAction,
-  autonomousActionUndone = false,
   onUndoAutonomousAction,
   fileRestoreEnabled = false,
   restoreCommandAvailable = true,
@@ -1081,20 +1077,11 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         />
       );
     }
-    const resolvedAutonomous = autonomousAction ?? item.autonomousAction ?? null;
     const inlineShowCard = resolveInlineShowCard(item, locale);
     if (inlineShowCard) {
       return (
         <div className="chat-work-entry-app">
-          <ChatWorkEntry
-            item={item}
-            running={item.streaming}
-            enter={enter}
-            threadId={threadId}
-            autonomousAction={resolvedAutonomous}
-            autonomousActionUndone={autonomousActionUndone}
-            onUndoAutonomousAction={onUndoAutonomousAction}
-          />
+          <ChatWorkEntry item={item} running={item.streaming} enter={enter} />
           <ShowInlineCard
             pane={inlineShowCard.pane}
             title={inlineShowCard.title}
@@ -1110,15 +1097,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
     if (inlineMcpApp) {
       return (
         <div className="chat-work-entry-app">
-          <ChatWorkEntry
-            item={item}
-            running={item.streaming}
-            enter={enter}
-            threadId={threadId}
-            autonomousAction={resolvedAutonomous}
-            autonomousActionUndone={autonomousActionUndone}
-            onUndoAutonomousAction={onUndoAutonomousAction}
-          />
+          <ChatWorkEntry item={item} running={item.streaming} enter={enter} />
           <McpAppFrame
             key={`chat-${item.id}`}
             mode="inline"
@@ -1134,17 +1113,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         </div>
       );
     }
-    return (
-      <ChatWorkEntry
-        item={item}
-        running={item.streaming}
-        enter={enter}
-        threadId={threadId}
-        autonomousAction={resolvedAutonomous}
-        autonomousActionUndone={autonomousActionUndone}
-        onUndoAutonomousAction={onUndoAutonomousAction}
-      />
-    );
+    return <ChatWorkEntry item={item} running={item.streaming} enter={enter} />;
   }
 
   // Error Row
@@ -1291,21 +1260,9 @@ function areChatItemRowPropsEqual(prev: ChatItemRowProps, next: ChatItemRowProps
     prev.threadId !== next.threadId ||
     prev.workspaceId !== next.workspaceId ||
     prev.enter !== next.enter ||
-    prev.autonomousActionUndone !== next.autonomousActionUndone ||
     prev.onUndoAutonomousAction !== next.onUndoAutonomousAction
   ) {
     return false;
-  }
-  if (prev.autonomousAction !== next.autonomousAction) {
-    if (!prev.autonomousAction || !next.autonomousAction) return false;
-    if (
-      prev.autonomousAction.id !== next.autonomousAction.id ||
-      Boolean(prev.autonomousAction.undone) !== Boolean(next.autonomousAction.undone) ||
-      prev.autonomousAction.actionSummary !== next.autonomousAction.actionSummary ||
-      prev.autonomousAction.checkpointRef !== next.autonomousAction.checkpointRef
-    ) {
-      return false;
-    }
   }
   if (
     next.item.kind === 'user' &&

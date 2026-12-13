@@ -25,8 +25,234 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const HEADER_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const HTTP_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(180);
 const HTTP_HUB_TOKIO_WORKERS: usize = 2;
 const HTTP_HUB_TOKIO_MAX_BLOCKING: usize = 8;
+
+static HTTP_UPSTREAM_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn http_upstream_client() -> &'static reqwest::Client {
+    HTTP_UPSTREAM_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(HTTP_UPSTREAM_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn sanitize_upstream_error(raw: &str, headers: &[(String, String)]) -> String {
+    let mut sanitized = raw.to_string();
+    for (_, val) in headers {
+        let trimmed = val.trim();
+        if trimmed.len() >= 4 && sanitized.contains(trimmed) {
+            sanitized = sanitized.replace(trimmed, "[REDACTED]");
+        }
+    }
+    sanitized
+}
+
+fn parse_http_upstream_payload(content_type: &str, bytes: &[u8]) -> Result<Value, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|err| format!("Upstream HTTP MCP response is not valid UTF-8: {err}"))?;
+    let trimmed = text.trim();
+    let is_sse = content_type
+        .to_ascii_lowercase()
+        .contains("text/event-stream")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("event:");
+
+    if !is_sse {
+        return serde_json::from_str::<Value>(trimmed)
+            .map_err(|err| format!("Invalid JSON from upstream HTTP MCP server: {err}"));
+    }
+
+    let mut last_json: Option<Value> = None;
+    let mut event_data_lines: Vec<&str> = Vec::new();
+    for line in trimmed.lines().chain(std::iter::once("")) {
+        let l = line.trim_end_matches('\r');
+        if l.is_empty() {
+            if !event_data_lines.is_empty() {
+                let joined = event_data_lines.join("\n");
+                event_data_lines.clear();
+                let data = joined.trim();
+                if !data.is_empty() && data != "[DONE]" {
+                    if let Ok(val) = serde_json::from_str::<Value>(data) {
+                        last_json = Some(val);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix("data:") {
+            event_data_lines.push(rest.trim_start());
+        }
+    }
+
+    last_json.ok_or_else(|| "Upstream SSE response contained no JSON-RPC payload".to_string())
+}
+
+async fn forward_http_mcp_upstream(
+    stream: &mut TcpStream,
+    hub: &SharedStdioMcpHub,
+    spec: &super::mcp_hub::HttpUpstreamSpec,
+    req_headers: &HashMap<String, String>,
+    body: &Value,
+    orig_id: &Value,
+    client_id: &str,
+    keep_alive: bool,
+) -> std::io::Result<()> {
+    let mut builder = http_upstream_client()
+        .post(&spec.url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream");
+
+    for (k, v) in &spec.headers {
+        let key = k.trim();
+        if !key.is_empty() {
+            builder = builder.header(key, v.as_str());
+        }
+    }
+    if let Some(session_id) = req_headers
+        .get("mcp-session-id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        builder = builder.header("Mcp-Session-Id", session_id);
+    }
+
+    let resp = match builder.json(body).send().await {
+        Ok(r) => r,
+        Err(err) => {
+            let safe_msg = sanitize_upstream_error(&err.to_string(), &spec.headers);
+            return write_json_response(
+                stream,
+                502,
+                "Bad Gateway",
+                &[],
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": orig_id,
+                    "error": {
+                        "code": -32000,
+                        "message": format!("Upstream HTTP MCP '{}' request failed: {safe_msg}", spec.name)
+                    }
+                }),
+                keep_alive,
+            )
+            .await;
+        }
+    };
+
+    let status = resp.status();
+    let upstream_session_id = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(err) => {
+            let safe_msg = sanitize_upstream_error(&err.to_string(), &spec.headers);
+            return write_json_response(
+                stream,
+                502,
+                "Bad Gateway",
+                &[],
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": orig_id,
+                    "error": {
+                        "code": -32000,
+                        "message": format!("Failed reading upstream HTTP MCP '{}' body: {safe_msg}", spec.name)
+                    }
+                }),
+                keep_alive,
+            )
+            .await;
+        }
+    };
+
+    let mut extra_headers: Vec<(&str, &str)> = Vec::new();
+    if let Some(ref sid) = upstream_session_id {
+        extra_headers.push(("Mcp-Session-Id", sid.as_str()));
+    }
+
+    if status.as_u16() == 202 || (status.is_success() && bytes.is_empty()) {
+        return write_http_response(
+            stream,
+            202,
+            "Accepted",
+            &extra_headers,
+            None,
+            b"",
+            keep_alive,
+        )
+        .await;
+    }
+
+    let parsed = match parse_http_upstream_payload(&content_type, &bytes) {
+        Ok(val) => val,
+        Err(err) => {
+            let safe_msg = sanitize_upstream_error(&err, &spec.headers);
+            return write_json_response(
+                stream,
+                502,
+                "Bad Gateway",
+                &extra_headers,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": orig_id,
+                    "error": {
+                        "code": -32000,
+                        "message": format!("Upstream HTTP MCP '{}' returned HTTP {}: {safe_msg}", spec.name, status.as_u16())
+                    }
+                }),
+                keep_alive,
+            )
+            .await;
+        }
+    };
+
+    if !status.is_success() {
+        return write_json_response(
+            stream,
+            status.as_u16(),
+            status.canonical_reason().unwrap_or("Upstream Error"),
+            &extra_headers,
+            &parsed,
+            keep_alive,
+        )
+        .await;
+    }
+
+    let bypass_compression = req_headers
+        .get("x-kite-raw-response")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    let final_payload = if bypass_compression {
+        parsed
+    } else {
+        hub.maybe_compress_http_response(parsed, &spec.name, client_id)
+    };
+
+    write_json_response(
+        stream,
+        200,
+        "OK",
+        &extra_headers,
+        &final_payload,
+        keep_alive,
+    )
+    .await
+}
 
 /// Returns `true` unless `KITE_MCP_HTTP_HUB` is explicitly set to `"0"`.
 pub fn mcp_hub_enabled_from_env() -> bool {
@@ -1332,6 +1558,43 @@ async fn dispatch_http_request(
             role: resolved_pool_headers.role,
         };
 
+        let mut http_spec = state.hub.as_ref().get_http_server(server_name);
+        if http_spec.is_none()
+            && !state
+                .hub
+                .as_ref()
+                .registered_all_server_names()
+                .iter()
+                .any(|n| n == server_name)
+            && matches!(state.hub, HubBackend::Global)
+            && !cfg!(test)
+        {
+            let ws_hint = req
+                .headers
+                .get("x-kite-workspace-path")
+                .map(|s| PathBuf::from(s.trim()))
+                .filter(|p| p.is_dir());
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::plugin_runtime::sync_mcp_hub_only(ws_hint.as_deref());
+            })
+            .await;
+            http_spec = state.hub.as_ref().get_http_server(server_name);
+        }
+
+        if let Some(spec) = http_spec {
+            return forward_http_mcp_upstream(
+                stream,
+                state.hub.as_ref(),
+                &spec,
+                &req.headers,
+                &body,
+                &orig_id,
+                &client_id,
+                keep_alive,
+            )
+            .await;
+        }
+
         let mut pool_result = state
             .hub
             .as_ref()
@@ -2620,6 +2883,153 @@ mod tests {
                 tool_resp["result"]["content"][0]["text"],
                 json!("#6 [#main] @worker-a: @coordinator [done] all green")
             );
+        });
+    }
+
+    #[test]
+    fn http_upstream_proxy_injects_headers_forwards_json_sse_and_raw_passthrough() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // Mock upstream HTTP MCP server.
+            let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream_port = upstream_listener.local_addr().unwrap().port();
+            let seen_headers = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+            let seen_headers_srv = Arc::clone(&seen_headers);
+
+            let upstream_task = tokio::spawn(async move {
+                for req_idx in 0..3 {
+                    let (mut sock, _) = upstream_listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap();
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let lower = raw.to_ascii_lowercase();
+                    assert!(lower.contains("x-goog-api-key: secret-upstream-key-999"));
+                    if let Some(line) = raw.lines().find(|l| l.to_ascii_lowercase().starts_with("mcp-session-id:")) {
+                        seen_headers_srv
+                            .lock()
+                            .unwrap()
+                            .push(("mcp-session-id".to_string(), line.to_string()));
+                    }
+
+                    let (ct, body) = match req_idx {
+                        0 => (
+                            "application/json",
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "result": { "tools": [{ "name": "generate_screen" }] }
+                            })
+                            .to_string(),
+                        ),
+                        1 => (
+                            "text/event-stream",
+                            format!(
+                                "event: message\ndata: {}\n\n",
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": 2,
+                                    "result": { "content": [{ "type": "text", "text": "sse-ok" }] }
+                                })
+                            ),
+                        ),
+                        _ => (
+                            "application/json",
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": 3,
+                                "result": { "content": [{ "type": "text", "text": "raw-html-payload" }] }
+                            })
+                            .to_string(),
+                        ),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nMcp-Session-Id: upstream-sess-42\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    sock.write_all(resp.as_bytes()).await.unwrap();
+                    sock.flush().await.unwrap();
+                }
+            });
+
+            let hub = Arc::new(SharedStdioMcpHub::new());
+            hub.register_http_server(
+                "google-stitch_stitch",
+                &format!("http://127.0.0.1:{upstream_port}/mcp"),
+                &[("X-Goog-Api-Key".to_string(), "secret-upstream-key-999".to_string())],
+            );
+
+            let test_srv = spawn_test_http_server(Arc::clone(&hub)).await;
+            let hub_port = test_srv.port;
+            let hub_token = test_srv.token.clone();
+            let shutdown_tx = test_srv.shutdown_tx.clone();
+            let client = reqwest::Client::new();
+            let hub_url = format!("http://127.0.0.1:{hub_port}/mcp/pool/google-stitch_stitch");
+
+            // 1) JSON response + Mcp-Session-Id propagation
+            let r1 = client
+                .post(&hub_url)
+                .bearer_auth(&hub_token)
+                .header("Mcp-Session-Id", "client-sess-1")
+                .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r1.status(), 200);
+            assert_eq!(
+                r1.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()),
+                Some("upstream-sess-42")
+            );
+            let v1: Value = r1.json().await.unwrap();
+            assert_eq!(v1["result"]["tools"][0]["name"], "generate_screen");
+
+            // 2) SSE response
+            let r2 = client
+                .post(&hub_url)
+                .bearer_auth(&hub_token)
+                .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r2.status(), 200);
+            let v2: Value = r2.json().await.unwrap();
+            assert_eq!(v2["result"]["content"][0]["text"], "sse-ok");
+
+            // 3) X-Kite-Raw-Response: 1 passthrough
+            let r3 = client
+                .post(&hub_url)
+                .bearer_auth(&hub_token)
+                .header("X-Kite-Raw-Response", "1")
+                .json(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r3.status(), 200);
+            let v3: Value = r3.json().await.unwrap();
+            assert_eq!(v3["result"]["content"][0]["text"], "raw-html-payload");
+
+            // 4) Secret non-leakage on unreachable upstream
+            hub.register_http_server(
+                "broken-http",
+                "http://127.0.0.1:1/unreachable",
+                &[("X-Goog-Api-Key".to_string(), "super-secret-xyz".to_string())],
+            );
+            let r4 = client
+                .post(format!("http://127.0.0.1:{hub_port}/mcp/pool/broken-http"))
+                .bearer_auth(&hub_token)
+                .json(&json!({ "jsonrpc": "2.0", "id": 4, "method": "initialize" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r4.status(), 502);
+            let raw_err = r4.text().await.unwrap();
+            assert!(!raw_err.contains("super-secret-xyz"));
+
+            let _ = shutdown_tx.send(true);
+            upstream_task.await.unwrap();
+            assert!(!seen_headers.lock().unwrap().is_empty());
         });
     }
 }

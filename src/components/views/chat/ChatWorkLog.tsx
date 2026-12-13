@@ -1,12 +1,9 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useId, useState } from 'react';
 import { motion } from 'motion/react';
-import { RotateCcw } from 'lucide-react';
 import { tweens } from '../../../motion/standard/tokens';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { CheckIcon, ChevronRightIcon, CloseIcon } from './ChatIcons';
+import { ChevronRightIcon, CloseIcon } from './ChatIcons';
 import type { ChatItem } from '../../../types';
-import type { AutonomousActionLedgerEntry } from './types';
-import { undoAutonomousAction } from '../../../lib/ipc/chat';
 import { ActivityGlyph } from './activityGlyph';
 import {
   activityTraceLabel,
@@ -110,71 +107,14 @@ export const ChatWorkEntry: React.FC<{
   stepIndex?: number;
   /** True when this row is new and should animate in. */
   enter?: boolean;
-  threadId?: string;
-  autonomousAction?: AutonomousActionLedgerEntry | null;
-  autonomousActionUndone?: boolean;
-  onUndoAutonomousAction?: (entryId: string, checkpointRef?: string | null) => void | Promise<void>;
 }> = ({
   item,
   running,
   enter = false,
-  threadId,
-  autonomousAction,
-  autonomousActionUndone = false,
-  onUndoAutonomousAction,
 }) => {
   const { locale, t } = useMessages(chatViewCoreMessages);
   const [expanded, setExpanded] = useState(false);
-  const [undoBusy, setUndoBusy] = useState(false);
-  const [localUndone, setLocalUndone] = useState(false);
-  const [undoError, setUndoError] = useState<string | null>(null);
   const id = useId();
-  const resolvedAutonomous =
-    autonomousAction ??
-    (item as ChatItem & { autonomousAction?: AutonomousActionLedgerEntry | null }).autonomousAction ??
-    null;
-
-  useEffect(() => {
-    setLocalUndone(false);
-    setUndoError(null);
-  }, [resolvedAutonomous?.id, resolvedAutonomous?.undone]);
-
-  const isUndone =
-    Boolean(resolvedAutonomous?.undone) || Boolean(autonomousActionUndone) || localUndone;
-
-  const handleUndo = async () => {
-    if (!resolvedAutonomous || undoBusy || isUndone) return;
-    setUndoBusy(true);
-    setUndoError(null);
-    try {
-      if (onUndoAutonomousAction) {
-        await onUndoAutonomousAction(resolvedAutonomous.id, resolvedAutonomous.checkpointRef);
-      } else if (threadId) {
-        const res = await undoAutonomousAction(
-          threadId,
-          resolvedAutonomous.id,
-          resolvedAutonomous.checkpointRef,
-        );
-        if (!res?.restored || res.error) {
-          throw new Error(res?.error || 'Could not undo autonomous action.');
-        }
-      } else {
-        throw new Error('Thread id is unavailable for undo.');
-      }
-      setLocalUndone(true);
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error && err.message.trim()
-          ? err.message
-          : typeof err === 'string' && err.trim()
-            ? err
-            : 'Could not undo autonomous action.';
-      console.warn('[ChatWorkEntry] Undo failed:', err);
-      setUndoError(msg);
-    } finally {
-      setUndoBusy(false);
-    }
-  };
   const isCommand = item.kind === 'command';
   const isFailed =
     item.status === 'failed' || (item.exitCode !== null && item.exitCode !== undefined && item.exitCode !== 0);
@@ -222,7 +162,6 @@ export const ChatWorkEntry: React.FC<{
     isRunning ? 'chat-work-entry--running' : '',
     isCompleted ? 'chat-work-entry--completed' : '',
     isFailed ? 'chat-work-entry--failed' : '',
-    resolvedAutonomous ? 'chat-work-entry--autonomous' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -309,44 +248,6 @@ export const ChatWorkEntry: React.FC<{
         ) : null}
       </button>
 
-      {resolvedAutonomous ? (
-        <span
-          className="chat-work-entry__autonomous"
-          data-testid="autonomous-action-inline"
-          data-entry-id={resolvedAutonomous.id}
-        >
-          <span
-            className="chat-work-entry__meta chat-work-entry__why"
-            title={resolvedAutonomous.why.reason || resolvedAutonomous.why.decidingLayer}
-          >
-            {resolvedAutonomous.why.decidingLabel}
-          </span>
-          {isUndone ? (
-            <span className="chat-work-entry__undone">
-              <CheckIcon size={11} />
-              <span>Undone</span>
-            </span>
-          ) : resolvedAutonomous.undoable ? (
-            <button
-              type="button"
-              className="chat-work-entry__undo-btn"
-              disabled={undoBusy}
-              title={resolvedAutonomous.why.reason || resolvedAutonomous.why.decidingLabel}
-              onClick={() => void handleUndo()}
-            >
-              <RotateCcw size={11} aria-hidden="true" />
-              <span>{undoBusy ? 'Undoing…' : 'Undo'}</span>
-            </button>
-          ) : null}
-        </span>
-      ) : null}
-
-      {undoError ? (
-        <p className="chat-work-entry__undo-error" role="alert">
-          {undoError}
-        </p>
-      ) : null}
-
       {hasText && expanded && (
         <div className="chat-collapsible chat-collapsible--open">
           <div className="chat-collapsible__inner">
@@ -373,11 +274,6 @@ export const ChatWorkGroup: React.FC<{
   interrupted?: boolean;
   durationSeconds?: number | null;
   defaultExpanded?: boolean;
-  threadId?: string;
-  ledgerByItemId?: ReadonlyMap<string, AutonomousActionLedgerEntry>;
-  undoneEntryIds?: ReadonlySet<string>;
-  undoneCheckpoints?: ReadonlySet<string>;
-  onUndoAutonomousAction?: (entryId: string, checkpointRef?: string | null) => void | Promise<void>;
 }> = React.memo(({
   items,
   running,
@@ -385,11 +281,6 @@ export const ChatWorkGroup: React.FC<{
   interrupted = false,
   durationSeconds = null,
   defaultExpanded = false,
-  threadId,
-  ledgerByItemId,
-  undoneEntryIds,
-  undoneCheckpoints,
-  onUndoAutonomousAction,
 }) => {
   const { locale, t } = useMessages(chatViewCoreMessages);
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -449,33 +340,15 @@ export const ChatWorkGroup: React.FC<{
       </button>
       {expanded && (
         <div id={groupId} className="chat-work-group__items">
-          {visibleItems.map((item, idx) => {
-            const matchedEntry =
-              ledgerByItemId?.get(item.id) ??
-              (item as ChatItem & { autonomousAction?: AutonomousActionLedgerEntry | null })
-                .autonomousAction ??
-              null;
-            const entryUndone = Boolean(
-              matchedEntry &&
-                (matchedEntry.undone ||
-                  undoneEntryIds?.has(matchedEntry.id) ||
-                  (matchedEntry.checkpointRef &&
-                    undoneCheckpoints?.has(matchedEntry.checkpointRef))),
-            );
-            return (
-              <ChatWorkEntry
-                key={item.id}
-                item={item}
-                running={(running && item.streaming) || item.streaming}
-                stepIndex={idx}
-                enter={enterFor?.(item.id) ?? false}
-                threadId={threadId}
-                autonomousAction={matchedEntry}
-                autonomousActionUndone={entryUndone}
-                onUndoAutonomousAction={onUndoAutonomousAction}
-              />
-            );
-          })}
+          {visibleItems.map((item, idx) => (
+            <ChatWorkEntry
+              key={item.id}
+              item={item}
+              running={(running && item.streaming) || item.streaming}
+              stepIndex={idx}
+              enter={enterFor?.(item.id) ?? false}
+            />
+          ))}
           {isLive ? (
             <div className="chat-work-group__working" role="status">
               <span className="live-tool-shine chat-activity-shine">{t('working')}</span>

@@ -1,4 +1,4 @@
-//! Strict schema validator for Interactive Show Canvas views and all 14 core blocks.
+//! Strict schema validator for Interactive Show Canvas views and all 15 core blocks.
 //! Reports the first broken rule with its exact JSON pointer path and remediation hint.
 
 use std::collections::HashSet;
@@ -9,6 +9,9 @@ pub const MAX_TABLE_ROWS: usize = 5_000;
 pub const MAX_FLOW_NODES: usize = 60;
 pub const MAX_STATS_ITEMS: usize = 8;
 pub const MAX_DIFF_PATCH_CHARS: usize = 500_000;
+pub const MAX_PROTOTYPE_HTML_BYTES: usize = 2 * 1024 * 1024;
+pub const MIN_PROTOTYPE_DIMENSION: u64 = 100;
+pub const MAX_PROTOTYPE_DIMENSION: u64 = 4096;
 
 pub const CORE_BLOCK_TYPES: &[&str] = &[
     "markdown",
@@ -23,6 +26,7 @@ pub const CORE_BLOCK_TYPES: &[&str] = &[
     "compare",
     "diff",
     "log",
+    "prototype",
     "choice",
     "confirm",
 ];
@@ -971,6 +975,172 @@ fn validate_confirm_block(obj: &Map<String, Value>, idx: usize) -> Result<(), St
     Ok(())
 }
 
+fn has_parent_traversal(raw: &str) -> bool {
+    raw.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+fn has_html_extension(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
+fn has_image_extension(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn validate_prototype_html_path(raw: &str, pointer: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(err_at(pointer, "prototype HTML path cannot be empty"));
+    }
+    if has_parent_traversal(trimmed) {
+        return Err(err_at(
+            pointer,
+            "prototype HTML path must not contain '..' path segments",
+        ));
+    }
+    if !is_absolute_local_path(trimmed) {
+        return Err(err_at(
+            pointer,
+            format!("prototype HTML path must be an absolute path (got '{trimmed}')"),
+        ));
+    }
+    if !has_html_extension(trimmed) {
+        return Err(err_at(
+            pointer,
+            format!("prototype HTML path must end in .html or .htm (got '{trimmed}')"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_prototype_block(obj: &Map<String, Value>, idx: usize) -> Result<(), String> {
+    let base = format!("/blocks/{idx}");
+    let html_opt = check_optional_str(obj, "html", &format!("{base}/html"))?;
+    let html_path_opt = check_optional_str(obj, "htmlPath", &format!("{base}/htmlPath"))?;
+    let path_opt = check_optional_str(obj, "path", &format!("{base}/path"))?;
+
+    let mut has_source = false;
+
+    if let Some(ref html) = html_opt {
+        if html.trim().is_empty() {
+            return Err(err_at(
+                &format!("{base}/html"),
+                "prototype 'html' cannot be empty when provided",
+            ));
+        }
+        if html.len() > MAX_PROTOTYPE_HTML_BYTES {
+            return Err(err_at(
+                &format!("{base}/html"),
+                format!(
+                    "prototype 'html' exceeds maximum of {MAX_PROTOTYPE_HTML_BYTES} bytes (got {} bytes)",
+                    html.len()
+                ),
+            ));
+        }
+        has_source = true;
+    }
+
+    if let Some(ref hp) = html_path_opt {
+        validate_prototype_html_path(hp, &format!("{base}/htmlPath"))?;
+        has_source = true;
+    }
+
+    if let Some(ref p) = path_opt {
+        validate_prototype_html_path(p, &format!("{base}/path"))?;
+        has_source = true;
+    }
+
+    if !has_source {
+        return Err(err_at(
+            &base,
+            "prototype block requires either non-empty 'html' (<= 2 MiB) or an absolute 'htmlPath'/'path' ending in .html/.htm",
+        ));
+    }
+
+    if let Some(sp) = check_optional_str(obj, "screenshotPath", &format!("{base}/screenshotPath"))? {
+        let trimmed = sp.trim();
+        if trimmed.is_empty() {
+            return Err(err_at(
+                &format!("{base}/screenshotPath"),
+                "prototype 'screenshotPath' cannot be empty when provided",
+            ));
+        }
+        if has_parent_traversal(trimmed) {
+            return Err(err_at(
+                &format!("{base}/screenshotPath"),
+                "prototype 'screenshotPath' must not contain '..' path segments",
+            ));
+        }
+        if !is_absolute_local_path(trimmed) {
+            return Err(err_at(
+                &format!("{base}/screenshotPath"),
+                format!("prototype 'screenshotPath' must be an absolute path (got '{trimmed}')"),
+            ));
+        }
+        if !has_image_extension(trimmed) {
+            return Err(err_at(
+                &format!("{base}/screenshotPath"),
+                format!("prototype 'screenshotPath' must be a valid image file (.png, .jpg, .jpeg, .gif, .webp, .svg, .avif); got '{trimmed}'"),
+            ));
+        }
+    }
+
+    if let Some(su) = check_optional_str(obj, "screenshotUrl", &format!("{base}/screenshotUrl"))? {
+        let trimmed = su.trim();
+        if trimmed.is_empty() {
+            return Err(err_at(
+                &format!("{base}/screenshotUrl"),
+                "prototype 'screenshotUrl' cannot be empty when provided",
+            ));
+        }
+        if !is_http_or_https_url(trimmed) {
+            return Err(err_at(
+                &format!("{base}/screenshotUrl"),
+                format!("prototype 'screenshotUrl' must start with http:// or https:// (got '{trimmed}')"),
+            ));
+        }
+    }
+
+    if let Some(vp) = check_optional_str(obj, "viewport", &format!("{base}/viewport"))? {
+        let lower = vp.trim().to_ascii_lowercase();
+        if !matches!(lower.as_str(), "desktop" | "tablet" | "mobile") {
+            return Err(err_at(
+                &format!("{base}/viewport"),
+                format!("invalid viewport '{vp}'; expected one of: desktop, tablet, mobile"),
+            ));
+        }
+    }
+
+    for dim_key in ["width", "height"] {
+        if let Some(val) = obj.get(dim_key).filter(|v| !v.is_null()) {
+            let ptr = format!("{base}/{dim_key}");
+            let Some(n) = val.as_u64() else {
+                return Err(err_at(
+                    &ptr,
+                    format!("prototype '{dim_key}' must be an integer between {MIN_PROTOTYPE_DIMENSION} and {MAX_PROTOTYPE_DIMENSION}"),
+                ));
+            };
+            if !(MIN_PROTOTYPE_DIMENSION..=MAX_PROTOTYPE_DIMENSION).contains(&n) {
+                return Err(err_at(
+                    &ptr,
+                    format!("prototype '{dim_key}' must be between {MIN_PROTOTYPE_DIMENSION} and {MAX_PROTOTYPE_DIMENSION} (got {n})"),
+                ));
+            }
+        }
+    }
+
+    for str_key in ["caption", "source", "projectId", "screenId", "variantLabel"] {
+        check_optional_str(obj, str_key, &format!("{base}/{str_key}"))?;
+    }
+    check_optional_bool(obj, "allowExternalAssets", &format!("{base}/allowExternalAssets"))?;
+
+    Ok(())
+}
+
 /// Strictly validates a Show Canvas view payload, returning `Ok(())` or an actionable
 /// error prefixed with the exact JSON pointer of the first broken rule.
 pub fn validate_view_input(input: &Value) -> Result<(), String> {
@@ -1114,6 +1284,7 @@ pub fn validate_view_input(input: &Value) -> Result<(), String> {
             "compare" => validate_compare_block(b_obj, idx)?,
             "diff" => validate_diff_block(b_obj, idx)?,
             "log" => validate_log_block(b_obj, idx)?,
+            "prototype" => validate_prototype_block(b_obj, idx)?,
             "choice" => validate_choice_block(b_obj, idx)?,
             "confirm" => validate_confirm_block(b_obj, idx)?,
             other => {

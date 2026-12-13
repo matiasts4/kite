@@ -321,6 +321,110 @@ fn render_diff_html(block: &Value) -> String {
     html
 }
 
+fn render_prototype_html(block: &Value) -> String {
+    const MAX_EXPORT_HTML_BYTES: u64 = 2 * 1024 * 1024;
+
+    let caption = block.get("caption").and_then(Value::as_str).unwrap_or("").trim();
+    let variant = block
+        .get("variantLabel")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let viewport = block
+        .get("viewport")
+        .and_then(Value::as_str)
+        .unwrap_or("desktop")
+        .trim();
+    let screen_id = block
+        .get("screenId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let html_path = block
+        .get("htmlPath")
+        .or_else(|| block.get("path"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let screenshot = block
+        .get("screenshotUrl")
+        .or_else(|| block.get("screenshotPath"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+
+    let inline_html = block
+        .get("html")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if html_path.is_empty() {
+                return None;
+            }
+            let p = Path::new(html_path);
+            let meta = std::fs::metadata(p).ok()?;
+            if !meta.is_file() || meta.len() > MAX_EXPORT_HTML_BYTES {
+                return None;
+            }
+            std::fs::read_to_string(p).ok()
+        });
+
+    let mut meta_parts = Vec::new();
+    if !variant.is_empty() {
+        meta_parts.push(variant.to_string());
+    }
+    if !viewport.is_empty() {
+        meta_parts.push(format!("viewport: {viewport}"));
+    }
+    if !screen_id.is_empty() {
+        meta_parts.push(format!("screen: {screen_id}"));
+    }
+
+    let mut html = String::from(r#"<div class="prototype-card"><div class="prototype-header"><span class="badge">prototype</span>"#);
+    if !meta_parts.is_empty() {
+        let _ = write!(
+            html,
+            r#"<span class="meta">{}</span>"#,
+            escape_html(&meta_parts.join(" · "))
+        );
+    }
+    html.push_str("</div>");
+
+    if let Some(raw_html) = inline_html {
+        let _ = write!(
+            html,
+            r#"<iframe class="prototype-frame" sandbox="allow-scripts" srcdoc="{}" title="{}"></iframe>"#,
+            escape_html(&raw_html),
+            escape_html(if caption.is_empty() { "Prototype preview" } else { caption })
+        );
+    } else if !screenshot.is_empty() {
+        let _ = write!(
+            html,
+            r#"<figure class="media-card"><img src="{}" alt="{}" /></figure>"#,
+            format_media_src(screenshot),
+            escape_html(if caption.is_empty() { "Prototype screenshot" } else { caption })
+        );
+    } else if !html_path.is_empty() {
+        let _ = write!(
+            html,
+            r#"<div class="meta">Prototype HTML: <code>{}</code></div>"#,
+            escape_html(html_path)
+        );
+    }
+
+    if !caption.is_empty() {
+        let _ = write!(
+            html,
+            r#"<div class="prototype-caption">{}</div>"#,
+            escape_html(caption)
+        );
+    }
+    html.push_str("</div>");
+    html
+}
+
 fn render_block_html(block: &Value) -> String {
     let btype = block.get("type").and_then(Value::as_str).unwrap_or("unknown");
     match btype {
@@ -371,6 +475,7 @@ fn render_block_html(block: &Value) -> String {
             )
         }
         "diff" => render_diff_html(block),
+        "prototype" => render_prototype_html(block),
         "log" => {
             let cmd = block.get("command").and_then(Value::as_str).unwrap_or("");
             format!(
@@ -490,6 +595,11 @@ th {{ font-weight: 600; color: var(--muted); }}
 .compare-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }}
 .badge {{ display: inline-block; font-size: 11px; text-transform: uppercase; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; margin-bottom: 8px; }}
 .block-subtitle {{ font-weight: 600; margin-bottom: 8px; }}
+.prototype-card {{ display: flex; flex-direction: column; gap: 10px; }}
+.prototype-header {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+.prototype-header .badge {{ margin-bottom: 0; }}
+.prototype-frame {{ width: 100%; min-height: 480px; border: 1px solid var(--border); border-radius: 8px; background: #ffffff; }}
+.prototype-caption {{ font-size: 12px; color: var(--muted); }}
 </style>
 </head>
 <body>

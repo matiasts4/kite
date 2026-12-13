@@ -53,6 +53,48 @@ export interface PluginMcpSummaryDto {
   id: string;
   serverName: string;
   transport: string;
+  needsConfig?: boolean;
+}
+
+export interface PluginConfigFieldSchema {
+  key: string;
+  label: string;
+  description?: string | null;
+  placeholder?: string | null;
+  secret?: boolean;
+  required?: boolean;
+  defaultValue?: string | null;
+}
+
+export interface PluginConfigFieldStatusDto {
+  key: string;
+  label: string;
+  description?: string | null;
+  placeholder?: string | null;
+  secret: boolean;
+  required: boolean;
+  defaultValue?: string | null;
+  isSet: boolean;
+  value?: string | null;
+}
+
+export interface PluginConfigSaveResultDto {
+  dirId?: string;
+  missingRequiredConfig?: string[];
+  fields: PluginConfigFieldStatusDto[];
+  plugins?: PluginRecordDto[];
+}
+
+export interface PluginMcpTestResultDto {
+  serverId: string;
+  serverName?: string;
+  ok: boolean;
+  transport: string;
+  toolCount?: number | null;
+  toolNames?: string[];
+  latencyMs: number;
+  message?: string | null;
+  error?: string | null;
 }
 
 export interface PluginRecordDto {
@@ -79,6 +121,8 @@ export interface PluginRecordDto {
   agentSlugs: string[];
   mcpServers: PluginMcpSummaryDto[];
   sidecars: SidecarStatusSnapshot[];
+  configSchema?: PluginConfigFieldSchema[];
+  missingRequiredConfig?: string[];
 }
 
 export interface PluginRuntimeSettings {
@@ -220,6 +264,42 @@ export async function listUiSidecars(
     workspaceId ? { workspaceId } : {},
   );
   return Array.isArray(res) ? res : [];
+}
+
+export async function getPluginConfig(
+  dirId: string,
+  workspaceId?: string | null,
+): Promise<PluginConfigFieldStatusDto[]> {
+  if (!isTauriEnvironment()) return [];
+  const res = await invokeCommand<PluginConfigFieldStatusDto[]>('plugin_runtime_get_config', {
+    dirId,
+    workspaceId: workspaceId ?? undefined,
+  });
+  return Array.isArray(res) ? res : [];
+}
+
+export async function savePluginConfig(
+  dirId: string,
+  values: Record<string, string>,
+  clearKeys?: string[],
+  workspaceId?: string | null,
+): Promise<PluginConfigSaveResultDto> {
+  return invokeCommand<PluginConfigSaveResultDto>('plugin_runtime_save_config', {
+    dirId,
+    values,
+    clearKeys: clearKeys && clearKeys.length > 0 ? clearKeys : undefined,
+    workspaceId: workspaceId ?? undefined,
+  });
+}
+
+export async function testPluginMcpServer(
+  serverId: string,
+  workspaceId?: string | null,
+): Promise<PluginMcpTestResultDto> {
+  return invokeCommand<PluginMcpTestResultDto>('plugin_runtime_test_mcp_server', {
+    serverId,
+    workspaceId: workspaceId ?? undefined,
+  });
 }
 
 export type McpAppSurfaceKind = 'aux_pane' | 'global' | 'title' | 'inline';

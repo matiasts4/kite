@@ -19,6 +19,18 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.131',
+    tag: 'v0.1.131',
+    date: 'Dec 13, 2026',
+    title: 'Kite Code v0.1.131',
+    items: [
+      {
+        kind: 'added',
+        description: 'Quarantined legacy Mobile v0.6.0 OTA upgrade bridge via Desktop Tailscale Funnel; added: 1-tap Connect VPS pairing handoff (remote_nodes.pair_handoff + system.pairing.create); fixed: Linux Antigravity OAuth discovery and remote subagent error text',
+      },
+    ],
+  },
+  {
     version: '0.1.130',
     tag: 'v0.1.130',
     date: 'Dec 13, 2026',

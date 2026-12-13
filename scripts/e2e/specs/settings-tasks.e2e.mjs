@@ -929,6 +929,16 @@ export async function run(ctx) {
       // Install optional Google Stitch pack from local official catalog, verify InstalledPluginDrawer
       // renders generic configSchema + MCP test probe, then uninstall cleanly to preserve sandbox parity.
       await installBtn.click();
+      await stitchCard
+        .getByRole('button', { name: /^(Installed|Instalado)$/i })
+        .waitFor({ state: 'visible', timeout: 12_000 });
+
+      const extensionsTabBtn = pane.getByRole('tab', {
+        name: /^(Extensions|Extensiones)\s*\(/i,
+      });
+      await assertVisibleAndClickableRect(extensionsTabBtn, 'Plugins Extensions tab');
+      await extensionsTabBtn.click();
+
       const installedStitchCard = pane
         .locator('article.installed-plugin-card', { hasText: /Google Stitch/i })
         .first();

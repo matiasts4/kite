@@ -9,6 +9,7 @@ pub mod preview_proxy;
 pub mod rpc;
 pub mod server;
 pub mod tailscale;
+pub mod terminal;
 pub mod voice;
 #[cfg(test)]
 pub mod tests;

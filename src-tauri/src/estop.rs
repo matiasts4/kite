@@ -124,6 +124,7 @@ pub fn activate_estop_inner(reason: Option<String>, activated_by: Option<String>
         }
     }
     emit_estop_changed(&next);
+    crate::remote::terminal::kill_all_remote_terminals("estop_activated");
     crate::remote::client::notify_desktop_estop_activated(
         next.reason.clone(),
         next.activated_by.clone(),

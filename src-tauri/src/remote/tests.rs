@@ -6247,3 +6247,268 @@ async fn system_pairing_create_admin_scope_and_round_trip() {
     assert_eq!(paired_mobile.platform, "android");
     assert!(!mobile_tok.is_empty());
 }
+
+#[tokio::test]
+async fn s3_remote_terminal_pty_echo_resize_and_kill_round_trip() {
+    let dir = TempDirGuard::new();
+    let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let device_id = pair_full_scope_test_device(&auth, "Remote Terminal Steer");
+    let events = RemoteEventBus::new();
+    let mut rx = events.subscribe_events();
+    let ctx = super::rpc::RpcContext {
+        auth,
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id,
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+
+    // Ensure ESTOP is cleared before starting the PTY.
+    let _ = crate::estop::resume_estop_inner();
+
+    let started = super::rpc::dispatch_method(
+        &ctx,
+        "terminal.start",
+        json!({
+            "cwd": dir.0.to_string_lossy().to_string(),
+            "cols": 90,
+            "rows": 28,
+            "engine": "shell"
+        }),
+    )
+    .await
+    .expect("terminal.start succeeds");
+    assert_eq!(started["ok"], true);
+    let session_id = started["sessionId"]
+        .as_str()
+        .expect("sessionId string")
+        .to_string();
+    assert!(super::terminal::is_remote_terminal(&session_id));
+    assert!(crate::terminal::has_local_terminal_instance(&session_id));
+
+    // Resize the PTY
+    let resized = super::rpc::dispatch_method(
+        &ctx,
+        "terminal.resize",
+        json!({
+            "sessionId": session_id,
+            "cols": 120,
+            "rows": 40
+        }),
+    )
+    .await
+    .expect("terminal.resize succeeds");
+    assert_eq!(resized["ok"], true);
+    assert_eq!(resized["cols"], 120);
+    assert_eq!(resized["rows"], 40);
+
+    // Write a unique echo marker and assert it streams over the WS event bus
+    let marker = format!("KITE_S3_ECHO_{}", uuid::Uuid::new_v4().simple());
+    let wrote = super::rpc::dispatch_method(
+        &ctx,
+        "terminal.write",
+        json!({
+            "sessionId": session_id,
+            "data": format!("echo {marker}\n")
+        }),
+    )
+    .await
+    .expect("terminal.write succeeds");
+    assert_eq!(wrote["ok"], true);
+
+    let mut collected = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    while tokio::time::Instant::now() < deadline && !collected.contains(&marker) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Ok(ev)) if ev.event == "terminal.output" => {
+                if ev.payload.get("sessionId").and_then(Value::as_str) == Some(session_id.as_str())
+                {
+                    if let Some(chunk) = ev.payload.get("data").and_then(Value::as_str) {
+                        collected.push_str(chunk);
+                    }
+                }
+            }
+            Ok(Ok(_)) => continue,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            _ => break,
+        }
+    }
+    assert!(
+        collected.contains(&marker),
+        "expected terminal.output stream to contain '{marker}', got: {collected:?}"
+    );
+
+    // Kill the remote PTY and verify terminal.exit is broadcast + cleanup happened
+    let killed = super::rpc::dispatch_method(
+        &ctx,
+        "terminal.kill",
+        json!({ "sessionId": session_id }),
+    )
+    .await
+    .expect("terminal.kill succeeds");
+    assert_eq!(killed["ok"], true);
+    assert_eq!(killed["terminated"], true);
+    assert!(!super::terminal::is_remote_terminal(&session_id));
+    assert!(!crate::terminal::has_local_terminal_instance(&session_id));
+
+    let mut saw_exit = false;
+    let exit_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < exit_deadline {
+        let remaining = exit_deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Ok(ev)) if ev.event == "terminal.exit" => {
+                if ev.payload.get("sessionId").and_then(Value::as_str) == Some(session_id.as_str())
+                {
+                    assert_eq!(ev.payload["reason"], "killed");
+                    saw_exit = true;
+                    break;
+                }
+            }
+            Ok(Ok(_)) => continue,
+            _ => break,
+        }
+    }
+    assert!(saw_exit, "expected terminal.exit event after terminal.kill");
+}
+
+#[tokio::test]
+async fn s3_remote_terminal_enforces_steer_scope() {
+    let dir = TempDirGuard::new();
+    let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let events = RemoteEventBus::new();
+
+    let p_obs = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (obs_dev, _) = auth
+        .verify_and_consume_pairing_with_scopes(
+            &p_obs.code,
+            &p_obs.secret,
+            "ObserveOnly",
+            "web",
+            Some(vec!["observe".to_string()]),
+        )
+        .unwrap();
+
+    let obs_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events,
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: obs_dev.id,
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+
+    for (method, params) in [
+        ("terminal.start", json!({ "cwd": dir.0.to_string_lossy().to_string() })),
+        ("terminal.write", json!({ "sessionId": "s1", "data": "ls\n" })),
+        ("terminal.resize", json!({ "sessionId": "s1", "cols": 80, "rows": 24 })),
+        ("terminal.kill", json!({ "sessionId": "s1" })),
+    ] {
+        let err = super::rpc::dispatch_method(&obs_ctx, method, params)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code, "forbidden",
+            "expected observe-only device to be rejected on {method}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s3_remote_terminal_estop_kills_all_remote_ptys_and_blocks_new_ones() {
+    struct EstopResetGuard;
+    impl Drop for EstopResetGuard {
+        fn drop(&mut self) {
+            let _ = super::terminal::kill_all_remote_terminals("test_cleanup");
+            let _ = crate::estop::resume_estop_inner();
+        }
+    }
+    let _reset = EstopResetGuard;
+    let _ = crate::estop::resume_estop_inner();
+
+    let dir = TempDirGuard::new();
+    let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let device_id = pair_full_scope_test_device(&auth, "ESTOP Terminal Test");
+    let events = RemoteEventBus::new();
+    let mut rx = events.subscribe_events();
+    let ctx = super::rpc::RpcContext {
+        auth,
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id,
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+
+    let s1 = super::rpc::dispatch_method(
+        &ctx,
+        "terminal.start",
+        json!({ "cwd": dir.0.to_string_lossy().to_string(), "engine": "shell" }),
+    )
+    .await
+    .expect("start pty 1")["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let s2 = super::rpc::dispatch_method(
+        &ctx,
+        "terminal.start",
+        json!({ "cwd": dir.0.to_string_lossy().to_string(), "engine": "shell" }),
+    )
+    .await
+    .expect("start pty 2")["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    assert!(super::terminal::is_remote_terminal(&s1));
+    assert!(super::terminal::is_remote_terminal(&s2));
+
+    // Activate ESTOP via RPC
+    let estop_res = super::rpc::dispatch_method(
+        &ctx,
+        "system.estop.activate",
+        json!({ "reason": "s3 test estop", "activatedBy": "test" }),
+    )
+    .await
+    .expect("estop activate succeeds");
+    assert_eq!(estop_res["active"], true);
+
+    // Both remote PTYs must be killed and unregistered immediately
+    assert!(!super::terminal::is_remote_terminal(&s1));
+    assert!(!super::terminal::is_remote_terminal(&s2));
+    assert!(!crate::terminal::has_local_terminal_instance(&s1));
+    assert!(!crate::terminal::has_local_terminal_instance(&s2));
+    assert_eq!(super::terminal::active_remote_terminal_count(), 0);
+
+    // Verify terminal.exit events with reason "estop_activated" were emitted for both sessions
+    let mut exited_ids = std::collections::HashSet::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline && exited_ids.len() < 2 {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Ok(ev)) if ev.event == "terminal.exit" => {
+                if ev.payload.get("reason").and_then(Value::as_str) == Some("estop_activated") {
+                    if let Some(sid) = ev.payload.get("sessionId").and_then(Value::as_str) {
+                        if sid == s1 || sid == s2 {
+                            exited_ids.insert(sid.to_string());
+                        }
+                    }
+                }
+            }
+            Ok(Ok(_)) => continue,
+            _ => break,
+        }
+    }
+    assert!(exited_ids.contains(&s1), "expected ESTOP exit event for {s1}");
+    assert!(exited_ids.contains(&s2), "expected ESTOP exit event for {s2}");
+
+    // Starting new remote terminals must be blocked while ESTOP is active
+    let blocked = super::rpc::dispatch_method(
+        &ctx,
+        "terminal.start",
+        json!({ "cwd": dir.0.to_string_lossy().to_string(), "engine": "shell" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(blocked.code, "estop_active");
+}

@@ -103,6 +103,7 @@ import {
   normalizeWorkspaceChanges,
   useRemoteNodeSession,
 } from './useRemoteNodeSession';
+import { resetRemoteNodeStoreForTest } from '../lib/remote/remoteNodeStore';
 
 function makeBootstrap(overrides: Partial<RemoteBootstrapPayload> = {}): RemoteBootstrapPayload {
   return {
@@ -166,6 +167,8 @@ describe('useRemoteNodeSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
+    localStorage.clear();
+    resetRemoteNodeStoreForTest();
     activeEventListener = null;
     activeNodesListener = null;
     mockUnlisten = vi.fn();
@@ -249,6 +252,7 @@ describe('useRemoteNodeSession', () => {
   });
 
   afterEach(() => {
+    resetRemoteNodeStoreForTest();
     vi.restoreAllMocks();
   });
 
@@ -1028,5 +1032,38 @@ describe('useRemoteNodeSession', () => {
       gitUrl: 'https://github.com/org/repo.git',
       branch: 'main',
     });
+  });
+
+  it('switches to a cached thread synchronously with zero loading flash', async () => {
+    mockRemoteNodeListThreads.mockResolvedValue({
+      summaries: [
+        makeSummary({ id: 'th-1', title: 'First Thread' }),
+        makeSummary({ id: 'th-2', title: 'Second Thread' }),
+      ],
+      liveRuns: [],
+    });
+    mockRemoteNodeLoadThread.mockImplementation(async (_nodeId: string, threadId: string) =>
+      makeThreadDetail({ id: threadId, title: `Loaded ${threadId}` })
+    );
+
+    const { result } = renderHook(() =>
+      useRemoteNodeSession('node-1', { workspaceId: 'ws-1', threadId: 'th-1' })
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+
+    await act(async () => {
+      await result.current.selectThread('th-2');
+    });
+    expect(result.current.activeThread?.id).toBe('th-2');
+
+    // Switch back to th-1 (already cached): activeThread updates synchronously, threadLoading stays false
+    act(() => {
+      void result.current.selectThread('th-1');
+    });
+    expect(result.current.activeThread?.id).toBe('th-1');
+    expect(result.current.threadLoading).toBe(false);
   });
 });

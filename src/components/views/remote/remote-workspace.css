@@ -2874,3 +2874,212 @@ html[data-motion='reduce'] .remote-ws__icon--spin {
     animation: none;
   }
 }
+
+/* ── Inline Remote Thread View (Unified Thread Stage) ── */
+.inline-remote-view {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--glass-island-bg, var(--pane));
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.inline-remote-view button {
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: inherit;
+}
+
+.inline-remote-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--glass-header-bg, transparent);
+  flex: none;
+  min-width: 0;
+}
+
+.inline-remote-header__lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.inline-remote-header__title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.inline-remote-header__title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-md);
+  max-width: 320px;
+  padding: 0 8px;
+  border-radius: var(--control-radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-body, 13.5px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.inline-remote-header__title-btn:hover {
+  background: var(--control-fill);
+  border-color: var(--vl-stroke, var(--separator));
+}
+
+.inline-remote-header__title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.inline-remote-header__title-edit-icon {
+  flex: none;
+  opacity: 0;
+  color: var(--text-secondary);
+  transition: opacity 120ms ease;
+}
+
+.inline-remote-header__title-btn:hover .inline-remote-header__title-edit-icon,
+.inline-remote-header__title-btn:focus-visible .inline-remote-header__title-edit-icon {
+  opacity: 1;
+}
+
+.inline-remote-header__title-input {
+  height: var(--vl-control-md);
+  min-width: 180px;
+  max-width: 320px;
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--accent);
+  background: var(--control-fill);
+  color: var(--text-primary);
+  font-size: var(--text-body, 13.5px);
+  font-weight: var(--weight-medium, 500);
+  outline: none;
+}
+
+.inline-remote-header__breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-caption, 12px);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.inline-remote-header__host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-row);
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--shell-seam, var(--separator));
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 12px);
+  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.inline-remote-header__host-sep {
+  color: var(--text-faint, var(--text-secondary));
+  opacity: 0.6;
+}
+
+.inline-remote-header__host-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono, monospace);
+  color: var(--text-primary);
+}
+
+.inline-remote-header__sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: var(--weight-medium, 500);
+}
+
+.inline-remote-header__sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius);
+  background: var(--status-running);
+  flex: none;
+}
+
+.inline-remote-header__sync[data-sync-state='syncing'] .inline-remote-header__sync-dot {
+  background: var(--accent);
+}
+
+.inline-remote-header__sync[data-sync-state='offline'] {
+  color: var(--warning-text);
+}
+
+.inline-remote-header__sync[data-sync-state='offline'] .inline-remote-header__sync-dot {
+  background: var(--warning-text);
+}
+
+.inline-remote-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.inline-remote-view__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inline-remote-reconnect {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  gap: 10px;
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .inline-remote-header {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
+  .inline-remote-header__breadcrumb {
+    display: none;
+  }
+}

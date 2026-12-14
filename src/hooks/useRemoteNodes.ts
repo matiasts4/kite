@@ -15,6 +15,7 @@ export type RemoteNodeBusyAction =
   | 'remove'
   | 'sync'
   | 'autoConnect'
+  | 'policy'
   | null;
 
 export interface UseRemoteNodesResult {
@@ -30,6 +31,7 @@ export interface UseRemoteNodesResult {
   disconnect: (nodeId: string) => Promise<RemoteNodeInfo | null>;
   remove: (nodeId: string) => Promise<void>;
   setAutoConnect: (nodeId: string, enabled: boolean) => Promise<RemoteNodeInfo | null>;
+  setPolicy: (nodeId: string, allowAutomations: boolean) => Promise<RemoteNodeInfo | null>;
   syncConfig: (
     nodeId: string,
     direction: RemoteConfigSyncDirection,
@@ -331,6 +333,32 @@ export function useRemoteNodes(): UseRemoteNodesResult {
     [commitNodes, setBusy]
   );
 
+  const setPolicy = useCallback(
+    async (nodeId: string, allowAutomations: boolean): Promise<RemoteNodeInfo | null> => {
+      if (busyNodeIdRef.current) return null;
+      const setPolicyFn = getOptionalRemoteFn('setRemoteNodePolicy');
+      if (!setPolicyFn) return null;
+
+      setBusy(nodeId, 'policy');
+      if (mountedRef.current) setError(null);
+
+      try {
+        const updated = await setPolicyFn(nodeId, allowAutomations);
+        commitNodes(upsertRemoteNode(nodesRef.current, updated), true);
+        return updated;
+      } catch (err) {
+        console.warn('[useRemoteNodes] Failed to update remote node policy:', err);
+        if (mountedRef.current) {
+          setError(extractErrorMessage(err, 'Could not update automation policy.'));
+        }
+        return null;
+      } finally {
+        setBusy(null, null);
+      }
+    },
+    [commitNodes, setBusy]
+  );
+
   const remove = useCallback(
     async (nodeId: string): Promise<void> => {
       if (busyNodeIdRef.current) return;
@@ -434,6 +462,7 @@ export function useRemoteNodes(): UseRemoteNodesResult {
     disconnect,
     remove,
     setAutoConnect,
+    setPolicy,
     syncConfig,
   };
 }

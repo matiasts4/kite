@@ -829,7 +829,27 @@ pub(crate) fn dispatch_routine_to_remote_node(
     routine_id: &str,
     routine: &Value,
 ) -> Result<Value, String> {
+    check_routine_node_automations_allowed(Some(node_id)).map_err(|e| e.message)?;
     dispatch_routine_to_remote_node_with(node_id, routine_id, routine, call_remote_node_rpc)
+}
+
+fn check_routine_automations_enabled() -> RoutineResult<()> {
+    if crate::remote::is_automations_disabled() {
+        return Err(RoutineCommandError::new(
+            "automations_disabled",
+            "Background routines are disabled on this host (on-demand mode).",
+        ));
+    }
+    Ok(())
+}
+
+fn check_routine_node_automations_allowed(node_id: Option<&str>) -> RoutineResult<()> {
+    if let Some(nid) = normalize_routine_node_id_str(node_id) {
+        if let Err(err) = crate::remote::check_node_automations_allowed(&nid) {
+            return Err(RoutineCommandError::new("node_automations_disabled", &err));
+        }
+    }
+    Ok(())
 }
 
 fn validate_routine_mode(value: Option<&Value>) -> RoutineResult<Option<String>> {
@@ -4859,6 +4879,8 @@ fn execute_routine_record_with_meta(
     retry_attempt: i64,
 ) -> RoutineResult<(String, String)> {
     ensure_not_estopped_with(crate::estop::is_estop_active())?;
+    check_routine_automations_enabled()?;
+    check_routine_node_automations_allowed(effective_routine_node_id(routine).as_deref())?;
     let mode = effective_routine_mode(routine);
     let base_prompt = routine
         .get("prompt")
@@ -5956,6 +5978,7 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
     let sensitive_approval_policy =
         validate_sensitive_approval_policy(draft.get("sensitiveApprovalPolicy"))?;
     let node_id = validate_routine_node_id(draft.get("nodeId").or_else(|| draft.get("node_id")))?;
+    check_routine_node_automations_allowed(node_id.as_deref())?;
     let budget_policy = validate_unattended_budget_policy(
         draft.get("budgetPolicy").or_else(|| draft.get("budget_policy")),
     )?;
@@ -6260,6 +6283,9 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         if effective_next_mode == "script_only" && !has_next_script_cmd {
             return Err(invalid("script_only routine requires scriptCommand."));
         }
+        if let Some(Some(ref nid)) = next_node_id {
+            check_routine_node_automations_allowed(Some(nid))?;
+        }
         let record = &mut list[index];
         record["name"] = json!(name);
         record["prompt"] = json!(prompt);
@@ -6411,6 +6437,7 @@ fn run_routine_now_with_estop(
     estop_active: bool,
 ) -> RoutineResult<Value> {
     ensure_not_estopped_with(estop_active)?;
+    check_routine_automations_enabled()?;
     let req = body(&request).ok_or_else(|| invalid("Routine request is required."))?;
     let agent_id = request_uuid(req, "agentId")?;
     let routine_id = request_uuid(req, "routineId")?;
@@ -6481,6 +6508,10 @@ pub fn set_routine_enabled(request: Option<Value>) -> RoutineResult<Value> {
             .position(|record| is_routine(record, &agent_id, &routine_id))
             .ok_or_else(not_found)?;
         let now = now_ms();
+        if enabled {
+            let existing_node = effective_routine_node_id(&list[index]);
+            check_routine_node_automations_allowed(existing_node.as_deref())?;
+        }
         let record = &mut list[index];
         record["enabled"] = json!(enabled);
         if enabled {
@@ -6648,7 +6679,7 @@ where
 }
 
 fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> usize {
-    if estop_active {
+    if estop_active || crate::remote::is_automations_disabled() {
         return 0;
     }
     let (due, expired, missed_skipped, mutated): (
@@ -6786,6 +6817,9 @@ fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> usize {
 }
 
 pub fn tick_due_routines_at(now: i64) -> usize {
+    if crate::remote::is_automations_disabled() {
+        return 0;
+    }
     let triggered = tick_due_routines_at_with_estop(now, crate::estop::is_estop_active());
     let _ = crate::background_tasks::evaluate_due_reminders(Some(now));
     triggered
@@ -10664,5 +10698,200 @@ mod tests {
             });
         }
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    struct RestoreAutomationsDisabled;
+    impl Drop for RestoreAutomationsDisabled {
+        fn drop(&mut self) {
+            crate::remote::set_automations_disabled(false);
+        }
+    }
+
+    #[test]
+    fn on_demand_automations_kill_switch_blocks_tick_and_run_routine_now() {
+        let _restore = RestoreAutomationsDisabled;
+        let aid = format!("a-kill-{}", Uuid::new_v4());
+        let rid = format!("r-kill-{}", Uuid::new_v4());
+        let now = now_ms();
+        let due_routine = json!({
+            "id": rid,
+            "agentId": aid,
+            "name": "Local Kill-Switch Routine",
+            "prompt": "Check local status",
+            "cadence": { "kind": "interval", "seconds": 60 },
+            "enabled": true,
+            "nextRunAtUnixMs": now - 1000,
+        });
+        {
+            let mut list = routines().lock().unwrap();
+            list.push(due_routine);
+        }
+
+        crate::remote::set_automations_disabled(true);
+        assert_eq!(tick_due_routines_at_with_estop(now, false), 0);
+        assert_eq!(tick_due_routines_at(now), 0);
+
+        let rev = agent_revision(&routines().lock().unwrap(), &aid);
+        let err = run_routine_now(Some(json!({
+            "agentId": aid,
+            "routineId": rid,
+            "expectedRevision": rev,
+            "requestId": Uuid::new_v4().to_string(),
+        })))
+        .expect_err("run_routine_now must fail closed when automations are disabled");
+        assert_eq!(err.code, "automations_disabled");
+
+        crate::remote::set_automations_disabled(false);
+        // When re-enabled, local routine is no longer blocked by automations_disabled.
+        let local_res = check_routine_automations_enabled();
+        assert!(local_res.is_ok());
+
+        {
+            let mut list = routines().lock().unwrap();
+            list.retain(|r| r.get("id").and_then(Value::as_str) != Some(rid.as_str()));
+        }
+    }
+
+    #[test]
+    fn remote_node_automations_policy_blocks_create_update_enable_and_run_but_allows_clear_or_disable() {
+        let aid = Uuid::new_v4().to_string();
+        {
+            let mut roster = agents().lock().unwrap();
+            roster.push(crate::persist::AgentProfile {
+                id: aid.clone(),
+                name: "Policy Test Agent".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: String::new(),
+                brief: String::new(),
+                avatar: None,
+                created_at_unix_ms: now_ms(),
+                pinned: false,
+                order: 0,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: None,
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: Vec::new(),
+                place_display_names: Vec::new(),
+                disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
+                default_node_id: None,
+            });
+        }
+
+        let rev = agent_revision(&routines().lock().unwrap(), &aid);
+        let create_err = create_routine(Some(json!({
+            "agentId": aid,
+            "expectedRevision": rev,
+            "draft": {
+                "name": "Blocked Remote Routine",
+                "prompt": "Should fail closed",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "nodeId": "unknown-disabled-vps-node"
+            }
+        })))
+        .expect_err("creating routine targeting unknown/disabled node must fail closed");
+        assert_eq!(create_err.code, "node_automations_disabled");
+
+        // Local routine (nodeId: None) succeeds.
+        let snap = create_routine(Some(json!({
+            "agentId": aid,
+            "expectedRevision": rev,
+            "draft": {
+                "name": "Local Safe Routine",
+                "prompt": "Runs locally",
+                "cadence": { "kind": "interval", "seconds": 900 }
+            }
+        })))
+        .expect("local routine without nodeId must succeed");
+        let created_id = snap["routines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["agentId"] == aid && r["name"] == "Local Safe Routine")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rev2 = agent_revision(&routines().lock().unwrap(), &aid);
+
+        // Updating to a disabled remote node fails closed.
+        let update_err = update_routine(Some(json!({
+            "agentId": aid,
+            "routineId": created_id,
+            "expectedRevision": rev2,
+            "update": {
+                "name": "Local Safe Routine",
+                "prompt": "Runs locally",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "nodeId": "unknown-disabled-vps-node"
+            }
+        })))
+        .expect_err("updating routine to disabled remote node must fail closed");
+        assert_eq!(update_err.code, "node_automations_disabled");
+
+        // Simulate an existing routine with a now-disabled remote nodeId.
+        {
+            let mut list = routines().lock().unwrap();
+            if let Some(rec) = list.iter_mut().find(|r| r["id"] == created_id) {
+                rec["nodeId"] = json!("unknown-disabled-vps-node");
+                rec["enabled"] = json!(false);
+            }
+        }
+        let rev3 = agent_revision(&routines().lock().unwrap(), &aid);
+
+        // Enabling it fails closed.
+        let enable_err = set_routine_enabled(Some(json!({
+            "agentId": aid,
+            "routineId": created_id,
+            "expectedRevision": rev3,
+            "enabled": true
+        })))
+        .expect_err("enabling routine on disabled remote node must fail closed");
+        assert_eq!(enable_err.code, "node_automations_disabled");
+
+        // Disabling it succeeds even with old disabled nodeId.
+        set_routine_enabled(Some(json!({
+            "agentId": aid,
+            "routineId": created_id,
+            "expectedRevision": rev3,
+            "enabled": false
+        })))
+        .expect("disabling routine with old disabled nodeId must succeed");
+
+        // Running it now fails closed.
+        let rev4 = agent_revision(&routines().lock().unwrap(), &aid);
+        let run_err = run_routine_now(Some(json!({
+            "agentId": aid,
+            "routineId": created_id,
+            "expectedRevision": rev4,
+            "requestId": Uuid::new_v4().to_string()
+        })))
+        .expect_err("running routine on disabled remote node must fail closed");
+        assert_eq!(run_err.code, "node_automations_disabled");
+
+        // Clearing nodeId back to None (local) succeeds.
+        update_routine(Some(json!({
+            "agentId": aid,
+            "routineId": created_id,
+            "expectedRevision": rev4,
+            "update": {
+                "name": "Local Safe Routine",
+                "prompt": "Runs locally",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "nodeId": Value::Null
+            }
+        })))
+        .expect("clearing nodeId back to None must succeed");
+
+        {
+            let mut list = routines().lock().unwrap();
+            list.retain(|r| r.get("id").and_then(Value::as_str) != Some(created_id.as_str()));
+            let mut roster = agents().lock().unwrap();
+            roster.retain(|a| a.id != aid);
+        }
     }
 }

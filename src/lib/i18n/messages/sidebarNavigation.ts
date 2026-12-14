@@ -96,6 +96,16 @@ export const sidebarNavigationMessages = defineMessages({
     remoteSidebarToggleSectionAria: 'Toggle Remote Nodes section',
     remoteSidebarOpenWorkspaceAria: 'Open {name} on {node}',
 
+    // Unified remote threads & host filter
+    hostFilterAria: 'Filter threads by host',
+    hostFilterAll: 'All',
+    hostFilterLocal: 'Local',
+    hostFilterRemote: 'Remote',
+    openNodeOps: 'Open Node Ops',
+    vpsHostBadge: 'VPS',
+    remoteWorkspaceThreadsAria: '{name} remote threads',
+    newRemoteThreadInWorkspace: 'New remote thread in {name}',
+
     // UpdatePill
     updateErrorTitle: 'Update error: {message} · Click to retry',
     updateErrorDefaultMessage: 'Error',
@@ -479,6 +489,16 @@ export const sidebarNavigationMessages = defineMessages({
     remoteSidebarLoadFailed: 'No se pudieron cargar los hilos remotos',
     remoteSidebarToggleSectionAria: 'Alternar sección de Nodos remotos',
     remoteSidebarOpenWorkspaceAria: 'Abrir {name} en {node}',
+
+    // Unified remote threads & host filter
+    hostFilterAria: 'Filtrar hilos por host',
+    hostFilterAll: 'Todos',
+    hostFilterLocal: 'Local',
+    hostFilterRemote: 'VPS',
+    openNodeOps: 'Abrir operaciones del nodo',
+    vpsHostBadge: 'VPS',
+    remoteWorkspaceThreadsAria: 'Hilos remotos de {name}',
+    newRemoteThreadInWorkspace: 'Nuevo hilo remoto en {name}',
 
     // UpdatePill
     updateErrorTitle: 'Error al actualizar: {message} · Haz clic para reintentar',

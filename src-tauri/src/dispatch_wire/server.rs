@@ -2513,6 +2513,11 @@ fn execute_agent_command_inner(
             let Some(aid) = agent_id.as_deref().or(perms.agent_id.as_deref()) else {
                 return agent_error_envelope(id, "Routine create requires an agentId (or KITE_AGENT_ID).");
             };
+            if let Some(nid) = node_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Err(err) = crate::remote::check_node_automations_allowed(nid) {
+                    return agent_error_envelope(id, format!("node_automations_disabled: {err}"));
+                }
+            }
             let snapshot = crate::routines::list_routines(None);
             let rev = resolve_routine_revision(&snapshot, aid);
             let req = json!({

@@ -8,14 +8,28 @@ export const CLOSE_REMOTE_WORKSPACE_EVENT = 'kite:close-remote-workspace';
 
 export type RemoteWorkspaceTab = 'overview' | 'thread' | 'approvals' | 'changes' | 'terminal';
 
+export type RemoteWorkspaceViewMode = 'inline-thread' | 'node-ops';
+
 export interface OpenRemoteWorkspaceDetail {
   nodeId: string;
   workspaceId?: string;
   threadId?: string;
   tab?: RemoteWorkspaceTab;
+  mode?: RemoteWorkspaceViewMode;
 }
 
 const REMOTE_WORKSPACE_HINT_KEY = 'kite.remoteWorkspaceNavHint.v1';
+
+/**
+ * Resolves the effective view mode for a remote workspace navigation payload.
+ */
+export function resolveRemoteWorkspaceMode(
+  detail: OpenRemoteWorkspaceDetail
+): RemoteWorkspaceViewMode {
+  if (detail.mode) return detail.mode;
+  if (detail.tab && detail.tab !== 'thread') return 'node-ops';
+  return detail.threadId ? 'inline-thread' : 'node-ops';
+}
 
 /**
  * Opens the full-stage Remote Node Workspace view focused on the given node and optional target.
@@ -31,6 +45,22 @@ export function openRemoteWorkspace(detail: OpenRemoteWorkspaceDetail): void {
       new CustomEvent<OpenRemoteWorkspaceDetail>(OPEN_REMOTE_WORKSPACE_EVENT, { detail })
     );
   }
+}
+
+/**
+ * Opens a remote thread directly inside the main inline thread stage.
+ */
+export function openRemoteThread(detail: {
+  nodeId: string;
+  workspaceId?: string;
+  threadId: string;
+  tab?: RemoteWorkspaceTab;
+}): void {
+  openRemoteWorkspace({
+    ...detail,
+    mode: 'inline-thread',
+    tab: detail.tab ?? 'thread',
+  });
 }
 
 /**

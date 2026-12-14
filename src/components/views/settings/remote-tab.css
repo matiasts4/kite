@@ -382,6 +382,21 @@
   gap: var(--space-3, 12px);
 }
 
+.remote-tab__nodes-policy-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  width: 100%;
+  padding-top: var(--space-2, 8px);
+  border-top: 1px solid var(--separator);
+}
+
+.remote-tab__nodes-policy-locked {
+  color: var(--warning-text);
+  font-weight: var(--weight-medium, 500);
+}
+
 .remote-tab__nodes-autoconnect-copy {
   display: flex;
   flex-direction: column;

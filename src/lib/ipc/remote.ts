@@ -140,6 +140,7 @@ export interface HostProfile {
   hostName: string;
   appVersion: string;
   detectedAtUnixMs: number;
+  automationsEnabled?: boolean;
 }
 
 export interface PortCompatibilityReport {
@@ -270,6 +271,7 @@ export interface RemoteNodeInfo {
   estopPending?: boolean;
   hostProfile?: HostProfile | null;
   pendingOutboxCount?: number;
+  allowAutomations?: boolean;
 }
 
 export type RemoteConfigSyncDirection = 'push' | 'pull' | 'merge';
@@ -355,6 +357,7 @@ export interface RemoteNodeBootstrapResult {
   liveRuns: Array<{ threadId?: string; title?: string; status?: string }>;
   hostProfile?: HostProfile | null;
   pendingOutboxCount?: number;
+  allowAutomations?: boolean;
 }
 
 export interface AddRemoteNodeInput {
@@ -586,6 +589,7 @@ export interface RemoteWorkspaceInfo {
   path?: string;
   branch?: string;
   defaultBranch?: string;
+  gitRemote?: string | null;
 }
 
 export interface RemoteAgentInfo {
@@ -1205,6 +1209,19 @@ export async function setRemoteNodeAutoConnect(
   return invokeFlatCommand<RemoteNodeInfo>('remote_node_set_auto_connect', {
     nodeId: requireNonEmptyNodeId(nodeId, 'setRemoteNodeAutoConnect'),
     autoConnect,
+  });
+}
+
+/**
+ * Updates whether a remote node is permitted to run unattended background automations.
+ */
+export async function setRemoteNodePolicy(
+  nodeId: string,
+  allowAutomations: boolean
+): Promise<RemoteNodeInfo> {
+  return invokeFlatCommand<RemoteNodeInfo>('remote_node_set_policy', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'setRemoteNodePolicy'),
+    allowAutomations,
   });
 }
 

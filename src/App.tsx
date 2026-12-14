@@ -12,8 +12,11 @@ import {
 import {
   CLOSE_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_WORKSPACE_EVENT,
+  openRemoteThread,
+  resolveRemoteWorkspaceMode,
   type OpenRemoteWorkspaceDetail,
 } from './lib/remoteNodeNav';
+import { buildRemoteThreadKey } from './lib/remote/workspaceMatcher';
 import { OPEN_WORKSPACE_STAGE_EVENT } from './lib/stages/stageRegistry';
 import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
@@ -491,7 +494,12 @@ export const App: React.FC = () => {
     const handleOpenRemoteWorkspace = (event: Event) => {
       const detail = (event as CustomEvent<OpenRemoteWorkspaceDetail | undefined>).detail;
       if (!detail?.nodeId) return;
+      const resolvedMode = resolveRemoteWorkspaceMode(detail);
       setRemoteWorkspaceTarget(detail);
+      if (resolvedMode === 'inline-thread') {
+        setWorkMode('chat');
+        setThreadSurface('thread');
+      }
       setSettingsOpen(false);
       setRoutinesOpen(false);
       setCampaignsOpen(false);
@@ -1750,6 +1758,24 @@ export const App: React.FC = () => {
   const handleCloseRemoteWorkspace = useCallback(() => {
     setRemoteWorkspaceTarget(null);
   }, []);
+
+  const remoteWorkspaceMode = remoteWorkspaceTarget
+    ? resolveRemoteWorkspaceMode(remoteWorkspaceTarget)
+    : null;
+  const selectedRemoteThreadKey =
+    remoteWorkspaceTarget?.nodeId &&
+    remoteWorkspaceTarget.threadId &&
+    remoteWorkspaceMode === 'inline-thread'
+      ? buildRemoteThreadKey(remoteWorkspaceTarget.nodeId, remoteWorkspaceTarget.threadId)
+      : null;
+
+  const handleSelectRemoteThread = useCallback(
+    (detail: { nodeId: string; workspaceId?: string; threadId: string }) => {
+      closeWorkspaceStage();
+      openRemoteThread(detail);
+    },
+    [closeWorkspaceStage]
+  );
   const handleOpenArchivedChats = useCallback(() => setIsArchivedChatsOpen(true), []);
   const handleConnectSsh = useCallback(() => setIsSshModalOpen(true), []);
   const handleCloseRightDock = useCallback(() => setRightDockVisible(false), []);
@@ -2463,6 +2489,8 @@ export const App: React.FC = () => {
               closeWorkspaceStage();
               handleSelectThread(id);
             }}
+            selectedRemoteThreadKey={selectedRemoteThreadKey}
+            onSelectRemoteThread={handleSelectRemoteThread}
             accountName={accountName}
             accountTier={accountTier}
             accountTierPaid={accountTierPaid}
@@ -2555,7 +2583,7 @@ export const App: React.FC = () => {
               routinesOpen ||
               campaignsOpen ||
               marketplaceOpen ||
-              Boolean(remoteWorkspaceTarget?.nodeId)
+              remoteWorkspaceMode === 'node-ops'
             }
             rightDockOpen={rightDockVisible}
             onToggleRightDock={() => setRightDockVisible((prev) => !prev)}

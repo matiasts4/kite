@@ -36,6 +36,13 @@ pub struct HostProfile {
     pub app_version: String,
     /// Unix timestamp in milliseconds when the profile was sampled.
     pub detected_at_unix_ms: i64,
+    /// Whether background automations (routines/campaigns) are enabled on this host.
+    #[serde(default = "default_true")]
+    pub automations_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for HostProfile {
@@ -52,6 +59,7 @@ impl Default for HostProfile {
             host_name: String::new(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             detected_at_unix_ms: 0,
+            automations_enabled: true,
         }
     }
 }
@@ -166,6 +174,7 @@ pub fn detect_local_host_profile() -> HostProfile {
     );
     profile.host_name = crate::remote::auth::host_name();
     profile.detected_at_unix_ms = crate::remote::auth::now_unix_ms();
+    profile.automations_enabled = !crate::remote::is_automations_disabled();
     profile
 }
 
@@ -194,6 +203,7 @@ fn probe_base_host_profile() -> HostProfile {
         host_name: crate::remote::auth::host_name(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         detected_at_unix_ms: crate::remote::auth::now_unix_ms(),
+        automations_enabled: !crate::remote::is_automations_disabled(),
     }
 }
 
@@ -841,6 +851,7 @@ mod tests {
             host_name: format!("{os}-host"),
             app_version: "0.1.132".to_string(),
             detected_at_unix_ms: 1_700_000_000_000,
+            automations_enabled: true,
         }
     }
 

@@ -3929,4 +3929,71 @@ fn thread_transfer_pull_back_and_remote_launch_wire_validation_and_tool_meta() {
         .contains("not found"));
 }
 
+struct RestoreDispatchWireAutomationsDisabled;
+impl Drop for RestoreDispatchWireAutomationsDisabled {
+    fn drop(&mut self) {
+        crate::remote::set_automations_disabled(false);
+    }
+}
+
+#[test]
+fn routine_create_and_run_reject_disabled_remote_node_and_on_demand_kill_switch_while_thread_host_remains_allowed() {
+    let _restore = RestoreDispatchWireAutomationsDisabled;
+
+    let routine_create_denied = execute_argv_envelope(&json!({
+        "id": "rt-create-disabled-node",
+        "argv": [
+            "kite", "agent", "routine", "create",
+            "--agent-id", "agent-wire-test",
+            "--name", "Remote Sweep",
+            "--prompt", "Check status",
+            "--every", "300",
+            "--node-id", "unknown-disabled-vps-node"
+        ]
+    }));
+    assert_eq!(routine_create_denied["exit"], json!(1));
+    assert!(
+        routine_create_denied["textOut"]
+            .as_str()
+            .unwrap_or("")
+            .contains("node_automations_disabled"),
+        "expected node_automations_disabled, got: {}",
+        routine_create_denied["textOut"]
+    );
+
+    crate::remote::set_automations_disabled(true);
+    let routine_run_denied = execute_argv_envelope(&json!({
+        "id": "rt-run-kill-switch",
+        "argv": [
+            "kite", "agent", "routine", "run",
+            "--agent-id", "11111111-1111-1111-1111-111111111111",
+            "--routine-id", "22222222-2222-2222-2222-222222222222"
+        ]
+    }));
+    assert_eq!(routine_run_denied["exit"], json!(1));
+    assert!(
+        routine_run_denied["textOut"]
+            .as_str()
+            .unwrap_or("")
+            .contains("automations_disabled"),
+        "expected automations_disabled, got: {}",
+        routine_run_denied["textOut"]
+    );
+
+    // On-demand thread launch with --host is NOT blocked by automations_disabled.
+    let launch_host = execute_argv_envelope(&json!({
+        "id": "th-launch-allowed-under-ondemand",
+        "argv": ["kite", "agent", "thread", "launch", "--prompt", "Interactive task", "--host", "missing-node"]
+    }));
+    assert_eq!(launch_host["exit"], json!(1));
+    assert!(
+        launch_host["textOut"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not found"),
+        "thread launch --host should reach host resolution, not automations_disabled: {}",
+        launch_host["textOut"]
+    );
+}
+
 

@@ -2634,3 +2634,67 @@ fn s6_campaign_budget_and_circuit_breaker_pauses_campaign() {
 
     let _ = fs::remove_dir_all(&temp);
 }
+
+struct RestoreCampaignAutomationsDisabled;
+impl Drop for RestoreCampaignAutomationsDisabled {
+    fn drop(&mut self) {
+        crate::remote::set_automations_disabled(false);
+    }
+}
+
+#[test]
+fn on_demand_kill_switch_and_node_policy_gate_campaigns() {
+    let _restore = RestoreCampaignAutomationsDisabled;
+
+    // 1. Global kill-switch blocks start and resume.
+    crate::remote::set_automations_disabled(true);
+    let start_err = start_agent_campaign(Some(json!({ "campaignId": "camp-missing-1" })))
+        .expect_err("start_agent_campaign must fail closed when automations are disabled");
+    assert!(start_err.contains("Background campaigns are disabled on this host"));
+
+    let resume_err = resume_agent_campaign(Some(json!({ "campaignId": "camp-missing-1" })))
+        .expect_err("resume_agent_campaign must fail closed when automations are disabled");
+    assert!(resume_err.contains("Background campaigns are disabled on this host"));
+    crate::remote::set_automations_disabled(false);
+
+    // 2. Per-node policy blocks saving/starting/resuming a campaign targeting an unknown/disabled node.
+    let save_err = save_agent_campaign(Some(json!({
+        "name": "Blocked Remote Campaign",
+        "goal": "Should fail closed",
+        "agentId": "agent-evo-policy-test",
+        "nodeId": "unknown-disabled-vps-node"
+    })))
+    .expect_err("save_agent_campaign targeting disabled remote node must fail closed");
+    assert!(!save_err.is_empty());
+
+    // 3. Clearing nodeId back to local ("local" or null) is allowed, and start/resume on a persisted
+    // campaign whose nodeId is now disabled fails closed.
+    let saved_local = save_agent_campaign(Some(json!({
+        "name": "Local Campaign",
+        "goal": "Runs locally",
+        "agentId": "agent-evo-policy-test",
+        "nodeId": "local"
+    })))
+    .expect("clearing nodeId to local must succeed");
+    let cid = saved_local["campaign"]["id"].as_str().unwrap().to_string();
+
+    {
+        let conn = db_connection().lock().unwrap();
+        let mut camp = get_campaign_in_conn(&conn, &cid).unwrap().unwrap();
+        camp.node_id = Some("unknown-disabled-vps-node".to_string());
+        upsert_campaign_in_conn(&conn, &camp).unwrap();
+    }
+
+    let start_node_err = start_agent_campaign(Some(json!({ "campaignId": cid })))
+        .expect_err("start_agent_campaign on disabled remote node must fail closed");
+    assert!(!start_node_err.is_empty());
+
+    let resume_node_err = resume_agent_campaign(Some(json!({ "campaignId": cid })))
+        .expect_err("resume_agent_campaign on disabled remote node must fail closed");
+    assert!(!resume_node_err.is_empty());
+
+    {
+        let conn = db_connection().lock().unwrap();
+        let _ = delete_campaign_in_conn(&conn, &cid);
+    }
+}

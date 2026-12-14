@@ -353,8 +353,29 @@ fn enforce_device_scope(
     Ok(())
 }
 
+fn is_automation_execution_rpc(method: &str) -> bool {
+    matches!(
+        method,
+        "campaign.start"
+            | "campaign.resume"
+            | "campaign.create"
+            | "playbook.run"
+            | "agent.playbooks.run"
+            | "routine.run"
+            | "routine.create"
+            | "routine.update"
+            | "routine.toggle"
+    )
+}
+
 pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
     ctx.events.ensure_governance_event_bridge();
+    if crate::remote::is_automations_disabled() && is_automation_execution_rpc(method) {
+        return Err(RpcError::new(
+            "automations_disabled",
+            "Background routines and autonomous campaigns are disabled on this node (on-demand mode).",
+        ));
+    }
     let Some(spec) = find_rpc_method_spec(method) else {
         return Err(RpcError::new("method_not_found", format!("Unknown RPC method '{method}'.")));
     };
@@ -1167,6 +1188,46 @@ async fn handle_system_node_update(params: Value) -> Result<Value, RpcError> {
     .await?
 }
 
+pub(crate) fn sanitize_git_remote_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(scheme_idx) = trimmed.find("://") {
+        let scheme = &trimmed[..scheme_idx];
+        let rest = &trimmed[scheme_idx + 3..];
+        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        if let Some(at_idx) = authority.rfind('@') {
+            let userinfo = &authority[..at_idx];
+            let is_http =
+                scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+            if is_http || userinfo.contains(':') {
+                let host_and_path = &rest[at_idx + 1..];
+                return format!("{scheme}://{host_and_path}");
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn read_workspace_git_remote(dir: &std::path::Path) -> Option<String> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let output = crate::git::run_git(dir, &["config", "--get", "remote.origin.url"]).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let sanitized = sanitize_git_remote_url(&raw);
+    if sanitized.is_empty() {
+        None
+    } else {
+        Some(sanitized)
+    }
+}
+
 fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Value {
     let pending_approvals: Vec<Value> = {
         let items = crate::persist::threads().lock().unwrap_or_else(|e| e.into_inner());
@@ -1201,6 +1262,22 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
     }
 
     let host_profile = crate::remote::host_profile::detect_local_host_profile();
+    let workspaces: Vec<Value> = crate::persist::list_workspaces_snapshot()
+        .into_iter()
+        .map(|ws| {
+            let git_remote = crate::persist::workspace_path(&ws.id)
+                .map(std::path::PathBuf::from)
+                .and_then(|dir| read_workspace_git_remote(&dir));
+            let mut val = serde_json::to_value(&ws).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "gitRemote".to_string(),
+                    git_remote.map(Value::String).unwrap_or(Value::Null),
+                );
+            }
+            val
+        })
+        .collect();
 
     let mut payload = json!({
         "protocol": "kite-remote/v1",
@@ -1210,7 +1287,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
         "hostProfile": host_profile,
         "latestEventSeq": latest_event_seq,
         "candidateUrls": crate::remote::current_candidate_urls(),
-        "workspaces": crate::persist::list_workspaces_snapshot(),
+        "workspaces": workspaces,
         "agents": crate::persist::list_agents_snapshot(),
         "providerModels": Value::Object(provider_models),
         "liveRuns": live_runs,
@@ -2691,6 +2768,70 @@ fn build_thread_usage_receipt(thread_id: &str) -> Option<Value> {
     crate::remote::receipts::build_usage_receipt_json(&thread, None)
 }
 
+fn build_local_subagent_thread_telemetry(thread_id: &str) -> Option<Value> {
+    let thread = {
+        let items = crate::persist::threads()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        items
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+            .cloned()
+    }
+    .or_else(|| crate::persist::find_thread_direct(thread_id))?;
+
+    let items = thread
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let (step_count, latest_activity) = crate::chat::subagents::summarize_run_progress(items);
+    let recent_steps = crate::chat::subagents::summarize_recent_steps(items, 5);
+    let provider = thread
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let model = thread
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let status = thread
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("idle");
+    let started_at = thread
+        .get("createdAtUnixMs")
+        .and_then(Value::as_i64);
+    let updated_at = thread
+        .get("updatedAtUnixMs")
+        .and_then(Value::as_i64);
+
+    let mut telemetry = json!({
+        "threadId": thread_id,
+        "status": status,
+        "stepCount": step_count,
+        "recentSteps": recent_steps,
+    });
+    if let Some(p) = provider {
+        telemetry["provider"] = json!(p);
+    }
+    if let Some(m) = model {
+        telemetry["model"] = json!(m);
+    }
+    if let Some(la) = latest_activity {
+        telemetry["latestActivity"] = json!(la);
+    }
+    if let Some(s) = started_at {
+        telemetry["startedAtUnixMs"] = json!(s);
+    }
+    if let Some(u) = updated_at {
+        telemetry["updatedAtUnixMs"] = json!(u);
+    }
+    Some(telemetry)
+}
+
 fn aggregate_usage_receipts(receipts: &[&Value], primary_tid: &str) -> Option<Value> {
     if receipts.is_empty() {
         return None;
@@ -2747,18 +2888,19 @@ async fn wait_for_local_subagent_threads(
                 .map(|tid| {
                     let (settled, state, text) = inspect_local_subagent_thread_state(&tid);
                     let receipt = build_thread_usage_receipt(&tid);
-                    (tid, settled, state, text, receipt)
+                    let telemetry = build_local_subagent_thread_telemetry(&tid);
+                    (tid, settled, state, text, receipt, telemetry)
                 })
                 .collect::<Vec<_>>()
         })
         .await?;
 
-        let all_settled = states.iter().all(|(_, settled, _, _, _)| *settled);
+        let all_settled = states.iter().all(|(_, settled, _, _, _, _)| *settled);
         let timed_out = !all_settled && tokio::time::Instant::now() >= deadline;
         if all_settled || timed_out {
             let results: Vec<Value> = states
                 .iter()
-                .map(|(tid, settled, state, text, receipt)| {
+                .map(|(tid, settled, state, text, receipt, telemetry)| {
                     let mut entry = json!({
                         "threadId": tid,
                         "settled": settled,
@@ -2768,26 +2910,29 @@ async fn wait_for_local_subagent_threads(
                     if let Some(rcpt) = receipt {
                         entry["receipt"] = rcpt.clone();
                     }
+                    if let Some(tel) = telemetry {
+                        entry["telemetry"] = tel.clone();
+                    }
                     entry
                 })
                 .collect();
-            let first_tid = states.first().map(|(t, _, _, _, _)| t.as_str()).unwrap_or("");
+            let first_tid = states.first().map(|(t, _, _, _, _, _)| t.as_str()).unwrap_or("");
             let first_state = states
                 .first()
-                .map(|(_, _, s, _, _)| s.as_str())
+                .map(|(_, _, s, _, _, _)| s.as_str())
                 .unwrap_or("unknown");
             let combined_text = if states.len() == 1 {
                 states[0].3.clone()
             } else {
                 states
                     .iter()
-                    .map(|(tid, _, state, text, _)| format!("[thread:{tid} | {state}]\n{text}"))
+                    .map(|(tid, _, state, text, _, _)| format!("[thread:{tid} | {state}]\n{text}"))
                     .collect::<Vec<_>>()
                     .join("\n\n")
             };
             let item_receipts: Vec<&Value> = states
                 .iter()
-                .filter_map(|(_, _, _, _, r)| r.as_ref())
+                .filter_map(|(_, _, _, _, r, _)| r.as_ref())
                 .collect();
             let mut out = json!({
                 "ok": true,
@@ -2800,6 +2945,11 @@ async fn wait_for_local_subagent_threads(
             });
             if let Some(top_receipt) = aggregate_usage_receipts(&item_receipts, first_tid) {
                 out["receipt"] = top_receipt;
+            }
+            if states.len() == 1 {
+                if let Some(tel) = states[0].5.as_ref() {
+                    out["telemetry"] = tel.clone();
+                }
             }
             return Ok(out);
         }
@@ -2960,14 +3110,23 @@ async fn handle_subagent_run(params: Value) -> Result<Value, RpcError> {
         if let Some(rcpt) = wait_res.get("receipt").cloned() {
             out["receipt"] = rcpt;
         }
+        if let Some(tel) = wait_res.get("telemetry").cloned() {
+            out["telemetry"] = tel;
+        }
         return Ok(out);
     }
 
     let primary_tid_c = primary_tid.clone();
-    let usage_receipt = if primary_tid_c.is_empty() {
-        None
+    let (usage_receipt, telemetry) = if primary_tid_c.is_empty() {
+        (None, None)
     } else {
-        blocking(move || build_thread_usage_receipt(&primary_tid_c)).await?
+        blocking(move || {
+            (
+                build_thread_usage_receipt(&primary_tid_c),
+                build_local_subagent_thread_telemetry(&primary_tid_c),
+            )
+        })
+        .await?
     };
 
     let mut out = json!({
@@ -2983,6 +3142,9 @@ async fn handle_subagent_run(params: Value) -> Result<Value, RpcError> {
     });
     if let Some(rcpt) = usage_receipt {
         out["receipt"] = rcpt;
+    }
+    if let Some(tel) = telemetry {
+        out["telemetry"] = tel;
     }
     Ok(out)
 }

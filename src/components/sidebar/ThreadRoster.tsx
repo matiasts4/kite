@@ -10,6 +10,8 @@ import {
   MoreHorizontal,
   RotateCcw,
   Rows2,
+  Server,
+  ShieldAlert,
   Waypoints,
 } from 'lucide-react';
 import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
@@ -95,6 +97,22 @@ import {
   useThreadReorderDrag,
   ThreadDragGhost,
 } from './useThreadReorderDrag';
+import { useRemoteNodes } from '../../hooks/useRemoteNodes';
+import {
+  remoteNodeStore,
+  useAllRemoteThreads,
+  type RemoteNodeCacheEntry,
+} from '../../lib/remote/remoteNodeStore';
+import {
+  buildRemoteThreadKey,
+  matchRemoteWorkspaceToLocal,
+} from '../../lib/remote/workspaceMatcher';
+import { openRemoteThread, openRemoteWorkspace } from '../../lib/remoteNodeNav';
+import type {
+  RemoteNodeInfo,
+  RemoteThreadSummary,
+  RemoteWorkspaceInfo,
+} from '../../lib/ipc/remote';
 import './sidebar-pro.css';
 import './sidebar-agents-band.css';
 import { useMessages } from '../../lib/i18n/react';
@@ -177,6 +195,26 @@ export interface ThreadRosterProps {
   onOpenCampaigns?: () => void;
   campaignsOpen?: boolean;
   campaignsReadyCount?: number;
+  selectedRemoteThreadKey?: string | null;
+  onSelectRemoteThread?: (detail: { nodeId: string; workspaceId?: string; threadId: string }) => void;
+}
+
+interface RemoteRosterEntry {
+  node: RemoteNodeInfo;
+  entry: RemoteNodeCacheEntry;
+  summary: RemoteThreadSummary;
+  remoteWorkspace?: RemoteWorkspaceInfo;
+  isRunning: boolean;
+  hasPendingApproval: boolean;
+}
+
+interface RemoteOnlyProjectBucket {
+  key: string;
+  node: RemoteNodeInfo;
+  remoteWorkspace?: RemoteWorkspaceInfo;
+  displayName: string;
+  hostOs: string | null;
+  threads: RemoteRosterEntry[];
 }
 
 function getStatusDotClass(status?: string, unread?: boolean): string {
@@ -283,6 +321,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   onOpenCampaigns: _onOpenCampaigns,
   campaignsOpen: _campaignsOpen = false,
   campaignsReadyCount: _campaignsReadyCount = 0,
+  selectedRemoteThreadKey = null,
+  onSelectRemoteThread,
 }) => {
   const { t, locale } = useMessages(sidebarNavigationMessages);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
@@ -356,6 +396,15 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     onStatusFilterChange?.(next);
     setFilterMenuOpen(false);
   };
+
+  const { nodes: remoteNodes } = useRemoteNodes();
+  const remoteNodeEntries = useAllRemoteThreads(remoteNodes);
+  const [hostFilter, setHostFilter] = useState<'all' | 'local' | 'remote'>('all');
+  const effectiveHostFilter: 'all' | 'local' | 'remote' =
+    remoteNodes.length > 0 ? hostFilter : 'all';
+  const [collapsedRemoteProjects, setCollapsedRemoteProjects] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const [expandedWorkspaces, setExpandedWorkspaces] = useState<Set<string>>(
     () => new Set(workspaces.map((w) => w.id))
@@ -579,6 +628,137 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       void moveWorkspaceAction(draggedId, toRawIndex, onMoveWorkspace);
     },
   });
+  const localCandidates = React.useMemo(
+    () =>
+      workspaces.map((ws) => ({
+        id: ws.id,
+        displayName: ws.displayName,
+        path: (ws as { path?: string | null }).path ?? ws.id,
+        gitRemote: (ws as { gitRemote?: string | null }).gitRemote ?? null,
+      })),
+    [workspaces],
+  );
+
+  const { remoteThreadsByLocalWorkspace, remoteOnlyProjects } = React.useMemo(() => {
+    const byLocal = new Map<string, RemoteRosterEntry[]>();
+    const remoteOnlyMap = new Map<string, RemoteOnlyProjectBucket>();
+
+    for (const { node, entry } of remoteNodeEntries) {
+      const wsMap = new Map<string, RemoteWorkspaceInfo>();
+      for (const rws of entry.workspaces) {
+        if (rws?.id) {
+          wsMap.set(rws.id, rws);
+        }
+      }
+
+      const liveRunIds = new Set<string>();
+      for (const run of entry.liveRuns) {
+        if (run?.threadId && (run.status === undefined || run.status === 'running')) {
+          liveRunIds.add(run.threadId);
+        }
+      }
+      const pendingApprovalIds = new Set<string>();
+      for (const pending of entry.pendingApprovals) {
+        if (pending?.threadId) {
+          pendingApprovalIds.add(pending.threadId);
+        }
+      }
+
+      const hostOs = entry.hostProfile?.os || node.hostProfile?.os || null;
+
+      for (const summary of entry.threads) {
+        const isRunning = liveRunIds.has(summary.id) || summary.status === 'running';
+        const hasPendingApproval = Boolean(
+          summary.pendingApproval || pendingApprovalIds.has(summary.id),
+        );
+
+        if (effectiveStatusFilter === 'active') {
+          const isActive =
+            isRunning ||
+            summary.status === 'waiting' ||
+            hasPendingApproval ||
+            summary.status === 'error';
+          if (!isActive) continue;
+        } else if (effectiveStatusFilter === 'needsYou') {
+          if (summary.status !== 'waiting' && !hasPendingApproval) continue;
+        }
+
+        const remoteWs = summary.workspaceId ? wsMap.get(summary.workspaceId) : undefined;
+        const projectDisplayName =
+          (remoteWs?.displayName || remoteWs?.name || node.name).trim() || node.name;
+
+        if (query) {
+          const titleNorm = normalizeThreadSearchText(summary.title || '');
+          const nodeNorm = normalizeThreadSearchText(node.name || '');
+          const projectNorm = normalizeThreadSearchText(projectDisplayName);
+          if (
+            !titleNorm.includes(query) &&
+            !nodeNorm.includes(query) &&
+            !projectNorm.includes(query)
+          ) {
+            continue;
+          }
+        }
+
+        const candidateWs: RemoteWorkspaceInfo | null =
+          remoteWs ??
+          (summary.workspaceId
+            ? { id: summary.workspaceId, name: summary.workspaceId }
+            : null);
+
+        const match = candidateWs
+          ? matchRemoteWorkspaceToLocal(candidateWs, localCandidates)
+          : { localWorkspaceId: null, matchKind: 'unmatched' as const, virtualKey: 'unassigned' };
+
+        const item: RemoteRosterEntry = {
+          node,
+          entry,
+          summary,
+          remoteWorkspace: remoteWs,
+          isRunning,
+          hasPendingApproval,
+        };
+
+        if (match.localWorkspaceId) {
+          const bucket = byLocal.get(match.localWorkspaceId) ?? [];
+          bucket.push(item);
+          byLocal.set(match.localWorkspaceId, bucket);
+        } else {
+          const bucketKey = `${node.id}:${remoteWs?.id ?? 'unassigned'}`;
+          let bucket = remoteOnlyMap.get(bucketKey);
+          if (!bucket) {
+            bucket = {
+              key: bucketKey,
+              node,
+              remoteWorkspace: remoteWs,
+              displayName: projectDisplayName,
+              hostOs,
+              threads: [],
+            };
+            remoteOnlyMap.set(bucketKey, bucket);
+          }
+          bucket.threads.push(item);
+        }
+      }
+    }
+
+    const sortByRecency = (a: RemoteRosterEntry, b: RemoteRosterEntry) =>
+      (b.summary.updatedAtUnixMs ?? 0) - (a.summary.updatedAtUnixMs ?? 0);
+
+    for (const list of byLocal.values()) {
+      list.sort(sortByRecency);
+    }
+    const onlyProjects = Array.from(remoteOnlyMap.values());
+    for (const proj of onlyProjects) {
+      proj.threads.sort(sortByRecency);
+    }
+
+    return {
+      remoteThreadsByLocalWorkspace: byLocal,
+      remoteOnlyProjects: onlyProjects,
+    };
+  }, [remoteNodeEntries, localCandidates, effectiveStatusFilter, query]);
+
   const listedThreads = React.useMemo(() => visibleRosterThreads(threads), [threads]);
   const {
     pinnedThreads,
@@ -1544,6 +1724,197 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     );
   };
 
+  const handleOpenRemoteThreadMenu = (
+    item: RemoteRosterEntry,
+    e: React.MouseEvent,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!openMenu) return;
+
+    const { node, summary } = item;
+    const threadTitle = summary.title?.trim() || t('remoteSidebarUntitledThread');
+    const threadKey = buildRemoteThreadKey(node.id, summary.id);
+
+    openMenu({
+      x: e.clientX,
+      y: e.clientY,
+      header: {
+        title: threadTitle,
+        subtitle: node.name,
+      },
+      sections: [
+        [
+          {
+            id: 'open-remote-thread',
+            title: t('openThread'),
+            icon: <Server size={12} />,
+            action: () => {
+              if (onSelectRemoteThread) {
+                onSelectRemoteThread({
+                  nodeId: node.id,
+                  workspaceId: summary.workspaceId,
+                  threadId: summary.id,
+                });
+              } else {
+                openRemoteThread({
+                  nodeId: node.id,
+                  workspaceId: summary.workspaceId,
+                  threadId: summary.id,
+                });
+              }
+            },
+          },
+          {
+            id: 'open-node-ops',
+            title: t('openNodeOps'),
+            icon: <FolderOpen size={12} />,
+            action: () => {
+              openRemoteWorkspace({
+                nodeId: node.id,
+                workspaceId: summary.workspaceId,
+                threadId: summary.id,
+                tab: 'overview',
+                mode: 'node-ops',
+              });
+            },
+          },
+        ],
+      ],
+      targetId: threadKey,
+    });
+  };
+
+  const renderRemoteRow = (
+    item: RemoteRosterEntry,
+    nested = false,
+    folderName?: string,
+  ) => {
+    const { node, entry, summary, isRunning, hasPendingApproval } = item;
+    const remoteKey = buildRemoteThreadKey(node.id, summary.id);
+    const isSelected = selectedRemoteThreadKey === remoteKey;
+    const threadTitle = summary.title?.trim() || t('remoteSidebarUntitledThread');
+    const osLabel = entry.hostProfile?.os || node.hostProfile?.os || null;
+    const hostPillLabel = osLabel ? `${node.name} · ${osLabel}` : node.name;
+    const effectiveStatus = isRunning
+      ? 'running'
+      : hasPendingApproval
+        ? 'waiting'
+        : summary.status;
+    const relativeTimestamp = summary.updatedAtUnixMs
+      ? formatRelativeTime(summary.updatedAtUnixMs, undefined, locale)
+      : '';
+    const statusMetaLabel = hasPendingApproval
+      ? t('childAttentionApproval')
+      : effectiveStatus === 'error'
+        ? t('statusFailed')
+        : '';
+    const trailingMod = getTrailingModifier(effectiveStatus);
+    const isSettled = !isRunning && !hasPendingApproval && effectiveStatus !== 'error' && !summary.unread;
+    const isMenuOpen = menuTargetId === remoteKey;
+
+    const rowClassName = `chat-thread-row chat-thread-row--remote${
+      isSelected ? ' chat-thread-row--selected chat-thread-row--active' : ''
+    }${nested ? ' chat-thread-row--nested' : ''}${
+      isMenuOpen ? ' chat-thread-row--menu-open' : ''
+    }${isSettled ? ' chat-thread-row--settled' : ''}${
+      statusMetaLabel ? ' chat-thread-row--two-line' : ''
+    }`;
+
+    return (
+      <div
+        key={remoteKey}
+        className="chat-thread-item"
+        data-remote-thread-key={remoteKey}
+      >
+        <div
+          className={rowClassName}
+          data-thread-id={remoteKey}
+          data-active={isSelected ? 'true' : undefined}
+          data-unread={summary.unread ? 'true' : undefined}
+        >
+          <button
+            type="button"
+            aria-current={isSelected ? 'page' : undefined}
+            aria-label={`${threadTitle}, ${hostPillLabel}`}
+            className="chat-thread-row__select"
+            onPointerEnter={() => {
+              void remoteNodeStore.prefetchThread(node.id, summary.id);
+            }}
+            onClick={() => {
+              if (onSelectRemoteThread) {
+                onSelectRemoteThread({
+                  nodeId: node.id,
+                  workspaceId: summary.workspaceId,
+                  threadId: summary.id,
+                });
+              } else {
+                openRemoteThread({
+                  nodeId: node.id,
+                  workspaceId: summary.workspaceId,
+                  threadId: summary.id,
+                });
+              }
+            }}
+            onContextMenu={(e) => handleOpenRemoteThreadMenu(item, e)}
+            title={folderName ? `${threadTitle} · ${folderName} · ${hostPillLabel}` : `${threadTitle} · ${hostPillLabel}`}
+          >
+            <span className="chat-thread-row__lead" aria-hidden="true">
+              {isRunning ? (
+                <AgentStatusIndicator status="running" size={12} />
+              ) : (
+                <i
+                  aria-hidden="true"
+                  className={getStatusDotClass(effectiveStatus, Boolean(summary.unread))}
+                  data-unread={summary.unread ? 'true' : undefined}
+                />
+              )}
+            </span>
+            <span className="chat-thread-row__copy">
+              <span className="chat-thread-row__headline">
+                <BrandLogo
+                  engine={summary.provider || 'antigravity'}
+                  size={13}
+                  className="chat-thread-row__logo"
+                />
+                <span className="chat-thread-row__title">{threadTitle}</span>
+                <span
+                  className="chat-thread-row__host-pill"
+                  title={hostPillLabel}
+                >
+                  <Server size={10} aria-hidden="true" />
+                  <span className="chat-thread-row__host-pill-label">{hostPillLabel}</span>
+                </span>
+                {hasPendingApproval ? (
+                  <ShieldAlert
+                    size={11}
+                    aria-label={t('childAttentionApproval')}
+                    className="chat-thread-row__trailing chat-thread-row__trailing--waiting"
+                  />
+                ) : null}
+                {relativeTimestamp ? (
+                  <span
+                    aria-hidden="true"
+                    className="chat-thread-row__trailing chat-thread-row__timestamp"
+                  >
+                    {relativeTimestamp}
+                  </span>
+                ) : null}
+              </span>
+              {statusMetaLabel ? (
+                <span className="chat-thread-row__meta">
+                  <span className={`chat-thread-row__status${trailingMod}`}>
+                    {statusMetaLabel}
+                  </span>
+                </span>
+              ) : null}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const handleTriageKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     const target = event.target as HTMLElement | null;
     if (
@@ -1999,12 +2370,41 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     >
       {renderToolbar(true)}
 
+      {remoteNodes.length > 0 && (
+        <div
+          className="chat-rail__host-filter"
+          role="group"
+          aria-label={t('hostFilterAria')}
+          data-testid="thread-host-filter"
+        >
+          {(
+            [
+              { id: 'all', labelKey: 'hostFilterAll' },
+              { id: 'local', labelKey: 'hostFilterLocal' },
+              { id: 'remote', labelKey: 'hostFilterRemote' },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              className={`chat-rail__host-filter-btn${
+                hostFilter === option.id ? ' chat-rail__host-filter-btn--active' : ''
+              }`}
+              aria-pressed={hostFilter === option.id}
+              onClick={() => setHostFilter(option.id)}
+            >
+              {t(option.labelKey)}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="chat-rail__body">
         {/* 0. Fixed Agents Team Band */}
         {renderAgentsBand?.({ searchQuery: query, statusFilter: effectiveStatusFilter })}
 
         {/* 1. Pinned threads */}
-        {pinnedThreads.length > 0 && (
+        {effectiveHostFilter !== 'remote' && pinnedThreads.length > 0 && (
           <section className="chat-rail__band chat-rail__band--pinned">
             <h3 className="chat-rail__band-title">{t('pinnedThreads')}</h3>
             <section aria-label={t('pinnedThreads')} className="chat-thread-list">
@@ -2014,7 +2414,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         )}
 
         {/* 2. Empty state when workspaces.length === 0 */}
-        {workspaces.length === 0 && (
+        {workspaces.length === 0 && remoteOnlyProjects.length === 0 && (
           <div className="sidebar-empty sidebar-empty--chat">
             <p>{t('emptyThreadsDesc')}</p>
             <button
@@ -2032,21 +2432,73 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         {orderedWorkspaces.map((ws) => {
           const wsWithSsh = ws as WorkspaceWithSsh;
           const sshInfo = wsWithSsh.ssh;
-          const wsThreads = workspaceThreadsById.get(ws.id) ?? [];
+          const localWsThreads =
+            effectiveHostFilter === 'remote' ? [] : (workspaceThreadsById.get(ws.id) ?? []);
+          const remoteWsThreads =
+            effectiveHostFilter === 'local'
+              ? []
+              : (remoteThreadsByLocalWorkspace.get(ws.id) ?? []);
+          const mergedWsItems: Array<
+            | { kind: 'local'; thread: RosterThread; sortTs: number }
+            | { kind: 'remote'; item: RemoteRosterEntry; sortTs: number }
+          > =
+            remoteWsThreads.length === 0
+              ? localWsThreads.map((thread) => ({
+                  kind: 'local' as const,
+                  thread,
+                  sortTs: resolveThreadSortTimestamp(thread, (id) =>
+                    workingAnchorRef.current.get(id),
+                  ),
+                }))
+              : [
+                  ...localWsThreads.map((thread) => ({
+                    kind: 'local' as const,
+                    thread,
+                    sortTs: resolveThreadSortTimestamp(thread, (id) =>
+                      workingAnchorRef.current.get(id),
+                    ),
+                  })),
+                  ...remoteWsThreads.map((item) => ({
+                    kind: 'remote' as const,
+                    item,
+                    sortTs: item.summary.updatedAtUnixMs ?? 0,
+                  })),
+                ].sort((a, b) => b.sortTs - a.sortTs);
+
+          if (effectiveHostFilter === 'remote' && mergedWsItems.length === 0) {
+            return null;
+          }
+
           const isExpanded = expandedWorkspaces.has(ws.id);
-          const effectiveExpanded = isExpanded || (Boolean(query) && wsThreads.length > 0);
+          const effectiveExpanded = isExpanded || (Boolean(query) && mergedWsItems.length > 0);
           const isThreadListExpanded = expandedWorkspaceThreadLists.has(ws.id);
-          const hasOverflow = !query && wsThreads.length > MAX_COLLAPSED_WORKSPACE_THREADS;
-          const visibleWsThreads =
+          const hasOverflow = !query && mergedWsItems.length > MAX_COLLAPSED_WORKSPACE_THREADS;
+          const visibleWsItems =
             hasOverflow && !isThreadListExpanded
-              ? wsThreads.slice(0, MAX_COLLAPSED_WORKSPACE_THREADS)
-              : wsThreads;
-          const hiddenCount = wsThreads.length - visibleWsThreads.length;
-          const hasSelected = selectedThreadId ? wsThreads.some((t) => t.id === selectedThreadId) : false;
-          const hasRunning = wsThreads.some((t) => effectiveThreadForShelf(t).status === 'running');
-          const hasWaiting = !hasRunning && wsThreads.some((t) => effectiveThreadForShelf(t).status === 'waiting');
+              ? mergedWsItems.slice(0, MAX_COLLAPSED_WORKSPACE_THREADS)
+              : mergedWsItems;
+          const hiddenCount = mergedWsItems.length - visibleWsItems.length;
+          const hasSelectedLocal = selectedThreadId
+            ? localWsThreads.some((t) => t.id === selectedThreadId)
+            : false;
+          const hasSelectedRemote = selectedRemoteThreadKey
+            ? remoteWsThreads.some(
+                (r) => buildRemoteThreadKey(r.node.id, r.summary.id) === selectedRemoteThreadKey,
+              )
+            : false;
+          const hasSelected = hasSelectedLocal || hasSelectedRemote;
+          const hasRunning =
+            localWsThreads.some((t) => effectiveThreadForShelf(t).status === 'running') ||
+            remoteWsThreads.some((r) => r.isRunning);
+          const hasWaiting =
+            !hasRunning &&
+            (localWsThreads.some((t) => effectiveThreadForShelf(t).status === 'waiting') ||
+              remoteWsThreads.some((r) => r.hasPendingApproval || r.summary.status === 'waiting'));
           const hasError =
-            !hasRunning && !hasWaiting && wsThreads.some((t) => isFailedThread(effectiveThreadForShelf(t)));
+            !hasRunning &&
+            !hasWaiting &&
+            (localWsThreads.some((t) => isFailedThread(effectiveThreadForShelf(t))) ||
+              remoteWsThreads.some((r) => r.summary.status === 'error'));
           const isRenaming = renamingWorkspaceId === ws.id;
           const isWsMenuOpen = menuTargetId === ws.id;
           const isUnavailable = ws.available === false && !sshInfo;
@@ -2164,9 +2616,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                           }`}
                         />
                       )}
-                      {wsThreads.length > 0 && (
+                      {mergedWsItems.length > 0 && (
                         <span className="workspace-item__count chat-thread-workspace__count">
-                          {wsThreads.length}
+                          {mergedWsItems.length}
                         </span>
                       )}
                       <ChevronRightIcon
@@ -2220,12 +2672,16 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                 </div>
               )}
 
-              {effectiveExpanded && wsThreads.length > 0 && (
+              {effectiveExpanded && mergedWsItems.length > 0 && (
                 <section
                   aria-label={t('workspaceThreadsAria', { name: ws.displayName })}
                   className="chat-thread-list chat-thread-list--nested"
                 >
-                  {visibleWsThreads.map((t) => renderRow(t, `ws:${ws.id}`, true, ws.displayName))}
+                  {visibleWsItems.map((entry) =>
+                    entry.kind === 'local'
+                      ? renderRow(entry.thread, `ws:${ws.id}`, true, ws.displayName)
+                      : renderRemoteRow(entry.item, true, ws.displayName),
+                  )}
                   {hasOverflow && (
                     <button
                       type="button"
@@ -2242,8 +2698,119 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           );
         })}
 
+        {/* 3b. VPS-only unmatched projects */}
+        {effectiveHostFilter !== 'local' &&
+          remoteOnlyProjects.map((project) => {
+            const isExpanded = !collapsedRemoteProjects.has(project.key) || Boolean(query);
+            const hasRunning = project.threads.some((r) => r.isRunning);
+            const hasWaiting =
+              !hasRunning &&
+              project.threads.some((r) => r.hasPendingApproval || r.summary.status === 'waiting');
+            const hasError =
+              !hasRunning && !hasWaiting && project.threads.some((r) => r.summary.status === 'error');
+            const hasSelected = selectedRemoteThreadKey
+              ? project.threads.some(
+                  (r) => buildRemoteThreadKey(r.node.id, r.summary.id) === selectedRemoteThreadKey,
+                )
+              : false;
+
+            return (
+              <div
+                key={project.key}
+                className="chat-rail__workspace-branch"
+                data-remote-project-key={project.key}
+              >
+                <div
+                  className={`workspace-item chat-thread-workspace__header${
+                    hasSelected ? ' workspace-item--dimmed' : ''
+                  }${isExpanded ? ' chat-thread-workspace__header--expanded' : ''}`}
+                >
+                  <button
+                    type="button"
+                    className="workspace-item__toggle"
+                    aria-expanded={isExpanded}
+                    title={
+                      project.hostOs
+                        ? `${project.displayName} · ${project.node.name} · ${project.hostOs}`
+                        : `${project.displayName} · ${project.node.name}`
+                    }
+                    onClick={() => {
+                      setCollapsedRemoteProjects((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(project.key)) next.delete(project.key);
+                        else next.add(project.key);
+                        return next;
+                      });
+                    }}
+                  >
+                    {isExpanded ? (
+                      <FolderOpen size={14} aria-hidden="true" className="workspace-item__folder-icon" />
+                    ) : (
+                      <Folder size={14} aria-hidden="true" className="workspace-item__folder-icon" />
+                    )}
+                    <span className="workspace-item__label">{project.displayName}</span>
+                    <span className="workspace-item__host-badge">{t('vpsHostBadge')}</span>
+                    <span className="workspace-item__meta" aria-hidden="true">
+                      {!isExpanded && (hasRunning || hasWaiting || hasError) && (
+                        <span
+                          className={`workspace-item__status-dot${
+                            hasRunning
+                              ? ' workspace-item__status-dot--running'
+                              : hasWaiting
+                                ? ' workspace-item__status-dot--waiting'
+                                : ' workspace-item__status-dot--error'
+                          }`}
+                        />
+                      )}
+                      {project.threads.length > 0 && (
+                        <span className="workspace-item__count chat-thread-workspace__count">
+                          {project.threads.length}
+                        </span>
+                      )}
+                      <ChevronRightIcon
+                        size={11}
+                        className={`chat-chevron workspace-item__chevron${
+                          isExpanded ? ' chat-chevron--expanded' : ''
+                        }`}
+                      />
+                    </span>
+                  </button>
+                  <div className="workspace-item__actions">
+                    <button
+                      type="button"
+                      className="workspace-item__action"
+                      aria-label={t('newRemoteThreadInWorkspace', { name: project.displayName })}
+                      title={t('newRemoteThreadInWorkspace', { name: project.displayName })}
+                      onClick={() =>
+                        openRemoteWorkspace({
+                          nodeId: project.node.id,
+                          ...(project.remoteWorkspace?.id
+                            ? { workspaceId: project.remoteWorkspace.id }
+                            : {}),
+                          tab: 'thread',
+                          mode: 'inline-thread',
+                        })
+                      }
+                    >
+                      <PlusIcon size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {isExpanded && project.threads.length > 0 && (
+                  <section
+                    aria-label={t('remoteWorkspaceThreadsAria', { name: project.displayName })}
+                    className="chat-thread-list chat-thread-list--nested"
+                  >
+                    {project.threads.map((item) => renderRemoteRow(item, true, project.displayName))}
+                  </section>
+                )}
+              </div>
+            );
+          })}
+
         {/* 4. Other threads */}
-        {activeOtherThreads.length > 0 && (
+        {effectiveHostFilter !== 'remote' && activeOtherThreads.length > 0 && (
           <section className="chat-rail__band">
             <h3 className="chat-rail__band-title">{t('otherThreads')}</h3>
             <section aria-label={t('otherThreads')} className="chat-thread-list">
@@ -2252,7 +2819,10 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           </section>
         )}
 
-        {effectiveStatusFilter !== 'all' && totalVisibleCount === 0 && (
+        {effectiveStatusFilter !== 'all' &&
+          totalVisibleCount === 0 &&
+          remoteThreadsByLocalWorkspace.size === 0 &&
+          remoteOnlyProjects.length === 0 && (
           <div className="chat-rail__filter-empty" role="status">
             {effectiveStatusFilter === 'needsYou' ? t('noThreadsNeedAttention') : t('noActiveThreads')}
           </div>
@@ -2261,7 +2831,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
 
       {/* 5 & 6. Bottom-anchored lower dock */}
       <div className="chat-rail__bottom" data-testid="thread-rail-bottom">
-        {snoozedThreads.length > 0 && (
+        {effectiveHostFilter !== 'remote' && snoozedThreads.length > 0 && (
           <section className="chat-rail__band" aria-label={t('snoozed')}>
             <h3 className="chat-rail__band-title">{t('snoozed')}</h3>
             <section aria-label={t('snoozedThreadsAria')} className="chat-thread-list">
@@ -2270,7 +2840,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           </section>
         )}
 
-        {settledOtherThreads.length > 0 && (
+        {effectiveHostFilter !== 'remote' && settledOtherThreads.length > 0 && (
           <section className="chat-rail__band chat-rail__band--settled">
             <button
               type="button"

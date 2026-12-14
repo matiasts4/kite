@@ -82,6 +82,32 @@ struct RemoteGatewayRuntime {
 
 static RUNTIME: OnceLock<Arc<RemoteGatewayRuntime>> = OnceLock::new();
 static APP_LOCALE_IS_ES: AtomicBool = AtomicBool::new(false);
+static AUTOMATIONS_DISABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_automations_disabled(disabled: bool) {
+    AUTOMATIONS_DISABLED.store(disabled, Ordering::SeqCst);
+}
+
+pub fn is_automations_disabled() -> bool {
+    if AUTOMATIONS_DISABLED.load(Ordering::SeqCst) {
+        return true;
+    }
+    std::env::var("KITE_DISABLE_AUTOMATIONS")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+pub fn check_node_automations_allowed(node_id: &str) -> Result<(), String> {
+    client::shared_remote_node_store().check_node_automations_allowed(node_id)
+}
+
+#[tauri::command]
+pub fn remote_node_set_policy(
+    node_id: String,
+    allow_automations: bool,
+) -> Result<client::RemoteNodeInfo, String> {
+    client::shared_remote_node_store().set_node_policy(&node_id, allow_automations)
+}
 
 pub fn normalize_app_locale(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_ascii_lowercase().as_str() {

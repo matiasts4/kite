@@ -238,6 +238,13 @@ function formatSyncDirectionLabel(
   return translate(settingsRuntimeMessages, 'remoteNodesSyncMergeBtn', undefined, locale);
 }
 
+type RemoteNodeWithPolicy = RemoteNodeInfo & {
+  allowAutomations?: boolean;
+  hostProfile?: (NonNullable<RemoteNodeInfo['hostProfile']> & {
+    automationsEnabled?: boolean;
+  }) | null;
+};
+
 function dispatchRemoteNodeUpsert(node: RemoteNodeInfo): void {
   if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return;
   window.dispatchEvent(
@@ -280,8 +287,11 @@ export const RemoteTab: React.FC = () => {
     disconnect: disconnectRemoteNodeFromHook,
     remove: removeRemoteNodeFromHook,
     setAutoConnect: setRemoteNodeAutoConnectFromHook,
+    setPolicy: setRemoteNodePolicyFromHook,
     syncConfig: syncRemoteNodeConfigFromHook,
-  } = useRemoteNodes();
+  } = useRemoteNodes() as ReturnType<typeof useRemoteNodes> & {
+    setPolicy?: (nodeId: string, allowAutomations: boolean) => Promise<RemoteNodeInfo | null>;
+  };
   const [remoteNodesError, setRemoteNodesError] = useState<string | null>(null);
   const [nodeBootstrapById, setNodeBootstrapById] = useState<Record<string, RemoteNodeBootstrapResult>>({});
   const [nodeFormOpen, setNodeFormOpen] = useState<boolean>(false);
@@ -682,6 +692,12 @@ export const RemoteTab: React.FC = () => {
     if (nodeBusyId) return;
     setRemoteNodesError(null);
     await setRemoteNodeAutoConnectFromHook(nodeId, nextEnabled);
+  };
+
+  const handleToggleAllowAutomationsRemoteNode = async (nodeId: string, nextAllowed: boolean) => {
+    if (nodeBusyId || !setRemoteNodePolicyFromHook) return;
+    setRemoteNodesError(null);
+    await setRemoteNodePolicyFromHook(nodeId, nextAllowed);
   };
 
   const handleSyncRemoteNodeConfig = async (
@@ -1599,6 +1615,11 @@ export const RemoteTab: React.FC = () => {
                   pendingApprovalCount != null);
               const lastSync = lastSyncByNodeId[node.id];
               const syncSummary = lastSync ? summarizeConfigSyncResult(lastSync) : null;
+              const policyNode = node as RemoteNodeWithPolicy;
+              const serverAutomationsDisabled = policyNode.hostProfile?.automationsEnabled === false;
+              const allowAutomations =
+                policyNode.allowAutomations === true && !serverAutomationsDisabled;
+              const isOnDemandOnly = !allowAutomations;
 
               return (
                 <div
@@ -1617,6 +1638,15 @@ export const RemoteTab: React.FC = () => {
                         <span className="settings-badge" data-tone={badge.tone}>
                           {badge.label}
                         </span>
+                        {isOnDemandOnly && (
+                          <span
+                            className="settings-badge"
+                            data-tone="neutral"
+                            data-testid={`remote-node-ondemand-badge-${node.id}`}
+                          >
+                            {t('remoteNodesOnDemandOnlyBadge')}
+                          </span>
+                        )}
                         {isNodeConnected && latencyMs != null && (
                           <span className="remote-tab__latency-mono">
                             {t('remoteNodesLatencyBadge', { ms: latencyMs })}
@@ -1745,6 +1775,41 @@ export const RemoteTab: React.FC = () => {
                             ? t('remoteNodesSyncingBtn')
                             : t('remoteNodesSyncPullBtn')}
                         </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="remote-tab__nodes-policy-row">
+                    <div className="remote-tab__nodes-autoconnect">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={allowAutomations}
+                        aria-label={t('remoteNodesAllowAutomationsAria', { name: node.name })}
+                        className="ui-switch"
+                        disabled={Boolean(nodeBusyId) || serverAutomationsDisabled}
+                        onClick={() =>
+                          void handleToggleAllowAutomationsRemoteNode(
+                            node.id,
+                            !policyNode.allowAutomations
+                          )
+                        }
+                      >
+                        <span aria-hidden="true" className="ui-switch__knob" />
+                      </button>
+                      <div className="remote-tab__nodes-autoconnect-copy">
+                        <span className="remote-tab__nodes-label">
+                          {t('remoteNodesAllowAutomationsLabel')}
+                        </span>
+                        <span className="remote-tab__hint">{t('remoteNodesAllowAutomationsDesc')}</span>
+                        {serverAutomationsDisabled && (
+                          <span
+                            className="remote-tab__hint remote-tab__nodes-policy-locked"
+                            data-testid={`remote-node-server-locked-${node.id}`}
+                          >
+                            {t('remoteNodesAllowAutomationsServerLocked')}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>

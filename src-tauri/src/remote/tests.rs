@@ -5971,16 +5971,19 @@ async fn s2_s3_subagent_run_wait_and_workspace_list_git_metadata_contract() {
     assert_eq!(wait_missing["settled"], json!(true));
     assert_eq!(wait_missing["state"], json!("not_found"));
 
-    // 3. subagent.wait settles immediately for a done thread and extracts final assistant text.
+    // 3. subagent.wait settles immediately for a done thread and extracts final assistant text + telemetry.
     let done_tid = format!("th-done-{}", uuid::Uuid::new_v4().simple());
     {
         let mut threads = crate::persist::threads().lock().unwrap();
         threads.push(json!({
             "id": done_tid,
             "workspaceId": ws_id,
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
             "status": "done",
             "items": [
                 { "id": "m1", "kind": "user", "text": "check status" },
+                { "id": "t1", "kind": "tool", "title": "Read remote/rpc.rs", "status": "completed" },
                 { "id": "m2", "kind": "assistant", "text": "Remote check green" }
             ]
         }));
@@ -5995,6 +5998,13 @@ async fn s2_s3_subagent_run_wait_and_workspace_list_git_metadata_contract() {
     assert_eq!(wait_done["settled"], json!(true));
     assert_eq!(wait_done["state"], json!("done"));
     assert_eq!(wait_done["text"], json!("Remote check green"));
+    assert_eq!(wait_done["telemetry"]["provider"], json!("antigravity"));
+    assert_eq!(wait_done["telemetry"]["model"], json!("gemini-4-hydrogen"));
+    assert_eq!(wait_done["telemetry"]["stepCount"], json!(1));
+    assert_eq!(
+        wait_done["telemetry"]["recentSteps"].as_array().map(Vec::len),
+        Some(1)
+    );
     crate::persist::threads()
         .lock()
         .unwrap()
@@ -7122,4 +7132,140 @@ async fn wave2_receipts_budgets_and_standardized_load_wait_receipt() {
         .await
         .expect("budgets.status");
     assert!(budgets["scopes"].is_array());
+}
+
+struct AutomationsDisabledGuard;
+impl Drop for AutomationsDisabledGuard {
+    fn drop(&mut self) {
+        super::set_automations_disabled(false);
+    }
+}
+
+#[test]
+fn remote_node_policy_defaults_persists_and_checks_host_profile() {
+    let dir = TempDirGuard::new();
+    let nodes_path = dir.0.join("remote-nodes.json");
+    let seed = json!({
+        "nodes": [
+            {
+                "id": "vps-1",
+                "name": "VPS Node",
+                "baseUrl": "https://vps.example.ts.net",
+                "deviceToken": "tok-1"
+            },
+            {
+                "id": "vps-2",
+                "name": "VPS No Auto",
+                "baseUrl": "https://vps2.example.ts.net",
+                "deviceToken": "tok-2",
+                "allowAutomations": true,
+                "hostProfile": {
+                    "os": "linux",
+                    "automationsEnabled": false
+                }
+            }
+        ]
+    });
+    std::fs::write(&nodes_path, serde_json::to_string_pretty(&seed).unwrap())
+        .expect("write seed remote-nodes.json");
+
+    let store = super::client::RemoteNodeStore::new(nodes_path.clone());
+    let nodes = store.list_nodes();
+    let vps1 = nodes.iter().find(|n| n.id == "vps-1").expect("vps-1");
+    assert!(!vps1.allow_automations, "allow_automations must default to false");
+
+    let err_policy = store
+        .check_node_automations_allowed("vps-1")
+        .expect_err("must reject when allow_automations is false");
+    assert!(err_policy.contains("on-demand only"), "unexpected err: {err_policy}");
+
+    let err_missing = store
+        .check_node_automations_allowed("missing-node")
+        .expect_err("must reject unknown node");
+    assert!(err_missing.contains("not found"));
+
+    let updated = store
+        .set_node_policy("vps-1", true)
+        .expect("set_node_policy true");
+    assert!(updated.allow_automations);
+    store
+        .check_node_automations_allowed("vps-1")
+        .expect("allowed once policy is true and host_profile is None");
+
+    // Reload from disk to verify persistence.
+    let reloaded = super::client::RemoteNodeStore::new(nodes_path);
+    let vps1_reloaded = reloaded
+        .list_nodes()
+        .into_iter()
+        .find(|n| n.id == "vps-1")
+        .expect("vps-1 reloaded");
+    assert!(vps1_reloaded.allow_automations);
+
+    let err_host_disabled = reloaded
+        .check_node_automations_allowed("vps-2")
+        .expect_err("must reject when host_profile.automations_enabled is false");
+    assert!(
+        err_host_disabled.contains("--no-automations"),
+        "unexpected err: {err_host_disabled}"
+    );
+}
+
+#[tokio::test]
+async fn rpc_blocks_unattended_automations_when_disabled_but_allows_interactive() {
+    let _guard = AutomationsDisabledGuard;
+    super::set_automations_disabled(true);
+
+    let ctx = make_rpc_test_ctx();
+    for method in ["campaign.start", "playbook.run", "agent.playbooks.run", "routine.run"] {
+        let frame_raw = super::rpc::dispatch_frame(
+            &ctx,
+            &json!({ "type": "req", "id": "req-1", "method": method, "params": {} }).to_string(),
+        )
+        .await
+        .expect("response frame");
+        let frame: Value = serde_json::from_str(&frame_raw).expect("valid json");
+        assert_eq!(frame["ok"], json!(false), "method {method} should fail");
+        assert_eq!(
+            frame["error"]["code"],
+            json!("automations_disabled"),
+            "method {method} should return automations_disabled"
+        );
+    }
+
+    let ping_res = super::rpc::dispatch_method(&ctx, "system.ping", json!({}))
+        .await
+        .expect("system.ping must remain allowed");
+    assert_eq!(ping_res["ok"], json!(true));
+}
+
+#[test]
+fn sanitize_git_remote_url_strips_credentials_and_preserves_clean_urls() {
+    assert_eq!(
+        super::rpc::sanitize_git_remote_url("https://user:s3cr3t@github.com/org/repo.git"),
+        "https://github.com/org/repo.git"
+    );
+    assert_eq!(
+        super::rpc::sanitize_git_remote_url("https://ghp_token123@github.com/org/repo.git"),
+        "https://github.com/org/repo.git"
+    );
+    assert_eq!(
+        super::rpc::sanitize_git_remote_url("http://alice:pass@git.internal:8080/team/app.git"),
+        "http://git.internal:8080/team/app.git"
+    );
+    assert_eq!(
+        super::rpc::sanitize_git_remote_url("https://github.com/org/repo.git"),
+        "https://github.com/org/repo.git"
+    );
+    assert_eq!(
+        super::rpc::sanitize_git_remote_url("git@github.com:org/repo.git"),
+        "git@github.com:org/repo.git"
+    );
+    assert_eq!(
+        super::rpc::sanitize_git_remote_url("ssh://git@github.com/org/repo.git"),
+        "ssh://git@github.com/org/repo.git"
+    );
+    assert_eq!(
+        super::rpc::sanitize_git_remote_url("ssh://user:pass@github.com/org/repo.git"),
+        "ssh://github.com/org/repo.git"
+    );
 }

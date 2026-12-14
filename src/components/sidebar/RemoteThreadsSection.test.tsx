@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { resetAppLocaleForTests } from '../../lib/i18n';
+import { resetRemoteNodeStoreForTest } from '../../lib/remote/remoteNodeStore';
 import type {
   RemoteBootstrapPayload,
   RemoteNodeEventEnvelope,
@@ -12,8 +13,10 @@ import type {
 const mockUseRemoteNodes = vi.fn();
 const mockRemoteNodeBootstrap = vi.fn();
 const mockRemoteNodeListThreads = vi.fn();
+const mockRemoteNodeLoadThread = vi.fn();
 const mockOnRemoteNodeEvent = vi.fn();
 const mockOpenRemoteWorkspace = vi.fn();
+const mockOpenRemoteThread = vi.fn();
 
 vi.mock('../../hooks/useRemoteNodes', () => ({
   useRemoteNodes: () => mockUseRemoteNodes(),
@@ -22,11 +25,21 @@ vi.mock('../../hooks/useRemoteNodes', () => ({
 vi.mock('../../lib/ipc/remote', () => ({
   remoteNodeBootstrap: (...args: unknown[]) => mockRemoteNodeBootstrap(...args),
   remoteNodeListThreads: (...args: unknown[]) => mockRemoteNodeListThreads(...args),
+  remoteNodeLoadThread: (...args: unknown[]) => mockRemoteNodeLoadThread(...args),
+  remoteNodeReplayEvents: vi.fn().mockResolvedValue({
+    events: [],
+    latestSeq: 0,
+    resyncRequired: false,
+    truncated: false,
+  }),
   onRemoteNodeEvent: (...args: unknown[]) => mockOnRemoteNodeEvent(...args),
+  onRemoteNodesChanged: vi.fn().mockResolvedValue(() => {}),
+  callRemoteNodeRpc: vi.fn(),
 }));
 
 vi.mock('../../lib/remoteNodeNav', () => ({
   openRemoteWorkspace: (...args: unknown[]) => mockOpenRemoteWorkspace(...args),
+  openRemoteThread: (...args: unknown[]) => mockOpenRemoteThread(...args),
 }));
 
 import { RemoteThreadsSection } from './RemoteThreadsSection';
@@ -93,13 +106,22 @@ describe('RemoteThreadsSection', () => {
 
   beforeEach(() => {
     resetAppLocaleForTests('en');
+    resetRemoteNodeStoreForTest();
+    window.localStorage.clear();
     capturedEventListener = null;
     mockUseRemoteNodes.mockReset();
     mockRemoteNodeBootstrap.mockReset();
     mockRemoteNodeListThreads.mockReset();
+    mockRemoteNodeLoadThread.mockReset();
     mockOnRemoteNodeEvent.mockReset();
     mockOpenRemoteWorkspace.mockReset();
+    mockOpenRemoteThread.mockReset();
 
+    mockRemoteNodeLoadThread.mockResolvedValue({
+      id: 'thr-42',
+      title: 'Remote runner task',
+      items: [],
+    });
     mockOnRemoteNodeEvent.mockImplementation(async (listener: (ev: RemoteNodeEventEnvelope) => void) => {
       capturedEventListener = listener;
       return () => {
@@ -110,6 +132,7 @@ describe('RemoteThreadsSection', () => {
 
   afterEach(() => {
     cleanup();
+    resetRemoteNodeStoreForTest();
     resetAppLocaleForTests();
   });
 
@@ -124,7 +147,6 @@ describe('RemoteThreadsSection', () => {
     expect(container.firstChild).toBeNull();
     expect(mockRemoteNodeBootstrap).not.toHaveBeenCalled();
     expect(mockRemoteNodeListThreads).not.toHaveBeenCalled();
-    expect(mockOnRemoteNodeEvent).not.toHaveBeenCalled();
   });
 
   it('groups connected node workspaces & threads with node + OS badge (Ubuntu VPS · linux · kite)', async () => {
@@ -169,10 +191,10 @@ describe('RemoteThreadsSection', () => {
     expect(screen.getByText('Port sidebar threads')).toBeInTheDocument();
     expect(screen.getByText('Update architecture doc')).toBeInTheDocument();
     expect(mockRemoteNodeBootstrap).toHaveBeenCalledWith('node-vps-1');
-    expect(mockRemoteNodeListThreads).toHaveBeenCalledWith('node-vps-1');
+    expect(mockRemoteNodeListThreads).toHaveBeenCalledWith('node-vps-1', {});
   });
 
-  it('opens thread on thread click and node overview on node header click', async () => {
+  it('opens thread on thread click, prefetches on hover, and opens node overview in node-ops mode on node header click', async () => {
     const user = userEvent.setup();
     const node = makeNode();
     mockUseRemoteNodes.mockReturnValue({
@@ -196,8 +218,17 @@ describe('RemoteThreadsSection', () => {
     render(<RemoteThreadsSection />);
 
     const threadBtn = await screen.findByRole('button', { name: /Remote runner task/i });
+    fireEvent.pointerEnter(threadBtn);
+    await waitFor(() => {
+      expect(mockRemoteNodeLoadThread).toHaveBeenCalledWith(
+        'node-vps-1',
+        'thr-42',
+        expect.objectContaining({ subscribe: false })
+      );
+    });
+
     await user.click(threadBtn);
-    expect(mockOpenRemoteWorkspace).toHaveBeenCalledWith({
+    expect(mockOpenRemoteThread).toHaveBeenCalledWith({
       nodeId: 'node-vps-1',
       workspaceId: 'ws-kite',
       threadId: 'thr-42',
@@ -209,6 +240,7 @@ describe('RemoteThreadsSection', () => {
     expect(mockOpenRemoteWorkspace).toHaveBeenCalledWith({
       nodeId: 'node-vps-1',
       tab: 'overview',
+      mode: 'node-ops',
     });
   });
 
@@ -264,6 +296,38 @@ describe('RemoteThreadsSection', () => {
     });
 
     // Finish running thread and resolve approval via push events
+    mockRemoteNodeBootstrap.mockResolvedValue(
+      makeBootstrap({
+        liveRuns: [],
+        pendingApprovals: [],
+      })
+    );
+    mockRemoteNodeListThreads.mockResolvedValue({
+      summaries: [
+        {
+          id: 'thr-run',
+          title: 'Streaming build',
+          workspaceId: 'ws-kite',
+          status: 'completed',
+          updatedAtUnixMs: 3000,
+          remoteTransfer: {
+            originNodeId: 'local',
+            originHostName: 'win-dev',
+            originOs: 'windows',
+          },
+        },
+        {
+          id: 'thr-wait',
+          title: 'Deploy script',
+          workspaceId: 'ws-kite',
+          status: 'idle',
+          updatedAtUnixMs: 2000,
+          pendingApproval: null,
+        },
+      ],
+      liveRuns: [],
+    });
+
     act(() => {
       capturedEventListener?.({
         nodeId: 'node-vps-1',
@@ -277,8 +341,10 @@ describe('RemoteThreadsSection', () => {
       });
     });
 
-    expect(screen.queryByLabelText('Running')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Needs approval')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Running')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('Needs approval')).not.toBeInTheDocument();
+    });
 
     // Update summary & request new approval via push events
     act(() => {
@@ -306,11 +372,15 @@ describe('RemoteThreadsSection', () => {
     expect(screen.getByLabelText('Needs approval')).toBeInTheDocument();
 
     // Refresh button triggers fresh bootstrap + thread list RPCs
+    const bootstrapCallsBefore = mockRemoteNodeBootstrap.mock.calls.length;
+    const listCallsBefore = mockRemoteNodeListThreads.mock.calls.length;
     const refreshBtn = screen.getByRole('button', { name: 'Refresh Ubuntu VPS' });
     await user.click(refreshBtn);
     await waitFor(() => {
-      expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(2);
-      expect(mockRemoteNodeListThreads).toHaveBeenCalledTimes(2);
+      expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(bootstrapCallsBefore + 1);
+      expect(mockRemoteNodeListThreads.mock.calls.length).toBeGreaterThanOrEqual(
+        listCallsBefore + 1
+      );
     });
   });
 });

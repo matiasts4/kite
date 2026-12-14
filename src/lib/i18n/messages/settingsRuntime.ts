@@ -19,6 +19,13 @@ export const settingsRuntimeMessages = defineMessages({
     subagentsGateDiagnosticsSummary: '{asks} asks · {clamps} provider clamps',
     subagentsGateDiagnosticsAskChip: '{layer}: {count} ask',
     subagentsGateDiagnosticsClampChip: '{provider} clamped: {count}',
+    remoteNodesOnDemandOnlyBadge: 'On-demand only',
+    remoteNodesAllowAutomationsLabel: 'Allow background routines & campaigns',
+    remoteNodesAllowAutomationsDesc:
+      'Off by default to avoid unattended token usage. Interactive chats, thread porting, and on-demand subagents still work.',
+    remoteNodesAllowAutomationsAria: 'Allow background routines and campaigns on {name}',
+    remoteNodesAllowAutomationsServerLocked:
+      'Server-locked: this node daemon has --no-automations enabled.',
   },
   es: {
     ...settingsRuntimeEs,
@@ -37,5 +44,12 @@ export const settingsRuntimeMessages = defineMessages({
     subagentsGateDiagnosticsSummary: '{asks} solicitudes · {clamps} límites de proveedor',
     subagentsGateDiagnosticsAskChip: '{layer}: {count} solicitud(es)',
     subagentsGateDiagnosticsClampChip: '{provider} limitado: {count}',
+    remoteNodesOnDemandOnlyBadge: 'Solo bajo demanda',
+    remoteNodesAllowAutomationsLabel: 'Permitir rutinas y campañas en segundo plano',
+    remoteNodesAllowAutomationsDesc:
+      'Desactivado por defecto para evitar consumo automático de cuota. Los chats, el porteo de threads y los subagentes bajo demanda siguen funcionando.',
+    remoteNodesAllowAutomationsAria: 'Permitir rutinas y campañas en segundo plano en {name}',
+    remoteNodesAllowAutomationsServerLocked:
+      'Bloqueado por el servidor: el daemon de este nodo tiene --no-automations habilitado.',
   },
 });

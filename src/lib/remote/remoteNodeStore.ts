@@ -1,19 +1,32 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import * as remoteIpc from '../ipc/remote';
 import {
   callRemoteNodeRpc,
-  onRemoteNodeEvent,
-  onRemoteNodesChanged,
   remoteNodeBootstrap,
   remoteNodeListThreads,
   remoteNodeLoadThread,
   remoteNodeReplayEvents,
+  type ContextMirrorSyncStatus,
   type RemoteLiveRunInfo,
   type RemoteNodeEventEnvelope,
   type RemoteNodeInfo,
   type RemoteNodeStatus,
+  type RemoteRepoFreshness,
   type RemoteThreadDetail,
   type RemoteThreadSummary,
+  type RemoteWorkspaceFastForwardResult,
 } from '../ipc/remote';
+
+function getOptionalRemoteFn<K extends keyof typeof remoteIpc>(
+  key: K
+): (typeof remoteIpc)[K] | null {
+  try {
+    const candidate = remoteIpc[key];
+    return typeof candidate === 'function' ? candidate : null;
+  } catch {
+    return null;
+  }
+}
 import {
   buildThreadListParams,
   extractErrorMessage,
@@ -23,6 +36,7 @@ import { buildRemoteThreadKey } from './workspaceMatcher';
 import {
   createEmptyEntry,
   DEFAULT_THREAD_TAIL_ITEMS,
+  normalizeContextMirrorStatus,
   normalizeReplayedEvent,
   patchThreadDetailWithDeltaEvents,
   patchThreadDetailWithItem,
@@ -53,6 +67,32 @@ const THREAD_PREFETCH_STALE_MS = 30_000;
 const NODE_HYDRATE_STALE_MS = 15_000;
 const EVENT_REFRESH_DEBOUNCE_MS = 45;
 
+export interface RemoteMirrorAndFreshnessState {
+  contextMirrorByNode: Record<string, ContextMirrorSyncStatus>;
+  contextMirrorSyncingByNode: Record<string, boolean>;
+  contextMirrorErrorByNode: Record<string, string | null>;
+  repoFreshnessByKey: Record<string, RemoteRepoFreshness>;
+  repoFreshnessLoadingByKey: Record<string, boolean>;
+  fastForwardingByKey: Record<string, boolean>;
+  repoFreshnessErrorByKey: Record<string, string | null>;
+}
+
+function buildFreshnessKey(nodeId: string, workspaceId: string): string {
+  return `${nodeId.trim()}::${workspaceId.trim()}`;
+}
+
+function createEmptyMirrorState(): RemoteMirrorAndFreshnessState {
+  return {
+    contextMirrorByNode: {},
+    contextMirrorSyncingByNode: {},
+    contextMirrorErrorByNode: {},
+    repoFreshnessByKey: {},
+    repoFreshnessLoadingByKey: {},
+    fastForwardingByKey: {},
+    repoFreshnessErrorByKey: {},
+  };
+}
+
 class RemoteNodeStoreImpl {
   private entries: Record<string, RemoteNodeCacheEntry> = {};
   private threadOrderByNode = new Map<string, string[]>();
@@ -72,8 +112,14 @@ class RemoteNodeStoreImpl {
   private pendingRefreshFlags = new Map<string, { thread: boolean; list: boolean }>();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private globalListenersActive = false;
+  private mirrorListenerActive = false;
+  private mirrorOnlyListeners = new Set<() => void>();
   private unlistenNodeEvent: (() => void) | null = null;
   private unlistenNodesChanged: (() => void) | null = null;
+  private unlistenContextMirrorUpdated: (() => void) | null = null;
+  private mirrorState: RemoteMirrorAndFreshnessState = createEmptyMirrorState();
+  private inFlightMirrorStatus = new Map<string, Promise<ContextMirrorSyncStatus | null>>();
+  private inFlightFreshness = new Map<string, Promise<RemoteRepoFreshness | null>>();
 
   constructor() {
     this.hydrateFromStorage();
@@ -147,6 +193,24 @@ class RemoteNodeStoreImpl {
     return this.entries;
   };
 
+  public getMirrorStateSnapshot = (): RemoteMirrorAndFreshnessState => {
+    return this.mirrorState;
+  };
+
+  private updateMirrorState(
+    updater: (prev: RemoteMirrorAndFreshnessState) => RemoteMirrorAndFreshnessState
+  ): void {
+    const next = updater(this.mirrorState);
+    if (next === this.mirrorState) return;
+    this.mirrorState = next;
+    this.emit();
+    for (const listener of this.mirrorOnlyListeners) {
+      if (!this.listeners.has(listener)) {
+        listener();
+      }
+    }
+  }
+
   public getNodeEntry(nodeId: string): RemoteNodeCacheEntry | null {
     const trimmed = nodeId.trim();
     if (!trimmed) return null;
@@ -166,19 +230,70 @@ class RemoteNodeStoreImpl {
     };
   };
 
+  /**
+   * Subscribes exclusively to context-mirror updates without attaching duplicate
+   * `remote:nodes-changed` or `remote:node-event` listeners (for hooks that own node state).
+   */
+  public subscribeMirrorOnly = (listener: () => void): (() => void) => {
+    this.mirrorOnlyListeners.add(listener);
+    this.ensureContextMirrorListener();
+    return () => {
+      this.mirrorOnlyListeners.delete(listener);
+      this.maybeDetachContextMirrorListener();
+    };
+  };
+
+  private ensureContextMirrorListener(): void {
+    if (this.mirrorListenerActive) return;
+    this.mirrorListenerActive = true;
+    const listenMirrorUpdatedFn = getOptionalRemoteFn('onRemoteContextMirrorUpdated');
+    if (listenMirrorUpdatedFn) {
+      void Promise.resolve(
+        listenMirrorUpdatedFn((status) => {
+          this.applyContextMirrorStatus(status);
+        })
+      )
+        .then((unsub) => {
+          if (!this.mirrorListenerActive) {
+            unsub?.();
+          } else {
+            this.unlistenContextMirrorUpdated = unsub ?? null;
+          }
+        })
+        .catch((err) => {
+          console.warn(
+            '[remoteNodeStore] Failed to subscribe to remote:context-mirror-updated:',
+            err
+          );
+        });
+    }
+  }
+
+  private maybeDetachContextMirrorListener(): void {
+    if (this.listeners.size > 0 || this.mirrorOnlyListeners.size > 0) return;
+    this.mirrorListenerActive = false;
+    if (this.unlistenContextMirrorUpdated) {
+      this.unlistenContextMirrorUpdated();
+      this.unlistenContextMirrorUpdated = null;
+    }
+  }
+
   private attachGlobalListeners(): void {
     if (this.globalListenersActive) return;
     this.globalListenersActive = true;
 
-    if (typeof onRemoteNodeEvent === 'function') {
-      void onRemoteNodeEvent((ev) => {
-        void this.handleRemoteEvent(ev);
-      })
+    const listenNodeEventFn = getOptionalRemoteFn('onRemoteNodeEvent');
+    if (listenNodeEventFn) {
+      void Promise.resolve(
+        listenNodeEventFn((ev) => {
+          void this.handleRemoteEvent(ev);
+        })
+      )
         .then((unsub) => {
           if (!this.globalListenersActive) {
-            unsub();
+            unsub?.();
           } else {
-            this.unlistenNodeEvent = unsub;
+            this.unlistenNodeEvent = unsub ?? null;
           }
         })
         .catch((err) => {
@@ -186,21 +301,26 @@ class RemoteNodeStoreImpl {
         });
     }
 
-    if (typeof onRemoteNodesChanged === 'function') {
-      void onRemoteNodesChanged((nodes) => {
-        this.handleNodesChanged(nodes);
-      })
+    const listenNodesChangedFn = getOptionalRemoteFn('onRemoteNodesChanged');
+    if (listenNodesChangedFn) {
+      void Promise.resolve(
+        listenNodesChangedFn((nodes) => {
+          this.handleNodesChanged(nodes);
+        })
+      )
         .then((unsub) => {
           if (!this.globalListenersActive) {
-            unsub();
+            unsub?.();
           } else {
-            this.unlistenNodesChanged = unsub;
+            this.unlistenNodesChanged = unsub ?? null;
           }
         })
         .catch((err) => {
           console.warn('[remoteNodeStore] Failed to subscribe to remote:nodes-changed:', err);
         });
     }
+
+    this.ensureContextMirrorListener();
   }
 
   private detachGlobalListeners(): void {
@@ -213,6 +333,23 @@ class RemoteNodeStoreImpl {
       this.unlistenNodesChanged();
       this.unlistenNodesChanged = null;
     }
+    this.maybeDetachContextMirrorListener();
+  }
+
+  private applyContextMirrorStatus(status: ContextMirrorSyncStatus): void {
+    const nodeId = status.nodeId?.trim();
+    if (!nodeId) return;
+    this.updateMirrorState((prev) => ({
+      ...prev,
+      contextMirrorByNode: {
+        ...prev.contextMirrorByNode,
+        [nodeId]: { ...status, nodeId },
+      },
+      contextMirrorErrorByNode: {
+        ...prev.contextMirrorErrorByNode,
+        [nodeId]: null,
+      },
+    }));
   }
 
   public setActiveThread(nodeId: string, threadId: string | null): void {
@@ -307,6 +444,15 @@ class RemoteNodeStoreImpl {
   }
 
   private applySingleEvent(nodeId: string, ev: RemoteNodeEventEnvelope): void {
+    if (ev.event === 'context_mirror.updated') {
+      const normalized = normalizeContextMirrorStatus(
+        nodeId,
+        ev.payload ?? {},
+        this.mirrorState.contextMirrorByNode[nodeId]
+      );
+      this.applyContextMirrorStatus(normalized);
+      return;
+    }
     const prev = this.entries[nodeId] ?? createEmptyEntry(nodeId);
     const reduced = reduceRemoteNodeEvent(
       prev,
@@ -540,12 +686,202 @@ class RemoteNodeStoreImpl {
       }
       if (node.status === 'connected') {
         void this.ensureNodeHydrated(node.id);
+        if (
+          !this.mirrorState.contextMirrorByNode[node.id] &&
+          !this.inFlightMirrorStatus.has(node.id)
+        ) {
+          void this.refreshContextMirrorStatus(node.id);
+        }
       } else {
         this.updateEntry(node.id, (prev) => ({
           ...prev,
           syncState: node.status === 'error' ? 'error' : 'offline',
         }));
       }
+    }
+  }
+
+  public syncContextMirrorForNodes(nodes: RemoteNodeInfo[]): void {
+    for (const node of nodes) {
+      if (
+        node.status === 'connected' &&
+        !this.mirrorState.contextMirrorByNode[node.id] &&
+        !this.inFlightMirrorStatus.has(node.id)
+      ) {
+        void this.refreshContextMirrorStatus(node.id);
+      }
+    }
+  }
+
+  public async refreshContextMirrorStatus(
+    nodeId: string
+  ): Promise<ContextMirrorSyncStatus | null> {
+    const trimmed = nodeId.trim();
+    const statusFn = getOptionalRemoteFn('remoteNodeContextMirrorStatus');
+    if (!trimmed || !statusFn) return null;
+
+    const existing = this.inFlightMirrorStatus.get(trimmed);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        const status = await statusFn(trimmed);
+        this.applyContextMirrorStatus(status);
+        return status;
+      } catch (err) {
+        const message = extractErrorMessage(err, 'Could not fetch context mirror status.');
+        console.warn('[remoteNodeStore] Failed to fetch context mirror status:', err);
+        this.updateMirrorState((prev) => ({
+          ...prev,
+          contextMirrorErrorByNode: {
+            ...prev.contextMirrorErrorByNode,
+            [trimmed]: message,
+          },
+        }));
+        return null;
+      } finally {
+        this.inFlightMirrorStatus.delete(trimmed);
+      }
+    })();
+
+    this.inFlightMirrorStatus.set(trimmed, promise);
+    return promise;
+  }
+
+  public async pushContextMirror(
+    nodeId: string,
+    force = true
+  ): Promise<ContextMirrorSyncStatus | null> {
+    const trimmed = nodeId.trim();
+    const pushFn = getOptionalRemoteFn('remoteNodePushContextMirror');
+    if (!trimmed || !pushFn) return null;
+
+    this.updateMirrorState((prev) => ({
+      ...prev,
+      contextMirrorSyncingByNode: { ...prev.contextMirrorSyncingByNode, [trimmed]: true },
+      contextMirrorErrorByNode: { ...prev.contextMirrorErrorByNode, [trimmed]: null },
+    }));
+
+    try {
+      const status = await pushFn(trimmed, force);
+      this.applyContextMirrorStatus(status);
+      return status;
+    } catch (err) {
+      const message = extractErrorMessage(err, 'Could not push context mirror.');
+      console.warn('[remoteNodeStore] Failed to push context mirror:', err);
+      this.updateMirrorState((prev) => ({
+        ...prev,
+        contextMirrorErrorByNode: {
+          ...prev.contextMirrorErrorByNode,
+          [trimmed]: message,
+        },
+      }));
+      return null;
+    } finally {
+      this.updateMirrorState((prev) => ({
+        ...prev,
+        contextMirrorSyncingByNode: { ...prev.contextMirrorSyncingByNode, [trimmed]: false },
+      }));
+    }
+  }
+
+  public async fetchRepoFreshness(
+    nodeId: string,
+    workspaceId: string
+  ): Promise<RemoteRepoFreshness | null> {
+    const trimmedNode = nodeId.trim();
+    const trimmedWs = workspaceId.trim();
+    const freshnessFn = getOptionalRemoteFn('remoteNodeRepoFreshness');
+    if (
+      !trimmedNode ||
+      !trimmedWs ||
+      trimmedWs === 'all' ||
+      !freshnessFn
+    ) {
+      return null;
+    }
+
+    const key = buildFreshnessKey(trimmedNode, trimmedWs);
+    const existing = this.inFlightFreshness.get(key);
+    if (existing) return existing;
+
+    this.updateMirrorState((prev) => ({
+      ...prev,
+      repoFreshnessLoadingByKey: { ...prev.repoFreshnessLoadingByKey, [key]: true },
+      repoFreshnessErrorByKey: { ...prev.repoFreshnessErrorByKey, [key]: null },
+    }));
+
+    const promise = (async () => {
+      try {
+        const freshness = await freshnessFn(trimmedNode, trimmedWs);
+        this.updateMirrorState((prev) => ({
+          ...prev,
+          repoFreshnessByKey: { ...prev.repoFreshnessByKey, [key]: freshness },
+          repoFreshnessErrorByKey: { ...prev.repoFreshnessErrorByKey, [key]: null },
+        }));
+        return freshness;
+      } catch (err) {
+        const message = extractErrorMessage(err, 'Could not check repository freshness.');
+        console.warn('[remoteNodeStore] Failed to fetch repo freshness:', err);
+        this.updateMirrorState((prev) => ({
+          ...prev,
+          repoFreshnessErrorByKey: { ...prev.repoFreshnessErrorByKey, [key]: message },
+        }));
+        return null;
+      } finally {
+        this.inFlightFreshness.delete(key);
+        this.updateMirrorState((prev) => ({
+          ...prev,
+          repoFreshnessLoadingByKey: { ...prev.repoFreshnessLoadingByKey, [key]: false },
+        }));
+      }
+    })();
+
+    this.inFlightFreshness.set(key, promise);
+    return promise;
+  }
+
+  public async fastForwardWorkspace(
+    nodeId: string,
+    workspaceId: string
+  ): Promise<RemoteWorkspaceFastForwardResult | null> {
+    const trimmedNode = nodeId.trim();
+    const trimmedWs = workspaceId.trim();
+    const ffFn = getOptionalRemoteFn('remoteNodeFastForwardWorkspace');
+    if (
+      !trimmedNode ||
+      !trimmedWs ||
+      trimmedWs === 'all' ||
+      !ffFn
+    ) {
+      return null;
+    }
+
+    const key = buildFreshnessKey(trimmedNode, trimmedWs);
+    this.updateMirrorState((prev) => ({
+      ...prev,
+      fastForwardingByKey: { ...prev.fastForwardingByKey, [key]: true },
+      repoFreshnessErrorByKey: { ...prev.repoFreshnessErrorByKey, [key]: null },
+    }));
+
+    try {
+      const result = await ffFn(trimmedNode, trimmedWs);
+      await this.fetchRepoFreshness(trimmedNode, trimmedWs);
+      void this.bootstrapNode(trimmedNode, { force: true });
+      return result;
+    } catch (err) {
+      const message = extractErrorMessage(err, 'Could not fast-forward remote workspace.');
+      console.warn('[remoteNodeStore] Failed to fast-forward workspace:', err);
+      this.updateMirrorState((prev) => ({
+        ...prev,
+        repoFreshnessErrorByKey: { ...prev.repoFreshnessErrorByKey, [key]: message },
+      }));
+      return null;
+    } finally {
+      this.updateMirrorState((prev) => ({
+        ...prev,
+        fastForwardingByKey: { ...prev.fastForwardingByKey, [key]: false },
+      }));
     }
   }
 
@@ -841,6 +1177,9 @@ class RemoteNodeStoreImpl {
     this.liveSubscribedThreads.clear();
     this.activeThreadByNode.clear();
     this.listQueryByNode.clear();
+    this.mirrorState = createEmptyMirrorState();
+    this.inFlightMirrorStatus.clear();
+    this.inFlightFreshness.clear();
   }
 }
 
@@ -873,6 +1212,77 @@ export function useAllRemoteNodeCaches(): Record<string, RemoteNodeCacheEntry> {
     remoteNodeStore.subscribe,
     remoteNodeStore.getSnapshot,
     () => ({})
+  );
+}
+
+const EMPTY_MIRROR_STATE = createEmptyMirrorState();
+
+/**
+ * Subscribes to the Argos context mirror and repository freshness state map.
+ */
+export function useRemoteMirrorAndFreshnessState(): RemoteMirrorAndFreshnessState {
+  return useSyncExternalStore(
+    remoteNodeStore.subscribe,
+    remoteNodeStore.getMirrorStateSnapshot,
+    () => EMPTY_MIRROR_STATE
+  );
+}
+
+/**
+ * Mirror-only subscription variant for hooks that already manage node list events.
+ */
+export function useRemoteMirrorStateIsolated(): RemoteMirrorAndFreshnessState {
+  return useSyncExternalStore(
+    remoteNodeStore.subscribeMirrorOnly,
+    remoteNodeStore.getMirrorStateSnapshot,
+    () => EMPTY_MIRROR_STATE
+  );
+}
+
+/**
+ * Subscribes to cached context mirror sync state for a single remote node.
+ */
+export function useRemoteContextMirror(nodeId: string | null): {
+  status: ContextMirrorSyncStatus | null;
+  syncing: boolean;
+  error: string | null;
+} {
+  const state = useRemoteMirrorAndFreshnessState();
+  const trimmed = nodeId?.trim() || '';
+  return useMemo(
+    () => ({
+      status: trimmed ? state.contextMirrorByNode[trimmed] ?? null : null,
+      syncing: trimmed ? Boolean(state.contextMirrorSyncingByNode[trimmed]) : false,
+      error: trimmed ? state.contextMirrorErrorByNode[trimmed] ?? null : null,
+    }),
+    [state, trimmed]
+  );
+}
+
+/**
+ * Subscribes to cached repository freshness state for a node + workspace pair.
+ */
+export function useRemoteRepoFreshness(
+  nodeId: string | null,
+  workspaceId: string | null
+): {
+  freshness: RemoteRepoFreshness | null;
+  loading: boolean;
+  fastForwarding: boolean;
+  error: string | null;
+} {
+  const state = useRemoteMirrorAndFreshnessState();
+  const trimmedNode = nodeId?.trim() || '';
+  const trimmedWs = workspaceId?.trim() || '';
+  const key = trimmedNode && trimmedWs && trimmedWs !== 'all' ? buildFreshnessKey(trimmedNode, trimmedWs) : '';
+  return useMemo(
+    () => ({
+      freshness: key ? state.repoFreshnessByKey[key] ?? null : null,
+      loading: key ? Boolean(state.repoFreshnessLoadingByKey[key]) : false,
+      fastForwarding: key ? Boolean(state.fastForwardingByKey[key]) : false,
+      error: key ? state.repoFreshnessErrorByKey[key] ?? null : null,
+    }),
+    [state, key]
   );
 }
 

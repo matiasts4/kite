@@ -1,4 +1,5 @@
 import type {
+  ContextMirrorSyncStatus,
   HostProfile,
   RemoteAgentInfo,
   RemoteBootstrapPayload,
@@ -277,6 +278,51 @@ export function extractSummaryPatch(
     patch.changedFilesSummary = raw.changedFilesSummary as Record<string, unknown> | null;
   }
   return { threadId, patch };
+}
+
+export function normalizeContextMirrorStatus(
+  nodeId: string,
+  raw: Record<string, unknown>,
+  prev?: ContextMirrorSyncStatus | null
+): ContextMirrorSyncStatus {
+  return {
+    nodeId: typeof raw.nodeId === 'string' && raw.nodeId.trim() ? raw.nodeId.trim() : nodeId,
+    synced: typeof raw.synced === 'boolean' ? raw.synced : (prev?.synced ?? false),
+    checksum:
+      raw.checksum === null || typeof raw.checksum === 'string'
+        ? raw.checksum
+        : (prev?.checksum ?? null),
+    syncedAtUnixMs:
+      raw.syncedAtUnixMs === null || typeof raw.syncedAtUnixMs === 'number'
+        ? raw.syncedAtUnixMs
+        : (prev?.syncedAtUnixMs ?? null),
+    sourceHostName:
+      raw.sourceHostName === null || typeof raw.sourceHostName === 'string'
+        ? raw.sourceHostName
+        : (prev?.sourceHostName ?? null),
+    sourceOs:
+      raw.sourceOs === null || typeof raw.sourceOs === 'string'
+        ? raw.sourceOs
+        : (prev?.sourceOs ?? null),
+    workstreamCount:
+      typeof raw.workstreamCount === 'number'
+        ? raw.workstreamCount
+        : (prev?.workstreamCount ?? 0),
+    repoCount: typeof raw.repoCount === 'number' ? raw.repoCount : (prev?.repoCount ?? 0),
+    projectMemoryCount:
+      typeof raw.projectMemoryCount === 'number'
+        ? raw.projectMemoryCount
+        : (prev?.projectMemoryCount ?? 0),
+    pendingRemoteProposalsCount:
+      typeof raw.pendingRemoteProposalsCount === 'number'
+        ? raw.pendingRemoteProposalsCount
+        : (prev?.pendingRemoteProposalsCount ?? 0),
+    skippedNoOp: typeof raw.skippedNoOp === 'boolean' ? raw.skippedNoOp : false,
+    drainedProposalsCount:
+      typeof raw.drainedProposalsCount === 'number'
+        ? raw.drainedProposalsCount
+        : (prev?.drainedProposalsCount ?? 0),
+  };
 }
 
 export function normalizeReplayedEvent(

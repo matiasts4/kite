@@ -203,7 +203,7 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
     "liveRuns": [LiveChatRun],
     "pendingApprovals": [{ "threadId": "string", "title": "string", "profileId": "string|null", "approval": {} }],
     "protocolVersion": 3,
-    "capabilities": ["v2", "v3", "argosChief", "remoteNodes", "appearanceSync", "marketplace", "actionLedgerUndo", "hostProfile", "crossOsPorting", "eventReplay"],
+    "capabilities": ["v2", "v3", "argosChief", "remoteNodes", "appearanceSync", "marketplace", "actionLedgerUndo", "hostProfile", "crossOsPorting", "eventReplay", "contextMirror"],
     "voiceCapabilities": {
       "cloudSttConfigured": true,
       "offlineSttReady": false,
@@ -223,7 +223,7 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`project_memory.search`** `{ "workspaceId"?: string, "cwd"?: string, "projectKey"?: string, "query"?: string, "obsType"?: string, "status"?: string, "includeSuperseded"?: boolean, "limit"?: number }` -> `{ "projectKey": string, "count": number, "observations": [Observation], "stats": ProjectMemoryStats }` (`limit` clamped `1..50`)
 - **`workspace.list`** `{}` -> `{ "workspaces": [Workspace] }`
 - **`workspace.branches`** `{ "workspaceId": string }` -> `{ "current": string | null, "branches": string[] }`
-- **`workspace.changes`** `{ "workspaceId": string }` -> `WorkspaceChanges`
+- **`workspace.changes`** `{ "workspaceId": string }` -> `WorkspaceChanges` (includes optional additive `"headSha": string` when the workspace is a Git repository with a resolved `HEAD`)
 - **`workspace.file_diff`** `{ "workspaceId": string, "path": string, "untracked"?: boolean }` -> `WorkspaceFileDiff`
 - **`workspace.git_checkout_branch`** `{ "workspaceId": string, "branch": string, "createIfMissing"?: boolean, "createWorktree"?: boolean }` (`steer` scope) -> Validates `branch`, rejects dirty working trees unless `createWorktree: true` (in which case it provisions an isolated `.kite/worktrees/port-*` worktree), and returns `{ "ok": true, "workspaceId": string, "branch": string, "worktreeCreated": boolean, ... }`.
 - **`workspace.git_clone`** `{ "gitUrl": string, "directoryName"?: string, "branch"?: string }` (`steer` scope) -> Strictly validates `gitUrl` (`https://`, `ssh://`, or `git@`; rejects `file://`, whitespace, control chars, leading `-`, `..`) and `directoryName` (`[A-Za-z0-9._-]+`), clones into `<parent_of_first_workspace_or_home>/kite-workspaces/<dir>` using the node's own Git credentials, registers the cloned repository in `persist`, and returns `{ "ok": true, "workspace": Workspace, "gitRemoteUrl": string | null, "gitBranch": string | null }`.
@@ -365,6 +365,11 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`receipts.summary`** `{ "sinceUnixMs"?: number, "nodeId"?: string, "limit"?: number }` (`observe` scope) -> Returns `{ "summaries": [NodeReceiptSummary], "recent": [RemoteExecutionReceipt] }` from the shared remote execution receipt ledger (`limit` default `50`, capped at `500`).
 - **`budgets.status`** `{}` (`observe` scope) -> Returns `{ "scopes": [BudgetScopeState] }` from the shared unattended budget and circuit-breaker guard store.
 
+### Context Mirror (Model A)
+- **`context_mirror.push`** `{ "payload": ArgosContextMirrorPayload }` or top-level `ArgosContextMirrorPayload` (`steer` scope) -> Validates `schemaVersion == 1` and `<= 256 KiB` serialized byte limit; short-circuits as no-op (`"skippedNoOp": true`) when the incoming `checksum` matches the current mirror; atomically persists `primary-context-mirror.json` plus dedicated mirror overlays (`mirror-user.md`, `mirror-memory.md`, `mirror-learned.json`) and upserts `projectMemoryDigest` entries tagged `source: "primary_mirror"`. Emits `context_mirror.updated` when updated and returns `{ "ok": true, "updated": boolean, "skippedNoOp": boolean, ...ContextMirrorStatusSnapshot }`.
+- **`context_mirror.status`** `{}` (`observe` scope) -> Returns `ContextMirrorStatusSnapshot`: `{ "synced": boolean, "checksum": string | null, "syncedAtUnixMs": number | null, "sourceHostName": string | null, "sourceOs": string | null, "workstreamCount": number, "repoCount": number, "projectMemoryCount": number, "pendingRemoteProposalsCount": number }`.
+- **`context_mirror.drain_proposals`** `{}` (`steer` scope) -> Drains bounded remote-side `RemoteContextProposal` items (`<= 50`) so the primary Desktop host can review and consolidate remote outcomes, returning `{ "ok": true, "proposals": [RemoteContextProposal], "count": number }`.
+
 ---
 
 ## 5. Push Events (`Host -> Client`)
@@ -389,6 +394,7 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`thread.summary_updated`**: `{ "threadId": string, "summary": ThreadSummary }`
 - **`voice.proactive_event`**: `{ "turnId": string, "threadId": string, "reply": string, "receipts": [ActionReceipt], "strategy"?: string, "overallSuccess"?: boolean, "createdAt"?: number, "completedAt"?: number }`
 - **`voice.stt_partial`**: `{ "sessionId": string, "text": string, "isFinal": boolean }` (emitted during live streaming `voice.stt.*` sessions)
+- **`context_mirror.updated`**: `ContextMirrorStatusSnapshot` (emitted when `context_mirror.push` applies a new mirror checksum)
 
 ---
 
@@ -436,7 +442,7 @@ The `kite-remote/v3` extension set (`odd/tasks/kite-remote-v3-mobile-sync-and-ga
 
 ## 8. Host Targeting, Cross-OS Porting, Event Replay & Cost Extensions
 
-Additive capabilities advertised in `system.bootstrap.capabilities` (`"hostProfile"`, `"crossOsPorting"`, `"eventReplay"`):
+Additive capabilities advertised in `system.bootstrap.capabilities` (`"hostProfile"`, `"crossOsPorting"`, `"eventReplay"`, `"contextMirror"`):
 
 | Area | RPCs / Payload Fields | Behavior & Security Notes |
 | :--- | :--- | :--- |
@@ -445,3 +451,4 @@ Additive capabilities advertised in `system.bootstrap.capabilities` (`"hostProfi
 | **Cross-OS Thread Porting & Rename** | `thread.rename`, `thread.export_portable`, `thread.import_portable` | Scrubs secrets and machine-local paths (`providerSessionId: null`), transfers optional bounded `dirtyPatch`, computes `<host_port_manifest>` + `PortCompatibilityReport`, optionally creates an isolated worktree and kicks off a continuation turn, and emits `thread.summary_updated`. |
 | **Cursored Event Replay** | `system.bootstrap.latestEventSeq`, `events.replay` | Allows reconnecting clients to catch up from `afterSeq` without a full state resync unless `resyncRequired: true` signals cursor eviction. |
 | **Standardized Cost Receipts & Budgets** | `receipts.summary`, `budgets.status`, additive `receipt` on `thread.load`, `subagent.run`, `subagent.wait` | Attaches `{ nodeId, threadId, runId, provider, model, inputTokens, outputTokens, totalTokens, costUsd, wallMs }` when usage exists and exposes per-node summaries plus unattended budget/circuit-breaker scope snapshots. |
+| **Argos Context Mirror (Model A)** | `context_mirror.push`, `context_mirror.status`, `context_mirror.drain_proposals`, `workspace.changes.headSha`, event `context_mirror.updated` | One-way primary-to-node mirror (`<= 256 KiB`, `schemaVersion == 1`, checksum-deduped) with dedicated overlay files (`mirror-user.md`, `mirror-memory.md`, `mirror-learned.json`) and bounded remote proposal drain (`<= 50`). |

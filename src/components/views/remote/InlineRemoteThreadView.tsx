@@ -6,6 +6,7 @@ import {
   MessageSquare,
   Pencil,
   Plug,
+  RefreshCw,
   Server,
   Settings2,
   Terminal,
@@ -19,6 +20,10 @@ import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { RemoteChangesPane } from './RemoteChangesPane';
 import { RemoteTerminalPane } from './RemoteTerminalPane';
 import { RemoteThreadPane } from './RemoteThreadPane';
+import {
+  buildRepoFreshnessTooltip,
+  formatRepoFreshnessLabel,
+} from './RemoteWorkspaceHeader';
 import { isThreadDetailRunning, normalizeNodeStatus } from './remoteWorkspaceUtils';
 import './remote-workspace.css';
 
@@ -319,6 +324,46 @@ export const InlineRemoteThreadView: React.FC<InlineRemoteThreadViewProps> = ({
               <span>{syncIndicator.label}</span>
             </span>
           </div>
+
+          {session.repoFreshness && (
+            <div
+              className="remote-ws__freshness-group"
+              data-testid="inline-remote-freshness-group"
+            >
+              <span
+                className="remote-ws__freshness-pill"
+                data-freshness={session.repoFreshness.status}
+                data-testid="inline-remote-freshness-pill"
+                title={buildRepoFreshnessTooltip(session.repoFreshness, t)}
+              >
+                {formatRepoFreshnessLabel(session.repoFreshness, t)}
+              </span>
+              {session.repoFreshness.canFastForward && session.fastForwardWorkspace && (
+                <button
+                  type="button"
+                  disabled={Boolean(session.fastForwardingWorkspace)}
+                  onClick={() => void session.fastForwardWorkspace?.(effectiveWorkspaceId)}
+                  aria-label={t('freshnessFastForwardAria')}
+                  data-testid="inline-remote-fast-forward-btn"
+                  className="remote-ws__freshness-ff-btn"
+                >
+                  <RefreshCw
+                    size={11}
+                    strokeWidth={1.7}
+                    aria-hidden="true"
+                    className={
+                      session.fastForwardingWorkspace ? 'remote-ws__icon--spin' : undefined
+                    }
+                  />
+                  <span>
+                    {session.fastForwardingWorkspace
+                      ? t('freshnessFastForwardingBtn')
+                      : t('freshnessFastForwardBtn')}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="inline-remote-header__actions">
@@ -399,6 +444,15 @@ export const InlineRemoteThreadView: React.FC<InlineRemoteThreadViewProps> = ({
       </header>
 
       <div className="inline-remote-view__body">
+        {session.repoFreshnessError && (
+          <div
+            role="alert"
+            data-testid="inline-remote-freshness-error"
+            className="remote-ws__freshness-error"
+          >
+            {session.repoFreshnessError}
+          </div>
+        )}
         {showDisconnectedCard ? (
           <div
             className="inline-remote-reconnect"

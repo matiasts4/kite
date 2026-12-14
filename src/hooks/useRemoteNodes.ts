@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as remoteIpc from '../lib/ipc/remote';
 import type {
+  ContextMirrorSyncStatus,
   RemoteConfigSyncDirection,
   RemoteNodeBootstrapResult,
   RemoteNodeConfigSyncResult,
   RemoteNodeInfo,
 } from '../lib/ipc/remote';
+import {
+  remoteNodeStore,
+  useRemoteMirrorStateIsolated,
+} from '../lib/remote/remoteNodeStore';
 
 export const REMOTE_NODES_LOCAL_SYNC_EVENT = 'kite:remote-nodes-local-sync';
 
@@ -26,6 +31,9 @@ export interface UseRemoteNodesResult {
   busyNodeId: string | null;
   busyAction: RemoteNodeBusyAction;
   lastSyncByNodeId: Record<string, RemoteNodeConfigSyncResult>;
+  contextMirrorByNode?: Record<string, ContextMirrorSyncStatus>;
+  contextMirrorSyncingByNode?: Record<string, boolean>;
+  contextMirrorErrorByNode?: Record<string, string | null>;
   refresh: () => Promise<void>;
   connect: (nodeId: string) => Promise<RemoteNodeBootstrapResult | null>;
   disconnect: (nodeId: string) => Promise<RemoteNodeInfo | null>;
@@ -37,6 +45,11 @@ export interface UseRemoteNodesResult {
     direction: RemoteConfigSyncDirection,
     dryRun?: boolean
   ) => Promise<RemoteNodeConfigSyncResult | null>;
+  refreshContextMirror?: (nodeId: string) => Promise<ContextMirrorSyncStatus | null>;
+  pushContextMirror?: (
+    nodeId: string,
+    force?: boolean
+  ) => Promise<ContextMirrorSyncStatus | null>;
 }
 
 interface RemoteNodesLocalSyncDetail {
@@ -449,6 +462,24 @@ export function useRemoteNodes(): UseRemoteNodesResult {
     [nodes]
   );
 
+  const mirrorState = useRemoteMirrorStateIsolated();
+
+  useEffect(() => {
+    if (connectedNodes.length > 0) {
+      remoteNodeStore.syncContextMirrorForNodes(connectedNodes);
+    }
+  }, [connectedNodes]);
+
+  const refreshContextMirror = useCallback(
+    (nodeId: string) => remoteNodeStore.refreshContextMirrorStatus(nodeId),
+    []
+  );
+
+  const pushContextMirror = useCallback(
+    (nodeId: string, force = true) => remoteNodeStore.pushContextMirror(nodeId, force),
+    []
+  );
+
   return {
     nodes,
     connectedNodes,
@@ -457,6 +488,9 @@ export function useRemoteNodes(): UseRemoteNodesResult {
     busyNodeId,
     busyAction,
     lastSyncByNodeId,
+    contextMirrorByNode: mirrorState.contextMirrorByNode,
+    contextMirrorSyncingByNode: mirrorState.contextMirrorSyncingByNode,
+    contextMirrorErrorByNode: mirrorState.contextMirrorErrorByNode,
     refresh,
     connect,
     disconnect,
@@ -464,5 +498,7 @@ export function useRemoteNodes(): UseRemoteNodesResult {
     setAutoConnect,
     setPolicy,
     syncConfig,
+    refreshContextMirror,
+    pushContextMirror,
   };
 }

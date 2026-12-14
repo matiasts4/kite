@@ -7269,3 +7269,202 @@ fn sanitize_git_remote_url_strips_credentials_and_preserves_clean_urls() {
         "ssh://github.com/org/repo.git"
     );
 }
+
+static CONTEXT_MIRROR_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn context_mirror_bootstrap_advertises_capability_and_enforces_scopes() {
+    let _guard = CONTEXT_MIRROR_TEST_LOCK.lock().await;
+    let dir = TempDirGuard::new();
+    let (auth, events, _admin_ctx, obs_ctx) = make_rpc_test_contexts(&dir);
+
+    let boot = super::rpc::dispatch_method(&obs_ctx, "system.bootstrap", json!({}))
+        .await
+        .expect("system.bootstrap succeeds");
+    let caps = boot["capabilities"]
+        .as_array()
+        .expect("capabilities must be an array");
+    assert!(
+        caps.iter().any(|c| c.as_str() == Some("contextMirror")),
+        "system.bootstrap capabilities must include contextMirror: {caps:?}"
+    );
+
+    let status = super::rpc::dispatch_method(&obs_ctx, "context_mirror.status", json!({}))
+        .await
+        .expect("observe scope can call context_mirror.status");
+    assert!(status.get("synced").and_then(Value::as_bool).is_some());
+    assert!(status.get("pendingRemoteProposalsCount").is_some());
+
+    let push_err = super::rpc::dispatch_method(&obs_ctx, "context_mirror.push", json!({}))
+        .await
+        .expect_err("observe scope must not call context_mirror.push");
+    assert_eq!(push_err.code, "forbidden");
+
+    let drain_err =
+        super::rpc::dispatch_method(&obs_ctx, "context_mirror.drain_proposals", json!({}))
+            .await
+            .expect_err("observe scope must not call context_mirror.drain_proposals");
+    assert_eq!(drain_err.code, "forbidden");
+
+    let pairing_steer = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (steer_dev, _) = auth
+        .verify_and_consume_pairing_with_scopes(
+            &pairing_steer.code,
+            &pairing_steer.secret,
+            "Mirror Steer",
+            "web",
+            Some(vec!["observe".to_string(), "steer".to_string()]),
+        )
+        .unwrap();
+    let steer_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events,
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: steer_dev.id,
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+
+    let drained =
+        super::rpc::dispatch_method(&steer_ctx, "context_mirror.drain_proposals", json!({}))
+            .await
+            .expect("steer scope can call context_mirror.drain_proposals");
+    assert_eq!(drained["ok"], json!(true));
+    assert!(drained["proposals"].is_array());
+    assert_eq!(
+        drained["count"].as_u64(),
+        Some(drained["proposals"].as_array().unwrap().len() as u64)
+    );
+
+    let status_after =
+        super::rpc::dispatch_method(&obs_ctx, "context_mirror.status", json!({}))
+            .await
+            .expect("context_mirror.status succeeds after drain");
+    assert_eq!(status_after["pendingRemoteProposalsCount"], json!(0));
+}
+
+#[tokio::test]
+async fn context_mirror_push_validates_persists_dedups_and_publishes_event() {
+    let _guard = CONTEXT_MIRROR_TEST_LOCK.lock().await;
+    let dir = TempDirGuard::new();
+    let (auth, events, _admin_ctx, _obs_ctx) = make_rpc_test_contexts(&dir);
+    let pairing_steer = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (steer_dev, _) = auth
+        .verify_and_consume_pairing_with_scopes(
+            &pairing_steer.code,
+            &pairing_steer.secret,
+            "Mirror Steer Push",
+            "web",
+            Some(vec!["observe".to_string(), "steer".to_string()]),
+        )
+        .unwrap();
+    let steer_ctx = super::rpc::RpcContext {
+        auth,
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: steer_dev.id,
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+
+    let bad_schema = super::rpc::dispatch_method(
+        &steer_ctx,
+        "context_mirror.push",
+        json!({
+            "payload": {
+                "schemaVersion": 999,
+                "exportedAtUnixMs": 1_700_000_000_000u64,
+                "sourceHostName": "desktop-primary",
+                "sourceOs": "windows",
+                "checksum": "bad-schema",
+                "sharedUserMd": "",
+                "argosMemoryMd": "",
+                "argosLearned": [],
+                "projectMemoryDigest": [],
+                "activeWorkstreams": [],
+                "repoStates": []
+            }
+        }),
+    )
+    .await
+    .expect_err("invalid schemaVersion must be rejected");
+    assert_eq!(bad_schema.code, "invalid_params");
+
+    let oversized_text = "x".repeat(super::context_mirror::MAX_CONTEXT_MIRROR_PAYLOAD_BYTES + 1024);
+    let oversized_err = super::rpc::dispatch_method(
+        &steer_ctx,
+        "context_mirror.push",
+        json!({
+            "payload": {
+                "schemaVersion": super::context_mirror::CONTEXT_MIRROR_SCHEMA_VERSION,
+                "exportedAtUnixMs": 1_700_000_000_000u64,
+                "sourceHostName": "desktop-primary",
+                "sourceOs": "windows",
+                "checksum": "oversized",
+                "sharedUserMd": oversized_text,
+                "argosMemoryMd": "",
+                "argosLearned": [],
+                "projectMemoryDigest": [],
+                "activeWorkstreams": [],
+                "repoStates": []
+            }
+        }),
+    )
+    .await
+    .expect_err("oversized payload must be rejected");
+    assert_eq!(oversized_err.code, "invalid_params");
+
+    let unique_checksum = format!("sha256-rpc-test-{}", Uuid::new_v4().simple());
+    let valid_payload = json!({
+        "schemaVersion": super::context_mirror::CONTEXT_MIRROR_SCHEMA_VERSION,
+        "exportedAtUnixMs": 1_700_000_000_000u64,
+        "sourceHostName": "desktop-primary",
+        "sourceOs": "windows",
+        "checksum": unique_checksum,
+        "sharedUserMd": "# User\nPrefers concise replies.\n",
+        "argosMemoryMd": "# Argos Memory\nPrimary brain.\n",
+        "argosLearned": [],
+        "projectMemoryDigest": [],
+        "activeWorkstreams": [],
+        "repoStates": []
+    });
+
+    let mut rx = events.subscribe_events();
+    let pushed = super::rpc::dispatch_method(
+        &steer_ctx,
+        "context_mirror.push",
+        json!({ "payload": valid_payload.clone() }),
+    )
+    .await
+    .expect("valid context_mirror.push succeeds");
+    assert_eq!(pushed["ok"], json!(true));
+    assert_eq!(pushed["updated"], json!(true));
+    assert_eq!(pushed["skippedNoOp"], json!(false));
+    assert_eq!(pushed["synced"], json!(true));
+    assert_eq!(pushed["checksum"], json!(unique_checksum));
+    assert_eq!(pushed["sourceHostName"], json!("desktop-primary"));
+    assert_eq!(pushed["sourceOs"], json!("windows"));
+
+    let roaming = crate::persist::roaming_app_dir();
+    assert!(roaming.join("primary-context-mirror.json").is_file());
+    assert!(roaming.join("context-mirror").join("mirror-user.md").is_file());
+    assert!(roaming.join("context-mirror").join("mirror-memory.md").is_file());
+    assert!(roaming.join("context-mirror").join("mirror-learned.json").is_file());
+
+    let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timed out waiting for context_mirror.updated")
+        .expect("event channel open");
+    assert_eq!(ev.event, "context_mirror.updated");
+    assert_eq!(ev.payload["checksum"], json!(unique_checksum));
+
+    let deduped = super::rpc::dispatch_method(
+        &steer_ctx,
+        "context_mirror.push",
+        valid_payload,
+    )
+    .await
+    .expect("duplicate checksum context_mirror.push succeeds as no-op");
+    assert_eq!(deduped["ok"], json!(true));
+    assert_eq!(deduped["updated"], json!(false));
+    assert_eq!(deduped["skippedNoOp"], json!(true));
+    assert_eq!(deduped["checksum"], json!(unique_checksum));
+}

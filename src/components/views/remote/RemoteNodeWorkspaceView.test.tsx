@@ -983,4 +983,45 @@ describe('RemoteNodeWorkspaceView', () => {
     );
     expect(screen.getByTestId('remote-terminal-start-btn')).toBeDisabled();
   });
+
+  it('displays Repo Freshness pill in RemoteWorkspaceHeader and runs safe fast-forward', async () => {
+    const user = userEvent.setup();
+    const mockFastForward = vi.fn().mockResolvedValue({ ok: true, fastForwarded: true });
+    mockUseRemoteNodes.mockReturnValue(makeNodesHook());
+    mockUseRemoteNodeSession.mockReturnValue(
+      makeSession({
+        repoFreshness: {
+          nodeId: 'node-vps-1',
+          workspaceId: 'ws-1',
+          workspaceName: 'kite',
+          matchedLocalWorkspaceName: 'kite',
+          gitRemote: 'git@github.com:org/kite.git',
+          remoteBranch: 'main',
+          remoteHeadSha: '1111111',
+          remoteDirtyCount: 0,
+          remoteAhead: 0,
+          remoteBehind: 2,
+          primaryBranch: 'main',
+          primaryHeadSha: '2222222',
+          primaryAhead: 0,
+          primaryBehind: 0,
+          primaryDirtyCount: 0,
+          status: 'behind',
+          canFastForward: true,
+          reason: '2 commits behind primary',
+        },
+        fastForwardingWorkspace: false,
+        fastForwardWorkspace: mockFastForward,
+      })
+    );
+
+    render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
+
+    const pill = screen.getByTestId('remote-header-freshness-pill');
+    expect(pill).toHaveTextContent('Behind (2)');
+    expect(pill).toHaveAttribute('data-freshness', 'behind');
+
+    await user.click(screen.getByTestId('remote-header-fast-forward-btn'));
+    expect(mockFastForward).toHaveBeenCalledTimes(1);
+  });
 });

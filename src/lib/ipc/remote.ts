@@ -573,6 +573,53 @@ export async function bootstrapRemoteNode(nodeId: string): Promise<RemoteNodeBoo
 
 export const REMOTE_NODES_CHANGED_EVENT = 'remote:nodes-changed';
 export const REMOTE_NODE_EVENT = 'remote:node-event';
+export const REMOTE_CONTEXT_MIRROR_UPDATED_EVENT = 'remote:context-mirror-updated';
+
+export interface ContextMirrorSyncStatus {
+  nodeId: string;
+  synced: boolean;
+  checksum: string | null;
+  syncedAtUnixMs: number | null;
+  sourceHostName: string | null;
+  sourceOs: string | null;
+  workstreamCount: number;
+  repoCount: number;
+  projectMemoryCount: number;
+  pendingRemoteProposalsCount: number;
+  skippedNoOp: boolean;
+  drainedProposalsCount: number;
+}
+
+export type RemoteRepoFreshnessStatus =
+  | 'up_to_date'
+  | 'behind'
+  | 'branch_mismatch'
+  | 'dirty'
+  | 'diverged'
+  | 'unmatched';
+
+export interface RemoteRepoFreshness {
+  nodeId: string;
+  workspaceId: string;
+  workspaceName: string;
+  matchedLocalWorkspaceName: string | null;
+  gitRemote: string | null;
+  remoteBranch: string;
+  remoteHeadSha: string;
+  remoteDirtyCount: number;
+  remoteAhead: number;
+  remoteBehind: number;
+  primaryBranch: string | null;
+  primaryHeadSha: string | null;
+  primaryAhead: number | null;
+  primaryBehind: number | null;
+  primaryDirtyCount: number | null;
+  status: RemoteRepoFreshnessStatus | string;
+  canFastForward: boolean;
+  reason: string | null;
+}
+
+export type RemoteWorkspaceFastForwardResult = Record<string, unknown>;
 
 export interface RemoteNodeEventEnvelope {
   nodeId: string;
@@ -1549,6 +1596,94 @@ export async function onRemoteNodesChanged(
     });
   } catch (err) {
     console.warn('[IPC] Failed to subscribe to remote:nodes-changed:', err);
+    return () => {};
+  }
+}
+
+/**
+ * Pushes the primary host's Argos context mirror snapshot to a paired remote node.
+ */
+export async function remoteNodePushContextMirror(
+  nodeId: string,
+  force?: boolean
+): Promise<ContextMirrorSyncStatus> {
+  return invokeFlatCommand<ContextMirrorSyncStatus>('remote_node_push_context_mirror', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'remoteNodePushContextMirror'),
+    ...(force !== undefined ? { force } : {}),
+  });
+}
+
+/**
+ * Fetches the current Argos context mirror sync status from a paired remote node.
+ */
+export async function remoteNodeContextMirrorStatus(
+  nodeId: string
+): Promise<ContextMirrorSyncStatus> {
+  return invokeFlatCommand<ContextMirrorSyncStatus>('remote_node_context_mirror_status', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'remoteNodeContextMirrorStatus'),
+  });
+}
+
+/**
+ * Compares a remote workspace's git state against the matched primary host workspace.
+ */
+export async function remoteNodeRepoFreshness(
+  nodeId: string,
+  workspaceId: string
+): Promise<RemoteRepoFreshness> {
+  const trimmedNodeId = requireNonEmptyNodeId(nodeId, 'remoteNodeRepoFreshness');
+  const trimmedWorkspaceId = requireNonEmptyParam(
+    workspaceId,
+    'workspaceId',
+    'remoteNodeRepoFreshness'
+  );
+  return invokeFlatCommand<RemoteRepoFreshness>('remote_node_repo_freshness', {
+    nodeId: trimmedNodeId,
+    workspaceId: trimmedWorkspaceId,
+  });
+}
+
+/**
+ * Runs a non-destructive fast-forward update on a clean remote workspace.
+ */
+export async function remoteNodeFastForwardWorkspace(
+  nodeId: string,
+  workspaceId: string
+): Promise<RemoteWorkspaceFastForwardResult> {
+  const trimmedNodeId = requireNonEmptyNodeId(nodeId, 'remoteNodeFastForwardWorkspace');
+  const trimmedWorkspaceId = requireNonEmptyParam(
+    workspaceId,
+    'workspaceId',
+    'remoteNodeFastForwardWorkspace'
+  );
+  return invokeFlatCommand<RemoteWorkspaceFastForwardResult>(
+    'remote_node_fast_forward_workspace',
+    {
+      nodeId: trimmedNodeId,
+      workspaceId: trimmedWorkspaceId,
+    }
+  );
+}
+
+/**
+ * Subscribes to backend `remote:context-mirror-updated` push events inside Tauri.
+ * Returns a clean no-op unsubscriber outside Tauri (browser / Vitest).
+ */
+export async function onRemoteContextMirrorUpdated(
+  listener: (status: ContextMirrorSyncStatus) => void
+): Promise<() => void> {
+  if (!isTauriEnvironment()) {
+    return () => {};
+  }
+  try {
+    return await listen<ContextMirrorSyncStatus>(REMOTE_CONTEXT_MIRROR_UPDATED_EVENT, (event) => {
+      const raw = event.payload;
+      if (raw && typeof raw === 'object' && typeof raw.nodeId === 'string') {
+        listener(raw);
+      }
+    });
+  } catch (err) {
+    console.warn('[IPC] Failed to subscribe to remote:context-mirror-updated:', err);
     return () => {};
   }
 }

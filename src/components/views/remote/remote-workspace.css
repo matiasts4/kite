@@ -3053,6 +3053,84 @@ html[data-motion='reduce'] .remote-ws__icon--spin {
   flex: none;
 }
 
+.remote-ws__freshness-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.remote-ws__freshness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--separator);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+}
+
+.remote-ws__freshness-pill[data-freshness='up_to_date'] {
+  color: var(--status-running);
+  border-color: color-mix(in srgb, var(--status-running) 28%, var(--separator));
+  background: color-mix(in srgb, var(--status-running) 10%, transparent);
+}
+
+.remote-ws__freshness-pill[data-freshness='behind'],
+.remote-ws__freshness-pill[data-freshness='branch_mismatch'],
+.remote-ws__freshness-pill[data-freshness='dirty'] {
+  color: var(--warning-text);
+  border-color: color-mix(in srgb, var(--warning-text) 32%, var(--separator));
+  background: color-mix(in srgb, var(--warning-text) 12%, transparent);
+}
+
+.remote-ws__freshness-pill[data-freshness='diverged'] {
+  color: var(--danger-ink, var(--status-failed));
+  border-color: color-mix(in srgb, var(--status-failed) 32%, var(--separator));
+  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
+}
+
+.remote-ws__freshness-ff-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--separator));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.remote-ws__freshness-ff-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.remote-ws__freshness-ff-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.remote-ws__freshness-error {
+  padding: 4px 10px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 34%, var(--separator));
+  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
+  color: var(--danger-ink, var(--status-failed));
+  font-size: var(--text-caption, 12px);
+}
+
 .inline-remote-view__body {
   flex: 1 1 auto;
   min-width: 0;

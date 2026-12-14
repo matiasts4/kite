@@ -29,18 +29,21 @@ import {
   type RemoteNodeUpdateResult,
   type RemotePlaybookInfo,
   type RemotePlaybookRunInfo,
+  type RemoteRepoFreshness,
   type RemoteSubagentListResult,
   type RemoteThreadDetail,
   type RemoteThreadPullBackResult,
   type RemoteThreadSendResult,
   type RemoteWorkspaceBranchesResult,
   type RemoteWorkspaceChangeEntry,
+  type RemoteWorkspaceFastForwardResult,
   type RemoteWorkspaceGitFetchResult,
   type RemoteWorkspaceGitPullResult,
 } from '../lib/ipc/remote';
 import {
   remoteNodeStore,
   useRemoteNodeCache,
+  useRemoteRepoFreshness,
   type RemoteNodeSyncState,
 } from '../lib/remote/remoteNodeStore';
 import {
@@ -82,6 +85,12 @@ export interface UseRemoteNodeSessionResult extends BaseUseRemoteNodeSessionResu
     directoryName?: string;
     branch?: string;
   }) => Promise<Record<string, unknown> | null>;
+  repoFreshness?: RemoteRepoFreshness | null;
+  repoFreshnessLoading?: boolean;
+  fastForwardingWorkspace?: boolean;
+  repoFreshnessError?: string | null;
+  refreshRepoFreshness?: (workspaceId?: string) => Promise<RemoteRepoFreshness | null>;
+  fastForwardWorkspace?: (workspaceId?: string) => Promise<RemoteWorkspaceFastForwardResult | null>;
 }
 
 const INITIAL_THREAD_TAIL_ITEMS = 120;
@@ -149,6 +158,46 @@ export function useRemoteNodeSession(
   const activeThread = activeThreadEntry?.detail ?? null;
   const streamingDelta = activeThreadEntry?.streamingDelta ?? '';
   const isThreadRevalidating = Boolean(activeThreadEntry?.syncing);
+
+  const effectiveFreshnessWorkspaceId = useMemo(() => {
+    if (selectedWorkspaceId && selectedWorkspaceId !== 'all') return selectedWorkspaceId;
+    if (activeThread?.workspaceId && activeThread.workspaceId !== 'all') {
+      return activeThread.workspaceId;
+    }
+    return null;
+  }, [selectedWorkspaceId, activeThread?.workspaceId]);
+
+  const freshnessState = useRemoteRepoFreshness(trimmedNodeId, effectiveFreshnessWorkspaceId);
+
+  useEffect(() => {
+    if (
+      !trimmedNodeId ||
+      !effectiveFreshnessWorkspaceId ||
+      syncState === 'offline' ||
+      syncState === 'error'
+    ) {
+      return;
+    }
+    void remoteNodeStore.fetchRepoFreshness(trimmedNodeId, effectiveFreshnessWorkspaceId);
+  }, [trimmedNodeId, effectiveFreshnessWorkspaceId, syncState]);
+
+  const refreshRepoFreshness = useCallback(
+    async (workspaceIdOverride?: string): Promise<RemoteRepoFreshness | null> => {
+      const targetWs = (workspaceIdOverride ?? effectiveFreshnessWorkspaceId)?.trim();
+      if (!trimmedNodeId || !targetWs || targetWs === 'all') return null;
+      return remoteNodeStore.fetchRepoFreshness(trimmedNodeId, targetWs);
+    },
+    [trimmedNodeId, effectiveFreshnessWorkspaceId]
+  );
+
+  const fastForwardWorkspace = useCallback(
+    async (workspaceIdOverride?: string): Promise<RemoteWorkspaceFastForwardResult | null> => {
+      const targetWs = (workspaceIdOverride ?? effectiveFreshnessWorkspaceId)?.trim();
+      if (!trimmedNodeId || !targetWs || targetWs === 'all') return null;
+      return remoteNodeStore.fastForwardWorkspace(trimmedNodeId, targetWs);
+    },
+    [trimmedNodeId, effectiveFreshnessWorkspaceId]
+  );
 
   const mountedRef = useRef<boolean>(true);
   const sessionEpochRef = useRef<number>(0);
@@ -1374,5 +1423,11 @@ export function useRemoteNodeSession(
     loadChanges,
     selectDiffFile,
     clearError,
+    repoFreshness: freshnessState.freshness,
+    repoFreshnessLoading: freshnessState.loading,
+    fastForwardingWorkspace: freshnessState.fastForwarding,
+    repoFreshnessError: freshnessState.error,
+    refreshRepoFreshness,
+    fastForwardWorkspace,
   };
 }

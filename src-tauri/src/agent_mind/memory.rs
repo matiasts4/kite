@@ -421,6 +421,11 @@ pub(crate) fn write_agent_memory_at_with_budget(
         })?;
     }
     let _ = sync_agent_instructions(root, agent_id);
+    if (target == "memory" || target == "user")
+        && (crate::agents::is_argos_primary_agent_id(agent_id) || target == "user")
+    {
+        crate::remote::schedule_context_mirror_sync_debounced();
+    }
     load_agent_mind_at(root, agent_id)
 }
 
@@ -1648,6 +1653,16 @@ pub fn compile_snapshot_envelope_with_turn_context_at(
     )
 }
 
+fn ensure_trailing_double_newline(block: String) -> String {
+    if block.ends_with("\n\n") {
+        block
+    } else if block.ends_with('\n') {
+        format!("{block}\n")
+    } else {
+        format!("{block}\n\n")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_snapshot_envelope_with_options_at(
     root: &Path,
@@ -2163,6 +2178,47 @@ fn compile_snapshot_envelope_with_options_at(
                 layer: "volatile".to_string(),
             });
             volatile_suffix.push_str(rules);
+        }
+    }
+
+    if crate::agents::is_argos_primary_agent_id(agent_id) {
+        let roaming_dir = if root.file_name().and_then(|n| n.to_str()) == Some("agents") {
+            root.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(crate::persist::roaming_app_dir)
+        } else {
+            crate::persist::roaming_app_dir()
+        };
+        if let Some(block) =
+            crate::remote::context_mirror::format_argos_primary_context_block_at(
+                &roaming_dir,
+                workspace_roots,
+            )
+        {
+            if !stable_prefix.contains("<primary_host_context>")
+                && !volatile_suffix.contains("<primary_host_context>")
+            {
+                let formatted = ensure_trailing_double_newline(block);
+                sections.push(PromptSectionFootprint {
+                    id: "primary-host-context".to_string(),
+                    label: "Primary host context mirror".to_string(),
+                    chars: formatted.chars().count(),
+                    layer: "volatile".to_string(),
+                });
+                volatile_suffix.push_str(&formatted);
+            }
+        }
+        if let Some(digest) =
+            crate::remote::context_mirror::format_remote_activity_digest_at(&roaming_dir)
+        {
+            let formatted = ensure_trailing_double_newline(digest);
+            sections.push(PromptSectionFootprint {
+                id: "remote-node-activity".to_string(),
+                label: "Recent remote node activity".to_string(),
+                chars: formatted.chars().count(),
+                layer: "volatile".to_string(),
+            });
+            volatile_suffix.push_str(&formatted);
         }
     }
 
@@ -3303,6 +3359,185 @@ mod autonomy_mind_tests {
         );
 
         agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn compile_snapshot_envelope_injects_and_dedups_argos_primary_context_and_remote_activity() {
+        let tmp = std::env::temp_dir().join(format!("kite-argos-mirror-{}", Uuid::new_v4()));
+        let agents_root = tmp.join("agents");
+        let home = tmp.join("home");
+        fs::create_dir_all(&agents_root).unwrap();
+        fs::create_dir_all(&home).unwrap();
+
+        let argos_id = crate::persist::ARGOS_PRIMARY_AGENT_ID;
+        let other_id = Uuid::new_v4().to_string();
+
+        // When mirror and inbox files are absent, nothing extra is injected.
+        let baseline_argos = compile_snapshot_envelope_with_options_at(
+            &agents_root,
+            argos_id,
+            "Orchestrator",
+            "Local Argos memory",
+            "Local user profile",
+            &[],
+            &[],
+            &[],
+            &home,
+            Some(1),
+            false,
+        );
+        assert!(!baseline_argos.volatile_suffix.contains("<primary_host_context>"));
+        assert!(!baseline_argos.volatile_suffix.contains("## Recent Remote Node Activity"));
+        assert!(!baseline_argos
+            .footprint
+            .sections
+            .iter()
+            .any(|s| s.id == "primary-host-context" || s.id == "remote-node-activity"));
+
+        let mirror_json = serde_json::json!({
+            "schemaVersion": 1,
+            "exportedAtUnixMs": 1734160000000_i64,
+            "sourceHostName": "desktop-primary",
+            "sourceOs": "windows",
+            "checksum": "test-checksum-argos",
+            "sharedUserMd": "User prefers concise Rust answers.",
+            "argosMemoryMd": "Primary Argos tracks active ODDs.",
+            "argosLearned": [],
+            "projectMemoryDigest": [],
+            "activeWorkstreams": [
+                {
+                    "title": "Context Mirror Rollout",
+                    "workspaceName": "kite",
+                    "gitRemote": "https://github.com/org/kite.git",
+                    "branch": "feat/linux-port-and-remote-nodes",
+                    "status": "idle",
+                    "updatedAtUnixMs": 1734160000000_i64,
+                    "lastSummary": "Implemented S1-S4 mirror pipeline."
+                }
+            ],
+            "repoStates": [
+                {
+                    "workspaceName": "kite",
+                    "gitRemote": "https://github.com/org/kite.git",
+                    "branch": "feat/linux-port-and-remote-nodes",
+                    "headShaShort": "320fb6d",
+                    "aheadCount": 0,
+                    "behindCount": 0,
+                    "dirtyFileCount": 2,
+                    "capturedAtUnixMs": 1734160000000_i64
+                }
+            ]
+        });
+        fs::write(
+            tmp.join("primary-context-mirror.json"),
+            serde_json::to_string_pretty(&mirror_json).unwrap(),
+        )
+        .unwrap();
+
+        let inbox_json = serde_json::json!([
+            {
+                "threadId": "remote-t1",
+                "workspaceName": "kite",
+                "branch": "feat/linux-port-and-remote-nodes",
+                "title": "Linux build verification",
+                "summary": "Verified cargo check and remote RPC tests on Ubuntu node.",
+                "finishedAtUnixMs": 1734160005000_i64
+            }
+        ]);
+        fs::write(
+            tmp.join("remote-context-inbox.json"),
+            serde_json::to_string_pretty(&inbox_json).unwrap(),
+        )
+        .unwrap();
+
+        // Argos receives both primary-host-context (<= 4,500 chars) and remote-node-activity (<= 1,200 chars).
+        let argos_env = compile_snapshot_envelope_with_options_at(
+            &agents_root,
+            argos_id,
+            "Orchestrator",
+            "Local Argos memory",
+            "Local user profile",
+            &[],
+            &[],
+            &[],
+            &home,
+            Some(1),
+            false,
+        );
+        let primary_section = argos_env
+            .footprint
+            .sections
+            .iter()
+            .find(|s| s.id == "primary-host-context")
+            .expect("Argos should include primary-host-context section");
+        assert_eq!(primary_section.layer, "volatile");
+        assert!(primary_section.chars <= 4_500);
+        assert!(argos_env.volatile_suffix.contains("<primary_host_context>"));
+
+        let activity_section = argos_env
+            .footprint
+            .sections
+            .iter()
+            .find(|s| s.id == "remote-node-activity")
+            .expect("Argos should include remote-node-activity section");
+        assert_eq!(activity_section.layer, "volatile");
+        assert!(activity_section.chars <= 1_200);
+        assert!(argos_env
+            .volatile_suffix
+            .contains("## Recent Remote Node Activity"));
+
+        // Dedup: if <primary_host_context> is already present in memory/user, do not duplicate it.
+        let dedup_env = compile_snapshot_envelope_with_options_at(
+            &agents_root,
+            argos_id,
+            "Orchestrator",
+            "<primary_host_context>already-injected</primary_host_context>",
+            "Local user profile",
+            &[],
+            &[],
+            &[],
+            &home,
+            Some(1),
+            false,
+        );
+        assert!(!dedup_env
+            .footprint
+            .sections
+            .iter()
+            .any(|s| s.id == "primary-host-context"));
+        assert_eq!(
+            dedup_env
+                .into_joined_document()
+                .matches("<primary_host_context>")
+                .count(),
+            1
+        );
+
+        // Non-Argos agents never receive Argos mirror or remote activity sections.
+        let non_argos_env = compile_snapshot_envelope_with_options_at(
+            &agents_root,
+            &other_id,
+            "Specialist",
+            "Specialist memory",
+            "Local user profile",
+            &[],
+            &[],
+            &[],
+            &home,
+            Some(1),
+            false,
+        );
+        assert!(!non_argos_env.volatile_suffix.contains("<primary_host_context>"));
+        assert!(!non_argos_env
+            .volatile_suffix
+            .contains("## Recent Remote Node Activity"));
+        assert!(!non_argos_env
+            .footprint
+            .sections
+            .iter()
+            .any(|s| s.id == "primary-host-context" || s.id == "remote-node-activity"));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

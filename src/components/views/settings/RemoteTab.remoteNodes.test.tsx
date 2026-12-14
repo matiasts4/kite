@@ -593,4 +593,86 @@ describe('RemoteTab — BYO Remote Nodes', () => {
       spy.mockRestore();
     }
   });
+
+  it('displays Argos Context Mirror status and triggers forced mirror push on click', async () => {
+    const user = userEvent.setup();
+    const mockPushContextMirror = vi.fn().mockResolvedValue({
+      nodeId: 'node-vps-1',
+      synced: true,
+      checksum: 'sha256:abcdef123456',
+      syncedAtUnixMs: 1_760_020_000_000,
+      sourceHostName: 'DESKTOP-MAIN',
+      sourceOs: 'windows',
+      workstreamCount: 3,
+      repoCount: 2,
+      projectMemoryCount: 12,
+      pendingRemoteProposalsCount: 2,
+      skippedNoOp: false,
+      drainedProposalsCount: 0,
+    });
+
+    const spy = vi.spyOn(useRemoteNodesModule, 'useRemoteNodes').mockReturnValue({
+      nodes: [makeNode({ id: 'node-vps-1', name: 'Build VPS', status: 'connected' })],
+      connectedNodes: [makeNode({ id: 'node-vps-1', name: 'Build VPS', status: 'connected' })],
+      loading: false,
+      error: null,
+      busyNodeId: null,
+      busyAction: null,
+      lastSyncByNodeId: {},
+      contextMirrorByNode: {
+        'node-vps-1': {
+          nodeId: 'node-vps-1',
+          synced: true,
+          checksum: 'sha256:1234567890abcdef',
+          syncedAtUnixMs: 1_760_020_000_000,
+          sourceHostName: 'DESKTOP-MAIN',
+          sourceOs: 'windows',
+          workstreamCount: 4,
+          repoCount: 2,
+          projectMemoryCount: 15,
+          pendingRemoteProposalsCount: 3,
+          skippedNoOp: false,
+          drainedProposalsCount: 0,
+        },
+      },
+      contextMirrorSyncingByNode: {},
+      contextMirrorErrorByNode: {},
+      refresh: vi.fn().mockResolvedValue(undefined),
+      connect: vi.fn().mockResolvedValue(null),
+      disconnect: vi.fn().mockResolvedValue(null),
+      remove: vi.fn().mockResolvedValue(undefined),
+      setAutoConnect: vi.fn().mockResolvedValue(null),
+      setPolicy: vi.fn().mockResolvedValue(null),
+      syncConfig: vi.fn().mockResolvedValue(null),
+      pushContextMirror: mockPushContextMirror,
+    });
+
+    try {
+      render(<RemoteTab />);
+      const section = await screen.findByRole('region', {
+        name: 'Remote Nodes (BYO VPS / Tailscale)',
+      });
+      const scoped = within(section);
+
+      expect(scoped.getByTestId('remote-node-mirror-badge-node-vps-1')).toHaveTextContent(
+        'Synced'
+      );
+      expect(scoped.getByTestId('remote-node-mirror-proposals-node-vps-1')).toHaveTextContent(
+        '3 pending proposals'
+      );
+      expect(scoped.getByTestId('remote-node-mirror-node-vps-1')).toHaveTextContent(
+        '4 workstreams · 2 repos · 15 memories'
+      );
+
+      const syncBtn = scoped.getByTestId('remote-node-mirror-sync-node-vps-1');
+      expect(syncBtn).not.toBeDisabled();
+      await user.click(syncBtn);
+
+      await waitFor(() => {
+        expect(mockPushContextMirror).toHaveBeenCalledWith('node-vps-1', true);
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.134] - 2026-12-14
+
+> Kite Code v0.1.134
+
+### Changed
+- Unified remote threads inside project roster with reactive cache, inline remote thread chat stage, and VPS on-demand automations kill-switch
+
+---
+
 ## [0.1.133] - 2026-12-14
 
 > Cross-OS Thread Porting & Always-On VPS

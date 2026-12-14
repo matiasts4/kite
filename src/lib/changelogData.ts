@@ -19,6 +19,18 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.134',
+    tag: 'v0.1.134',
+    date: 'Dec 13, 2026',
+    title: 'Kite Code v0.1.134',
+    items: [
+      {
+        kind: 'changed',
+        description: 'Unified remote threads inside project roster with reactive cache, inline remote thread chat stage, and VPS on-demand automations kill-switch',
+      },
+    ],
+  },
+  {
     version: '0.1.133',
     tag: 'v0.1.133',
     date: 'Dec 13, 2026',

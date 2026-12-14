@@ -1269,6 +1269,7 @@ fn push_agent_with_options(
             place_display_names: options.place_display_names.clone(),
             disabled_plugin_ids: options.disabled_plugin_ids.clone(),
             proactive_posture: options.proactive_posture.clone(),
+            default_node_id: None,
         };
         state.push(p.clone());
         p
@@ -5343,6 +5344,7 @@ mod tests {
             place_display_names: vec![],
             disabled_plugin_ids: vec![],
             proactive_posture: Some("on_demand".into()),
+            default_node_id: None,
         });
 
         let initial = load_agent_profile(json!({ "agentId": aid }));

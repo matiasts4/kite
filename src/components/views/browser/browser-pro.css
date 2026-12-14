@@ -438,3 +438,45 @@
   min-width: 156px;
   padding: 4px;
 }
+/* Remote Node Preview Chips inside Local/Remote Dev Servers Popover */
+.browser-servers-popover__primary {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 3px;
+}
+.browser-servers-popover__primary .browser-servers-popover__url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser-servers-popover__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.browser-servers-popover__chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs, 4px);
+  border: 1px solid var(--browser-border, var(--panel-stroke));
+  background: var(--chip-fill, var(--pane));
+  color: var(--text-secondary);
+  font-size: var(--text-micro, 10px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser-servers-popover__chip--node {
+  color: var(--text-primary);
+}
+.browser-servers-popover__chip--branch,
+.browser-servers-popover__chip--route {
+  font-family: var(--font-mono, monospace);
+}

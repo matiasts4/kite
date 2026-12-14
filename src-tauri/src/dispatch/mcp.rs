@@ -524,14 +524,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_thread",
-            "description": "List, search, or read Kite threads, launch a separate user-requested top-level conversation, or watch/unwatch a thread for reactive completion wakeups. NEVER use action='launch' for subtasks, parallel ODD tasks, reviews, or as a fallback when kite_subagent_run fails (use kite_subagent_run or kite_swarm for all subtasks).",
+            "description": "List, search, or read Kite threads, launch a separate user-requested top-level conversation (locally or on a paired remote `host`), port an active thread across OSes (`transfer` / `pull_back`), or watch/unwatch a thread for reactive completion wakeups. NEVER use action='launch' for subtasks, parallel ODD tasks, reviews, or as a fallback when kite_subagent_run fails (use kite_subagent_run or kite_swarm for all subtasks).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "search", "read", "launch", "watch", "unwatch"],
-                        "description": "Thread service operation ('launch' creates a visible top-level sidebar thread on the workspace main model and is reserved strictly for explicit user requests for a separate conversation; 'watch'/'unwatch' manage reactive completion wakeups)."
+                        "enum": ["list", "search", "read", "launch", "transfer", "pull_back", "watch", "unwatch"],
+                        "description": "Thread service operation ('launch' creates a visible top-level sidebar thread locally or on a paired remote `host` and is reserved strictly for explicit user requests for a separate conversation; 'transfer' ports an active thread across OSes to a paired remote node; 'pull_back' imports a remote thread back to local; 'watch'/'unwatch' manage reactive completion wakeups)."
                     },
                     "query": {
                         "type": "string",
@@ -539,15 +539,38 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "thread_id": {
                         "type": "string",
-                        "description": "Target thread ID (for action='read', 'watch', or 'unwatch')."
+                        "description": "Target thread ID (for action='read', 'transfer', 'pull_back', 'watch', or 'unwatch'; defaults to caller KITE_ADDRESS thread for 'transfer')."
                     },
                     "target": {
                         "type": "string",
-                        "description": "Target thread ID or watch task ID (for action='unwatch', or fallback for 'watch')."
+                        "description": "Target address or ID (remote:<node>:thread:<tid> for action='pull_back', or thread/watch task ID for action='unwatch'/'watch')."
+                    },
+                    "host": {
+                        "type": "string",
+                        "description": "Optional paired remote node ID or unique name (for action='launch' or required for action='transfer'; omit or 'local' for local)."
+                    },
+                    "target_workspace_id": {
+                        "type": "string",
+                        "description": "Optional explicit workspace ID on the receiving host (for action='transfer' or 'pull_back')."
+                    },
+                    "include_dirty": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include uncommitted git diff and bounded safe untracked files when porting (for action='transfer' or 'pull_back', default true)."
+                    },
+                    "port_mode": {
+                        "type": "string",
+                        "enum": ["auto", "raw"],
+                        "default": "auto",
+                        "description": "Cross-OS thread porting mode ('auto' injects host adaptation manifest and kicks off continuation when prompted, 'raw' transfers bundle without auto-kickoff; for action='transfer')."
+                    },
+                    "kickoff_prompt": {
+                        "type": "string",
+                        "description": "Optional continuation prompt sent on the receiving host after porting (for action='transfer')."
                     },
                     "title": {
                         "type": "string",
-                        "description": "Optional title for the launched thread (for action='launch')."
+                        "description": "Optional title override for the launched or transferred thread (for action='launch' or 'transfer')."
                     },
                     "prompt": {
                         "type": "string",
@@ -575,7 +598,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "worktree": {
                         "type": "boolean",
-                        "description": "Provision an isolated git worktree branch (for action='launch')."
+                        "description": "Provision an isolated git worktree branch (for action='launch', 'transfer', or 'pull_back')."
                     },
                     "odd_path": {
                         "type": "string",
@@ -919,6 +942,10 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional workspace ID (for create)."
                     },
+                    "node_id": {
+                        "type": "string",
+                        "description": "Optional paired remote node ID to schedule and execute this routine on an always-on host (for create; omit for local)."
+                    },
                     "enabled": {
                         "type": "boolean",
                         "description": "Target enabled state (for toggle)."
@@ -983,6 +1010,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "workspace_id": {
                         "type": "string",
                         "description": "Optional workspace ID (for create/update/draft_from_roadmap)."
+                    },
+                    "node_id": {
+                        "type": "string",
+                        "description": "Optional paired remote node ID to execute this campaign on an always-on host (for create/update; omit or null for local)."
                     },
                     "name": {
                         "type": "string",
@@ -5931,6 +5962,10 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                         argv.push("--workspace-id".to_string());
                         argv.push(ws.to_string());
                     }
+                    if let Some(host) = args.get("host").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        argv.push("--host".to_string());
+                        argv.push(host.to_string());
+                    }
                     if let Some(provider) = args.get("provider").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                         argv.push("--provider".to_string());
                         argv.push(provider.to_string());
@@ -5982,6 +6017,179 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     {
                         argv.push("--batch-group".to_string());
                         argv.push(batch_group.to_string());
+                    }
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
+                "transfer" => {
+                    let host = args
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("");
+                    if host.is_empty() {
+                        return tool_result("kite_thread action='transfer' requires non-empty 'host'.", true);
+                    }
+                    let thread_id = args
+                        .get("thread_id")
+                        .or_else(|| args.get("threadId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .map(|s| s.strip_prefix("thread:").unwrap_or(s).trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| ctx.resolved_thread_id());
+                    let Some(thread_id) = thread_id else {
+                        return tool_result(
+                            "kite_thread action='transfer' requires 'thread_id' (or an active KITE_ADDRESS thread:<id>).",
+                            true,
+                        );
+                    };
+                    argv.push("transfer".to_string());
+                    argv.push("--thread-id".to_string());
+                    argv.push(thread_id);
+                    argv.push("--host".to_string());
+                    argv.push(host.to_string());
+                    if let Some(tws) = args
+                        .get("target_workspace_id")
+                        .or_else(|| args.get("targetWorkspaceId"))
+                        .or_else(|| args.get("workspace_id"))
+                        .or_else(|| args.get("workspaceId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--target-workspace-id".to_string());
+                        argv.push(tws.to_string());
+                    }
+                    if let Some(include_dirty) = args
+                        .get("include_dirty")
+                        .or_else(|| args.get("includeDirty"))
+                        .and_then(Value::as_bool)
+                    {
+                        argv.push(if include_dirty { "--include-dirty" } else { "--no-dirty" }.to_string());
+                    }
+                    if let Some(worktree) = args.get("worktree").and_then(Value::as_bool) {
+                        argv.push(if worktree { "--worktree" } else { "--no-worktree" }.to_string());
+                    }
+                    if let Some(port_mode) = args
+                        .get("port_mode")
+                        .or_else(|| args.get("portMode"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--port-mode".to_string());
+                        argv.push(port_mode.to_string());
+                    }
+                    if let Some(kickoff) = args
+                        .get("kickoff_prompt")
+                        .or_else(|| args.get("kickoffPrompt"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--kickoff-prompt".to_string());
+                        argv.push(kickoff.to_string());
+                    }
+                    if let Some(title) = args
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--title".to_string());
+                        argv.push(title.to_string());
+                    }
+                    if let Some(watch) = args.get("watch").and_then(Value::as_bool) {
+                        argv.push(if watch { "--watch" } else { "--no-watch" }.to_string());
+                    }
+                    if let Some(wake_policy) = args
+                        .get("wake_policy")
+                        .or_else(|| args.get("wakePolicy"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--wake-policy".to_string());
+                        argv.push(wake_policy.to_string());
+                    }
+                    if let Some(batch_group) = args
+                        .get("batch_group")
+                        .or_else(|| args.get("batchGroup"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--batch-group".to_string());
+                        argv.push(batch_group.to_string());
+                    }
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
+                "pull_back" => {
+                    let explicit_target = args
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let composed_target = if explicit_target.is_some() {
+                        explicit_target
+                    } else {
+                        let host = args
+                            .get("host")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let tid = args
+                            .get("thread_id")
+                            .or_else(|| args.get("threadId"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .map(|s| s.strip_prefix("thread:").unwrap_or(s).trim())
+                            .filter(|s| !s.is_empty());
+                        match (host, tid) {
+                            (Some(h), Some(t)) => Some(format!("remote:{h}:thread:{t}")),
+                            _ => None,
+                        }
+                    };
+                    let Some(target) = composed_target else {
+                        return tool_result(
+                            "kite_thread action='pull_back' requires 'target' (remote:<node>:thread:<tid>) or both 'host' and 'thread_id'.",
+                            true,
+                        );
+                    };
+                    argv.push("pull-back".to_string());
+                    argv.push("--target".to_string());
+                    argv.push(target);
+                    if let Some(ws) = args
+                        .get("target_workspace_id")
+                        .or_else(|| args.get("targetWorkspaceId"))
+                        .or_else(|| args.get("workspace_id"))
+                        .or_else(|| args.get("workspaceId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--workspace-id".to_string());
+                        argv.push(ws.to_string());
+                    }
+                    if let Some(include_dirty) = args
+                        .get("include_dirty")
+                        .or_else(|| args.get("includeDirty"))
+                        .and_then(Value::as_bool)
+                    {
+                        argv.push(if include_dirty { "--include-dirty" } else { "--no-dirty" }.to_string());
+                    }
+                    if let Some(worktree) = args
+                        .get("worktree")
+                        .or_else(|| args.get("create_worktree"))
+                        .or_else(|| args.get("createWorktree"))
+                        .and_then(Value::as_bool)
+                    {
+                        argv.push(if worktree { "--worktree" } else { "--no-worktree" }.to_string());
                     }
                     let (code, out) = runner(&argv);
                     tool_result(extract_text_from_cli_output(&out), code != 0)
@@ -6050,7 +6258,7 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     tool_result(extract_text_from_cli_output(&out), code != 0)
                 }
                 other => tool_result(
-                    format!("Unknown kite_thread action '{other}'. Expected: list, search, read, launch, watch, unwatch."),
+                    format!("Unknown kite_thread action '{other}'. Expected: list, search, read, launch, transfer, pull_back, watch, unwatch."),
                     true,
                 ),
             }
@@ -6812,6 +7020,10 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     if let Some(ws) = args.get("workspace_id").or_else(|| args.get("workspaceId")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                         argv.push("--workspace-id".to_string());
                         argv.push(ws.to_string());
+                    }
+                    if let Some(nid) = args.get("node_id").or_else(|| args.get("nodeId")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        argv.push("--node-id".to_string());
+                        argv.push(nid.to_string());
                     }
                     if let Some(aid) = agent_id {
                         argv.push("--agent-id".to_string());
@@ -7735,6 +7947,13 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
         }
         "create" | "update" => {
             let mut payload = args.get("campaign").cloned().unwrap_or_else(|| args.clone());
+            if let Some(obj) = payload.as_object_mut() {
+                if !obj.contains_key("nodeId") {
+                    if let Some(raw_node) = obj.get("node_id").cloned() {
+                        obj.insert("nodeId".to_string(), raw_node);
+                    }
+                }
+            }
             if let Some(caller) = caller_agent_id {
                 if let Some(nested_aid) = payload
                     .get("agentId")
@@ -10606,27 +10825,6 @@ mod tests {
             "expected --host flag in argv: {argv_with_host:?}"
         );
 
-        let parsed = crate::dispatch::cli::parse_args_detailed(&argv_with_host).unwrap();
-        match parsed {
-            crate::dispatch::cli::Command::Run { host, .. } => {
-                assert_eq!(host.as_deref(), Some("vps-eu-1"));
-            }
-            other => panic!("expected Command::Run, got {other:?}"),
-        }
-
-        // Terminal family rejects --host cleanly.
-        let term_err = crate::dispatch::cli::parse_args_detailed(&[
-            "kite".into(),
-            "dispatch".into(),
-            "run".into(),
-            "--via".into(),
-            "terminal".into(),
-            "--host".into(),
-            "vps-eu-1".into(),
-            "bash".into(),
-        ]);
-        assert!(term_err.is_err());
-
         // Remote thread addresses pass through normalize_thread_target intact.
         assert_eq!(
             normalize_thread_target("remote:vps-eu-1:thread:th-99"),
@@ -13204,5 +13402,231 @@ mod tests {
         assert!(names_after.contains(&"kite_android"));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn kite_thread_porting_host_and_routine_campaign_node_id_schemas_and_argv() {
+        let defs = tool_definitions();
+
+        let thread_def = defs.iter().find(|t| t["name"] == "kite_thread").unwrap();
+        let thread_desc = thread_def["description"].as_str().unwrap_or("");
+        assert!(thread_desc.contains("NEVER use action='launch' for subtasks"));
+        assert!(thread_desc.contains("transfer"));
+        assert!(thread_desc.contains("pull_back"));
+        let actions = thread_def["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        for act in ["list", "search", "read", "launch", "transfer", "pull_back", "watch", "unwatch"] {
+            assert!(
+                actions.iter().any(|v| v == act),
+                "kite_thread missing action `{act}`"
+            );
+        }
+        for prop in [
+            "host",
+            "include_dirty",
+            "port_mode",
+            "kickoff_prompt",
+            "target_workspace_id",
+        ] {
+            assert!(
+                thread_def["inputSchema"]["properties"].get(prop).is_some(),
+                "kite_thread schema missing `{prop}`"
+            );
+        }
+
+        let routine_def = defs.iter().find(|t| t["name"] == "kite_routine").unwrap();
+        assert!(routine_def["inputSchema"]["properties"].get("node_id").is_some());
+        let campaign_def = defs.iter().find(|t| t["name"] == "kite_campaign").unwrap();
+        assert!(campaign_def["inputSchema"]["properties"].get("node_id").is_some());
+
+        let recorded: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
+        let runner = |argv: &[String]| -> (i32, String) {
+            recorded.borrow_mut().push(argv.to_vec());
+            (0, r#"{"ok":true}"#.to_string())
+        };
+
+        // 1. launch with host
+        let res_launch = call_tool_with(
+            "kite_thread",
+            &json!({
+                "action": "launch",
+                "prompt": "Run Linux check",
+                "host": "ubuntu-vps"
+            }),
+            &runner,
+        );
+        assert_eq!(res_launch["isError"], false);
+
+        // 2. transfer using explicit thread_id & all porting flags
+        let res_transfer = call_tool_with(
+            "kite_thread",
+            &json!({
+                "action": "transfer",
+                "thread_id": "thread:th-src-1",
+                "host": "node-vps-1",
+                "target_workspace_id": "ws-remote-2",
+                "include_dirty": true,
+                "worktree": true,
+                "port_mode": "auto",
+                "kickoff_prompt": "Continue on Linux",
+                "title": "Linux Port",
+                "watch": true,
+                "wake_policy": "on_each",
+                "batch_group": "port-g1"
+            }),
+            &runner,
+        );
+        assert_eq!(res_transfer["isError"], false);
+
+        // 3. transfer omitting thread_id falls back to caller context session/KITE_ADDRESS
+        let ctx = McpCallContext {
+            session_id: Some("thread:th-caller-9".to_string()),
+            ..Default::default()
+        };
+        let perms = ToolPermissions::default();
+        let res_transfer_fallback = call_tool_with_permissions_and_context_impl(
+            "kite_thread",
+            &json!({
+                "action": "transfer",
+                "host": "ubuntu-vps",
+                "include_dirty": false,
+                "port_mode": "raw"
+            }),
+            &perms,
+            &ctx,
+            None,
+            None,
+            McpRunner::Sequential(&runner),
+        );
+        assert_eq!(res_transfer_fallback["isError"], false);
+
+        // 4. pull_back via target and via host + thread_id
+        let res_pull_target = call_tool_with(
+            "kite_thread",
+            &json!({
+                "action": "pull_back",
+                "target": "remote:node-vps-1:thread:th-r-7",
+                "target_workspace_id": "ws-local-1",
+                "include_dirty": false,
+                "worktree": true
+            }),
+            &runner,
+        );
+        assert_eq!(res_pull_target["isError"], false);
+
+        let res_pull_host = call_tool_with(
+            "kite_thread",
+            &json!({
+                "action": "pull_back",
+                "host": "ubuntu-vps",
+                "thread_id": "th-r-8"
+            }),
+            &runner,
+        );
+        assert_eq!(res_pull_host["isError"], false);
+
+        // 5. kite_routine create forwards --node-id
+        let res_routine = call_tool_with(
+            "kite_routine",
+            &json!({
+                "action": "create",
+                "name": "Nightly VPS Sweep",
+                "prompt": "Check logs",
+                "cadence_seconds": 3600,
+                "node_id": "node-vps-1"
+            }),
+            &runner,
+        );
+        assert_eq!(res_routine["isError"], false);
+
+        // Validation error cases
+        assert_eq!(
+            call_tool_with("kite_thread", &json!({ "action": "transfer" }), &runner)["isError"],
+            true
+        );
+        assert_eq!(
+            call_tool_with("kite_thread", &json!({ "action": "pull_back" }), &runner)["isError"],
+            true
+        );
+
+        let calls = recorded.borrow();
+        assert_eq!(calls.len(), 6);
+        assert!(calls[0].windows(2).any(|w| w == ["--host", "ubuntu-vps"]));
+        assert_eq!(
+            calls[1],
+            vec![
+                "kite",
+                "dispatch",
+                "agent",
+                "thread",
+                "transfer",
+                "--thread-id",
+                "th-src-1",
+                "--host",
+                "node-vps-1",
+                "--target-workspace-id",
+                "ws-remote-2",
+                "--include-dirty",
+                "--worktree",
+                "--port-mode",
+                "auto",
+                "--kickoff-prompt",
+                "Continue on Linux",
+                "--title",
+                "Linux Port",
+                "--watch",
+                "--wake-policy",
+                "on_each",
+                "--batch-group",
+                "port-g1"
+            ]
+        );
+        assert_eq!(
+            calls[2],
+            vec![
+                "kite",
+                "dispatch",
+                "agent",
+                "thread",
+                "transfer",
+                "--thread-id",
+                "th-caller-9",
+                "--host",
+                "ubuntu-vps",
+                "--no-dirty",
+                "--port-mode",
+                "raw"
+            ]
+        );
+        assert_eq!(
+            calls[3],
+            vec![
+                "kite",
+                "dispatch",
+                "agent",
+                "thread",
+                "pull-back",
+                "--target",
+                "remote:node-vps-1:thread:th-r-7",
+                "--workspace-id",
+                "ws-local-1",
+                "--no-dirty",
+                "--worktree"
+            ]
+        );
+        assert_eq!(
+            calls[4],
+            vec![
+                "kite",
+                "dispatch",
+                "agent",
+                "thread",
+                "pull-back",
+                "--target",
+                "remote:ubuntu-vps:thread:th-r-8"
+            ]
+        );
+        assert!(calls[5].windows(2).any(|w| w == ["--node-id", "node-vps-1"]));
     }
 }

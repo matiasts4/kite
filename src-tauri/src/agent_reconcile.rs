@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const AGENT_CONTRACT_VERSION: u32 = 9;
+pub const AGENT_CONTRACT_VERSION: u32 = 10;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -3023,6 +3023,43 @@ pub fn reconcile_agents_at(
                 env!("CARGO_PKG_VERSION"),
             );
         }
+
+        // Contract v10: Orphaned remote node ID Doctor rule across agents, routines, and campaigns.
+        {
+            let known_node_ids: HashSet<String> =
+                crate::remote::client::shared_remote_node_store()
+                    .list_nodes()
+                    .into_iter()
+                    .map(|n| n.id)
+                    .collect();
+            let agent_snapshot = crate::persist::list_agents_snapshot();
+            let routine_snapshot: Vec<Value> = crate::persist::routines()
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let campaign_snapshot: Vec<Value> =
+                if let Ok(conn) = crate::persist::db_connection().lock() {
+                    let mut out = Vec::new();
+                    if let Ok(mut stmt) = conn.prepare("SELECT data FROM agent_campaigns") {
+                        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                            for text in rows.flatten() {
+                                if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                                    out.push(val);
+                                }
+                            }
+                        }
+                    }
+                    out
+                } else {
+                    Vec::new()
+                };
+            report.doctor_findings.extend(check_orphaned_node_ids(
+                &known_node_ids,
+                &agent_snapshot,
+                &routine_snapshot,
+                &campaign_snapshot,
+            ));
+        }
     }
 
     // Tool-Prune Doctor Rules (S9)
@@ -3048,6 +3085,76 @@ pub fn reconcile_agents_at(
     }
 
     Ok(report)
+}
+
+fn normalize_remote_node_ref(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+}
+
+/// Checks agents, routines, and campaigns for `default_node_id` / `nodeId` values
+/// referencing remote nodes that are no longer paired.
+pub fn check_orphaned_node_ids(
+    known_node_ids: &HashSet<String>,
+    agents: &[AgentProfile],
+    routines: &[Value],
+    campaigns: &[Value],
+) -> Vec<DoctorFinding> {
+    let mut findings = Vec::new();
+    for agent in agents {
+        if let Some(node_id) = normalize_remote_node_ref(agent.default_node_id.as_deref()) {
+            if !known_node_ids.contains(node_id) {
+                findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "orphaned_remote_node_id".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: format!(
+                        "Agent `{}` targets paired remote node `{node_id}`, which is no longer paired. Re-pair the node or switch its host back to Local.",
+                        agent.name
+                    ),
+                    auto_fixable: false,
+                });
+            }
+        }
+    }
+    for (kind, records) in [("Routine", routines), ("Campaign", campaigns)] {
+        for record in records {
+            let raw_node_id = record
+                .get("nodeId")
+                .or_else(|| record.get("node_id"))
+                .and_then(Value::as_str);
+            let Some(node_id) = normalize_remote_node_ref(raw_node_id) else {
+                continue;
+            };
+            if known_node_ids.contains(node_id) {
+                continue;
+            }
+            let rec_id = record.get("id").and_then(Value::as_str).unwrap_or("");
+            let rec_name = record
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Unnamed");
+            let agent_id = record
+                .get("agentId")
+                .or_else(|| record.get("agent_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            findings.push(DoctorFinding {
+                severity: "warning".to_string(),
+                code: "orphaned_remote_node_id".to_string(),
+                agent_id,
+                agent_name: None,
+                message: format!(
+                    "{kind} `{rec_name}` ({rec_id}) targets remote node `{node_id}`, which is no longer paired. Re-pair the node or switch it back to Local."
+                ),
+                auto_fixable: false,
+            });
+        }
+    }
+    findings
 }
 
 fn host_prune_target_for_path(target_path: &str) -> Option<kite_ctx::tool_prune::HostPruneTarget> {
@@ -3487,6 +3594,7 @@ mod tests {
                 place_display_names: vec![ws_name.clone()],
                 disabled_plugin_ids: vec![],
                 proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
             });
         }
         // Clear provenance to simulate pre-v2 legacy install
@@ -3634,6 +3742,7 @@ mod tests {
                 place_display_names: vec![ws_name.clone()],
                 disabled_plugin_ids: vec![],
                 proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
             });
         }
         let cos_dir = mind_root.join(&cos_id);
@@ -3970,6 +4079,7 @@ mod tests {
             place_display_names: vec![],
             disabled_plugin_ids: vec![],
             proactive_posture: Some("proactive".to_string()),
+            default_node_id: None,
         });
         set_agent_provenance(
             &aid,
@@ -4231,6 +4341,7 @@ mod tests {
             place_display_names: vec![new_ws_display.clone()],
             disabled_plugin_ids: Vec::new(),
             proactive_posture: Some("proactive".to_string()),
+            default_node_id: None,
         });
         set_agent_provenance(
             &aid,
@@ -4403,7 +4514,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 9);
+        assert_eq!(AGENT_CONTRACT_VERSION, 10);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -4548,7 +4659,7 @@ mod tests {
 
     #[test]
     fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 9);
+        assert_eq!(AGENT_CONTRACT_VERSION, 10);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -4583,6 +4694,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
             list.push(AgentProfile {
                 id: mismatch_aid.clone(),
@@ -4605,6 +4717,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         {
@@ -4720,6 +4833,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: Some("on_demand".to_string()),
+                default_node_id: None,
             });
             list.push(AgentProfile {
                 id: ro_aid.clone(),
@@ -4742,6 +4856,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         set_agent_provenance(
@@ -4916,6 +5031,7 @@ mod tests {
             place_display_names: vec![],
             disabled_plugin_ids: vec![],
             proactive_posture: None,
+            default_node_id: None,
         });
         let mut policies = BTreeMap::new();
         policies.insert("shell".to_string(), "allow".to_string());
@@ -5021,7 +5137,7 @@ mod tests {
     fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 9);
+        assert_eq!(AGENT_CONTRACT_VERSION, 10);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));
@@ -5062,6 +5178,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
             });
             alist.push(AgentProfile {
                 id: disc_id.clone(),
@@ -5084,6 +5201,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: Some("on_demand".to_string()),
+                default_node_id: None,
             });
             alist.push(AgentProfile {
                 id: odd_id.clone(),
@@ -5106,6 +5224,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: Some("on_demand".to_string()),
+                default_node_id: None,
             });
             alist.push(AgentProfile {
                 id: po_id.clone(),
@@ -5128,6 +5247,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
             });
         }
         set_agent_provenance(
@@ -5367,6 +5487,7 @@ mod tests {
                     place_display_names: vec![],
                     disabled_plugin_ids: vec![],
                     proactive_posture: Some("on_demand".to_string()),
+                    default_node_id: None,
                 });
             }
         }
@@ -5458,7 +5579,7 @@ mod tests {
     fn doctor_v9_checks_shared_user_model_and_trust_budget_drift() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 9);
+        assert_eq!(AGENT_CONTRACT_VERSION, 10);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v9-{suffix}"));
@@ -5502,6 +5623,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         let mut cfg = crate::agents::AgentAutonomyConfig::default();
@@ -5555,7 +5677,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(applied.contract_version, 9);
+        assert_eq!(applied.contract_version, 10);
 
         let user_md = fs::read_to_string(mind_root.join("USER.md")).unwrap();
         assert!(user_md.contains("Builder prefers Spanish."));
@@ -5578,5 +5700,68 @@ mod tests {
         *agents().lock().unwrap() = prev_agents;
         *routines().lock().unwrap() = prev_routines;
         let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn doctor_flags_orphaned_remote_node_id_on_agent_routine_and_campaign() {
+        assert_eq!(AGENT_CONTRACT_VERSION, 10);
+        let known: HashSet<String> = ["node-paired-1".to_string()].into_iter().collect();
+
+        let make_agent = |id: &str, name: &str, default_node_id: Option<&str>| AgentProfile {
+            id: id.to_string(),
+            name: name.to_string(),
+            engine: "antigravity".to_string(),
+            purpose: "Test".to_string(),
+            brief: "Test".to_string(),
+            avatar: None,
+            created_at_unix_ms: 1,
+            pinned: false,
+            order: 0,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: None,
+            allow_agent_messaging: None,
+            default_mode: Some("fullAccess".to_string()),
+            default_plan: None,
+            default_model: None,
+            default_provider_options: vec![],
+            place_display_names: vec![],
+            disabled_plugin_ids: vec![],
+            proactive_posture: None,
+            default_node_id: default_node_id.map(str::to_string),
+        };
+
+        let test_agents = vec![
+            make_agent("a-none", "Local None", None),
+            make_agent("a-local", "Local Explicit", Some("local")),
+            make_agent("a-paired", "Paired Agent", Some("node-paired-1")),
+            make_agent("a-orphan", "Orphan Agent", Some("node-missing-a")),
+        ];
+
+        let test_routines = vec![
+            json!({ "id": "r-none", "name": "None Routine", "agentId": "a-none" }),
+            json!({ "id": "r-local", "name": "Local Routine", "agentId": "a-local", "nodeId": "local" }),
+            json!({ "id": "r-paired", "name": "Paired Routine", "agentId": "a-paired", "nodeId": "node-paired-1" }),
+            json!({ "id": "r-orphan", "name": "Orphan Routine", "agentId": "a-orphan", "nodeId": "node-missing-r" }),
+        ];
+
+        let test_campaigns = vec![
+            json!({ "id": "c-none", "name": "None Campaign", "agentId": "a-none", "nodeId": null }),
+            json!({ "id": "c-local", "name": "Local Campaign", "agentId": "a-local", "nodeId": "Local" }),
+            json!({ "id": "c-paired", "name": "Paired Campaign", "agentId": "a-paired", "nodeId": "node-paired-1" }),
+            json!({ "id": "c-orphan", "name": "Orphan Campaign", "agentId": "a-orphan", "nodeId": "node-missing-c" }),
+        ];
+
+        let findings = check_orphaned_node_ids(
+            &known,
+            &test_agents,
+            &test_routines,
+            &test_campaigns,
+        );
+        assert_eq!(findings.len(), 3, "expected exactly 3 orphaned findings: {findings:?}");
+        assert!(findings.iter().all(|f| f.severity == "warning" && f.code == "orphaned_remote_node_id" && !f.auto_fixable));
+        assert!(findings.iter().any(|f| f.agent_id.as_deref() == Some("a-orphan") && f.message.contains("node-missing-a")));
+        assert!(findings.iter().any(|f| f.message.contains("Orphan Routine") && f.message.contains("node-missing-r")));
+        assert!(findings.iter().any(|f| f.message.contains("Orphan Campaign") && f.message.contains("node-missing-c")));
     }
 }

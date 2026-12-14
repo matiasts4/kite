@@ -1543,9 +1543,22 @@ pub fn cancel_turn_with_options(thread_id: &str, preserve_children: bool) {
     finish_run_with_options(&run_id, false, true, "Stopped.", preserve_children);
 }
 
+fn prepend_remote_transfer_context(transfer_ctx: Option<&str>, text: String) -> String {
+    if let Some(block) = transfer_ctx.map(str::trim).filter(|s| !s.is_empty()) {
+        if !text.contains("<remote_transfer_context>") {
+            if text.is_empty() {
+                return block.to_string();
+            }
+            return format!("{block}\n\n{text}");
+        }
+    }
+    text
+}
+
 pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
+    let transfer_ctx = crate::remote::thread_transfer::format_remote_transfer_context_block(thread);
     let Some(all_items) = thread.get("items").and_then(|v| v.as_array()) else {
-        return current_prompt.to_string();
+        return prepend_remote_transfer_context(transfer_ctx.as_deref(), current_prompt.to_string());
     };
     let reset_idx = thread
         .get("contextResetItemCount")
@@ -1598,7 +1611,7 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
     }
 
     if past_items.is_empty() {
-        return current_prompt.to_string();
+        return prepend_remote_transfer_context(transfer_ctx.as_deref(), current_prompt.to_string());
     }
 
     let session_id = thread
@@ -1822,7 +1835,7 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
 
     context_buffer.push_str("\n--- Current Request ---\n");
     context_buffer.push_str(current_prompt);
-    context_buffer
+    prepend_remote_transfer_context(transfer_ctx.as_deref(), context_buffer)
 }
 
 const ROLLING_SUMMARY_HEADER: &str = "## Rolling Thread Summary (Compacted Earlier Turns)";
@@ -2922,5 +2935,152 @@ mod turn_pump_tests {
         let s2 = build_rolling_thread_summary_cached(&sid, &dropped_refs, false)
             .expect("cached rolling summary hit");
         assert_eq!(s1, s2);
+    }
+
+    #[test]
+    fn assemble_thread_context_injects_remote_transfer_context_and_host_port_manifest() {
+        let remote_transfer = json!({
+            "direction": "imported",
+            "sourceNodeId": "win-local",
+            "sourceNodeName": "Windows Dev",
+            "sourceOs": "windows",
+            "targetOs": "linux",
+            "sourceShell": "powershell",
+            "targetShell": "bash",
+            "sourceHost": {
+                "os": "windows",
+                "arch": "x86_64",
+                "defaultShell": "powershell",
+                "guiCapable": true,
+                "toolchains": ["cargo", "node"],
+                "providers": ["antigravity"],
+                "mcpServers": [],
+                "hostName": "win-dev",
+                "appVersion": "0.1.132"
+            },
+            "targetHost": {
+                "os": "linux",
+                "arch": "x86_64",
+                "defaultShell": "bash",
+                "guiCapable": false,
+                "toolchains": ["cargo", "node"],
+                "providers": ["antigravity"],
+                "mcpServers": [],
+                "hostName": "ubuntu-vps",
+                "appVersion": "0.1.132"
+            },
+            "portMode": "auto",
+            "dirtyPatchApplied": true,
+            "worktreeCreated": true,
+            "gitBranch": "feat/linux-port-and-remote-nodes",
+            "deferredChecks": ["[DEFER TO WINDOWS] npm run verify:desktop:e2e"],
+            "hostPortManifest": "<host_port_manifest>\nsource_os: windows\ntarget_os: linux\nshell_translation: powershell -> bash\n</host_port_manifest>"
+        });
+
+        // Empty past_items (freshly ported or reset thread) still receives transfer context.
+        let fresh_ported = json!({
+            "id": format!("ported-empty-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "remoteTransfer": remote_transfer,
+            "items": []
+        });
+        let fresh_assembled = assemble_thread_context(&fresh_ported, "Continue porting on Linux");
+        assert!(
+            fresh_assembled.contains("<remote_transfer_context>"),
+            "fresh ported thread must inject <remote_transfer_context>: {fresh_assembled}"
+        );
+        assert!(
+            fresh_assembled.contains("<host_port_manifest>"),
+            "fresh ported thread must include <host_port_manifest>: {fresh_assembled}"
+        );
+        assert!(fresh_assembled.ends_with("Continue porting on Linux"));
+
+        // No duplication when current_prompt already contains <remote_transfer_context>.
+        let already_injected = "<remote_transfer_context>\nexisting\n</remote_transfer_context>\n\nResume now";
+        let dedup_fresh = assemble_thread_context(&fresh_ported, already_injected);
+        assert_eq!(dedup_fresh, already_injected);
+        assert_eq!(dedup_fresh.matches("<remote_transfer_context>").count(), 1);
+
+        // Non-empty history prepends transfer context ahead of rehydrated conversation history.
+        let history_ported = json!({
+            "id": format!("ported-history-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "remoteTransfer": fresh_ported["remoteTransfer"].clone(),
+            "items": [
+                {
+                    "id": "u-1",
+                    "kind": "user",
+                    "text": "Start feature on Windows"
+                },
+                {
+                    "id": "a-1",
+                    "kind": "assistant",
+                    "text": "Created initial module on Windows."
+                }
+            ]
+        });
+        let assembled = assemble_thread_context(&history_ported, "Finish tests on Linux");
+        assert!(assembled.contains("<remote_transfer_context>"));
+        assert!(assembled.contains("<host_port_manifest>"));
+        assert_eq!(assembled.matches("<remote_transfer_context>").count(), 1);
+        let transfer_idx = assembled.find("<remote_transfer_context>").unwrap();
+        let history_idx = assembled.find("--- Previous Conversation History ---").unwrap();
+        assert!(
+            transfer_idx < history_idx,
+            "<remote_transfer_context> must appear before conversation history"
+        );
+        assert!(assembled.contains("Start feature on Windows"));
+        assert!(assembled.contains("--- Current Request ---\nFinish tests on Linux"));
+
+        let dedup_history = assemble_thread_context(&history_ported, already_injected);
+        assert_eq!(dedup_history.matches("<remote_transfer_context>").count(), 1);
+    }
+
+    #[test]
+    fn assemble_thread_context_without_remote_transfer_is_unchanged() {
+        let empty_thread = json!({
+            "id": format!("plain-empty-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "items": []
+        });
+        assert_eq!(
+            assemble_thread_context(&empty_thread, "Hello world"),
+            "Hello world"
+        );
+
+        let no_items_thread = json!({
+            "id": format!("plain-no-items-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity"
+        });
+        assert_eq!(
+            assemble_thread_context(&no_items_thread, "Hello world"),
+            "Hello world"
+        );
+
+        let history_thread = json!({
+            "id": format!("plain-history-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "items": [
+                {
+                    "id": "u-1",
+                    "kind": "user",
+                    "text": "First question"
+                },
+                {
+                    "id": "a-1",
+                    "kind": "assistant",
+                    "text": "First answer"
+                }
+            ]
+        });
+        let assembled = assemble_thread_context(&history_thread, "Second question");
+        assert!(!assembled.contains("<remote_transfer_context>"));
+        assert!(!assembled.contains("<host_port_manifest>"));
+        assert!(assembled.starts_with("--- Previous Conversation History ---\n"));
+        assert!(assembled.ends_with("\n--- Current Request ---\nSecond question"));
     }
 }

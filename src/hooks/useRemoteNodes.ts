@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as remoteIpc from '../lib/ipc/remote';
 import type {
   RemoteConfigSyncDirection,
@@ -19,6 +19,7 @@ export type RemoteNodeBusyAction =
 
 export interface UseRemoteNodesResult {
   nodes: RemoteNodeInfo[];
+  connectedNodes: RemoteNodeInfo[];
   loading: boolean;
   error: string | null;
   busyNodeId: string | null;
@@ -63,12 +64,37 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function mergeNodeMetadata(
+  prev: RemoteNodeInfo | undefined,
+  next: RemoteNodeInfo
+): RemoteNodeInfo {
+  if (!prev) return next;
+  return {
+    ...next,
+    ...(next.hostProfile === undefined && prev.hostProfile !== undefined
+      ? { hostProfile: prev.hostProfile }
+      : {}),
+    ...(next.pendingOutboxCount === undefined && prev.pendingOutboxCount !== undefined
+      ? { pendingOutboxCount: prev.pendingOutboxCount }
+      : {}),
+  };
+}
+
+function mergeNodesPreservingMetadata(
+  prevList: RemoteNodeInfo[],
+  nextList: RemoteNodeInfo[]
+): RemoteNodeInfo[] {
+  if (prevList.length === 0) return nextList;
+  const byId = new Map(prevList.map((item) => [item.id, item]));
+  return nextList.map((node) => mergeNodeMetadata(byId.get(node.id), node));
+}
+
 function upsertRemoteNode(list: RemoteNodeInfo[], node: RemoteNodeInfo): RemoteNodeInfo[] {
   const index = list.findIndex((item) => item.id === node.id);
   if (index === -1) {
     return [...list, node];
   }
-  return list.map((item, idx) => (idx === index ? node : item));
+  return list.map((item, idx) => (idx === index ? mergeNodeMetadata(item, node) : item));
 }
 
 function dispatchLocalSync(detail: RemoteNodesLocalSyncDetail): void {
@@ -97,12 +123,13 @@ export function useRemoteNodes(): UseRemoteNodesResult {
   const instanceIdRef = useRef<string>(`useRemoteNodes-${nextHookInstanceSeq++}`);
 
   const commitNodes = useCallback((nextNodes: RemoteNodeInfo[], broadcast = false) => {
-    nodesRef.current = nextNodes;
+    const mergedNodes = mergeNodesPreservingMetadata(nodesRef.current, nextNodes);
+    nodesRef.current = mergedNodes;
     if (mountedRef.current) {
-      setNodes(nextNodes);
+      setNodes(mergedNodes);
     }
     if (broadcast) {
-      dispatchLocalSync({ sourceId: instanceIdRef.current, nodes: nextNodes });
+      dispatchLocalSync({ sourceId: instanceIdRef.current, nodes: mergedNodes });
     }
   }, []);
 
@@ -245,6 +272,16 @@ export function useRemoteNodes(): UseRemoteNodesResult {
           liveRunCount: result.node.liveRunCount ?? result.liveRunCount,
           pendingApprovalCount:
             result.node.pendingApprovalCount ?? result.pendingApprovalCount,
+          ...(result.node.hostProfile !== undefined
+            ? { hostProfile: result.node.hostProfile }
+            : result.hostProfile !== undefined
+              ? { hostProfile: result.hostProfile }
+              : {}),
+          ...(result.node.pendingOutboxCount !== undefined
+            ? { pendingOutboxCount: result.node.pendingOutboxCount }
+            : result.pendingOutboxCount !== undefined
+              ? { pendingOutboxCount: result.pendingOutboxCount }
+              : {}),
         };
         commitNodes(upsertRemoteNode(nodesRef.current, enrichedNode), true);
         return result;
@@ -379,8 +416,14 @@ export function useRemoteNodes(): UseRemoteNodesResult {
     [commitSyncResult, setBusy]
   );
 
+  const connectedNodes = useMemo(
+    () => nodes.filter((node) => node.status === 'connected'),
+    [nodes]
+  );
+
   return {
     nodes,
+    connectedNodes,
     loading,
     error,
     busyNodeId,

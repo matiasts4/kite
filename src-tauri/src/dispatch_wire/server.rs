@@ -1297,6 +1297,8 @@ fn agent_command_tool_meta(cmd: &cli::AgentCommand) -> (String, &'static str) {
         | cli::AgentCommand::ThreadSearch { .. }
         | cli::AgentCommand::ThreadRead { .. }
         | cli::AgentCommand::ThreadLaunch { .. }
+        | cli::AgentCommand::ThreadTransfer { .. }
+        | cli::AgentCommand::ThreadPullBack { .. }
         | cli::AgentCommand::ThreadWatch { .. }
         | cli::AgentCommand::ThreadUnwatch { .. } => ("kite_thread".to_string(), "thread"),
         cli::AgentCommand::MemoryRead { .. }
@@ -1331,11 +1333,19 @@ fn describe_agent_command(cmd: &cli::AgentCommand) -> String {
         cli::AgentCommand::ThreadRead { thread_id, .. } => {
             format!("kite_thread.read thread={thread_id}")
         }
-        cli::AgentCommand::ThreadLaunch { title, odd_path, .. } => format!(
-            "kite_thread.launch title=\"{}\" odd={}",
+        cli::AgentCommand::ThreadLaunch { title, odd_path, host, .. } => format!(
+            "kite_thread.launch title=\"{}\" odd={} host={}",
             title.as_deref().unwrap_or("(auto)").chars().take(60).collect::<String>(),
-            odd_path.as_deref().unwrap_or("-")
+            odd_path.as_deref().unwrap_or("-"),
+            host.as_deref().unwrap_or("local")
         ),
+        cli::AgentCommand::ThreadTransfer { thread_id, host, .. } => format!(
+            "kite_thread.transfer thread={} host={host}",
+            thread_id.as_deref().unwrap_or("self")
+        ),
+        cli::AgentCommand::ThreadPullBack { target, .. } => {
+            format!("kite_thread.pull_back target={target}")
+        }
         cli::AgentCommand::ThreadWatch { thread_id, .. } => {
             format!("kite_thread.watch thread={thread_id}")
         }
@@ -1420,6 +1430,8 @@ fn execute_agent_command(
         | cli::AgentCommand::ThreadSearch { .. }
         | cli::AgentCommand::ThreadRead { .. }
         | cli::AgentCommand::ThreadLaunch { .. }
+        | cli::AgentCommand::ThreadTransfer { .. }
+        | cli::AgentCommand::ThreadPullBack { .. }
         | cli::AgentCommand::ThreadWatch { .. }
         | cli::AgentCommand::ThreadUnwatch { .. } => {
             if crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite-thread")
@@ -1762,6 +1774,7 @@ fn execute_agent_command_inner(
             title,
             prompt,
             workspace_id,
+            host,
             provider,
             model,
             mode,
@@ -1783,6 +1796,177 @@ fn execute_agent_command_inner(
                 *orchestrate,
             ) {
                 return agent_error_envelope(id, msg);
+            }
+            if let Some(raw_host) = host
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+            {
+                use crate::dispatch::execution_host::{
+                    parse_workspace_candidates_from_rpc, read_local_git_branch,
+                    read_local_git_remote_url, resolve_node_id_by_name_or_id,
+                    resolve_remote_workspace_match, RemoteNodeSummary,
+                };
+                let store = crate::remote::client::shared_remote_node_store();
+                let summaries: Vec<RemoteNodeSummary> = store
+                    .list_nodes()
+                    .into_iter()
+                    .map(|n| RemoteNodeSummary {
+                        id: n.id,
+                        name: n.name,
+                        status: n.status,
+                    })
+                    .collect();
+                let node_id = match resolve_node_id_by_name_or_id(raw_host, &summaries) {
+                    Ok(nid) => nid,
+                    Err(msg) => return agent_error_envelope(id, msg),
+                };
+
+                let safe_provider = resolve_launch_provider(provider.as_deref(), perms);
+                let safe_title = derive_launch_title(title.as_deref(), prompt);
+                let clean_odd_path = odd_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let final_prompt = if *orchestrate {
+                    let odd_line = clean_odd_path
+                        .as_deref()
+                        .map(|p| format!("Linked ODD spec: `{p}`. Read and follow it end-to-end.\n"))
+                        .unwrap_or_default();
+                    format!(
+                        "[Orchestrator Mode]\n\
+                         {odd_line}\
+                         Coordinate subtasks via `kite_subagent_run` or `kite_swarm` (`kite dispatch run --via thread` / `kite dispatch swarm`), verify changes proportionally, and report verified outcomes.\n\n\
+                         {prompt}"
+                    )
+                } else {
+                    prompt.clone()
+                };
+                let effective_mode = match mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(m) if m.eq_ignore_ascii_case("auto") => {
+                        crate::chat::models::default_mode(&safe_provider).to_string()
+                    }
+                    Some(m) => m.to_string(),
+                    None => crate::chat::models::default_mode(&safe_provider).to_string(),
+                };
+                let explicit_ws = workspace_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let (_, local_ws_dir) = resolve_launch_workspace(None, request);
+                let local_remote_url = local_ws_dir.as_deref().and_then(read_local_git_remote_url);
+                let local_branch = local_ws_dir.as_deref().and_then(read_local_git_branch);
+                let model_opt = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let effort_opt = effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+
+                let outcome: Result<Value, String> = run_async_bounded(async move {
+                    let ws_list = store
+                        .call_node_rpc(node_id.clone(), "workspace.list".to_string(), Some(json!({})))
+                        .await?;
+                    let candidates = parse_workspace_candidates_from_rpc(&ws_list);
+                    let target_ws_id = if let Some(ref ws) = explicit_ws {
+                        if let Some(found) = candidates
+                            .iter()
+                            .find(|c| c.id == *ws || c.name.eq_ignore_ascii_case(ws))
+                        {
+                            found.id.clone()
+                        } else if !ws.contains(':')
+                            && !ws.contains('\\')
+                            && !ws.starts_with("/Users/")
+                            && !ws.starts_with("/home/")
+                        {
+                            ws.clone()
+                        } else if let Some(ref url) = local_remote_url {
+                            resolve_remote_workspace_match(url, local_branch.as_deref(), &candidates)
+                                .map_err(|e| e.to_string())?
+                                .workspace_id
+                        } else {
+                            return Err("Remote workspace could not be matched from local path; pass remote workspaceId or configure a Git remote.".to_string());
+                        }
+                    } else if let Some(ref url) = local_remote_url {
+                        resolve_remote_workspace_match(url, local_branch.as_deref(), &candidates)
+                            .map_err(|e| e.to_string())?
+                            .workspace_id
+                    } else if candidates.len() == 1 {
+                        candidates[0].id.clone()
+                    } else {
+                        return Err("Unable to determine remote workspace; pass --workspace-id or launch from a Git repository.".to_string());
+                    };
+
+                    let mut create_params = serde_json::Map::new();
+                    create_params.insert("kind".to_string(), json!("general"));
+                    create_params.insert("provider".to_string(), json!(safe_provider));
+                    create_params.insert("workspaceId".to_string(), json!(target_ws_id));
+                    create_params.insert("mode".to_string(), json!(effective_mode));
+                    if let Some(m) = model_opt {
+                        create_params.insert("model".to_string(), json!(m));
+                    }
+                    if let Some(eff) = effort_opt {
+                        create_params.insert("effort".to_string(), json!(eff));
+                    }
+                    let created = store
+                        .call_node_rpc(
+                            node_id.clone(),
+                            "thread.create".to_string(),
+                            Some(Value::Object(create_params)),
+                        )
+                        .await?;
+                    let remote_tid = created
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "Remote thread.create did not return thread id.".to_string())?
+                        .to_string();
+
+                    let _ = store
+                        .call_node_rpc(
+                            node_id.clone(),
+                            "thread.rename".to_string(),
+                            Some(json!({
+                                "threadId": remote_tid,
+                                "title": safe_title,
+                            })),
+                        )
+                        .await;
+
+                    let send_res = store
+                        .call_node_rpc(
+                            node_id.clone(),
+                            "thread.send".to_string(),
+                            Some(json!({
+                                "threadId": remote_tid,
+                                "prompt": final_prompt,
+                            })),
+                        )
+                        .await?;
+                    let run_id = send_res.get("runId").cloned().unwrap_or(Value::Null);
+                    Ok(json!({
+                        "schema": "kite.thread-launch/v1",
+                        "host": node_id,
+                        "threadId": remote_tid,
+                        "address": format!("remote:{node_id}:thread:{remote_tid}"),
+                        "workspaceId": target_ws_id,
+                        "runId": run_id,
+                        "provider": safe_provider,
+                        "status": "running",
+                    }))
+                });
+
+                return match outcome {
+                    Ok(val) => agent_ok_envelope(val),
+                    Err(err) => agent_error_envelope(id, err),
+                };
             }
             let (resolved_workspace_id, resolved_ws_dir) =
                 resolve_launch_workspace(workspace_id.as_deref(), request);
@@ -1978,6 +2162,145 @@ fn execute_agent_command_inner(
                 }
             }
             agent_ok_envelope(launch_result)
+        }
+        cli::AgentCommand::ThreadTransfer {
+            thread_id,
+            host,
+            target_workspace_id,
+            include_dirty,
+            worktree,
+            port_mode,
+            kickoff_prompt,
+            title,
+            watch,
+            wake_policy,
+            batch_group,
+        } => {
+            use crate::dispatch::execution_host::{resolve_node_id_by_name_or_id, RemoteNodeSummary};
+            let source_tid = thread_id
+                .as_deref()
+                .map(str::trim)
+                .map(|s| s.strip_prefix("thread:").unwrap_or(s).trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| request_thread_id(request).map(str::to_string));
+            let Some(source_tid) = source_tid else {
+                return agent_error_envelope(
+                    id,
+                    "thread transfer requires --thread-id (or an active caller thread context).",
+                );
+            };
+            let store = crate::remote::client::shared_remote_node_store();
+            let summaries: Vec<RemoteNodeSummary> = store
+                .list_nodes()
+                .into_iter()
+                .map(|n| RemoteNodeSummary {
+                    id: n.id,
+                    name: n.name,
+                    status: n.status,
+                })
+                .collect();
+            let node_id = match resolve_node_id_by_name_or_id(host, &summaries) {
+                Ok(nid) => nid,
+                Err(msg) => return agent_error_envelope(id, msg),
+            };
+            let tws = target_workspace_id.clone();
+            let inc_dirty = *include_dirty;
+            let wt = *worktree;
+            let pm = port_mode.clone();
+            let kp = kickoff_prompt.clone();
+            let ttl = title.clone();
+            let nid_c = node_id.clone();
+            let res = run_async_bounded(async move {
+                crate::remote::client::remote_node_transfer_thread(
+                    nid_c,
+                    source_tid,
+                    tws,
+                    inc_dirty,
+                    wt,
+                    pm,
+                    kp,
+                    ttl,
+                )
+                .await
+            });
+            match res {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("schema".to_string(), json!("kite.thread-transfer/v1"));
+                        if !obj.contains_key("host") {
+                            obj.insert("host".to_string(), json!(node_id));
+                        }
+                        if let Some(w) = watch {
+                            obj.insert("watchRequested".to_string(), json!(w));
+                        }
+                        if let Some(ref wp) = wake_policy {
+                            obj.insert("wakePolicy".to_string(), json!(wp));
+                        }
+                        if let Some(ref bg) = batch_group {
+                            obj.insert("batchGroup".to_string(), json!(bg));
+                        }
+                    }
+                    agent_ok_envelope(val)
+                }
+                Err(err) => agent_error_envelope(id, err),
+            }
+        }
+        cli::AgentCommand::ThreadPullBack {
+            target,
+            local_workspace_id,
+            include_dirty,
+            create_worktree,
+        } => {
+            use crate::dispatch::execution_host::{
+                parse_remote_thread_address, resolve_node_id_by_name_or_id, RemoteNodeSummary,
+            };
+            let Some((raw_node, remote_tid)) = parse_remote_thread_address(target) else {
+                return agent_error_envelope(
+                    id,
+                    "thread pull-back requires --target in 'remote:<node>:thread:<tid>' format.",
+                );
+            };
+            let store = crate::remote::client::shared_remote_node_store();
+            let summaries: Vec<RemoteNodeSummary> = store
+                .list_nodes()
+                .into_iter()
+                .map(|n| RemoteNodeSummary {
+                    id: n.id,
+                    name: n.name,
+                    status: n.status,
+                })
+                .collect();
+            let node_id = match resolve_node_id_by_name_or_id(&raw_node, &summaries) {
+                Ok(nid) => nid,
+                Err(msg) => return agent_error_envelope(id, msg),
+            };
+            let lws = local_workspace_id.clone();
+            let inc_dirty = *include_dirty;
+            let wt = *create_worktree;
+            let nid_c = node_id.clone();
+            let rtid_c = remote_tid.clone();
+            let res = run_async_bounded(async move {
+                crate::remote::client::remote_node_pull_back_thread(
+                    nid_c,
+                    rtid_c,
+                    lws,
+                    inc_dirty,
+                    wt,
+                )
+                .await
+            });
+            match res {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("schema".to_string(), json!("kite.thread-pull-back/v1"));
+                        obj.insert("nodeId".to_string(), json!(node_id));
+                        obj.insert("remoteThreadId".to_string(), json!(remote_tid));
+                    }
+                    agent_ok_envelope(val)
+                }
+                Err(err) => agent_error_envelope(id, err),
+            }
         }
         cli::AgentCommand::ThreadWatch {
             thread_id,
@@ -2185,6 +2508,7 @@ fn execute_agent_command_inner(
             prompt,
             cadence_seconds,
             workspace_id,
+            node_id,
         } => {
             let Some(aid) = agent_id.as_deref().or(perms.agent_id.as_deref()) else {
                 return agent_error_envelope(id, "Routine create requires an agentId (or KITE_AGENT_ID).");
@@ -2199,6 +2523,7 @@ fn execute_agent_command_inner(
                     "prompt": prompt,
                     "cadence": { "kind": "interval", "seconds": cadence_seconds },
                     "workspaceId": workspace_id,
+                    "nodeId": node_id,
                 }
             });
             match crate::routines::create_routine(Some(req)) {
@@ -2626,6 +2951,8 @@ fn build_correlation_query_from_argv(
                 cli::AgentCommand::ThreadList { .. }
                 | cli::AgentCommand::ThreadRead { .. }
                 | cli::AgentCommand::ThreadLaunch { .. }
+                | cli::AgentCommand::ThreadTransfer { .. }
+                | cli::AgentCommand::ThreadPullBack { .. }
                 | cli::AgentCommand::ThreadWatch { .. }
                 | cli::AgentCommand::ThreadUnwatch { .. } => {
                     query.expected_tools.push("kite_thread".to_string());

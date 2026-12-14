@@ -1059,6 +1059,7 @@ fn swarm_add_resolves_agent_profile_and_persists_profile_id_and_mode() {
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 
@@ -3371,6 +3372,7 @@ fn swarm_worker_inherits_campaign_id_and_coordinator_agent_access_mode() {
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 

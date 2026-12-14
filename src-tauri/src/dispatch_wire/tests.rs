@@ -1682,6 +1682,7 @@ fn agent_service_tools_enforce_thread_pagination_memory_budget_and_permissions()
             place_display_names: Vec::new(),
             disabled_plugin_ids: vec!["kite-dispatch".to_string()],
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 
@@ -1821,6 +1822,7 @@ fn profile_first_role_resolution_prefers_agent_profile_over_markdown_and_falls_b
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 
@@ -2007,6 +2009,7 @@ fn agent_profile_resolution_canonicalizes_all_seven_engines_and_fails_over_on_qu
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 
@@ -2177,6 +2180,7 @@ fn wake_on_message_attaches_existing_persisted_cold_thread_and_routes_delivery()
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
     {
@@ -2282,6 +2286,7 @@ fn wake_on_message_creates_canonical_thread_across_persistent_and_oneshot_engine
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
         list.push(AgentProfile {
             id: claude_id.clone(),
@@ -2304,6 +2309,7 @@ fn wake_on_message_creates_canonical_thread_across_persistent_and_oneshot_engine
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 
@@ -2424,6 +2430,7 @@ fn wake_on_message_respects_allow_agent_messaging_false() {
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 
@@ -2751,6 +2758,7 @@ fn thread_launch_parses_and_creates_top_level_thread_with_worktree_orchestrate_a
             title: Some("Launch V3".to_string()),
             prompt: "Implement ODD spec".to_string(),
             workspace_id: Some("ws-1".to_string()),
+            host: None,
             provider: Some("claude".to_string()),
             model: Some("claude-sonnet-4-6".to_string()),
             mode: Some("fullAccess".to_string()),
@@ -2782,6 +2790,7 @@ fn thread_launch_parses_and_creates_top_level_thread_with_worktree_orchestrate_a
             title: None,
             prompt: "Positional kickoff prompt".to_string(),
             workspace_id: None,
+            host: None,
             provider: None,
             model: None,
             mode: None,
@@ -2846,6 +2855,7 @@ fn thread_launch_parses_and_creates_top_level_thread_with_worktree_orchestrate_a
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 
@@ -2966,6 +2976,7 @@ fn agent_audit_log_records_thread_memory_routine_teammate_dispatch_and_policy_de
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: disabled,
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
     }
@@ -3691,6 +3702,7 @@ fn bg_task_run_list_read_stop_and_shell_policy_guard() {
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
     }
@@ -3784,6 +3796,137 @@ fn bg_task_run_list_read_stop_and_shell_policy_guard() {
         .unwrap()
         .retain(|a| a.id != denied_agent_id && a.id != allowed_agent_id);
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn thread_transfer_pull_back_and_remote_launch_wire_validation_and_tool_meta() {
+    use crate::dispatch::cli::{is_agent_argv, parse_agent_args, AgentCommand};
+
+    let launch_argv: Vec<String> = [
+        "kite",
+        "dispatch",
+        "agent",
+        "thread",
+        "launch",
+        "--prompt",
+        "Run remote check",
+        "--host",
+        "missing-node",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    assert!(is_agent_argv(&launch_argv));
+    assert!(matches!(
+        parse_agent_args(&launch_argv).unwrap(),
+        AgentCommand::ThreadLaunch {
+            host: Some(ref h),
+            ..
+        } if h == "missing-node"
+    ));
+
+    let transfer_argv: Vec<String> = [
+        "kite",
+        "dispatch",
+        "agent",
+        "thread",
+        "transfer",
+        "--thread-id",
+        "th-src-1",
+        "--host",
+        "missing-node",
+        "--port-mode",
+        "auto",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    assert!(is_agent_argv(&transfer_argv));
+    assert!(matches!(
+        parse_agent_args(&transfer_argv).unwrap(),
+        AgentCommand::ThreadTransfer {
+            thread_id: Some(ref tid),
+            ref host,
+            ..
+        } if tid == "th-src-1" && host == "missing-node"
+    ));
+
+    let pull_argv: Vec<String> = [
+        "kite",
+        "dispatch",
+        "agent",
+        "thread",
+        "pull-back",
+        "--target",
+        "remote:missing-node:thread:th-r-1",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    assert!(is_agent_argv(&pull_argv));
+    assert!(matches!(
+        parse_agent_args(&pull_argv).unwrap(),
+        AgentCommand::ThreadPullBack {
+            ref target,
+            ..
+        } if target == "remote:missing-node:thread:th-r-1"
+    ));
+
+    // Wire validation errors are surfaced cleanly without holding service locks.
+    let prev_kite_addr = std::env::var("KITE_ADDRESS").ok();
+    std::env::remove_var("KITE_ADDRESS");
+    let transfer_no_tid = execute_argv_envelope(&json!({
+        "id": "tr-missing-tid",
+        "argv": ["kite", "agent", "thread", "transfer", "--host", "missing-node"]
+    }));
+    if let Some(prev) = prev_kite_addr {
+        std::env::set_var("KITE_ADDRESS", prev);
+    }
+    assert_eq!(transfer_no_tid["exit"], json!(1));
+    assert!(transfer_no_tid["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("requires --thread-id"));
+
+    let transfer_unknown_host = execute_argv_envelope(&json!({
+        "id": "tr-missing-host",
+        "argv": ["kite", "agent", "thread", "transfer", "--thread-id", "th-1", "--host", "missing-node"]
+    }));
+    assert_eq!(transfer_unknown_host["exit"], json!(1));
+    assert!(transfer_unknown_host["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("not found"));
+
+    let pull_bad_target = execute_argv_envelope(&json!({
+        "id": "pb-bad-target",
+        "argv": ["kite", "agent", "thread", "pull-back", "--target", "thread:not-remote"]
+    }));
+    assert_eq!(pull_bad_target["exit"], json!(1));
+    assert!(pull_bad_target["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("remote:<node>:thread:<tid>"));
+
+    let pull_unknown_host = execute_argv_envelope(&json!({
+        "id": "pb-missing-host",
+        "argv": ["kite", "agent", "thread", "pull-back", "--target", "remote:missing-node:thread:th-r-1"]
+    }));
+    assert_eq!(pull_unknown_host["exit"], json!(1));
+    assert!(pull_unknown_host["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("not found"));
+
+    let launch_unknown_host = execute_argv_envelope(&json!({
+        "id": "launch-missing-host",
+        "argv": ["kite", "agent", "thread", "launch", "--prompt", "Remote run", "--host", "missing-node"]
+    }));
+    assert_eq!(launch_unknown_host["exit"], json!(1));
+    assert!(launch_unknown_host["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("not found"));
 }
 
 

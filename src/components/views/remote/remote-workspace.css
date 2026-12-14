@@ -229,6 +229,9 @@
 .remote-ws__popover-item:focus-visible,
 .remote-ws__composer-send:focus-visible,
 .remote-ws__composer-stop:focus-visible,
+.remote-ws__rename-input:focus-visible,
+.remote-ws__rail-input:focus-visible,
+.remote-ws__terminal-input:focus-visible,
 .remote-ov__stat--interactive:focus-visible,
 .remote-ov__row-btn:focus-visible {
   outline: 2px solid var(--focus-ring, var(--accent));
@@ -347,6 +350,31 @@
 
 .remote-ws__header-status[data-status='error'] {
   color: var(--danger-ink, var(--status-failed));
+}
+
+.remote-ws__header-host-pill {
+  padding: 2px 8px;
+  border-radius: var(--vl-radius-xs);
+  border: 1px solid var(--separator);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-badge, 11px);
+  white-space: nowrap;
+  flex: none;
+}
+
+.remote-ws__header-outbox-badge {
+  padding: 2px 8px;
+  border-radius: var(--vl-radius-xs);
+  border: 1px solid color-mix(in srgb, var(--warning-text) 32%, var(--separator));
+  background: color-mix(in srgb, var(--warning-text) 12%, transparent);
+  color: var(--warning-text);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-badge, 11px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
 }
 
 .remote-ws__chevron {
@@ -529,6 +557,11 @@
 .remote-ws__popover-menu--up {
   top: auto;
   bottom: calc(100% + 6px);
+}
+
+.remote-ws__popover-menu--right {
+  left: auto;
+  right: 0;
 }
 
 .remote-ws__popover-menu--nodes {
@@ -2543,8 +2576,292 @@ html[data-theme='light'] .remote-ov__stat-value--amber {
 }
 
 html[data-theme='light'] .remote-ws__version-drift-badge,
-html[data-theme='light'] .remote-ov__version-drift {
+html[data-theme='light'] .remote-ov__version-drift,
+html[data-theme='light'] .remote-ws__header-outbox-badge,
+html[data-theme='light'] .remote-ws__terminal-status[data-status='halted'] {
   color: color-mix(in srgb, var(--warning-text) 82%, var(--text-primary));
+}
+
+/* ── Wave 3-A: Rail Actions, Clone Panel, Thread Provenance/Rename/Pull-Back & Terminal Pane ── */
+.remote-ws__rail-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.remote-ws__clone-hint {
+  margin: 0;
+  font-size: var(--text-meta, 11.5px);
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.remote-ws__rail-input,
+.remote-ws__rename-input {
+  width: 100%;
+  height: var(--vl-control-sm);
+  padding: 0 8px;
+  box-sizing: border-box;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke, var(--separator));
+  background: var(--pane);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+}
+
+.remote-ws__rail-input::placeholder,
+.remote-ws__rename-input::placeholder {
+  color: var(--text-faint, var(--text-secondary));
+}
+
+.remote-ws__thread-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.remote-ws__rename-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 180px;
+  max-width: 320px;
+}
+
+.remote-ws__provenance-pill {
+  padding: 2px 8px;
+  border-radius: var(--vl-radius-xs);
+  border: 1px solid var(--separator);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-badge, 11px);
+  white-space: nowrap;
+  flex: none;
+}
+
+.remote-ws__port-details {
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--glass-elevated-bg, var(--block-fill));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--text-meta, 11.5px);
+  color: var(--text-secondary);
+  flex: none;
+}
+
+.remote-ws__port-details-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.remote-ws__port-details-heading {
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+}
+
+.remote-ws__port-details-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.remote-ws__pull-back-popover {
+  min-width: 264px;
+  padding: 8px;
+  gap: 8px;
+}
+
+.remote-ws__popover-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--vl-radius-sm);
+  font-size: var(--text-caption, 12px);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.remote-ws__popover-check-row:hover {
+  background: var(--hover-fill);
+}
+
+.remote-ws__popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--separator);
+}
+
+.remote-ws__pull-back-banner {
+  padding: 6px 20px;
+  border-bottom: 1px solid color-mix(in srgb, var(--status-running) 34%, var(--separator));
+  background: color-mix(in srgb, var(--status-running) 10%, transparent);
+  color: var(--text-primary);
+  font-size: var(--text-meta, 11.5px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+}
+
+/* ── Remote Terminal Pane (S3) ── */
+.remote-ws__terminal-pane {
+  background: transparent;
+}
+
+.remote-ws__terminal-bar {
+  min-height: var(--chrome-band-height, 40px);
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  flex: none;
+}
+
+.remote-ws__terminal-bar-lead,
+.remote-ws__terminal-bar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.remote-ws__terminal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-row, 13px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+}
+
+.remote-ws__terminal-status {
+  padding: 2px 8px;
+  border-radius: var(--vl-radius-xs);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-medium, 500);
+}
+
+.remote-ws__terminal-status[data-status='running'] {
+  background: color-mix(in srgb, var(--status-running) 14%, transparent);
+  color: var(--status-running);
+}
+
+.remote-ws__terminal-status[data-status='halted'] {
+  background: color-mix(in srgb, var(--status-failed) 14%, transparent);
+  color: var(--danger-ink, var(--status-failed));
+}
+
+.remote-ws__terminal-cwd {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-badge, 11px);
+  color: var(--text-secondary);
+  max-width: 240px;
+}
+
+.remote-ws__terminal-ws-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.remote-ws__terminal-kill-btn {
+  color: var(--danger-ink, var(--status-failed));
+}
+
+.remote-ws__terminal-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 12px 14px 0;
+  padding: 12px 14px;
+  border-radius: var(--card-radius);
+  border: 1px solid var(--separator);
+  background: var(--glass-code-bg, var(--glass-elevated-bg, var(--block-fill)));
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.remote-ws__terminal-output {
+  margin: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-caption, 12px);
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.remote-ws__terminal-placeholder {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-caption, 12px);
+  color: var(--text-secondary);
+}
+
+.remote-ws__terminal-input-bar {
+  margin: 10px 14px 14px;
+  padding: 4px 6px 4px 12px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke, var(--separator));
+  background: var(--glass-composer-bg, var(--glass-elevated-bg, var(--block-fill)));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.remote-ws__terminal-prompt {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--accent);
+  user-select: none;
+}
+
+.remote-ws__terminal-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-row);
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-caption, 12px);
+}
+
+.remote-ws__terminal-input::placeholder {
+  color: var(--text-faint, var(--text-secondary));
+}
+
+.remote-ws__terminal-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+html[data-theme='light'] .remote-ws__terminal-status[data-status='running'] {
+  color: color-mix(in srgb, var(--status-running) 78%, var(--text-primary));
 }
 
 /* ── Reduced Motion ── */

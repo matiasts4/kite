@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { RoutinesView } from '../RoutinesView';
+import { RoutineEditorDrawer } from './RoutineEditorDrawer';
+import { RoutineCard } from './RoutineCard';
 import { SAFE_BACKGROUND_PRESETS } from './safeBackgroundPresets';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
@@ -12,6 +14,13 @@ vi.mock('../../../lib/ipc', () => ({
 
 vi.mock('../../../lib/ipc/core', () => ({
   invokeCommand: (...args: unknown[]) => mockInvokeCommand(...args),
+  invokeFlatCommand: (...args: unknown[]) => mockInvokeCommand(...args),
+  isTauriEnvironment: () => false,
+}));
+
+vi.mock('../../../lib/ipc/remote', () => ({
+  listRemoteNodes: () => mockInvokeCommand('remote_node_list'),
+  onRemoteNodesChanged: async () => () => {},
 }));
 
 describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
@@ -60,6 +69,9 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
       }
       if (cmd === 'list_routine_runs') {
         return { runs: [] };
+      }
+      if (cmd === 'remote_node_list') {
+        return [];
       }
       return null;
     });
@@ -1383,5 +1395,254 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
     await waitFor(() => {
       expect(listCalls.count).toBeGreaterThan(beforeEventCount);
     });
+  });
+
+  it('supports Execution Host targeting and Unattended Guardrails in RoutineEditorDrawer', async () => {
+    const sampleNodes = [
+      {
+        id: 'node-vps-1',
+        name: 'Ubuntu VPS',
+        baseUrl: 'https://vps.example.test',
+        deviceId: 'dev-1',
+        hostName: 'ubuntu-vps',
+        protocol: '1',
+        appVersion: '0.1.132',
+        status: 'connected',
+        latencyMs: 24,
+        lastConnectedAtUnixMs: 1000,
+        lastError: null,
+        hasToken: true,
+        hostProfile: {
+          os: 'linux',
+          arch: 'x86_64',
+          defaultShell: 'bash',
+          guiCapable: false,
+          toolchains: ['cargo'],
+          providers: ['anthropic'],
+          mcpServers: [],
+          hostName: 'ubuntu-vps',
+          appVersion: '0.1.132',
+          detectedAtUnixMs: 1000,
+        },
+      },
+    ];
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'remote_node_list') {
+        return sampleNodes;
+      }
+      return null;
+    });
+
+    const onSave = vi.fn().mockResolvedValue(true);
+    const onClose = vi.fn();
+    const agents = [
+      {
+        id: 'agent-1',
+        name: 'Reviewer',
+        engine: 'claude',
+        purpose: 'Review diffs',
+        avatar: null,
+        createdAtUnixMs: 1000,
+        pinned: false,
+        order: 0,
+      },
+    ];
+
+    const { rerender } = render(
+      <RoutineEditorDrawer
+        isOpen={true}
+        onClose={onClose}
+        onSave={onSave}
+        editingRoutine={null}
+        agents={agents}
+        busy={false}
+      />,
+    );
+
+    const vpsBtn = await screen.findByRole('button', { name: /Ubuntu VPS/i });
+    expect(vpsBtn).toHaveTextContent('linux');
+    const localBtn = screen.getByRole('button', { name: /Local \(this machine\)/i });
+    expect(localBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // 1. Save with Local selected -> nodeId: null
+    fireEvent.change(screen.getByLabelText(/Routine Name/i), { target: { value: 'Local Sweep' } });
+    fireEvent.change(screen.getByLabelText(/Instructions Prompt/i), {
+      target: { value: 'Run local check' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Routine' }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      name: 'Local Sweep',
+      nodeId: null,
+      budgetPolicy: null,
+    });
+
+    // 2. Select remote node -> expands Unattended Guardrails with conservative defaults, edit and save
+    fireEvent.click(vpsBtn);
+    expect(vpsBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const maxTokensInput = screen.getByLabelText(/Max tokens \/ day/i) as HTMLInputElement;
+    const maxRunsInput = screen.getByLabelText(/Max runs \/ day/i) as HTMLInputElement;
+    const maxWallInput = screen.getByLabelText(/Max wall time \(secs\)/i) as HTMLInputElement;
+    const breakerInput = screen.getByLabelText(/Circuit breaker \(failures\)/i) as HTMLInputElement;
+
+    expect(maxTokensInput.value).toBe('500000');
+    expect(maxRunsInput.value).toBe('24');
+    expect(maxWallInput.value).toBe('1800');
+    expect(breakerInput.value).toBe('3');
+
+    fireEvent.change(maxTokensInput, { target: { value: '250000' } });
+    fireEvent.change(maxRunsInput, { target: { value: '12' } });
+    fireEvent.change(maxWallInput, { target: { value: '900' } });
+    fireEvent.change(breakerInput, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Routine' }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(2);
+    });
+    expect(onSave.mock.calls[1][0]).toMatchObject({
+      name: 'Local Sweep',
+      nodeId: 'node-vps-1',
+      budgetPolicy: {
+        maxTokensPerDay: 250000,
+        maxRunsPerDay: 12,
+        maxWallTimeSecs: 900,
+        circuitBreakerThreshold: 5,
+      },
+    });
+
+    // 3. Edit an existing remote routine, then switch back to Local -> sends nodeId: null
+    rerender(
+      <RoutineEditorDrawer
+        isOpen={true}
+        onClose={onClose}
+        onSave={onSave}
+        editingRoutine={{
+          id: 'routine-remote-1',
+          agentId: 'agent-1',
+          name: 'Nightly VPS Audit',
+          prompt: 'Run nightly checks on VPS',
+          cadence: { kind: 'interval', seconds: 3600 },
+          enabled: true,
+          author: 'builder',
+          workspaceId: null,
+          createdAtUnixMs: 1000,
+          nextRunAtUnixMs: Date.now() + 60000,
+          lastRunAtUnixMs: null,
+          lastRunThreadId: null,
+          lastError: null,
+          nodeId: 'node-vps-1',
+          budgetPolicy: {
+            maxTokensPerDay: 300000,
+            maxRunsPerDay: 10,
+            maxWallTimeSecs: 1200,
+            circuitBreakerThreshold: 4,
+          },
+        }}
+        agents={agents}
+        busy={false}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /Ubuntu VPS/i })).toHaveAttribute('aria-pressed', 'true');
+    expect((screen.getByLabelText(/Max tokens \/ day/i) as HTMLInputElement).value).toBe('300000');
+
+    fireEvent.click(screen.getByRole('button', { name: /Local \(this machine\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Routine' }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(3);
+    });
+    expect(onSave.mock.calls[2][0].nodeId).toBeNull();
+  });
+
+  it('renders remote node badge pill on RoutineCard when nodeId is set', async () => {
+    const sampleNodes = [
+      {
+        id: 'node-vps-1',
+        name: 'Ubuntu VPS',
+        baseUrl: 'https://vps.example.test',
+        deviceId: 'dev-1',
+        hostName: 'ubuntu-vps',
+        protocol: '1',
+        appVersion: '0.1.132',
+        status: 'connected' as const,
+        latencyMs: 24,
+        lastConnectedAtUnixMs: 1000,
+        lastError: null,
+        hasToken: true,
+      },
+    ];
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'remote_node_list') {
+        return sampleNodes;
+      }
+      return null;
+    });
+
+    const baseRoutine = {
+      id: 'r-node-1',
+      agentId: 'agent-1',
+      name: 'Remote Nightly Check',
+      prompt: 'Audit repo on VPS',
+      cadence: { kind: 'interval' as const, seconds: 3600 },
+      enabled: true,
+      author: 'builder',
+      workspaceId: null,
+      createdAtUnixMs: 1000,
+      nextRunAtUnixMs: Date.now() + 60000,
+      lastRunAtUnixMs: null,
+      lastRunThreadId: null,
+      lastError: null,
+    };
+
+    render(
+      <ul>
+        <RoutineCard
+          routine={{ ...baseRoutine, nodeId: 'node-vps-1' }}
+          remoteNodes={sampleNodes}
+          busy={false}
+          readOnly={false}
+          isRunning={false}
+          isRunNowAvailable={true}
+          onRunNow={vi.fn()}
+          onToggle={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+        />
+        <RoutineCard
+          routine={{ ...baseRoutine, id: 'r-node-2', name: 'Fallback Node Check', nodeId: 'node-orphan-99' }}
+          remoteNodes={sampleNodes}
+          busy={false}
+          readOnly={false}
+          isRunning={false}
+          isRunNowAvailable={true}
+          onRunNow={vi.fn()}
+          onToggle={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+        />
+        <RoutineCard
+          routine={{ ...baseRoutine, id: 'r-local', name: 'Local Only Check', nodeId: null }}
+          remoteNodes={sampleNodes}
+          busy={false}
+          readOnly={false}
+          isRunning={false}
+          isRunNowAvailable={true}
+          onRunNow={vi.fn()}
+          onToggle={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </ul>,
+    );
+
+    const badges = screen.getAllByTestId('routine-card-node-badge');
+    expect(badges).toHaveLength(2);
+    expect(badges[0]).toHaveTextContent('Ubuntu VPS');
+    expect(badges[1]).toHaveTextContent('node-orphan-99');
   });
 });

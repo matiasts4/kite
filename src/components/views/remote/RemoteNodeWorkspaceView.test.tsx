@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
-import type { RemoteNodeInfo } from '../../../lib/ipc/remote';
+import type { RemoteNodeEventEnvelope, RemoteNodeInfo } from '../../../lib/ipc/remote';
 import type { UseRemoteNodeSessionResult } from '../../../hooks/useRemoteNodeSession';
 import { RemoteNodeWorkspaceView } from './RemoteNodeWorkspaceView';
 
 const mockUseRemoteNodes = vi.fn();
 const mockUseRemoteNodeSession = vi.fn();
 const mockOpenSettingsTab = vi.fn();
+const mockRemoteTerminalStart = vi.fn();
+const mockRemoteTerminalWrite = vi.fn();
+const mockRemoteTerminalResize = vi.fn();
+const mockRemoteTerminalKill = vi.fn();
+const terminalEventListeners = new Set<(ev: RemoteNodeEventEnvelope) => void>();
 
 vi.mock('../../../hooks/useRemoteNodes', () => ({
   useRemoteNodes: () => mockUseRemoteNodes(),
@@ -22,6 +27,23 @@ vi.mock('../../../hooks/useRemoteNodeSession', () => ({
 vi.mock('../../../lib/settingsNav', () => ({
   openSettingsTab: (...args: unknown[]) => mockOpenSettingsTab(...args),
 }));
+
+vi.mock('../../../lib/ipc/remote', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/ipc/remote')>();
+  return {
+    ...actual,
+    remoteTerminalStart: (...args: unknown[]) => mockRemoteTerminalStart(...args),
+    remoteTerminalWrite: (...args: unknown[]) => mockRemoteTerminalWrite(...args),
+    remoteTerminalResize: (...args: unknown[]) => mockRemoteTerminalResize(...args),
+    remoteTerminalKill: (...args: unknown[]) => mockRemoteTerminalKill(...args),
+    onRemoteNodeEvent: (listener: (ev: RemoteNodeEventEnvelope) => void) => {
+      terminalEventListeners.add(listener);
+      return Promise.resolve(() => {
+        terminalEventListeners.delete(listener);
+      });
+    },
+  };
+});
 
 // Keep UnifiedDiffView lightweight and deterministic in JSDOM unit tests.
 vi.mock('../chat/UnifiedDiffView', () => ({
@@ -195,6 +217,8 @@ function makeSession(
     diffLoading: false,
     contextSummary: null,
     subagentsSnapshot: null,
+    hostProfile: null,
+    pendingOutboxCount: 0,
     playbooks: [],
     playbookRuns: [],
     campaigns: [],
@@ -212,6 +236,32 @@ function makeSession(
     stopSubagent: vi.fn().mockResolvedValue(true),
     runPlaybook: vi.fn().mockResolvedValue(true),
     controlCampaign: vi.fn().mockResolvedValue(true),
+    pullBackActiveThread: vi.fn().mockResolvedValue({
+      ok: true,
+      localThreadId: 'local-th-1',
+      workspaceId: 'local-ws-1',
+      worktreeBranch: 'remote-pull/th-1',
+      dirtyPatchApplied: true,
+      portReport: {
+        sourceOs: 'linux',
+        targetOs: 'windows',
+        crossOs: true,
+        compatible: true,
+        sourceShell: 'bash',
+        targetShell: 'powershell',
+        shellTranslationHints: [],
+        missingToolchains: [],
+        deferredChecks: [],
+        warnings: [],
+        manifestXml: '',
+      },
+    }),
+    renameThread: vi.fn().mockResolvedValue({
+      ok: true,
+      threadId: 'th-1',
+      title: 'Renamed thread',
+    }),
+    cloneWorkspace: vi.fn().mockResolvedValue({ ok: true, workspaceId: 'ws-3' }),
     gitFetchWorkspace: vi.fn().mockResolvedValue({
       ok: true,
       workspaceId: 'ws-1',
@@ -288,6 +338,18 @@ function makeSession(
 describe('RemoteNodeWorkspaceView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    terminalEventListeners.clear();
+    mockRemoteTerminalStart.mockResolvedValue({
+      terminalId: 'term-1',
+      sessionId: 'term-1',
+      ok: true,
+      cwd: '/srv/kite',
+      cols: 100,
+      rows: 28,
+    });
+    mockRemoteTerminalWrite.mockResolvedValue({ ok: true });
+    mockRemoteTerminalResize.mockResolvedValue({ ok: true });
+    mockRemoteTerminalKill.mockResolvedValue({ ok: true });
     resetAppLocaleForTests('en');
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -744,5 +806,181 @@ describe('RemoteNodeWorkspaceView', () => {
     expect(screen.getByTestId('remote-overview-check-update-btn')).toHaveTextContent(
       'Comprobar actualización'
     );
+  });
+
+  it('renders host OS pill, outbox badge, origin OS provenance with port notes, pull-back popover, inline rename, and clone on node', async () => {
+    const user = userEvent.setup();
+    const session = makeSession({
+      hostProfile: {
+        os: 'linux',
+        arch: 'x86_64',
+        defaultShell: 'bash',
+        guiCapable: false,
+        toolchains: ['rust', 'node'],
+        providers: ['openai'],
+        mcpServers: [],
+        hostName: 'my-vps',
+        appVersion: '0.1.132',
+        detectedAtUnixMs: Date.now(),
+      },
+      pendingOutboxCount: 2,
+      activeThread: {
+        id: 'th-1',
+        title: 'Fix build',
+        workspaceId: 'ws-1',
+        provider: 'openai',
+        model: 'gpt-5',
+        status: 'idle',
+        items: [{ id: 'item-1', kind: 'user', text: 'Check build status' }],
+        remoteTransfer: {
+          originOs: 'windows',
+          targetOs: 'linux',
+          portMode: 'auto',
+          portReport: {
+            sourceOs: 'windows',
+            targetOs: 'linux',
+            crossOs: true,
+            compatible: true,
+            sourceShell: 'powershell',
+            targetShell: 'bash',
+            shellTranslationHints: [],
+            missingToolchains: [],
+            deferredChecks: ['Verify Windows WebView2 E2E on local host'],
+            warnings: ['PowerShell scripts need bash translation'],
+            manifestXml: '',
+          },
+        },
+      },
+    });
+
+    mockUseRemoteNodes.mockReturnValue(makeNodesHook());
+    mockUseRemoteNodeSession.mockReturnValue(session);
+
+    render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
+
+    // Host OS pill & pending offline outbox badge in header
+    expect(screen.getByTestId('remote-header-host-profile')).toHaveTextContent('linux · x86_64');
+    expect(screen.getByTestId('remote-header-outbox-badge')).toHaveTextContent('2 queued');
+
+    // Origin OS provenance pill & expandable deferred-checks/warnings notice
+    expect(screen.getByTestId('remote-thread-provenance-badge')).toHaveTextContent(
+      'Ported from windows → linux'
+    );
+    await user.click(screen.getByTestId('remote-thread-port-details-toggle'));
+    const portDetails = screen.getByTestId('remote-thread-port-details');
+    expect(portDetails).toHaveTextContent('Verify Windows WebView2 E2E on local host');
+    expect(portDetails).toHaveTextContent('PowerShell scripts need bash translation');
+
+    // Inline thread rename
+    await user.click(screen.getByTestId('remote-thread-rename-btn'));
+    const renameInput = screen.getByTestId('remote-thread-rename-input');
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Linux CI fix');
+    await user.click(screen.getByTestId('remote-thread-rename-save'));
+    expect(session.renameThread).toHaveBeenCalledWith('th-1', 'Linux CI fix');
+
+    // Pull back to local popover & toggles
+    await user.click(screen.getByTestId('remote-thread-pull-back-btn'));
+    expect(screen.getByTestId('remote-thread-pull-back-popover')).toBeInTheDocument();
+    expect(screen.getByTestId('pull-back-include-dirty')).toBeChecked();
+    expect(screen.getByTestId('pull-back-create-worktree')).toBeChecked();
+    await user.click(screen.getByTestId('pull-back-include-dirty'));
+    await user.click(screen.getByTestId('pull-back-confirm-btn'));
+    await waitFor(() => {
+      expect(session.pullBackActiveThread).toHaveBeenCalledWith({
+        includeDirty: false,
+        createWorktree: true,
+      });
+    });
+    expect(screen.getByTestId('remote-thread-pull-back-success')).toHaveTextContent(
+      'remote-pull/th-1'
+    );
+
+    // Clone on node panel in left rail
+    await user.click(screen.getByTestId('remote-clone-toggle-btn'));
+    expect(screen.getByTestId('remote-clone-panel')).toBeInTheDocument();
+    await user.type(
+      screen.getByTestId('remote-clone-url-input'),
+      'https://github.com/org/demo.git'
+    );
+    await user.type(screen.getByTestId('remote-clone-branch-input'), 'feat/test');
+    await user.click(screen.getByTestId('remote-clone-submit-btn'));
+    await waitFor(() => {
+      expect(session.cloneWorkspace).toHaveBeenCalledWith({
+        gitUrl: 'https://github.com/org/demo.git',
+        branch: 'feat/test',
+      });
+    });
+  });
+
+  it('operates the Remote Terminal tab (start, output streaming, write, interrupt, kill, and ESTOP guard)', async () => {
+    const user = userEvent.setup();
+    const session = makeSession();
+    mockUseRemoteNodes.mockReturnValue(makeNodesHook());
+    mockUseRemoteNodeSession.mockReturnValue(session);
+
+    const { rerender } = render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
+
+    await user.click(screen.getByTestId('remote-tab-terminal'));
+    expect(screen.getByTestId('remote-terminal-pane')).toBeInTheDocument();
+
+    // Start PTY session
+    await user.click(screen.getByTestId('remote-terminal-start-btn'));
+    await waitFor(() => {
+      expect(mockRemoteTerminalStart).toHaveBeenCalledWith('node-vps-1', {
+        workspaceId: 'ws-1',
+        cols: 100,
+        rows: 28,
+      });
+    });
+
+    // Stream terminal.output event
+    await waitFor(() => {
+      expect(terminalEventListeners.size).toBeGreaterThan(0);
+    });
+    act(() => {
+      for (const listener of terminalEventListeners) {
+        listener({
+          nodeId: 'node-vps-1',
+          event: 'terminal.output',
+          payload: { sessionId: 'term-1', data: 'ubuntu@vps:/srv/kite$ ' },
+        });
+      }
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('remote-terminal-output')).toHaveTextContent(
+        'ubuntu@vps:/srv/kite$'
+      );
+    });
+
+    // Write command + interrupt + kill
+    const termInput = screen.getByTestId('remote-terminal-input');
+    await user.type(termInput, 'ls -la{Enter}');
+    expect(mockRemoteTerminalWrite).toHaveBeenCalledWith('node-vps-1', 'term-1', 'ls -la\n');
+
+    await user.click(screen.getByTestId('remote-terminal-interrupt-btn'));
+    expect(mockRemoteTerminalWrite).toHaveBeenCalledWith('node-vps-1', 'term-1', '\x03');
+
+    await user.click(screen.getByTestId('remote-terminal-kill-btn'));
+    await waitFor(() => {
+      expect(mockRemoteTerminalKill).toHaveBeenCalledWith('node-vps-1', 'term-1');
+    });
+
+    // ESTOP active halts terminal and disables starting new sessions
+    mockUseRemoteNodeSession.mockReturnValue(
+      makeSession({
+        bootstrap: {
+          ...makeSession().bootstrap!,
+          estop: { active: true, reason: 'Operator emergency hold' },
+        },
+      })
+    );
+    rerender(
+      <RemoteNodeWorkspaceView nodeId="node-vps-1" initialTab="terminal" onClose={vi.fn()} />
+    );
+    expect(screen.getByTestId('remote-terminal-estop-banner')).toHaveTextContent(
+      'Operator emergency hold'
+    );
+    expect(screen.getByTestId('remote-terminal-start-btn')).toBeDisabled();
   });
 });

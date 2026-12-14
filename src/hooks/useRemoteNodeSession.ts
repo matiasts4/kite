@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  callRemoteNodeRpc,
+  cloneWorkspaceOnRemoteNode,
   onRemoteNodeEvent,
+  onRemoteNodesChanged,
+  pullBackRemoteThread,
   remoteNodeApprove,
   remoteNodeBootstrap,
   remoteNodeCampaignAction,
@@ -16,12 +20,15 @@ import {
   remoteNodeListSubagents,
   remoteNodeListThreads,
   remoteNodeLoadThread,
+  remoteNodeReplayEvents,
   remoteNodeRunPlaybook,
   remoteNodeSendMessage,
   remoteNodeStopSubagent,
   remoteNodeUpdate,
   remoteNodeWorkspaceBranches,
   remoteNodeWorkspaceChanges,
+  renameRemoteThread,
+  type HostProfile,
   type RemoteAgentInfo,
   type RemoteApprovalDecision,
   type RemoteBootstrapPayload,
@@ -29,12 +36,16 @@ import {
   type RemoteContextSummaryResult,
   type RemoteLiveRunInfo,
   type RemoteNodeEventEnvelope,
+  type RemoteNodeInfo,
+  type RemoteNodeStatus,
   type RemoteNodeUpdateResult,
   type RemotePendingApprovalInfo,
   type RemotePlaybookInfo,
   type RemotePlaybookRunInfo,
   type RemoteSubagentListResult,
   type RemoteThreadDetail,
+  type RemoteThreadItem,
+  type RemoteThreadPullBackResult,
   type RemoteThreadSendResult,
   type RemoteThreadSummary,
   type RemoteWorkspaceBranchesResult,
@@ -52,7 +63,7 @@ import {
   type CreateRemoteThreadInput,
   type RemoteThreadFilter,
   type UseRemoteNodeSessionInitial,
-  type UseRemoteNodeSessionResult,
+  type UseRemoteNodeSessionResult as BaseUseRemoteNodeSessionResult,
 } from './remoteNodeSessionUtils';
 
 export {
@@ -61,12 +72,276 @@ export {
   type CreateRemoteThreadInput,
   type RemoteThreadFilter,
   type UseRemoteNodeSessionInitial,
-  type UseRemoteNodeSessionResult,
 } from './remoteNodeSessionUtils';
+
+export interface UseRemoteNodeSessionResult extends BaseUseRemoteNodeSessionResult {
+  hostProfile?: HostProfile | null;
+  pendingOutboxCount?: number;
+  pullBackActiveThread?: (opts?: {
+    localWorkspaceId?: string;
+    includeDirty?: boolean;
+    createWorktree?: boolean;
+  }) => Promise<RemoteThreadPullBackResult | null>;
+  renameThread?: (
+    threadId: string,
+    title: string
+  ) => Promise<{ ok: boolean; threadId: string; title: string } | null>;
+  cloneWorkspace?: (params: {
+    gitUrl: string;
+    directoryName?: string;
+    branch?: string;
+  }) => Promise<Record<string, unknown> | null>;
+}
 
 const EVENT_REFRESH_DEBOUNCE_MS = 45;
 const INITIAL_THREAD_TAIL_ITEMS = 120;
 const LOAD_OLDER_STEP_ITEMS = 200;
+
+function upsertThreadItem(
+  items: RemoteThreadItem[],
+  incoming: RemoteThreadItem
+): { items: RemoteThreadItem[]; inserted: boolean } {
+  const idx = items.findIndex((entry) => entry.id === incoming.id);
+  if (idx === -1) {
+    return { items: [...items, incoming], inserted: true };
+  }
+  const next = items.slice();
+  next[idx] = { ...next[idx], ...incoming };
+  return { items: next, inserted: false };
+}
+
+function isThreadItemRecord(value: unknown): value is RemoteThreadItem {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      typeof (value as { id?: unknown }).id === 'string'
+  );
+}
+
+function patchThreadDetailWithItem(
+  prev: RemoteThreadDetail | null,
+  threadId: string,
+  payload: Record<string, unknown>
+): { next: RemoteThreadDetail | null; countDelta: number } {
+  if (!prev || prev.id !== threadId) {
+    return { next: prev, countDelta: 0 };
+  }
+
+  const isRemoval =
+    payload.action === 'remove' || payload.op === 'remove' || payload.removed === true;
+  if (isRemoval) {
+    const removeId =
+      typeof payload.itemId === 'string'
+        ? payload.itemId
+        : typeof payload.id === 'string'
+          ? payload.id
+          : null;
+    if (!removeId) {
+      return { next: prev, countDelta: 0 };
+    }
+    const nextItems = prev.items.filter((item) => item.id !== removeId);
+    const removedCount = prev.items.length - nextItems.length;
+    if (removedCount === 0) {
+      return { next: prev, countDelta: 0 };
+    }
+    return {
+      next: {
+        ...prev,
+        items: nextItems,
+        ...(typeof prev.totalItems === 'number'
+          ? { totalItems: Math.max(0, prev.totalItems - removedCount) }
+          : {}),
+      },
+      countDelta: -removedCount,
+    };
+  }
+
+  let nextItems = prev.items;
+  let insertedCount = 0;
+
+  if (Array.isArray(payload.items)) {
+    for (const candidate of payload.items) {
+      if (!isThreadItemRecord(candidate)) continue;
+      const res = upsertThreadItem(nextItems, candidate);
+      nextItems = res.items;
+      if (res.inserted) insertedCount += 1;
+    }
+  }
+
+  const singleItem = isThreadItemRecord(payload.item)
+    ? payload.item
+    : !payload.item && isThreadItemRecord(payload)
+      ? payload
+      : null;
+  if (singleItem) {
+    const res = upsertThreadItem(nextItems, singleItem);
+    nextItems = res.items;
+    if (res.inserted) insertedCount += 1;
+  }
+
+  if (nextItems === prev.items) {
+    return { next: prev, countDelta: 0 };
+  }
+
+  return {
+    next: {
+      ...prev,
+      items: nextItems,
+      ...(typeof prev.totalItems === 'number'
+        ? { totalItems: Math.max(nextItems.length, prev.totalItems + insertedCount) }
+        : {}),
+    },
+    countDelta: insertedCount,
+  };
+}
+
+function patchThreadDetailWithDeltaEvents(
+  prev: RemoteThreadDetail | null,
+  threadId: string,
+  events: unknown[]
+): RemoteThreadDetail | null {
+  if (!prev || prev.id !== threadId) return prev;
+  let nextItems = prev.items;
+  let insertedCount = 0;
+
+  for (const raw of events) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const rec = raw as Record<string, unknown>;
+    if (rec.kind === 'upsert' && isThreadItemRecord(rec.item)) {
+      const res = upsertThreadItem(nextItems, rec.item);
+      nextItems = res.items;
+      if (res.inserted) insertedCount += 1;
+    } else if (rec.kind === 'remove') {
+      const targetId =
+        typeof rec.itemId === 'string'
+          ? rec.itemId
+          : typeof rec.id === 'string'
+            ? rec.id
+            : null;
+      if (targetId) {
+        nextItems = nextItems.filter((item) => item.id !== targetId);
+      }
+    }
+  }
+
+  if (nextItems === prev.items) return prev;
+  return {
+    ...prev,
+    items: nextItems,
+    ...(typeof prev.totalItems === 'number'
+      ? { totalItems: Math.max(nextItems.length, prev.totalItems + insertedCount) }
+      : {}),
+  };
+}
+
+function getApprovalId(approval: Record<string, unknown> | null | undefined): string | undefined {
+  if (!approval) return undefined;
+  if (typeof approval.id === 'string' && approval.id) return approval.id;
+  if (typeof approval.requestId === 'string' && approval.requestId) return approval.requestId;
+  return undefined;
+}
+
+function upsertPendingApproval(
+  list: RemotePendingApprovalInfo[],
+  incoming: RemotePendingApprovalInfo
+): RemotePendingApprovalInfo[] {
+  const incomingApprovalId = getApprovalId(incoming.approval);
+  const idx = list.findIndex((item) => {
+    if (item.threadId !== incoming.threadId) return false;
+    if (!incomingApprovalId) return true;
+    const existingId = getApprovalId(item.approval);
+    return !existingId || existingId === incomingApprovalId;
+  });
+  if (idx === -1) {
+    return [...list, incoming];
+  }
+  const next = list.slice();
+  next[idx] = incoming;
+  return next;
+}
+
+function removePendingApproval(
+  list: RemotePendingApprovalInfo[],
+  threadId: string,
+  approvalId?: string
+): RemotePendingApprovalInfo[] {
+  return list.filter((item) => {
+    if (item.threadId !== threadId) return true;
+    if (!approvalId) return false;
+    const existingId = getApprovalId(item.approval);
+    return existingId !== undefined && existingId !== approvalId;
+  });
+}
+
+function extractSummaryPatch(
+  payload: Record<string, unknown>,
+  evThreadId: string | null,
+  evTs?: number | null
+): { threadId: string; patch: Partial<RemoteThreadSummary> } | null {
+  const raw =
+    payload.summary && typeof payload.summary === 'object' && !Array.isArray(payload.summary)
+      ? (payload.summary as Record<string, unknown>)
+      : payload;
+  const threadId =
+    typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim()
+      : evThreadId?.trim() || '';
+  if (!threadId) return null;
+
+  const patch: Partial<RemoteThreadSummary> = {};
+  if (typeof raw.title === 'string') patch.title = raw.title;
+  if (typeof raw.workspaceId === 'string') patch.workspaceId = raw.workspaceId;
+  if (raw.profileId === null || typeof raw.profileId === 'string') patch.profileId = raw.profileId;
+  if (typeof raw.provider === 'string') patch.provider = raw.provider;
+  if (typeof raw.model === 'string') patch.model = raw.model;
+  if (typeof raw.status === 'string') patch.status = raw.status;
+  if (typeof raw.updatedAtUnixMs === 'number') {
+    patch.updatedAtUnixMs = raw.updatedAtUnixMs;
+  } else if (typeof evTs === 'number') {
+    patch.updatedAtUnixMs = evTs;
+  }
+  if (typeof raw.unread === 'boolean') patch.unread = raw.unread;
+  if (typeof raw.itemCount === 'number') patch.itemCount = raw.itemCount;
+  if (raw.pendingApproval === null || (raw.pendingApproval && typeof raw.pendingApproval === 'object')) {
+    patch.pendingApproval = raw.pendingApproval as Record<string, unknown> | null;
+  }
+  if (
+    raw.changedFilesSummary === null ||
+    (raw.changedFilesSummary && typeof raw.changedFilesSummary === 'object')
+  ) {
+    patch.changedFilesSummary = raw.changedFilesSummary as Record<string, unknown> | null;
+  }
+  return { threadId, patch };
+}
+
+function normalizeReplayedEvent(
+  nodeId: string,
+  raw: Record<string, unknown>
+): RemoteNodeEventEnvelope | null {
+  const eventName = typeof raw.event === 'string' ? raw.event : '';
+  if (!eventName) return null;
+  const rawPayload =
+    raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+      ? { ...(raw.payload as Record<string, unknown>) }
+      : { ...raw };
+  const topThreadId =
+    typeof raw.threadId === 'string'
+      ? raw.threadId
+      : typeof raw.thread_id === 'string'
+        ? raw.thread_id
+        : null;
+  if (topThreadId && typeof rawPayload.threadId !== 'string') {
+    rawPayload.threadId = topThreadId;
+  }
+  return {
+    nodeId: typeof raw.nodeId === 'string' ? raw.nodeId : nodeId,
+    event: eventName,
+    seq: typeof raw.seq === 'number' ? raw.seq : null,
+    ts: typeof raw.ts === 'number' ? raw.ts : null,
+    payload: rawPayload,
+  };
+}
 
 /**
  * Reactive session controller for a selected BYO Remote Node (`kite-remote/v1`).
@@ -108,6 +383,8 @@ export function useRemoteNodeSession(
   const [campaigns, setCampaigns] = useState<RemoteCampaignInfo[]>([]);
   const [overviewLoading, setOverviewLoading] = useState<boolean>(false);
   const [nodeUpdateStatus, setNodeUpdateStatus] = useState<RemoteNodeUpdateResult | null>(null);
+  const [hostProfile, setHostProfile] = useState<HostProfile | null>(null);
+  const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0);
   const [gitActionBusy, setGitActionBusy] = useState<
     'fetch' | 'pull' | 'update_status' | 'update_pull' | null
   >(null);
@@ -137,6 +414,9 @@ export function useRemoteNodeSession(
   const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
   const activeThreadRef = useRef<RemoteThreadDetail | null>(activeThread);
   const workspacesRef = useRef<RemoteWorkspaceInfo[]>(workspaces);
+  const lastEventSeqRef = useRef<number>(0);
+  const nodeStatusRef = useRef<RemoteNodeStatus | null>(null);
+  const replayInFlightRef = useRef<boolean>(false);
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingRefreshFlagsRef = useRef<{ thread: boolean; list: boolean }>({
@@ -272,6 +552,12 @@ export function useRemoteNodeSession(
         const nextApprovals = Array.isArray(boot.pendingApprovals) ? boot.pendingApprovals : [];
 
         setBootstrap(boot);
+        if (boot.hostProfile !== undefined) {
+          setHostProfile(boot.hostProfile ?? null);
+        }
+        if (typeof boot.latestEventSeq === 'number' && Number.isFinite(boot.latestEventSeq)) {
+          lastEventSeqRef.current = Math.max(lastEventSeqRef.current, boot.latestEventSeq);
+        }
         setWorkspaces(nextWorkspaces);
         setAgents(nextAgents);
         setPendingApprovals(nextApprovals);
@@ -347,6 +633,12 @@ export function useRemoteNodeSession(
       }
 
       setBootstrap(boot);
+      if (boot.hostProfile !== undefined) {
+        setHostProfile(boot.hostProfile ?? null);
+      }
+      if (typeof boot.latestEventSeq === 'number' && Number.isFinite(boot.latestEventSeq)) {
+        lastEventSeqRef.current = Math.max(lastEventSeqRef.current, boot.latestEventSeq);
+      }
       setWorkspaces(nextWorkspaces);
       setAgents(nextAgents);
       setPendingApprovals(nextApprovals);
@@ -418,9 +710,14 @@ export function useRemoteNodeSession(
 
     clearPendingRefresh();
     threadTailLimitRef.current.clear();
+    lastEventSeqRef.current = 0;
+    nodeStatusRef.current = null;
+    replayInFlightRef.current = false;
 
     if (!trimmedNodeId) {
       setBootstrap(null);
+      setHostProfile(null);
+      setPendingOutboxCount(0);
       setWorkspaces([]);
       setAgents([]);
       setLiveRuns([]);
@@ -466,6 +763,8 @@ export function useRemoteNodeSession(
     threadFilterRef.current = 'all';
 
     setBootstrap(null);
+    setHostProfile(null);
+    setPendingOutboxCount(0);
     setWorkspaces([]);
     setAgents([]);
     setLiveRuns([]);
@@ -500,30 +799,38 @@ export function useRemoteNodeSession(
 
     let cancelled = false;
     let unlisten: (() => void) | null = null;
+    let unlistenNodes: (() => void) | null = null;
 
-    void onRemoteNodeEvent((ev: RemoteNodeEventEnvelope) => {
-      if (cancelled || !mountedRef.current || sessionEpochRef.current !== epoch) return;
-      if (ev.nodeId !== trimmedNodeId) return;
-
+    const applySingleEvent = (ev: RemoteNodeEventEnvelope) => {
       const payload = ev.payload ?? {};
       const evThreadId = typeof payload.threadId === 'string' ? payload.threadId : null;
       const matchesActive = Boolean(evThreadId && evThreadId === selectedThreadIdRef.current);
 
       if (ev.event === 'thread.delta') {
-        if (!matchesActive) return;
+        if (!matchesActive || !evThreadId) return;
         const deltaInfo = extractDeltaEventInfo(payload);
         if (deltaInfo.text) {
           setStreamingDelta((prev) => prev + deltaInfo.text);
         }
-        if (deltaInfo.needsThreadRefresh) {
-          scheduleDebouncedRefresh({ thread: true, list: false });
+        if (Array.isArray(payload.events)) {
+          const eventsList = payload.events as unknown[];
+          activeThreadRef.current = patchThreadDetailWithDeltaEvents(
+            activeThreadRef.current,
+            evThreadId,
+            eventsList
+          );
+          setActiveThread((prev) =>
+            patchThreadDetailWithDeltaEvents(prev, evThreadId, eventsList)
+          );
         }
         return;
       }
 
       if (ev.event === 'thread.snapshot') {
         if (matchesActive && payload.thread && typeof payload.thread === 'object') {
-          setActiveThread(payload.thread as RemoteThreadDetail);
+          const snapshotThread = payload.thread as RemoteThreadDetail;
+          activeThreadRef.current = snapshotThread;
+          setActiveThread(snapshotThread);
           setStreamingDelta('');
         }
         scheduleDebouncedRefresh({ thread: false, list: true });
@@ -538,19 +845,296 @@ export function useRemoteNodeSession(
         return;
       }
 
-      if (
-        ev.event === 'thread.item' ||
-        ev.event === 'thread.approval_required' ||
-        ev.event === 'approval.requested' ||
-        ev.event === 'approval.resolved'
-      ) {
-        scheduleDebouncedRefresh({ thread: matchesActive, list: true });
+      if (ev.event === 'thread.item') {
+        const patchedForCount =
+          matchesActive && evThreadId
+            ? patchThreadDetailWithItem(activeThreadRef.current, evThreadId, payload)
+            : null;
+        if (patchedForCount && patchedForCount.next !== activeThreadRef.current) {
+          activeThreadRef.current = patchedForCount.next;
+        }
+        if (matchesActive && evThreadId) {
+          setActiveThread((prev) => patchThreadDetailWithItem(prev, evThreadId, payload).next);
+        }
+        if (evThreadId) {
+          const explicitCount =
+            typeof payload.itemCount === 'number' ? payload.itemCount : undefined;
+          const inferredDelta =
+            patchedForCount !== null
+              ? patchedForCount.countDelta
+              : payload.action === 'remove' || payload.op === 'remove' || payload.removed === true
+                ? -1
+                : isThreadItemRecord(payload.item)
+                  ? 1
+                  : 0;
+          setThreads((prev) =>
+            prev.map((summary) => {
+              if (summary.id !== evThreadId) return summary;
+              const nextItemCount =
+                explicitCount !== undefined
+                  ? explicitCount
+                  : typeof summary.itemCount === 'number' && inferredDelta !== 0
+                    ? Math.max(0, summary.itemCount + inferredDelta)
+                    : summary.itemCount;
+              return {
+                ...summary,
+                ...(typeof ev.ts === 'number' ? { updatedAtUnixMs: ev.ts } : {}),
+                ...(nextItemCount !== undefined ? { itemCount: nextItemCount } : {}),
+              };
+            })
+          );
+        }
         return;
       }
 
       if (ev.event === 'thread.summary_updated') {
-        scheduleDebouncedRefresh({ thread: false, list: true });
+        const extracted = extractSummaryPatch(payload, evThreadId, ev.ts);
+        if (!extracted) return;
+        const { threadId, patch } = extracted;
+        setThreads((prev) => {
+          const idx = prev.findIndex((item) => item.id === threadId);
+          if (idx !== -1) {
+            const next = prev.slice();
+            next[idx] = { ...next[idx], ...patch, id: threadId };
+            return next;
+          }
+          const wsMatches =
+            selectedWorkspaceIdRef.current === 'all' ||
+            !patch.workspaceId ||
+            patch.workspaceId === selectedWorkspaceIdRef.current;
+          if (wsMatches && typeof patch.title === 'string') {
+            return [{ id: threadId, title: patch.title, ...patch }, ...prev];
+          }
+          return prev;
+        });
+        if (threadId === selectedThreadIdRef.current) {
+          setActiveThread((prev) =>
+            prev && prev.id === threadId
+              ? {
+                  ...prev,
+                  ...(patch.title !== undefined ? { title: patch.title } : {}),
+                  ...(patch.status !== undefined
+                    ? { status: patch.status, running: patch.status === 'running' }
+                    : {}),
+                }
+              : prev
+          );
+        }
+        if (patch.status) {
+          setLiveRuns((prev) => {
+            if (patch.status === 'running') {
+              const existing = prev.find((run) => run.threadId === threadId);
+              if (existing) {
+                return prev.map((run) =>
+                  run.threadId === threadId
+                    ? { ...run, title: patch.title ?? run.title, status: 'running' }
+                    : run
+                );
+              }
+              return [
+                ...prev,
+                {
+                  threadId,
+                  title: patch.title,
+                  status: 'running',
+                  workspaceId: patch.workspaceId,
+                  profileId: patch.profileId,
+                  provider: patch.provider,
+                },
+              ];
+            }
+            return prev.filter((run) => run.threadId !== threadId);
+          });
+        }
+        return;
       }
+
+      if (ev.event === 'thread.approval_required' || ev.event === 'approval.requested') {
+        if (!evThreadId) return;
+        const approvalObj = (
+          payload.approval && typeof payload.approval === 'object' && !Array.isArray(payload.approval)
+            ? payload.approval
+            : payload
+        ) as Record<string, unknown>;
+        const entry: RemotePendingApprovalInfo = {
+          threadId: evThreadId,
+          title: typeof payload.title === 'string' ? payload.title : 'Thread',
+          profileId: typeof payload.profileId === 'string' ? payload.profileId : null,
+          approval: approvalObj,
+        };
+        setPendingApprovals((prev) => upsertPendingApproval(prev, entry));
+        if (matchesActive) {
+          setActiveThread((prev) =>
+            prev && prev.id === evThreadId
+              ? { ...prev, pendingApproval: approvalObj, status: 'waiting' }
+              : prev
+          );
+        }
+        setThreads((prev) =>
+          prev.map((summary) =>
+            summary.id === evThreadId
+              ? { ...summary, pendingApproval: approvalObj, status: 'waiting' }
+              : summary
+          )
+        );
+        return;
+      }
+
+      if (ev.event === 'approval.resolved') {
+        if (!evThreadId) return;
+        const resolvedId =
+          typeof payload.approvalId === 'string'
+            ? payload.approvalId
+            : typeof payload.requestId === 'string'
+              ? payload.requestId
+              : undefined;
+        setPendingApprovals((prev) => removePendingApproval(prev, evThreadId, resolvedId));
+        if (matchesActive) {
+          setActiveThread((prev) =>
+            prev && prev.id === evThreadId ? { ...prev, pendingApproval: null } : prev
+          );
+        }
+        setThreads((prev) =>
+          prev.map((summary) =>
+            summary.id === evThreadId ? { ...summary, pendingApproval: null } : summary
+          )
+        );
+        return;
+      }
+
+      if (ev.event === 'outbox.queued') {
+        if (typeof payload.pendingCount === 'number') {
+          setPendingOutboxCount(Math.max(0, payload.pendingCount));
+        } else if (typeof payload.count === 'number') {
+          setPendingOutboxCount(Math.max(0, payload.count));
+        } else {
+          setPendingOutboxCount((prev) => prev + 1);
+        }
+        return;
+      }
+
+      if (ev.event === 'outbox.flushed') {
+        const remaining =
+          typeof payload.remainingCount === 'number'
+            ? payload.remainingCount
+            : typeof payload.pendingCount === 'number'
+              ? payload.pendingCount
+              : 0;
+        setPendingOutboxCount(Math.max(0, remaining));
+        return;
+      }
+
+      if (ev.event === 'gateway.resync_required') {
+        void refresh();
+      }
+    };
+
+    const replayFromCursor = async (afterSeq: number): Promise<boolean> => {
+      if (typeof remoteNodeReplayEvents !== 'function') {
+        return false;
+      }
+      if (replayInFlightRef.current) {
+        return true;
+      }
+      replayInFlightRef.current = true;
+      try {
+        const activeThreadId = selectedThreadIdRef.current ?? undefined;
+        const page = await remoteNodeReplayEvents(trimmedNodeId, afterSeq, activeThreadId);
+        if (cancelled || !mountedRef.current || sessionEpochRef.current !== epoch) {
+          return true;
+        }
+        if (page.resyncRequired) {
+          return false;
+        }
+        if (Array.isArray(page.events)) {
+          for (const raw of page.events) {
+            if (!raw || typeof raw !== 'object') continue;
+            const normalized = normalizeReplayedEvent(
+              trimmedNodeId,
+              raw as Record<string, unknown>
+            );
+            if (!normalized) continue;
+            const evSeq =
+              typeof normalized.seq === 'number' && Number.isFinite(normalized.seq)
+                ? normalized.seq
+                : null;
+            if (evSeq !== null && evSeq <= lastEventSeqRef.current) {
+              continue;
+            }
+            if (evSeq !== null) {
+              lastEventSeqRef.current = Math.max(lastEventSeqRef.current, evSeq);
+            }
+            applySingleEvent(normalized);
+          }
+        }
+        if (typeof page.latestSeq === 'number' && Number.isFinite(page.latestSeq)) {
+          lastEventSeqRef.current = Math.max(lastEventSeqRef.current, page.latestSeq);
+        }
+        return true;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to replay remote node events:', err);
+        return false;
+      } finally {
+        replayInFlightRef.current = false;
+      }
+    };
+
+    const recoverOnReconnect = async () => {
+      const activeThreadId = selectedThreadIdRef.current;
+      if (activeThreadId && typeof callRemoteNodeRpc === 'function') {
+        try {
+          await callRemoteNodeRpc(trimmedNodeId, 'thread.subscribe', {
+            threadId: activeThreadId,
+          });
+        } catch (err) {
+          console.warn('[useRemoteNodeSession] Failed to resubscribe active thread:', err);
+        }
+      }
+      if (cancelled || !mountedRef.current || sessionEpochRef.current !== epoch) return;
+
+      const replayed = await replayFromCursor(lastEventSeqRef.current);
+      if (cancelled || !mountedRef.current || sessionEpochRef.current !== epoch) return;
+      if (!replayed) {
+        await refresh();
+      }
+    };
+
+    void onRemoteNodeEvent(async (ev: RemoteNodeEventEnvelope) => {
+      if (cancelled || !mountedRef.current || sessionEpochRef.current !== epoch) return;
+      if (ev.nodeId !== trimmedNodeId) return;
+
+      const seq =
+        typeof ev.seq === 'number' && Number.isFinite(ev.seq) && ev.seq > 0 ? ev.seq : null;
+
+      if (ev.event === 'gateway.resync_required') {
+        if (seq !== null) {
+          lastEventSeqRef.current = Math.max(lastEventSeqRef.current, seq);
+        }
+        void refresh();
+        return;
+      }
+
+      if (seq !== null) {
+        const prevSeq = lastEventSeqRef.current;
+        if (prevSeq > 0 && seq <= prevSeq) {
+          return;
+        }
+        if (prevSeq > 0 && seq > prevSeq + 1) {
+          const recovered = await replayFromCursor(prevSeq);
+          if (cancelled || !mountedRef.current || sessionEpochRef.current !== epoch) return;
+          if (!recovered) {
+            lastEventSeqRef.current = Math.max(lastEventSeqRef.current, seq);
+            void refresh();
+            return;
+          }
+          if (seq <= lastEventSeqRef.current) {
+            return;
+          }
+        }
+        lastEventSeqRef.current = Math.max(lastEventSeqRef.current, seq);
+      }
+
+      applySingleEvent(ev);
     })
       .then((unsub) => {
         if (cancelled) {
@@ -563,12 +1147,44 @@ export function useRemoteNodeSession(
         console.warn('[useRemoteNodeSession] Failed to subscribe to remote:node-event:', err);
       });
 
+    if (typeof onRemoteNodesChanged === 'function') {
+      void onRemoteNodesChanged((nodes: RemoteNodeInfo[]) => {
+        if (cancelled || !mountedRef.current || sessionEpochRef.current !== epoch) return;
+        const match = nodes.find((item) => item.id === trimmedNodeId);
+        if (!match) return;
+        if (match.hostProfile !== undefined) {
+          setHostProfile(match.hostProfile ?? null);
+        }
+        if (typeof match.pendingOutboxCount === 'number') {
+          setPendingOutboxCount(Math.max(0, match.pendingOutboxCount));
+        }
+        const prevStatus = nodeStatusRef.current;
+        nodeStatusRef.current = match.status;
+        if (prevStatus === 'reconnecting' && match.status === 'connected') {
+          void recoverOnReconnect();
+        }
+      })
+        .then((unsub) => {
+          if (cancelled) {
+            unsub();
+          } else {
+            unlistenNodes = unsub;
+          }
+        })
+        .catch((err) => {
+          console.warn('[useRemoteNodeSession] Failed to subscribe to remote:nodes-changed:', err);
+        });
+    }
+
     return () => {
       cancelled = true;
       mountedRef.current = false;
       clearPendingRefresh();
       if (unlisten) {
         unlisten();
+      }
+      if (unlistenNodes) {
+        unlistenNodes();
       }
     };
   }, [
@@ -1320,6 +1936,110 @@ export function useRemoteNodeSession(
     [refreshListAndBootstrap]
   );
 
+  const pullBackActiveThread = useCallback(
+    async (opts?: {
+      localWorkspaceId?: string;
+      includeDirty?: boolean;
+      createWorktree?: boolean;
+    }): Promise<RemoteThreadPullBackResult | null> => {
+      const targetNodeId = activeNodeIdRef.current;
+      const targetThreadId = selectedThreadIdRef.current;
+      if (!targetNodeId || !targetThreadId) return null;
+
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      try {
+        const res = await pullBackRemoteThread({
+          nodeId: targetNodeId,
+          remoteThreadId: targetThreadId,
+          ...(opts ?? {}),
+        });
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return null;
+        return res;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to pull back remote thread:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not pull back remote thread.'));
+        }
+        return null;
+      }
+    },
+    []
+  );
+
+  const renameThread = useCallback(
+    async (
+      threadId: string,
+      title: string
+    ): Promise<{ ok: boolean; threadId: string; title: string } | null> => {
+      const targetNodeId = activeNodeIdRef.current;
+      const trimmedThreadId = threadId.trim();
+      const trimmedTitle = title.trim();
+      if (!targetNodeId || !trimmedThreadId || !trimmedTitle) return null;
+
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      try {
+        const res = await renameRemoteThread(targetNodeId, trimmedThreadId, trimmedTitle);
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return null;
+        const nextTitle = res.title || trimmedTitle;
+        setThreads((prev) =>
+          prev.map((summary) =>
+            summary.id === trimmedThreadId ? { ...summary, title: nextTitle } : summary
+          )
+        );
+        if (selectedThreadIdRef.current === trimmedThreadId) {
+          setActiveThread((prev) =>
+            prev && prev.id === trimmedThreadId ? { ...prev, title: nextTitle } : prev
+          );
+        }
+        return res;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to rename remote thread:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not rename remote thread.'));
+        }
+        return null;
+      }
+    },
+    []
+  );
+
+  const cloneWorkspace = useCallback(
+    async (params: {
+      gitUrl: string;
+      directoryName?: string;
+      branch?: string;
+    }): Promise<Record<string, unknown> | null> => {
+      const targetNodeId = activeNodeIdRef.current;
+      const trimmedUrl = params.gitUrl.trim();
+      if (!targetNodeId || !trimmedUrl) return null;
+
+      const epoch = sessionEpochRef.current;
+      setActionError(null);
+      try {
+        const res = await cloneWorkspaceOnRemoteNode({
+          nodeId: targetNodeId,
+          gitUrl: trimmedUrl,
+          ...(params.directoryName?.trim()
+            ? { directoryName: params.directoryName.trim() }
+            : {}),
+          ...(params.branch?.trim() ? { branch: params.branch.trim() } : {}),
+        });
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return null;
+        void refreshListAndBootstrap(targetNodeId, epoch);
+        return res;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to clone workspace on remote node:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not clone workspace on remote node.'));
+        }
+        return null;
+      }
+    },
+    [refreshListAndBootstrap]
+  );
+
   const clearError = useCallback(() => {
     setError(null);
     setActionError(null);
@@ -1327,6 +2047,8 @@ export function useRemoteNodeSession(
 
   return {
     bootstrap,
+    hostProfile,
+    pendingOutboxCount,
     workspaces,
     agents,
     liveRuns,
@@ -1368,6 +2090,9 @@ export function useRemoteNodeSession(
     gitPullWorkspace,
     checkNodeUpdate,
     runNodeUpdate,
+    pullBackActiveThread,
+    renameThread,
+    cloneWorkspace,
     selectWorkspace,
     setThreadFilter,
     selectThread,

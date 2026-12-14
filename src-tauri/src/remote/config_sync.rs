@@ -2,6 +2,8 @@ use crate::agent_campaigns::{
     delete_campaign_in_conn, emit_campaigns_changed, is_system_pause_reason,
     list_campaigns_in_conn, upsert_campaign_in_conn, EvolutionCampaign,
 };
+use crate::agent_mind::skills::parse_skill_frontmatter;
+use crate::agent_mind::types::SKILL_BYTE_LIMIT;
 use crate::agent_mind::{
     agents_root, load_agent_soul_at, sync_agent_instructions, write_agent_soul_at,
 };
@@ -24,8 +26,9 @@ use crate::subagent_settings::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use uuid::Uuid;
 
 pub const PORTABLE_CONFIG_SCHEMA_VERSION: u32 = 1;
 
@@ -546,11 +549,27 @@ fn scrub_inline_string(raw: &str, skipped_sensitive_count: &mut usize) -> Option
     Some(pass4)
 }
 
+fn is_absolute_binary_path(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return false;
+    }
+    is_machine_local_path(s) || s.starts_with('/') || Path::new(s).is_absolute()
+}
+
 /// Scrubs an MCP server definition, stripping sensitive env vars, auth headers, inline secrets,
-/// and machine-local paths while preserving portable transport/command/args/url fields.
+/// and machine-local / absolute binary paths while preserving portable transport/command/args/url fields.
 pub fn scrub_mcp_server_value(val: &Value, skipped_sensitive_count: &mut usize) -> Value {
     let mut scrubbed = scrub_portable_value(val, skipped_sensitive_count);
     if let Some(obj) = scrubbed.as_object_mut() {
+        let strip_cmd = obj
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(is_absolute_binary_path);
+        if strip_cmd {
+            obj.remove("command");
+            *skipped_sensitive_count += 1;
+        }
         for map_key in ["env", "headers"] {
             if let Some(inner) = obj.get_mut(map_key).and_then(Value::as_object_mut) {
                 let to_remove: Vec<String> = inner
@@ -1001,28 +1020,1018 @@ pub fn compute_config_drift(
     }
 }
 
-fn portable_store_path(filename: &str) -> PathBuf {
-    app_data_dir().join(filename)
-}
-
-fn load_portable_json_array(filename: &str) -> Vec<Value> {
-    let path = portable_store_path(filename);
+fn load_legacy_portable_json_array(data_root: &Path, filename: &str) -> Vec<Value> {
+    let path = data_root.join(filename);
+    if fs_is_symlink(&path) {
+        return Vec::new();
+    }
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
     serde_json::from_str::<Vec<Value>>(&raw).unwrap_or_default()
 }
 
-fn save_portable_json_array(filename: &str, items: &[Value]) -> Result<(), String> {
-    let path = portable_store_path(filename);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed creating portable config dir: {e}"))?;
+fn fs_is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn atomic_write_text(path: &Path, content: &str) -> Result<(), String> {
+    if fs_is_symlink(path) {
+        return Err(format!("Refusing to overwrite symlink '{}'.", path.display()));
     }
-    let serialized = serde_json::to_string_pretty(items)
-        .map_err(|e| format!("Failed serializing {filename}: {e}"))?;
-    std::fs::write(&path, serialized)
-        .map_err(|e| format!("Failed writing {filename}: {e}"))
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid target path '{}'.", path.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed creating directory '{}': {e}", parent.display()))?;
+    let file_label = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config");
+    let tmp_path = parent.join(format!(".{file_label}.tmp-{}", Uuid::new_v4().simple()));
+    std::fs::write(&tmp_path, content.as_bytes())
+        .map_err(|e| format!("Failed writing temp file '{}': {e}", tmp_path.display()))?;
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let write_res = std::fs::write(path, content.as_bytes());
+        let _ = std::fs::remove_file(&tmp_path);
+        write_res.map_err(|_| format!("Failed committing '{}': {err}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn is_windows_reserved_device_name(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    let base = lower.split('.').next().unwrap_or("");
+    matches!(base, "con" | "prn" | "aux" | "nul" | "clock$")
+        || ((base.starts_with("com") || base.starts_with("lpt"))
+            && base.len() == 4
+            && base.as_bytes()[3].is_ascii_digit()
+            && base.as_bytes()[3] != b'0')
+}
+
+fn is_safe_portable_slug(raw: &str) -> bool {
+    if raw.is_empty() || raw != raw.trim() || raw.chars().count() > 128 {
+        return false;
+    }
+    if raw == "."
+        || raw == ".."
+        || raw.starts_with('.')
+        || raw.ends_with('.')
+        || raw.ends_with(' ')
+        || raw.to_ascii_lowercase().starts_with(".kite-deleted-")
+        || raw.chars().any(|ch| "<>:\"/\\|?*".contains(ch))
+        || raw
+            .chars()
+            .any(|ch| (ch as u32 <= 31) || (127..=159).contains(&(ch as u32)))
+        || is_windows_reserved_device_name(raw)
+    {
+        return false;
+    }
+    let path = Path::new(raw);
+    let mut comps = path.components();
+    matches!((comps.next(), comps.next()), (Some(Component::Normal(p)), None) if p == path.as_os_str())
+}
+
+fn is_safe_rule_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !is_windows_reserved_device_name(raw)
+}
+
+fn yaml_scalar(raw: &str) -> String {
+    let cleaned = raw
+        .replace('\r', " ")
+        .replace('\n', " ")
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        "\"\"".to_string()
+    } else if cleaned.contains(':')
+        || cleaned.contains('#')
+        || cleaned.contains('"')
+        || cleaned.starts_with('{')
+        || cleaned.starts_with('[')
+    {
+        format!("\"{}\"", cleaned.replace('"', "\\\""))
+    } else {
+        cleaned
+    }
+}
+
+fn has_yaml_frontmatter_header(raw: &str) -> bool {
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(raw).trim_start();
+    trimmed.starts_with("---\n") || trimmed.starts_with("---\r\n")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveSkillMeta {
+    #[serde(default = "default_true_flag")]
+    enabled: bool,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+impl Default for LiveSkillMeta {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            extra: Map::new(),
+        }
+    }
+}
+
+fn read_live_skills_meta(meta_dir: &Path) -> BTreeMap<String, LiveSkillMeta> {
+    let path = meta_dir.join("skills-meta.json");
+    if fs_is_symlink(&path) {
+        return BTreeMap::new();
+    }
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str::<BTreeMap<String, LiveSkillMeta>>(&raw).unwrap_or_default()
+}
+
+fn write_live_skills_meta(meta_dir: &Path, meta: &BTreeMap<String, LiveSkillMeta>) -> Result<(), String> {
+    let path = meta_dir.join("skills-meta.json");
+    let serialized = serde_json::to_string_pretty(meta)
+        .map_err(|e| format!("Failed serializing skills-meta.json: {e}"))?;
+    atomic_write_text(&path, &serialized)
+}
+
+#[derive(Debug, Clone)]
+struct SkillTarget {
+    canonical_id: String,
+    slug: String,
+    agent_id: Option<String>,
+}
+
+fn parse_skill_target(obj: &Map<String, Value>) -> Result<SkillTarget, String> {
+    let explicit_agent = opt_non_empty_str(obj, &["agentId", "agent_id"]);
+    let raw_id = opt_non_empty_str(obj, &["id", "slug", "name"])
+        .ok_or_else(|| "skill entry missing id/slug/name".to_string())?;
+    let explicit_slug = opt_non_empty_str(obj, &["slug"]);
+
+    let (agent_id, slug) = if let Some((prefix_agent, rest_slug)) = raw_id.split_once(':') {
+        let aid = explicit_agent.unwrap_or_else(|| prefix_agent.trim().to_string());
+        let sk = explicit_slug.unwrap_or_else(|| rest_slug.trim().to_string());
+        (Some(aid), sk)
+    } else {
+        let sk = explicit_slug.unwrap_or_else(|| raw_id.clone());
+        (explicit_agent, sk)
+    };
+
+    if !is_safe_portable_slug(&slug) {
+        return Err(format!("unsafe skill slug '{slug}'"));
+    }
+    if let Some(ref aid) = agent_id {
+        if !is_safe_portable_slug(aid) {
+            return Err(format!("unsafe skill agentId '{aid}'"));
+        }
+    }
+
+    let canonical_id = match &agent_id {
+        Some(aid) => format!("{aid}:{slug}"),
+        None => slug.clone(),
+    };
+    Ok(SkillTarget {
+        canonical_id,
+        slug,
+        agent_id,
+    })
+}
+
+fn build_skill_export_value(
+    canonical_id: &str,
+    slug: &str,
+    agent_id: Option<&str>,
+    raw_source: &str,
+    enabled: bool,
+    skipped: &mut usize,
+) -> Value {
+    let (fm, body) = parse_skill_frontmatter(raw_source);
+    let name = fm
+        .name
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| slug.to_string());
+    let description = fm.description.unwrap_or_default();
+
+    let mut obj = Map::new();
+    obj.insert("id".to_string(), Value::String(canonical_id.to_string()));
+    obj.insert("slug".to_string(), Value::String(slug.to_string()));
+    if let Some(aid) = agent_id {
+        obj.insert("agentId".to_string(), Value::String(aid.to_string()));
+    }
+    obj.insert("name".to_string(), Value::String(name));
+    if !description.is_empty() {
+        obj.insert("description".to_string(), Value::String(description));
+    }
+    obj.insert("content".to_string(), Value::String(body));
+    obj.insert("enabled".to_string(), Value::Bool(enabled));
+    if fm.manual_only {
+        obj.insert("manualOnly".to_string(), Value::Bool(true));
+    }
+    if fm.always_inline {
+        obj.insert("alwaysInline".to_string(), Value::Bool(true));
+    }
+    if fm.context_mode == "fork" {
+        obj.insert("contextMode".to_string(), Value::String("fork".to_string()));
+    }
+    if !fm.requires_bins.is_empty() {
+        obj.insert("requiresBins".to_string(), json!(fm.requires_bins));
+    }
+    if !fm.requires_env.is_empty() {
+        obj.insert("requiresEnv".to_string(), json!(fm.requires_env));
+    }
+    scrub_portable_value(&Value::Object(obj), skipped)
+}
+
+fn read_skills_dir_entries(
+    skills_dir: &Path,
+    meta_dir: &Path,
+    agent_id: Option<&str>,
+    skipped: &mut usize,
+    out: &mut BTreeMap<String, Value>,
+) {
+    if !skills_dir.is_dir() || fs_is_symlink(skills_dir) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(skills_dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+
+    let meta_map = read_live_skills_meta(meta_dir);
+    let mut dir_candidates: Vec<(String, PathBuf)> = Vec::new();
+    let mut md_candidates: Vec<(String, PathBuf)> = Vec::new();
+    let mut json_candidates: Vec<(String, PathBuf)> = Vec::new();
+
+    for path in paths {
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if fname.starts_with('.') || fname == "skills-meta.json" || fs_is_symlink(&path) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_dir() {
+            if !is_safe_portable_slug(fname) {
+                continue;
+            }
+            let skill_md = path.join("SKILL.md");
+            if !fs_is_symlink(&skill_md) && skill_md.is_file() {
+                dir_candidates.push((fname.to_string(), skill_md));
+            }
+        } else if meta.file_type().is_file() {
+            if let Some(stem) = fname.strip_suffix(".md") {
+                if is_safe_portable_slug(stem) {
+                    md_candidates.push((stem.to_string(), path));
+                }
+            } else if let Some(stem) = fname.strip_suffix(".json") {
+                if is_safe_portable_slug(stem) {
+                    json_candidates.push((stem.to_string(), path));
+                }
+            }
+        }
+    }
+
+    let mut seen_slugs = HashSet::new();
+    for (slug, path) in dir_candidates.into_iter().chain(md_candidates.into_iter()) {
+        if !seen_slugs.insert(slug.clone()) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if bytes.len() > SKILL_BYTE_LIMIT {
+            continue;
+        }
+        let Ok(raw_source) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let canonical_id = match agent_id {
+            Some(aid) => format!("{aid}:{slug}"),
+            None => slug.clone(),
+        };
+        let enabled = meta_map.get(&slug).map(|m| m.enabled).unwrap_or(true);
+        let val = build_skill_export_value(&canonical_id, &slug, agent_id, &raw_source, enabled, skipped);
+        out.insert(canonical_id, val);
+    }
+
+    for (slug, path) in json_candidates {
+        if !seen_slugs.insert(slug.clone()) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if let Some(obj) = parsed.as_object_mut() {
+            let canonical_id = match agent_id {
+                Some(aid) => {
+                    obj.insert("agentId".to_string(), Value::String(aid.to_string()));
+                    format!("{aid}:{slug}")
+                }
+                None => slug.clone(),
+            };
+            obj.insert("id".to_string(), Value::String(canonical_id.clone()));
+            obj.entry("slug".to_string())
+                .or_insert_with(|| Value::String(slug.clone()));
+            if !obj.contains_key("enabled") {
+                let enabled = meta_map.get(&slug).map(|m| m.enabled).unwrap_or(true);
+                obj.insert("enabled".to_string(), Value::Bool(enabled));
+            }
+            let scrubbed = scrub_portable_value(&parsed, skipped);
+            out.insert(canonical_id, scrubbed);
+        }
+    }
+}
+
+fn load_live_skills_map_at(
+    data_root: &Path,
+    include_legacy_fallback: bool,
+    skipped: &mut usize,
+) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+
+    // 1. Shared skills under `<data_root>/skills/`
+    let shared_dir = data_root.join("skills");
+    read_skills_dir_entries(&shared_dir, &shared_dir, None, skipped, &mut map);
+
+    // 2. Per-agent skills under `<data_root>/agents/<agent_id>/skills/`
+    let agents_dir = data_root.join("agents");
+    if agents_dir.is_dir() && !fs_is_symlink(&agents_dir) {
+        if let Ok(entries) = std::fs::read_dir(&agents_dir) {
+            let mut agent_dirs: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let name = e.file_name().to_str()?.to_string();
+                    (path.is_dir() && !fs_is_symlink(&path) && is_safe_portable_slug(&name))
+                        .then_some((name, path))
+                })
+                .collect();
+            agent_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+            for (agent_id, agent_path) in agent_dirs {
+                read_skills_dir_entries(
+                    &agent_path.join("skills"),
+                    &agent_path,
+                    Some(&agent_id),
+                    skipped,
+                    &mut map,
+                );
+            }
+        }
+    }
+
+    // 3. Legacy `portable-skills.json` migration fallback (only for IDs not in live stores)
+    if include_legacy_fallback {
+        for item in load_legacy_portable_json_array(data_root, "portable-skills.json") {
+            let scrubbed = scrub_portable_value(&item, skipped);
+            if let Some(obj) = scrubbed.as_object() {
+                if let Ok(target) = parse_skill_target(obj) {
+                    map.entry(target.canonical_id).or_insert(scrubbed);
+                }
+            }
+        }
+    }
+
+    map
+}
+
+fn export_portable_skills_at(data_root: &Path, skipped: &mut usize) -> Vec<Value> {
+    load_live_skills_map_at(data_root, true, skipped)
+        .into_values()
+        .collect()
+}
+
+fn render_skill_markdown(slug: &str, obj: &Map<String, Value>) -> Result<String, String> {
+    if let Some(src) = obj.get("source").and_then(Value::as_str) {
+        if has_yaml_frontmatter_header(src) {
+            let normalized = src
+                .strip_prefix('\u{feff}')
+                .unwrap_or(src)
+                .replace("\r\n", "\n")
+                .replace('\r', "\n");
+            let final_src = if normalized.ends_with('\n') {
+                normalized
+            } else {
+                format!("{normalized}\n")
+            };
+            if final_src.len() > SKILL_BYTE_LIMIT {
+                return Err(format!("Skill '{slug}' exceeds {SKILL_BYTE_LIMIT} bytes."));
+            }
+            return Ok(final_src);
+        }
+    }
+
+    let raw_body = obj
+        .get("content")
+        .or_else(|| obj.get("body"))
+        .or_else(|| obj.get("source"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if has_yaml_frontmatter_header(raw_body) {
+        let normalized = raw_body
+            .strip_prefix('\u{feff}')
+            .unwrap_or(raw_body)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        let final_src = if normalized.ends_with('\n') {
+            normalized
+        } else {
+            format!("{normalized}\n")
+        };
+        if final_src.len() > SKILL_BYTE_LIMIT {
+            return Err(format!("Skill '{slug}' exceeds {SKILL_BYTE_LIMIT} bytes."));
+        }
+        return Ok(final_src);
+    }
+
+    let name = opt_non_empty_str(obj, &["name"]).unwrap_or_else(|| slug.to_string());
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let manual_only = obj
+        .get("manualOnly")
+        .or_else(|| obj.get("manual_only"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let always_inline = obj
+        .get("alwaysInline")
+        .or_else(|| obj.get("always_inline"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let context_mode = obj
+        .get("contextMode")
+        .or_else(|| obj.get("context_mode"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("inline");
+    let requires_bins = string_vec_from_obj(obj, &["requiresBins", "requires_bins"]).unwrap_or_default();
+    let requires_env = string_vec_from_obj(obj, &["requiresEnv", "requires_env"]).unwrap_or_default();
+
+    let mut fm = format!("---\nname: {}\n", yaml_scalar(&name));
+    if !description.is_empty() {
+        fm.push_str(&format!("description: {}\n", yaml_scalar(description)));
+    }
+    if manual_only {
+        fm.push_str("disable-model-invocation: true\n");
+    }
+    if always_inline {
+        fm.push_str("always-inline: true\n");
+    }
+    if context_mode.eq_ignore_ascii_case("fork") {
+        fm.push_str("context: fork\n");
+    }
+    if !requires_bins.is_empty() || !requires_env.is_empty() {
+        fm.push_str("requires:\n");
+        if !requires_bins.is_empty() {
+            let items: Vec<String> = requires_bins.iter().map(|s| yaml_scalar(s)).collect();
+            fm.push_str(&format!("  bins: [{}]\n", items.join(", ")));
+        }
+        if !requires_env.is_empty() {
+            let items: Vec<String> = requires_env.iter().map(|s| yaml_scalar(s)).collect();
+            fm.push_str(&format!("  env: [{}]\n", items.join(", ")));
+        }
+    }
+    fm.push_str("---\n");
+
+    let clean_body = raw_body.replace("\r\n", "\n").replace('\r', "\n").trim().to_string();
+    let rendered = if clean_body.is_empty() {
+        fm
+    } else {
+        format!("{fm}\n{clean_body}\n")
+    };
+    if rendered.len() > SKILL_BYTE_LIMIT {
+        return Err(format!("Skill '{slug}' exceeds {SKILL_BYTE_LIMIT} bytes."));
+    }
+    Ok(rendered)
+}
+
+fn write_live_skill_at(
+    data_root: &Path,
+    target: &SkillTarget,
+    obj: &Map<String, Value>,
+) -> Result<(), String> {
+    let (skills_dir, meta_dir) = match &target.agent_id {
+        Some(aid) => (
+            data_root.join("agents").join(aid).join("skills"),
+            data_root.join("agents").join(aid),
+        ),
+        None => (data_root.join("skills"), data_root.join("skills")),
+    };
+
+    if fs_is_symlink(&skills_dir) {
+        return Err(format!("Refusing to write into symlinked skills dir '{}'.", skills_dir.display()));
+    }
+    let skill_subdir = skills_dir.join(&target.slug);
+    if fs_is_symlink(&skill_subdir) {
+        return Err(format!("Refusing to write into symlinked skill dir '{}'.", skill_subdir.display()));
+    }
+
+    let rendered = render_skill_markdown(&target.slug, obj)?;
+    let skill_file = skill_subdir.join("SKILL.md");
+    atomic_write_text(&skill_file, &rendered)?;
+
+    for legacy_name in [format!("{}.md", target.slug), format!("{}.json", target.slug)] {
+        let legacy_path = skills_dir.join(legacy_name);
+        if !fs_is_symlink(&legacy_path) && legacy_path.is_file() {
+            let _ = std::fs::remove_file(&legacy_path);
+        }
+    }
+
+    let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let mut meta = read_live_skills_meta(&meta_dir);
+    let entry = meta.entry(target.slug.clone()).or_default();
+    entry.enabled = enabled;
+    write_live_skills_meta(&meta_dir, &meta)?;
+
+    if let Some(aid) = &target.agent_id {
+        let agents_dir = data_root.join("agents");
+        if agents_dir.join(aid).is_dir() {
+            let _ = sync_agent_instructions(&agents_dir, aid);
+        }
+    }
+    Ok(())
+}
+
+fn remove_live_skill_at(data_root: &Path, target: &SkillTarget) -> Result<(), String> {
+    let (skills_dir, meta_dir) = match &target.agent_id {
+        Some(aid) => (
+            data_root.join("agents").join(aid).join("skills"),
+            data_root.join("agents").join(aid),
+        ),
+        None => (data_root.join("skills"), data_root.join("skills")),
+    };
+
+    let skill_subdir = skills_dir.join(&target.slug);
+    if !fs_is_symlink(&skill_subdir) && skill_subdir.is_dir() {
+        let skill_md = skill_subdir.join("SKILL.md");
+        if !fs_is_symlink(&skill_md) && skill_md.is_file() {
+            let _ = std::fs::remove_file(&skill_md);
+        }
+        let _ = std::fs::remove_dir(&skill_subdir);
+    }
+    for flat_name in [format!("{}.md", target.slug), format!("{}.json", target.slug)] {
+        let flat_path = skills_dir.join(flat_name);
+        if !fs_is_symlink(&flat_path) && flat_path.is_file() {
+            let _ = std::fs::remove_file(&flat_path);
+        }
+    }
+    let mut meta = read_live_skills_meta(&meta_dir);
+    if meta.remove(&target.slug).is_some() {
+        write_live_skills_meta(&meta_dir, &meta)?;
+    }
+    if let Some(aid) = &target.agent_id {
+        let agents_dir = data_root.join("agents");
+        if agents_dir.join(aid).is_dir() {
+            let _ = sync_agent_instructions(&agents_dir, aid);
+        }
+    }
+    Ok(())
+}
+
+fn parse_rule_markdown(raw: &str) -> (Option<String>, Option<String>, bool, String) {
+    let normalized = raw
+        .strip_prefix('\u{feff}')
+        .unwrap_or(raw)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if lines.first().map(|l| l.trim()) != Some("---") {
+        return (
+            None,
+            None,
+            true,
+            normalized.trim_end_matches('\n').to_string(),
+        );
+    }
+    let mut end_idx = None;
+    for (idx, line) in lines.iter().enumerate().skip(1) {
+        let t = line.trim();
+        if t == "---" || t == "..." {
+            end_idx = Some(idx);
+            break;
+        }
+    }
+    let Some(end_idx) = end_idx else {
+        return (
+            None,
+            None,
+            true,
+            normalized.trim_end_matches('\n').to_string(),
+        );
+    };
+
+    let mut name: Option<String> = None;
+    let mut description: Option<String> = None;
+    let mut enabled = true;
+    for line in &lines[1..end_idx] {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        let unquoted = if val.len() >= 2
+            && ((val.starts_with('"') && val.ends_with('"'))
+                || (val.starts_with('\'') && val.ends_with('\'')))
+        {
+            val[1..val.len() - 1].to_string()
+        } else {
+            val.to_string()
+        };
+        match key {
+            "name" if !unquoted.is_empty() => name = Some(unquoted),
+            "description" if !unquoted.is_empty() => description = Some(unquoted),
+            "enabled" => {
+                if unquoted.eq_ignore_ascii_case("false") || unquoted == "0" {
+                    enabled = false;
+                } else if unquoted.eq_ignore_ascii_case("true") || unquoted == "1" {
+                    enabled = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body = lines[end_idx + 1..]
+        .join("\n")
+        .trim_matches('\n')
+        .to_string();
+    (name, description, enabled, body)
+}
+
+fn render_rule_markdown(id: &str, obj: &Map<String, Value>) -> String {
+    let raw_body = obj
+        .get("content")
+        .or_else(|| obj.get("body"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if has_yaml_frontmatter_header(raw_body) {
+        let normalized = raw_body
+            .strip_prefix('\u{feff}')
+            .unwrap_or(raw_body)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        return if normalized.ends_with('\n') {
+            normalized
+        } else {
+            format!("{normalized}\n")
+        };
+    }
+
+    let name = opt_non_empty_str(obj, &["name"]).unwrap_or_else(|| id.to_string());
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+
+    let clean_body = raw_body
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_end_matches('\n')
+        .to_string();
+
+    if name == id && description.is_empty() && enabled {
+        return if clean_body.is_empty() {
+            String::new()
+        } else {
+            format!("{clean_body}\n")
+        };
+    }
+
+    let mut fm = format!("---\nname: {}\n", yaml_scalar(&name));
+    if !description.is_empty() {
+        fm.push_str(&format!("description: {}\n", yaml_scalar(description)));
+    }
+    if !enabled {
+        fm.push_str("enabled: false\n");
+    }
+    fm.push_str("---\n");
+    if clean_body.is_empty() {
+        fm
+    } else {
+        format!("{fm}\n{clean_body}\n")
+    }
+}
+
+fn extract_rule_id_from_obj(obj: &Map<String, Value>) -> Result<String, String> {
+    if let Some(raw_id) = opt_non_empty_str(obj, &["id", "slug"]) {
+        if !is_safe_rule_id(&raw_id) {
+            return Err(format!("unsafe rule id '{raw_id}'"));
+        }
+        return Ok(raw_id);
+    }
+    if let Some(fname) = opt_non_empty_str(obj, &["filename"]) {
+        let stem = fname.strip_suffix(".md").unwrap_or(&fname);
+        if !is_safe_rule_id(stem) {
+            return Err(format!("unsafe rule filename '{fname}'"));
+        }
+        return Ok(stem.to_string());
+    }
+    if let Some(name) = opt_non_empty_str(obj, &["name"]) {
+        if !is_safe_rule_id(&name) {
+            return Err(format!("unsafe rule name '{name}'"));
+        }
+        return Ok(name);
+    }
+    Err("rule entry missing id/filename".to_string())
+}
+
+fn load_live_rules_map_at(
+    data_root: &Path,
+    include_legacy_fallback: bool,
+    skipped: &mut usize,
+) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+    let rules_dir = data_root.join("rules");
+    if rules_dir.is_dir() && !fs_is_symlink(&rules_dir) {
+        if let Ok(entries) = std::fs::read_dir(&rules_dir) {
+            let mut files: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    let fname = entry.file_name().to_str()?.to_string();
+                    if fname.starts_with('.') || fs_is_symlink(&path) || !path.is_file() {
+                        return None;
+                    }
+                    let stem = fname.strip_suffix(".md")?.to_string();
+                    is_safe_rule_id(&stem).then_some((stem, path))
+                })
+                .collect();
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (id, path) in files {
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                if bytes.len() > 256 * 1024 {
+                    continue;
+                }
+                let Ok(raw) = String::from_utf8(bytes) else {
+                    continue;
+                };
+                let (name_opt, desc_opt, enabled, body) = parse_rule_markdown(&raw);
+                let mut obj = Map::new();
+                obj.insert("id".to_string(), Value::String(id.clone()));
+                obj.insert("filename".to_string(), Value::String(format!("{id}.md")));
+                obj.insert(
+                    "name".to_string(),
+                    Value::String(name_opt.unwrap_or_else(|| id.clone())),
+                );
+                if let Some(desc) = desc_opt.filter(|d| !d.is_empty()) {
+                    obj.insert("description".to_string(), Value::String(desc));
+                }
+                obj.insert("content".to_string(), Value::String(body));
+                obj.insert("enabled".to_string(), Value::Bool(enabled));
+                let scrubbed = scrub_portable_value(&Value::Object(obj), skipped);
+                map.insert(id, scrubbed);
+            }
+        }
+    }
+
+    if include_legacy_fallback {
+        for item in load_legacy_portable_json_array(data_root, "portable-rules.json") {
+            let scrubbed = scrub_portable_value(&item, skipped);
+            if let Some(obj) = scrubbed.as_object() {
+                if let Ok(id) = extract_rule_id_from_obj(obj) {
+                    map.entry(id).or_insert(scrubbed);
+                }
+            }
+        }
+    }
+
+    map
+}
+
+fn export_portable_rules_at(data_root: &Path, skipped: &mut usize) -> Vec<Value> {
+    load_live_rules_map_at(data_root, true, skipped)
+        .into_values()
+        .collect()
+}
+
+fn mcp_registry_path_at(data_root: &Path) -> PathBuf {
+    data_root.join("mcp-servers.json")
+}
+
+fn read_mcp_entries_from_file(path: &Path, out: &mut BTreeMap<String, Value>, overwrite: bool) {
+    if !path.is_file() || fs_is_symlink(path) {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+        return;
+    };
+
+    if let Some(arr) = parsed.as_array() {
+        for item in arr {
+            if let Some(id) = extract_portable_item_id("mcp", item) {
+                if overwrite || !out.contains_key(&id) {
+                    out.insert(id, item.clone());
+                }
+            }
+        }
+        return;
+    }
+
+    let Some(map) = parsed
+        .get("mcpServers")
+        .or_else(|| parsed.get("mcp_servers"))
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+
+    for (raw_id, entry_val) in map {
+        let id = raw_id.trim();
+        if id.is_empty() || id.eq_ignore_ascii_case("kite-dispatch") {
+            continue;
+        }
+        let Some(mut obj) = entry_val.as_object().cloned() else {
+            continue;
+        };
+        obj.entry("id".to_string())
+            .or_insert_with(|| Value::String(id.to_string()));
+        obj.entry("name".to_string())
+            .or_insert_with(|| Value::String(id.to_string()));
+        if overwrite || !out.contains_key(id) {
+            out.insert(id.to_string(), Value::Object(obj));
+        }
+    }
+}
+
+fn load_writable_mcp_map_at(
+    data_root: &Path,
+    include_legacy_fallback: bool,
+) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+    read_mcp_entries_from_file(&mcp_registry_path_at(data_root), &mut map, true);
+    if include_legacy_fallback {
+        for item in load_legacy_portable_json_array(data_root, "portable-mcp-servers.json") {
+            if let Some(id) = extract_portable_item_id("mcp", &item) {
+                map.entry(id).or_insert(item);
+            }
+        }
+    }
+    map
+}
+
+fn load_all_live_mcp_map_at(data_root: &Path) -> BTreeMap<String, Value> {
+    let mut map = load_writable_mcp_map_at(data_root, true);
+    read_mcp_entries_from_file(&data_root.join("mcp_config.json"), &mut map, false);
+
+    let plugins_dir = data_root.join("plugins");
+    if plugins_dir.is_dir() && !fs_is_symlink(&plugins_dir) {
+        if let Ok(entries) = std::fs::read_dir(&plugins_dir) {
+            let mut dirs: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let name = e.file_name().to_str()?.to_string();
+                    (path.is_dir()
+                        && !fs_is_symlink(&path)
+                        && !name.starts_with('.')
+                        && !name.eq_ignore_ascii_case("kite-dispatch"))
+                    .then_some((name, path))
+                })
+                .collect();
+            dirs.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (_plugin_id, plugin_dir) in dirs {
+                for fname in ["mcp_config.json", ".mcp.json"] {
+                    read_mcp_entries_from_file(&plugin_dir.join(fname), &mut map, false);
+                }
+            }
+        }
+    }
+    map
+}
+
+fn save_live_mcp_map_at(data_root: &Path, map: &BTreeMap<String, Value>) -> Result<(), String> {
+    let mut servers_obj = Map::with_capacity(map.len());
+    for (id, val) in map {
+        servers_obj.insert(id.clone(), val.clone());
+    }
+    let root_doc = json!({
+        "mcpServers": Value::Object(servers_obj)
+    });
+    let serialized = serde_json::to_string_pretty(&root_doc)
+        .map_err(|e| format!("Failed serializing mcp-servers.json: {e}"))?;
+    atomic_write_text(&mcp_registry_path_at(data_root), &serialized)
+}
+
+fn collect_mcp_env_keys(raw: &Value) -> Vec<String> {
+    let mut keys = BTreeSet::new();
+    if let Some(obj) = raw.as_object() {
+        if let Some(env_map) = obj.get("env").and_then(Value::as_object) {
+            for k in env_map.keys() {
+                let clean = k.trim();
+                if !clean.is_empty() {
+                    keys.insert(clean.to_string());
+                }
+            }
+        }
+        if let Some(arr) = obj
+            .get("envKeys")
+            .or_else(|| obj.get("env_keys"))
+            .and_then(Value::as_array)
+        {
+            for v in arr {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    keys.insert(s.to_string());
+                }
+            }
+        }
+    }
+    keys.into_iter().collect()
+}
+
+fn sanitize_mcp_server_for_export(id: &str, raw: &Value, skipped: &mut usize) -> Value {
+    let env_keys = collect_mcp_env_keys(raw);
+    let scrubbed = scrub_mcp_server_value(raw, skipped);
+    let scrubbed_obj = scrubbed.as_object();
+
+    let name = scrubbed_obj
+        .and_then(|o| opt_non_empty_str(o, &["name"]))
+        .unwrap_or_else(|| id.to_string());
+    let command = scrubbed_obj.and_then(|o| opt_non_empty_str(o, &["command"]));
+    let args = scrubbed_obj
+        .and_then(|o| o.get("args").and_then(Value::as_array))
+        .cloned();
+    let url = scrubbed_obj
+        .and_then(|o| opt_non_empty_str(o, &["url", "serverUrl", "server_url"]));
+    let explicit_transport =
+        scrubbed_obj.and_then(|o| opt_non_empty_str(o, &["transport", "type"]));
+    let transport = explicit_transport.unwrap_or_else(|| {
+        if url.is_some() {
+            "http".to_string()
+        } else {
+            "stdio".to_string()
+        }
+    });
+    let enabled = raw.as_object().is_none_or(|o| {
+        o.get("enabled").and_then(Value::as_bool) != Some(false)
+            && o.get("disabled").and_then(Value::as_bool) != Some(true)
+    });
+
+    // Never emit `env` or `headers` maps on export; account for stripped non-secret headers in `skipped`.
+    if let Some(hdr_map) = raw
+        .as_object()
+        .and_then(|o| o.get("headers"))
+        .and_then(Value::as_object)
+    {
+        for k in hdr_map.keys() {
+            if !is_sensitive_env_or_header_key(k) {
+                *skipped += 1;
+            }
+        }
+    }
+
+    let mut out = Map::new();
+    out.insert("id".to_string(), Value::String(id.to_string()));
+    out.insert("name".to_string(), Value::String(name));
+    if let Some(cmd) = command {
+        out.insert("command".to_string(), Value::String(cmd));
+    }
+    if let Some(arg_list) = args {
+        out.insert("args".to_string(), Value::Array(arg_list));
+    }
+    if let Some(u) = url {
+        out.insert("url".to_string(), Value::String(u));
+    }
+    out.insert("transport".to_string(), Value::String(transport));
+    out.insert("enabled".to_string(), Value::Bool(enabled));
+    out.insert("envKeys".to_string(), json!(env_keys));
+    Value::Object(out)
+}
+
+fn export_portable_mcp_servers_at(data_root: &Path, skipped: &mut usize) -> Vec<Value> {
+    load_all_live_mcp_map_at(data_root)
+        .into_iter()
+        .map(|(id, val)| sanitize_mcp_server_for_export(&id, &val, skipped))
+        .collect()
 }
 
 fn sanitize_routine_for_export(raw: &Value, skipped: &mut usize) -> Value {
@@ -1043,27 +2052,6 @@ fn export_portable_routines(skipped: &mut usize) -> Vec<Value> {
     raw_list
         .iter()
         .map(|r| sanitize_routine_for_export(r, skipped))
-        .collect()
-}
-
-fn export_portable_skills(skipped: &mut usize) -> Vec<Value> {
-    load_portable_json_array("portable-skills.json")
-        .into_iter()
-        .map(|v| scrub_portable_value(&v, skipped))
-        .collect()
-}
-
-fn export_portable_rules(skipped: &mut usize) -> Vec<Value> {
-    load_portable_json_array("portable-rules.json")
-        .into_iter()
-        .map(|v| scrub_portable_value(&v, skipped))
-        .collect()
-}
-
-fn export_portable_mcp_servers(skipped: &mut usize) -> Vec<Value> {
-    load_portable_json_array("portable-mcp-servers.json")
-        .into_iter()
-        .map(|v| scrub_mcp_server_value(&v, skipped))
         .collect()
 }
 
@@ -1104,9 +2092,9 @@ pub fn export_portable_config_snapshot() -> Result<PortableConfigSnapshot, Strin
     }
 
     let routines = export_portable_routines(&mut skipped);
-    let skills = export_portable_skills(&mut skipped);
-    let rules = export_portable_rules(&mut skipped);
-    let mcp_servers = export_portable_mcp_servers(&mut skipped);
+    let skills = export_portable_skills_at(&app_dir, &mut skipped);
+    let rules = export_portable_rules_at(&app_dir, &mut skipped);
+    let mcp_servers = export_portable_mcp_servers_at(&app_dir, &mut skipped);
 
     let subagent_settings = load_portable_subagent_settings();
     let prefs_raw = json!({
@@ -1299,6 +2287,14 @@ fn build_agent_from_portable(
             .and_then(Value::as_str)
             .map(str::to_string)
             .or_else(|| existing.and_then(|e| e.proactive_posture.clone())),
+        default_node_id: obj
+            .get("defaultNodeId")
+            .or_else(|| obj.get("default_node_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+            .map(str::to_string)
+            .or_else(|| existing.and_then(|e| e.default_node_id.clone())),
     })
 }
 
@@ -1947,77 +2943,412 @@ fn apply_routines_section(
     Ok(())
 }
 
-fn apply_portable_collection_section(
-    filename: &str,
-    category: &str,
+fn apply_skills_section_at(
+    data_root: &Path,
     incoming: &[Value],
     replace_mode: bool,
     dry_run: bool,
     resolutions: &HashMap<String, ConflictResolution>,
-    added_counter: &mut usize,
-    updated_counter: &mut usize,
+    counts: &mut ConfigSyncCounts,
     skipped_sensitive_count: &mut usize,
     conflicts_skipped: &mut usize,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
-    let existing = load_portable_json_array(filename);
-    let existing_map: HashMap<String, Value> = existing
-        .iter()
-        .filter_map(|item| {
-            let id = extract_portable_item_id(category, item)?;
-            Some((id, item.clone()))
-        })
+    let mut ignored = 0usize;
+    let existing_all = load_live_skills_map_at(data_root, true, &mut ignored);
+    let existing_live_only = load_live_skills_map_at(data_root, false, &mut ignored);
+
+    let mut seen_ids = HashSet::new();
+    let mut kept_ids = HashSet::new();
+    let mut to_write: Vec<(SkillTarget, Map<String, Value>)> = Vec::new();
+
+    for raw in incoming {
+        let scrubbed = scrub_portable_value(raw, skipped_sensitive_count);
+        let Some(obj) = scrubbed.as_object() else {
+            warnings.push("Skipped non-object skill entry in portable config snapshot.".into());
+            continue;
+        };
+        let target = match parse_skill_target(obj) {
+            Ok(t) => t,
+            Err(err) => {
+                warnings.push(format!("Skipped invalid skill entry: {err}"));
+                continue;
+            }
+        };
+        if !seen_ids.insert(target.canonical_id.clone()) {
+            warnings.push(format!(
+                "Skipped duplicate skill id '{}' in portable config snapshot.",
+                target.canonical_id
+            ));
+            continue;
+        }
+        if existing_all.contains_key(&target.canonical_id) {
+            if should_keep_local(resolutions, "skill", &target.canonical_id)
+                || should_keep_local(resolutions, "skill", &target.slug)
+            {
+                *conflicts_skipped += 1;
+                kept_ids.insert(target.canonical_id);
+                continue;
+            }
+            counts.skills_updated += 1;
+        } else {
+            counts.skills_added += 1;
+        }
+        kept_ids.insert(target.canonical_id.clone());
+        to_write.push((target, obj.clone()));
+    }
+
+    if dry_run {
+        return Ok(());
+    }
+
+    let legacy_path = data_root.join("portable-skills.json");
+    let has_legacy = !fs_is_symlink(&legacy_path) && legacy_path.is_file();
+
+    if !incoming.is_empty() || replace_mode || has_legacy {
+        // Migrate any legacy portable-skills.json entries that were kept (either via merge or KeepLocal)
+        if has_legacy {
+            for (cid, legacy_val) in &existing_all {
+                if existing_live_only.contains_key(cid) {
+                    continue;
+                }
+                let already_written = to_write.iter().any(|(t, _)| &t.canonical_id == cid);
+                if already_written {
+                    continue;
+                }
+                let should_migrate = if replace_mode {
+                    kept_ids.contains(cid)
+                } else {
+                    true
+                };
+                if should_migrate {
+                    if let Some(obj) = legacy_val.as_object() {
+                        if let Ok(target) = parse_skill_target(obj) {
+                            write_live_skill_at(data_root, &target, obj)?;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (target, obj) in &to_write {
+            write_live_skill_at(data_root, target, obj)?;
+        }
+
+        if replace_mode {
+            for (cid, val) in &existing_live_only {
+                if !kept_ids.contains(cid) {
+                    if let Some(obj) = val.as_object() {
+                        if let Ok(target) = parse_skill_target(obj) {
+                            remove_live_skill_at(data_root, &target)?;
+                        }
+                    }
+                }
+            }
+        }
+
+        if has_legacy {
+            let _ = std::fs::remove_file(&legacy_path);
+        }
+    }
+
+    Ok(())
+}
+
+fn apply_rules_section_at(
+    data_root: &Path,
+    incoming: &[Value],
+    replace_mode: bool,
+    dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
+    counts: &mut ConfigSyncCounts,
+    skipped_sensitive_count: &mut usize,
+    conflicts_skipped: &mut usize,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut ignored = 0usize;
+    let existing_all = load_live_rules_map_at(data_root, true, &mut ignored);
+    let existing_live_only = load_live_rules_map_at(data_root, false, &mut ignored);
+
+    let mut seen_ids = HashSet::new();
+    let mut kept_ids = HashSet::new();
+    let mut to_write: Vec<(String, Map<String, Value>)> = Vec::new();
+
+    for raw in incoming {
+        let scrubbed = scrub_portable_value(raw, skipped_sensitive_count);
+        let Some(obj) = scrubbed.as_object() else {
+            warnings.push("Skipped non-object rule entry in portable config snapshot.".into());
+            continue;
+        };
+        let id = match extract_rule_id_from_obj(obj) {
+            Ok(id) => id,
+            Err(err) => {
+                warnings.push(format!("Skipped invalid rule entry: {err}"));
+                continue;
+            }
+        };
+        if !seen_ids.insert(id.clone()) {
+            warnings.push(format!(
+                "Skipped duplicate rule id '{id}' in portable config snapshot."
+            ));
+            continue;
+        }
+        if existing_all.contains_key(&id) {
+            if should_keep_local(resolutions, "rule", &id) {
+                *conflicts_skipped += 1;
+                kept_ids.insert(id);
+                continue;
+            }
+            counts.rules_updated += 1;
+        } else {
+            counts.rules_added += 1;
+        }
+        kept_ids.insert(id.clone());
+        to_write.push((id, obj.clone()));
+    }
+
+    if dry_run {
+        return Ok(());
+    }
+
+    let legacy_path = data_root.join("portable-rules.json");
+    let has_legacy = !fs_is_symlink(&legacy_path) && legacy_path.is_file();
+    let rules_dir = data_root.join("rules");
+
+    if !incoming.is_empty() || replace_mode || has_legacy {
+        if has_legacy {
+            for (id, legacy_val) in &existing_all {
+                if existing_live_only.contains_key(id) {
+                    continue;
+                }
+                if to_write.iter().any(|(wid, _)| wid == id) {
+                    continue;
+                }
+                if !replace_mode || kept_ids.contains(id) {
+                    if let Some(obj) = legacy_val.as_object() {
+                        let rendered = render_rule_markdown(id, obj);
+                        atomic_write_text(&rules_dir.join(format!("{id}.md")), &rendered)?;
+                    }
+                }
+            }
+        }
+
+        for (id, obj) in &to_write {
+            let rendered = render_rule_markdown(id, obj);
+            atomic_write_text(&rules_dir.join(format!("{id}.md")), &rendered)?;
+        }
+
+        if replace_mode {
+            for id in existing_live_only.keys() {
+                if !kept_ids.contains(id) {
+                    let path = rules_dir.join(format!("{id}.md"));
+                    if !fs_is_symlink(&path) && path.is_file() {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+
+        if has_legacy {
+            let _ = std::fs::remove_file(&legacy_path);
+        }
+    }
+
+    Ok(())
+}
+
+fn merge_mcp_server_preserving_local_secrets(
+    id: &str,
+    incoming_scrubbed: &Value,
+    existing_local: Option<&Value>,
+) -> Value {
+    let inc_obj = incoming_scrubbed.as_object();
+    let prev_obj = existing_local.and_then(Value::as_object);
+
+    let name = inc_obj
+        .and_then(|o| opt_non_empty_str(o, &["name"]))
+        .or_else(|| prev_obj.and_then(|o| opt_non_empty_str(o, &["name"])))
+        .unwrap_or_else(|| id.to_string());
+    let url = inc_obj.and_then(|o| opt_non_empty_str(o, &["url", "serverUrl", "server_url"]));
+    let command = inc_obj
+        .and_then(|o| opt_non_empty_str(o, &["command"]))
+        .or_else(|| {
+            if url.is_none() {
+                prev_obj.and_then(|o| opt_non_empty_str(o, &["command"]))
+            } else {
+                None
+            }
+        });
+    let args = inc_obj
+        .and_then(|o| o.get("args").and_then(Value::as_array))
+        .cloned()
+        .or_else(|| {
+            if url.is_none() {
+                prev_obj
+                    .and_then(|o| o.get("args").and_then(Value::as_array))
+                    .cloned()
+            } else {
+                None
+            }
+        });
+    let transport = inc_obj
+        .and_then(|o| opt_non_empty_str(o, &["transport", "type"]))
+        .unwrap_or_else(|| {
+            if url.is_some() {
+                "http".to_string()
+            } else {
+                "stdio".to_string()
+            }
+        });
+    let enabled = inc_obj
+        .and_then(|o| o.get("enabled").and_then(Value::as_bool))
+        .unwrap_or_else(|| {
+            prev_obj
+                .and_then(|o| o.get("enabled").and_then(Value::as_bool))
+                .unwrap_or(true)
+        });
+
+    // Preserve ALL existing local `env` entries (including node-local secrets) untouched,
+    // only filling in non-secret incoming `env` keys that do not exist locally.
+    let mut merged_env = Map::new();
+    if let Some(prev_env) = prev_obj.and_then(|o| o.get("env")).and_then(Value::as_object) {
+        for (k, v) in prev_env {
+            merged_env.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(inc_env) = inc_obj.and_then(|o| o.get("env")).and_then(Value::as_object) {
+        for (k, v) in inc_env {
+            merged_env.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+
+    // Preserve ALL existing local `headers` (including Authorization/Bearer tokens) untouched.
+    let mut merged_headers = Map::new();
+    if let Some(prev_hdrs) = prev_obj
+        .and_then(|o| o.get("headers"))
+        .and_then(Value::as_object)
+    {
+        for (k, v) in prev_hdrs {
+            merged_headers.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(inc_hdrs) = inc_obj
+        .and_then(|o| o.get("headers"))
+        .and_then(Value::as_object)
+    {
+        for (k, v) in inc_hdrs {
+            merged_headers.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+
+    let mut env_keys: BTreeSet<String> = collect_mcp_env_keys(incoming_scrubbed)
+        .into_iter()
         .collect();
-    let mut next_list: Vec<Value> = if replace_mode {
-        Vec::new()
+    for k in merged_env.keys() {
+        let clean = k.trim();
+        if !clean.is_empty() {
+            env_keys.insert(clean.to_string());
+        }
+    }
+
+    let mut out = Map::new();
+    out.insert("id".to_string(), Value::String(id.to_string()));
+    out.insert("name".to_string(), Value::String(name));
+    if let Some(cmd) = command {
+        out.insert("command".to_string(), Value::String(cmd));
+    }
+    if let Some(arg_list) = args {
+        out.insert("args".to_string(), Value::Array(arg_list));
+    }
+    if let Some(u) = url {
+        out.insert("url".to_string(), Value::String(u));
+    }
+    out.insert("transport".to_string(), Value::String(transport));
+    out.insert("enabled".to_string(), Value::Bool(enabled));
+    if !env_keys.is_empty() {
+        out.insert(
+            "envKeys".to_string(),
+            json!(env_keys.into_iter().collect::<Vec<_>>()),
+        );
+    }
+    if !merged_env.is_empty() {
+        out.insert("env".to_string(), Value::Object(merged_env));
+    }
+    if !merged_headers.is_empty() {
+        out.insert("headers".to_string(), Value::Object(merged_headers));
+    }
+    Value::Object(out)
+}
+
+fn apply_mcp_servers_section_at(
+    data_root: &Path,
+    incoming: &[Value],
+    replace_mode: bool,
+    dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
+    counts: &mut ConfigSyncCounts,
+    skipped_sensitive_count: &mut usize,
+    conflicts_skipped: &mut usize,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let existing_writable = load_writable_mcp_map_at(data_root, true);
+    let existing_all = load_all_live_mcp_map_at(data_root);
+    let mut next_map: BTreeMap<String, Value> = if replace_mode {
+        BTreeMap::new()
     } else {
-        existing.clone()
+        existing_writable.clone()
     };
     let mut seen_ids = HashSet::new();
 
     for raw in incoming {
-        let scrubbed = scrub_category_item(category, raw, skipped_sensitive_count);
-        let Some(id) = extract_portable_item_id(category, &scrubbed) else {
-            warnings.push(format!(
-                "Skipped {category} entry missing id/name in portable config snapshot."
-            ));
+        let scrubbed = scrub_mcp_server_value(raw, skipped_sensitive_count);
+        let Some(id) = extract_portable_item_id("mcp", &scrubbed) else {
+            warnings.push(
+                "Skipped mcp entry missing id/name in portable config snapshot.".into(),
+            );
             continue;
         };
         if !seen_ids.insert(id.clone()) {
             warnings.push(format!(
-                "Skipped duplicate {category} id '{id}' in portable config snapshot."
+                "Skipped duplicate mcp id '{id}' in portable config snapshot."
             ));
             continue;
         }
-        if let Some(prev) = existing_map.get(&id) {
-            if should_keep_local(resolutions, category, &id) {
+        let prev = existing_writable.get(&id).or_else(|| existing_all.get(&id));
+        if let Some(prev_entry) = prev {
+            if should_keep_local(resolutions, "mcp", &id) {
                 *conflicts_skipped += 1;
-                if replace_mode
-                    && !next_list
-                        .iter()
-                        .any(|i| extract_portable_item_id(category, i).as_deref() == Some(id.as_str()))
-                {
-                    next_list.push(prev.clone());
+                if replace_mode || existing_writable.contains_key(&id) {
+                    next_map.insert(id, prev_entry.clone());
                 }
                 continue;
             }
-            *updated_counter += 1;
-            if let Some(pos) = next_list
-                .iter()
-                .position(|i| extract_portable_item_id(category, i).as_deref() == Some(id.as_str()))
-            {
-                next_list[pos] = scrubbed;
-            } else {
-                next_list.push(scrubbed);
-            }
+            counts.mcp_servers_updated += 1;
+            next_map.insert(
+                id.clone(),
+                merge_mcp_server_preserving_local_secrets(&id, &scrubbed, Some(prev_entry)),
+            );
         } else {
-            *added_counter += 1;
-            next_list.push(scrubbed);
+            counts.mcp_servers_added += 1;
+            next_map.insert(
+                id.clone(),
+                merge_mcp_server_preserving_local_secrets(&id, &scrubbed, None),
+            );
         }
     }
 
-    if !dry_run && (!incoming.is_empty() || replace_mode) {
-        save_portable_json_array(filename, &next_list)?;
+    if dry_run {
+        return Ok(());
+    }
+
+    let legacy_path = data_root.join("portable-mcp-servers.json");
+    let has_legacy = !fs_is_symlink(&legacy_path) && legacy_path.is_file();
+
+    if !incoming.is_empty() || replace_mode || has_legacy {
+        save_live_mcp_map_at(data_root, &next_map)?;
+        if has_legacy {
+            let _ = std::fs::remove_file(&legacy_path);
+        }
     }
     Ok(())
 }
@@ -2054,6 +3385,7 @@ pub fn apply_portable_config_snapshot_with_resolutions(
     }
     let replace_mode = mode_norm == "replace";
 
+    let app_dir = app_data_dir();
     let local_before = export_portable_config_snapshot().unwrap_or_default();
     let drift = compute_config_drift(&local_before, snapshot, None);
     let conflicts = drift.conflicts.clone();
@@ -2103,41 +3435,35 @@ pub fn apply_portable_config_snapshot_with_resolutions(
         &mut conflicts_skipped,
         &mut warnings,
     )?;
-    apply_portable_collection_section(
-        "portable-skills.json",
-        "skill",
+    apply_skills_section_at(
+        &app_dir,
         &snapshot.skills,
         replace_mode,
         dry_run,
         resolutions,
-        &mut counts.skills_added,
-        &mut counts.skills_updated,
+        &mut counts,
         &mut skipped_sensitive_count,
         &mut conflicts_skipped,
         &mut warnings,
     )?;
-    apply_portable_collection_section(
-        "portable-rules.json",
-        "rule",
+    apply_rules_section_at(
+        &app_dir,
         &snapshot.rules,
         replace_mode,
         dry_run,
         resolutions,
-        &mut counts.rules_added,
-        &mut counts.rules_updated,
+        &mut counts,
         &mut skipped_sensitive_count,
         &mut conflicts_skipped,
         &mut warnings,
     )?;
-    apply_portable_collection_section(
-        "portable-mcp-servers.json",
-        "mcp",
+    apply_mcp_servers_section_at(
+        &app_dir,
         &snapshot.mcp_servers,
         replace_mode,
         dry_run,
         resolutions,
-        &mut counts.mcp_servers_added,
-        &mut counts.mcp_servers_updated,
+        &mut counts,
         &mut skipped_sensitive_count,
         &mut conflicts_skipped,
         &mut warnings,
@@ -2318,6 +3644,7 @@ mod tests {
                 place_display_names: vec![local_root_win.clone(), "Workspace A".into()],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         crate::persist::persist();
@@ -2345,6 +3672,8 @@ mod tests {
             goal: None,
             agent_id: new_agent_id.clone(),
             workspace_id: None,
+            node_id: None,
+            budget_policy: None,
             execution_mode: "autonomous".into(),
             debate_mode: "solo".into(),
             require_visual_pair: false,
@@ -2673,25 +4002,28 @@ mod tests {
     #[test]
     fn s5_apply_with_conflict_resolution_and_portable_stores() {
         let _guard = test_sync_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let dir = app_data_dir();
         let rid = format!("rt-s5-{}", Uuid::new_v4().simple());
         let sk_keep = format!("skill-keep-{}", Uuid::new_v4().simple());
         let sk_take = format!("skill-take-{}", Uuid::new_v4().simple());
         let rl_id = format!("rl-s5-{}", Uuid::new_v4().simple());
         let mcp_id = format!("mcp-s5-{}", Uuid::new_v4().simple());
 
-        // Seed existing local skill and rule
-        let prev_skills = load_portable_json_array("portable-skills.json");
-        let prev_rules = load_portable_json_array("portable-rules.json");
-        let prev_mcps = load_portable_json_array("portable-mcp-servers.json");
         let prev_routines = crate::persist::routines()
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
 
-        let mut seeded_skills = prev_skills.clone();
-        seeded_skills.push(json!({ "id": sk_keep, "name": "Keep Me", "content": "LOCAL_CANONICAL" }));
-        seeded_skills.push(json!({ "id": sk_take, "name": "Take Remote", "content": "LOCAL_OLD" }));
-        save_portable_json_array("portable-skills.json", &seeded_skills).unwrap();
+        // Seed legacy portable-skills.json to verify migration fallback + conflict surfacing
+        let seeded_legacy_skills = vec![
+            json!({ "id": sk_keep, "name": "Keep Me", "content": "LOCAL_CANONICAL" }),
+            json!({ "id": sk_take, "name": "Take Remote", "content": "LOCAL_OLD" }),
+        ];
+        atomic_write_text(
+            &dir.join("portable-skills.json"),
+            &serde_json::to_string_pretty(&seeded_legacy_skills).unwrap(),
+        )
+        .unwrap();
 
         let snapshot = PortableConfigSnapshot {
             schema_version: 1,
@@ -2743,18 +4075,15 @@ mod tests {
         assert!(applied.conflicts.iter().any(|c| c.key == format!("skill:{sk_keep}")));
         assert!(applied.skipped_sensitive_count >= 3);
 
-        // Verify KeepLocal preserved local skill while UseRemote applied remote skill
-        let after_skills = load_portable_json_array("portable-skills.json");
-        let kept = after_skills
-            .iter()
-            .find(|s| s["id"] == sk_keep)
-            .expect("kept skill present");
+        // Verify KeepLocal preserved local skill while UseRemote applied remote skill in live store
+        let mut ignored = 0usize;
+        let after_skills = load_live_skills_map_at(&dir, false, &mut ignored);
+        let kept = after_skills.get(&sk_keep).expect("kept skill present in live store");
         assert_eq!(kept["content"], "LOCAL_CANONICAL");
-        let taken = after_skills
-            .iter()
-            .find(|s| s["id"] == sk_take)
-            .expect("taken skill present");
+        let taken = after_skills.get(&sk_take).expect("taken skill present in live store");
         assert_eq!(taken["content"], "REMOTE_NEW");
+        assert!(dir.join("skills").join(&sk_keep).join("SKILL.md").is_file());
+        assert!(dir.join("skills").join(&sk_take).join("SKILL.md").is_file());
 
         // Verify imported routine forced enabled=false and stripped apiKey
         let after_routines = crate::persist::routines().lock().unwrap().clone();
@@ -2765,31 +4094,458 @@ mod tests {
         assert_eq!(imported_rt["enabled"], false);
         assert!(!imported_rt.to_string().contains("sk-routine-secret"));
 
-        // Verify imported rule scrubbed Bearer token and imported MCP stripped OPENAI_API_KEY
-        let after_rules = load_portable_json_array("portable-rules.json");
-        let imported_rl = after_rules.iter().find(|r| r["id"] == rl_id).unwrap();
+        // Verify imported rule scrubbed Bearer token in live rules/<id>.md store
+        let after_rules = load_live_rules_map_at(&dir, false, &mut ignored);
+        let imported_rl = after_rules.get(&rl_id).expect("rule present in live store");
         assert!(!imported_rl.to_string().contains("tok_secret_123"));
+        assert!(dir.join("rules").join(format!("{rl_id}.md")).is_file());
 
-        let after_mcps = load_portable_json_array("portable-mcp-servers.json");
-        let imported_mcp = after_mcps.iter().find(|m| m["id"] == mcp_id).unwrap();
+        // Verify imported MCP stripped OPENAI_API_KEY in live mcp-servers.json store
+        let after_mcps = load_writable_mcp_map_at(&dir, false);
+        let imported_mcp = after_mcps.get(&mcp_id).expect("mcp present in live store");
         assert_eq!(imported_mcp["env"]["MCP_MODE"], "readonly");
         assert!(imported_mcp["env"].get("OPENAI_API_KEY").is_none());
 
-        // Exported snapshot includes per-item checksums across all new categories
+        // Exported snapshot includes per-item checksums and never exposes MCP env values
         let exported = export_portable_config_snapshot().unwrap();
         assert!(exported.item_checksums.contains_key(&format!("routine:{rid}")));
         assert!(exported.item_checksums.contains_key(&format!("skill:{sk_keep}")));
         assert!(exported.item_checksums.contains_key(&format!("rule:{rl_id}")));
         assert!(exported.item_checksums.contains_key(&format!("mcp:{mcp_id}")));
+        let exported_mcp = exported.mcp_servers.iter().find(|m| m["id"] == mcp_id).unwrap();
+        assert!(exported_mcp.get("env").is_none());
+        assert!(exported_mcp["envKeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "MCP_MODE"));
 
-        // Restore original portable stores and routines cleanly
-        let _ = save_portable_json_array("portable-skills.json", &prev_skills);
-        let _ = save_portable_json_array("portable-rules.json", &prev_rules);
-        let _ = save_portable_json_array("portable-mcp-servers.json", &prev_mcps);
+        // Clean up seeded test entries from live stores and routines
+        let _ = remove_live_skill_at(
+            &dir,
+            &SkillTarget {
+                canonical_id: sk_keep.clone(),
+                slug: sk_keep,
+                agent_id: None,
+            },
+        );
+        let _ = remove_live_skill_at(
+            &dir,
+            &SkillTarget {
+                canonical_id: sk_take.clone(),
+                slug: sk_take,
+                agent_id: None,
+            },
+        );
+        let _ = std::fs::remove_file(dir.join("rules").join(format!("{rl_id}.md")));
+        let mut cleanup_mcps = load_writable_mcp_map_at(&dir, false);
+        cleanup_mcps.remove(&mcp_id);
+        let _ = save_live_mcp_map_at(&dir, &cleanup_mcps);
         if let Ok(mut guard) = crate::persist::routines().lock() {
             *guard = prev_routines;
         }
         crate::persist::persist();
+    }
+
+    struct TempDataRoot(PathBuf);
+    impl TempDataRoot {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "kite-config-sync-{label}-{}",
+                Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDataRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn live_skills_store_export_apply_roundtrip_and_replace_resolutions() {
+        let root_a = TempDataRoot::new("skills-a");
+        let root_b = TempDataRoot::new("skills-b");
+        let agent_id = "a1111111-1111-4111-8111-111111111111";
+
+        // Seed shared skill and agent-scoped skill (with telemetry in skills-meta.json) on Host A
+        std::fs::create_dir_all(root_a.path().join("skills").join("deploy-check")).unwrap();
+        std::fs::write(
+            root_a.path().join("skills").join("deploy-check").join("SKILL.md"),
+            "---\nname: Deploy Check\ndescription: Verify prod health\n---\n\nRun smoke suite before deploy.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_a.path().join("skills").join("skills-meta.json"),
+            r#"{"deploy-check":{"enabled":false}}"#,
+        )
+        .unwrap();
+
+        std::fs::create_dir_all(
+            root_a.path().join("agents").join(agent_id).join("skills").join("code-review"),
+        )
+        .unwrap();
+        std::fs::write(
+            root_a
+                .path()
+                .join("agents")
+                .join(agent_id)
+                .join("skills")
+                .join("code-review")
+                .join("SKILL.md"),
+            "---\nname: Code Review\ndescription: Audit PRs\n---\n\nCheck edge cases and tests.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_a.path().join("agents").join(agent_id).join("skills-meta.json"),
+            r#"{"code-review":{"enabled":true,"uses":7}}"#,
+        )
+        .unwrap();
+
+        let mut skipped_a = 0usize;
+        let exported_a = export_portable_skills_at(root_a.path(), &mut skipped_a);
+        assert_eq!(exported_a.len(), 2);
+        let shared_a = exported_a.iter().find(|s| s["id"] == "deploy-check").unwrap();
+        assert_eq!(shared_a["name"], "Deploy Check");
+        assert_eq!(shared_a["description"], "Verify prod health");
+        assert_eq!(shared_a["content"], "Run smoke suite before deploy.");
+        assert_eq!(shared_a["enabled"], false);
+        let scoped_a = exported_a
+            .iter()
+            .find(|s| s["id"] == format!("{agent_id}:code-review"))
+            .unwrap();
+        assert_eq!(scoped_a["agentId"], agent_id);
+        assert_eq!(scoped_a["slug"], "code-review");
+        assert_eq!(scoped_a["enabled"], true);
+
+        // Seed existing local skill + telemetry on Host B, plus an extra local skill to test replace+KeepLocal
+        std::fs::create_dir_all(
+            root_b.path().join("agents").join(agent_id).join("skills").join("code-review"),
+        )
+        .unwrap();
+        std::fs::write(
+            root_b
+                .path()
+                .join("agents")
+                .join(agent_id)
+                .join("skills")
+                .join("code-review")
+                .join("SKILL.md"),
+            "---\nname: Old Review\n---\n\nOld local instructions.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_b.path().join("agents").join(agent_id).join("skills-meta.json"),
+            r#"{"code-review":{"enabled":true,"uses":42}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root_b.path().join("skills").join("local-only")).unwrap();
+        std::fs::write(
+            root_b.path().join("skills").join("local-only").join("SKILL.md"),
+            "---\nname: Local Only\n---\n\nKeep me.\n",
+        )
+        .unwrap();
+
+        // Dry-run must not mutate Host B
+        let mut dry_counts = ConfigSyncCounts::default();
+        let mut dry_skipped = 0usize;
+        let mut dry_conflicts_skipped = 0usize;
+        let mut dry_warnings = Vec::new();
+        apply_skills_section_at(
+            root_b.path(),
+            &exported_a,
+            false,
+            true,
+            &HashMap::new(),
+            &mut dry_counts,
+            &mut dry_skipped,
+            &mut dry_conflicts_skipped,
+            &mut dry_warnings,
+        )
+        .unwrap();
+        assert_eq!(dry_counts.skills_added, 1);
+        assert_eq!(dry_counts.skills_updated, 1);
+        assert!(!root_b.path().join("skills").join("deploy-check").exists());
+
+        // Real apply in merge mode updates code-review while preserving local `uses: 42` telemetry
+        let mut counts = ConfigSyncCounts::default();
+        let mut skipped = 0usize;
+        let mut conflicts_skipped = 0usize;
+        let mut warnings = Vec::new();
+        apply_skills_section_at(
+            root_b.path(),
+            &exported_a,
+            false,
+            false,
+            &HashMap::new(),
+            &mut counts,
+            &mut skipped,
+            &mut conflicts_skipped,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(counts, dry_counts);
+        let b_meta = read_live_skills_meta(&root_b.path().join("agents").join(agent_id));
+        assert_eq!(b_meta["code-review"].extra.get("uses"), Some(&json!(42)));
+        assert!(root_b.path().join("skills").join("local-only").join("SKILL.md").is_file());
+
+        // Round-trip checksums match on shared + scoped items
+        let exported_b = export_portable_skills_at(root_b.path(), &mut skipped);
+        let b_deploy = exported_b.iter().find(|s| s["id"] == "deploy-check").unwrap();
+        assert_eq!(compute_item_checksum(shared_a), compute_item_checksum(b_deploy));
+
+        // Replace mode drops unkept local-only skill, while KeepLocal preserves deploy-check
+        let mut resolutions = HashMap::new();
+        resolutions.insert("skill:deploy-check".to_string(), ConflictResolution::KeepLocal);
+        let mut replace_incoming = exported_a.clone();
+        if let Some(deploy_entry) = replace_incoming
+            .iter_mut()
+            .find(|s| s["id"] == "deploy-check")
+        {
+            deploy_entry["content"] = json!("REMOTE_SHOULD_BE_SKIPPED");
+        }
+        let mut rep_counts = ConfigSyncCounts::default();
+        let mut rep_conflicts_skipped = 0usize;
+        apply_skills_section_at(
+            root_b.path(),
+            &replace_incoming,
+            true,
+            false,
+            &resolutions,
+            &mut rep_counts,
+            &mut skipped,
+            &mut rep_conflicts_skipped,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(rep_conflicts_skipped, 1);
+        assert!(!root_b.path().join("skills").join("local-only").exists());
+        let after_replace = export_portable_skills_at(root_b.path(), &mut skipped);
+        assert_eq!(
+            after_replace.iter().find(|s| s["id"] == "deploy-check").unwrap()["content"],
+            "Run smoke suite before deploy."
+        );
+    }
+
+    #[test]
+    fn live_rules_store_export_apply_roundtrip_and_traversal_protection() {
+        let root_a = TempDataRoot::new("rules-a");
+        let root_b = TempDataRoot::new("rules-b");
+
+        std::fs::create_dir_all(root_a.path().join("rules")).unwrap();
+        std::fs::write(
+            root_a.path().join("rules").join("strict_diff.md"),
+            "---\nname: Strict Diffs\ndescription: Keep PRs small\n---\n\nPrefer focused edits.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_a.path().join("rules").join("no-force-push.md"),
+            "# Never Force Push\n\nAlways use --force-with-lease at most.\n",
+        )
+        .unwrap();
+
+        let mut skipped = 0usize;
+        let exported_a = export_portable_rules_at(root_a.path(), &mut skipped);
+        assert_eq!(exported_a.len(), 2);
+        assert_eq!(exported_a[0]["id"], "no-force-push");
+        assert_eq!(exported_a[0]["filename"], "no-force-push.md");
+        assert_eq!(exported_a[1]["id"], "strict_diff");
+        assert_eq!(exported_a[1]["name"], "Strict Diffs");
+
+        // Attempt applying both valid rules and malicious path-traversal IDs onto Host B
+        let mut incoming = exported_a.clone();
+        incoming.push(json!({ "id": "../escape", "content": "evil" }));
+        incoming.push(json!({ "id": "sub/dir", "content": "evil" }));
+        incoming.push(json!({ "id": "bad.dot", "content": "evil" }));
+        incoming.push(json!({ "id": "CON", "content": "evil" }));
+
+        let mut counts = ConfigSyncCounts::default();
+        let mut conflicts_skipped = 0usize;
+        let mut warnings = Vec::new();
+        apply_rules_section_at(
+            root_b.path(),
+            &incoming,
+            false,
+            false,
+            &HashMap::new(),
+            &mut counts,
+            &mut skipped,
+            &mut conflicts_skipped,
+            &mut warnings,
+        )
+        .unwrap();
+
+        assert_eq!(counts.rules_added, 2);
+        assert_eq!(warnings.len(), 4);
+        assert!(!root_b.path().join("escape.md").exists());
+        assert!(!root_b.path().join("rules").join("sub").exists());
+        assert!(root_b.path().join("rules").join("strict_diff.md").is_file());
+        assert!(root_b.path().join("rules").join("no-force-push.md").is_file());
+
+        let exported_b = export_portable_rules_at(root_b.path(), &mut skipped);
+        assert_eq!(exported_a, exported_b);
+
+        // Replace mode with KeepLocal preserves kept rule and deletes removed ones
+        let mut resolutions = HashMap::new();
+        resolutions.insert("rule:no-force-push".to_string(), ConflictResolution::KeepLocal);
+        let mut counts2 = ConfigSyncCounts::default();
+        let mut conflicts_skipped2 = 0usize;
+        apply_rules_section_at(
+            root_b.path(),
+            &[json!({ "id": "no-force-push", "content": "CHANGED_REMOTE" })],
+            true,
+            false,
+            &resolutions,
+            &mut counts2,
+            &mut skipped,
+            &mut conflicts_skipped2,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(conflicts_skipped2, 1);
+        assert!(!root_b.path().join("rules").join("strict_diff.md").exists());
+        let after_replace = export_portable_rules_at(root_b.path(), &mut skipped);
+        assert_eq!(after_replace.len(), 1);
+        assert!(after_replace[0]["content"].as_str().unwrap().contains("Never Force Push"));
+    }
+
+    #[test]
+    fn live_mcp_servers_store_roundtrip_preserves_local_secrets_and_excludes_secrets_on_export() {
+        let root_a = TempDataRoot::new("mcp-a");
+        let root_b = TempDataRoot::new("mcp-b");
+
+        // Seed Host A live mcp-servers.json with secrets, Authorization header, and an absolute binary path
+        std::fs::write(
+            root_a.path().join("mcp-servers.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "github": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-github"],
+                        "env": {
+                            "GITHUB_TOKEN": "ghp_host_a_secret_token",
+                            "NODE_ENV": "production"
+                        },
+                        "headers": {
+                            "Authorization": "Bearer host-a-secret-bearer"
+                        },
+                        "enabled": true
+                    },
+                    "local-bin": {
+                        "command": "/usr/local/bin/private-mcp",
+                        "args": ["--stdio"],
+                        "env": {
+                            "PRIVATE_API_KEY": "sk-host-a-private"
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut skipped_export = 0usize;
+        let exported_a = export_portable_mcp_servers_at(root_a.path(), &mut skipped_export);
+        assert_eq!(exported_a.len(), 2);
+        assert!(skipped_export >= 2);
+        let exported_str = serde_json::to_string(&exported_a).unwrap();
+        assert!(!exported_str.contains("ghp_host_a_secret_token"));
+        assert!(!exported_str.contains("host-a-secret-bearer"));
+        assert!(!exported_str.contains("sk-host-a-private"));
+        assert!(!exported_str.contains("/usr/local/bin/private-mcp"));
+
+        let gh_a = exported_a.iter().find(|m| m["id"] == "github").unwrap();
+        assert_eq!(gh_a["command"], "npx");
+        assert_eq!(gh_a["transport"], "stdio");
+        assert_eq!(gh_a["enabled"], true);
+        assert_eq!(gh_a["envKeys"], json!(["GITHUB_TOKEN", "NODE_ENV"]));
+        assert!(gh_a.get("env").is_none());
+        assert!(gh_a.get("headers").is_none());
+
+        let lb_a = exported_a.iter().find(|m| m["id"] == "local-bin").unwrap();
+        assert!(lb_a.get("command").is_none(), "absolute binary path must be excluded on export");
+        assert_eq!(lb_a["envKeys"], json!(["PRIVATE_API_KEY"]));
+
+        // Seed Host B with its own local secrets for `github` + `local-bin`
+        std::fs::write(
+            root_b.path().join("mcp-servers.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "github": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-github@0.5"],
+                        "env": {
+                            "GITHUB_TOKEN": "ghp_host_b_local_secret",
+                            "NODE_ENV": "staging"
+                        },
+                        "headers": {
+                            "Authorization": "Bearer host-b-local-bearer"
+                        }
+                    },
+                    "local-bin": {
+                        "command": "C:\\Tools\\private-mcp.exe",
+                        "args": ["--old"],
+                        "env": {
+                            "PRIVATE_API_KEY": "sk-host-b-local-secret"
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut counts = ConfigSyncCounts::default();
+        let mut skipped_apply = 0usize;
+        let mut conflicts_skipped = 0usize;
+        let mut warnings = Vec::new();
+        apply_mcp_servers_section_at(
+            root_b.path(),
+            &exported_a,
+            false,
+            false,
+            &HashMap::new(),
+            &mut counts,
+            &mut skipped_apply,
+            &mut conflicts_skipped,
+            &mut warnings,
+        )
+        .unwrap();
+
+        assert_eq!(counts.mcp_servers_updated, 2);
+
+        // Verify Host B updated portable args while preserving local secrets, headers, and local binary path
+        let after_b = load_writable_mcp_map_at(root_b.path(), false);
+        let gh_b = &after_b["github"];
+        assert_eq!(gh_b["args"], json!(["-y", "@modelcontextprotocol/server-github"]));
+        assert_eq!(gh_b["env"]["GITHUB_TOKEN"], "ghp_host_b_local_secret");
+        assert_eq!(gh_b["env"]["NODE_ENV"], "staging");
+        assert_eq!(gh_b["headers"]["Authorization"], "Bearer host-b-local-bearer");
+
+        let lb_b = &after_b["local-bin"];
+        assert_eq!(lb_b["args"], json!(["--stdio"]));
+        assert_eq!(lb_b["command"], "C:\\Tools\\private-mcp.exe");
+        assert_eq!(lb_b["env"]["PRIVATE_API_KEY"], "sk-host-b-local-secret");
+
+        // Re-exporting Host B produces identical non-secret drift checksums vs Host A!
+        let exported_b = export_portable_mcp_servers_at(root_b.path(), &mut skipped_apply);
+        let snap_a = PortableConfigSnapshot {
+            schema_version: 1,
+            mcp_servers: exported_a,
+            ..Default::default()
+        };
+        let snap_b = PortableConfigSnapshot {
+            schema_version: 1,
+            mcp_servers: exported_b,
+            ..Default::default()
+        };
+        let drift = compute_config_drift(&snap_b, &snap_a, None);
+        assert_eq!(drift.total_differs, 0, "expected In sync drift after MCP apply: {:?}", drift.items);
     }
 
     #[test]

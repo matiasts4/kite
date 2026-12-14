@@ -18,6 +18,7 @@ import { openSettingsTab } from '../../../lib/settingsNav';
 import { RemoteApprovalsPane } from './RemoteApprovalsPane';
 import { RemoteChangesPane } from './RemoteChangesPane';
 import { RemoteOverviewPane } from './RemoteOverviewPane';
+import { RemoteTerminalPane } from './RemoteTerminalPane';
 import { RemoteThreadPane } from './RemoteThreadPane';
 import { RemoteWorkspaceHeader } from './RemoteWorkspaceHeader';
 import { RemoteWorkspaceRail } from './RemoteWorkspaceRail';
@@ -267,6 +268,12 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
   const currentBranch = session.branchInfo?.current?.trim() || null;
   const lastSync = effectiveNodeId ? lastSyncByNodeId[effectiveNodeId] : undefined;
   const activeThreadRunning = isThreadDetailRunning(session.activeThread, session.liveRuns);
+  const resolvedHostProfile =
+    session.hostProfile ?? session.bootstrap?.hostProfile ?? activeNode?.hostProfile ?? null;
+  const resolvedPendingOutboxCount =
+    session.pendingOutboxCount ?? activeNode?.pendingOutboxCount ?? 0;
+  const estopActive = Boolean(session.bootstrap?.estop?.active || activeNode?.estopActive);
+  const estopReason = session.bootstrap?.estop?.reason ?? null;
 
   return (
     <section
@@ -278,6 +285,8 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         effectiveNodeId={effectiveNodeId}
         activeNode={activeNode}
         activeStatus={activeStatus}
+        hostProfile={resolvedHostProfile}
+        pendingOutboxCount={resolvedPendingOutboxCount}
         nodeAppVersion={session.bootstrap?.appVersion ?? activeNode?.appVersion ?? null}
         desktopAppVersion={desktopAppVersion}
         currentBranch={currentBranch}
@@ -420,6 +429,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
             onSetThreadFilter={session.setThreadFilter}
             onSelectThread={session.selectThread}
             onCreateThread={session.createThread}
+            onCloneWorkspace={session.cloneWorkspace}
             onThreadOpened={() => setActiveTab('thread')}
             t={t}
           />
@@ -490,6 +500,8 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               onResolveApproval={session.resolveApproval}
               onLoadEarlierMessages={session.loadEarlierMessages}
               onConfigureThread={session.configureThread}
+              onPullBackThread={session.pullBackActiveThread}
+              onRenameThread={session.renameThread}
               onOpenOverview={() => setActiveTab('overview')}
               onOpenNewThread={() => {
                 setRailCollapsed(false);
@@ -523,6 +535,17 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               onSelectWorkspace={session.selectWorkspace}
               onLoadChanges={session.loadChanges}
               onSelectDiffFile={session.selectDiffFile}
+              t={t}
+            />
+          )}
+
+          {activeTab === 'terminal' && (
+            <RemoteTerminalPane
+              nodeId={effectiveNodeId}
+              workspaces={session.workspaces}
+              selectedWorkspaceId={session.selectedWorkspaceId}
+              estopActive={estopActive}
+              estopReason={estopReason}
               t={t}
             />
           )}

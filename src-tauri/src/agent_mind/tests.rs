@@ -330,6 +330,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         struct Cleanup(String);
@@ -438,6 +439,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 place_display_names: vec![ws_name.clone(), dir_place.0.to_string_lossy().to_string()],
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         struct Cleanup(String, String);
@@ -553,6 +555,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         struct Cleanup(String);
@@ -1020,6 +1023,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 place_display_names: vec!["SkillRepo".into()],
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         crate::persist::persist();
@@ -1552,6 +1556,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
             agents.push(crate::persist::AgentProfile {
                 id: peer_id.clone(),
@@ -1574,6 +1579,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         struct Cleanup(String, String);
@@ -1780,6 +1786,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         struct Cleanup(String);
@@ -2071,6 +2078,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: posture.map(str::to_string),
+                default_node_id: None,
             };
             agents.push(make_profile(&on_demand_id, "On Demand Agent", Some("on_demand")));
             agents.push(make_profile(&proactive_id, "Proactive Agent", Some("proactive")));
@@ -2592,6 +2600,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
             place_display_names: places,
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         };
 
         // 1. Agent with Place A must NOT pull in Workspace B.
@@ -2638,6 +2647,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
             place_display_names: Vec::new(),
             disabled_plugin_ids: disabled,
             proactive_posture: None,
+            default_node_id: None,
         };
 
         let a_ctx = make_agent("a-ctx", vec!["ctx".into()]);
@@ -3391,6 +3401,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
             place_display_names: vec![crate::agents::plain_display_path(&ws_new_dir)],
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         };
         let agent_no_places = crate::persist::AgentProfile {
             id: aid_no_places.clone(),

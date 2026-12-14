@@ -182,6 +182,8 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
     RpcMethodSpec { method: "workspace.file_preview", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "workspace.git_fetch", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
     RpcMethodSpec { method: "workspace.git_pull", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "workspace.git_checkout_branch", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "workspace.git_clone", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
 
     // Remote Terminal (S3)
     RpcMethodSpec { method: "terminal.start", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
@@ -205,6 +207,14 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
     RpcMethodSpec { method: "thread.unsubscribe", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "thread.action_ledger", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "thread.undo_action", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Approve },
+    RpcMethodSpec { method: "thread.rename", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "thread.export_portable", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "thread.import_portable", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+
+    // Event Replay, Receipts & Budgets
+    RpcMethodSpec { method: "events.replay", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "receipts.summary", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "budgets.status", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
 
     // Routines
     RpcMethodSpec { method: "routine.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
@@ -382,6 +392,11 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         crate::remote::gallery_sync::handle_marketplace_rpc(method, params).await
     } else if method.starts_with("preview.") {
         crate::remote::preview_proxy::handle_preview_rpc(ctx, method, params).await
+    } else if method.starts_with("events.")
+        || method.starts_with("receipts.")
+        || method.starts_with("budgets.")
+    {
+        handle_events_receipts_budgets(ctx, method, params).await
     } else if method == "mobile.update.check" || method.starts_with("mobile.") {
         crate::remote::mobile_update::handle_mobile_rpc(method, params).await
     } else {
@@ -411,7 +426,8 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
         "system.bootstrap" => {
             let mut live_runs = crate::chat_commands::list_live_chat_runs(None).await;
             live_runs.retain(|r| !is_child_subagent_entry(r));
-            blocking(move || build_bootstrap_payload(live_runs)).await
+            let latest_event_seq = ctx.events.latest_seq();
+            blocking(move || build_bootstrap_payload(live_runs, latest_event_seq)).await
         }
         "system.set_locale" => {
             let raw_locale = req_str(&params, "locale")?;
@@ -516,6 +532,8 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
         }
         "workspace.git_fetch" => handle_workspace_git_fetch(params).await,
         "workspace.git_pull" => handle_workspace_git_pull(params).await,
+        "workspace.git_checkout_branch" => handle_workspace_git_checkout_branch(params).await,
+        "workspace.git_clone" => handle_workspace_git_clone(params).await,
         "system.node_update" => handle_system_node_update(params).await,
         "system.pairing.create" => {
             let auth = Arc::clone(&ctx.auth);
@@ -742,6 +760,332 @@ async fn handle_workspace_git_pull(params: Value) -> Result<Value, RpcError> {
     .await?
 }
 
+fn validate_git_clone_url(raw: &str) -> Result<String, RpcError> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(RpcError::invalid_params("Invalid gitUrl."));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(RpcError::invalid_params("Invalid gitUrl."));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file://") || lower.contains("file://") {
+        return Err(RpcError::invalid_params(
+            "file:// git URLs are not allowed for remote clone.",
+        ));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("ssh://"))
+    {
+        let Some((host, path)) = rest.split_once('/') else {
+            return Err(RpcError::invalid_params(
+                "gitUrl must include a host and repository path.",
+            ));
+        };
+        if host.trim().is_empty() || path.trim().is_empty() || host.starts_with('-') {
+            return Err(RpcError::invalid_params("Invalid gitUrl host or path."));
+        }
+        return Ok(trimmed.to_string());
+    }
+    if let Some(after_at) = trimmed.strip_prefix("git@") {
+        let Some((host, path)) = after_at.split_once(':') else {
+            return Err(RpcError::invalid_params(
+                "SCP-style gitUrl must use git@<host>:<owner>/<repo> format.",
+            ));
+        };
+        if host.trim().is_empty()
+            || path.trim().is_empty()
+            || host.contains('/')
+            || host.contains('\\')
+            || host.starts_with('-')
+        {
+            return Err(RpcError::invalid_params("Invalid gitUrl host or path."));
+        }
+        return Ok(trimmed.to_string());
+    }
+    Err(RpcError::invalid_params(
+        "gitUrl must start with 'https://', 'ssh://', or 'git@'.",
+    ))
+}
+
+fn validate_clone_directory_name(raw: &str) -> Result<String, RpcError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || trimmed.starts_with('.')
+        || trimmed.starts_with('-')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(RpcError::invalid_params(
+            "Invalid directoryName: use ASCII letters, digits, '-', '_', or '.' without path separators or '..'.",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn derive_clone_directory_name(git_url: &str) -> Result<String, RpcError> {
+    let tail = git_url
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or("repo");
+    let without_git = tail.strip_suffix(".git").unwrap_or(tail);
+    let mut sanitized: String = without_git
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while sanitized.starts_with('.') || sanitized.starts_with('-') {
+        sanitized.remove(0);
+    }
+    while sanitized.ends_with('.') || sanitized.ends_with('-') {
+        sanitized.pop();
+    }
+    if sanitized.is_empty() {
+        sanitized = "repo".to_string();
+    }
+    validate_clone_directory_name(&sanitized)
+}
+
+fn resolve_clone_workspaces_base_dir() -> Result<std::path::PathBuf, RpcError> {
+    let first_ws_parent = crate::persist::workspaces()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find_map(|w| {
+            crate::persist::workspace_path(&w.id)
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_dir())
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        });
+    let root_parent = first_ws_parent
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+        })
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+        })
+        .unwrap_or_else(crate::persist::roaming_app_dir);
+    Ok(root_parent.join("kite-workspaces"))
+}
+
+async fn handle_workspace_git_checkout_branch(params: Value) -> Result<Value, RpcError> {
+    let ws_id = req_str(&params, "workspaceId")?;
+    let raw_branch = req_str(&params, "branch")?;
+    let branch = validate_git_branch_name(&raw_branch)?;
+    let create_if_missing =
+        opt_bool_param(&params, "createIfMissing", Some("create_if_missing"))?.unwrap_or(false);
+    let create_worktree =
+        opt_bool_param(&params, "createWorktree", Some("create_worktree"))?.unwrap_or(false);
+
+    blocking(move || {
+        let dir = resolve_git_workspace_dir(Some(&ws_id))?;
+        let inside = crate::git::run_git(&dir, &["rev-parse", "--is-inside-work-tree"])
+            .map_err(|e| RpcError::new(e.code, e.message))?;
+        if !inside.status.success()
+            || String::from_utf8_lossy(&inside.stdout).trim() != "true"
+        {
+            return Err(RpcError::new(
+                "not_a_repository",
+                format!("Workspace '{ws_id}' is not inside a git repository."),
+            ));
+        }
+
+        if create_worktree {
+            let (wt_branch, wt_path) =
+                crate::remote::thread_transfer::create_port_worktree(&dir, Some(&branch), None)
+                    .map_err(|e| RpcError::new("git_checkout_failed", e))?;
+            return Ok(json!({
+                "ok": true,
+                "workspaceId": ws_id,
+                "branch": wt_branch,
+                "worktreeCreated": true,
+                "worktreePath": wt_path.to_string_lossy().to_string(),
+            }));
+        }
+
+        if let Some(dirty_list) = git_stdout_trimmed(&dir, &["status", "--porcelain"]) {
+            let dirty_count = dirty_list.lines().count();
+            return Err(RpcError::new(
+                "dirty_working_tree",
+                format!(
+                    "Working tree has {dirty_count} uncommitted change(s); commit, stash, or enable createWorktree before checking out '{branch}'."
+                ),
+            ));
+        }
+
+        let local_ref = format!("refs/heads/{branch}");
+        let local_exists = crate::git::run_git(&dir, &["show-ref", "--verify", "--quiet", &local_ref])
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let remote_exists = if !local_exists {
+            crate::git::run_git(&dir, &["show-ref", "--verify", "--quiet", &remote_ref])
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        } else {
+            false
+        };
+
+        let out = if local_exists {
+            crate::git::run_git(&dir, &["checkout", &branch])
+                .map_err(|e| RpcError::new(e.code, e.message))?
+        } else if remote_exists {
+            let origin_branch = format!("origin/{branch}");
+            crate::git::run_git(&dir, &["checkout", "-b", &branch, "--track", &origin_branch])
+                .map_err(|e| RpcError::new(e.code, e.message))?
+        } else if create_if_missing {
+            crate::git::run_git(&dir, &["checkout", "-b", &branch])
+                .map_err(|e| RpcError::new(e.code, e.message))?
+        } else {
+            return Err(RpcError::new(
+                "git_checkout_failed",
+                format!("Branch '{branch}' does not exist locally or on origin."),
+            ));
+        };
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let msg = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(RpcError::new(
+                "git_checkout_failed",
+                if msg.is_empty() {
+                    format!("git checkout {branch} failed.")
+                } else {
+                    msg
+                },
+            ));
+        }
+
+        let (current_branch, head_sha, dirty, ahead, behind) = read_git_repo_status(&dir);
+        Ok(json!({
+            "ok": true,
+            "workspaceId": ws_id,
+            "branch": current_branch,
+            "headSha": head_sha,
+            "dirty": dirty,
+            "ahead": ahead,
+            "behind": behind,
+            "worktreeCreated": false,
+        }))
+    })
+    .await?
+}
+
+async fn handle_workspace_git_clone(params: Value) -> Result<Value, RpcError> {
+    let raw_url = params
+        .get("gitUrl")
+        .or_else(|| params.get("git_url"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| RpcError::invalid_params("gitUrl is required."))?;
+    let git_url = validate_git_clone_url(raw_url)?;
+    let dir_name = match opt_str(&params, "directoryName").or_else(|| opt_str(&params, "directory_name")) {
+        Some(explicit) => validate_clone_directory_name(&explicit)?,
+        None => derive_clone_directory_name(&git_url)?,
+    };
+    let branch = match opt_str(&params, "branch") {
+        Some(raw_b) => Some(validate_git_branch_name(&raw_b)?),
+        None => None,
+    };
+
+    blocking(move || {
+        let base_dir = resolve_clone_workspaces_base_dir()?;
+        std::fs::create_dir_all(&base_dir).map_err(|e| {
+            RpcError::internal(format!(
+                "Failed creating kite-workspaces directory '{}': {e}",
+                base_dir.display()
+            ))
+        })?;
+        let canon_base = base_dir
+            .canonicalize()
+            .map_err(|e| RpcError::internal(format!("Failed canonicalizing clone base dir: {e}")))?;
+        let target_dir = canon_base.join(&dir_name);
+        if target_dir.parent() != Some(canon_base.as_path()) {
+            return Err(RpcError::invalid_params(
+                "Invalid target clone directory.",
+            ));
+        }
+        if target_dir.exists() {
+            return Err(RpcError::new(
+                "already_exists",
+                format!("Workspace directory '{}' already exists.", dir_name),
+            ));
+        }
+
+        let mut args: Vec<&str> = vec!["clone"];
+        if let Some(ref b) = branch {
+            args.push("--branch");
+            args.push(b.as_str());
+        }
+        args.push("--");
+        args.push(git_url.as_str());
+        args.push(dir_name.as_str());
+
+        let out = crate::git::run_git(&canon_base, &args)
+            .map_err(|e| RpcError::new(e.code, e.message))?;
+        if !out.status.success() {
+            let _ = std::fs::remove_dir_all(&target_dir);
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let msg = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(RpcError::new(
+                "git_clone_failed",
+                if msg.is_empty() {
+                    "git clone failed.".to_string()
+                } else {
+                    msg
+                },
+            ));
+        }
+
+        let now = now_unix_ms();
+        let workspace = crate::persist::remember_workspace(
+            crate::persist::Workspace {
+                id: uuid::Uuid::new_v4().to_string(),
+                display_name: dir_name.clone(),
+                created_at_unix_ms: now,
+                last_opened_at_unix_ms: now,
+                pinned: false,
+                available: true,
+            },
+            target_dir.clone(),
+        );
+        let git_remote_url =
+            crate::dispatch::execution_host::read_local_git_remote_url(&target_dir);
+        let git_branch = crate::dispatch::execution_host::read_local_git_branch(&target_dir);
+
+        Ok(json!({
+            "ok": true,
+            "workspace": workspace,
+            "gitRemoteUrl": git_remote_url,
+            "gitBranch": git_branch,
+        }))
+    })
+    .await?
+}
+
 async fn handle_system_node_update(params: Value) -> Result<Value, RpcError> {
     let action = opt_str(&params, "action").unwrap_or_else(|| "status".to_string());
     if action != "status" && action != "pull_and_check" {
@@ -823,7 +1167,7 @@ async fn handle_system_node_update(params: Value) -> Result<Value, RpcError> {
     .await?
 }
 
-fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
+fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Value {
     let pending_approvals: Vec<Value> = {
         let items = crate::persist::threads().lock().unwrap_or_else(|e| e.into_inner());
         items.iter().filter(|t| crate::chat::archived_at_ms(t).is_none()).filter_map(|t| {
@@ -856,11 +1200,15 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
         }
     }
 
+    let host_profile = crate::remote::host_profile::detect_local_host_profile();
+
     let mut payload = json!({
         "protocol": "kite-remote/v1",
         "locale": crate::remote::current_app_locale(),
         "hostName": host_name(),
         "appVersion": env!("CARGO_PKG_VERSION"),
+        "hostProfile": host_profile,
+        "latestEventSeq": latest_event_seq,
         "candidateUrls": crate::remote::current_candidate_urls(),
         "workspaces": crate::persist::list_workspaces_snapshot(),
         "agents": crate::persist::list_agents_snapshot(),
@@ -877,7 +1225,10 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
             "remoteNodes",
             "appearanceSync",
             "marketplace",
-            "actionLedgerUndo"
+            "actionLedgerUndo",
+            "hostProfile",
+            "crossOsPorting",
+            "eventReplay"
         ],
         "voiceCapabilities": {
             "cloudSttConfigured": grok_stt_configured || openai_stt_configured,
@@ -1340,11 +1691,19 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
                     }));
                 }
             }
-            Ok(apply_thread_load_projections(
+            let mut projected = apply_thread_load_projections(
                 thread,
                 tail_items,
                 include_subagent_files,
-            ))
+            );
+            if let Some(receipt_json) =
+                crate::remote::receipts::build_usage_receipt_json(&projected, None)
+            {
+                if let Some(obj) = projected.as_object_mut() {
+                    obj.insert("receipt".to_string(), receipt_json);
+                }
+            }
+            Ok(projected)
         }
         "thread.mark_read" => {
             let tid = req_str(&params, "threadId")?;
@@ -1539,6 +1898,195 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
                 }
             }
             Ok(res)
+        }
+        "thread.rename" => {
+            let tid = req_str(&params, "threadId")?;
+            let raw_title = params
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or_else(|| RpcError::invalid_params("title is required."))?;
+            let trimmed_title = raw_title.trim();
+            if trimmed_title.is_empty() {
+                return Err(RpcError::invalid_params("title must not be empty."));
+            }
+            if trimmed_title.chars().any(char::is_control) {
+                return Err(RpcError::invalid_params(
+                    "title must not contain control characters.",
+                ));
+            }
+            if trimmed_title.chars().count() > 200 {
+                return Err(RpcError::invalid_params(
+                    "title must be 200 characters or fewer.",
+                ));
+            }
+            let title_owned = trimmed_title.to_string();
+            let tid_c = tid.clone();
+            let (final_title, summary) = blocking(move || {
+                crate::persist::hydrate_thread(&tid_c);
+                let updated_thread = {
+                    let mut items = crate::persist::threads()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let Some(thread) = items
+                        .iter_mut()
+                        .find(|t| t.get("id").and_then(Value::as_str) == Some(tid_c.as_str()))
+                    else {
+                        return Err(RpcError::new(
+                            "not_found",
+                            format!("Thread '{tid_c}' not found."),
+                        ));
+                    };
+                    thread["title"] = json!(title_owned);
+                    thread["titleOrigin"] = json!("user");
+                    crate::chat::touch(thread);
+                    thread.clone()
+                };
+                crate::persist::persist();
+                crate::chat::thread_index::index_thread(&updated_thread);
+                let summary = crate::chat::summary_of(&updated_thread);
+                Ok((title_owned, summary))
+            })
+            .await??;
+
+            if let Some(s) = summary {
+                ctx.events.publish_thread_summary_updated(&tid, s);
+            }
+            Ok(json!({
+                "ok": true,
+                "threadId": tid,
+                "title": final_title,
+            }))
+        }
+        "thread.export_portable" => {
+            let tid = req_str(&params, "threadId")?;
+            let include_dirty =
+                opt_bool_param(&params, "includeDirty", Some("include_dirty"))?.unwrap_or(false);
+            let bundle = blocking(move || {
+                crate::remote::thread_transfer::export_portable_thread_bundle(&tid, include_dirty)
+            })
+            .await?
+            .map_err(|msg| {
+                if msg.contains("not found") {
+                    RpcError::new("not_found", msg)
+                } else {
+                    RpcError::invalid_params(msg)
+                }
+            })?;
+            let bundle_val =
+                serde_json::to_value(&bundle).map_err(|e| RpcError::internal(e.to_string()))?;
+            Ok(json!({
+                "ok": true,
+                "bundle": bundle_val,
+            }))
+        }
+        "thread.import_portable" => {
+            let bundle_val = params
+                .get("bundle")
+                .cloned()
+                .ok_or_else(|| RpcError::invalid_params("bundle is required."))?;
+            let bundle: crate::remote::thread_transfer::PortableThreadBundle =
+                serde_json::from_value(bundle_val).map_err(|e| {
+                    RpcError::invalid_params(format!("Invalid portable thread bundle: {e}"))
+                })?;
+            let workspace_id = req_str(&params, "workspaceId")?;
+            let target_thread_id = opt_str(&params, "targetThreadId")
+                .or_else(|| opt_str(&params, "target_thread_id"));
+            let source_node_id = opt_str(&params, "sourceNodeId")
+                .or_else(|| opt_str(&params, "source_node_id"));
+            let create_worktree =
+                opt_bool_param(&params, "createWorktree", Some("create_worktree"))?.unwrap_or(true);
+            let worktree_branch = opt_str(&params, "worktreeBranch")
+                .or_else(|| opt_str(&params, "worktree_branch"));
+            let apply_dirty_patch =
+                opt_bool_param(&params, "applyDirtyPatch", Some("apply_dirty_patch"))?
+                    .unwrap_or(true);
+            let port_mode = opt_str(&params, "portMode")
+                .or_else(|| opt_str(&params, "port_mode"))
+                .unwrap_or_else(|| "auto".to_string());
+            let kickoff_prompt = opt_str(&params, "kickoffPrompt")
+                .or_else(|| opt_str(&params, "kickoff_prompt"));
+            let title_override = opt_str(&params, "titleOverride")
+                .or_else(|| opt_str(&params, "title_override"));
+            let auto_kickoff =
+                opt_bool_param(&params, "autoKickoff", Some("auto_kickoff"))?.unwrap_or(false);
+
+            let is_auto_mode = {
+                let norm = port_mode.trim().to_ascii_lowercase();
+                norm.is_empty() || norm == "auto"
+            };
+            let effective_kickoff = kickoff_prompt.clone().or_else(|| {
+                (auto_kickoff && is_auto_mode).then(|| {
+                    "Continue this ported thread in the current target workspace and host environment. Review <remote_transfer_context> and <host_port_manifest> first, verify local toolchain, shell, and path compatibility, and proceed.".to_string()
+                })
+            });
+
+            let opts = crate::remote::thread_transfer::ImportPortableThreadOptions {
+                workspace_id,
+                target_thread_id,
+                source_node_id,
+                create_worktree,
+                worktree_branch,
+                apply_dirty_patch,
+                port_mode,
+                kickoff_prompt,
+                title_override,
+            };
+
+            let (result, started_run_id, summary) = blocking(move || {
+                let res = crate::remote::thread_transfer::import_portable_thread_bundle(bundle, opts)
+                    .map_err(RpcError::invalid_params)?;
+                let mut started_run_id: Option<String> = None;
+                if let Some(ref prompt) = effective_kickoff {
+                    if crate::estop::is_estop_active() {
+                        return Err(RpcError::new(
+                            "estop_active",
+                            "Global ESTOP is active on this node; kickoff turn cannot start.",
+                        ));
+                    }
+                    let profile_id = {
+                        let items = crate::persist::threads()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        items
+                            .iter()
+                            .find(|t| {
+                                t.get("id").and_then(Value::as_str) == Some(res.thread_id.as_str())
+                            })
+                            .and_then(|t| t.get("profileId").and_then(Value::as_str))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    };
+                    let turn_res = crate::chat::start_turn(
+                        &res.thread_id,
+                        profile_id.as_deref(),
+                        prompt,
+                        Vec::new(),
+                        None,
+                    );
+                    if let Some(err) = turn_res.get("error").and_then(Value::as_str) {
+                        return Err(RpcError::internal(err));
+                    }
+                    started_run_id = turn_res
+                        .get("runId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                let summary = crate::remote::events::thread_summary_snapshot(&res.thread_id);
+                Ok((res, started_run_id, summary))
+            })
+            .await??;
+
+            if let Some(s) = summary {
+                ctx.events.publish_thread_summary_updated(&result.thread_id, s);
+            }
+            let mut out =
+                serde_json::to_value(&result).map_err(|e| RpcError::internal(e.to_string()))?;
+            out["ok"] = json!(true);
+            if let Some(run_id) = started_run_id {
+                out["startedRunId"] = json!(run_id);
+            }
+            Ok(out)
         }
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
     }
@@ -2129,6 +2677,60 @@ fn inspect_local_subagent_thread_state(tid: &str) -> (bool, String, String) {
     (true, normalized.to_string(), text)
 }
 
+fn build_thread_usage_receipt(thread_id: &str) -> Option<Value> {
+    let thread = {
+        let items = crate::persist::threads()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        items
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+            .cloned()
+    }
+    .or_else(|| crate::persist::find_thread_direct(thread_id))?;
+    crate::remote::receipts::build_usage_receipt_json(&thread, None)
+}
+
+fn aggregate_usage_receipts(receipts: &[&Value], primary_tid: &str) -> Option<Value> {
+    if receipts.is_empty() {
+        return None;
+    }
+    if receipts.len() == 1 {
+        return Some(receipts[0].clone());
+    }
+    let mut input_tokens = 0_u64;
+    let mut output_tokens = 0_u64;
+    let mut total_tokens = 0_u64;
+    let mut cost_usd = 0.0_f64;
+    let mut wall_ms = 0_u64;
+    for rcpt in receipts {
+        input_tokens = input_tokens
+            .saturating_add(rcpt.get("inputTokens").and_then(Value::as_u64).unwrap_or(0));
+        output_tokens = output_tokens
+            .saturating_add(rcpt.get("outputTokens").and_then(Value::as_u64).unwrap_or(0));
+        total_tokens = total_tokens
+            .saturating_add(rcpt.get("totalTokens").and_then(Value::as_u64).unwrap_or(0));
+        cost_usd += rcpt.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0);
+        wall_ms = wall_ms.saturating_add(rcpt.get("wallMs").and_then(Value::as_u64).unwrap_or(0));
+    }
+    if total_tokens == 0 {
+        total_tokens = input_tokens.saturating_add(output_tokens);
+    }
+    let first = receipts[0];
+    Some(json!({
+        "nodeId": first.get("nodeId").cloned().unwrap_or(Value::Null),
+        "threadId": primary_tid,
+        "runId": first.get("runId").cloned().unwrap_or(Value::Null),
+        "provider": first.get("provider").cloned().unwrap_or(Value::Null),
+        "model": first.get("model").cloned().unwrap_or(Value::Null),
+        "inputTokens": input_tokens,
+        "outputTokens": output_tokens,
+        "totalTokens": total_tokens,
+        "costUsd": cost_usd,
+        "wallMs": wall_ms,
+    }))
+}
+
 async fn wait_for_local_subagent_threads(
     thread_ids: &[String],
     timeout_ms: u64,
@@ -2144,41 +2746,50 @@ async fn wait_for_local_subagent_threads(
                 .into_iter()
                 .map(|tid| {
                     let (settled, state, text) = inspect_local_subagent_thread_state(&tid);
-                    (tid, settled, state, text)
+                    let receipt = build_thread_usage_receipt(&tid);
+                    (tid, settled, state, text, receipt)
                 })
                 .collect::<Vec<_>>()
         })
         .await?;
 
-        let all_settled = states.iter().all(|(_, settled, _, _)| *settled);
+        let all_settled = states.iter().all(|(_, settled, _, _, _)| *settled);
         let timed_out = !all_settled && tokio::time::Instant::now() >= deadline;
         if all_settled || timed_out {
             let results: Vec<Value> = states
                 .iter()
-                .map(|(tid, settled, state, text)| {
-                    json!({
+                .map(|(tid, settled, state, text, receipt)| {
+                    let mut entry = json!({
                         "threadId": tid,
                         "settled": settled,
                         "state": state,
                         "text": text,
-                    })
+                    });
+                    if let Some(rcpt) = receipt {
+                        entry["receipt"] = rcpt.clone();
+                    }
+                    entry
                 })
                 .collect();
-            let first_tid = states.first().map(|(t, _, _, _)| t.as_str()).unwrap_or("");
+            let first_tid = states.first().map(|(t, _, _, _, _)| t.as_str()).unwrap_or("");
             let first_state = states
                 .first()
-                .map(|(_, _, s, _)| s.as_str())
+                .map(|(_, _, s, _, _)| s.as_str())
                 .unwrap_or("unknown");
             let combined_text = if states.len() == 1 {
                 states[0].3.clone()
             } else {
                 states
                     .iter()
-                    .map(|(tid, _, state, text)| format!("[thread:{tid} | {state}]\n{text}"))
+                    .map(|(tid, _, state, text, _)| format!("[thread:{tid} | {state}]\n{text}"))
                     .collect::<Vec<_>>()
                     .join("\n\n")
             };
-            return Ok(json!({
+            let item_receipts: Vec<&Value> = states
+                .iter()
+                .filter_map(|(_, _, _, _, r)| r.as_ref())
+                .collect();
+            let mut out = json!({
                 "ok": true,
                 "settled": all_settled,
                 "timedOut": timed_out,
@@ -2186,7 +2797,11 @@ async fn wait_for_local_subagent_threads(
                 "state": first_state,
                 "text": combined_text,
                 "results": results,
-            }));
+            });
+            if let Some(top_receipt) = aggregate_usage_receipts(&item_receipts, first_tid) {
+                out["receipt"] = top_receipt;
+            }
+            return Ok(out);
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
@@ -2330,7 +2945,7 @@ async fn handle_subagent_run(params: Value) -> Result<Value, RpcError> {
 
     if wait && !thread_ids.is_empty() {
         let wait_res = wait_for_local_subagent_threads(&thread_ids, timeout_ms).await?;
-        return Ok(json!({
+        let mut out = json!({
             "ok": true,
             "status": if wait_res["settled"].as_bool().unwrap_or(false) { "settled" } else { "timed_out" },
             "threadId": primary_tid,
@@ -2341,10 +2956,21 @@ async fn handle_subagent_run(params: Value) -> Result<Value, RpcError> {
             "timedOut": wait_res["timedOut"],
             "text": wait_res["text"],
             "results": wait_res["results"],
-        }));
+        });
+        if let Some(rcpt) = wait_res.get("receipt").cloned() {
+            out["receipt"] = rcpt;
+        }
+        return Ok(out);
     }
 
-    Ok(json!({
+    let primary_tid_c = primary_tid.clone();
+    let usage_receipt = if primary_tid_c.is_empty() {
+        None
+    } else {
+        blocking(move || build_thread_usage_receipt(&primary_tid_c)).await?
+    };
+
+    let mut out = json!({
         "ok": true,
         "status": "submitted",
         "threadId": primary_tid,
@@ -2354,7 +2980,11 @@ async fn handle_subagent_run(params: Value) -> Result<Value, RpcError> {
         "settled": false,
         "timedOut": false,
         "text": receipt.text.unwrap_or_default(),
-    }))
+    });
+    if let Some(rcpt) = usage_receipt {
+        out["receipt"] = rcpt;
+    }
+    Ok(out)
 }
 
 async fn handle_subagent_wait(params: Value) -> Result<Value, RpcError> {
@@ -2854,6 +3484,74 @@ async fn handle_remote_nodes_rpc(method: &str, params: Value) -> Result<Value, R
             crate::remote::client::remote_node_pair_handoff(node_id)
                 .await
                 .map_err(|e| RpcError::new("remote_node_pair_handoff_error", e))
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
+    }
+}
+
+async fn handle_events_receipts_budgets(
+    ctx: &RpcContext,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    match method {
+        "events.replay" => {
+            let after_seq = params
+                .get("afterSeq")
+                .or_else(|| params.get("after_seq"))
+                .and_then(Value::as_u64)
+                .ok_or_else(|| RpcError::invalid_params("afterSeq is required."))?;
+            let thread_id = opt_str(&params, "threadId").or_else(|| opt_str(&params, "thread_id"));
+            let limit = match params.get("limit") {
+                None | Some(Value::Null) => 200usize,
+                Some(v) => v
+                    .as_u64()
+                    .ok_or_else(|| RpcError::invalid_params("limit must be a non-negative integer."))?
+                    as usize,
+            };
+            let page = ctx
+                .events
+                .replay_since(after_seq, thread_id.as_deref(), limit);
+            serde_json::to_value(page).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        "receipts.summary" => {
+            let since_unix_ms = match params
+                .get("sinceUnixMs")
+                .or_else(|| params.get("since_unix_ms"))
+            {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_i64().ok_or_else(|| {
+                    RpcError::invalid_params("sinceUnixMs must be an integer.")
+                })?),
+            };
+            let node_id = opt_str(&params, "nodeId").or_else(|| opt_str(&params, "node_id"));
+            let limit = match params.get("limit") {
+                None | Some(Value::Null) => 50usize,
+                Some(v) => (v.as_u64().ok_or_else(|| {
+                    RpcError::invalid_params("limit must be a non-negative integer.")
+                })? as usize)
+                    .min(500),
+            };
+            blocking(move || {
+                let ledger = crate::remote::receipts::shared_receipt_ledger();
+                let summaries = ledger.summarize_by_node(since_unix_ms);
+                let recent = ledger.list_recent(node_id.as_deref(), limit);
+                json!({
+                    "summaries": summaries,
+                    "recent": recent,
+                })
+            })
+            .await
+        }
+        "budgets.status" => {
+            blocking(|| {
+                let scopes = crate::remote::budgets::shared_budget_store().snapshot_all();
+                json!({ "scopes": scopes })
+            })
+            .await
         }
         _ => Err(RpcError::new(
             "method_not_found",

@@ -6,7 +6,7 @@
 export const OPEN_REMOTE_WORKSPACE_EVENT = 'kite:open-remote-workspace';
 export const CLOSE_REMOTE_WORKSPACE_EVENT = 'kite:close-remote-workspace';
 
-export type RemoteWorkspaceTab = 'overview' | 'thread' | 'approvals' | 'changes';
+export type RemoteWorkspaceTab = 'overview' | 'thread' | 'approvals' | 'changes' | 'terminal';
 
 export interface OpenRemoteWorkspaceDetail {
   nodeId: string;

@@ -1,23 +1,29 @@
 pub mod auth;
+pub mod budgets;
 pub mod client;
 pub mod config_sync;
 pub mod events;
 pub mod file_preview;
 pub mod gallery_sync;
+pub mod host_profile;
 pub mod mobile_update;
 pub mod preview_proxy;
+pub mod receipts;
 pub mod rpc;
 pub mod server;
 pub mod tailscale;
 pub mod terminal;
+pub mod thread_transfer;
 pub mod voice;
 #[cfg(test)]
 pub mod tests;
 
 pub use client::{
-    remote_node_add, remote_node_bootstrap, remote_node_connect, remote_node_disconnect,
-    remote_node_git_fetch, remote_node_git_pull, remote_node_list, remote_node_pair,
-    remote_node_remove, remote_node_rpc, remote_node_set_auto_connect, remote_node_sync_config,
+    remote_node_add, remote_node_bootstrap, remote_node_clone_workspace, remote_node_connect,
+    remote_node_disconnect, remote_node_git_fetch, remote_node_git_pull, remote_node_list,
+    remote_node_list_previews, remote_node_pair, remote_node_pull_back_thread,
+    remote_node_receipts_summary, remote_node_remove, remote_node_rename_thread, remote_node_rpc,
+    remote_node_set_auto_connect, remote_node_sync_config, remote_node_transfer_thread,
     remote_node_update, shutdown_remote_node_sessions, start_auto_connect_remote_nodes,
 };
 

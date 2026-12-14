@@ -77,20 +77,64 @@ export const BrowserServersPopover: React.FC<BrowserServersPopoverProps> = ({
         </p>
       ) : (
         <ul className="browser-servers-popover__list">
-          {servers.map((srv) => (
-            <li key={srv.url}>
-              <button
-                type="button"
-                className="browser-servers-popover__item"
-                onClick={() => onSelect(srv.url)}
-              >
-                <span className="browser-servers-popover__url">{srv.url}</span>
-                <span className="browser-servers-popover__meta">
-                  {srv.titleHint || srv.frameworkHint || t('browserLocalServerFallback')} · :{srv.port}
-                </span>
-              </button>
-            </li>
-          ))}
+          {servers.map((srv) => {
+            const nodeLabel = srv.nodeName?.trim() || srv.nodeId?.trim() || null;
+            const branchLabel = srv.branch?.trim() || null;
+            const routeLabel =
+              srv.routeName?.trim() && srv.routeName.trim() !== branchLabel
+                ? srv.routeName.trim()
+                : null;
+            const targetUrl = srv.proxyUrl || srv.url;
+            const serverTitle =
+              srv.titleHint ||
+              srv.frameworkHint ||
+              nodeLabel ||
+              t('browserLocalServerFallback');
+            return (
+              <li key={`${srv.nodeId ?? 'local'}:${srv.port}:${srv.routeName ?? srv.url}`}>
+                <button
+                  type="button"
+                  className="browser-servers-popover__item"
+                  onClick={() => onSelect(targetUrl)}
+                >
+                  <span className="browser-servers-popover__primary">
+                    <span className="browser-servers-popover__url">{srv.url}</span>
+                    {(nodeLabel || branchLabel || routeLabel) && (
+                      <span className="browser-servers-popover__badges">
+                        {nodeLabel && (
+                          <span
+                            className="browser-servers-popover__chip browser-servers-popover__chip--node"
+                            data-testid="browser-server-node-badge"
+                          >
+                            {nodeLabel}
+                          </span>
+                        )}
+                        {branchLabel && (
+                          <span
+                            className="browser-servers-popover__chip browser-servers-popover__chip--branch"
+                            data-testid="browser-server-branch-badge"
+                          >
+                            {branchLabel}
+                          </span>
+                        )}
+                        {routeLabel && (
+                          <span
+                            className="browser-servers-popover__chip browser-servers-popover__chip--route"
+                            data-testid="browser-server-route-badge"
+                          >
+                            {routeLabel}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                  <span className="browser-servers-popover__meta">
+                    {serverTitle} · :{srv.port}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

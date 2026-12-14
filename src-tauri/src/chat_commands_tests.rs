@@ -683,6 +683,7 @@ fn create_agent_chat_preserves_workspace_id_and_overrides() {
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
     struct AgentCleanup(String);
@@ -1434,6 +1435,7 @@ fn create_agent_chat_inherits_primary_place_workspace_when_omitted_and_respects_
             place_display_names: vec![ws_primary_dir.to_string_lossy().to_string()],
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
 
     let inherited = threads_cmd::create_agent_chat(Some(json!({

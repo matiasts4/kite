@@ -183,12 +183,27 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
     "locale": "en",
     "hostName": "string",
     "appVersion": "string",
+    "hostProfile": {
+      "os": "windows | linux | macos | unknown",
+      "arch": "x86_64 | aarch64",
+      "defaultShell": "powershell | bash | zsh",
+      "guiCapable": true,
+      "toolchains": ["git", "cargo", "node"],
+      "providers": ["antigravity", "codex", "claude"],
+      "mcpServers": ["context7", "engram"],
+      "hostName": "string",
+      "appVersion": "string",
+      "detectedAtUnixMs": 1791770226543
+    },
+    "latestEventSeq": 42,
     "candidateUrls": ["http://192.168.1.42:17420", "https://desktop.tailnet.ts.net"],
     "workspaces": [Workspace],
     "agents": [AgentProfile],
     "providerModels": { "<providerId>": [ProviderModelOption] },
     "liveRuns": [LiveChatRun],
     "pendingApprovals": [{ "threadId": "string", "title": "string", "profileId": "string|null", "approval": {} }],
+    "protocolVersion": 3,
+    "capabilities": ["v2", "v3", "argosChief", "remoteNodes", "appearanceSync", "marketplace", "actionLedgerUndo", "hostProfile", "crossOsPorting", "eventReplay"],
     "voiceCapabilities": {
       "cloudSttConfigured": true,
       "offlineSttReady": false,
@@ -210,6 +225,8 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`workspace.branches`** `{ "workspaceId": string }` -> `{ "current": string | null, "branches": string[] }`
 - **`workspace.changes`** `{ "workspaceId": string }` -> `WorkspaceChanges`
 - **`workspace.file_diff`** `{ "workspaceId": string, "path": string, "untracked"?: boolean }` -> `WorkspaceFileDiff`
+- **`workspace.git_checkout_branch`** `{ "workspaceId": string, "branch": string, "createIfMissing"?: boolean, "createWorktree"?: boolean }` (`steer` scope) -> Validates `branch`, rejects dirty working trees unless `createWorktree: true` (in which case it provisions an isolated `.kite/worktrees/port-*` worktree), and returns `{ "ok": true, "workspaceId": string, "branch": string, "worktreeCreated": boolean, ... }`.
+- **`workspace.git_clone`** `{ "gitUrl": string, "directoryName"?: string, "branch"?: string }` (`steer` scope) -> Strictly validates `gitUrl` (`https://`, `ssh://`, or `git@`; rejects `file://`, whitespace, control chars, leading `-`, `..`) and `directoryName` (`[A-Za-z0-9._-]+`), clones into `<parent_of_first_workspace_or_home>/kite-workspaces/<dir>` using the node's own Git credentials, registers the cloned repository in `persist`, and returns `{ "ok": true, "workspace": Workspace, "gitRemoteUrl": string | null, "gitBranch": string | null }`.
 
 ### Providers & Models
 - **`provider.models`** `{ "provider": string, "forceRefresh"?: boolean, "connectionId"?: string }` -> `{ "provider": string, "models": [ProviderModelOption], "cached": boolean, "catalogState": "ready" | "missing-binary" | "signed-out" }`
@@ -218,7 +235,10 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`thread.list`** `{ "workspaceId"?: string, "agentId"?: string, "allAgents"?: boolean, "includeArchived"?: boolean }` -> `{ "summaries": [ThreadSummary], "liveRuns": [LiveChatRun] }`
   - When `allAgents: true` (and `agentId` is omitted), returns all agent profile threads and their live runs in a single RPC call without N+1 per-agent fan-out.
   - Each `ThreadSummary` includes `revision` (`string | number | null`), `itemCount` (`number`), and `changedFilesSummary` (`SubagentChangedFilesSummary | null`, aggregated across `items` and `subagentRuns`) so remote clients can detect transcript changes and review diffs without reloading full payloads.
-- **`thread.load`** `{ "threadId": string, "agentId"?: string, "subscribe"?: boolean, "knownRevision"?: string | number, "tailItems"?: number, "includeSubagentFiles"?: boolean }` -> Full projected `ExtendedChatThread` JSON (with additive `"truncated": boolean` and `"totalItems": number`), OR `{ "notModified": true, "threadId": string, "revision": string | number }` when `knownRevision` matches the thread's current revision (auto-subscribes caller to live updates if active or when `subscribe: true` in both cases). When `tailItems > 0` and `totalItems > tailItems`, `items` is sliced to the last `tailItems` entries and `"truncated": true`. When `includeSubagentFiles: false`, per-file arrays inside `subagentRuns[*].changedFilesSummary.files` are stripped while keeping counts.
+- **`thread.load`** `{ "threadId": string, "agentId"?: string, "subscribe"?: boolean, "knownRevision"?: string | number, "tailItems"?: number, "includeSubagentFiles"?: boolean }` -> Full projected `ExtendedChatThread` JSON (with additive `"truncated": boolean`, `"totalItems": number`, and `"receipt"?: UsageReceipt` when usage metrics are present), OR `{ "notModified": true, "threadId": string, "revision": string | number }` when `knownRevision` matches the thread's current revision (auto-subscribes caller to live updates if active or when `subscribe: true` in both cases). When `tailItems > 0` and `totalItems > tailItems`, `items` is sliced to the last `tailItems` entries and `"truncated": true`. When `includeSubagentFiles: false`, per-file arrays inside `subagentRuns[*].changedFilesSummary.files` are stripped while keeping counts.
+- **`thread.rename`** `{ "threadId": string, "title": string }` (`steer` scope) -> Validates non-empty title without control characters (`<= 200` chars), persists title update, refreshes `thread_index`, publishes `thread.summary_updated`, and returns `{ "ok": true, "threadId": string, "title": string }`.
+- **`thread.export_portable`** `{ "threadId": string, "includeDirty"?: boolean }` (`steer` scope) -> Exports a secret/path-scrubbed `PortableThreadBundle` (schema v2) including `sourceHost` (`HostProfile`), git metadata, and optional bounded `dirtyPatch`; returns `{ "ok": true, "bundle": PortableThreadBundle }`.
+- **`thread.import_portable`** `{ "bundle": PortableThreadBundle, "workspaceId": string, "targetThreadId"?: string, "sourceNodeId"?: string, "createWorktree"?: boolean, "worktreeBranch"?: string, "applyDirtyPatch"?: boolean, "portMode"?: "auto" | "raw", "kickoffPrompt"?: string, "titleOverride"?: string, "autoKickoff"?: boolean }` (`steer` scope) -> Imports a `PortableThreadBundle`, optionally provisions an isolated port worktree (`createWorktree` defaults to `true`) and applies `dirtyPatch` (`applyDirtyPatch` defaults to `true`), computes a cross-OS `PortCompatibilityReport` (`portMode` defaults to `"auto"`), persists `remoteTransfer` provenance, publishes `thread.summary_updated`, optionally starts a turn when `kickoffPrompt` is non-empty or `autoKickoff: true` in `"auto"` mode, and returns `ImportPortableThreadResult` + `"ok": true` + optional `"startedRunId"`.
 - **`thread.mark_read`** `{ "threadId": string }` -> `{ "ok": true, "threadId": string, "unread": false, "changed": boolean, "summary": ThreadSummary | null }` (marks thread & matching notifications read and emits `thread.summary_updated`)
 - **`thread.create`** `{ "kind": "general" | "agent", "workspaceId"?: string, "provider"?: string, "agentId"?: string, "model"?: string, "mode"?: string, "plan"?: boolean }` -> Created `ExtendedChatThread` JSON
 - **`thread.send`** `{ "threadId": string, "prompt"?: string, "attachments"?: StagedAttachmentPayload[], "attachmentIds"?: string[], "agentId"?: string, "provider"?: string, "model"?: string, "mode"?: string, "plan"?: boolean, "clientMessageId"?: string }` -> Starts turn via `start_chat_turn` / `start_agent_chat_turn`, auto-subscribes caller to `threadId`, returns `{ "schemaVersion": 1, "runId": string, "thread": ExtendedChatThread, "clientMessageId"?: string }`. `prompt` may be empty (`""`) when `attachments` or `attachmentIds` is non-empty; staged attachments appear on the resulting user `ChatItem.attachments`.
@@ -249,6 +269,8 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`campaign.slice.accept`** `{ "sliceId": string }` -> `{ "slice": CampaignSlice }`
 - **`campaign.slice.reject`** `{ "sliceId": string, "reason"?: string }` -> `{ "slice": CampaignSlice }`
 - **`subagent.list`** `{ "threadId"?: string, "workspaceId"?: string, "limit"?: number }` -> `{ "runs": [...] }` (or `{ "detail": ... }` when `threadId` + `subagentId` provided, or filtered list by `threadId`)
+- **`subagent.run`** `{ "workspaceId": string, "task"?: string, "tasks"?: string[], "n"?: number, "role"?: string, "provider"?: string, "model"?: string, "effort"?: string, "workspace"?: "inherit" | "share" | "branch", "overrideStack"?: boolean, "parentThreadId"?: string, "wait"?: boolean, "timeoutMs"?: number }` (`steer` scope) -> Dispatches local subagent thread(s) on this node and returns `{ "ok": true, "status": "submitted" | "settled" | "timed_out", "threadId": string, "address": string, "addresses": string[], "workspaceId": string, "settled": boolean, "timedOut": boolean, "text": string, "results"?: [...], "receipt"?: UsageReceipt }`.
+- **`subagent.wait`** `{ "threadId"?: string, "threadIds"?: string[], "timeoutMs"?: number }` (`observe` scope) -> Waits up to `timeoutMs` for subagent thread(s) to settle and returns `{ "ok": true, "settled": boolean, "timedOut": boolean, "threadId": string, "state": string, "text": string, "results": [{ "threadId", "settled", "state", "text", "receipt"?: UsageReceipt }], "receipt"?: UsageReceipt }`.
 - **`subagent.send`** `{ "threadId": string, "subagentId"?: string, "message": string }` -> `{ "ok": boolean, "run"?: object, "error"?: string }`
 - **`subagent.stop`** `{ "threadId": string, "subagentId"?: string }` -> `{ "ok": boolean, "run"?: object, "error"?: string }`
 - **`swarm.state`** `{ "threadId": string }` -> `SwarmState` JSON
@@ -338,6 +360,11 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
   - Validates `schemaVersion == 1` and `mode` in `"merge" | "replace"` (defaults to `"merge"`, `dryRun: false`).
   - Defensively scrubs incoming snapshots before persistence, preserves existing local `authorizedRoots` / local workspace paths when updating an existing agent ID, forces newly imported campaigns to `"paused"` so they never auto-fire unexpectedly on the target node, and supports non-mutating `dryRun: true` previews.
 
+### Event Replay, Receipts & Budgets
+- **`events.replay`** `{ "afterSeq": number, "threadId"?: string, "limit"?: number }` (`observe` scope) -> Replays buffered/persisted push events strictly after `afterSeq` (clamped `limit` `1..500`, default `200`, optional `threadId` filter including global events), returning `EventReplayPage`: `{ "events": [EventFrame], "latestSeq": number, "oldestAvailableSeq": number | null, "resyncRequired": boolean, "truncated": boolean }`.
+- **`receipts.summary`** `{ "sinceUnixMs"?: number, "nodeId"?: string, "limit"?: number }` (`observe` scope) -> Returns `{ "summaries": [NodeReceiptSummary], "recent": [RemoteExecutionReceipt] }` from the shared remote execution receipt ledger (`limit` default `50`, capped at `500`).
+- **`budgets.status`** `{}` (`observe` scope) -> Returns `{ "scopes": [BudgetScopeState] }` from the shared unattended budget and circuit-breaker guard store.
+
 ---
 
 ## 5. Push Events (`Host -> Client`)
@@ -404,3 +431,17 @@ The `kite-remote/v3` extension set (`odd/tasks/kite-remote-v3-mobile-sync-and-ga
 | **Remote Nodes (VPS) Discovery & Config Sync** | `remote_nodes.list` `{}`, `remote_nodes.sync_config` `{ nodeId, direction?: "push" \| "pull" \| "merge", dryRun?: boolean }` | Strictly redacts all node device tokens (`hasToken: boolean` only). |
 | **Bidirectional Appearance Sync** | `system.bootstrap.appearance`, `system.appearance.get`, `system.appearance.set` `{ appearanceMode?, darkThemeId?, lightThemeId?, wallpaperId?, translucentGlass?, pixelPreset?, pixelFxBudget? }` | Emits Desktop `remote:appearance-changed` and broadcasts `system.appearance_changed` `{ appearance, source: "desktop" \| "remote" }` without feedback loops. |
 | **On-Demand Marketplace (Characters + Wallpapers)** | `marketplace.characters.{catalog,install,uninstall}`, `marketplace.wallpapers.{catalog,install,uninstall}`; authenticated HTTP `GET \| HEAD /api/v1/marketplace/{wallpapers/preview,wallpapers/asset,characters/preview,characters/sprite}` | Reserved from `/__kite_preview__` reverse proxy. Enforces Bearer/`?token=` auth, canonical path containment, safe filename allowlists, magic-byte MIME verification (`image/png`, `image/jpeg`, `image/webp`), `nosniff`, and `Content-Security-Policy: default-src 'none'`. |
+
+---
+
+## 8. Host Targeting, Cross-OS Porting, Event Replay & Cost Extensions
+
+Additive capabilities advertised in `system.bootstrap.capabilities` (`"hostProfile"`, `"crossOsPorting"`, `"eventReplay"`):
+
+| Area | RPCs / Payload Fields | Behavior & Security Notes |
+| :--- | :--- | :--- |
+| **Host Capability Profile** | `system.bootstrap.hostProfile` | Reports `os` (`windows \| linux \| macos \| unknown`), `arch`, `defaultShell`, `guiCapable`, `toolchains`, `providers`, `mcpServers`, `hostName`, and `appVersion` without console popups or blocking network calls. |
+| **Git Workspace Checkout & Clone** | `workspace.git_checkout_branch`, `workspace.git_clone` | `git_checkout_branch` rejects dirty trees unless `createWorktree: true`. `git_clone` enforces `https://` / `ssh://` / `git@` allowlists, blocks `file://` / path traversal / flag injection, clones into `kite-workspaces/<dir>` using node credentials, and registers the workspace. |
+| **Cross-OS Thread Porting & Rename** | `thread.rename`, `thread.export_portable`, `thread.import_portable` | Scrubs secrets and machine-local paths (`providerSessionId: null`), transfers optional bounded `dirtyPatch`, computes `<host_port_manifest>` + `PortCompatibilityReport`, optionally creates an isolated worktree and kicks off a continuation turn, and emits `thread.summary_updated`. |
+| **Cursored Event Replay** | `system.bootstrap.latestEventSeq`, `events.replay` | Allows reconnecting clients to catch up from `afterSeq` without a full state resync unless `resyncRequired: true` signals cursor eviction. |
+| **Standardized Cost Receipts & Budgets** | `receipts.summary`, `budgets.status`, additive `receipt` on `thread.load`, `subagent.run`, `subagent.wait` | Attaches `{ nodeId, threadId, runId, provider, model, inputTokens, outputTokens, totalTokens, costUsd, wallMs }` when usage exists and exposes per-node summaries plus unattended budget/circuit-breaker scope snapshots. |

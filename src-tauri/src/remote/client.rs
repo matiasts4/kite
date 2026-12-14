@@ -3,7 +3,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -22,6 +22,24 @@ const EVENT_REFRESH_DEBOUNCE: Duration = Duration::from_secs(2);
 const RECONNECT_BACKOFF_SCHEDULE: [u64; 6] = [2, 4, 8, 15, 30, 60];
 
 const LIVE_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_OUTBOX_PER_NODE: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxItem {
+    pub id: String,
+    pub method: String,
+    pub params: Value,
+    pub client_message_id: String,
+    pub queued_at_unix_ms: i64,
+}
+
+pub fn is_idempotent_outbox_method(method: &str) -> bool {
+    matches!(
+        method,
+        "thread.send" | "thread.queue" | "thread.approve" | "thread.respond_input"
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +80,10 @@ pub struct RemoteNodeInfo {
     pub estop_active: bool,
     #[serde(default)]
     pub estop_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_profile: Option<crate::remote::host_profile::HostProfile>,
+    #[serde(default)]
+    pub pending_outbox_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +114,8 @@ pub struct RemoteNodeBootstrapResult {
     pub workspaces: Vec<Value>,
     pub agents: Vec<Value>,
     pub live_runs: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_profile: Option<crate::remote::host_profile::HostProfile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +156,8 @@ struct RemoteNodeRecord {
     pub estop_pending_reason: Option<String>,
     #[serde(default)]
     pub estop_pending_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_profile: Option<crate::remote::host_profile::HostProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -187,6 +213,8 @@ struct StoreInner {
 #[derive(Clone)]
 pub struct RemoteNodeStore {
     state: Arc<Mutex<StoreInner>>,
+    outbox: Arc<Mutex<HashMap<String, VecDeque<OutboxItem>>>>,
+    flushing_nodes: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -200,6 +228,10 @@ static DEFAULT_STORE: OnceLock<Arc<RemoteNodeStore>> = OnceLock::new();
 
 pub(crate) fn default_store() -> &'static Arc<RemoteNodeStore> {
     DEFAULT_STORE.get_or_init(|| Arc::new(RemoteNodeStore::new(RemoteNodeStore::default_path())))
+}
+
+pub fn shared_remote_node_store() -> &'static Arc<RemoteNodeStore> {
+    default_store()
 }
 
 pub fn notify_desktop_estop_activated(reason: Option<String>, activated_by: Option<String>) {
@@ -248,11 +280,27 @@ impl RemoteNodeStore {
                 active_session_tokens: HashMap::new(),
                 next_session_token: 0,
             })),
+            outbox: Arc::new(Mutex::new(HashMap::new())),
+            flushing_nodes: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
     fn lock_state(&self) -> MutexGuard<'_, StoreInner> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn outbox_count(&self, node_id: &str) -> usize {
+        let target = node_id.trim();
+        let guard = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(target).map_or(0, VecDeque::len)
+    }
+
+    fn outbox_counts_snapshot(&self) -> HashMap<String, usize> {
+        let guard = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .map(|(k, v)| (k.clone(), v.len()))
+            .collect()
     }
 
     fn emit_nodes_changed(&self) {
@@ -261,11 +309,15 @@ impl RemoteNodeStore {
     }
 
     pub fn list_nodes(&self) -> Vec<RemoteNodeInfo> {
+        let outbox_counts = self.outbox_counts_snapshot();
         let guard = self.lock_state();
         guard
             .nodes
             .iter()
-            .map(|rec| to_node_info(rec, guard.runtime.get(&rec.id)))
+            .map(|rec| {
+                let pending = outbox_counts.get(&rec.id).copied().unwrap_or(0);
+                to_node_info_with_outbox(rec, guard.runtime.get(&rec.id), pending)
+            })
             .collect()
     }
 
@@ -424,6 +476,7 @@ impl RemoteNodeStore {
             estop_pending: false,
             estop_pending_reason: None,
             estop_pending_by: None,
+            host_profile: None,
         };
 
         let info = self.insert_record(record)?;
@@ -549,6 +602,7 @@ impl RemoteNodeStore {
             estop_pending: false,
             estop_pending_reason: None,
             estop_pending_by: None,
+            host_profile: None,
         };
 
         let info = self.insert_record(record)?;
@@ -583,6 +637,7 @@ impl RemoteNodeStore {
                         outcome.host_name.clone(),
                         outcome.app_version.clone(),
                         outcome.protocol.clone(),
+                        outcome.host_profile.clone(),
                         outcome.latency_ms,
                         workspace_count,
                         agent_count,
@@ -615,6 +670,7 @@ impl RemoteNodeStore {
                     workspaces: outcome.workspaces,
                     agents: outcome.agents,
                     live_runs: outcome.live_runs,
+                    host_profile: outcome.host_profile,
                 })
             }
             Err(err) => {
@@ -636,6 +692,7 @@ impl RemoteNodeStore {
 
     pub fn disconnect_node(&self, node_id: String) -> Result<RemoteNodeInfo, String> {
         let target_id = validate_node_id(&node_id)?;
+        let pending_outbox = self.outbox_count(&target_id);
         let info = {
             let mut guard = self.lock_state();
             let idx = guard
@@ -655,7 +712,11 @@ impl RemoteNodeStore {
             guard
                 .runtime
                 .insert(target_id.clone(), RuntimeNodeState::default());
-            to_node_info(&guard.nodes[idx], guard.runtime.get(&target_id))
+            to_node_info_with_outbox(
+                &guard.nodes[idx],
+                guard.runtime.get(&target_id),
+                pending_outbox,
+            )
         };
         self.emit_nodes_changed();
         Ok(info)
@@ -663,6 +724,11 @@ impl RemoteNodeStore {
 
     pub fn remove_node(&self, node_id: String) -> Result<Vec<RemoteNodeInfo>, String> {
         let target_id = validate_node_id(&node_id)?;
+        {
+            let mut outbox_guard = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+            outbox_guard.remove(&target_id);
+        }
+        let outbox_counts = self.outbox_counts_snapshot();
         let nodes = {
             let mut guard = self.lock_state();
             let before = guard.nodes.len();
@@ -681,7 +747,10 @@ impl RemoteNodeStore {
             guard
                 .nodes
                 .iter()
-                .map(|rec| to_node_info(rec, guard.runtime.get(&rec.id)))
+                .map(|rec| {
+                    let pending = outbox_counts.get(&rec.id).copied().unwrap_or(0);
+                    to_node_info_with_outbox(rec, guard.runtime.get(&rec.id), pending)
+                })
                 .collect()
         };
         self.emit_nodes_changed();
@@ -694,6 +763,7 @@ impl RemoteNodeStore {
         auto_connect: bool,
     ) -> Result<RemoteNodeInfo, String> {
         let target_id = validate_node_id(&node_id)?;
+        let pending_outbox = self.outbox_count(&target_id);
         let info = {
             let mut guard = self.lock_state();
             let idx = guard
@@ -703,7 +773,11 @@ impl RemoteNodeStore {
                 .ok_or_else(|| format!("Remote node '{target_id}' not found."))?;
             guard.nodes[idx].auto_connect = auto_connect;
             save_nodes_snapshot(&guard.config_path, &guard.nodes)?;
-            to_node_info(&guard.nodes[idx], guard.runtime.get(&target_id))
+            to_node_info_with_outbox(
+                &guard.nodes[idx],
+                guard.runtime.get(&target_id),
+                pending_outbox,
+            )
         };
         self.emit_nodes_changed();
         Ok(info)
@@ -928,8 +1002,9 @@ impl RemoteNodeStore {
     }
 
     fn insert_record(&self, record: RemoteNodeRecord) -> Result<RemoteNodeInfo, String> {
-        let mut guard = self.lock_state();
         let node_id = record.id.clone();
+        let pending_outbox = self.outbox_count(&node_id);
+        let mut guard = self.lock_state();
         guard.nodes.push(record);
         if let Err(err) = save_nodes_snapshot(&guard.config_path, &guard.nodes) {
             guard.nodes.pop();
@@ -943,7 +1018,11 @@ impl RemoteNodeStore {
             .iter()
             .find(|n| n.id == node_id)
             .expect("just inserted remote node");
-        Ok(to_node_info(inserted, guard.runtime.get(&node_id)))
+        Ok(to_node_info_with_outbox(
+            inserted,
+            guard.runtime.get(&node_id),
+            pending_outbox,
+        ))
     }
 
     fn get_record(&self, node_id: &str) -> Result<RemoteNodeRecord, String> {
@@ -985,6 +1064,7 @@ impl RemoteNodeStore {
         host_name: Option<String>,
         app_version: Option<String>,
         protocol: Option<String>,
+        host_profile: Option<crate::remote::host_profile::HostProfile>,
         latency_ms: u64,
         workspace_count: usize,
         agent_count: usize,
@@ -998,6 +1078,7 @@ impl RemoteNodeStore {
         ),
         String,
     > {
+        let pending_outbox = self.outbox_count(node_id);
         let mut guard = self.lock_state();
         if guard.active_session_tokens.get(node_id) != Some(&connect_token) {
             return Err("Remote node connection was cancelled.".to_string());
@@ -1020,6 +1101,9 @@ impl RemoteNodeStore {
         }
         if let Some(proto) = protocol {
             guard.nodes[idx].protocol = Some(proto);
+        }
+        if let Some(hp) = host_profile {
+            guard.nodes[idx].host_profile = Some(hp);
         }
         let now_ms = u64::try_from(now_unix_ms()).unwrap_or(0);
         guard.nodes[idx].last_connected_at_unix_ms = Some(now_ms);
@@ -1053,7 +1137,11 @@ impl RemoteNodeStore {
         guard
             .active_session_tokens
             .insert(node_id.to_string(), connect_token);
-        let info = to_node_info(&guard.nodes[idx], guard.runtime.get(node_id));
+        let info = to_node_info_with_outbox(
+            &guard.nodes[idx],
+            guard.runtime.get(node_id),
+            pending_outbox,
+        );
         Ok((info, shutdown_rx, rpc_rx))
     }
 
@@ -1095,12 +1183,27 @@ impl RemoteNodeStore {
             return Err("Remote node has no stored device token.".to_string());
         }
 
-        let active_sender = {
+        let (active_sender, runtime_status) = {
             let guard = self.lock_state();
-            guard.active_rpc_senders.get(&target_id).cloned()
+            let sender = guard.active_rpc_senders.get(&target_id).cloned();
+            let status = guard
+                .runtime
+                .get(&target_id)
+                .map(|r| r.status.clone())
+                .unwrap_or_else(|| "disconnected".to_string());
+            (sender, status)
         };
 
-        if let Some(rpc_tx) = active_sender {
+        if matches!(runtime_status.as_str(), "connecting" | "reconnecting") {
+            if is_idempotent_outbox_method(trimmed_method) {
+                return self.enqueue_outbox_item(&target_id, trimmed_method, normalized_params);
+            }
+            if runtime_status == "reconnecting" {
+                return Err("Remote node is currently reconnecting.".to_string());
+            }
+        }
+
+        let result = if let Some(rpc_tx) = active_sender {
             let (reply_tx, reply_rx) = oneshot::channel();
             let cmd = PendingRpcCommand {
                 method: trimmed_method.to_string(),
@@ -1108,30 +1211,541 @@ impl RemoteNodeStore {
                 reply_tx,
             };
             match rpc_tx.send(cmd) {
-                Ok(()) => {
-                    return match tokio::time::timeout(timeout, reply_rx).await {
-                        Ok(Ok(res)) => res.map_err(|e| redact_secret(&e, &record.device_token)),
-                        Ok(Err(_)) => Err(
-                            "Remote node WebSocket disconnected before RPC completed.".to_string(),
-                        ),
-                        Err(_) => Err(format!(
-                            "Timed out waiting for remote RPC '{trimmed_method}'."
-                        )),
-                    };
-                }
+                Ok(()) => match tokio::time::timeout(timeout, reply_rx).await {
+                    Ok(Ok(res)) => res.map_err(|e| redact_secret(&e, &record.device_token)),
+                    Ok(Err(_)) => Err(
+                        "Remote node WebSocket disconnected before RPC completed.".to_string(),
+                    ),
+                    Err(_) => Err(format!(
+                        "Timed out waiting for remote RPC '{trimmed_method}'."
+                    )),
+                },
                 Err(mpsc::error::SendError(cmd)) => {
-                    return call_remote_ws_rpc_with_timeout(
-                        &record,
-                        &cmd.method,
-                        cmd.params,
-                        timeout,
-                    )
-                    .await;
+                    call_remote_ws_rpc_with_timeout(&record, &cmd.method, cmd.params, timeout).await
                 }
+            }
+        } else {
+            call_remote_ws_rpc_with_timeout(&record, trimmed_method, normalized_params, timeout)
+                .await
+        }?;
+
+        if matches!(
+            trimmed_method,
+            "subagent.run" | "subagent.wait" | "thread.load"
+        ) {
+            if let Some(receipt) =
+                crate::remote::receipts::extract_receipt_from_rpc_result(&target_id, &result)
+            {
+                crate::remote::receipts::shared_receipt_ledger().record(receipt);
             }
         }
 
-        call_remote_ws_rpc_with_timeout(&record, trimmed_method, normalized_params, timeout).await
+        Ok(result)
+    }
+
+    pub fn enqueue_outbox_item(
+        &self,
+        node_id: &str,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, String> {
+        let target_id = validate_node_id(node_id)?;
+        let trimmed_method = method.trim();
+        if !is_idempotent_outbox_method(trimmed_method) {
+            return Err(format!(
+                "RPC method '{trimmed_method}' is not eligible for offline outbox queueing."
+            ));
+        }
+        if params.is_null() {
+            params = json!({});
+        }
+        if !params.is_object() {
+            return Err("RPC params must be a JSON object.".to_string());
+        }
+
+        let existing_cmid = opt_json_str(&params, "clientMessageId")
+            .or_else(|| opt_json_str(&params, "client_message_id"));
+
+        let client_message_id = match existing_cmid {
+            Some(cmid) => cmid,
+            None => match trimmed_method {
+                "thread.send" | "thread.queue" => {
+                    let generated = format!("msg-{}", Uuid::new_v4());
+                    if let Some(obj) = params.as_object_mut() {
+                        obj.insert("clientMessageId".to_string(), json!(generated));
+                    }
+                    generated
+                }
+                _ => {
+                    let thread_id = opt_json_str(&params, "threadId")
+                        .or_else(|| opt_json_str(&params, "thread_id"))
+                        .unwrap_or_default();
+                    let request_id = opt_json_str(&params, "requestId")
+                        .or_else(|| opt_json_str(&params, "request_id"))
+                        .or_else(|| opt_json_str(&params, "approvalId"))
+                        .unwrap_or_default();
+                    if thread_id.is_empty() && request_id.is_empty() {
+                        format!("{trimmed_method}:{}", Uuid::new_v4())
+                    } else {
+                        format!("{trimmed_method}:{thread_id}:{request_id}")
+                    }
+                }
+            },
+        };
+
+        let response = {
+            let mut guard = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+            let queue = guard.entry(target_id).or_default();
+            if let Some(existing) = queue
+                .iter()
+                .find(|item| item.client_message_id == client_message_id)
+            {
+                return Ok(json!({
+                    "queued": true,
+                    "deduplicated": true,
+                    "outboxId": existing.id,
+                    "clientMessageId": existing.client_message_id,
+                    "queuedCount": queue.len(),
+                }));
+            }
+            if queue.len() >= MAX_OUTBOX_PER_NODE {
+                return Err(format!(
+                    "Offline outbox limit ({MAX_OUTBOX_PER_NODE}) reached for node."
+                ));
+            }
+            let outbox_id = format!("outbox-{}", Uuid::new_v4());
+            let item = OutboxItem {
+                id: outbox_id.clone(),
+                method: trimmed_method.to_string(),
+                params,
+                client_message_id: client_message_id.clone(),
+                queued_at_unix_ms: now_unix_ms(),
+            };
+            queue.push_back(item);
+            let queued_count = queue.len();
+            json!({
+                "queued": true,
+                "outboxId": outbox_id,
+                "clientMessageId": client_message_id,
+                "queuedCount": queued_count,
+            })
+        };
+
+        self.emit_nodes_changed();
+        Ok(response)
+    }
+
+    pub async fn flush_node_outbox(&self, node_id: &str) -> usize {
+        let Ok(target_id) = validate_node_id(node_id) else {
+            return 0;
+        };
+
+        {
+            let mut flushing = self.flushing_nodes.lock().unwrap_or_else(|e| e.into_inner());
+            if !flushing.insert(target_id.clone()) {
+                return 0;
+            }
+        }
+        struct FlushGuard {
+            set: Arc<Mutex<HashSet<String>>>,
+            node_id: String,
+        }
+        impl Drop for FlushGuard {
+            fn drop(&mut self) {
+                let mut guard = self.set.lock().unwrap_or_else(|e| e.into_inner());
+                guard.remove(&self.node_id);
+            }
+        }
+        let _flush_guard = FlushGuard {
+            set: Arc::clone(&self.flushing_nodes),
+            node_id: target_id.clone(),
+        };
+
+        let (active_sender, is_connected, token_secret) = {
+            let guard = self.lock_state();
+            let sender = guard.active_rpc_senders.get(&target_id).cloned();
+            let connected = guard
+                .runtime
+                .get(&target_id)
+                .is_some_and(|r| r.status == "connected");
+            let secret = guard
+                .nodes
+                .iter()
+                .find(|n| n.id == target_id)
+                .map(|n| n.device_token.clone())
+                .unwrap_or_default();
+            (sender, connected, secret)
+        };
+
+        let Some(rpc_tx) = active_sender.filter(|_| is_connected) else {
+            return 0;
+        };
+
+        let mut pending = {
+            let mut guard = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&target_id).unwrap_or_default()
+        };
+        if pending.is_empty() {
+            return 0;
+        }
+
+        let mut flushed_count: usize = 0;
+        while let Some(item) = pending.pop_front() {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            let cmd = PendingRpcCommand {
+                method: item.method.clone(),
+                params: item.params.clone(),
+                reply_tx,
+            };
+            let send_ok = rpc_tx.send(cmd).is_ok();
+            let outcome = if send_ok {
+                match tokio::time::timeout(LIVE_RPC_TIMEOUT, reply_rx).await {
+                    Ok(Ok(Ok(_))) => Ok(()),
+                    Ok(Ok(Err(err))) => {
+                        let redacted = redact_secret(&err, &token_secret);
+                        if is_transport_disconnect_error(&redacted) {
+                            Err(())
+                        } else {
+                            // Server accepted/processed frame and returned a deterministic RPC error;
+                            // do not loop-poison the outbox on non-transport errors.
+                            Ok(())
+                        }
+                    }
+                    Ok(Err(_)) | Err(_) => Err(()),
+                }
+            } else {
+                Err(())
+            };
+
+            if outcome.is_ok() {
+                flushed_count = flushed_count.saturating_add(1);
+            } else {
+                let mut guard = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+                let queue = guard.entry(target_id.clone()).or_default();
+                let newly_queued = std::mem::take(queue);
+                queue.push_back(item);
+                queue.extend(pending);
+                queue.extend(newly_queued);
+                while queue.len() > MAX_OUTBOX_PER_NODE {
+                    queue.pop_back();
+                }
+                break;
+            }
+        }
+
+        let remaining_count = self.outbox_count(&target_id);
+        let envelope = RemoteNodeEventEnvelope {
+            node_id: target_id.clone(),
+            event: "outbox.flushed".to_string(),
+            seq: None,
+            ts: u64::try_from(now_unix_ms()).ok(),
+            payload: json!({
+                "flushedCount": flushed_count,
+                "remainingCount": remaining_count,
+            }),
+        };
+        crate::host_events::emit_gui_event("remote:node-event", &envelope);
+        self.emit_nodes_changed();
+        flushed_count
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn transfer_thread_to_node(
+        &self,
+        node_id: String,
+        thread_id: String,
+        target_workspace_id: Option<String>,
+        include_dirty: Option<bool>,
+        worktree: Option<bool>,
+        port_mode: Option<String>,
+        kickoff_prompt: Option<String>,
+        title_override: Option<String>,
+    ) -> Result<Value, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let clean_thread_id = thread_id.trim().to_string();
+        if clean_thread_id.is_empty() {
+            return Err("threadId is required.".to_string());
+        }
+        let record = self.get_record(&target_id)?;
+        let node_name = record.name.clone();
+        let cached_target_os = record.host_profile.as_ref().map(|hp| hp.os.clone());
+
+        let effective_port_mode = match port_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => "auto".to_string(),
+            Some(m) if m.eq_ignore_ascii_case("auto") => "auto".to_string(),
+            Some(m) if m.eq_ignore_ascii_case("raw") => "raw".to_string(),
+            Some(other) => {
+                return Err(format!(
+                    "Unsupported portMode '{other}'. Expected 'auto' or 'raw'."
+                ));
+            }
+        };
+
+        let dirty_flag = include_dirty.unwrap_or(true);
+        let create_wt = worktree.unwrap_or(true);
+        let tid_for_export = clean_thread_id.clone();
+        let bundle = tokio::task::spawn_blocking(move || {
+            crate::remote::thread_transfer::export_portable_thread_bundle(
+                &tid_for_export,
+                dirty_flag,
+            )
+        })
+        .await
+        .map_err(|e| format!("Failed exporting portable thread bundle: {e}"))??;
+
+        let explicit_ws_id = target_workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let resolved_ws_id = match explicit_ws_id {
+            Some(ws_id) => ws_id,
+            None => {
+                let remote_url = bundle
+                    .git_remote_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Local workspace has no recognizable Git remote URL for cross-host matching. Select a target workspace or Clone on node."
+                            .to_string()
+                    })?;
+                let ws_list_val = self
+                    .call_node_rpc(target_id.clone(), "workspace.list".to_string(), None)
+                    .await?;
+                let candidates =
+                    crate::dispatch::execution_host::parse_workspace_candidates_from_rpc(
+                        &ws_list_val,
+                    );
+                let matched = crate::dispatch::execution_host::resolve_remote_workspace_match(
+                    remote_url,
+                    bundle.git_branch.as_deref(),
+                    &candidates,
+                )
+                .map_err(|e| e.to_string())?;
+                matched.workspace_id
+            }
+        };
+
+        let kickoff_clean = kickoff_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let title_clean = title_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let mut import_params = serde_json::Map::new();
+        import_params.insert(
+            "bundle".to_string(),
+            serde_json::to_value(&bundle)
+                .map_err(|e| format!("Failed serializing portable thread bundle: {e}"))?,
+        );
+        import_params.insert("workspaceId".to_string(), json!(resolved_ws_id));
+        import_params.insert("createWorktree".to_string(), json!(create_wt));
+        import_params.insert("applyDirtyPatch".to_string(), json!(dirty_flag));
+        import_params.insert("portMode".to_string(), json!(effective_port_mode));
+        import_params.insert("autoKickoff".to_string(), json!(kickoff_clean.is_some()));
+        if let Some(ref kp) = kickoff_clean {
+            import_params.insert("kickoffPrompt".to_string(), json!(kp));
+        }
+        if let Some(ref to) = title_clean {
+            import_params.insert("titleOverride".to_string(), json!(to));
+        }
+
+        let import_res = self
+            .call_node_rpc_with_timeout(
+                target_id.clone(),
+                "thread.import_portable".to_string(),
+                Some(Value::Object(import_params)),
+                Duration::from_secs(60),
+            )
+            .await?;
+
+        let remote_tid = opt_json_str(&import_res, "threadId").ok_or_else(|| {
+            "Remote node thread.import_portable response missing threadId.".to_string()
+        })?;
+        let worktree_branch = opt_json_str(&import_res, "worktreeBranch");
+        let dirty_patch_applied = import_res
+            .get("dirtyPatchApplied")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let port_report = import_res
+            .get("portReport")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let remote_target_os = port_report
+            .get("targetOs")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or(cached_target_os);
+
+        let tid_for_link = clean_thread_id.clone();
+        let link_obj = json!({
+            "targetNodeId": target_id,
+            "targetNodeName": node_name,
+            "targetThreadId": remote_tid,
+            "targetOs": remote_target_os,
+            "transferredAtUnixMs": now_unix_ms(),
+        });
+        tokio::task::spawn_blocking(move || {
+            crate::persist::hydrate_thread(&tid_for_link);
+            let updated = if let Ok(mut guard) = crate::persist::threads().lock() {
+                if let Some(t) = guard
+                    .iter_mut()
+                    .find(|t| t.get("id").and_then(Value::as_str) == Some(tid_for_link.as_str()))
+                {
+                    if let Some(obj) = t.as_object_mut() {
+                        obj.insert("remoteTransferLink".to_string(), link_obj);
+                        obj.insert("revision".to_string(), json!(crate::persist::next_revision()));
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if updated {
+                crate::persist::persist();
+            }
+        })
+        .await
+        .map_err(|e| format!("Failed recording local thread transfer link: {e}"))?;
+
+        Ok(json!({
+            "ok": true,
+            "sourceThreadId": clean_thread_id,
+            "nodeId": target_id,
+            "nodeName": node_name,
+            "remoteThreadId": remote_tid,
+            "address": format!("remote:{target_id}:thread:{remote_tid}"),
+            "workspaceId": resolved_ws_id,
+            "worktreeBranch": worktree_branch,
+            "dirtyPatchApplied": dirty_patch_applied,
+            "portReport": port_report,
+        }))
+    }
+
+    pub async fn pull_back_thread_from_node(
+        &self,
+        node_id: String,
+        remote_thread_id: String,
+        local_workspace_id: Option<String>,
+        include_dirty: Option<bool>,
+        create_worktree: Option<bool>,
+    ) -> Result<Value, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let clean_remote_tid = remote_thread_id.trim().to_string();
+        if clean_remote_tid.is_empty() {
+            return Err("remoteThreadId is required.".to_string());
+        }
+        let dirty_flag = include_dirty.unwrap_or(true);
+        let worktree_flag = create_worktree.unwrap_or(true);
+
+        let export_val = self
+            .call_node_rpc_with_timeout(
+                target_id.clone(),
+                "thread.export_portable".to_string(),
+                Some(json!({
+                    "threadId": clean_remote_tid,
+                    "includeDirty": dirty_flag,
+                })),
+                Duration::from_secs(60),
+            )
+            .await?;
+
+        let bundle_val = export_val
+            .get("bundle")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or(export_val);
+        let bundle: crate::remote::thread_transfer::PortableThreadBundle =
+            serde_json::from_value(bundle_val)
+                .map_err(|e| format!("Invalid portable thread bundle from remote node: {e}"))?;
+
+        let explicit_local_ws = local_workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let node_id_for_import = target_id.clone();
+
+        let import_res = tokio::task::spawn_blocking(move || {
+            let resolved_ws_id = match explicit_local_ws {
+                Some(ws_id) => ws_id,
+                None => {
+                    let remote_url = bundle
+                        .git_remote_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            "Remote thread bundle has no gitRemoteUrl; pass localWorkspaceId explicitly to pull back."
+                                .to_string()
+                        })?;
+                    let candidates: Vec<crate::dispatch::execution_host::RemoteWorkspaceCandidate> =
+                        crate::persist::list_workspaces_snapshot()
+                            .into_iter()
+                            .filter_map(|ws| {
+                                let dir_str = crate::persist::workspace_path(&ws.id)?;
+                                let dir = Path::new(&dir_str);
+                                if !dir.is_dir() {
+                                    return None;
+                                }
+                                Some(crate::dispatch::execution_host::RemoteWorkspaceCandidate {
+                                    id: ws.id,
+                                    name: ws.display_name,
+                                    git_remote_url: crate::dispatch::execution_host::read_local_git_remote_url(dir),
+                                    git_branch: crate::dispatch::execution_host::read_local_git_branch(dir),
+                                })
+                            })
+                            .collect();
+                    let matched = crate::dispatch::execution_host::resolve_remote_workspace_match(
+                        remote_url,
+                        bundle.git_branch.as_deref(),
+                        &candidates,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    matched.workspace_id
+                }
+            };
+
+            let opts = crate::remote::thread_transfer::ImportPortableThreadOptions {
+                workspace_id: resolved_ws_id,
+                target_thread_id: None,
+                source_node_id: Some(node_id_for_import),
+                create_worktree: worktree_flag,
+                worktree_branch: None,
+                apply_dirty_patch: dirty_flag,
+                port_mode: "auto".to_string(),
+                kickoff_prompt: None,
+                title_override: None,
+            };
+            crate::remote::thread_transfer::import_portable_thread_bundle(bundle, opts)
+        })
+        .await
+        .map_err(|e| format!("Failed importing pulled-back thread bundle: {e}"))??;
+
+        Ok(json!({
+            "ok": true,
+            "localThreadId": import_res.thread_id,
+            "workspaceId": import_res.workspace_id,
+            "worktreeBranch": import_res.worktree_branch,
+            "worktreePath": import_res.worktree_path,
+            "dirtyPatchApplied": import_res.dirty_patch_applied,
+            "portReport": import_res.port_report,
+        }))
     }
 
     fn mark_error(&self, node_id: &str, error_msg: &str) -> Result<(), String> {
@@ -1279,33 +1893,36 @@ impl RemoteNodeStore {
         }
     }
 
-    fn update_session_latency(&self, node_id: &str, session_token: u64, latency_ms: u64) {
-        let changed = {
+    fn update_session_latency(&self, node_id: &str, session_token: u64, latency_ms: u64) -> bool {
+        let (changed, became_connected) = {
             let mut guard = self.lock_state();
             if guard.active_session_tokens.get(node_id) != Some(&session_token) {
-                return;
+                return false;
             }
             if !guard.nodes.iter().any(|n| n.id == node_id) {
                 guard.active_sessions.remove(node_id);
                 guard.active_rpc_senders.remove(node_id);
                 guard.active_session_tokens.remove(node_id);
                 guard.runtime.remove(node_id);
-                return;
+                return false;
             }
             let entry = guard.runtime.entry(node_id.to_string()).or_default();
+            let became = entry.status != "connected";
             let was_same = entry.status == "connected"
                 && entry.latency_ms == Some(latency_ms)
                 && entry.last_error.is_none();
             entry.status = "connected".to_string();
             entry.latency_ms = Some(latency_ms);
             entry.last_error = None;
-            !was_same
+            (!was_same, became)
         };
         if changed {
             self.emit_nodes_changed();
         }
+        became_connected
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_session_bootstrap(
         &self,
         node_id: &str,
@@ -1313,18 +1930,19 @@ impl RemoteNodeStore {
         host_name: Option<String>,
         app_version: Option<String>,
         protocol: Option<String>,
+        host_profile: Option<crate::remote::host_profile::HostProfile>,
         workspace_count: usize,
         agent_count: usize,
         live_run_count: usize,
         pending_approval_count: usize,
-    ) {
-        let changed = {
+    ) -> bool {
+        let (changed, became_connected) = {
             let mut guard = self.lock_state();
             if guard.active_session_tokens.get(node_id) != Some(&session_token) {
-                return;
+                return false;
             }
             let Some(idx) = guard.nodes.iter().position(|n| n.id == node_id) else {
-                return;
+                return false;
             };
             let mut meta_changed = false;
             if let Some(hn) = host_name {
@@ -1345,6 +1963,12 @@ impl RemoteNodeStore {
                     meta_changed = true;
                 }
             }
+            if let Some(hp) = host_profile {
+                if guard.nodes[idx].host_profile.as_ref() != Some(&hp) {
+                    guard.nodes[idx].host_profile = Some(hp);
+                    meta_changed = true;
+                }
+            }
             if guard.nodes[idx].last_error.is_some() {
                 guard.nodes[idx].last_error = None;
                 meta_changed = true;
@@ -1353,6 +1977,7 @@ impl RemoteNodeStore {
                 let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
             }
             let entry = guard.runtime.entry(node_id.to_string()).or_default();
+            let became = entry.status != "connected";
             let prev = entry.clone();
             entry.status = "connected".to_string();
             entry.last_error = None;
@@ -1360,11 +1985,12 @@ impl RemoteNodeStore {
             entry.agent_count = Some(agent_count);
             entry.live_run_count = Some(live_run_count);
             entry.pending_approval_count = Some(pending_approval_count);
-            meta_changed || *entry != prev
+            (meta_changed || *entry != prev, became)
         };
         if changed {
             self.emit_nodes_changed();
         }
+        became_connected
     }
 
     async fn probe_and_bootstrap(
@@ -1464,6 +2090,7 @@ impl RemoteNodeStore {
             host_name: opt_json_str(result, "hostName"),
             app_version: opt_json_str(result, "appVersion"),
             protocol: opt_json_str(result, "protocol"),
+            host_profile: parse_host_profile(result),
             workspaces,
             agents,
             live_runs,
@@ -1478,13 +2105,39 @@ struct BootstrapOutcome {
     host_name: Option<String>,
     app_version: Option<String>,
     protocol: Option<String>,
+    host_profile: Option<crate::remote::host_profile::HostProfile>,
     workspaces: Vec<Value>,
     agents: Vec<Value>,
     live_runs: Vec<Value>,
     pending_approval_count: usize,
 }
 
+fn parse_host_profile(result: &Value) -> Option<crate::remote::host_profile::HostProfile> {
+    result
+        .get("hostProfile")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
+fn is_transport_disconnect_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("websocket")
+        || lower.contains("disconnected")
+        || lower.contains("reconnecting")
+        || lower.contains("timed out")
+        || lower.contains("connection closed")
+}
+
+#[cfg(test)]
 fn to_node_info(record: &RemoteNodeRecord, runtime: Option<&RuntimeNodeState>) -> RemoteNodeInfo {
+    to_node_info_with_outbox(record, runtime, 0)
+}
+
+fn to_node_info_with_outbox(
+    record: &RemoteNodeRecord,
+    runtime: Option<&RuntimeNodeState>,
+    pending_outbox_count: usize,
+) -> RemoteNodeInfo {
     let status = runtime
         .map(|r| r.status.clone())
         .filter(|s| !s.is_empty())
@@ -1521,6 +2174,8 @@ fn to_node_info(record: &RemoteNodeRecord, runtime: Option<&RuntimeNodeState>) -
         last_synced_at_unix_ms: record.last_synced_at_unix_ms,
         estop_active: runtime.is_some_and(|r| r.estop_active),
         estop_pending: record.estop_pending,
+        host_profile: record.host_profile.clone(),
+        pending_outbox_count,
     }
 }
 
@@ -1801,6 +2456,14 @@ async fn run_persistent_session(
             }
         }
 
+        if !needs_bootstrap_on_connect && store.outbox_count(&node_id) > 0 {
+            let store_c = store.clone();
+            let node_id_c = node_id.clone();
+            spawn_background(async move {
+                let _ = store_c.flush_node_outbox(&node_id_c).await;
+            });
+        }
+
         let mut disconnect_exit = false;
         loop {
             if *shutdown_rx.borrow() || !store.is_session_active(&node_id, session_token) {
@@ -1904,7 +2567,18 @@ async fn run_persistent_session(
                                     if let Some(started) = pending_pings.remove(id) {
                                         if ok {
                                             let latency_ms = started.elapsed().as_millis() as u64;
-                                            store.update_session_latency(&node_id, session_token, latency_ms);
+                                            let became_connected = store.update_session_latency(
+                                                &node_id,
+                                                session_token,
+                                                latency_ms,
+                                            );
+                                            if became_connected && store.outbox_count(&node_id) > 0 {
+                                                let store_c = store.clone();
+                                                let node_id_c = node_id.clone();
+                                                spawn_background(async move {
+                                                    let _ = store_c.flush_node_outbox(&node_id_c).await;
+                                                });
+                                            }
                                         }
                                     } else if bootstrap_in_flight.as_deref() == Some(id) {
                                         bootstrap_in_flight = None;
@@ -1930,17 +2604,28 @@ async fn run_persistent_session(
                                                     .and_then(Value::as_array)
                                                     .map(|a| a.len())
                                                     .unwrap_or(0);
-                                                store.apply_session_bootstrap(
+                                                let became_connected = store.apply_session_bootstrap(
                                                     &node_id,
                                                     session_token,
                                                     opt_json_str(result, "hostName"),
                                                     opt_json_str(result, "appVersion"),
                                                     opt_json_str(result, "protocol"),
+                                                    parse_host_profile(result),
                                                     workspace_count,
                                                     agent_count,
                                                     live_run_count,
                                                     pending_approval_count,
                                                 );
+                                                if became_connected
+                                                    && store.outbox_count(&node_id) > 0
+                                                {
+                                                    let store_c = store.clone();
+                                                    let node_id_c = node_id.clone();
+                                                    spawn_background(async move {
+                                                        let _ =
+                                                            store_c.flush_node_outbox(&node_id_c).await;
+                                                    });
+                                                }
                                             }
                                         }
                                         if refresh_queued_after_bootstrap && pending_refresh_at.is_none() {
@@ -2875,6 +3560,205 @@ pub async fn remote_node_pair_handoff(node_id: String) -> Result<Value, String> 
     default_store().pair_handoff(node_id).await
 }
 
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn remote_node_transfer_thread(
+    node_id: String,
+    thread_id: String,
+    target_workspace_id: Option<String>,
+    include_dirty: Option<bool>,
+    worktree: Option<bool>,
+    port_mode: Option<String>,
+    kickoff_prompt: Option<String>,
+    title_override: Option<String>,
+) -> Result<Value, String> {
+    default_store()
+        .transfer_thread_to_node(
+            node_id,
+            thread_id,
+            target_workspace_id,
+            include_dirty,
+            worktree,
+            port_mode,
+            kickoff_prompt,
+            title_override,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_pull_back_thread(
+    node_id: String,
+    remote_thread_id: String,
+    local_workspace_id: Option<String>,
+    include_dirty: Option<bool>,
+    create_worktree: Option<bool>,
+) -> Result<Value, String> {
+    default_store()
+        .pull_back_thread_from_node(
+            node_id,
+            remote_thread_id,
+            local_workspace_id,
+            include_dirty,
+            create_worktree,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_clone_workspace(
+    node_id: String,
+    git_url: String,
+    directory_name: Option<String>,
+    branch: Option<String>,
+) -> Result<Value, String> {
+    let trimmed_url = git_url.trim();
+    if trimmed_url.is_empty() {
+        return Err("gitUrl is required.".to_string());
+    }
+    let mut params = serde_json::Map::new();
+    params.insert("gitUrl".to_string(), json!(trimmed_url));
+    if let Some(dir_name) = directory_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        params.insert("directoryName".to_string(), json!(dir_name));
+    }
+    if let Some(br) = branch
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        params.insert("branch".to_string(), json!(br));
+    }
+    default_store()
+        .call_node_rpc_with_timeout(
+            node_id,
+            "workspace.git_clone".to_string(),
+            Some(Value::Object(params)),
+            Duration::from_secs(120),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_rename_thread(
+    node_id: String,
+    thread_id: String,
+    title: String,
+) -> Result<Value, String> {
+    let clean_tid = thread_id.trim();
+    if clean_tid.is_empty() {
+        return Err("threadId is required.".to_string());
+    }
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return Err("title is required.".to_string());
+    }
+    default_store()
+        .call_node_rpc(
+            node_id,
+            "thread.rename".to_string(),
+            Some(json!({
+                "threadId": clean_tid,
+                "title": clean_title,
+            })),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_receipts_summary(
+    node_id: Option<String>,
+    since_unix_ms: Option<i64>,
+) -> Result<Value, String> {
+    let filter_node = node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        let ledger = crate::remote::receipts::shared_receipt_ledger();
+        let mut nodes = ledger.summarize_by_node(since_unix_ms);
+        if let Some(ref nid) = filter_node {
+            nodes.retain(|s| &s.node_id == nid);
+        }
+        let recent = ledger.list_recent(filter_node.as_deref(), 50);
+        let total_cost_usd: f64 = nodes.iter().map(|n| n.cost_usd).sum();
+        let total_tokens: u64 = nodes.iter().map(|n| n.total_tokens).sum();
+        let total_runs: usize = nodes.iter().map(|n| n.run_count).sum();
+        json!({
+            "nodes": nodes,
+            "recent": recent,
+            "totalCostUsd": total_cost_usd,
+            "totalTokens": total_tokens,
+            "totalRuns": total_runs,
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed reading remote receipts summary: {e}"))
+}
+
+#[tauri::command]
+pub async fn remote_node_list_previews() -> Result<Value, String> {
+    let store = shared_remote_node_store();
+    let connected_nodes: Vec<RemoteNodeInfo> = store
+        .list_nodes()
+        .into_iter()
+        .filter(|n| n.status == "connected")
+        .collect();
+
+    let futures = connected_nodes.into_iter().map(|node| async move {
+        let res = store
+            .call_node_rpc_with_timeout(
+                node.id.clone(),
+                "preview.servers".to_string(),
+                None,
+                Duration::from_secs(5),
+            )
+            .await;
+        (node, res)
+    });
+
+    let results = futures_util::future::join_all(futures).await;
+    let mut entries: Vec<kite_browser_core::discovery::RemotePreviewEntry> = Vec::new();
+    for (node, res) in results {
+        let Ok(val) = res else {
+            continue;
+        };
+        let Some(servers) = val.get("servers").and_then(Value::as_array) else {
+            continue;
+        };
+        for srv in servers {
+            let Some(port) = srv
+                .get("port")
+                .and_then(Value::as_u64)
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p > 0)
+            else {
+                continue;
+            };
+            let proxy_path = opt_json_str(srv, "proxyPath").or_else(|| {
+                opt_json_str(srv, "proxyUrl").filter(|u| u.starts_with('/'))
+            });
+            entries.push(kite_browser_core::discovery::RemotePreviewEntry {
+                node_id: node.id.clone(),
+                node_name: node.name.clone(),
+                node_base_url: node.base_url.clone(),
+                port,
+                framework_hint: opt_json_str(srv, "frameworkHint"),
+                title_hint: opt_json_str(srv, "titleHint"),
+                branch: opt_json_str(srv, "branch"),
+                route_name: opt_json_str(srv, "routeName"),
+                proxy_path,
+            });
+        }
+    }
+
+    let servers =
+        kite_browser_core::discovery::merge_remote_node_previews(Vec::new(), &entries);
+    Ok(json!({ "servers": servers }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2917,6 +3801,8 @@ mod tests {
         session_release: Option<Arc<tokio::sync::Semaphore>>,
         rpc_hit: Option<Arc<tokio::sync::Semaphore>>,
         hold_thread_list: std::sync::atomic::AtomicBool,
+        force_close_ws: tokio::sync::Notify,
+        recorded_rpcs: Mutex<Vec<(String, Value)>>,
     }
 
     impl Default for MockServerState {
@@ -2931,6 +3817,8 @@ mod tests {
                 session_release: None,
                 rpc_hit: None,
                 hold_thread_list: std::sync::atomic::AtomicBool::new(false),
+                force_close_ws: tokio::sync::Notify::new(),
+                recorded_rpcs: Mutex::new(Vec::new()),
             }
         }
     }
@@ -3018,6 +3906,7 @@ mod tests {
             estop_pending: false,
             estop_pending_reason: None,
             estop_pending_by: None,
+            host_profile: None,
         };
         let info = to_node_info(&rec, None);
         assert!(info.has_token);
@@ -3187,6 +4076,10 @@ mod tests {
             let (mut tx, mut rx) = ws.split();
             loop {
                 tokio::select! {
+                    _ = state.force_close_ws.notified() => {
+                        let _ = tx.close().await;
+                        break;
+                    }
                     ev = event_rx.recv() => {
                         match ev {
                             Ok(push_ev) => {
@@ -3251,10 +4144,39 @@ mod tests {
                                                 "protocol": "kite-remote/v1",
                                                 "hostName": "MOCK-VPS",
                                                 "appVersion": "0.1.123",
+                                                "hostProfile": {
+                                                    "os": "linux",
+                                                    "arch": "x86_64",
+                                                    "defaultShell": "bash",
+                                                    "guiCapable": false,
+                                                    "toolchains": ["cargo", "git"],
+                                                    "providers": ["codex"],
+                                                    "mcpServers": ["kite"],
+                                                    "hostName": "MOCK-VPS",
+                                                    "appVersion": "0.1.123",
+                                                    "detectedAtUnixMs": 1700000000000i64
+                                                },
                                                 "workspaces": [{"id": "ws-1", "name": "kite"}, {"id": "ws-2", "name": "api"}],
                                                 "agents": [{"id": "ag-1", "name": "Sentinel"}],
                                                 "liveRuns": live_runs,
                                                 "pendingApprovals": pending_approvals
+                                            }
+                                        })
+                                    }
+                                    "thread.send" | "thread.queue" | "thread.approve" | "thread.respond_input" => {
+                                        state
+                                            .recorded_rpcs
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push((rpc_method.to_string(), params.clone()));
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": {
+                                                "ok": true,
+                                                "method": rpc_method,
+                                                "paramsEcho": params
                                             }
                                         })
                                     }
@@ -3769,6 +4691,7 @@ mod tests {
                 estop_pending: false,
                 estop_pending_reason: None,
                 estop_pending_by: None,
+                host_profile: None,
             })
             .expect("insert node_a");
 
@@ -3939,6 +4862,7 @@ mod tests {
                 estop_pending: false,
                 estop_pending_reason: None,
                 estop_pending_by: None,
+                host_profile: None,
             })
             .expect("insert node");
 
@@ -4151,6 +5075,329 @@ mod tests {
         assert!(revoked_err.contains("401"));
         assert!(!revoked_err.contains(&valid_token));
 
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn s8_offline_outbox_enqueues_dedupes_by_client_message_id_and_fails_fast_non_idempotent() {
+        assert!(is_idempotent_outbox_method("thread.send"));
+        assert!(is_idempotent_outbox_method("thread.queue"));
+        assert!(is_idempotent_outbox_method("thread.approve"));
+        assert!(is_idempotent_outbox_method("thread.respond_input"));
+        assert!(!is_idempotent_outbox_method("thread.create"));
+        assert!(!is_idempotent_outbox_method("workspace.list"));
+        assert!(!is_idempotent_outbox_method("workspace.git_pull"));
+        assert!(!is_idempotent_outbox_method("subagent.run"));
+
+        let dir = TempDirGuard::new();
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node = store
+            .insert_record(RemoteNodeRecord {
+                id: "node-outbox-1".to_string(),
+                name: "Outbox VPS".to_string(),
+                base_url: "http://127.0.0.1:17420".to_string(),
+                device_id: Some("dev-1".to_string()),
+                device_token: "tok-outbox-secret".to_string(),
+                host_name: None,
+                protocol: None,
+                app_version: None,
+                last_connected_at_unix_ms: None,
+                last_error: None,
+                auto_connect: false,
+                last_synced_at_unix_ms: None,
+                estop_pending: false,
+                estop_pending_reason: None,
+                estop_pending_by: None,
+                host_profile: None,
+            })
+            .expect("insert node");
+
+        {
+            let mut guard = store.lock_state();
+            guard.runtime.entry(node.id.clone()).or_default().status = "reconnecting".to_string();
+        }
+
+        let res1 = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.send".to_string(),
+                Some(json!({ "threadId": "th-1", "prompt": "hello", "clientMessageId": "cmid-1" })),
+            )
+            .await
+            .expect("enqueue thread.send");
+        assert_eq!(res1.get("queued").and_then(Value::as_bool), Some(true));
+        assert_eq!(res1.get("clientMessageId").and_then(Value::as_str), Some("cmid-1"));
+        assert_eq!(res1.get("queuedCount").and_then(Value::as_u64), Some(1));
+        assert_eq!(store.outbox_count(&node.id), 1);
+
+        // Duplicate clientMessageId must deduplicate.
+        let res_dup = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.send".to_string(),
+                Some(json!({ "threadId": "th-1", "prompt": "hello", "clientMessageId": "cmid-1" })),
+            )
+            .await
+            .expect("dedupe thread.send");
+        assert_eq!(res_dup.get("queued").and_then(Value::as_bool), Some(true));
+        assert_eq!(res_dup.get("deduplicated").and_then(Value::as_bool), Some(true));
+        assert_eq!(store.outbox_count(&node.id), 1);
+
+        // thread.queue without clientMessageId auto-generates one.
+        let res_q = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.queue".to_string(),
+                Some(json!({ "threadId": "th-1", "prompt": "next" })),
+            )
+            .await
+            .expect("enqueue thread.queue");
+        assert_eq!(res_q.get("queued").and_then(Value::as_bool), Some(true));
+        assert!(res_q
+            .get("clientMessageId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()));
+        assert_eq!(store.outbox_count(&node.id), 2);
+
+        // thread.approve & thread.respond_input deduce deterministic keys from threadId + requestId.
+        let _ = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.approve".to_string(),
+                Some(json!({ "threadId": "th-1", "requestId": "req-1", "decision": "allow" })),
+            )
+            .await
+            .expect("enqueue thread.approve");
+        let _ = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.approve".to_string(),
+                Some(json!({ "threadId": "th-1", "requestId": "req-1", "decision": "allow" })),
+            )
+            .await
+            .expect("dedupe thread.approve");
+        assert_eq!(store.outbox_count(&node.id), 3);
+
+        let _ = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.respond_input".to_string(),
+                Some(json!({ "threadId": "th-1", "requestId": "inp-1", "answers": {} })),
+            )
+            .await
+            .expect("enqueue thread.respond_input");
+        let _ = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.respond_input".to_string(),
+                Some(json!({ "threadId": "th-1", "requestId": "inp-1", "answers": {} })),
+            )
+            .await
+            .expect("dedupe thread.respond_input");
+        assert_eq!(store.outbox_count(&node.id), 4);
+        assert_eq!(store.list_nodes()[0].pending_outbox_count, 4);
+
+        // Non-idempotent calls MUST still fail fast while reconnecting.
+        let non_idemp = store
+            .call_node_rpc(node.id.clone(), "workspace.list".to_string(), None)
+            .await
+            .unwrap_err();
+        assert!(non_idemp.contains("reconnecting"));
+        assert_eq!(store.outbox_count(&node.id), 4);
+
+        // Enforce MAX_OUTBOX_PER_NODE cap.
+        for idx in 4..MAX_OUTBOX_PER_NODE {
+            store
+                .enqueue_outbox_item(
+                    &node.id,
+                    "thread.send",
+                    json!({ "threadId": "th-1", "prompt": format!("msg-{idx}"), "clientMessageId": format!("cap-{idx}") }),
+                )
+                .expect("enqueue within limit");
+        }
+        assert_eq!(store.outbox_count(&node.id), MAX_OUTBOX_PER_NODE);
+        let overflow = store
+            .enqueue_outbox_item(
+                &node.id,
+                "thread.send",
+                json!({ "threadId": "th-1", "prompt": "overflow", "clientMessageId": "cap-overflow" }),
+            )
+            .unwrap_err();
+        assert!(overflow.contains("limit"));
+    }
+
+    #[tokio::test]
+    async fn s8_offline_outbox_replays_in_fifo_order_on_reconnect() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let state = Arc::new(MockServerState::default());
+        let (addr, server_task) = spawn_mock_remote_node_with_state(
+            Arc::clone(&auth),
+            Arc::clone(&events),
+            Arc::clone(&state),
+        )
+        .await;
+
+        let pairing = auth
+            .create_pairing(Some(addr.port()))
+            .expect("create pairing");
+        let (_dev, valid_token) = auth
+            .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Desktop", "web")
+            .expect("consume pairing");
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node = store
+            .add_node(
+                "FIFO Replay VPS".to_string(),
+                format!("http://{addr}"),
+                valid_token,
+            )
+            .await
+            .expect("add node");
+
+        store
+            .connect_node(node.id.clone())
+            .await
+            .expect("connect node");
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.total_ws_connections.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("persistent WS session connected");
+
+        // Drop the persistent WS so the client transitions into "reconnecting" during backoff.
+        state.force_close_ws.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while store.list_nodes()[0].status != "reconnecting" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("node entered reconnecting state");
+
+        let q1 = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.send".to_string(),
+                Some(json!({ "threadId": "th-1", "prompt": "first", "clientMessageId": "fifo-1" })),
+            )
+            .await
+            .expect("queue first");
+        assert_eq!(q1.get("queued").and_then(Value::as_bool), Some(true));
+
+        let q2 = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.queue".to_string(),
+                Some(json!({ "threadId": "th-1", "prompt": "second", "clientMessageId": "fifo-2" })),
+            )
+            .await
+            .expect("queue second");
+        assert_eq!(q2.get("queued").and_then(Value::as_bool), Some(true));
+
+        let q3 = store
+            .call_node_rpc(
+                node.id.clone(),
+                "thread.approve".to_string(),
+                Some(json!({ "threadId": "th-1", "requestId": "req-fifo-3", "decision": "allow" })),
+            )
+            .await
+            .expect("queue third");
+        assert_eq!(q3.get("queued").and_then(Value::as_bool), Some(true));
+
+        assert_eq!(store.outbox_count(&node.id), 3);
+        assert_eq!(store.list_nodes()[0].pending_outbox_count, 3);
+
+        // Wait for reconnect + automatic FIFO flush.
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let recorded_len = state
+                    .recorded_rpcs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len();
+                if store.outbox_count(&node.id) == 0 && recorded_len == 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("outbox flushed on reconnect");
+
+        let recorded = state
+            .recorded_rpcs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].0, "thread.send");
+        assert_eq!(recorded[0].1.get("clientMessageId").and_then(Value::as_str), Some("fifo-1"));
+        assert_eq!(recorded[1].0, "thread.queue");
+        assert_eq!(recorded[1].1.get("clientMessageId").and_then(Value::as_str), Some("fifo-2"));
+        assert_eq!(recorded[2].0, "thread.approve");
+        assert_eq!(recorded[2].1.get("requestId").and_then(Value::as_str), Some("req-fifo-3"));
+        assert_eq!(store.list_nodes()[0].pending_outbox_count, 0);
+
+        store.shutdown_all_sessions();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn s3_bootstrap_hydrates_host_profile_on_node_info() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let (addr, server_task) =
+            spawn_mock_remote_node(Arc::clone(&auth), Arc::clone(&events)).await;
+
+        let pairing = auth
+            .create_pairing(Some(addr.port()))
+            .expect("create pairing");
+        let pairing_uri = format!(
+            "kite-remote://pair?v=1&host=127.0.0.1&port={}&hosts=127.0.0.1&code={}&secret={}&name=Linux%20Node",
+            addr.port(),
+            pairing.code,
+            pairing.secret
+        );
+
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let paired = store
+            .pair_node(None, Some(pairing_uri), None, None, None)
+            .await
+            .expect("pair node");
+        assert!(paired.host_profile.is_none());
+
+        let boot = store
+            .connect_node(paired.id.clone())
+            .await
+            .expect("connect and bootstrap");
+
+        let boot_hp = boot.host_profile.as_ref().expect("bootstrap host_profile");
+        assert_eq!(boot_hp.os, "linux");
+        assert_eq!(boot_hp.arch, "x86_64");
+        assert_eq!(boot_hp.default_shell, "bash");
+        assert!(!boot_hp.gui_capable);
+        assert_eq!(boot_hp.toolchains, vec!["cargo".to_string(), "git".to_string()]);
+
+        let node_hp = boot
+            .node
+            .host_profile
+            .as_ref()
+            .expect("node info host_profile");
+        assert_eq!(node_hp, boot_hp);
+
+        // Verify hostProfile is persisted on RemoteNodeRecord across store reload.
+        let reloaded = RemoteNodeStore::new(dir.nodes_path());
+        let listed = reloaded.list_nodes();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].host_profile.as_ref(), Some(boot_hp));
+
+        store.shutdown_all_sessions();
         server_task.abort();
     }
 }

@@ -1543,9 +1543,9 @@ pub fn cancel_turn_with_options(thread_id: &str, preserve_children: bool) {
     finish_run_with_options(&run_id, false, true, "Stopped.", preserve_children);
 }
 
-fn prepend_remote_transfer_context(transfer_ctx: Option<&str>, text: String) -> String {
-    if let Some(block) = transfer_ctx.map(str::trim).filter(|s| !s.is_empty()) {
-        if !text.contains("<remote_transfer_context>") {
+fn prepend_tagged_context(ctx: Option<&str>, marker: &str, text: String) -> String {
+    if let Some(block) = ctx.map(str::trim).filter(|s| !s.is_empty()) {
+        if !text.contains(marker) {
             if text.is_empty() {
                 return block.to_string();
             }
@@ -1555,10 +1555,56 @@ fn prepend_remote_transfer_context(transfer_ctx: Option<&str>, text: String) -> 
     text
 }
 
+fn prepend_remote_transfer_context(transfer_ctx: Option<&str>, text: String) -> String {
+    prepend_tagged_context(transfer_ctx, "<remote_transfer_context>", text)
+}
+
+fn prepend_primary_host_context(primary_ctx: Option<&str>, text: String) -> String {
+    prepend_tagged_context(primary_ctx, "<primary_host_context>", text)
+}
+
+fn apply_thread_context_prefixes(
+    primary_ctx: Option<&str>,
+    transfer_ctx: Option<&str>,
+    text: String,
+) -> String {
+    let with_primary = prepend_primary_host_context(primary_ctx, text);
+    prepend_remote_transfer_context(transfer_ctx, with_primary)
+}
+
 pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
+    let roaming_dir = crate::persist::roaming_app_dir();
+    assemble_thread_context_with_roaming_dir(thread, current_prompt, &roaming_dir)
+}
+
+pub(crate) fn assemble_thread_context_with_roaming_dir(
+    thread: &Value,
+    current_prompt: &str,
+    roaming_dir: &Path,
+) -> String {
     let transfer_ctx = crate::remote::thread_transfer::format_remote_transfer_context_block(thread);
+    let primary_ctx = if crate::remote::context_mirror::primary_context_mirror_exists(roaming_dir) {
+        let is_argos = thread
+            .get("profileId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.trim() == crate::persist::ARGOS_PRIMARY_AGENT_ID);
+        if is_argos {
+            crate::remote::context_mirror::format_argos_primary_context_block_at(roaming_dir, &[])
+        } else {
+            crate::remote::context_mirror::format_thread_primary_context_block_at(
+                roaming_dir,
+                thread,
+            )
+        }
+    } else {
+        None
+    };
     let Some(all_items) = thread.get("items").and_then(|v| v.as_array()) else {
-        return prepend_remote_transfer_context(transfer_ctx.as_deref(), current_prompt.to_string());
+        return apply_thread_context_prefixes(
+            primary_ctx.as_deref(),
+            transfer_ctx.as_deref(),
+            current_prompt.to_string(),
+        );
     };
     let reset_idx = thread
         .get("contextResetItemCount")
@@ -1611,7 +1657,11 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
     }
 
     if past_items.is_empty() {
-        return prepend_remote_transfer_context(transfer_ctx.as_deref(), current_prompt.to_string());
+        return apply_thread_context_prefixes(
+            primary_ctx.as_deref(),
+            transfer_ctx.as_deref(),
+            current_prompt.to_string(),
+        );
     }
 
     let session_id = thread
@@ -1835,7 +1885,11 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
 
     context_buffer.push_str("\n--- Current Request ---\n");
     context_buffer.push_str(current_prompt);
-    prepend_remote_transfer_context(transfer_ctx.as_deref(), context_buffer)
+    apply_thread_context_prefixes(
+        primary_ctx.as_deref(),
+        transfer_ctx.as_deref(),
+        context_buffer,
+    )
 }
 
 const ROLLING_SUMMARY_HEADER: &str = "## Rolling Thread Summary (Compacted Earlier Turns)";
@@ -3082,5 +3136,174 @@ mod turn_pump_tests {
         assert!(!assembled.contains("<host_port_manifest>"));
         assert!(assembled.starts_with("--- Previous Conversation History ---\n"));
         assert!(assembled.ends_with("\n--- Current Request ---\nSecond question"));
+    }
+
+    #[test]
+    fn assemble_thread_context_without_primary_mirror_is_byte_identical() {
+        let roaming = std::env::temp_dir().join(format!("kite-turn-nomirror-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&roaming).unwrap();
+
+        let empty_thread = json!({
+            "id": format!("nomirror-empty-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity",
+            "items": []
+        });
+        assert_eq!(
+            assemble_thread_context_with_roaming_dir(&empty_thread, "Hello world", &roaming),
+            "Hello world"
+        );
+
+        let no_items_thread = json!({
+            "id": format!("nomirror-noitems-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity"
+        });
+        assert_eq!(
+            assemble_thread_context_with_roaming_dir(&no_items_thread, "Hello world", &roaming),
+            "Hello world"
+        );
+
+        let history_thread = json!({
+            "id": format!("nomirror-history-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "items": [
+                { "id": "u-1", "kind": "user", "text": "First question" },
+                { "id": "a-1", "kind": "assistant", "text": "First answer" }
+            ]
+        });
+        let assembled = assemble_thread_context_with_roaming_dir(
+            &history_thread,
+            "Second question",
+            &roaming,
+        );
+        assert!(!assembled.contains("<primary_host_context>"));
+        assert!(assembled.starts_with("--- Previous Conversation History ---\n"));
+        assert!(assembled.ends_with("\n--- Current Request ---\nSecond question"));
+
+        let _ = std::fs::remove_dir_all(&roaming);
+    }
+
+    #[test]
+    fn assemble_thread_context_injects_and_dedups_primary_host_context_for_project_and_argos_threads() {
+        let roaming = std::env::temp_dir().join(format!("kite-turn-mirror-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&roaming).unwrap();
+
+        let mirror_json = json!({
+            "schemaVersion": 1,
+            "exportedAtUnixMs": 1734160000000_i64,
+            "sourceHostName": "desktop-primary",
+            "sourceOs": "windows",
+            "checksum": "test-checksum-turn",
+            "sharedUserMd": "User prefers concise Rust answers.",
+            "argosMemoryMd": "Primary Argos tracks active ODDs.",
+            "argosLearned": [],
+            "projectMemoryDigest": [],
+            "activeWorkstreams": [
+                {
+                    "title": "Context Mirror Rollout",
+                    "workspaceName": "kite",
+                    "gitRemote": "https://github.com/org/kite.git",
+                    "branch": "feat/linux-port-and-remote-nodes",
+                    "status": "idle",
+                    "updatedAtUnixMs": 1734160000000_i64,
+                    "lastSummary": "Implemented S1-S4 mirror pipeline."
+                }
+            ],
+            "repoStates": [
+                {
+                    "workspaceName": "kite",
+                    "gitRemote": "https://github.com/org/kite.git",
+                    "branch": "feat/linux-port-and-remote-nodes",
+                    "headShaShort": "320fb6d",
+                    "aheadCount": 1,
+                    "behindCount": 0,
+                    "dirtyFileCount": 2,
+                    "capturedAtUnixMs": 1734160000000_i64
+                }
+            ]
+        });
+        std::fs::write(
+            roaming.join("primary-context-mirror.json"),
+            serde_json::to_string_pretty(&json!({
+                "syncedAtUnixMs": 1734160000000_i64,
+                "payload": mirror_json,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Matched project/coding thread
+        let project_thread = json!({
+            "id": format!("proj-mirror-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity",
+            "workspaceName": "kite",
+            "gitRemote": "https://github.com/org/kite.git",
+            "workingDirectory": "/srv/repos/kite",
+            "branch": "main",
+            "headShaShort": "deadbee",
+            "items": [
+                { "id": "u-1", "kind": "user", "text": "Check repo state" },
+                { "id": "a-1", "kind": "assistant", "text": "Checking now." }
+            ]
+        });
+        let project_assembled = assemble_thread_context_with_roaming_dir(
+            &project_thread,
+            "Continue work",
+            &roaming,
+        );
+        assert!(project_assembled.contains("<primary_host_context>"));
+        assert!(project_assembled.contains("feat/linux-port-and-remote-nodes"));
+        assert!(project_assembled.contains("320fb6d"));
+        let proj_end = project_assembled
+            .find("</primary_host_context>")
+            .expect("closing tag for project primary_host_context");
+        let proj_start = project_assembled
+            .find("<primary_host_context>")
+            .expect("opening tag for project primary_host_context");
+        let proj_block_chars = project_assembled[proj_start..proj_end + "</primary_host_context>".len()]
+            .chars()
+            .count();
+        assert!(proj_block_chars <= 1_600);
+
+        let project_dedup = assemble_thread_context_with_roaming_dir(
+            &project_thread,
+            &project_assembled,
+            &roaming,
+        );
+        assert_eq!(project_dedup.matches("<primary_host_context>").count(), 1);
+
+        // Argos primary thread
+        let argos_thread = json!({
+            "id": format!("argos-mirror-{}", Uuid::new_v4().simple()),
+            "provider": "antigravity",
+            "profileId": crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            "items": []
+        });
+        let argos_assembled = assemble_thread_context_with_roaming_dir(
+            &argos_thread,
+            "Summarize active workstreams",
+            &roaming,
+        );
+        assert!(argos_assembled.contains("<primary_host_context>"));
+        let argos_end = argos_assembled
+            .find("</primary_host_context>")
+            .expect("closing tag for Argos primary_host_context");
+        let argos_start = argos_assembled
+            .find("<primary_host_context>")
+            .expect("opening tag for Argos primary_host_context");
+        let argos_block_chars = argos_assembled
+            [argos_start..argos_end + "</primary_host_context>".len()]
+            .chars()
+            .count();
+        assert!(argos_block_chars <= 4_500);
+
+        let argos_dedup = assemble_thread_context_with_roaming_dir(
+            &argos_thread,
+            &argos_assembled,
+            &roaming,
+        );
+        assert_eq!(argos_dedup.matches("<primary_host_context>").count(), 1);
+
+        let _ = std::fs::remove_dir_all(&roaming);
     }
 }

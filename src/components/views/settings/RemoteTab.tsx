@@ -282,6 +282,9 @@ export const RemoteTab: React.FC = () => {
     busyNodeId: nodeBusyId,
     busyAction: nodeBusyAction,
     lastSyncByNodeId,
+    contextMirrorByNode,
+    contextMirrorSyncingByNode,
+    contextMirrorErrorByNode,
     refresh: refreshRemoteNodes,
     connect: connectRemoteNodeFromHook,
     disconnect: disconnectRemoteNodeFromHook,
@@ -289,6 +292,7 @@ export const RemoteTab: React.FC = () => {
     setAutoConnect: setRemoteNodeAutoConnectFromHook,
     setPolicy: setRemoteNodePolicyFromHook,
     syncConfig: syncRemoteNodeConfigFromHook,
+    pushContextMirror: pushContextMirrorFromHook,
   } = useRemoteNodes() as ReturnType<typeof useRemoteNodes> & {
     setPolicy?: (nodeId: string, allowAutomations: boolean) => Promise<RemoteNodeInfo | null>;
   };
@@ -1813,6 +1817,95 @@ export const RemoteTab: React.FC = () => {
                       </div>
                     </div>
                   </div>
+
+                  {(() => {
+                    const mirrorStatus = contextMirrorByNode?.[node.id] ?? null;
+                    const isMirrorSyncing = Boolean(contextMirrorSyncingByNode?.[node.id]);
+                    const mirrorError = contextMirrorErrorByNode?.[node.id] ?? null;
+                    const checksumPrefix = mirrorStatus?.checksum
+                      ? mirrorStatus.checksum.replace(/^sha256:/, '').slice(0, 8)
+                      : null;
+
+                    return (
+                      <div
+                        className="remote-tab__mirror-strip"
+                        data-testid={`remote-node-mirror-${node.id}`}
+                      >
+                        <div className="remote-tab__mirror-copy">
+                          <div className="remote-tab__mirror-head">
+                            <span className="remote-tab__nodes-label">
+                              {t('remoteNodesMirrorTitle')}
+                            </span>
+                            <span
+                              className="settings-badge"
+                              data-tone={mirrorStatus?.synced ? 'running' : 'neutral'}
+                              data-testid={`remote-node-mirror-badge-${node.id}`}
+                            >
+                              {mirrorStatus?.synced
+                                ? t('remoteNodesMirrorSyncedBadge')
+                                : t('remoteNodesMirrorNotSyncedBadge')}
+                            </span>
+                            {mirrorStatus && mirrorStatus.pendingRemoteProposalsCount > 0 && (
+                              <span
+                                className="settings-badge"
+                                data-tone="accent"
+                                data-testid={`remote-node-mirror-proposals-${node.id}`}
+                              >
+                                {t('remoteNodesMirrorProposals', {
+                                  count: mirrorStatus.pendingRemoteProposalsCount,
+                                })}
+                              </span>
+                            )}
+                          </div>
+                          {mirrorStatus?.synced ? (
+                            <p className="remote-tab__hint">
+                              {t('remoteNodesMirrorCounts', {
+                                workstreams: mirrorStatus.workstreamCount,
+                                repos: mirrorStatus.repoCount,
+                                memory: mirrorStatus.projectMemoryCount,
+                              })}
+                              {checksumPrefix ? (
+                                <>
+                                  {' · '}
+                                  <span className="remote-tab__mirror-meta">
+                                    {t('remoteNodesMirrorChecksum', { hash: checksumPrefix })}
+                                  </span>
+                                </>
+                              ) : null}
+                              {mirrorStatus.syncedAtUnixMs != null
+                                ? ` · ${formatLocaleDateTime(mirrorStatus.syncedAtUnixMs, locale)}`
+                                : ''}
+                            </p>
+                          ) : (
+                            <p className="remote-tab__hint">
+                              {t('remoteNodesMirrorNotSyncedHint')}
+                            </p>
+                          )}
+                          {mirrorError && (
+                            <p
+                              className="remote-tab__hint"
+                              data-tone="failed"
+                              data-testid={`remote-node-mirror-error-${node.id}`}
+                            >
+                              {mirrorError}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary-button remote-tab__btn"
+                          disabled={!isNodeConnected || isMirrorSyncing || Boolean(nodeBusyId)}
+                          aria-label={t('remoteNodesMirrorSyncAria', { name: node.name })}
+                          data-testid={`remote-node-mirror-sync-${node.id}`}
+                          onClick={() => void pushContextMirrorFromHook?.(node.id, true)}
+                        >
+                          {isMirrorSyncing
+                            ? t('remoteNodesMirrorSyncingBtn')
+                            : t('remoteNodesMirrorSyncBtn')}
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   {hasLiveMetrics && (
                     <div

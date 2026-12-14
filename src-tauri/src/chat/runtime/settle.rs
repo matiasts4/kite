@@ -418,6 +418,7 @@ pub fn finish_run_with_options(
     let mut quota_events: Option<(Value, Value)> = None;
     let mut exhausted_turn_ctx: Option<ExhaustedThreadTurnContext> = None;
     let mut env_facts_fold_task: Option<(Value, String, std::path::PathBuf)> = None;
+    let mut remote_proposal_thread_snap: Option<Value> = None;
     let mut settled_usage_ledger_input: Option<crate::usage_ledger::SettledTurnLedgerInput> = None;
 
     let mut error_item = if !ok && !stopped && assistant_text.is_empty() && !error_text.is_empty() {
@@ -695,6 +696,9 @@ pub fn finish_run_with_options(
                     settled_provider.clone(),
                     settled_repo_root.clone(),
                 ));
+                if ok && !stopped {
+                    remote_proposal_thread_snap = Some(thread.clone());
+                }
             }
             touch(thread);
             drop(items);
@@ -864,6 +868,16 @@ pub fn finish_run_with_options(
                         );
                     }
                 });
+            }
+            if let Some(thread_snap) = remote_proposal_thread_snap.take() {
+                let roaming = crate::persist::roaming_app_dir();
+                let _ = maybe_record_remote_context_proposal_at(
+                    &roaming,
+                    &thread_snap,
+                    &assistant_text,
+                    ok,
+                    stopped,
+                );
             }
             if let Some(app) = crate::get_app_handle() {
                 use tauri::Emitter;
@@ -1691,6 +1705,32 @@ pub(crate) fn fold_kite_thread_env_facts_with_store(
     ef.fold_trace(&trace, &repo_key, false, None).ok().flatten()
 }
 
+fn maybe_record_remote_context_proposal_at(
+    roaming_dir: &std::path::Path,
+    thread_snap: &Value,
+    assistant_text: &str,
+    ok: bool,
+    stopped: bool,
+) -> bool {
+    if !ok || stopped {
+        return false;
+    }
+    if crate::remote::context_mirror::primary_context_mirror_exists(roaming_dir)
+        || crate::persist::is_daemon_process()
+        || crate::remote::is_automations_disabled()
+    {
+        let _ = crate::remote::context_mirror::record_remote_proposal_from_thread(
+            roaming_dir,
+            thread_snap,
+            assistant_text,
+            ok,
+            stopped,
+        );
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2386,6 +2426,54 @@ mod tests {
             false,
         )
         .is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn settle_records_remote_proposal_when_mirror_exists_and_skips_when_absent() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kite-settle-mirror-proposal-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let thread_snap = json!({
+            "id": "remote-thread-1",
+            "title": "Verify remote settle proposal",
+            "workspaceName": "kite",
+            "branch": "feat/linux-port-and-remote-nodes"
+        });
+
+        // When mirror and daemon/automations-disabled flags are absent, recording is skipped.
+        if !crate::persist::is_daemon_process() && !crate::remote::is_automations_disabled() {
+            assert!(!maybe_record_remote_context_proposal_at(
+                &tmp,
+                &thread_snap,
+                "Completed task cleanly.",
+                true,
+                false,
+            ));
+        }
+
+        // Write primary-context-mirror.json -> proposal recording runs.
+        std::fs::write(tmp.join("primary-context-mirror.json"), "{}").unwrap();
+        assert!(maybe_record_remote_context_proposal_at(
+            &tmp,
+            &thread_snap,
+            "Completed task cleanly.",
+            true,
+            false,
+        ));
+        // Stopped or failed turns do not record proposals even when mirror exists.
+        assert!(!maybe_record_remote_context_proposal_at(
+            &tmp,
+            &thread_snap,
+            "Stopped.",
+            false,
+            true,
+        ));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

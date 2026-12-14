@@ -1953,6 +1953,9 @@ pub fn emit_agent_learning_updated(agent_id: &str, summary: &AgentLearningSummar
             }),
         );
     }
+    if crate::agents::is_argos_primary_agent_id(agent_id) || agent_id == WORKSPACE_LEARNING_DIR {
+        crate::remote::schedule_context_mirror_sync_debounced();
+    }
 }
 
 /// Triggers incremental ODD sync ONCE into `_workspace_learning` + `ProjectMemoryStore`

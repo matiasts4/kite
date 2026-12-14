@@ -336,4 +336,100 @@ describe('InlineRemoteThreadView', () => {
     expect(screen.getByTestId('inline-remote-reconnect-card')).toBeTruthy();
     expect(screen.getByTestId('inline-remote-reconnect-btn')).toBeTruthy();
   });
+
+  it('renders Repo Freshness pill and triggers non-destructive fast-forward when allowed', async () => {
+    const user = userEvent.setup();
+    const mockFastForward = vi.fn().mockResolvedValue({ ok: true, fastForwarded: true });
+    mockUseRemoteNodes.mockReturnValue({
+      nodes: [makeNode()],
+      loading: false,
+      error: null,
+      busyNodeId: null,
+      busyAction: null,
+      lastSyncByNodeId: {},
+      refresh: vi.fn(),
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      remove: vi.fn(),
+      setAutoConnect: vi.fn(),
+      syncConfig: vi.fn(),
+    });
+    mockUseRemoteNodeSession.mockReturnValue(
+      makeSession({
+        repoFreshness: {
+          nodeId: 'node-vps-1',
+          workspaceId: 'ws-remote-1',
+          workspaceName: 'kite',
+          matchedLocalWorkspaceName: 'kite',
+          gitRemote: 'git@github.com:org/kite.git',
+          remoteBranch: 'main',
+          remoteHeadSha: '1111111',
+          remoteDirtyCount: 0,
+          remoteAhead: 0,
+          remoteBehind: 3,
+          primaryBranch: 'main',
+          primaryHeadSha: '2222222',
+          primaryAhead: 0,
+          primaryBehind: 0,
+          primaryDirtyCount: 0,
+          status: 'behind',
+          canFastForward: true,
+          reason: '3 commits behind primary',
+        },
+        fastForwardingWorkspace: false,
+        fastForwardWorkspace: mockFastForward,
+      })
+    );
+
+    const { rerender } = render(
+      <InlineRemoteThreadView
+        nodeId="node-vps-1"
+        workspaceId="ws-remote-1"
+        threadId="thr-remote-1"
+      />
+    );
+
+    const pill = screen.getByTestId('inline-remote-freshness-pill');
+    expect(pill).toHaveTextContent('Behind (3)');
+    expect(pill).toHaveAttribute('data-freshness', 'behind');
+
+    const ffBtn = screen.getByTestId('inline-remote-fast-forward-btn');
+    await user.click(ffBtn);
+    expect(mockFastForward).toHaveBeenCalledWith('ws-remote-1');
+
+    // When dirty (canFastForward: false), Fast-forward button is absent
+    mockUseRemoteNodeSession.mockReturnValue(
+      makeSession({
+        repoFreshness: {
+          nodeId: 'node-vps-1',
+          workspaceId: 'ws-remote-1',
+          workspaceName: 'kite',
+          matchedLocalWorkspaceName: 'kite',
+          gitRemote: 'git@github.com:org/kite.git',
+          remoteBranch: 'main',
+          remoteHeadSha: '1111111',
+          remoteDirtyCount: 2,
+          remoteAhead: 0,
+          remoteBehind: 1,
+          primaryBranch: 'main',
+          primaryHeadSha: '2222222',
+          primaryAhead: 0,
+          primaryBehind: 0,
+          primaryDirtyCount: 0,
+          status: 'dirty',
+          canFastForward: false,
+          reason: 'Working tree has uncommitted changes',
+        },
+      })
+    );
+    rerender(
+      <InlineRemoteThreadView
+        nodeId="node-vps-1"
+        workspaceId="ws-remote-1"
+        threadId="thr-remote-1"
+      />
+    );
+    expect(screen.getByTestId('inline-remote-freshness-pill')).toHaveTextContent('Dirty (2)');
+    expect(screen.queryByTestId('inline-remote-fast-forward-btn')).toBeNull();
+  });
 });

@@ -1,10 +1,16 @@
 use crate::remote::auth::{host_name, now_unix_ms, percent_decode};
+use crate::remote::context_mirror::{
+    append_remote_inbox_proposals_at, collect_local_repo_states, compute_remote_repo_freshness,
+    export_argos_context_mirror, ContextMirrorSyncStatus, RemoteContextProposal,
+    RemoteRepoFreshness,
+};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -23,6 +29,8 @@ const RECONNECT_BACKOFF_SCHEDULE: [u64; 6] = [2, 4, 8, 15, 30, 60];
 
 const LIVE_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OUTBOX_PER_NODE: usize = 64;
+const CONTEXT_MIRROR_DEBOUNCE: Duration = Duration::from_secs(5);
+static CONTEXT_MIRROR_DEBOUNCE_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,6 +189,7 @@ struct RuntimeNodeState {
     live_run_count: Option<usize>,
     pending_approval_count: Option<usize>,
     estop_active: bool,
+    supports_context_mirror: bool,
 }
 
 impl Default for RuntimeNodeState {
@@ -194,6 +203,7 @@ impl Default for RuntimeNodeState {
             live_run_count: None,
             pending_approval_count: None,
             estop_active: false,
+            supports_context_mirror: false,
         }
     }
 }
@@ -212,6 +222,7 @@ struct StoreInner {
     active_rpc_senders: HashMap<String, mpsc::UnboundedSender<PendingRpcCommand>>,
     active_session_tokens: HashMap<String, u64>,
     next_session_token: u64,
+    last_pushed_mirror_checksum: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -271,6 +282,7 @@ impl RemoteNodeStore {
                     live_run_count: None,
                     pending_approval_count: None,
                     estop_active: false,
+                    supports_context_mirror: false,
                 },
             );
         }
@@ -283,6 +295,7 @@ impl RemoteNodeStore {
                 active_rpc_senders: HashMap::new(),
                 active_session_tokens: HashMap::new(),
                 next_session_token: 0,
+                last_pushed_mirror_checksum: HashMap::new(),
             })),
             outbox: Arc::new(Mutex::new(HashMap::new())),
             flushing_nodes: Arc::new(Mutex::new(HashSet::new())),
@@ -649,6 +662,7 @@ impl RemoteNodeStore {
                         agent_count,
                         live_run_count,
                         pending_approval_count,
+                        outcome.supports_context_mirror,
                     )?;
                 let store = self.clone();
                 let node_id_owned = target_id.clone();
@@ -662,6 +676,13 @@ impl RemoteNodeStore {
                     )
                     .await;
                 });
+                if outcome.supports_context_mirror {
+                    let store_mirror = self.clone();
+                    let node_id_mirror = target_id.clone();
+                    spawn_background(async move {
+                        let _ = store_mirror.sync_context_mirror_on_connect(node_id_mirror).await;
+                    });
+                }
                 self.emit_nodes_changed();
                 Ok(RemoteNodeBootstrapResult {
                     node: updated_node,
@@ -749,6 +770,7 @@ impl RemoteNodeStore {
             guard.nodes.retain(|n| n.id != target_id);
             debug_assert!(guard.nodes.len() < before);
             guard.runtime.remove(&target_id);
+            guard.last_pushed_mirror_checksum.remove(&target_id);
             save_nodes_snapshot(&guard.config_path, &guard.nodes)?;
             guard
                 .nodes
@@ -1127,6 +1149,7 @@ impl RemoteNodeStore {
         agent_count: usize,
         live_run_count: usize,
         pending_approval_count: usize,
+        supports_context_mirror: bool,
     ) -> Result<
         (
             RemoteNodeInfo,
@@ -1177,6 +1200,7 @@ impl RemoteNodeStore {
                 live_run_count: Some(live_run_count),
                 pending_approval_count: Some(pending_approval_count),
                 estop_active: false,
+                supports_context_mirror,
             },
         );
         if let Some(old_tx) = guard.active_sessions.remove(node_id) {
@@ -1830,6 +1854,7 @@ impl RemoteNodeStore {
                 live_run_count: None,
                 pending_approval_count: None,
                 estop_active: false,
+                supports_context_mirror: false,
             },
         );
         Ok(())
@@ -1863,6 +1888,7 @@ impl RemoteNodeStore {
                 live_run_count: None,
                 pending_approval_count: None,
                 estop_active: false,
+                supports_context_mirror: false,
             },
         );
         true
@@ -1941,6 +1967,7 @@ impl RemoteNodeStore {
                     live_run_count: None,
                     pending_approval_count: None,
                     estop_active: false,
+                    supports_context_mirror: false,
                 },
             );
             true
@@ -1992,6 +2019,7 @@ impl RemoteNodeStore {
         agent_count: usize,
         live_run_count: usize,
         pending_approval_count: usize,
+        supports_context_mirror: bool,
     ) -> bool {
         let (changed, became_connected) = {
             let mut guard = self.lock_state();
@@ -2042,6 +2070,7 @@ impl RemoteNodeStore {
             entry.agent_count = Some(agent_count);
             entry.live_run_count = Some(live_run_count);
             entry.pending_approval_count = Some(pending_approval_count);
+            entry.supports_context_mirror = supports_context_mirror;
             (meta_changed || *entry != prev, became)
         };
         if changed {
@@ -2152,7 +2181,296 @@ impl RemoteNodeStore {
             agents,
             live_runs,
             pending_approval_count,
+            supports_context_mirror: parse_supports_context_mirror(result),
         })
+    }
+
+    fn connected_context_mirror_node_ids(&self) -> Vec<String> {
+        let guard = self.lock_state();
+        guard
+            .runtime
+            .iter()
+            .filter(|(_, rt)| rt.status == "connected" && rt.supports_context_mirror)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    async fn drain_proposals_into_inbox(&self, target_id: &str) -> usize {
+        let Ok(drain_val) = self
+            .call_node_rpc(
+                target_id.to_string(),
+                "context_mirror.drain_proposals".to_string(),
+                Some(json!({})),
+            )
+            .await
+        else {
+            return 0;
+        };
+        let proposals: Vec<RemoteContextProposal> =
+            if let Some(arr) = drain_val.get("proposals").and_then(Value::as_array) {
+                serde_json::from_value(Value::Array(arr.clone())).unwrap_or_default()
+            } else if drain_val.is_array() {
+                serde_json::from_value(drain_val).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+        let count = proposals.len();
+        if count > 0 {
+            let host_name = self.get_record(target_id).ok().and_then(|rec| {
+                rec.host_name
+                    .filter(|s| !s.trim().is_empty())
+                    .or(Some(rec.name))
+            });
+            let _ = append_remote_inbox_proposals_at(
+                &crate::persist::roaming_app_dir(),
+                target_id,
+                host_name.as_deref(),
+                proposals,
+            );
+        }
+        count
+    }
+
+    pub async fn sync_context_mirror_for_node(
+        &self,
+        node_id: String,
+        force: bool,
+    ) -> Result<ContextMirrorSyncStatus, String> {
+        self.sync_context_mirror_inner(node_id, force, false).await
+    }
+
+    async fn sync_context_mirror_on_connect(
+        &self,
+        node_id: String,
+    ) -> Result<ContextMirrorSyncStatus, String> {
+        self.sync_context_mirror_inner(node_id, false, true).await
+    }
+
+    async fn sync_context_mirror_inner(
+        &self,
+        node_id: String,
+        force: bool,
+        drain_on_noop: bool,
+    ) -> Result<ContextMirrorSyncStatus, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let _ = self.get_record(&target_id)?;
+
+        let payload = tokio::task::spawn_blocking(export_argos_context_mirror)
+            .await
+            .map_err(|e| format!("Failed exporting Argos context mirror: {e}"))??;
+
+        let already_synced_checksum = if !force {
+            let guard = self.lock_state();
+            guard
+                .last_pushed_mirror_checksum
+                .get(&target_id)
+                .is_some_and(|prev| prev == &payload.checksum)
+        } else {
+            false
+        };
+
+        if already_synced_checksum {
+            let drained_count = if drain_on_noop {
+                self.drain_proposals_into_inbox(&target_id).await
+            } else {
+                0
+            };
+            let status = ContextMirrorSyncStatus {
+                node_id: target_id.clone(),
+                synced: true,
+                checksum: Some(payload.checksum),
+                synced_at_unix_ms: i64::try_from(now_unix_ms()).ok(),
+                source_host_name: Some(payload.source_host_name),
+                source_os: Some(payload.source_os),
+                workstream_count: payload.active_workstreams.len(),
+                repo_count: payload.repo_states.len(),
+                project_memory_count: payload.project_memory_digest.len(),
+                pending_remote_proposals_count: 0,
+                skipped_no_op: true,
+                drained_proposals_count: drained_count,
+            };
+            if drained_count > 0 {
+                crate::host_events::emit_gui_event("remote:context-mirror-updated", &status);
+            }
+            return Ok(status);
+        }
+
+        let push_res = self
+            .call_node_rpc(
+                target_id.clone(),
+                "context_mirror.push".to_string(),
+                Some(json!({ "payload": payload })),
+            )
+            .await?;
+
+        {
+            let mut guard = self.lock_state();
+            guard
+                .last_pushed_mirror_checksum
+                .insert(target_id.clone(), payload.checksum.clone());
+        }
+
+        let mut status: ContextMirrorSyncStatus = serde_json::from_value(push_res)
+            .map_err(|e| format!("Failed parsing context_mirror.push response: {e}"))?;
+
+        let drained_count = self.drain_proposals_into_inbox(&target_id).await;
+        status.node_id = target_id.clone();
+        status.drained_proposals_count = drained_count;
+        if drained_count > 0 {
+            status.pending_remote_proposals_count =
+                status.pending_remote_proposals_count.saturating_sub(drained_count);
+        }
+        if !status.skipped_no_op || drained_count > 0 {
+            crate::host_events::emit_gui_event("remote:context-mirror-updated", &status);
+        }
+        Ok(status)
+    }
+
+    pub async fn repo_freshness(
+        &self,
+        node_id: String,
+        workspace_id: String,
+    ) -> Result<RemoteRepoFreshness, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let ws_id = workspace_id.trim().to_string();
+        if ws_id.is_empty() {
+            return Err("workspace_id is required.".to_string());
+        }
+
+        let list_val = self
+            .call_node_rpc(target_id.clone(), "workspace.list".to_string(), Some(json!({})))
+            .await?;
+        let changes_val = self
+            .call_node_rpc(
+                target_id.clone(),
+                "workspace.changes".to_string(),
+                Some(json!({ "workspaceId": ws_id })),
+            )
+            .await?;
+        let branches_val = self
+            .call_node_rpc(
+                target_id.clone(),
+                "workspace.branches".to_string(),
+                Some(json!({ "workspaceId": ws_id })),
+            )
+            .await?;
+
+        let ws_entry = list_val
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .or_else(|| list_val.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(ws_id.as_str()))
+            });
+        let workspace_name = ws_entry
+            .and_then(|w| opt_json_str(w, "name"))
+            .unwrap_or_else(|| ws_id.clone());
+        let remote_git_remote = ws_entry.and_then(|w| {
+            opt_json_str(w, "gitRemoteUrl").or_else(|| opt_json_str(w, "gitRemote"))
+        });
+
+        let remote_branch = opt_json_str(&changes_val, "branch")
+            .or_else(|| opt_json_str(&branches_val, "current"))
+            .or_else(|| ws_entry.and_then(|w| opt_json_str(w, "gitBranch")))
+            .unwrap_or_default();
+        let remote_head_sha = opt_json_str(&changes_val, "headSha").unwrap_or_default();
+        let remote_dirty_count = changes_val
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let upstream = changes_val.get("upstream");
+        let remote_ahead = upstream
+            .and_then(|u| u.get("ahead"))
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0);
+        let remote_behind = upstream
+            .and_then(|u| u.get("behind"))
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0);
+
+        let local_repos = tokio::task::spawn_blocking(collect_local_repo_states)
+            .await
+            .map_err(|e| format!("Failed collecting local repo states: {e}"))?;
+
+        Ok(compute_remote_repo_freshness(
+            &target_id,
+            &ws_id,
+            &workspace_name,
+            remote_git_remote.as_deref(),
+            &remote_branch,
+            &remote_head_sha,
+            remote_dirty_count,
+            remote_ahead,
+            remote_behind,
+            &local_repos,
+        ))
+    }
+
+    pub async fn fast_forward_workspace(
+        &self,
+        node_id: String,
+        workspace_id: String,
+    ) -> Result<Value, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let ws_id = workspace_id.trim().to_string();
+        if ws_id.is_empty() {
+            return Err("workspace_id is required.".to_string());
+        }
+
+        let changes_val = self
+            .call_node_rpc(
+                target_id.clone(),
+                "workspace.changes".to_string(),
+                Some(json!({ "workspaceId": ws_id })),
+            )
+            .await?;
+        let dirty_files = changes_val
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+        if dirty_files > 0 {
+            return Err(format!(
+                "Cannot fast-forward remote workspace '{ws_id}': working tree has {dirty_files} uncommitted change(s)."
+            ));
+        }
+
+        let fetch_val = self
+            .call_node_rpc(
+                target_id.clone(),
+                "workspace.git_fetch".to_string(),
+                Some(json!({ "workspaceId": ws_id })),
+            )
+            .await?;
+        if fetch_val.get("dirty").and_then(Value::as_bool) == Some(true) {
+            return Err(format!(
+                "Cannot fast-forward remote workspace '{ws_id}': working tree has uncommitted changes."
+            ));
+        }
+        let ahead = fetch_val
+            .get("ahead")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let behind = fetch_val
+            .get("behind")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if ahead > 0 && behind > 0 {
+            return Err(format!(
+                "Cannot fast-forward remote workspace '{ws_id}': branch has diverged ({ahead} ahead, {behind} behind)."
+            ));
+        }
+
+        self.call_node_rpc(
+            target_id,
+            "workspace.git_pull".to_string(),
+            Some(json!({ "workspaceId": ws_id })),
+        )
+        .await
     }
 }
 
@@ -2167,6 +2485,14 @@ struct BootstrapOutcome {
     agents: Vec<Value>,
     live_runs: Vec<Value>,
     pending_approval_count: usize,
+    supports_context_mirror: bool,
+}
+
+fn parse_supports_context_mirror(result: &Value) -> bool {
+    result
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("contextMirror")))
 }
 
 fn parse_host_profile(result: &Value) -> Option<crate::remote::host_profile::HostProfile> {
@@ -2662,6 +2988,8 @@ async fn run_persistent_session(
                                                     .and_then(Value::as_array)
                                                     .map(|a| a.len())
                                                     .unwrap_or(0);
+                                                let supports_context_mirror =
+                                                    parse_supports_context_mirror(result);
                                                 let became_connected = store.apply_session_bootstrap(
                                                     &node_id,
                                                     session_token,
@@ -2673,6 +3001,7 @@ async fn run_persistent_session(
                                                     agent_count,
                                                     live_run_count,
                                                     pending_approval_count,
+                                                    supports_context_mirror,
                                                 );
                                                 if became_connected
                                                     && store.outbox_count(&node_id) > 0
@@ -2682,6 +3011,15 @@ async fn run_persistent_session(
                                                     spawn_background(async move {
                                                         let _ =
                                                             store_c.flush_node_outbox(&node_id_c).await;
+                                                    });
+                                                }
+                                                if became_connected && supports_context_mirror {
+                                                    let store_m = store.clone();
+                                                    let node_id_m = node_id.clone();
+                                                    spawn_background(async move {
+                                                        let _ = store_m
+                                                            .sync_context_mirror_on_connect(node_id_m)
+                                                            .await;
                                                     });
                                                 }
                                             }
@@ -3817,6 +4155,76 @@ pub async fn remote_node_list_previews() -> Result<Value, String> {
     Ok(json!({ "servers": servers }))
 }
 
+pub fn schedule_context_mirror_sync_debounced() {
+    let Some(store) = DEFAULT_STORE.get() else {
+        return;
+    };
+    let target_nodes = store.connected_context_mirror_node_ids();
+    if target_nodes.is_empty() {
+        return;
+    }
+    let gen = CONTEXT_MIRROR_DEBOUNCE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let store_c = Arc::clone(store);
+    spawn_background(async move {
+        tokio::time::sleep(CONTEXT_MIRROR_DEBOUNCE).await;
+        if CONTEXT_MIRROR_DEBOUNCE_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let nodes = store_c.connected_context_mirror_node_ids();
+        for node_id in nodes {
+            let _ = store_c.sync_context_mirror_for_node(node_id, false).await;
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn remote_node_push_context_mirror(
+    node_id: String,
+    force: Option<bool>,
+) -> Result<ContextMirrorSyncStatus, String> {
+    default_store()
+        .sync_context_mirror_for_node(node_id, force.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_context_mirror_status(
+    node_id: String,
+) -> Result<ContextMirrorSyncStatus, String> {
+    let target_id = validate_node_id(&node_id)?;
+    let val = default_store()
+        .call_node_rpc(
+            target_id.clone(),
+            "context_mirror.status".to_string(),
+            Some(json!({})),
+        )
+        .await?;
+    let mut status: ContextMirrorSyncStatus = serde_json::from_value(val)
+        .map_err(|e| format!("Failed parsing context_mirror.status response: {e}"))?;
+    if status.node_id.trim().is_empty() {
+        status.node_id = target_id;
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn remote_node_repo_freshness(
+    node_id: String,
+    workspace_id: String,
+) -> Result<RemoteRepoFreshness, String> {
+    default_store().repo_freshness(node_id, workspace_id).await
+}
+
+#[tauri::command]
+pub async fn remote_node_fast_forward_workspace(
+    node_id: String,
+    workspace_id: String,
+) -> Result<Value, String> {
+    default_store()
+        .fast_forward_workspace(node_id, workspace_id)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3861,6 +4269,15 @@ mod tests {
         hold_thread_list: std::sync::atomic::AtomicBool,
         force_close_ws: tokio::sync::Notify,
         recorded_rpcs: Mutex<Vec<(String, Value)>>,
+        advertise_context_mirror: std::sync::atomic::AtomicBool,
+        mock_changes_files: Mutex<Vec<Value>>,
+        mock_fetch_ahead: AtomicUsize,
+        mock_fetch_behind: AtomicUsize,
+        mock_fetch_dirty: std::sync::atomic::AtomicBool,
+        mock_proposals: Mutex<Vec<Value>>,
+        mirror_push_count: AtomicUsize,
+        mirror_drain_count: AtomicUsize,
+        mirror_push_notify: tokio::sync::Notify,
     }
 
     impl Default for MockServerState {
@@ -3877,6 +4294,15 @@ mod tests {
                 hold_thread_list: std::sync::atomic::AtomicBool::new(false),
                 force_close_ws: tokio::sync::Notify::new(),
                 recorded_rpcs: Mutex::new(Vec::new()),
+                advertise_context_mirror: std::sync::atomic::AtomicBool::new(false),
+                mock_changes_files: Mutex::new(Vec::new()),
+                mock_fetch_ahead: AtomicUsize::new(0),
+                mock_fetch_behind: AtomicUsize::new(0),
+                mock_fetch_dirty: std::sync::atomic::AtomicBool::new(false),
+                mock_proposals: Mutex::new(Vec::new()),
+                mirror_push_count: AtomicUsize::new(0),
+                mirror_drain_count: AtomicUsize::new(0),
+                mirror_push_notify: tokio::sync::Notify::new(),
             }
         }
     }
@@ -4218,7 +4644,147 @@ mod tests {
                                                 "workspaces": [{"id": "ws-1", "name": "kite"}, {"id": "ws-2", "name": "api"}],
                                                 "agents": [{"id": "ag-1", "name": "Sentinel"}],
                                                 "liveRuns": live_runs,
-                                                "pendingApprovals": pending_approvals
+                                                "pendingApprovals": pending_approvals,
+                                                "capabilities": if state.advertise_context_mirror.load(Ordering::SeqCst) {
+                                                    json!(["contextMirror"])
+                                                } else {
+                                                    json!([])
+                                                }
+                                            }
+                                        })
+                                    }
+                                    "workspace.changes" => {
+                                        let files = state
+                                            .mock_changes_files
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .clone();
+                                        let ahead = state.mock_fetch_ahead.load(Ordering::SeqCst);
+                                        let behind = state.mock_fetch_behind.load(Ordering::SeqCst);
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": {
+                                                "isRepo": true,
+                                                "branch": "main",
+                                                "files": files,
+                                                "workspacePrefix": "",
+                                                "upstream": {
+                                                    "ahead": ahead,
+                                                    "behind": behind
+                                                }
+                                            }
+                                        })
+                                    }
+                                    "workspace.branches" => json!({
+                                        "type": "res",
+                                        "id": id,
+                                        "ok": true,
+                                        "result": {
+                                            "current": "main",
+                                            "branches": ["main"]
+                                        }
+                                    }),
+                                    "workspace.git_fetch" => {
+                                        state
+                                            .recorded_rpcs
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push((rpc_method.to_string(), params.clone()));
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": {
+                                                "ok": true,
+                                                "fetched": true,
+                                                "branch": "main",
+                                                "dirty": state.mock_fetch_dirty.load(Ordering::SeqCst),
+                                                "ahead": state.mock_fetch_ahead.load(Ordering::SeqCst),
+                                                "behind": state.mock_fetch_behind.load(Ordering::SeqCst)
+                                            }
+                                        })
+                                    }
+                                    "workspace.git_pull" => {
+                                        state
+                                            .recorded_rpcs
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push((rpc_method.to_string(), params.clone()));
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": {
+                                                "ok": true,
+                                                "status": "updated",
+                                                "updated": true,
+                                                "branch": "main"
+                                            }
+                                        })
+                                    }
+                                    "context_mirror.push" => {
+                                        state.mirror_push_count.fetch_add(1, Ordering::SeqCst);
+                                        state
+                                            .recorded_rpcs
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push((rpc_method.to_string(), params.clone()));
+                                        state.mirror_push_notify.notify_waiters();
+                                        let checksum = params
+                                            .get("payload")
+                                            .and_then(|p| p.get("checksum"))
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("mock-checksum");
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": {
+                                                "synced": true,
+                                                "checksum": checksum,
+                                                "syncedAtUnixMs": 1700000000000u64,
+                                                "sourceHostName": "DESKTOP-TEST",
+                                                "sourceOs": "windows",
+                                                "workstreamCount": 0,
+                                                "repoCount": 0,
+                                                "projectMemoryCount": 0,
+                                                "pendingRemoteProposalsCount": 0,
+                                                "skippedNoOp": false
+                                            }
+                                        })
+                                    }
+                                    "context_mirror.status" => json!({
+                                        "type": "res",
+                                        "id": id,
+                                        "ok": true,
+                                        "result": {
+                                            "synced": true,
+                                            "checksum": "mock-checksum",
+                                            "syncedAtUnixMs": 1700000000000u64,
+                                            "sourceHostName": "DESKTOP-TEST",
+                                            "sourceOs": "windows",
+                                            "workstreamCount": 0,
+                                            "repoCount": 0,
+                                            "projectMemoryCount": 0,
+                                            "pendingRemoteProposalsCount": 0,
+                                            "skippedNoOp": false
+                                        }
+                                    }),
+                                    "context_mirror.drain_proposals" => {
+                                        state.mirror_drain_count.fetch_add(1, Ordering::SeqCst);
+                                        let mut guard = state
+                                            .mock_proposals
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        let drained: Vec<Value> = guard.drain(..).collect();
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": {
+                                                "proposals": drained
                                             }
                                         })
                                     }
@@ -4834,6 +5400,9 @@ mod tests {
             "workspace.file_preview",
             "workspace.git_fetch",
             "workspace.git_pull",
+            "context_mirror.push",
+            "context_mirror.status",
+            "context_mirror.drain_proposals",
             "system.node_update",
             "terminal.start",
             "terminal.write",
@@ -5458,6 +6027,175 @@ mod tests {
         let listed = reloaded.list_nodes();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].host_profile.as_ref(), Some(boot_hp));
+
+        store.shutdown_all_sessions();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn fast_forward_workspace_refuses_dirty_and_diverged_trees() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let state = Arc::new(MockServerState::default());
+        let (addr, server_task) = spawn_mock_remote_node_with_state(
+            Arc::clone(&auth),
+            Arc::clone(&events),
+            Arc::clone(&state),
+        )
+        .await;
+
+        let pairing = auth.create_pairing(Some(addr.port())).expect("create pairing");
+        let (_dev, token) = auth
+            .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Desktop", "web")
+            .expect("consume pairing");
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node = store
+            .add_node("FF Guard VPS".to_string(), format!("http://{addr}"), token)
+            .await
+            .expect("add node");
+        store.connect_node(node.id.clone()).await.expect("connect");
+
+        // 1. Dirty working tree must refuse before calling git_fetch/git_pull.
+        *state.mock_changes_files.lock().unwrap() = vec![json!({ "path": "src/main.rs" })];
+        let dirty_err = store
+            .fast_forward_workspace(node.id.clone(), "ws-1".to_string())
+            .await
+            .unwrap_err();
+        assert!(dirty_err.contains("uncommitted change"));
+        assert!(state.recorded_rpcs.lock().unwrap().is_empty());
+
+        // 2. Diverged branch (ahead > 0 && behind > 0) must refuse after git_fetch without git_pull.
+        state.mock_changes_files.lock().unwrap().clear();
+        state.mock_fetch_ahead.store(2, Ordering::SeqCst);
+        state.mock_fetch_behind.store(3, Ordering::SeqCst);
+        let div_err = store
+            .fast_forward_workspace(node.id.clone(), "ws-1".to_string())
+            .await
+            .unwrap_err();
+        assert!(div_err.contains("diverged"));
+        {
+            let rpcs = state.recorded_rpcs.lock().unwrap();
+            assert_eq!(rpcs.len(), 1);
+            assert_eq!(rpcs[0].0, "workspace.git_fetch");
+        }
+
+        // 3. Clean fast-forwardable branch runs git_fetch then git_pull.
+        state.mock_fetch_ahead.store(0, Ordering::SeqCst);
+        state.mock_fetch_behind.store(1, Ordering::SeqCst);
+        let ok_res = store
+            .fast_forward_workspace(node.id.clone(), "ws-1".to_string())
+            .await
+            .expect("clean fast-forward");
+        assert_eq!(ok_res.get("ok").and_then(Value::as_bool), Some(true));
+        {
+            let rpcs = state.recorded_rpcs.lock().unwrap();
+            assert_eq!(rpcs.len(), 3);
+            assert_eq!(rpcs[1].0, "workspace.git_fetch");
+            assert_eq!(rpcs[2].0, "workspace.git_pull");
+        }
+
+        store.shutdown_all_sessions();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn repo_freshness_compares_remote_against_local_states() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let state = Arc::new(MockServerState::default());
+        state.mock_fetch_ahead.store(1, Ordering::SeqCst);
+        state.mock_fetch_behind.store(2, Ordering::SeqCst);
+        let (addr, server_task) = spawn_mock_remote_node_with_state(
+            Arc::clone(&auth),
+            Arc::clone(&events),
+            Arc::clone(&state),
+        )
+        .await;
+
+        let pairing = auth.create_pairing(Some(addr.port())).expect("create pairing");
+        let (_dev, token) = auth
+            .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Desktop", "web")
+            .expect("consume pairing");
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node = store
+            .add_node("Freshness VPS".to_string(), format!("http://{addr}"), token)
+            .await
+            .expect("add node");
+        store.connect_node(node.id.clone()).await.expect("connect");
+
+        let freshness = store
+            .repo_freshness(node.id.clone(), "ws-1".to_string())
+            .await
+            .expect("repo freshness");
+        let serialized = serde_json::to_value(&freshness).expect("serialize freshness");
+        assert_eq!(serialized.get("workspaceId").and_then(Value::as_str), Some("ws-1"));
+
+        store.shutdown_all_sessions();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn connect_pushes_context_mirror_and_drains_proposals_with_checksum_dedup() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let state = Arc::new(MockServerState::default());
+        state.advertise_context_mirror.store(true, Ordering::SeqCst);
+        *state.mock_proposals.lock().unwrap() = vec![json!({
+            "threadId": "th-remote-1",
+            "workspaceName": "kite",
+            "branch": "main",
+            "title": "Remote check",
+            "summary": "Verified remote build",
+            "finishedAtUnixMs": 1700000000000u64
+        })];
+        let (addr, server_task) = spawn_mock_remote_node_with_state(
+            Arc::clone(&auth),
+            Arc::clone(&events),
+            Arc::clone(&state),
+        )
+        .await;
+
+        let pairing = auth.create_pairing(Some(addr.port())).expect("create pairing");
+        let (_dev, token) = auth
+            .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Desktop", "web")
+            .expect("consume pairing");
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node = store
+            .add_node("Mirror VPS".to_string(), format!("http://{addr}"), token)
+            .await
+            .expect("add node");
+        store.connect_node(node.id.clone()).await.expect("connect");
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.mirror_push_count.load(Ordering::SeqCst) == 0
+                || state.mirror_drain_count.load(Ordering::SeqCst) == 0
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("initial mirror push and proposal drain on connect");
+
+        let pushes_after_connect = state.mirror_push_count.load(Ordering::SeqCst);
+        let noop_status = store
+            .sync_context_mirror_for_node(node.id.clone(), false)
+            .await
+            .expect("deduped non-forced sync");
+        assert!(noop_status.skipped_no_op);
+        assert_eq!(state.mirror_push_count.load(Ordering::SeqCst), pushes_after_connect);
+
+        let forced_status = store
+            .sync_context_mirror_for_node(node.id.clone(), true)
+            .await
+            .expect("forced sync");
+        assert!(!forced_status.skipped_no_op);
+        assert_eq!(
+            state.mirror_push_count.load(Ordering::SeqCst),
+            pushes_after_connect + 1
+        );
 
         store.shutdown_all_sessions();
         server_task.abort();

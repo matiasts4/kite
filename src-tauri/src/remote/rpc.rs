@@ -292,6 +292,9 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
     RpcMethodSpec { method: "remote_nodes.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "remote_nodes.sync_config", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
     RpcMethodSpec { method: "remote_nodes.pair_handoff", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
+    RpcMethodSpec { method: "context_mirror.push", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "context_mirror.status", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "context_mirror.drain_proposals", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
     RpcMethodSpec { method: "marketplace.characters.catalog", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "marketplace.characters.install", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
     RpcMethodSpec { method: "marketplace.characters.uninstall", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
@@ -418,6 +421,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         || method.starts_with("budgets.")
     {
         handle_events_receipts_budgets(ctx, method, params).await
+    } else if method.starts_with("context_mirror.") {
+        handle_context_mirror_rpc(ctx, method, params).await
     } else if method == "mobile.update.check" || method.starts_with("mobile.") {
         crate::remote::mobile_update::handle_mobile_rpc(method, params).await
     } else {
@@ -542,7 +547,25 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
             Ok(json!({ "workspaces": enriched }))
         }
         "workspace.branches" => { let _ = req_str(&params, "workspaceId")?; git_err(crate::git::list_workspace_branches(Some(params)).await) }
-        "workspace.changes" => { let _ = req_str(&params, "workspaceId")?; git_err(crate::git::read_workspace_changes(Some(params)).await) }
+        "workspace.changes" => {
+            let ws_id = req_str(&params, "workspaceId")?;
+            let mut val = git_err(crate::git::read_workspace_changes(Some(params)).await)?;
+            if let Some(obj) = val.as_object_mut() {
+                if let Ok(Some(head_sha)) = blocking(move || {
+                    let dir = resolve_git_workspace_dir(Some(&ws_id))?;
+                    Ok::<Option<String>, RpcError>(git_stdout_trimmed(
+                        &dir,
+                        &["rev-parse", "--short", "HEAD"],
+                    ))
+                })
+                .await
+                .and_then(|r| r)
+                {
+                    obj.insert("headSha".to_string(), Value::String(head_sha));
+                }
+            }
+            Ok(val)
+        }
         "workspace.file_diff" => {
             let _ = req_str(&params, "workspaceId")?;
             let _ = req_str(&params, "path")?;
@@ -1305,7 +1328,8 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
             "actionLedgerUndo",
             "hostProfile",
             "crossOsPorting",
-            "eventReplay"
+            "eventReplay",
+            "contextMirror"
         ],
         "voiceCapabilities": {
             "cloudSttConfigured": grok_stt_configured || openai_stt_configured,
@@ -2350,6 +2374,114 @@ async fn handle_routines_rpc(method: &str, params: Value) -> Result<Value, RpcEr
                 crate::routines::set_routine_enabled(Some(req)).map_err(routine_err_to_rpc)
             })
             .await?
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
+    }
+}
+
+async fn handle_context_mirror_rpc(
+    ctx: &RpcContext,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    match method {
+        "context_mirror.push" => {
+            let payload_val = params.get("payload").cloned().unwrap_or(params);
+            let raw_bytes = serde_json::to_vec(&payload_val).map_err(|e| {
+                RpcError::invalid_params(format!("Invalid context mirror payload: {e}"))
+            })?;
+            if raw_bytes.len() > crate::remote::context_mirror::MAX_CONTEXT_MIRROR_PAYLOAD_BYTES {
+                return Err(RpcError::invalid_params(format!(
+                    "Context mirror payload exceeds {} bytes limit (got {} bytes).",
+                    crate::remote::context_mirror::MAX_CONTEXT_MIRROR_PAYLOAD_BYTES,
+                    raw_bytes.len()
+                )));
+            }
+            let payload: crate::remote::context_mirror::ArgosContextMirrorPayload =
+                serde_json::from_value(payload_val).map_err(|e| {
+                    RpcError::invalid_params(format!("Invalid context mirror payload: {e}"))
+                })?;
+            if payload.schema_version
+                != crate::remote::context_mirror::CONTEXT_MIRROR_SCHEMA_VERSION
+            {
+                return Err(RpcError::invalid_params(format!(
+                    "Unsupported context mirror schemaVersion '{}'. Expected {}.",
+                    payload.schema_version,
+                    crate::remote::context_mirror::CONTEXT_MIRROR_SCHEMA_VERSION
+                )));
+            }
+            let serialized_len = serde_json::to_vec(&payload)
+                .map_err(|e| {
+                    RpcError::invalid_params(format!("Invalid context mirror payload: {e}"))
+                })?
+                .len();
+            if serialized_len > crate::remote::context_mirror::MAX_CONTEXT_MIRROR_PAYLOAD_BYTES {
+                return Err(RpcError::invalid_params(format!(
+                    "Context mirror payload exceeds {} bytes limit (got {} bytes).",
+                    crate::remote::context_mirror::MAX_CONTEXT_MIRROR_PAYLOAD_BYTES,
+                    serialized_len
+                )));
+            }
+
+            let (outcome, status) = blocking(move || {
+                let roaming_dir = crate::persist::roaming_app_dir();
+                let engine = crate::context_monitor::shared_context_engine().ok();
+                let outcome = crate::remote::context_mirror::apply_incoming_context_mirror_at(
+                    &roaming_dir,
+                    engine.as_deref(),
+                    payload,
+                )
+                .map_err(RpcError::internal)?;
+                let status =
+                    crate::remote::context_mirror::get_context_mirror_status_at(&roaming_dir);
+                Ok::<_, RpcError>((outcome, status))
+            })
+            .await??;
+
+            let status_val = serde_json::to_value(&status)
+                .map_err(|e| RpcError::internal(e.to_string()))?;
+            if outcome.updated {
+                ctx.events
+                    .publish("context_mirror.updated", status_val.clone());
+            }
+            let mut response = json!({
+                "ok": true,
+                "updated": outcome.updated,
+                "skippedNoOp": outcome.skipped_no_op,
+            });
+            if let (Some(dst), Some(src)) = (response.as_object_mut(), status_val.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            Ok(response)
+        }
+        "context_mirror.status" => {
+            let status = blocking(|| {
+                crate::remote::context_mirror::get_context_mirror_status_at(
+                    &crate::persist::roaming_app_dir(),
+                )
+            })
+            .await?;
+            serde_json::to_value(status).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        "context_mirror.drain_proposals" => {
+            let proposals = blocking(|| {
+                crate::remote::context_mirror::drain_remote_context_proposals_at(
+                    &crate::persist::roaming_app_dir(),
+                )
+                .map_err(RpcError::internal)
+            })
+            .await??;
+            let count = proposals.len();
+            Ok(json!({
+                "ok": true,
+                "proposals": proposals,
+                "count": count,
+            }))
         }
         _ => Err(RpcError::new(
             "method_not_found",

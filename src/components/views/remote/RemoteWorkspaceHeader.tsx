@@ -21,6 +21,7 @@ import {
 import type {
   HostProfile,
   RemoteNodeInfo,
+  RemoteRepoFreshness,
   RemoteWorkspaceBranchesResult,
 } from '../../../lib/ipc/remote';
 import type { RemoteWorkspaceTab } from '../../../lib/remoteNodeNav';
@@ -34,6 +35,45 @@ import {
   type TranslateFn,
 } from './remoteWorkspaceUtils';
 
+export function formatRepoFreshnessLabel(
+  freshness: RemoteRepoFreshness,
+  t: TranslateFn
+): string {
+  switch (freshness.status) {
+    case 'up_to_date':
+      return t('freshnessUpToDate');
+    case 'behind':
+      return freshness.remoteBehind > 0
+        ? t('freshnessBehind', { count: freshness.remoteBehind })
+        : t('freshnessBehindNoCount');
+    case 'branch_mismatch':
+      return t('freshnessBranchMismatch');
+    case 'dirty':
+      return freshness.remoteDirtyCount > 0
+        ? t('freshnessDirty', { count: freshness.remoteDirtyCount })
+        : t('freshnessDirtyNoCount');
+    case 'diverged':
+      return t('freshnessDiverged');
+    default:
+      return t('freshnessUnmatched');
+  }
+}
+
+export function buildRepoFreshnessTooltip(
+  freshness: RemoteRepoFreshness,
+  t: TranslateFn
+): string {
+  const primaryDesc = freshness.primaryBranch
+    ? `${freshness.primaryBranch}${freshness.primaryHeadSha ? ` (${freshness.primaryHeadSha.slice(0, 7)})` : ''}`
+    : '—';
+  const remoteDesc = `${freshness.remoteBranch}${freshness.remoteHeadSha ? ` (${freshness.remoteHeadSha.slice(0, 7)})` : ''}`;
+  const compare = t('freshnessTooltipCompare', {
+    primary: primaryDesc,
+    remote: remoteDesc,
+  });
+  return freshness.reason ? `${compare} — ${freshness.reason}` : compare;
+}
+
 export interface RemoteWorkspaceHeaderProps {
   nodes: RemoteNodeInfo[];
   effectiveNodeId: string;
@@ -46,6 +86,9 @@ export interface RemoteWorkspaceHeaderProps {
   currentBranch: string | null;
   branchInfo?: RemoteWorkspaceBranchesResult | null;
   changesUpstream?: { ahead: number; behind: number } | null;
+  repoFreshness?: RemoteRepoFreshness | null;
+  fastForwardingWorkspace?: boolean;
+  onFastForwardWorkspace?: () => Promise<unknown> | void;
   activeTab: RemoteWorkspaceTab;
   railCollapsed?: boolean;
   pendingApprovalsCount: number;
@@ -74,6 +117,9 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   currentBranch,
   branchInfo,
   changesUpstream,
+  repoFreshness,
+  fastForwardingWorkspace = false,
+  onFastForwardWorkspace,
   activeTab,
   railCollapsed = false,
   pendingApprovalsCount,
@@ -446,6 +492,41 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
               </button>
             </div>
           </>
+        )}
+
+        {repoFreshness && (
+          <div className="remote-ws__freshness-group" data-testid="remote-header-freshness-group">
+            <span
+              className="remote-ws__freshness-pill"
+              data-freshness={repoFreshness.status}
+              data-testid="remote-header-freshness-pill"
+              title={buildRepoFreshnessTooltip(repoFreshness, t)}
+            >
+              {formatRepoFreshnessLabel(repoFreshness, t)}
+            </span>
+            {repoFreshness.canFastForward && onFastForwardWorkspace && (
+              <button
+                type="button"
+                disabled={fastForwardingWorkspace}
+                onClick={() => void onFastForwardWorkspace()}
+                aria-label={t('freshnessFastForwardAria')}
+                data-testid="remote-header-fast-forward-btn"
+                className="remote-ws__freshness-ff-btn"
+              >
+                <RefreshCw
+                  size={11}
+                  strokeWidth={1.7}
+                  aria-hidden="true"
+                  className={fastForwardingWorkspace ? 'remote-ws__icon--spin' : undefined}
+                />
+                <span>
+                  {fastForwardingWorkspace
+                    ? t('freshnessFastForwardingBtn')
+                    : t('freshnessFastForwardBtn')}
+                </span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 

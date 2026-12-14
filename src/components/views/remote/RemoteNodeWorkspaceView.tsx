@@ -292,6 +292,9 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         currentBranch={currentBranch}
         branchInfo={session.branchInfo}
         changesUpstream={session.changesUpstream}
+        repoFreshness={session.repoFreshness ?? null}
+        fastForwardingWorkspace={Boolean(session.fastForwardingWorkspace)}
+        onFastForwardWorkspace={session.fastForwardWorkspace}
         activeTab={activeTab}
         railCollapsed={railCollapsed}
         pendingApprovalsCount={session.pendingApprovals.length}
@@ -390,13 +393,15 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         </div>
       )}
 
-      {session.actionError && (
+      {(session.actionError || session.repoFreshnessError) && (
         <div
           role="alert"
           data-testid="remote-action-error-banner"
           className="remote-ws__alert remote-ws__alert--warning"
         >
-          <span className="remote-ws__alert-message">{session.actionError}</span>
+          <span className="remote-ws__alert-message">
+            {session.actionError || session.repoFreshnessError}
+          </span>
           <button
             type="button"
             onClick={session.clearError}

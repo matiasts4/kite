@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type {
+  ContextMirrorSyncStatus,
   RemoteBootstrapPayload,
   RemoteNodeEventEnvelope,
   RemoteNodeInfo,
+  RemoteRepoFreshness,
   RemoteThreadDetail,
 } from '../ipc/remote';
 
@@ -15,6 +17,11 @@ const {
   mockCallRemoteNodeRpc,
   mockOnRemoteNodesChanged,
   mockOnRemoteNodeEvent,
+  mockOnRemoteContextMirrorUpdated,
+  mockRemoteNodeContextMirrorStatus,
+  mockRemoteNodePushContextMirror,
+  mockRemoteNodeRepoFreshness,
+  mockRemoteNodeFastForwardWorkspace,
 } = vi.hoisted(() => ({
   mockRemoteNodeBootstrap: vi.fn(),
   mockRemoteNodeListThreads: vi.fn(),
@@ -23,6 +30,11 @@ const {
   mockCallRemoteNodeRpc: vi.fn(),
   mockOnRemoteNodesChanged: vi.fn(),
   mockOnRemoteNodeEvent: vi.fn(),
+  mockOnRemoteContextMirrorUpdated: vi.fn(),
+  mockRemoteNodeContextMirrorStatus: vi.fn(),
+  mockRemoteNodePushContextMirror: vi.fn(),
+  mockRemoteNodeRepoFreshness: vi.fn(),
+  mockRemoteNodeFastForwardWorkspace: vi.fn(),
 }));
 
 vi.mock('../ipc/remote', () => ({
@@ -33,6 +45,11 @@ vi.mock('../ipc/remote', () => ({
   callRemoteNodeRpc: mockCallRemoteNodeRpc,
   onRemoteNodesChanged: mockOnRemoteNodesChanged,
   onRemoteNodeEvent: mockOnRemoteNodeEvent,
+  onRemoteContextMirrorUpdated: mockOnRemoteContextMirrorUpdated,
+  remoteNodeContextMirrorStatus: mockRemoteNodeContextMirrorStatus,
+  remoteNodePushContextMirror: mockRemoteNodePushContextMirror,
+  remoteNodeRepoFreshness: mockRemoteNodeRepoFreshness,
+  remoteNodeFastForwardWorkspace: mockRemoteNodeFastForwardWorkspace,
 }));
 
 import {
@@ -41,7 +58,9 @@ import {
   remoteNodeStore,
   resetRemoteNodeStoreForTest,
   useAllRemoteThreads,
+  useRemoteContextMirror,
   useRemoteNodeCache,
+  useRemoteRepoFreshness,
 } from './remoteNodeStore';
 
 function makeBootstrap(overrides: Partial<RemoteBootstrapPayload> = {}): RemoteBootstrapPayload {
@@ -95,6 +114,7 @@ describe('remoteNodeStore', () => {
       summaries: [{ id: 'th-1', title: 'Initial', workspaceId: 'ws-1', itemCount: 2 }],
       liveRuns: [],
     });
+    mockOnRemoteContextMirrorUpdated.mockResolvedValue(vi.fn());
     mockRemoteNodeLoadThread.mockImplementation(async (_nodeId: string, threadId: string) =>
       makeThreadDetail(threadId, `Title ${threadId}`)
     );
@@ -266,5 +286,134 @@ describe('remoteNodeStore', () => {
     unmount();
     expect(mockUnlistenEvent).toHaveBeenCalledTimes(1);
     expect(mockUnlistenNodes).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks context mirror status via events and pushContextMirror, and handles repo freshness + fast-forward', async () => {
+    let mirrorListener: ((status: ContextMirrorSyncStatus) => void) | null = null;
+    mockOnRemoteNodeEvent.mockImplementation(async (listener) => {
+      activeEventListener = listener;
+      return vi.fn();
+    });
+    mockOnRemoteNodesChanged.mockResolvedValue(vi.fn());
+    mockOnRemoteContextMirrorUpdated.mockImplementation(async (listener) => {
+      mirrorListener = listener;
+      return vi.fn();
+    });
+
+    const { result: mirrorHook } = renderHook(() => useRemoteContextMirror('node-1'));
+    const { result: freshnessHook } = renderHook(() => useRemoteRepoFreshness('node-1', 'ws-1'));
+
+    await waitFor(() => {
+      expect(mirrorListener).toBeTypeOf('function');
+    });
+
+    const pushedStatus: ContextMirrorSyncStatus = {
+      nodeId: 'node-1',
+      synced: true,
+      checksum: 'sha256:1234567890ab',
+      syncedAtUnixMs: 1_760_020_000_000,
+      sourceHostName: 'DESKTOP-MAIN',
+      sourceOs: 'windows',
+      workstreamCount: 5,
+      repoCount: 3,
+      projectMemoryCount: 24,
+      pendingRemoteProposalsCount: 2,
+      skippedNoOp: false,
+      drainedProposalsCount: 1,
+    };
+    mockRemoteNodePushContextMirror.mockResolvedValueOnce(pushedStatus);
+
+    await act(async () => {
+      await remoteNodeStore.pushContextMirror('node-1', true);
+    });
+
+    expect(mockRemoteNodePushContextMirror).toHaveBeenCalledWith('node-1', true);
+    expect(mirrorHook.current.status?.checksum).toBe('sha256:1234567890ab');
+    expect(mirrorHook.current.syncing).toBe(false);
+    expect(mirrorHook.current.error).toBeNull();
+
+    // Update via remote:node-event context_mirror.updated (without nodeId inside payload)
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'context_mirror.updated',
+        seq: 10,
+        payload: {
+          synced: true,
+          checksum: 'sha256:fedcba098765',
+          syncedAtUnixMs: 1_760_020_005_000,
+          sourceHostName: 'DESKTOP-MAIN',
+          sourceOs: 'windows',
+          workstreamCount: 6,
+          repoCount: 3,
+          projectMemoryCount: 25,
+          pendingRemoteProposalsCount: 0,
+        },
+      });
+    });
+
+    expect(mirrorHook.current.status?.checksum).toBe('sha256:fedcba098765');
+    expect(mirrorHook.current.status?.workstreamCount).toBe(6);
+
+    // Update via dedicated remote:context-mirror-updated event
+    act(() => {
+      mirrorListener?.({
+        ...pushedStatus,
+        checksum: 'sha256:999999999999',
+      });
+    });
+    expect(mirrorHook.current.status?.checksum).toBe('sha256:999999999999');
+
+    // Repo freshness & fast-forward
+    const behindFreshness: RemoteRepoFreshness = {
+      nodeId: 'node-1',
+      workspaceId: 'ws-1',
+      workspaceName: 'kite',
+      matchedLocalWorkspaceName: 'kite',
+      gitRemote: 'git@github.com:acme/kite.git',
+      remoteBranch: 'main',
+      remoteHeadSha: 'aaaa111',
+      remoteDirtyCount: 0,
+      remoteAhead: 0,
+      remoteBehind: 3,
+      primaryBranch: 'main',
+      primaryHeadSha: 'bbbb222',
+      primaryAhead: 0,
+      primaryBehind: 0,
+      primaryDirtyCount: 0,
+      status: 'behind',
+      canFastForward: true,
+      reason: '3 commits behind primary',
+    };
+    const upToDateFreshness: RemoteRepoFreshness = {
+      ...behindFreshness,
+      remoteHeadSha: 'bbbb222',
+      remoteBehind: 0,
+      status: 'up_to_date',
+      canFastForward: false,
+      reason: null,
+    };
+
+    mockRemoteNodeRepoFreshness
+      .mockResolvedValueOnce(behindFreshness)
+      .mockResolvedValueOnce(upToDateFreshness);
+    mockRemoteNodeFastForwardWorkspace.mockResolvedValueOnce({ ok: true, fastForwarded: true });
+    mockRemoteNodeBootstrap.mockResolvedValueOnce(makeBootstrap());
+    mockRemoteNodeListThreads.mockResolvedValueOnce({ summaries: [], liveRuns: [] });
+
+    await act(async () => {
+      await remoteNodeStore.fetchRepoFreshness('node-1', 'ws-1');
+    });
+    expect(freshnessHook.current.freshness?.status).toBe('behind');
+    expect(freshnessHook.current.freshness?.canFastForward).toBe(true);
+
+    await act(async () => {
+      await remoteNodeStore.fastForwardWorkspace('node-1', 'ws-1');
+    });
+    expect(mockRemoteNodeFastForwardWorkspace).toHaveBeenCalledWith('node-1', 'ws-1');
+    expect(mockRemoteNodeRepoFreshness).toHaveBeenCalledTimes(2);
+    expect(freshnessHook.current.freshness?.status).toBe('up_to_date');
+    expect(freshnessHook.current.fastForwarding).toBe(false);
+    expect(freshnessHook.current.error).toBeNull();
   });
 });

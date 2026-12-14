@@ -543,6 +543,39 @@
   flex-wrap: wrap;
 }
 
+.remote-tab__mirror-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  padding: 8px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke);
+  background: var(--control-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+  flex-wrap: wrap;
+}
+
+.remote-tab__mirror-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.remote-tab__mirror-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+}
+
+.remote-tab__mirror-meta {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 11.5px);
+  color: var(--text-secondary);
+}
+
 @container settings (width <= 640px) {
   .remote-tab__pairing-panel {
     grid-template-columns: 1fr;

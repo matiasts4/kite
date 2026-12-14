@@ -1335,6 +1335,7 @@ fn main() {
             remote::client::remote_node_remove,
             remote::client::remote_node_bootstrap,
             remote::client::remote_node_set_auto_connect,
+            remote::remote_node_set_policy,
             remote::client::remote_node_sync_config,
             remote::client::remote_node_rpc,
             remote::client::remote_node_git_fetch,

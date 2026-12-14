@@ -31,8 +31,9 @@ import {
   ArrowLeft,
   Sparkles,
 } from './routines/routineIcons';
-import { RoutineEditorDrawer } from './routines/RoutineEditorDrawer';
+import { RoutineEditorDrawer, isNodeEligibleForAutomations } from './routines/RoutineEditorDrawer';
 import { RoutineCard } from './routines/RoutineCard';
+import { useRemoteNodes } from '../../hooks/useRemoteNodes';
 import { invokeCommand } from '../../lib/ipc';
 import './notifications.css';
 
@@ -225,6 +226,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
   embedded = false,
 }) => {
   const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
+  const { nodes: remoteNodes } = useRemoteNodes();
   const [collection, setCollection] = useState<RoutineCollection | null>(null);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -681,12 +683,31 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
         const matchesPrompt = (r.prompt || '').toLowerCase().includes(q);
         const agentName = agents.find((a) => a.id === r.agentId)?.name?.toLowerCase() || '';
         const matchesAgent = agentName.includes(q);
-        if (!matchesName && !matchesPrompt && !matchesAgent) return false;
+        const rNodeId = (r as { nodeId?: string | null }).nodeId?.trim() || '';
+        const nodeName = rNodeId
+          ? remoteNodes.find((n) => n.id === rNodeId)?.name?.toLowerCase() || ''
+          : '';
+        const matchesNode =
+          rNodeId.toLowerCase().includes(q) || nodeName.includes(q);
+        if (!matchesName && !matchesPrompt && !matchesAgent && !matchesNode) return false;
       }
 
       return true;
     });
-  }, [rawRoutines, statusFilter, actionableOnly, latestRunStatusByRoutine, triggerFilter, searchQuery, agents]);
+  }, [rawRoutines, statusFilter, actionableOnly, latestRunStatusByRoutine, triggerFilter, searchQuery, agents, remoteNodes]);
+
+  const annotatedRemoteNodes = useMemo(
+    () =>
+      remoteNodes.map((node) =>
+        isNodeEligibleForAutomations(node)
+          ? node
+          : {
+              ...node,
+              name: `${node.name} · ${t('routineNodeAutomationsBlockedBadge')}`,
+            },
+      ),
+    [remoteNodes, t],
+  );
 
   const activeCount = useMemo(() => rawRoutines.filter((r) => r.enabled).length, [rawRoutines]);
   const isRunNowAvailable = collection?.runNowAvailability?.available !== false;
@@ -1048,18 +1069,37 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                           pendingApprovalItemId: latestRun.approvalItemId ?? null,
                         }
                       : routine;
+                const trimmedNodeId = (routine as { nodeId?: string | null }).nodeId?.trim() || null;
+                const matchedNode = trimmedNodeId
+                  ? remoteNodes.find((n) => n.id === trimmedNodeId)
+                  : undefined;
+                const isNodeAutomationsBlocked = Boolean(
+                  trimmedNodeId && matchedNode && !isNodeEligibleForAutomations(matchedNode),
+                );
+                const cardRoutine =
+                  isNodeAutomationsBlocked && !effectiveRoutine.lastError
+                    ? {
+                        ...effectiveRoutine,
+                        lastError: t('routineNodeAutomationsBlockedStatus'),
+                      }
+                    : effectiveRoutine;
 
                 return (
                   <RoutineCard
                     key={routine.id}
-                    routine={effectiveRoutine}
+                    routine={cardRoutine}
                     agent={agent}
                     workspaces={workspaces}
+                    remoteNodes={annotatedRemoteNodes}
                     busy={busy}
                     readOnly={readOnly}
                     isRunning={isRunning}
-                    isRunNowAvailable={isRunNowAvailable}
-                    runNowUnavailableReason={runNowUnavailableReason}
+                    isRunNowAvailable={isRunNowAvailable && !isNodeAutomationsBlocked}
+                    runNowUnavailableReason={
+                      isNodeAutomationsBlocked
+                        ? t('routineNodeAutomationsBlockedStatus')
+                        : runNowUnavailableReason
+                    }
                     onRunNow={handleRunNow}
                     onToggle={handleToggle}
                     onEdit={(r) => {

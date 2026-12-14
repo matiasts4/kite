@@ -2024,6 +2024,96 @@ html[data-window-state='minimized'] .remote-sidebar-thread-row__dot--running {
   animation: remoteSidebarSpin 0.9s linear infinite;
 }
 
+/* Unified Remote Host Filter & Subtle Host Badges */
+.chat-rail__host-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 8px 6px;
+  padding: 2px;
+  border-radius: var(--control-radius);
+  background: var(--chip-fill);
+  border: 1px solid color-mix(in srgb, var(--shell-seam, var(--block-stroke)) 80%, transparent);
+}
+
+.chat-rail__host-filter-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: var(--vl-control-sm);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--vl-radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    background-color var(--duration-ink) var(--ease-ink),
+    color var(--duration-ink) var(--ease-ink),
+    border-color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-rail__host-filter-btn:hover {
+  color: var(--text-primary);
+  background: var(--hover-fill);
+}
+
+.chat-rail__host-filter-btn--active {
+  background: var(--selected-fill);
+  border-color: color-mix(in srgb, var(--shell-seam, var(--block-stroke)) 90%, transparent);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.chat-rail__host-filter-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.chat-thread-row__host-pill {
+  flex: 0 1 auto;
+  max-width: 112px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: var(--vl-radius-sm);
+  background: color-mix(in srgb, var(--background, var(--pane)) 55%, var(--chip-fill));
+  border: 1px solid color-mix(in srgb, var(--shell-seam, var(--block-stroke)) 80%, transparent);
+  color: var(--text-secondary);
+  font-size: var(--text-micro);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chat-thread-row__host-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-item__host-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--vl-radius-sm);
+  background: var(--chip-fill);
+  border: 1px solid color-mix(in srgb, var(--shell-seam, var(--block-stroke)) 80%, transparent);
+  color: var(--text-secondary);
+  font-size: var(--text-micro);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
 @keyframes remoteSidebarSpin {
   from {
     transform: rotate(0deg);

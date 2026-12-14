@@ -1273,11 +1273,42 @@ pub fn list_agent_campaigns(request: Option<Value>) -> Result<Value, String> {
     Ok(json!({ "campaigns": campaigns }))
 }
 
+fn check_campaign_automations_enabled() -> Result<(), String> {
+    if crate::remote::is_automations_disabled() {
+        return Err("Background campaigns are disabled on this host (on-demand mode).".to_string());
+    }
+    Ok(())
+}
+
+fn check_campaign_node_automations_allowed(node_id: Option<&str>) -> Result<(), String> {
+    if let Some(nid) = normalize_campaign_node_id(node_id) {
+        crate::remote::check_node_automations_allowed(&nid)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn save_agent_campaign(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    if req.get("nodeId").is_some() || req.get("node_id").is_some() {
+        let requested_node = req
+            .get("nodeId")
+            .or_else(|| req.get("node_id"))
+            .and_then(Value::as_str);
+        check_campaign_node_automations_allowed(requested_node)?;
+    }
     let campaign = {
         let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        if let Some(existing_id) = req_str(&req, "id", "id") {
+            if let Some(existing) = get_campaign_in_conn(&conn, &existing_id)? {
+                if existing.status == "running"
+                    && req.get("nodeId").is_none()
+                    && req.get("node_id").is_none()
+                {
+                    check_campaign_node_automations_allowed(existing.node_id.as_deref())?;
+                }
+            }
+        }
         save_campaign_in_conn(&conn, &req)?
     };
     emit_campaigns_changed(&campaign.id);
@@ -1455,9 +1486,16 @@ where
 
 #[tauri::command]
 pub fn start_agent_campaign(request: Option<Value>) -> Result<Value, String> {
+    check_campaign_automations_enabled()?;
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let cid = req_str(&req, "campaignId", "campaign_id")
         .ok_or_else(|| "campaignId is required.".to_string())?;
+    {
+        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        if let Some(existing) = get_campaign_in_conn(&conn, &cid)? {
+            check_campaign_node_automations_allowed(existing.node_id.as_deref())?;
+        }
+    }
     let res = start_agent_campaign_with_store(
         &cid,
         crate::remote::budgets::shared_budget_store(),
@@ -1496,6 +1534,7 @@ pub fn pause_agent_campaign(request: Option<Value>) -> Result<Value, String> {
         let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
         let mut c = get_campaign_in_conn(&conn, &cid)?
             .ok_or_else(|| "Campaign not found.".to_string())?;
+        check_campaign_node_automations_allowed(c.node_id.as_deref())?;
         c.status = "paused".to_string();
         c.pause_reason = Some(reason);
         c.updated_at_unix_ms = now_ms();
@@ -1508,6 +1547,7 @@ pub fn pause_agent_campaign(request: Option<Value>) -> Result<Value, String> {
 
 #[tauri::command]
 pub fn resume_agent_campaign(request: Option<Value>) -> Result<Value, String> {
+    check_campaign_automations_enabled()?;
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let cid = req_str(&req, "campaignId", "campaign_id")
         .ok_or_else(|| "campaignId is required.".to_string())?;
@@ -1522,6 +1562,7 @@ pub fn resume_agent_campaign(request: Option<Value>) -> Result<Value, String> {
         let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
         let mut c = get_campaign_in_conn(&conn, &cid)?
             .ok_or_else(|| "Campaign not found.".to_string())?;
+        check_campaign_node_automations_allowed(c.node_id.as_deref())?;
         if add_pct > 0.0 {
             c.quota_policy.weekly_pause_percent =
                 (c.quota_policy.weekly_pause_percent + add_pct).min(100.0);

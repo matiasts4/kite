@@ -8,7 +8,10 @@ import { readLastSelectedAgentThread } from '../views/chat/hooks/useChatGridPers
 import type { Workspace, AgentProfile } from '../../types';
 import type { ChatThreadSummary, WorkspaceSessionTab } from '../sidebar/types';
 import type { WorkspaceStageId } from '../../lib/stages/stageRegistry';
-import type { OpenRemoteWorkspaceDetail } from '../../lib/remoteNodeNav';
+import {
+  resolveRemoteWorkspaceMode,
+  type OpenRemoteWorkspaceDetail,
+} from '../../lib/remoteNodeNav';
 import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
 import { requestThreadSplit } from '../../lib/threadSplitNav';
 import { readCachedSavedGrid } from '../views/chat/hooks/useChatGridPersistence';
@@ -55,6 +58,10 @@ const loadRemoteNodeWorkspaceView = () =>
   import('../views/remote/RemoteNodeWorkspaceView').then((m) => ({
     default: m.RemoteNodeWorkspaceView,
   }));
+const loadInlineRemoteThreadView = () =>
+  import('../views/remote/InlineRemoteThreadView').then((m) => ({
+    default: m.InlineRemoteThreadView,
+  }));
 
 const AgentsView = lazy(loadAgentsView);
 const CodeWorkspace = lazy(loadCodeWorkspace);
@@ -67,6 +74,7 @@ const MarketplaceView = lazy(loadMarketplaceView);
 const AgentBoardStage = lazy(loadAgentBoardStage);
 const ReviewStudioStage = lazy(loadReviewStudioStage);
 const RemoteNodeWorkspaceView = lazy(loadRemoteNodeWorkspaceView);
+const InlineRemoteThreadView = lazy(loadInlineRemoteThreadView);
 
 const StageLoadingFallback: React.FC = () => (
   <div
@@ -808,22 +816,48 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
             </div>
           )}
           {remoteWorkspaceTarget?.nodeId && (
-            <div className="mode-layer mode-layer--visible" data-testid="remote-workspace-stage-layer">
-              <div className="main-pane__surface">
-                <ErrorBoundary name="RemoteNodeWorkspaceView">
-                  <Suspense fallback={<StageLoadingFallback />}>
-                    <RemoteNodeWorkspaceView
-                      nodeId={remoteWorkspaceTarget.nodeId}
-                      initialWorkspaceId={remoteWorkspaceTarget.workspaceId}
-                      initialThreadId={remoteWorkspaceTarget.threadId}
-                      initialTab={remoteWorkspaceTarget.tab}
-                      onSelectNode={onSelectRemoteWorkspaceNode}
-                      onClose={() => onCloseRemoteWorkspace?.()}
-                    />
-                  </Suspense>
-                </ErrorBoundary>
+            resolveRemoteWorkspaceMode(remoteWorkspaceTarget) === 'inline-thread' ? (
+              <div
+                className="mode-layer mode-layer--visible"
+                data-testid="inline-remote-thread-stage-layer"
+              >
+                <div className="main-pane__surface">
+                  <ErrorBoundary name="InlineRemoteThreadView">
+                    <Suspense fallback={<StageLoadingFallback />}>
+                      <InlineRemoteThreadView
+                        nodeId={remoteWorkspaceTarget.nodeId}
+                        workspaceId={remoteWorkspaceTarget.workspaceId}
+                        threadId={remoteWorkspaceTarget.threadId}
+                        initialTab={
+                          remoteWorkspaceTarget.tab === 'changes' ||
+                          remoteWorkspaceTarget.tab === 'terminal'
+                            ? remoteWorkspaceTarget.tab
+                            : 'thread'
+                        }
+                        onClose={() => onCloseRemoteWorkspace?.()}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="mode-layer mode-layer--visible" data-testid="remote-workspace-stage-layer">
+                <div className="main-pane__surface">
+                  <ErrorBoundary name="RemoteNodeWorkspaceView">
+                    <Suspense fallback={<StageLoadingFallback />}>
+                      <RemoteNodeWorkspaceView
+                        nodeId={remoteWorkspaceTarget.nodeId}
+                        initialWorkspaceId={remoteWorkspaceTarget.workspaceId}
+                        initialThreadId={remoteWorkspaceTarget.threadId}
+                        initialTab={remoteWorkspaceTarget.tab}
+                        onSelectNode={onSelectRemoteWorkspaceNode}
+                        onClose={() => onCloseRemoteWorkspace?.()}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              </div>
+            )
           )}
           {isCustomStageActive && (
             <div className="mode-layer mode-layer--visible" data-testid="workspace-stage-layer">

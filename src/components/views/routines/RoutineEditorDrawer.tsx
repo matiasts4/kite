@@ -92,6 +92,21 @@ function getNodeStatusMessageKey(
   }
 }
 
+export type RemoteNodeWithPolicy = RemoteNodeInfo & {
+  allowAutomations?: boolean;
+  hostProfile?: (NonNullable<RemoteNodeInfo['hostProfile']> & {
+    automationsEnabled?: boolean;
+  }) | null;
+};
+
+export function isNodeEligibleForAutomations(node: RemoteNodeInfo): boolean {
+  const policyNode = node as RemoteNodeWithPolicy;
+  return (
+    policyNode.allowAutomations === true &&
+    policyNode.hostProfile?.automationsEnabled !== false
+  );
+}
+
 export interface RoutineEditorDrawerProps {
   isOpen: boolean;
   onClose: () => void;
@@ -207,11 +222,22 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
 }) => {
   const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const { nodes: remoteNodes } = useRemoteNodes();
+  const eligibleRemoteNodes = useMemo(
+    () => remoteNodes.filter(isNodeEligibleForAutomations),
+    [remoteNodes],
+  );
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [agentId, setAgentId] = useState('');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const selectedNodeRecord = useMemo(
+    () => (selectedNodeId ? remoteNodes.find((node) => node.id === selectedNodeId) ?? null : null),
+    [remoteNodes, selectedNodeId],
+  );
+  const isSelectedNodeIneligible = Boolean(
+    selectedNodeId && (!selectedNodeRecord || !isNodeEligibleForAutomations(selectedNodeRecord)),
+  );
   const [guardrailsExpanded, setGuardrailsExpanded] = useState(false);
   const [maxTokensPerDay, setMaxTokensPerDay] = useState(DEFAULT_MAX_TOKENS_PER_DAY);
   const [maxRunsPerDay, setMaxRunsPerDay] = useState(DEFAULT_MAX_RUNS_PER_DAY);
@@ -1041,77 +1067,70 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
             {/* Execution Host Selector */}
             <div className="routine-form__field" data-testid="routine-execution-host-picker">
               <span className="routine-form__label">{t('editorExecutionHostLabel')}</span>
-              <div
-                role="group"
-                aria-label={t('editorExecutionHostLabel')}
-                style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}
-              >
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-pressed={selectedNodeId === null}
-                  onClick={() => setSelectedNodeId(null)}
-                  style={{
-                    minHeight: 'var(--control-row)',
-                    padding: '4px 10px',
-                    borderRadius: 'var(--control-radius)',
-                    border:
-                      selectedNodeId === null
-                        ? '1px solid var(--accent)'
-                        : '1px solid var(--glass-border, var(--block-stroke))',
-                    backgroundColor:
-                      selectedNodeId === null
-                        ? 'var(--accent-tint)'
-                        : 'var(--glass-elevated-bg, var(--block-fill))',
-                    color: selectedNodeId === null ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    fontSize: '12px',
-                    fontWeight: selectedNodeId === null ? 600 : 400,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                  }}
-                >
-                  <span
-                    aria-hidden="true"
+              {eligibleRemoteNodes.length === 0 && selectedNodeId === null ? (
+                <>
+                  <div
+                    data-testid="routine-execution-host-local-only"
                     style={{
-                      width: '7px',
-                      height: '7px',
-                      borderRadius: 'var(--pill-radius)',
-                      backgroundColor: 'var(--status-running)',
-                      flexShrink: 0,
+                      minHeight: 'var(--control-row)',
+                      padding: '4px 10px',
+                      borderRadius: 'var(--control-radius)',
+                      border: '1px solid var(--glass-border, var(--block-stroke))',
+                      backgroundColor: 'var(--glass-elevated-bg, var(--block-fill))',
+                      color: 'var(--text-primary)',
+                      fontSize: '12px',
+                      fontWeight: 500,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      width: 'fit-content',
                     }}
-                  />
-                  <span>{t('editorExecutionHostLocal')}</span>
-                </button>
-
-                {remoteNodes.map((node) => {
-                  const active = selectedNodeId === node.id;
-                  const statusLabel = t(getNodeStatusMessageKey(node.status));
-                  return (
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: 'var(--pill-radius)',
+                        backgroundColor: 'var(--status-running)',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span>{t('editorExecutionHostLocal')}</span>
+                  </div>
+                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
+                    {remoteNodes.length > 0
+                      ? t('editorExecutionHostOnDemandHint')
+                      : t('editorExecutionHostLocalDesc')}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <div
+                    role="group"
+                    aria-label={t('editorExecutionHostLabel')}
+                    style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}
+                  >
                     <button
-                      key={node.id}
                       type="button"
                       disabled={busy}
-                      aria-pressed={active}
-                      title={`${node.name} (${statusLabel})`}
-                      onClick={() => {
-                        setSelectedNodeId(node.id);
-                        setGuardrailsExpanded(true);
-                      }}
+                      aria-pressed={selectedNodeId === null}
+                      onClick={() => setSelectedNodeId(null)}
                       style={{
                         minHeight: 'var(--control-row)',
                         padding: '4px 10px',
                         borderRadius: 'var(--control-radius)',
-                        border: active
-                          ? '1px solid var(--accent)'
-                          : '1px solid var(--glass-border, var(--block-stroke))',
-                        backgroundColor: active
-                          ? 'var(--accent-tint)'
-                          : 'var(--glass-elevated-bg, var(--block-fill))',
-                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        border:
+                          selectedNodeId === null
+                            ? '1px solid var(--accent)'
+                            : '1px solid var(--glass-border, var(--block-stroke))',
+                        backgroundColor:
+                          selectedNodeId === null
+                            ? 'var(--accent-tint)'
+                            : 'var(--glass-elevated-bg, var(--block-fill))',
+                        color: selectedNodeId === null ? 'var(--text-primary)' : 'var(--text-secondary)',
                         fontSize: '12px',
-                        fontWeight: active ? 600 : 400,
+                        fontWeight: selectedNodeId === null ? 600 : 400,
                         cursor: 'pointer',
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -1124,74 +1143,163 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                           width: '7px',
                           height: '7px',
                           borderRadius: 'var(--pill-radius)',
-                          backgroundColor: getNodeStatusColor(node.status),
+                          backgroundColor: 'var(--status-running)',
                           flexShrink: 0,
                         }}
                       />
-                      <span>{node.name}</span>
-                      {node.hostProfile?.os && (
-                        <span
+                      <span>{t('editorExecutionHostLocal')}</span>
+                    </button>
+
+                    {eligibleRemoteNodes.map((node) => {
+                      const active = selectedNodeId === node.id;
+                      const statusLabel = t(getNodeStatusMessageKey(node.status));
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          disabled={busy}
+                          aria-pressed={active}
+                          title={`${node.name} (${statusLabel})`}
+                          onClick={() => {
+                            setSelectedNodeId(node.id);
+                            setGuardrailsExpanded(true);
+                          }}
                           style={{
-                            padding: '1px 6px',
-                            borderRadius: 'var(--vl-radius-sm, 6px)',
-                            backgroundColor: 'var(--glass-field-bg, var(--block-fill))',
-                            border: '1px solid var(--glass-inner-border, var(--block-stroke))',
-                            fontSize: '10px',
-                            fontWeight: 500,
-                            color: 'var(--text-secondary)',
-                            textTransform: 'lowercase',
+                            minHeight: 'var(--control-row)',
+                            padding: '4px 10px',
+                            borderRadius: 'var(--control-radius)',
+                            border: active
+                              ? '1px solid var(--accent)'
+                              : '1px solid var(--glass-border, var(--block-stroke))',
+                            backgroundColor: active
+                              ? 'var(--accent-tint)'
+                              : 'var(--glass-elevated-bg, var(--block-fill))',
+                            color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                            fontSize: '12px',
+                            fontWeight: active ? 600 : 400,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
                           }}
                         >
-                          {node.hostProfile.os}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: '7px',
+                              height: '7px',
+                              borderRadius: 'var(--pill-radius)',
+                              backgroundColor: getNodeStatusColor(node.status),
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span>{node.name}</span>
+                          {node.hostProfile?.os && (
+                            <span
+                              style={{
+                                padding: '1px 6px',
+                                borderRadius: 'var(--vl-radius-sm, 6px)',
+                                backgroundColor: 'var(--glass-field-bg, var(--block-fill))',
+                                border: '1px solid var(--glass-inner-border, var(--block-stroke))',
+                                fontSize: '10px',
+                                fontWeight: 500,
+                                color: 'var(--text-secondary)',
+                                textTransform: 'lowercase',
+                              }}
+                            >
+                              {node.hostProfile.os}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
 
-                {selectedNodeId && !remoteNodes.some((node) => node.id === selectedNodeId) && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-pressed={true}
-                    onClick={() => {
-                      setSelectedNodeId(selectedNodeId);
-                      setGuardrailsExpanded(true);
-                    }}
-                    style={{
-                      minHeight: 'var(--control-row)',
-                      padding: '4px 10px',
-                      borderRadius: 'var(--control-radius)',
-                      border: '1px solid var(--accent)',
-                      backgroundColor: 'var(--accent-tint)',
-                      color: 'var(--text-primary)',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
+                    {isSelectedNodeIneligible && selectedNodeId && (
+                      <button
+                        type="button"
+                        disabled
+                        aria-pressed={true}
+                        data-testid="routine-execution-host-ineligible-pill"
+                        style={{
+                          minHeight: 'var(--control-row)',
+                          padding: '4px 10px',
+                          borderRadius: 'var(--control-radius)',
+                          border: '1px solid var(--warning-text, var(--status-failed))',
+                          backgroundColor: 'var(--warning-tint, var(--glass-field-bg))',
+                          color: 'var(--warning-text, var(--text-secondary))',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          cursor: 'not-allowed',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          opacity: 0.9,
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: '7px',
+                            height: '7px',
+                            borderRadius: 'var(--pill-radius)',
+                            backgroundColor: 'var(--warning-text, var(--text-secondary))',
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span>{selectedNodeRecord?.name || selectedNodeId}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {isSelectedNodeIneligible ? (
+                    <div
+                      role="alert"
+                      data-testid="routine-execution-host-ineligible-banner"
                       style={{
-                        width: '7px',
-                        height: '7px',
-                        borderRadius: 'var(--pill-radius)',
-                        backgroundColor: 'var(--text-secondary)',
-                        flexShrink: 0,
+                        marginTop: '6px',
+                        padding: '8px 10px',
+                        borderRadius: 'var(--control-radius)',
+                        border: '1px solid color-mix(in srgb, var(--warning-text) 40%, transparent)',
+                        backgroundColor: 'var(--warning-tint, color-mix(in srgb, var(--warning-text) 10%, transparent))',
+                        color: 'var(--warning-text)',
+                        fontSize: '11.5px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        flexWrap: 'wrap',
                       }}
-                    />
-                    <span>{selectedNodeId}</span>
-                  </button>
-                )}
-              </div>
-              <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                {selectedNodeId !== null
-                  ? t('editorExecutionHostRemoteHint')
-                  : t('editorExecutionHostLocalDesc')}
-              </span>
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <AlertCircle size={14} style={{ flexShrink: 0 }} />
+                        <span>{t('editorExecutionHostIneligibleBanner')}</span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        className="secondary-button"
+                        onClick={() => setSelectedNodeId(null)}
+                        style={{
+                          height: 'var(--vl-control-sm, 26px)',
+                          padding: '0 10px',
+                          borderRadius: 'var(--control-radius)',
+                          fontSize: '11.5px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {t('editorExecutionHostSwitchToLocalBtn')}
+                      </button>
+                    </div>
+                  ) : (
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
+                      {selectedNodeId !== null
+                        ? t('editorExecutionHostRemoteHint')
+                        : t('editorExecutionHostLocalDesc')}
+                    </span>
+                  )}
+                </>
+              )}
             </div>
 
             {/* Unattended Guardrails (Budget & Circuit Breaker) */}

@@ -67,6 +67,7 @@ vi.mock('../../../lib/ipc/remote', () => ({
 }));
 
 import { RemoteTab } from './RemoteTab';
+import * as useRemoteNodesModule from '../../../hooks/useRemoteNodes';
 
 const BASE_STATUS: RemoteGatewayStatus = {
   enabled: false,
@@ -501,6 +502,95 @@ describe('RemoteTab — BYO Remote Nodes', () => {
       expect(openEvents[0].detail).toEqual({ nodeId: 'node-vps-1' });
     } finally {
       window.removeEventListener(OPEN_REMOTE_WORKSPACE_EVENT, onOpenWorkspace);
+    }
+  });
+
+  it('renders On-demand only badge by default, calls setPolicy(nodeId, true) when toggled, and reflects server-locked automationsEnabled: false', async () => {
+    const user = userEvent.setup();
+    const mockSetPolicy = vi.fn().mockResolvedValue(
+      makeNode({ id: 'node-vps-1', name: 'Build VPS', allowAutomations: true } as Partial<RemoteNodeInfo>)
+    );
+
+    const spy = vi.spyOn(useRemoteNodesModule, 'useRemoteNodes').mockReturnValue({
+      nodes: [
+        makeNode({
+          id: 'node-vps-1',
+          name: 'Build VPS',
+          status: 'connected',
+          allowAutomations: false,
+        } as Partial<RemoteNodeInfo>),
+        makeNode({
+          id: 'node-vps-locked',
+          name: 'Locked VPS',
+          status: 'connected',
+          allowAutomations: true,
+          hostProfile: {
+            os: 'linux',
+            arch: 'x86_64',
+            defaultShell: '/bin/bash',
+            guiCapable: false,
+            toolchains: [],
+            providers: [],
+            mcpServers: [],
+            hostName: 'locked-vps',
+            appVersion: '0.1.133',
+            detectedAtUnixMs: 1_760_000_000_000,
+            automationsEnabled: false,
+          } as RemoteNodeInfo['hostProfile'],
+        } as Partial<RemoteNodeInfo>),
+      ],
+      connectedNodes: [],
+      loading: false,
+      error: null,
+      busyNodeId: null,
+      busyAction: null,
+      lastSyncByNodeId: {},
+      refresh: vi.fn().mockResolvedValue(undefined),
+      connect: vi.fn().mockResolvedValue(null),
+      disconnect: vi.fn().mockResolvedValue(null),
+      remove: vi.fn().mockResolvedValue(undefined),
+      setAutoConnect: vi.fn().mockResolvedValue(null),
+      syncConfig: vi.fn().mockResolvedValue(null),
+      setPolicy: mockSetPolicy,
+    } as ReturnType<typeof useRemoteNodesModule.useRemoteNodes>);
+
+    try {
+      render(<RemoteTab />);
+      expect(await screen.findByText('Stopped')).toBeInTheDocument();
+      const section = await screen.findByRole('region', {
+        name: 'Remote Nodes (BYO VPS / Tailscale)',
+      });
+      const scoped = within(section);
+
+      // Default allowAutomations: false shows On-demand only badge and unchecked switch
+      expect(scoped.getByTestId('remote-node-ondemand-badge-node-vps-1')).toHaveTextContent(
+        'On-demand only'
+      );
+      const vps1Switch = scoped.getByRole('switch', {
+        name: 'Allow background routines and campaigns on Build VPS',
+      });
+      expect(vps1Switch).toHaveAttribute('aria-checked', 'false');
+      expect(vps1Switch).not.toBeDisabled();
+
+      await user.click(vps1Switch);
+      await waitFor(() => {
+        expect(mockSetPolicy).toHaveBeenCalledWith('node-vps-1', true);
+      });
+
+      // Server-locked node (automationsEnabled: false) shows On-demand only + server-locked notice + disabled switch
+      expect(scoped.getByTestId('remote-node-ondemand-badge-node-vps-locked')).toHaveTextContent(
+        'On-demand only'
+      );
+      expect(scoped.getByTestId('remote-node-server-locked-node-vps-locked')).toHaveTextContent(
+        /--no-automations/
+      );
+      const lockedSwitch = scoped.getByRole('switch', {
+        name: 'Allow background routines and campaigns on Locked VPS',
+      });
+      expect(lockedSwitch).toHaveAttribute('aria-checked', 'false');
+      expect(lockedSwitch).toBeDisabled();
+    } finally {
+      spy.mockRestore();
     }
   });
 });

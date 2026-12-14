@@ -11,6 +11,36 @@ vi.mock('../../lib/ipc/chat', async (importOriginal) => {
     searchChatThreads: vi.fn().mockResolvedValue({ query: '', matches: [] }),
   };
 });
+
+const mockUseRemoteNodes = vi.fn((): { nodes: unknown[]; connectedNodes: unknown[] } => ({
+  nodes: [],
+  connectedNodes: [],
+}));
+const mockUseAllRemoteThreads = vi.fn((_nodes?: unknown[]): unknown[] => []);
+const mockPrefetchThread = vi.fn();
+const mockOpenRemoteThread = vi.fn();
+const mockOpenRemoteWorkspace = vi.fn();
+
+vi.mock('../../hooks/useRemoteNodes', () => ({
+  useRemoteNodes: () => mockUseRemoteNodes(),
+}));
+
+vi.mock('../../lib/remote/remoteNodeStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/remote/remoteNodeStore')>();
+  return {
+    ...actual,
+    useAllRemoteThreads: (nodes: unknown[]) => mockUseAllRemoteThreads(nodes),
+    remoteNodeStore: {
+      ...actual.remoteNodeStore,
+      prefetchThread: (...args: unknown[]) => mockPrefetchThread(...args),
+    },
+  };
+});
+
+vi.mock('../../lib/remoteNodeNav', () => ({
+  openRemoteThread: (...args: unknown[]) => mockOpenRemoteThread(...args),
+  openRemoteWorkspace: (...args: unknown[]) => mockOpenRemoteWorkspace(...args),
+}));
 import {
   THREAD_GRID_CHANGED_EVENT,
   THREAD_SPLIT_ACTION_EVENT,
@@ -2243,5 +2273,239 @@ describe('ThreadRoster triage-inbox mode (S3)', () => {
     expect(screen.getByRole('navigation', { name: 'Triage Inbox' })).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Search inbox…')).toBeInTheDocument();
     resetAppLocaleForTests();
+  });
+});
+
+describe('ThreadRoster unified remote threads', () => {
+  const remoteNode = {
+    id: 'node-vps-1',
+    name: 'Ubuntu VPS',
+    baseUrl: 'https://vps.example.com',
+    deviceId: 'dev-1',
+    hostName: 'ubuntu-vps',
+    protocol: 'kite-remote/v1',
+    appVersion: '0.1.133',
+    status: 'connected' as const,
+    latencyMs: 22,
+    lastConnectedAtUnixMs: 1700000000000,
+    lastError: null,
+    hasToken: true,
+    hostProfile: {
+      os: 'linux',
+      arch: 'x86_64',
+      defaultShell: 'bash',
+      guiCapable: false,
+      toolchains: ['cargo', 'node'],
+      providers: ['claude'],
+      mcpServers: [],
+      hostName: 'ubuntu-vps',
+      appVersion: '0.1.133',
+      detectedAtUnixMs: 1700000000000,
+    },
+  };
+
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+    mockUseRemoteNodes.mockReturnValue({ nodes: [], connectedNodes: [] });
+    mockUseAllRemoteThreads.mockReturnValue([]);
+    mockPrefetchThread.mockReset();
+    mockOpenRemoteThread.mockReset();
+    mockOpenRemoteWorkspace.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
+  });
+
+  it('hides the host filter when no remote nodes are paired', () => {
+    render(
+      <ThreadRoster
+        threads={[thread({ id: 'local-1', title: 'Local Thread', workspaceId: 'ws' })]}
+        workspaces={[workspace]}
+      />,
+    );
+
+    expect(screen.queryByTestId('thread-host-filter')).not.toBeInTheDocument();
+  });
+
+  it('renders matched VPS threads inside their local project folder, prefetches on hover, and opens via onSelectRemoteThread or openRemoteThread', () => {
+    const onSelectRemoteThread = vi.fn();
+    mockUseRemoteNodes.mockReturnValue({
+      nodes: [remoteNode],
+      connectedNodes: [remoteNode],
+    });
+    mockUseAllRemoteThreads.mockReturnValue([
+      {
+        node: remoteNode,
+        entry: {
+          nodeId: 'node-vps-1',
+          bootstrap: null,
+          workspaces: [{ id: 'rws-kite', name: 'kite', displayName: 'Kite', path: '/srv/kite' }],
+          agents: [],
+          threads: [
+            {
+              id: 'rthr-1',
+              title: 'VPS Build Fix',
+              workspaceId: 'rws-kite',
+              status: 'running',
+              updatedAtUnixMs: 5000,
+            },
+          ],
+          liveRuns: [{ threadId: 'rthr-1', status: 'running' }],
+          pendingApprovals: [],
+          hostProfile: remoteNode.hostProfile,
+          pendingOutboxCount: 0,
+          lastEventSeq: 1,
+          syncState: 'idle',
+          bootstrappedAtMs: 1700000000000,
+          error: null,
+          threadDetails: {},
+        },
+      },
+    ]);
+
+    const view = render(
+      <ThreadRoster
+        threads={[
+          thread({
+            id: 'local-1',
+            title: 'Local UI Work',
+            workspaceId: 'ws',
+            updatedAtUnixMs: 3000,
+          }),
+        ]}
+        workspaces={[workspace]}
+        onSelectRemoteThread={onSelectRemoteThread}
+      />,
+    );
+
+    const kiteRegion = screen.getByRole('region', { name: 'Kite threads' });
+    expect(within(kiteRegion).getByText('Local UI Work')).toBeInTheDocument();
+    expect(within(kiteRegion).getByText('VPS Build Fix')).toBeInTheDocument();
+    expect(within(kiteRegion).getByText('Ubuntu VPS · linux')).toBeInTheDocument();
+
+    const remoteBtn = within(kiteRegion).getByRole('button', { name: /VPS Build Fix/i });
+    fireEvent.pointerEnter(remoteBtn);
+    expect(mockPrefetchThread).toHaveBeenCalledWith('node-vps-1', 'rthr-1');
+
+    fireEvent.click(remoteBtn);
+    expect(onSelectRemoteThread).toHaveBeenCalledWith({
+      nodeId: 'node-vps-1',
+      workspaceId: 'rws-kite',
+      threadId: 'rthr-1',
+    });
+
+    // Without onSelectRemoteThread prop, falls back to openRemoteThread
+    view.rerender(
+      <ThreadRoster
+        threads={[
+          thread({
+            id: 'local-1',
+            title: 'Local UI Work',
+            workspaceId: 'ws',
+            updatedAtUnixMs: 3000,
+          }),
+        ]}
+        workspaces={[workspace]}
+      />,
+    );
+    fireEvent.click(
+      within(screen.getByRole('region', { name: 'Kite threads' })).getByRole('button', {
+        name: /VPS Build Fix/i,
+      }),
+    );
+    expect(mockOpenRemoteThread).toHaveBeenCalledWith({
+      nodeId: 'node-vps-1',
+      workspaceId: 'rws-kite',
+      threadId: 'rthr-1',
+    });
+  });
+
+  it('toggles All / Local / Remote host filter and renders unmatched VPS-only projects with VPS badge', () => {
+    mockUseRemoteNodes.mockReturnValue({
+      nodes: [remoteNode],
+      connectedNodes: [remoteNode],
+    });
+    mockUseAllRemoteThreads.mockReturnValue([
+      {
+        node: remoteNode,
+        entry: {
+          nodeId: 'node-vps-1',
+          bootstrap: null,
+          workspaces: [
+            { id: 'rws-kite', name: 'kite', displayName: 'Kite', path: '/srv/kite' },
+            { id: 'rws-infra', name: 'infra-ops', displayName: 'Infra Ops', path: '/srv/infra-ops' },
+          ],
+          agents: [],
+          threads: [
+            {
+              id: 'rthr-matched',
+              title: 'Matched VPS Thread',
+              workspaceId: 'rws-kite',
+              status: 'idle',
+              updatedAtUnixMs: 4000,
+            },
+            {
+              id: 'rthr-only',
+              title: 'Terraform Apply',
+              workspaceId: 'rws-infra',
+              status: 'idle',
+              updatedAtUnixMs: 3500,
+            },
+          ],
+          liveRuns: [],
+          pendingApprovals: [],
+          hostProfile: remoteNode.hostProfile,
+          pendingOutboxCount: 0,
+          lastEventSeq: 1,
+          syncState: 'idle',
+          bootstrappedAtMs: 1700000000000,
+          error: null,
+          threadDetails: {},
+        },
+      },
+    ]);
+
+    render(
+      <ThreadRoster
+        threads={[
+          thread({
+            id: 'local-1',
+            title: 'Local UI Work',
+            workspaceId: 'ws',
+            updatedAtUnixMs: 3000,
+          }),
+        ]}
+        workspaces={[workspace]}
+      />,
+    );
+
+    const filterGroup = screen.getByTestId('thread-host-filter');
+    expect(filterGroup).toBeInTheDocument();
+
+    // All: both local & remote + VPS-only project visible
+    expect(screen.getByText('Local UI Work')).toBeInTheDocument();
+    expect(screen.getByText('Matched VPS Thread')).toBeInTheDocument();
+    expect(screen.getByText('Infra Ops')).toBeInTheDocument();
+    expect(screen.getByText('VPS')).toBeInTheDocument();
+    expect(screen.getByText('Terraform Apply')).toBeInTheDocument();
+
+    // Local filter: hides remote threads and VPS-only projects
+    fireEvent.click(within(filterGroup).getByRole('button', { name: 'Local' }));
+    expect(screen.getByText('Local UI Work')).toBeInTheDocument();
+    expect(screen.queryByText('Matched VPS Thread')).not.toBeInTheDocument();
+    expect(screen.queryByText('Terraform Apply')).not.toBeInTheDocument();
+
+    // Remote filter: hides local threads, shows matched remote + VPS-only project
+    fireEvent.click(within(filterGroup).getByRole('button', { name: 'Remote' }));
+    expect(screen.queryByText('Local UI Work')).not.toBeInTheDocument();
+    expect(screen.getByText('Matched VPS Thread')).toBeInTheDocument();
+    expect(screen.getByText('Terraform Apply')).toBeInTheDocument();
+
+    // Back to All
+    fireEvent.click(within(filterGroup).getByRole('button', { name: 'All' }));
+    expect(screen.getByText('Local UI Work')).toBeInTheDocument();
+    expect(screen.getByText('Matched VPS Thread')).toBeInTheDocument();
   });
 });

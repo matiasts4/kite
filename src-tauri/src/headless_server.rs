@@ -15,6 +15,7 @@ pub struct HeadlessServerOptions {
     pub pair: bool,
     pub print_status: bool,
     pub help: bool,
+    pub no_automations: bool,
 }
 
 fn parse_port(raw: &str, source: &str) -> Result<u16, String> {
@@ -37,6 +38,16 @@ fn normalize_bind_mode(raw: &str, source: &str) -> Result<String, String> {
         "lan" | "loopback" => Ok(norm),
         _ => Err(format!(
             "{source} must be 'lan' or 'loopback' (got '{raw}')."
+        )),
+    }
+}
+
+fn parse_bool_env(raw: &str, source: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Ok(true),
+        "0" | "false" | "no" => Ok(false),
+        _ => Err(format!(
+            "{source} must be '1', 'true', 'yes', '0', 'false', or 'no' (got '{raw}')."
         )),
     }
 }
@@ -96,6 +107,9 @@ where
     if let Some(raw) = env_get("KITE_REMOTE_TAILSCALE_MODE").filter(|v| !v.trim().is_empty()) {
         opts.tailscale_mode = Some(crate::remote::tailscale::normalize_tailscale_mode(&raw)?);
     }
+    if let Some(raw) = env_get("KITE_DISABLE_AUTOMATIONS").filter(|v| !v.trim().is_empty()) {
+        opts.no_automations = parse_bool_env(&raw, "KITE_DISABLE_AUTOMATIONS")?;
+    }
 
     let mut idx = 0usize;
     while idx < args.len() {
@@ -111,6 +125,11 @@ where
         }
         if arg == "--print-status" {
             opts.print_status = true;
+            idx += 1;
+            continue;
+        }
+        if arg == "--no-automations" || arg == "--disable-automations" {
+            opts.no_automations = true;
             idx += 1;
             continue;
         }
@@ -186,6 +205,7 @@ OPTIONS:
       --tailscale <off|serve|funnel> Tailscale mode (env: KITE_REMOTE_TAILSCALE_MODE)
       --pair                         Mint and print a one-time pairing session on startup
       --print-status                 Print remote gateway status JSON and exit
+      --no-automations               Disable background routines and campaigns (env: KITE_DISABLE_AUTOMATIONS)
   -h, --help                         Show this help message"
     );
 }
@@ -309,7 +329,12 @@ pub fn run_headless_server_main(args: &[String]) -> i32 {
     crate::chat::persistent::start_idle_reaper();
     crate::background_tasks::reconcile_on_startup();
     crate::agent_campaigns::reconcile_interrupted_campaigns();
-    crate::routines::start_routine_scheduler();
+    crate::remote::set_automations_disabled(opts.no_automations);
+    if opts.no_automations {
+        println!("kite-server: background automations disabled (--no-automations)");
+    } else {
+        crate::routines::start_routine_scheduler();
+    }
     crate::dispatch_wire::start_background();
     crate::plugin_runtime::init_plugin_runtime_background();
 
@@ -476,5 +501,33 @@ mod tests {
         let opts = parse_headless_server_args_with_env(&vec_args(&["--help"]), no_env)
             .expect("help parses");
         assert!(opts.help);
+    }
+
+    #[test]
+    fn parses_no_automations_flags_and_env() {
+        let default_opts = parse_headless_server_args_with_env(&[], no_env).expect("default");
+        assert!(!default_opts.no_automations);
+
+        let flag1 =
+            parse_headless_server_args_with_env(&vec_args(&["--no-automations"]), no_env)
+                .expect("--no-automations");
+        assert!(flag1.no_automations);
+
+        let flag2 =
+            parse_headless_server_args_with_env(&vec_args(&["--disable-automations"]), no_env)
+                .expect("--disable-automations");
+        assert!(flag2.no_automations);
+
+        let env_true = parse_headless_server_args_with_env(&[], |k| {
+            (k == "KITE_DISABLE_AUTOMATIONS").then(|| "1".to_string())
+        })
+        .expect("env=1");
+        assert!(env_true.no_automations);
+
+        let env_false = parse_headless_server_args_with_env(&[], |k| {
+            (k == "KITE_DISABLE_AUTOMATIONS").then(|| "false".to_string())
+        })
+        .expect("env=false");
+        assert!(!env_false.no_automations);
     }
 }

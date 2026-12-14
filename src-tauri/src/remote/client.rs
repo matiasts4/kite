@@ -84,6 +84,8 @@ pub struct RemoteNodeInfo {
     pub host_profile: Option<crate::remote::host_profile::HostProfile>,
     #[serde(default)]
     pub pending_outbox_count: usize,
+    #[serde(default)]
+    pub allow_automations: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +160,8 @@ struct RemoteNodeRecord {
     pub estop_pending_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_profile: Option<crate::remote::host_profile::HostProfile>,
+    #[serde(default)]
+    pub allow_automations: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -477,6 +481,7 @@ impl RemoteNodeStore {
             estop_pending_reason: None,
             estop_pending_by: None,
             host_profile: None,
+            allow_automations: false,
         };
 
         let info = self.insert_record(record)?;
@@ -603,6 +608,7 @@ impl RemoteNodeStore {
             estop_pending_reason: None,
             estop_pending_by: None,
             host_profile: None,
+            allow_automations: false,
         };
 
         let info = self.insert_record(record)?;
@@ -781,6 +787,57 @@ impl RemoteNodeStore {
         };
         self.emit_nodes_changed();
         Ok(info)
+    }
+
+    pub fn set_node_policy(
+        &self,
+        node_id: &str,
+        allow_automations: bool,
+    ) -> Result<RemoteNodeInfo, String> {
+        let target_id = validate_node_id(node_id)?;
+        let pending_outbox = self.outbox_count(&target_id);
+        let info = {
+            let mut guard = self.lock_state();
+            let idx = guard
+                .nodes
+                .iter()
+                .position(|n| n.id == target_id)
+                .ok_or_else(|| format!("Remote node '{target_id}' not found."))?;
+            guard.nodes[idx].allow_automations = allow_automations;
+            save_nodes_snapshot(&guard.config_path, &guard.nodes)?;
+            to_node_info_with_outbox(
+                &guard.nodes[idx],
+                guard.runtime.get(&target_id),
+                pending_outbox,
+            )
+        };
+        self.emit_nodes_changed();
+        Ok(info)
+    }
+
+    pub fn check_node_automations_allowed(&self, node_id: &str) -> Result<(), String> {
+        let trimmed = node_id.trim();
+        let guard = self.lock_state();
+        let Some(node) = guard.nodes.iter().find(|n| n.id == trimmed) else {
+            return Err(format!("Remote node '{}' not found.", node_id));
+        };
+        if !node.allow_automations {
+            return Err(format!(
+                "Automations are disabled for remote node '{}' (on-demand only). Enable 'Allow background automations' in Settings -> Remote Control -> Remote Nodes to run routines or campaigns on this node.",
+                node.name
+            ));
+        }
+        if node
+            .host_profile
+            .as_ref()
+            .is_some_and(|p| !p.automations_enabled)
+        {
+            return Err(format!(
+                "Remote node '{}' is running with background automations disabled (--no-automations).",
+                node.name
+            ));
+        }
+        Ok(())
     }
 
     pub fn start_auto_connect_sessions(&self) {
@@ -2176,6 +2233,7 @@ fn to_node_info_with_outbox(
         estop_pending: record.estop_pending,
         host_profile: record.host_profile.clone(),
         pending_outbox_count,
+        allow_automations: record.allow_automations,
     }
 }
 
@@ -3907,6 +3965,7 @@ mod tests {
             estop_pending_reason: None,
             estop_pending_by: None,
             host_profile: None,
+            allow_automations: false,
         };
         let info = to_node_info(&rec, None);
         assert!(info.has_token);
@@ -4692,6 +4751,7 @@ mod tests {
                 estop_pending_reason: None,
                 estop_pending_by: None,
                 host_profile: None,
+                allow_automations: false,
             })
             .expect("insert node_a");
 
@@ -4863,6 +4923,7 @@ mod tests {
                 estop_pending_reason: None,
                 estop_pending_by: None,
                 host_profile: None,
+                allow_automations: false,
             })
             .expect("insert node");
 
@@ -5109,6 +5170,7 @@ mod tests {
                 estop_pending_reason: None,
                 estop_pending_by: None,
                 host_profile: None,
+                allow_automations: false,
             })
             .expect("insert node");
 

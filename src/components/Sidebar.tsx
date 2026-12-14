@@ -178,9 +178,19 @@ function persistSidebarWidth(width: number): void {
   }
 }
 
+export type SidebarRemoteThreadProps = {
+  selectedRemoteThreadKey?: string | null;
+  onSelectRemoteThread?: (detail: {
+    nodeId: string;
+    workspaceId?: string;
+    threadId: string;
+  }) => void;
+};
+
 const SidebarInner: React.FC<
   SidebarProps &
-    ThreadSidebarCallbacks & {
+    ThreadSidebarCallbacks &
+    SidebarRemoteThreadProps & {
       routinesOpen?: boolean;
       onOpenFile?: (relativePath: string) => void;
       activeWorkspaceStage?: WorkspaceStageId;
@@ -202,6 +212,8 @@ const SidebarInner: React.FC<
   onSelectAgentThread,
   selectedThreadId,
   onSelectThread,
+  selectedRemoteThreadKey = null,
+  onSelectRemoteThread,
   onNewAgent,
   onAddWorkspace,
   onNewChat,
@@ -1476,11 +1488,18 @@ const SidebarInner: React.FC<
                   {/* ======================= UNIFIED THREAD + AGENTS MODE ======================= */}
                   {effectiveMode === 'chat' && (
                     <ThreadRoster
+                      {...({
+                        selectedRemoteThreadKey,
+                        onSelectRemoteThread,
+                      } as Record<string, unknown>)}
                       threads={threads}
                       workspaces={workspaces}
                       workspaceGitSummaries={workspaceGitSummaries}
                       selectedThreadId={
-                        effectiveThreadSurface === 'thread' && !routinesOpen && !marketplaceOpen
+                        effectiveThreadSurface === 'thread' &&
+                        !routinesOpen &&
+                        !marketplaceOpen &&
+                        !selectedRemoteThreadKey
                           ? selectedThreadId
                           : null
                       }

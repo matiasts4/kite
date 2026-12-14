@@ -12,7 +12,7 @@ import {
   type RemoteNodeInfo,
   type RemoteThreadTransferResult,
 } from '../../../../lib/ipc/remote';
-import { openRemoteWorkspace } from '../../../../lib/remoteNodeNav';
+import { openRemoteThread } from '../../../../lib/remoteNodeNav';
 import { useMessages } from '../../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
 
@@ -152,11 +152,10 @@ const PortThreadPopoverView: React.FC<{
 
   const handleOpenOnNode = () => {
     if (!result) return;
-    openRemoteWorkspace({
+    openRemoteThread({
       nodeId: result.nodeId || activeNodeId || '',
       workspaceId: result.workspaceId,
       threadId: result.remoteThreadId,
-      tab: 'thread',
     });
     setIsOpen(false);
   };

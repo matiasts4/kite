@@ -326,7 +326,11 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                         aria-label={t('remoteNodesOpenApprovalsAria', { name: node.name })}
                         onClick={() => {
                           setIsOpen(false);
-                          openRemoteWorkspace({ nodeId: node.id, tab: 'approvals' });
+                          openRemoteWorkspace({
+                            nodeId: node.id,
+                            tab: 'approvals',
+                            mode: 'node-ops',
+                          });
                         }}
                         className="remote-node-pill__metric remote-node-pill__metric--btn"
                       >
@@ -370,7 +374,7 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                   aria-label={t('remoteNodesOpenWorkspaceAria', { name: node.name })}
                   onClick={() => {
                     setIsOpen(false);
-                    openRemoteWorkspace({ nodeId: node.id });
+                    openRemoteWorkspace({ nodeId: node.id, mode: 'node-ops' });
                   }}
                   className="remote-node-pill__action-btn remote-node-pill__action-btn--primary"
                 >
@@ -384,7 +388,11 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
                   title={t('remoteNodesOpenOverviewBtn')}
                   onClick={() => {
                     setIsOpen(false);
-                    openRemoteWorkspace({ nodeId: node.id, tab: 'overview' });
+                    openRemoteWorkspace({
+                      nodeId: node.id,
+                      tab: 'overview',
+                      mode: 'node-ops',
+                    });
                   }}
                   className="remote-node-pill__action-btn remote-node-pill__action-btn--overview"
                 >

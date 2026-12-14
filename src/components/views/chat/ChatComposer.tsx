@@ -101,6 +101,13 @@ import { resolvePrimaryAction, useDefaultFollowUp } from './composerPrimaryActio
 import { isAntigravityOrchestratorModel } from './driverDeclaration';
 import { ComposerConfigControls } from './composer/ComposerConfigControls';
 import { HostSelectorPill } from './composer/HostSelectorPill';
+import {
+  remoteNodeCreateThread,
+  remoteNodeSendMessage,
+} from '../../../lib/ipc/remote';
+import { openRemoteThread } from '../../../lib/remoteNodeNav';
+import { remoteNodeStore } from '../../../lib/remote/remoteNodeStore';
+import { normalizeWorkspaceBasename } from '../../../lib/remote/workspaceMatcher';
 import { usePromptHistory } from './composer/usePromptHistory';
 import { ChangedFilesCard, type ChangedFile } from './ChangedFilesCard';
 import { ComposerModToolbar } from '../../mods/ComposerModToolbar';
@@ -1054,6 +1061,63 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             onSend();
           },
         );
+        return;
+      }
+    }
+    if (resolvedExecutionHostNodeId && !onExecutionHostChange && draftProse.trim()) {
+      const targetNodeId = resolvedExecutionHostNodeId;
+      const expandedPrompt = expandBrowserContext(expandMentions(expandCitations(prompt))).trim();
+      if (expandedPrompt) {
+        onChangePrompt('');
+        void (async () => {
+          try {
+            let entry = remoteNodeStore.getNodeEntry(targetNodeId);
+            if (!entry || entry.workspaces.length === 0) {
+              entry = await remoteNodeStore.bootstrapNode(targetNodeId, { force: true });
+            }
+            const localBase = normalizeWorkspaceBasename(threadWorkspaceId ?? null);
+            const matchedWs =
+              (localBase
+                ? entry?.workspaces.find(
+                    (ws) =>
+                      normalizeWorkspaceBasename(ws.path) === localBase ||
+                      normalizeWorkspaceBasename(ws.displayName) === localBase ||
+                      normalizeWorkspaceBasename(ws.name) === localBase
+                  )
+                : null) ?? entry?.workspaces[0];
+            const created = await remoteNodeCreateThread(targetNodeId, {
+              kind: 'general',
+              ...(matchedWs?.id ? { workspaceId: matchedWs.id } : {}),
+              ...(threadProvider ? { provider: threadProvider } : {}),
+              ...(threadModel ? { model: threadModel } : {}),
+              ...(threadMode ? { mode: threadMode } : {}),
+            });
+            const createdId =
+              typeof created?.id === 'string' && created.id.trim() ? created.id.trim() : '';
+            if (createdId) {
+              remoteNodeStore.upsertThreadDetail(targetNodeId, created, { clearDelta: true });
+              void remoteNodeSendMessage(targetNodeId, {
+                threadId: createdId,
+                prompt: expandedPrompt,
+                ...(threadProvider ? { provider: threadProvider } : {}),
+                ...(threadModel ? { model: threadModel } : {}),
+                ...(threadMode ? { mode: threadMode } : {}),
+              }).catch((err) => {
+                console.warn('[ChatComposer] Failed to send initial remote thread prompt:', err);
+              });
+              setInternalExecutionHostNodeId(null);
+              openRemoteThread({
+                nodeId: targetNodeId,
+                workspaceId: created.workspaceId ?? matchedWs?.id,
+                threadId: createdId,
+              });
+              return;
+            }
+          } catch (err) {
+            console.warn('[ChatComposer] Failed to launch thread on remote node:', err);
+          }
+          onChangePrompt(prompt);
+        })();
         return;
       }
     }

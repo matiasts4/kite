@@ -6,6 +6,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.133] - 2026-12-14
+
+> Cross-OS Thread Porting & Always-On VPS
+
+### Added
+- Cross-OS active thread porting (Windows, Linux, macOS) with dirty-state patch transfer, HostProfile detection, and bidirectional Pull Back
+- Agent-callable kite_thread transfer, pull_back, and remote launch plus unified Remote Threads sidebar and Host Selector pill
+- Always-On VPS Waves 2-3 with remote Terminal tab, RightDock node previews, Routines and Campaigns node targeting, shared budgets and circuit breakers, live config sync, cursored event replay, and offline outbox
+
+---
+
 ## [0.1.132] - 2026-12-13
 
 > Kite Code v0.1.132

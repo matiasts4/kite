@@ -438,7 +438,7 @@ pub fn filter_subagent_stream_items(items: &[Value], initial_prompt: Option<&str
         .collect()
 }
 
-pub(super) fn summarize_run_progress(items: &[Value]) -> (usize, Option<String>) {
+pub(crate) fn summarize_run_progress(items: &[Value]) -> (usize, Option<String>) {
     let step_count = items
         .iter()
         .filter(|it| {
@@ -497,7 +497,7 @@ fn clip_step_text(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
-pub(super) fn summarize_recent_steps(items: &[Value], max: usize) -> Vec<Value> {
+pub(crate) fn summarize_recent_steps(items: &[Value], max: usize) -> Vec<Value> {
     if max == 0 || items.is_empty() {
         return Vec::new();
     }

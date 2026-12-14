@@ -6,6 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.135] - 2026-12-14
+
+> Argos Context Mirror, Character Powers, Unified Modals and Fluid Prompt Choreography
+
+### Added
+- Add Argos Context Mirror and non-destructive remote repository freshness checks with secret/path sanitization and primary host context injection
+- Rework character art packs with Click-to-Cast PixelFX signature special powers, legible thread/subagent avatar sizing, and curated Mods v2 ecosystem
+- Unify modal landscape geometry across standalone dialogs/sheets and add in-modal Back/Forward navigation with inline wide subviews in Settings
+- Add per-provider CLI update tracking toggles in Accounts & Providers and an Auto-update switch in the top-bar updates popover
+- Add Pin/Unpin controls for per-agent conversations in the sidebar agents band and AgentChatSwitcher
+
+### Fixed
+- Unify GPU-composited 260ms prompt send and draft-to-conversation transition choreography across Thread and Agent Chat without scroll bounce or footer snap
+- Reconcile remote subagent lifecycle tracking, exclude internal learning-curator threads from Subagents, and filter delegated subagent threads from Background Tasks
+
+---
+
 ## [0.1.134] - 2026-12-14
 
 > Kite Code v0.1.134

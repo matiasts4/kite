@@ -19,6 +19,42 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.135',
+    tag: 'v0.1.135',
+    date: 'Dec 14, 2026',
+    title: 'Argos Context Mirror, Character Powers, Unified Modals and Fluid Prompt Choreography',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add Argos Context Mirror and non-destructive remote repository freshness checks with secret/path sanitization and primary host context injection',
+      },
+      {
+        kind: 'added',
+        description: 'Rework character art packs with Click-to-Cast PixelFX signature special powers, legible thread/subagent avatar sizing, and curated Mods v2 ecosystem',
+      },
+      {
+        kind: 'added',
+        description: 'Unify modal landscape geometry across standalone dialogs/sheets and add in-modal Back/Forward navigation with inline wide subviews in Settings',
+      },
+      {
+        kind: 'added',
+        description: 'Add per-provider CLI update tracking toggles in Accounts & Providers and an Auto-update switch in the top-bar updates popover',
+      },
+      {
+        kind: 'added',
+        description: 'Add Pin/Unpin controls for per-agent conversations in the sidebar agents band and AgentChatSwitcher',
+      },
+      {
+        kind: 'fixed',
+        description: 'Unify GPU-composited 260ms prompt send and draft-to-conversation transition choreography across Thread and Agent Chat without scroll bounce or footer snap',
+      },
+      {
+        kind: 'fixed',
+        description: 'Reconcile remote subagent lifecycle tracking, exclude internal learning-curator threads from Subagents, and filter delegated subagent threads from Background Tasks',
+      },
+    ],
+  },
+  {
     version: '0.1.134',
     tag: 'v0.1.134',
     date: 'Dec 13, 2026',

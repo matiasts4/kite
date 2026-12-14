@@ -2841,6 +2841,7 @@ fn spawn_child_subagent_thread_persists_profile_id_and_mode_and_compiles_charter
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 
@@ -4488,6 +4489,7 @@ fn make_test_agent_profile(
         place_display_names: Vec::new(),
         disabled_plugin_ids,
         proactive_posture: None,
+        default_node_id: None,
     }
 }
 

@@ -77,6 +77,13 @@ export interface RoutineItem {
   sensitiveApprovalPolicy?: RoutineSensitiveApprovalPolicy | null;
   lastRunStatus?: string | null;
   pendingApprovalItemId?: string | null;
+  nodeId?: string | null;
+  budgetPolicy?: {
+    maxTokensPerDay?: number | null;
+    maxWallTimeSecs?: number | null;
+    maxRunsPerDay?: number | null;
+    circuitBreakerThreshold: number;
+  } | null;
 }
 
 export interface RoutineAgentRevision {
@@ -118,6 +125,13 @@ export interface RoutineDraft {
   precheckExpect?: RoutinePrecheckExpect;
   oneShot?: boolean;
   deadlineUnixMs?: number | null;
+  nodeId?: string | null;
+  budgetPolicy?: {
+    maxTokensPerDay?: number | null;
+    maxWallTimeSecs?: number | null;
+    maxRunsPerDay?: number | null;
+    circuitBreakerThreshold: number;
+  } | null;
   routineMode?: RoutineMode | null;
   backgroundPreset?: SafeBackgroundPreset | null;
   isolationMode?: RoutineIsolationMode | null;

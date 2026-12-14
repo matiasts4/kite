@@ -16,8 +16,10 @@ import {
   Server,
   Settings2,
   ShieldAlert,
+  Terminal,
 } from 'lucide-react';
 import type {
+  HostProfile,
   RemoteNodeInfo,
   RemoteWorkspaceBranchesResult,
 } from '../../../lib/ipc/remote';
@@ -37,6 +39,8 @@ export interface RemoteWorkspaceHeaderProps {
   effectiveNodeId: string;
   activeNode: RemoteNodeInfo | null;
   activeStatus: string;
+  hostProfile?: HostProfile | null;
+  pendingOutboxCount?: number;
   nodeAppVersion?: string | null;
   desktopAppVersion?: string | null;
   currentBranch: string | null;
@@ -63,6 +67,8 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   effectiveNodeId,
   activeNode,
   activeStatus,
+  hostProfile,
+  pendingOutboxCount = 0,
   nodeAppVersion,
   desktopAppVersion,
   currentBranch,
@@ -281,6 +287,27 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
         >
           {getNodeStatusLabel(activeStatus, t)}
         </span>
+
+        {hostProfile?.os && (
+          <span
+            data-testid="remote-header-host-profile"
+            aria-label={t('hostProfileAria', {
+              os: hostProfile.arch ? `${hostProfile.os} · ${hostProfile.arch}` : hostProfile.os,
+            })}
+            className="remote-ws__header-host-pill"
+          >
+            {hostProfile.arch ? `${hostProfile.os} · ${hostProfile.arch}` : hostProfile.os}
+          </span>
+        )}
+
+        {pendingOutboxCount > 0 && (
+          <span
+            data-testid="remote-header-outbox-badge"
+            className="remote-ws__header-outbox-badge"
+          >
+            {t('outboxQueuedBadge', { count: pendingOutboxCount })}
+          </span>
+        )}
 
         {versionDrift && (
           <button
@@ -509,6 +536,25 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
             {changesCount > 0 && (
               <span className="remote-ws__seg-count">{changesCount}</span>
             )}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'terminal'}
+          onClick={() => onSwitchTab('terminal')}
+          data-testid="remote-tab-terminal"
+          className={
+            activeTab === 'terminal'
+              ? 'ui-segmented__item remote-ws__seg-tab is-active'
+              : 'ui-segmented__item remote-ws__seg-tab'
+          }
+        >
+          {activeTab === 'terminal' && <SegmentedIndicator group="remote-workspace-tabs" />}
+          <span className="remote-ws__seg-content">
+            <Terminal size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t('tabTerminal')}</span>
           </span>
         </button>
       </div>

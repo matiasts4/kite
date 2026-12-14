@@ -9,6 +9,8 @@ import {
 import { invokeCommand } from '../../../lib/ipc';
 import { getAppLocale, useMessages } from '../../../lib/i18n';
 import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
+import { useRemoteNodes } from '../../../hooks/useRemoteNodes';
+import type { RemoteNodeInfo } from '../../../lib/ipc/remote';
 import { SelectMenu } from '../../ui/SelectMenu';
 import type {
   RoutineItem,
@@ -42,6 +44,54 @@ import {
 } from './routineIcons';
 
 
+export interface RoutineBudgetPolicy {
+  maxTokensPerDay?: number | null;
+  maxWallTimeSecs?: number | null;
+  maxRunsPerDay?: number | null;
+  circuitBreakerThreshold: number;
+}
+
+export type RoutineItemWithRemote = RoutineItem & {
+  nodeId?: string | null;
+  budgetPolicy?: RoutineBudgetPolicy | null;
+};
+
+const DEFAULT_MAX_TOKENS_PER_DAY = 500000;
+const DEFAULT_MAX_RUNS_PER_DAY = 24;
+const DEFAULT_MAX_WALL_TIME_SECS = 1800;
+const DEFAULT_CIRCUIT_BREAKER_THRESHOLD = 3;
+
+function getNodeStatusColor(status: RemoteNodeInfo['status'] | string | undefined): string {
+  if (status === 'connected') return 'var(--status-running)';
+  if (status === 'error') return 'var(--status-failed)';
+  if (status === 'connecting' || status === 'reconnecting') {
+    return 'var(--warning-text, var(--accent))';
+  }
+  return 'var(--text-secondary)';
+}
+
+function getNodeStatusMessageKey(
+  status: RemoteNodeInfo['status'] | string | undefined,
+):
+  | 'editorExecutionHostStatusConnected'
+  | 'editorExecutionHostStatusConnecting'
+  | 'editorExecutionHostStatusReconnecting'
+  | 'editorExecutionHostStatusError'
+  | 'editorExecutionHostStatusDisconnected' {
+  switch (status) {
+    case 'connected':
+      return 'editorExecutionHostStatusConnected';
+    case 'connecting':
+      return 'editorExecutionHostStatusConnecting';
+    case 'reconnecting':
+      return 'editorExecutionHostStatusReconnecting';
+    case 'error':
+      return 'editorExecutionHostStatusError';
+    default:
+      return 'editorExecutionHostStatusDisconnected';
+  }
+}
+
 export interface RoutineEditorDrawerProps {
   isOpen: boolean;
   onClose: () => void;
@@ -50,6 +100,8 @@ export interface RoutineEditorDrawerProps {
     prompt: string;
     agentId: string;
     workspaceId?: string | null;
+    nodeId?: string | null;
+    budgetPolicy?: RoutineBudgetPolicy | null;
     cadence: RoutineCadence;
     triggerType: RoutineTriggerType;
     permissionMode: RoutinePermissionMode;
@@ -67,7 +119,7 @@ export interface RoutineEditorDrawerProps {
     commitPolicy?: RoutineCommitPolicy | null;
     sensitiveApprovalPolicy?: RoutineSensitiveApprovalPolicy | null;
   }) => Promise<boolean>;
-  editingRoutine: RoutineItem | null;
+  editingRoutine: RoutineItemWithRemote | null;
   agents: AgentProfile[];
   workspaceId?: string | null;
   workspaces?: WorkspaceLike[];
@@ -154,10 +206,19 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
   error,
 }) => {
   const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
+  const { nodes: remoteNodes } = useRemoteNodes();
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [agentId, setAgentId] = useState('');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [guardrailsExpanded, setGuardrailsExpanded] = useState(false);
+  const [maxTokensPerDay, setMaxTokensPerDay] = useState(DEFAULT_MAX_TOKENS_PER_DAY);
+  const [maxRunsPerDay, setMaxRunsPerDay] = useState(DEFAULT_MAX_RUNS_PER_DAY);
+  const [maxWallTimeSecs, setMaxWallTimeSecs] = useState(DEFAULT_MAX_WALL_TIME_SECS);
+  const [circuitBreakerThreshold, setCircuitBreakerThreshold] = useState(
+    DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
+  );
   const [triggerType, setTriggerType] = useState<RoutineTriggerType>('schedule');
   const [permissionMode, setPermissionMode] = useState<RoutinePermissionMode>('fullAccess');
   const [presetId, setPresetId] = useState('every-hour');
@@ -219,6 +280,14 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       setPrompt(editingRoutine.prompt || '');
       setAgentId(editingRoutine.agentId || agents[0]?.id || '');
       setSelectedWorkspaceId(editingRoutine.workspaceId || '');
+      const editingNodeId = editingRoutine.nodeId?.trim() ? editingRoutine.nodeId.trim() : null;
+      setSelectedNodeId(editingNodeId);
+      const bp = editingRoutine.budgetPolicy;
+      setMaxTokensPerDay(bp?.maxTokensPerDay ?? DEFAULT_MAX_TOKENS_PER_DAY);
+      setMaxRunsPerDay(bp?.maxRunsPerDay ?? DEFAULT_MAX_RUNS_PER_DAY);
+      setMaxWallTimeSecs(bp?.maxWallTimeSecs ?? DEFAULT_MAX_WALL_TIME_SECS);
+      setCircuitBreakerThreshold(bp?.circuitBreakerThreshold ?? DEFAULT_CIRCUIT_BREAKER_THRESHOLD);
+      setGuardrailsExpanded(Boolean(editingNodeId || bp));
       const isSessionOpenEdit =
         editingRoutine.triggerType === 'on_session_open' ||
         editingRoutine.cadence?.kind === 'on_session_open';
@@ -312,6 +381,12 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       setSelectedWorkspaceId(
         resolveAgentDefaultWorkspaceId(initialAgent, workspaces, workspaceId ?? null) ?? ''
       );
+      setSelectedNodeId(null);
+      setMaxTokensPerDay(DEFAULT_MAX_TOKENS_PER_DAY);
+      setMaxRunsPerDay(DEFAULT_MAX_RUNS_PER_DAY);
+      setMaxWallTimeSecs(DEFAULT_MAX_WALL_TIME_SECS);
+      setCircuitBreakerThreshold(DEFAULT_CIRCUIT_BREAKER_THRESHOLD);
+      setGuardrailsExpanded(false);
       setTriggerType('schedule');
       setPermissionMode(routinePermissionFromAgentMode(agents[0]?.defaultMode));
       setPresetId('every-hour');
@@ -546,12 +621,55 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
     const isSafeBg = routineMode === 'safe_background';
     const isCommitSafety = isSafeBg && backgroundPreset === 'commit_safety';
     const isDailyCommits = isSafeBg && backgroundPreset === 'daily_commits';
+    const normalizedNodeId = selectedNodeId && selectedNodeId.trim() ? selectedNodeId.trim() : null;
+    const includeBudgetPolicy =
+      normalizedNodeId !== null ||
+      guardrailsExpanded ||
+      Boolean(editingRoutine?.budgetPolicy);
+    const resolvedBudgetPolicy: RoutineBudgetPolicy | null = includeBudgetPolicy
+      ? {
+          maxTokensPerDay: Math.max(
+            1000,
+            Math.round(
+              Number.isFinite(maxTokensPerDay) && maxTokensPerDay > 0
+                ? maxTokensPerDay
+                : DEFAULT_MAX_TOKENS_PER_DAY,
+            ),
+          ),
+          maxRunsPerDay: Math.max(
+            1,
+            Math.round(
+              Number.isFinite(maxRunsPerDay) && maxRunsPerDay > 0
+                ? maxRunsPerDay
+                : DEFAULT_MAX_RUNS_PER_DAY,
+            ),
+          ),
+          maxWallTimeSecs: Math.max(
+            30,
+            Math.round(
+              Number.isFinite(maxWallTimeSecs) && maxWallTimeSecs > 0
+                ? maxWallTimeSecs
+                : DEFAULT_MAX_WALL_TIME_SECS,
+            ),
+          ),
+          circuitBreakerThreshold: Math.max(
+            1,
+            Math.round(
+              Number.isFinite(circuitBreakerThreshold) && circuitBreakerThreshold > 0
+                ? circuitBreakerThreshold
+                : DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
+            ),
+          ),
+        }
+      : null;
     try {
       const ok = await onSave({
         name: name.trim(),
         prompt: prompt.trim(),
         agentId: agentId || selectedAgent?.id,
         workspaceId: selectedWorkspaceId.trim() ? selectedWorkspaceId.trim() : null,
+        nodeId: normalizedNodeId,
+        budgetPolicy: resolvedBudgetPolicy,
         cadence: resolvedCadence,
         triggerType,
         permissionMode,
@@ -660,9 +778,9 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       <div
         className="notif-modal-dialog"
         style={{
-          width: '640px',
-          maxWidth: '100%',
-          maxHeight: '90vh',
+          width: 'var(--modal-width-wide, min(960px, calc(100vw - 48px)))',
+          maxWidth: 'var(--modal-max-width, min(1140px, calc(100vw - 48px)))',
+          maxHeight: 'var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh))',
           background: 'var(--glass-modal-bg, var(--menu-plate))',
           WebkitBackdropFilter: 'var(--glass-overlay-blur)',
           backdropFilter: 'var(--glass-overlay-blur)',
@@ -918,6 +1036,289 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                   onSelect={(id) => setSelectedWorkspaceId(id === '__inherit__' ? '' : id)}
                 />
               </div>
+            </div>
+
+            {/* Execution Host Selector */}
+            <div className="routine-form__field" data-testid="routine-execution-host-picker">
+              <span className="routine-form__label">{t('editorExecutionHostLabel')}</span>
+              <div
+                role="group"
+                aria-label={t('editorExecutionHostLabel')}
+                style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}
+              >
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={selectedNodeId === null}
+                  onClick={() => setSelectedNodeId(null)}
+                  style={{
+                    minHeight: 'var(--control-row)',
+                    padding: '4px 10px',
+                    borderRadius: 'var(--control-radius)',
+                    border:
+                      selectedNodeId === null
+                        ? '1px solid var(--accent)'
+                        : '1px solid var(--glass-border, var(--block-stroke))',
+                    backgroundColor:
+                      selectedNodeId === null
+                        ? 'var(--accent-tint)'
+                        : 'var(--glass-elevated-bg, var(--block-fill))',
+                    color: selectedNodeId === null ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    fontSize: '12px',
+                    fontWeight: selectedNodeId === null ? 600 : 400,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: '7px',
+                      height: '7px',
+                      borderRadius: 'var(--pill-radius)',
+                      backgroundColor: 'var(--status-running)',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{t('editorExecutionHostLocal')}</span>
+                </button>
+
+                {remoteNodes.map((node) => {
+                  const active = selectedNodeId === node.id;
+                  const statusLabel = t(getNodeStatusMessageKey(node.status));
+                  return (
+                    <button
+                      key={node.id}
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={active}
+                      title={`${node.name} (${statusLabel})`}
+                      onClick={() => {
+                        setSelectedNodeId(node.id);
+                        setGuardrailsExpanded(true);
+                      }}
+                      style={{
+                        minHeight: 'var(--control-row)',
+                        padding: '4px 10px',
+                        borderRadius: 'var(--control-radius)',
+                        border: active
+                          ? '1px solid var(--accent)'
+                          : '1px solid var(--glass-border, var(--block-stroke))',
+                        backgroundColor: active
+                          ? 'var(--accent-tint)'
+                          : 'var(--glass-elevated-bg, var(--block-fill))',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        fontSize: '12px',
+                        fontWeight: active ? 600 : 400,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: '7px',
+                          height: '7px',
+                          borderRadius: 'var(--pill-radius)',
+                          backgroundColor: getNodeStatusColor(node.status),
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span>{node.name}</span>
+                      {node.hostProfile?.os && (
+                        <span
+                          style={{
+                            padding: '1px 6px',
+                            borderRadius: 'var(--vl-radius-sm, 6px)',
+                            backgroundColor: 'var(--glass-field-bg, var(--block-fill))',
+                            border: '1px solid var(--glass-inner-border, var(--block-stroke))',
+                            fontSize: '10px',
+                            fontWeight: 500,
+                            color: 'var(--text-secondary)',
+                            textTransform: 'lowercase',
+                          }}
+                        >
+                          {node.hostProfile.os}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+
+                {selectedNodeId && !remoteNodes.some((node) => node.id === selectedNodeId) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={true}
+                    onClick={() => {
+                      setSelectedNodeId(selectedNodeId);
+                      setGuardrailsExpanded(true);
+                    }}
+                    style={{
+                      minHeight: 'var(--control-row)',
+                      padding: '4px 10px',
+                      borderRadius: 'var(--control-radius)',
+                      border: '1px solid var(--accent)',
+                      backgroundColor: 'var(--accent-tint)',
+                      color: 'var(--text-primary)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: 'var(--pill-radius)',
+                        backgroundColor: 'var(--text-secondary)',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span>{selectedNodeId}</span>
+                  </button>
+                )}
+              </div>
+              <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
+                {selectedNodeId !== null
+                  ? t('editorExecutionHostRemoteHint')
+                  : t('editorExecutionHostLocalDesc')}
+              </span>
+            </div>
+
+            {/* Unattended Guardrails (Budget & Circuit Breaker) */}
+            <div className="routine-form__field" data-testid="routine-unattended-guardrails">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                }}
+              >
+                <span className="routine-form__label" style={{ margin: 0 }}>
+                  {t('editorGuardrailsTitle')}
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-expanded={guardrailsExpanded}
+                  onClick={() => setGuardrailsExpanded((prev) => !prev)}
+                  className="routine-triage-btn"
+                >
+                  {guardrailsExpanded ? t('editorGuardrailsHide') : t('editorGuardrailsShow')}
+                </button>
+              </div>
+              {guardrailsExpanded && (
+                <div
+                  style={{
+                    marginTop: '6px',
+                    padding: '12px',
+                    borderRadius: 'var(--card-radius)',
+                    border: '1px solid var(--glass-border, var(--block-stroke))',
+                    backgroundColor: 'var(--glass-elevated-bg)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
+                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                    {t('editorGuardrailsDesc')}
+                  </span>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: '10px',
+                    }}
+                  >
+                    <div className="routine-form__field">
+                      <label htmlFor="routine-guardrail-max-tokens" className="routine-form__label">
+                        {t('editorGuardrailMaxTokensLabel')}
+                      </label>
+                      <input
+                        id="routine-guardrail-max-tokens"
+                        type="number"
+                        min={1000}
+                        step={1}
+                        disabled={busy}
+                        value={maxTokensPerDay}
+                        onChange={(e) => setMaxTokensPerDay(Number(e.currentTarget.value))}
+                        className="ui-field"
+                        style={{
+                          height: 'var(--vl-control-md)',
+                          borderRadius: 'var(--control-radius)',
+                        }}
+                      />
+                    </div>
+                    <div className="routine-form__field">
+                      <label htmlFor="routine-guardrail-max-runs" className="routine-form__label">
+                        {t('editorGuardrailMaxRunsLabel')}
+                      </label>
+                      <input
+                        id="routine-guardrail-max-runs"
+                        type="number"
+                        min={1}
+                        max={1440}
+                        disabled={busy}
+                        value={maxRunsPerDay}
+                        onChange={(e) => setMaxRunsPerDay(Number(e.currentTarget.value))}
+                        className="ui-field"
+                        style={{
+                          height: 'var(--vl-control-md)',
+                          borderRadius: 'var(--control-radius)',
+                        }}
+                      />
+                    </div>
+                    <div className="routine-form__field">
+                      <label htmlFor="routine-guardrail-max-wall-time" className="routine-form__label">
+                        {t('editorGuardrailMaxWallTimeLabel')}
+                      </label>
+                      <input
+                        id="routine-guardrail-max-wall-time"
+                        type="number"
+                        min={30}
+                        step={1}
+                        disabled={busy}
+                        value={maxWallTimeSecs}
+                        onChange={(e) => setMaxWallTimeSecs(Number(e.currentTarget.value))}
+                        className="ui-field"
+                        style={{
+                          height: 'var(--vl-control-md)',
+                          borderRadius: 'var(--control-radius)',
+                        }}
+                      />
+                    </div>
+                    <div className="routine-form__field">
+                      <label htmlFor="routine-guardrail-circuit-breaker" className="routine-form__label">
+                        {t('editorGuardrailCircuitBreakerLabel')}
+                      </label>
+                      <input
+                        id="routine-guardrail-circuit-breaker"
+                        type="number"
+                        min={1}
+                        max={20}
+                        disabled={busy}
+                        value={circuitBreakerThreshold}
+                        onChange={(e) => setCircuitBreakerThreshold(Number(e.currentTarget.value))}
+                        className="ui-field"
+                        style={{
+                          height: 'var(--vl-control-md)',
+                          borderRadius: 'var(--control-radius)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Task Prompt / Description */}

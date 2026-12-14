@@ -170,6 +170,8 @@ pub struct RoutineRunRecord {
     pub commit_sha: Option<String>,
     #[serde(default)]
     pub approval_item_id: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
 }
 
 /// Zero-dependency 5-field UTC cron schedule (`min hour dom month dow`).
@@ -647,6 +649,187 @@ fn validate_deadline_unix_ms(value: Option<&Value>) -> RoutineResult<Option<i64>
             .ok_or_else(|| invalid("Routine deadlineUnixMs must be a positive timestamp.")),
         Some(_) => Err(invalid("Routine deadlineUnixMs must be a positive timestamp.")),
     }
+}
+
+fn normalize_routine_node_id_str(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub(crate) fn effective_routine_node_id(record: &Value) -> Option<String> {
+    record
+        .get("nodeId")
+        .or_else(|| record.get("node_id"))
+        .and_then(Value::as_str)
+        .and_then(|s| normalize_routine_node_id_str(Some(s)))
+}
+
+fn validate_routine_node_id(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+                return Ok(None);
+            }
+            if trimmed.len() > 256 || has_disallowed_control(trimmed, false) {
+                return Err(invalid("Routine nodeId is invalid."));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(_) => Err(invalid("Routine nodeId must be a string or null.")),
+    }
+}
+
+fn validate_unattended_budget_policy(
+    value: Option<&Value>,
+) -> RoutineResult<Option<crate::remote::budgets::UnattendedBudgetPolicy>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) if v.is_object() => {
+            let mut policy = serde_json::from_value::<
+                crate::remote::budgets::UnattendedBudgetPolicy,
+            >(v.clone())
+            .map_err(|e| invalid(&format!("Routine budgetPolicy is invalid: {e}")))?;
+            if v.get("maxWallTimeSecs").is_none() {
+                if let Some(legacy_wall) = v.get("maxWallSecsPerDay").and_then(Value::as_u64) {
+                    policy.max_wall_time_secs = Some(legacy_wall);
+                }
+            }
+            Ok(Some(policy))
+        }
+        Some(_) => Err(invalid("Routine budgetPolicy must be an object or null.")),
+    }
+}
+
+fn effective_unattended_budget_policy(
+    record: &Value,
+    node_id: Option<&str>,
+) -> Option<crate::remote::budgets::UnattendedBudgetPolicy> {
+    if let Some(raw) = record
+        .get("budgetPolicy")
+        .or_else(|| record.get("budget_policy"))
+        .filter(|v| v.is_object())
+    {
+        if let Ok(Some(policy)) = validate_unattended_budget_policy(Some(raw)) {
+            return Some(policy);
+        }
+    }
+    if node_id.is_some() {
+        Some(crate::remote::budgets::UnattendedBudgetPolicy::default())
+    } else {
+        None
+    }
+}
+
+fn is_local_workspace_path_like(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let has_drive_prefix =
+        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    has_drive_prefix
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with("~\\")
+        || trimmed.starts_with("file://")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+}
+
+fn run_async_bridge<F, T>(fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    T: Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            return tokio::task::block_in_place(|| handle.block_on(fut));
+        }
+        return std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Failed to initialize async runtime: {e}"))?
+                .block_on(fut)
+        })
+        .join()
+        .map_err(|_| "Remote dispatch thread panicked.".to_string())?;
+    }
+    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        rt.block_on(fut)
+    } else {
+        tauri::async_runtime::block_on(fut)
+    }
+}
+
+/// Dispatches a routine execution payload (`routine.run`) to a remote node through an
+/// injectable RPC caller, stripping all local filesystem paths from the transmitted payload.
+pub(crate) fn dispatch_routine_to_remote_node_with<F>(
+    node_id: &str,
+    routine_id: &str,
+    routine: &Value,
+    rpc_caller: F,
+) -> Result<Value, String>
+where
+    F: FnOnce(&str, &str, Value) -> Result<Value, String>,
+{
+    let trimmed_node = normalize_routine_node_id_str(Some(node_id))
+        .ok_or_else(|| "Remote node ID is required for remote routine dispatch.".to_string())?;
+    let name = routine
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Routine");
+    let prompt = routine
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let workspace_id = routine
+        .get("workspaceId")
+        .or_else(|| routine.get("workspace_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_local_workspace_path_like(s))
+        .map(str::to_string);
+    let params = json!({
+        "routineId": routine_id,
+        "name": name,
+        "prompt": prompt,
+        "workspaceId": workspace_id,
+    });
+    rpc_caller(&trimmed_node, "routine.run", params)
+}
+
+fn call_remote_node_rpc(nid: &str, method: &str, params: Value) -> Result<Value, String> {
+    let nid_owned = nid.to_string();
+    let method_owned = method.to_string();
+    run_async_bridge(async move {
+        crate::remote::client::default_store()
+            .call_node_rpc(nid_owned, method_owned, Some(params))
+            .await
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn dispatch_routine_to_remote_node(
+    node_id: &str,
+    routine_id: &str,
+    routine: &Value,
+) -> Result<Value, String> {
+    dispatch_routine_to_remote_node_with(node_id, routine_id, routine, call_remote_node_rpc)
 }
 
 fn validate_routine_mode(value: Option<&Value>) -> RoutineResult<Option<String>> {
@@ -1952,6 +2135,7 @@ fn normalize_record(record: &Value) -> Value {
     let precheck_expect = effective_precheck_expect(record).to_string();
     let missed_run_policy = effective_missed_run_policy(record).to_string();
     let missed_run_grace_secs = effective_missed_run_grace_secs(record);
+    let node_id = effective_routine_node_id(record);
     let mut normalized = record.clone();
     if let Some(object) = normalized.as_object_mut() {
         object.insert(
@@ -1966,6 +2150,7 @@ fn normalize_record(record: &Value) -> Value {
             "missedRunGraceSecs".to_string(),
             json!(missed_run_grace_secs),
         );
+        object.insert("nodeId".to_string(), json!(node_id));
         if effective_background_preset(record) == Some("commit_safety") {
             object.insert("isolationMode".to_string(), json!("none"));
             object.insert("commitPolicy".to_string(), json!("none"));
@@ -3052,6 +3237,7 @@ fn finalize_waiting_approval_with<R, U>(
         worktree_path: worktree_path.map(ToString::to_string),
         commit_sha: None,
         approval_item_id: preserved_item_id.clone(),
+        node_id: effective_routine_node_id(routine),
     });
     update_routine_meta("waiting_approval", preserved_item_id.as_deref(), None);
 }
@@ -3175,6 +3361,7 @@ where
             worktree_path: None,
             commit_sha: None,
             approval_item_id: None,
+            node_id: effective_routine_node_id(routine),
         });
         if let Some(fp) = pending_precheck_fp {
             persist_routine_precheck_fingerprint(agent_id, routine_id, fp);
@@ -3211,6 +3398,7 @@ where
             worktree_path: None,
             commit_sha: None,
             approval_item_id: None,
+            node_id: effective_routine_node_id(routine),
         });
         if let Some(fp) = pending_precheck_fp {
             persist_routine_precheck_fingerprint(agent_id, routine_id, fp);
@@ -3245,6 +3433,7 @@ where
             worktree_path: None,
             commit_sha: None,
             approval_item_id: None,
+            node_id: effective_routine_node_id(routine),
         });
         let quota_hit = is_quota_or_rate_limit_error(&err_msg)
             || is_quota_or_rate_limit_error(assistant_text);
@@ -3394,6 +3583,7 @@ where
         worktree_path: None,
         commit_sha: None,
         approval_item_id: None,
+        node_id: None,
     });
     update_meta("failed", None, Some(err_msg));
     dispatch(err_msg, true);
@@ -3818,6 +4008,7 @@ where
                     .map(|w| w.worktree_path.to_string_lossy().to_string()),
                 commit_sha,
                 approval_item_id: None,
+                node_id: effective_routine_node_id(routine),
             });
             update_meta("succeeded", None, None);
             if let Some(fp) = pending_precheck_fp {
@@ -4261,6 +4452,7 @@ fn spawn_routine_settlement_waiter(
                                 worktree_path: None,
                                 commit_sha: None,
                                 approval_item_id: None,
+                                node_id: None,
                             });
                             {
                                 let mut list = routines().lock().unwrap();
@@ -4294,6 +4486,7 @@ fn spawn_routine_settlement_waiter(
                                 worktree_path: None,
                                 commit_sha: None,
                                 approval_item_id: None,
+                                node_id: None,
                             });
                             update_routine_run_metadata(
                                 &agent_id,
@@ -4318,6 +4511,336 @@ fn spawn_routine_settlement_waiter(
             }
         }
     });
+}
+
+fn pause_routine_for_budget_or_breaker(
+    agent_id: &str,
+    routine_id: &str,
+    reason_text: &str,
+    is_breaker: bool,
+) {
+    let paused_reason = if is_breaker {
+        "circuit_breaker"
+    } else {
+        "budget_exceeded"
+    };
+    let updated = {
+        let mut list = routines().lock().unwrap();
+        if let Some(item) = list
+            .iter_mut()
+            .find(|item| is_routine(item, agent_id, routine_id))
+        {
+            item["enabled"] = json!(false);
+            item["nextRunAtUnixMs"] = Value::Null;
+            item["pausedReason"] = json!(paused_reason);
+            item["lastRunStatus"] = json!("paused");
+            item["lastError"] = json!(reason_text);
+            true
+        } else {
+            false
+        }
+    };
+    if updated {
+        persist();
+    }
+}
+
+fn resolve_budget_trip_reason(
+    outcome: &crate::remote::budgets::BudgetCheckOutcome,
+    policy: &crate::remote::budgets::UnattendedBudgetPolicy,
+) -> crate::remote::budgets::BudgetTripReason {
+    outcome.reason.clone().unwrap_or_else(|| {
+        crate::remote::budgets::BudgetTripReason::CircuitBreakerTripped {
+            consecutive_failures: outcome.state.consecutive_failures.max(1),
+            threshold: policy.circuit_breaker_threshold.max(1),
+            signature: outcome
+                .state
+                .pause_reason
+                .clone()
+                .unwrap_or_else(|| "budget_or_breaker_paused".to_string()),
+        }
+    })
+}
+
+fn budget_trip_error_code(reason: &crate::remote::budgets::BudgetTripReason) -> &'static str {
+    if matches!(
+        reason,
+        crate::remote::budgets::BudgetTripReason::CircuitBreakerTripped { .. }
+    ) {
+        "routine_circuit_breaker_tripped"
+    } else {
+        "routine_budget_exceeded"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_budget_gate_and_remote_dispatch_with<F, R, N>(
+    agent_id: &str,
+    routine_id: &str,
+    routine: &Value,
+    trigger_kind: &str,
+    retry_attempt: i64,
+    budget_store: &crate::remote::budgets::BudgetGuardStore,
+    rpc_caller: F,
+    mut record_run: R,
+    mut emit_needs_you: N,
+) -> Option<RoutineResult<(String, String)>>
+where
+    F: FnOnce(&str, &str, Value) -> Result<Value, String>,
+    R: FnMut(&RoutineRunRecord),
+    N: FnMut(&str, &str, Option<&str>, &crate::remote::budgets::BudgetTripReason) -> Option<String>,
+{
+    let node_id = effective_routine_node_id(routine);
+    let budget_policy = effective_unattended_budget_policy(routine, node_id.as_deref());
+    let scope_key = format!("routine:{routine_id}");
+
+    if let Some(ref policy) = budget_policy {
+        let outcome = budget_store.check_before_run(&scope_key, node_id.as_deref(), policy);
+        if !outcome.allowed {
+            let reason = resolve_budget_trip_reason(&outcome, policy);
+            let reason_text = reason.to_string();
+            let is_breaker = matches!(
+                reason,
+                crate::remote::budgets::BudgetTripReason::CircuitBreakerTripped { .. }
+            );
+            pause_routine_for_budget_or_breaker(agent_id, routine_id, &reason_text, is_breaker);
+            let _ = emit_needs_you(agent_id, &scope_key, node_id.as_deref(), &reason);
+            let now = now_ms();
+            record_run(&RoutineRunRecord {
+                run_id: Uuid::new_v4().to_string(),
+                routine_id: routine_id.to_string(),
+                agent_id: agent_id.to_string(),
+                trigger_kind: trigger_kind.to_string(),
+                status: "paused".to_string(),
+                started_at_unix_ms: now,
+                finished_at_unix_ms: Some(now),
+                thread_id: None,
+                summary: Some(reason_text.clone()),
+                changed_files_count: 0,
+                retry_attempt,
+                error: Some(reason_text.clone()),
+                worktree_branch: None,
+                worktree_path: None,
+                commit_sha: None,
+                approval_item_id: None,
+                node_id: node_id.clone(),
+            });
+            if let Ok(mut in_flight) = in_flight_routines().lock() {
+                in_flight.remove(routine_id);
+            }
+            return Some(Err(RoutineCommandError::new(
+                budget_trip_error_code(&reason),
+                &reason_text,
+            )));
+        }
+    }
+
+    let nid = node_id?;
+    let policy = budget_policy.unwrap_or_default();
+    let name = routine
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("Routine")
+        .to_string();
+    let launch_now = now_ms();
+    let started_timer = Instant::now();
+
+    let res = match dispatch_routine_to_remote_node_with(&nid, routine_id, routine, rpc_caller) {
+        Ok(remote_val) => {
+            let remote_thread_id = remote_val
+                .get("threadId")
+                .or_else(|| remote_val.get("thread_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let remote_run_id = remote_val
+                .get("runId")
+                .or_else(|| remote_val.get("run_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+            let remote_error = remote_val
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let remote_status = remote_val
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if remote_error.is_some() {
+                        "failed".to_string()
+                    } else if remote_val.get("skipped").and_then(Value::as_bool) == Some(true)
+                        || remote_val.get("started").and_then(Value::as_bool) == Some(false)
+                    {
+                        "skipped".to_string()
+                    } else {
+                        "running".to_string()
+                    }
+                });
+            let tokens_used = remote_val
+                .get("tokensUsed")
+                .or_else(|| remote_val.get("tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let wall_secs = remote_val
+                .get("wallTimeSecs")
+                .or_else(|| remote_val.get("wallSecs"))
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| started_timer.elapsed().as_secs());
+            let summary = remote_val
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!(
+                        "Routine '{name}' dispatched to remote node '{nid}' ({remote_status})."
+                    )
+                });
+            let finished_at = if matches!(remote_status.as_str(), "running" | "waiting_approval") {
+                None
+            } else {
+                Some(now_ms())
+            };
+
+            let post = budget_store.record_run_outcome(
+                &scope_key,
+                Some(&nid),
+                tokens_used,
+                wall_secs,
+                remote_error.as_deref(),
+                &policy,
+            );
+            record_run(&RoutineRunRecord {
+                run_id: remote_run_id.clone(),
+                routine_id: routine_id.to_string(),
+                agent_id: agent_id.to_string(),
+                trigger_kind: trigger_kind.to_string(),
+                status: remote_status.clone(),
+                started_at_unix_ms: launch_now,
+                finished_at_unix_ms: finished_at,
+                thread_id: remote_thread_id.clone(),
+                summary: Some(summary),
+                changed_files_count: 0,
+                retry_attempt,
+                error: remote_error.clone(),
+                worktree_branch: None,
+                worktree_path: None,
+                commit_sha: None,
+                approval_item_id: None,
+                node_id: Some(nid.clone()),
+            });
+
+            {
+                let mut list = routines().lock().unwrap();
+                if let Some(record) = list
+                    .iter_mut()
+                    .find(|record| is_routine(record, agent_id, routine_id))
+                {
+                    record["lastRunAtUnixMs"] = json!(launch_now);
+                    record["lastRunThreadId"] = json!(remote_thread_id);
+                    record["lastRunStatus"] = json!(remote_status);
+                    record["lastError"] = json!(remote_error);
+                    if record.get("enabled").and_then(Value::as_bool) == Some(true) {
+                        let next = next_run_after(&record["cadence"], launch_now);
+                        record["nextRunAtUnixMs"] = json!(next);
+                    }
+                }
+            }
+            persist();
+
+            if !post.allowed {
+                let reason = resolve_budget_trip_reason(&post, &policy);
+                let reason_text = reason.to_string();
+                let is_breaker = matches!(
+                    reason,
+                    crate::remote::budgets::BudgetTripReason::CircuitBreakerTripped { .. }
+                );
+                pause_routine_for_budget_or_breaker(agent_id, routine_id, &reason_text, is_breaker);
+                let _ = emit_needs_you(agent_id, &scope_key, Some(&nid), &reason);
+            }
+
+            Ok((remote_thread_id.unwrap_or_default(), remote_run_id))
+        }
+        Err(err_msg) => {
+            let wall_secs = started_timer.elapsed().as_secs();
+            let post = budget_store.record_run_outcome(
+                &scope_key,
+                Some(&nid),
+                0,
+                wall_secs,
+                Some(&err_msg),
+                &policy,
+            );
+            let finish_now = now_ms();
+            record_run(&RoutineRunRecord {
+                run_id: Uuid::new_v4().to_string(),
+                routine_id: routine_id.to_string(),
+                agent_id: agent_id.to_string(),
+                trigger_kind: trigger_kind.to_string(),
+                status: "failed".to_string(),
+                started_at_unix_ms: launch_now,
+                finished_at_unix_ms: Some(finish_now),
+                thread_id: None,
+                summary: Some(format!(
+                    "Routine '{name}' failed remote dispatch to '{nid}': {err_msg}"
+                )),
+                changed_files_count: 0,
+                retry_attempt,
+                error: Some(err_msg.clone()),
+                worktree_branch: None,
+                worktree_path: None,
+                commit_sha: None,
+                approval_item_id: None,
+                node_id: Some(nid.clone()),
+            });
+            {
+                let mut list = routines().lock().unwrap();
+                if let Some(record) = list
+                    .iter_mut()
+                    .find(|record| is_routine(record, agent_id, routine_id))
+                {
+                    record["lastRunAtUnixMs"] = json!(launch_now);
+                    record["lastRunStatus"] = json!("failed");
+                    record["lastError"] = json!(err_msg);
+                }
+            }
+            persist();
+            if !post.allowed {
+                let reason = resolve_budget_trip_reason(&post, &policy);
+                let reason_text = reason.to_string();
+                let is_breaker = matches!(
+                    reason,
+                    crate::remote::budgets::BudgetTripReason::CircuitBreakerTripped { .. }
+                );
+                pause_routine_for_budget_or_breaker(agent_id, routine_id, &reason_text, is_breaker);
+                let _ = emit_needs_you(agent_id, &scope_key, Some(&nid), &reason);
+                Err(RoutineCommandError::new(
+                    budget_trip_error_code(&reason),
+                    &reason_text,
+                ))
+            } else {
+                Err(RoutineCommandError::new(
+                    "routine_remote_dispatch_failed",
+                    &err_msg,
+                ))
+            }
+        }
+    };
+
+    if let Ok(mut in_flight) = in_flight_routines().lock() {
+        in_flight.remove(routine_id);
+    }
+    Some(res)
 }
 
 fn execute_routine_record(
@@ -4388,11 +4911,30 @@ fn execute_routine_record_with_meta(
             worktree_path: None,
             commit_sha: None,
             approval_item_id: None,
+            node_id: effective_routine_node_id(routine),
         });
         if let Ok(mut in_flight) = in_flight_routines().lock() {
             in_flight.remove(routine_id);
         }
         return Ok((String::new(), run_id));
+    }
+
+    if let Some(remote_or_paused) = try_budget_gate_and_remote_dispatch_with(
+        agent_id,
+        routine_id,
+        routine,
+        trigger_kind,
+        retry_attempt,
+        crate::remote::budgets::shared_budget_store(),
+        call_remote_node_rpc,
+        |rec| {
+            let _ = record_routine_run(rec);
+        },
+        |aid, scope_label, nid, reason| {
+            crate::remote::budgets::emit_budget_or_breaker_needs_you(aid, scope_label, nid, reason)
+        },
+    ) {
+        return remote_or_paused;
     }
 
     let script_escalation_context = if mode == "script_only" {
@@ -4443,6 +4985,7 @@ fn execute_routine_record_with_meta(
                     worktree_path: None,
                     commit_sha: None,
                     approval_item_id: None,
+                    node_id: None,
                 });
                 {
                     let mut list = routines().lock().unwrap();
@@ -4516,6 +5059,7 @@ fn execute_routine_record_with_meta(
                 worktree_path: None,
                 commit_sha: None,
                 approval_item_id: None,
+                node_id: None,
             });
             {
                 let mut list = routines().lock().unwrap();
@@ -4574,6 +5118,7 @@ fn execute_routine_record_with_meta(
                 worktree_path: None,
                 commit_sha: None,
                 approval_item_id: None,
+                node_id: None,
             });
             return Err(err);
         }
@@ -4690,6 +5235,7 @@ fn execute_routine_record_with_meta(
                 worktree_path: None,
                 commit_sha: None,
                 approval_item_id: None,
+                node_id: None,
             });
             update_routine_run_metadata(agent_id, routine_id, "failed", None, Some(&err.message));
             return Err(err);
@@ -4722,6 +5268,7 @@ fn execute_routine_record_with_meta(
         worktree_path: wt_path_str,
         commit_sha: None,
         approval_item_id: None,
+        node_id: None,
     });
 
     {
@@ -4778,6 +5325,7 @@ fn ensure_routine_runs_columns(conn: &rusqlite::Connection) -> Result<(), String
         "worktree_path",
         "commit_sha",
         "approval_item_id",
+        "node_id",
     ] {
         if !existing.contains(col) {
             conn.execute(
@@ -4800,8 +5348,8 @@ pub fn record_routine_run_in_conn(
             run_id, routine_id, agent_id, trigger_kind, status,
             started_at_unix_ms, finished_at_unix_ms, thread_id,
             summary, changed_files_count, retry_attempt, error,
-            worktree_branch, worktree_path, commit_sha, approval_item_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            worktree_branch, worktree_path, commit_sha, approval_item_id, node_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         rusqlite::params![
             run.run_id,
             run.routine_id,
@@ -4819,6 +5367,7 @@ pub fn record_routine_run_in_conn(
             run.worktree_path,
             run.commit_sha,
             run.approval_item_id,
+            run.node_id,
         ],
     )
     .map(|_| ())
@@ -4840,22 +5389,22 @@ pub fn list_routine_runs_in_conn(
     let capped = limit.clamp(1, 200) as i64;
     let (sql, p1, p2): (&str, Option<String>, Option<String>) = match (routine_id, agent_id) {
         (Some(rid), Some(aid)) => (
-            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id FROM routine_runs WHERE routine_id = ?1 AND agent_id = ?2 ORDER BY started_at_unix_ms DESC LIMIT ?3",
+            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id, node_id FROM routine_runs WHERE routine_id = ?1 AND agent_id = ?2 ORDER BY started_at_unix_ms DESC LIMIT ?3",
             Some(rid.to_string()),
             Some(aid.to_string()),
         ),
         (Some(rid), None) => (
-            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id FROM routine_runs WHERE routine_id = ?1 ORDER BY started_at_unix_ms DESC LIMIT ?2",
+            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id, node_id FROM routine_runs WHERE routine_id = ?1 ORDER BY started_at_unix_ms DESC LIMIT ?2",
             Some(rid.to_string()),
             None,
         ),
         (None, Some(aid)) => (
-            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id FROM routine_runs WHERE agent_id = ?1 ORDER BY started_at_unix_ms DESC LIMIT ?2",
+            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id, node_id FROM routine_runs WHERE agent_id = ?1 ORDER BY started_at_unix_ms DESC LIMIT ?2",
             None,
             Some(aid.to_string()),
         ),
         (None, None) => (
-            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id FROM routine_runs ORDER BY started_at_unix_ms DESC LIMIT ?1",
+            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id, node_id FROM routine_runs ORDER BY started_at_unix_ms DESC LIMIT ?1",
             None,
             None,
         ),
@@ -4879,6 +5428,7 @@ pub fn list_routine_runs_in_conn(
             worktree_path: row.get(13)?,
             commit_sha: row.get(14)?,
             approval_item_id: row.get(15)?,
+            node_id: row.get(16)?,
         })
     };
     let rows = match (p1, p2) {
@@ -5185,6 +5735,7 @@ where
                 worktree_path: None,
                 commit_sha: None,
                 approval_item_id: None,
+                node_id: None,
             });
             skipped.push(routine_id);
             continue;
@@ -5404,6 +5955,10 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
     let mut commit_policy = validate_commit_policy(draft.get("commitPolicy"))?;
     let sensitive_approval_policy =
         validate_sensitive_approval_policy(draft.get("sensitiveApprovalPolicy"))?;
+    let node_id = validate_routine_node_id(draft.get("nodeId").or_else(|| draft.get("node_id")))?;
+    let budget_policy = validate_unattended_budget_policy(
+        draft.get("budgetPolicy").or_else(|| draft.get("budget_policy")),
+    )?;
     let permission_mode = match draft.get("permissionMode") {
         None | Some(Value::Null) => default_permission_mode_for_agent(Some(&agent_id)),
         raw => validate_permission_mode(raw)?,
@@ -5475,6 +6030,8 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
         "enabled": true,
         "author": "builder",
         "workspaceId": workspace,
+        "nodeId": node_id,
+        "budgetPolicy": budget_policy,
         "permissionMode": permission_mode,
         "createdAtUnixMs": now,
         "nextRunAtUnixMs": next_run_after(&cadence, now),
@@ -5640,6 +6197,23 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
     } else {
         None
     };
+    let next_node_id = if update.get("nodeId").is_some() || update.get("node_id").is_some() {
+        Some(validate_routine_node_id(
+            update.get("nodeId").or_else(|| update.get("node_id")),
+        )?)
+    } else {
+        None
+    };
+    let next_budget_policy =
+        if update.get("budgetPolicy").is_some() || update.get("budget_policy").is_some() {
+            Some(validate_unattended_budget_policy(
+                update
+                    .get("budgetPolicy")
+                    .or_else(|| update.get("budget_policy")),
+            )?)
+        } else {
+            None
+        };
     let next_teammate_id: Option<Option<String>> = update
         .get("notifyTeammateId")
         .or_else(|| update.get("notify_teammate_id"))
@@ -5753,6 +6327,12 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         }
         if let Some(sap_opt) = next_sensitive_approval_policy {
             record["sensitiveApprovalPolicy"] = json!(sap_opt);
+        }
+        if let Some(nid_opt) = next_node_id {
+            record["nodeId"] = json!(nid_opt);
+        }
+        if let Some(bp_opt) = next_budget_policy {
+            record["budgetPolicy"] = json!(bp_opt);
         }
         if effective_background_preset(record) == Some("commit_safety") {
             record["isolationMode"] = json!("none");
@@ -6136,6 +6716,7 @@ fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> usize {
             worktree_path: None,
             commit_sha: None,
             approval_item_id: None,
+            node_id: None,
         });
     }
 
@@ -6157,6 +6738,7 @@ fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> usize {
             worktree_path: None,
             commit_sha: None,
             approval_item_id: None,
+            node_id: None,
         });
     }
 
@@ -7184,6 +7766,7 @@ mod tests {
             worktree_path: None,
             commit_sha: None,
             approval_item_id: None,
+            node_id: None,
         };
         record_routine_run_in_conn(&conn, &rec).unwrap();
         let listed = list_routine_runs_in_conn(&conn, Some("r-1"), None, 10).unwrap();
@@ -7306,6 +7889,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
             let mut list = routines().lock().unwrap();
             list.push(json!({
@@ -8031,6 +8615,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
             let mut list = routines().lock().unwrap();
             list.push(json!({
@@ -8153,6 +8738,7 @@ mod tests {
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         {
@@ -8282,6 +8868,7 @@ mod tests {
                 place_display_names: vec!["FallbackWS".into()],
                 disabled_plugin_ids: vec![],
                 proactive_posture: Some("proactive".into()),
+                default_node_id: None,
             });
         }
 
@@ -8452,6 +9039,7 @@ mod tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
             routines().lock().unwrap().push(json!({
                 "id": rid,
@@ -9097,6 +9685,7 @@ mod tests {
                 place_display_names: vec![crate::agents::plain_display_path(&ws_new_dir)],
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
 
         let resolved = resolve_routine_cwd_for_agent(Some(&aid), Some(&ws_old_id)).unwrap();
@@ -9672,5 +10261,408 @@ mod tests {
         );
         assert!(matches!(tr, crate::autonomy_guard::TrustTransition::Demoted { .. }));
         assert_eq!(record["trustLevel"], json!("audit"));
+    }
+
+    #[test]
+    fn s1_routine_node_id_null_remains_local_back_compat() {
+        // Legacy record missing nodeId normalizes to nodeId: null (local execution).
+        let legacy = json!({
+            "id": "r-local-legacy",
+            "agentId": "a-local-1",
+            "name": "Local Legacy",
+            "prompt": "Check status",
+            "cadence": { "kind": "interval", "seconds": 900 }
+        });
+        let norm_legacy = normalize_record(&legacy);
+        assert!(norm_legacy["nodeId"].is_null());
+        assert_eq!(effective_routine_node_id(&norm_legacy), None);
+
+        // Explicit "local" or whitespace normalizes to None / null.
+        let local_alias = json!({
+            "id": "r-local-alias",
+            "agentId": "a-local-1",
+            "name": "Local Alias",
+            "prompt": "Check status",
+            "nodeId": "  local ",
+            "cadence": { "kind": "interval", "seconds": 900 }
+        });
+        let norm_alias = normalize_record(&local_alias);
+        assert!(norm_alias["nodeId"].is_null());
+        assert_eq!(effective_routine_node_id(&norm_alias), None);
+
+        // Remote nodeId is preserved across normalize_record and validation.
+        let remote_rec = json!({
+            "id": "r-remote-1",
+            "agentId": "a-remote-1",
+            "name": "Remote Check",
+            "prompt": "Check remote repo",
+            "nodeId": " vps-prod-1 ",
+            "cadence": { "kind": "interval", "seconds": 900 }
+        });
+        let norm_remote = normalize_record(&remote_rec);
+        assert_eq!(norm_remote["nodeId"], json!("vps-prod-1"));
+        assert_eq!(
+            effective_routine_node_id(&norm_remote).as_deref(),
+            Some("vps-prod-1")
+        );
+
+        // Local routine without budgetPolicy skips remote/budget branch and keeps RoutineRunRecord.node_id = None.
+        let temp = std::env::temp_dir().join(format!("kite-rt-s1-local-{}", Uuid::new_v4().simple()));
+        let budget_store =
+            crate::remote::budgets::BudgetGuardStore::new(temp.join("budgets.json"));
+        let mut rpc_called = false;
+        let gate_res = try_budget_gate_and_remote_dispatch_with(
+            "a-local-1",
+            "r-local-legacy",
+            &norm_legacy,
+            "schedule",
+            0,
+            &budget_store,
+            |_nid, _method, _params| {
+                rpc_called = true;
+                Ok(json!({}))
+            },
+            |_rec| {},
+            |_aid, _scope, _nid, _reason| None,
+        );
+        assert!(gate_res.is_none(), "local routine should fall through to local execution");
+        assert!(!rpc_called);
+
+        // SQLite schema migration adds node_id column safely and round-trips both None and Some.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE routine_runs (
+                run_id TEXT PRIMARY KEY,
+                routine_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                trigger_kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                started_at_unix_ms INTEGER NOT NULL,
+                finished_at_unix_ms INTEGER,
+                thread_id TEXT,
+                summary TEXT,
+                changed_files_count INTEGER NOT NULL DEFAULT 0,
+                retry_attempt INTEGER NOT NULL DEFAULT 0,
+                error TEXT
+            );",
+        )
+        .unwrap();
+        let local_run = RoutineRunRecord {
+            run_id: "run-local-1".into(),
+            routine_id: "r-local-legacy".into(),
+            agent_id: "a-local-1".into(),
+            trigger_kind: "schedule".into(),
+            status: "succeeded".into(),
+            started_at_unix_ms: 1000,
+            finished_at_unix_ms: Some(2000),
+            thread_id: Some("th-local-1".into()),
+            summary: Some("ok".into()),
+            changed_files_count: 0,
+            retry_attempt: 0,
+            error: None,
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
+            node_id: None,
+        };
+        record_routine_run_in_conn(&conn, &local_run).unwrap();
+        let listed = list_routine_runs_in_conn(&conn, Some("r-local-legacy"), None, 10).unwrap();
+        assert_eq!(listed, vec![local_run]);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn s1_routine_remote_dispatch_routes_to_fake_node_without_local_paths() {
+        let temp = std::env::temp_dir().join(format!("kite-rt-s1-remote-{}", Uuid::new_v4().simple()));
+        let budget_store =
+            crate::remote::budgets::BudgetGuardStore::new(temp.join("budgets.json"));
+        let aid = format!("a-rem-{}", Uuid::new_v4());
+        let rid = format!("r-rem-{}", Uuid::new_v4());
+
+        // Include both a clean workspace ID test and local-path fields to confirm zero local paths leak.
+        let routine = json!({
+            "id": rid,
+            "agentId": aid,
+            "name": "Nightly VPS Audit",
+            "prompt": "Run workspace health check",
+            "nodeId": "vps-node-1",
+            "workspaceId": "C:\\Users\\PC\\Desktop\\Proyectos\\kite",
+            "worktreePath": "/home/local/worktree",
+            "workingDirectory": "D:\\secret\\local",
+            "cadence": { "kind": "interval", "seconds": 900 },
+            "enabled": true
+        });
+        {
+            let mut list = routines().lock().unwrap();
+            list.push(routine.clone());
+        }
+
+        let mut captured_calls: Vec<(String, String, Value)> = Vec::new();
+        let mut recorded_runs: Vec<RoutineRunRecord> = Vec::new();
+        let res = try_budget_gate_and_remote_dispatch_with(
+            &aid,
+            &rid,
+            &routine,
+            "schedule",
+            0,
+            &budget_store,
+            |nid, method, params| {
+                captured_calls.push((nid.to_string(), method.to_string(), params));
+                Ok(json!({
+                    "started": true,
+                    "threadId": "th-remote-77",
+                    "runId": "run-remote-77",
+                    "tokensUsed": 420,
+                    "wallTimeSecs": 9
+                }))
+            },
+            |rec| recorded_runs.push(rec.clone()),
+            |_aid, _scope, _nid, _reason| None,
+        )
+        .expect("remote routine should return Some(Result)")
+        .expect("remote dispatch should succeed");
+
+        assert_eq!(res, ("th-remote-77".to_string(), "run-remote-77".to_string()));
+        assert_eq!(captured_calls.len(), 1);
+        assert_eq!(captured_calls[0].0, "vps-node-1");
+        assert_eq!(captured_calls[0].1, "routine.run");
+        let sent = &captured_calls[0].2;
+        assert_eq!(sent["routineId"], json!(rid));
+        assert_eq!(sent["name"], json!("Nightly VPS Audit"));
+        assert_eq!(sent["prompt"], json!("Run workspace health check"));
+        assert!(
+            sent["workspaceId"].is_null(),
+            "local filesystem path in workspaceId must not leak: {sent}"
+        );
+        let serialized = sent.to_string();
+        assert!(!serialized.contains("C:\\Users\\PC"));
+        assert!(!serialized.contains("/home/local/worktree"));
+        assert!(!serialized.contains("D:\\secret\\local"));
+
+        // Non-path workspace IDs are preserved in routine.run params.
+        let mut clean_routine = routine.clone();
+        clean_routine["workspaceId"] = json!("ws-remote-uuid-123");
+        let mut clean_params = Value::Null;
+        dispatch_routine_to_remote_node_with(
+            "vps-node-1",
+            &rid,
+            &clean_routine,
+            |_nid, _method, params| {
+                clean_params = params;
+                Ok(json!({ "started": true }))
+            },
+        )
+        .unwrap();
+        assert_eq!(clean_params["workspaceId"], json!("ws-remote-uuid-123"));
+
+        // Mirrored RoutineRunRecord and budget store usage.
+        assert_eq!(recorded_runs.len(), 1);
+        assert_eq!(recorded_runs[0].node_id.as_deref(), Some("vps-node-1"));
+        assert_eq!(recorded_runs[0].thread_id.as_deref(), Some("th-remote-77"));
+        assert_eq!(recorded_runs[0].status, "running");
+
+        let scopes = budget_store.snapshot_all();
+        let scope = scopes
+            .iter()
+            .find(|s| s.scope_key == format!("routine:{rid}"))
+            .expect("budget scope recorded");
+        assert_eq!(scope.node_id.as_deref(), Some("vps-node-1"));
+        assert_eq!(scope.tokens_today, 420);
+        assert_eq!(scope.wall_time_secs_today, 9);
+        assert_eq!(scope.runs_today, 1);
+
+        {
+            let mut list = routines().lock().unwrap();
+            list.retain(|r| r.get("id").and_then(Value::as_str) != Some(rid.as_str()));
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn s6_routine_budget_and_circuit_breaker_pause_on_trip() {
+        let temp = std::env::temp_dir().join(format!("kite-rt-s6-{}", Uuid::new_v4().simple()));
+        let mind_root = temp.join("agents");
+        let budget_store =
+            crate::remote::budgets::BudgetGuardStore::new(temp.join("budgets.json"));
+        let aid = format!("a-s6-{}", Uuid::new_v4());
+
+        // 1. Daily token budget trip pauses routine and emits ONE Needs You item.
+        let rid_budget = format!("r-s6-budget-{}", Uuid::new_v4());
+        let routine_budget = json!({
+            "id": rid_budget,
+            "agentId": aid,
+            "name": "Budgeted Routine",
+            "prompt": "Check logs",
+            "nodeId": "vps-1",
+            "budgetPolicy": {
+                "maxTokensPerDay": 100,
+                "maxWallTimeSecs": 600,
+                "maxRunsPerDay": 10,
+                "circuitBreakerThreshold": 3
+            },
+            "cadence": { "kind": "interval", "seconds": 900 },
+            "enabled": true
+        });
+        {
+            let mut list = routines().lock().unwrap();
+            list.push(routine_budget.clone());
+        }
+
+        // First run uses 120 tokens -> exceeds 100-token daily budget and pauses.
+        let mut needs_you_ids = Vec::new();
+        let first_ok = try_budget_gate_and_remote_dispatch_with(
+            &aid,
+            &rid_budget,
+            &routine_budget,
+            "schedule",
+            0,
+            &budget_store,
+            |_nid, _method, _params| {
+                Ok(json!({
+                    "started": true,
+                    "threadId": "th-b-1",
+                    "runId": "run-b-1",
+                    "tokensUsed": 120,
+                    "wallTimeSecs": 5
+                }))
+            },
+            |_rec| {},
+            |a, scope, nid, reason| {
+                let id = crate::remote::budgets::emit_budget_or_breaker_needs_you_at(
+                    &mind_root, a, scope, nid, reason, false,
+                );
+                if let Some(ref item_id) = id {
+                    needs_you_ids.push(item_id.clone());
+                }
+                id
+            },
+        )
+        .expect("remote branch");
+        assert!(first_ok.is_ok());
+        assert_eq!(needs_you_ids.len(), 1);
+
+        // Subsequent run is blocked BEFORE RPC dispatch and deduplicates the Needs You item.
+        let mut second_rpc_called = false;
+        let second_err = try_budget_gate_and_remote_dispatch_with(
+            &aid,
+            &rid_budget,
+            &routine_budget,
+            "schedule",
+            0,
+            &budget_store,
+            |_nid, _method, _params| {
+                second_rpc_called = true;
+                Ok(json!({}))
+            },
+            |_rec| {},
+            |a, scope, nid, reason| {
+                crate::remote::budgets::emit_budget_or_breaker_needs_you_at(
+                    &mind_root, a, scope, nid, reason, false,
+                )
+            },
+        )
+        .expect("paused branch")
+        .expect_err("second run must be blocked by budget");
+        assert!(!second_rpc_called);
+        assert_eq!(second_err.code, "routine_budget_exceeded");
+
+        let items_store = crate::agent_items::load_items_store_at(&mind_root, &aid);
+        let budget_items: Vec<_> = items_store
+            .items
+            .iter()
+            .filter(|i| {
+                i.gate_kind.as_deref() == Some("budget_or_breaker_paused")
+                    && i.linked_routine_id.as_deref() == Some(rid_budget.as_str())
+            })
+            .collect();
+        assert_eq!(budget_items.len(), 1, "must emit exactly ONE deduplicated Needs You item");
+
+        // 2. Circuit breaker trips after 3 consecutive identical failures and pauses routine.
+        let rid_cb = format!("r-s6-cb-{}", Uuid::new_v4());
+        let routine_cb = json!({
+            "id": rid_cb,
+            "agentId": aid,
+            "name": "Flaky Remote Routine",
+            "prompt": "Check logs",
+            "nodeId": "vps-1",
+            "budgetPolicy": {
+                "maxTokensPerDay": 500_000,
+                "maxWallTimeSecs": 1800,
+                "maxRunsPerDay": 24,
+                "circuitBreakerThreshold": 3
+            },
+            "cadence": { "kind": "interval", "seconds": 900 },
+            "enabled": true
+        });
+        {
+            let mut list = routines().lock().unwrap();
+            list.push(routine_cb.clone());
+        }
+
+        for attempt in 1..=3 {
+            let err = try_budget_gate_and_remote_dispatch_with(
+                &aid,
+                &rid_cb,
+                &routine_cb,
+                "schedule",
+                attempt - 1,
+                &budget_store,
+                |_nid, _method, _params| {
+                    Err(format!("SSH tunnel timeout 176562000{attempt}"))
+                },
+                |_rec| {},
+                |a, scope, nid, reason| {
+                    crate::remote::budgets::emit_budget_or_breaker_needs_you_at(
+                        &mind_root, a, scope, nid, reason, false,
+                    )
+                },
+            )
+            .expect("remote branch")
+            .expect_err("dispatch error expected");
+            if attempt < 3 {
+                assert_eq!(err.code, "routine_remote_dispatch_failed");
+            } else {
+                assert_eq!(err.code, "routine_circuit_breaker_tripped");
+            }
+        }
+
+        // Verify routine record was paused cleanly in routines() store.
+        {
+            let list = routines().lock().unwrap();
+            let rec_budget = list
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(rid_budget.as_str()))
+                .unwrap();
+            assert_eq!(rec_budget["enabled"], json!(false));
+            assert_eq!(rec_budget["pausedReason"], json!("budget_exceeded"));
+
+            let rec_cb = list
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(rid_cb.as_str()))
+                .unwrap();
+            assert_eq!(rec_cb["enabled"], json!(false));
+            assert_eq!(rec_cb["pausedReason"], json!("circuit_breaker"));
+        }
+
+        let items_after_cb = crate::agent_items::load_items_store_at(&mind_root, &aid);
+        let cb_items: Vec<_> = items_after_cb
+            .items
+            .iter()
+            .filter(|i| {
+                i.gate_kind.as_deref() == Some("budget_or_breaker_paused")
+                    && i.linked_routine_id.as_deref() == Some(rid_cb.as_str())
+            })
+            .collect();
+        assert_eq!(cb_items.len(), 1, "circuit breaker must emit ONE Needs You item");
+
+        {
+            let mut list = routines().lock().unwrap();
+            list.retain(|r| {
+                let id = r.get("id").and_then(Value::as_str);
+                id != Some(rid_budget.as_str()) && id != Some(rid_cb.as_str())
+            });
+        }
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

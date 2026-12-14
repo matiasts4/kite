@@ -226,6 +226,11 @@ export interface DiscoveredBrowserServer {
   frameworkHint?: string | null;
   titleHint?: string | null;
   reachable?: boolean;
+  nodeId?: string | null;
+  nodeName?: string | null;
+  proxyUrl?: string | null;
+  branch?: string | null;
+  routeName?: string | null;
 }
 
 export interface BrowserScreenshotCaptureResult {

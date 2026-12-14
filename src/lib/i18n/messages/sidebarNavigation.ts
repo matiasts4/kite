@@ -87,6 +87,14 @@ export const sidebarNavigationMessages = defineMessages({
     remoteNodesOpenApprovalsAria: 'Review pending approvals for {name}',
     remoteNodesClosePopoverAria: 'Close remote nodes popover',
     remoteNodesManageBtn: 'Manage Remote Nodes',
+    remoteSidebarGeneralGroup: 'General',
+    remoteSidebarUntitledThread: 'Untitled thread',
+    remoteSidebarPortedThread: 'Ported thread',
+    remoteSidebarPortedFrom: 'Ported from {origin}',
+    remoteSidebarLoading: 'Loading remote threads…',
+    remoteSidebarLoadFailed: 'Could not load remote threads',
+    remoteSidebarToggleSectionAria: 'Toggle Remote Nodes section',
+    remoteSidebarOpenWorkspaceAria: 'Open {name} on {node}',
 
     // UpdatePill
     updateErrorTitle: 'Update error: {message} · Click to retry',
@@ -463,6 +471,14 @@ export const sidebarNavigationMessages = defineMessages({
     remoteNodesOpenApprovalsAria: 'Revisar aprobaciones pendientes de {name}',
     remoteNodesClosePopoverAria: 'Cerrar panel de nodos remotos',
     remoteNodesManageBtn: 'Administrar nodos remotos',
+    remoteSidebarGeneralGroup: 'General',
+    remoteSidebarUntitledThread: 'Hilo sin título',
+    remoteSidebarPortedThread: 'Hilo portado',
+    remoteSidebarPortedFrom: 'Portado desde {origin}',
+    remoteSidebarLoading: 'Cargando hilos remotos…',
+    remoteSidebarLoadFailed: 'No se pudieron cargar los hilos remotos',
+    remoteSidebarToggleSectionAria: 'Alternar sección de Nodos remotos',
+    remoteSidebarOpenWorkspaceAria: 'Abrir {name} en {node}',
 
     // UpdatePill
     updateErrorTitle: 'Error al actualizar: {message} · Haz clic para reintentar',

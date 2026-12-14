@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type {
+  HostProfile,
   RemoteBootstrapPayload,
   RemoteNodeEventEnvelope,
+  RemoteNodeInfo,
   RemoteThreadDetail,
   RemoteThreadSummary,
 } from '../lib/ipc/remote';
@@ -33,6 +35,12 @@ const {
   mockRemoteNodeRunPlaybook,
   mockRemoteNodeListCampaigns,
   mockRemoteNodeCampaignAction,
+  mockRemoteNodeReplayEvents,
+  mockCallRemoteNodeRpc,
+  mockPullBackRemoteThread,
+  mockRenameRemoteThread,
+  mockCloneWorkspaceOnRemoteNode,
+  mockOnRemoteNodesChanged,
   mockOnRemoteNodeEvent,
 } = vi.hoisted(() => ({
   mockRemoteNodeBootstrap: vi.fn(),
@@ -53,6 +61,12 @@ const {
   mockRemoteNodeRunPlaybook: vi.fn(),
   mockRemoteNodeListCampaigns: vi.fn(),
   mockRemoteNodeCampaignAction: vi.fn(),
+  mockRemoteNodeReplayEvents: vi.fn(),
+  mockCallRemoteNodeRpc: vi.fn(),
+  mockPullBackRemoteThread: vi.fn(),
+  mockRenameRemoteThread: vi.fn(),
+  mockCloneWorkspaceOnRemoteNode: vi.fn(),
+  mockOnRemoteNodesChanged: vi.fn(),
   mockOnRemoteNodeEvent: vi.fn(),
 }));
 
@@ -75,6 +89,12 @@ vi.mock('../lib/ipc/remote', () => ({
   remoteNodeRunPlaybook: mockRemoteNodeRunPlaybook,
   remoteNodeListCampaigns: mockRemoteNodeListCampaigns,
   remoteNodeCampaignAction: mockRemoteNodeCampaignAction,
+  remoteNodeReplayEvents: mockRemoteNodeReplayEvents,
+  callRemoteNodeRpc: mockCallRemoteNodeRpc,
+  pullBackRemoteThread: mockPullBackRemoteThread,
+  renameRemoteThread: mockRenameRemoteThread,
+  cloneWorkspaceOnRemoteNode: mockCloneWorkspaceOnRemoteNode,
+  onRemoteNodesChanged: mockOnRemoteNodesChanged,
   onRemoteNodeEvent: mockOnRemoteNodeEvent,
 }));
 
@@ -139,13 +159,17 @@ function makeThreadDetail(overrides: Partial<RemoteThreadDetail> = {}): RemoteTh
 
 describe('useRemoteNodeSession', () => {
   let activeEventListener: ((ev: RemoteNodeEventEnvelope) => void) | null = null;
+  let activeNodesListener: ((nodes: RemoteNodeInfo[]) => void) | null = null;
   let mockUnlisten: ReturnType<typeof vi.fn>;
+  let mockUnlistenNodes: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
     activeEventListener = null;
+    activeNodesListener = null;
     mockUnlisten = vi.fn();
+    mockUnlistenNodes = vi.fn();
 
     mockRemoteNodeBootstrap.mockResolvedValue(makeBootstrap());
     mockRemoteNodeListThreads.mockResolvedValue({
@@ -202,6 +226,20 @@ describe('useRemoteNodeSession', () => {
     mockRemoteNodeCampaignAction.mockResolvedValue({
       campaign: { id: 'camp-1', name: 'Hardening', status: 'paused', currentStage: 'slice-2' },
     });
+    mockRemoteNodeReplayEvents.mockResolvedValue({
+      events: [],
+      latestSeq: 0,
+      oldestAvailableSeq: null,
+      resyncRequired: false,
+      truncated: false,
+    });
+    mockCallRemoteNodeRpc.mockResolvedValue({ ok: true });
+    mockOnRemoteNodesChanged.mockImplementation(
+      async (listener: (nodes: RemoteNodeInfo[]) => void) => {
+        activeNodesListener = listener;
+        return mockUnlistenNodes;
+      }
+    );
     mockOnRemoteNodeEvent.mockImplementation(
       async (listener: (ev: RemoteNodeEventEnvelope) => void) => {
         activeEventListener = listener;
@@ -665,5 +703,330 @@ describe('useRemoteNodeSession', () => {
     expect(result.current.campaigns?.[0]?.status).toBe('paused');
 
     warnSpy.mockRestore();
+  });
+
+  it('patches thread.item, thread.summary_updated, approval.*, and outbox.* incrementally without calling system.bootstrap', async () => {
+    const linuxProfile: HostProfile = {
+      os: 'linux',
+      arch: 'x86_64',
+      defaultShell: 'bash',
+      guiCapable: false,
+      toolchains: ['cargo', 'node'],
+      providers: ['codex'],
+      mcpServers: ['kite-dispatch'],
+      hostName: 'build-vps',
+      appVersion: '0.1.132',
+      detectedAtUnixMs: 1_760_000_000_000,
+    };
+    mockRemoteNodeBootstrap.mockResolvedValueOnce(
+      makeBootstrap({ hostProfile: linuxProfile, latestEventSeq: 10 })
+    );
+
+    const { result } = renderHook(() =>
+      useRemoteNodeSession('node-1', { workspaceId: 'ws-1', threadId: 'th-1' })
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+
+    expect(result.current.hostProfile?.os).toBe('linux');
+    expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(1);
+    const listCallsAfterInit = mockRemoteNodeListThreads.mock.calls.length;
+    const loadCallsAfterInit = mockRemoteNodeLoadThread.mock.calls.length;
+
+    // 1. thread.item appends/updates activeThread.items incrementally
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'thread.item',
+        seq: 11,
+        ts: 1_760_000_010_000,
+        payload: {
+          threadId: 'th-1',
+          item: { id: 'item-3', kind: 'assistant', text: 'Incremental reply' },
+        },
+      });
+    });
+
+    expect(result.current.activeThread?.items).toHaveLength(3);
+    expect(result.current.activeThread?.items[2]).toMatchObject({
+      id: 'item-3',
+      text: 'Incremental reply',
+    });
+    expect(result.current.threads[0].itemCount).toBe(3);
+
+    // 2. thread.summary_updated updates summary & active thread title incrementally
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'thread.summary_updated',
+        seq: 12,
+        payload: {
+          threadId: 'th-1',
+          summary: { id: 'th-1', title: 'Renamed Live', status: 'idle' },
+        },
+      });
+    });
+
+    expect(result.current.threads[0].title).toBe('Renamed Live');
+    expect(result.current.activeThread?.title).toBe('Renamed Live');
+
+    // 3. approval.requested & approval.resolved patch pendingApprovals incrementally
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'approval.requested',
+        seq: 13,
+        payload: {
+          threadId: 'th-1',
+          title: 'Renamed Live',
+          approval: { id: 'apr-2', title: 'Push branch' },
+        },
+      });
+    });
+    expect(result.current.pendingApprovals).toHaveLength(2);
+
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'approval.resolved',
+        seq: 14,
+        payload: { threadId: 'th-1', approvalId: 'apr-2', decision: 'allowOnce' },
+      });
+    });
+    expect(result.current.pendingApprovals).toHaveLength(1);
+
+    // 4. outbox.queued & outbox.flushed track pendingOutboxCount
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'outbox.queued',
+        seq: 15,
+        payload: { clientMessageId: 'msg-1' },
+      });
+    });
+    expect(result.current.pendingOutboxCount).toBe(1);
+
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'outbox.flushed',
+        seq: 16,
+        payload: { flushedCount: 1 },
+      });
+    });
+    expect(result.current.pendingOutboxCount).toBe(0);
+
+    // Wait past debounce window and verify zero bootstrap/list/load storm!
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(1);
+    expect(mockRemoteNodeListThreads).toHaveBeenCalledTimes(listCallsAfterInit);
+    expect(mockRemoteNodeLoadThread).toHaveBeenCalledTimes(loadCallsAfterInit);
+  });
+
+  it('replays missed events by cursor and resubscribes on reconnect, falling back only when resyncRequired is true', async () => {
+    mockRemoteNodeBootstrap.mockResolvedValue(makeBootstrap({ latestEventSeq: 20 }));
+
+    const { result } = renderHook(() =>
+      useRemoteNodeSession('node-1', { workspaceId: 'ws-1', threadId: 'th-1' })
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+    expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(1);
+
+    // Transition reconnecting -> connected with clean replay
+    mockRemoteNodeReplayEvents.mockResolvedValueOnce({
+      events: [
+        {
+          event: 'thread.item',
+          seq: 21,
+          threadId: 'th-1',
+          payload: {
+            threadId: 'th-1',
+            item: { id: 'item-replayed', kind: 'assistant', text: 'Caught up cleanly' },
+          },
+        },
+      ],
+      latestSeq: 21,
+      oldestAvailableSeq: 1,
+      resyncRequired: false,
+      truncated: false,
+    });
+
+    act(() => {
+      activeNodesListener?.([
+        {
+          id: 'node-1',
+          name: 'VPS',
+          baseUrl: 'https://vps.ts.net',
+          deviceId: 'dev-1',
+          hostName: 'build-vps',
+          protocol: 'kite-remote/v1',
+          appVersion: '0.1.132',
+          status: 'reconnecting',
+          latencyMs: null,
+          lastConnectedAtUnixMs: null,
+          lastError: null,
+          hasToken: true,
+        },
+      ]);
+    });
+
+    await act(async () => {
+      activeNodesListener?.([
+        {
+          id: 'node-1',
+          name: 'VPS',
+          baseUrl: 'https://vps.ts.net',
+          deviceId: 'dev-1',
+          hostName: 'build-vps',
+          protocol: 'kite-remote/v1',
+          appVersion: '0.1.132',
+          status: 'connected',
+          latencyMs: 18,
+          lastConnectedAtUnixMs: 1_760_000_020_000,
+          lastError: null,
+          hasToken: true,
+        },
+      ]);
+    });
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.items).toHaveLength(3);
+    });
+    expect(mockCallRemoteNodeRpc).toHaveBeenCalledWith('node-1', 'thread.subscribe', {
+      threadId: 'th-1',
+    });
+    expect(mockRemoteNodeReplayEvents).toHaveBeenCalledWith('node-1', 20, 'th-1');
+    // Clean replay must NOT trigger a full bootstrap refresh
+    expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(1);
+
+    // Now transition reconnecting -> connected when resyncRequired is true => must fall back to full refresh
+    mockRemoteNodeReplayEvents.mockResolvedValueOnce({
+      events: [],
+      latestSeq: 90,
+      oldestAvailableSeq: 50,
+      resyncRequired: true,
+      truncated: false,
+    });
+
+    act(() => {
+      activeNodesListener?.([
+        {
+          id: 'node-1',
+          name: 'VPS',
+          baseUrl: 'https://vps.ts.net',
+          deviceId: 'dev-1',
+          hostName: 'build-vps',
+          protocol: 'kite-remote/v1',
+          appVersion: '0.1.132',
+          status: 'reconnecting',
+          latencyMs: null,
+          lastConnectedAtUnixMs: null,
+          lastError: null,
+          hasToken: true,
+        },
+      ]);
+    });
+
+    await act(async () => {
+      activeNodesListener?.([
+        {
+          id: 'node-1',
+          name: 'VPS',
+          baseUrl: 'https://vps.ts.net',
+          deviceId: 'dev-1',
+          hostName: 'build-vps',
+          protocol: 'kite-remote/v1',
+          appVersion: '0.1.132',
+          status: 'connected',
+          latencyMs: 22,
+          lastConnectedAtUnixMs: 1_760_000_040_000,
+          lastError: null,
+          hasToken: true,
+        },
+      ]);
+    });
+
+    await waitFor(() => {
+      expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('exposes pullBackActiveThread, renameThread, and cloneWorkspace actions', async () => {
+    mockPullBackRemoteThread.mockResolvedValueOnce({
+      ok: true,
+      localThreadId: 'th-local',
+      workspaceId: 'ws-local',
+      worktreeBranch: 'pull/th-1',
+      dirtyPatchApplied: true,
+      portReport: {
+        sourceOs: 'linux',
+        targetOs: 'windows',
+        crossOs: true,
+        compatible: true,
+        sourceShell: 'bash',
+        targetShell: 'powershell',
+        shellTranslationHints: [],
+        missingToolchains: [],
+        deferredChecks: [],
+        warnings: [],
+        manifestXml: '<host_port_manifest />',
+      },
+    });
+    mockRenameRemoteThread.mockResolvedValueOnce({
+      ok: true,
+      threadId: 'th-1',
+      title: 'Polished Title',
+    });
+    mockCloneWorkspaceOnRemoteNode.mockResolvedValueOnce({
+      ok: true,
+      workspaceId: 'ws-cloned',
+    });
+
+    const { result } = renderHook(() =>
+      useRemoteNodeSession('node-1', { workspaceId: 'ws-1', threadId: 'th-1' })
+    );
+    await waitFor(() => {
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+
+    await act(async () => {
+      const pulled = await result.current.pullBackActiveThread?.({
+        includeDirty: true,
+        createWorktree: true,
+      });
+      expect(pulled?.localThreadId).toBe('th-local');
+    });
+    expect(mockPullBackRemoteThread).toHaveBeenCalledWith({
+      nodeId: 'node-1',
+      remoteThreadId: 'th-1',
+      includeDirty: true,
+      createWorktree: true,
+    });
+
+    await act(async () => {
+      const renamed = await result.current.renameThread?.('th-1', 'Polished Title');
+      expect(renamed?.title).toBe('Polished Title');
+    });
+    expect(mockRenameRemoteThread).toHaveBeenCalledWith('node-1', 'th-1', 'Polished Title');
+    expect(result.current.threads[0].title).toBe('Polished Title');
+    expect(result.current.activeThread?.title).toBe('Polished Title');
+
+    await act(async () => {
+      const cloned = await result.current.cloneWorkspace?.({
+        gitUrl: 'https://github.com/org/repo.git',
+        branch: 'main',
+      });
+      expect(cloned?.ok).toBe(true);
+    });
+    expect(mockCloneWorkspaceOnRemoteNode).toHaveBeenCalledWith({
+      nodeId: 'node-1',
+      gitUrl: 'https://github.com/org/repo.git',
+      branch: 'main',
+    });
   });
 });

@@ -14,6 +14,7 @@ pub struct RoleFile {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub workspace: Option<String>,
+    pub default_node_id: Option<String>,
     pub body: String,
 }
 
@@ -190,6 +191,7 @@ pub fn parse_role(text: &str) -> Result<RoleFile, DispatchError> {
     let mut model: Option<String> = None;
     let mut effort: Option<String> = None;
     let mut workspace: Option<String> = None;
+    let mut default_node_id: Option<String> = None;
     for line in header.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -206,6 +208,13 @@ pub fn parse_role(text: &str) -> Result<RoleFile, DispatchError> {
             "model" if !value.is_empty() => model = Some(value.to_string()),
             "effort" if !value.is_empty() => effort = Some(value.to_string()),
             "workspace" if !value.is_empty() => workspace = Some(value.to_string()),
+            "default_node_id" | "default-node-id" | "defaultNodeId" | "host" => {
+                default_node_id = if value.is_empty() || value.eq_ignore_ascii_case("local") {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+            }
             _ => {}
         }
     }
@@ -220,6 +229,7 @@ pub fn parse_role(text: &str) -> Result<RoleFile, DispatchError> {
         model,
         effort,
         workspace,
+        default_node_id,
         body: body.to_string(),
     })
 }
@@ -246,6 +256,14 @@ pub fn format_role_markdown(role: &RoleFile) -> String {
     }
     if let Some(ws) = role.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         header.push(format!("workspace: {ws}"));
+    }
+    if let Some(node_id) = role
+        .default_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+    {
+        header.push(format!("default_node_id: {node_id}"));
     }
     let body = role.body.trim();
     if body.is_empty() {
@@ -279,6 +297,7 @@ fn is_legacy_codex_sample_role(role: &RoleFile) -> bool {
         || role.model.is_some()
         || role.effort.is_some()
         || role.workspace.is_some()
+        || role.default_node_id.is_some()
     {
         return false;
     }
@@ -813,6 +832,7 @@ fn builtin_role_to_role_file(spec: &BuiltinRoleSpec) -> RoleFile {
         model: None,
         effort: Some(spec.default_effort.to_string()),
         workspace: None,
+        default_node_id: None,
         body: spec.instructions.to_string(),
     }
 }
@@ -1107,6 +1127,35 @@ mod tests {
                     "{slug} instructions must forbid overriding CARGO_TARGET_DIR and wrapping with vcvars64.bat"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn parses_and_formats_default_node_id_and_aliases() {
+        let role = parse_role("command: auto\ndefault_node_id: vps-1\n\nRun remotely.\n").unwrap();
+        assert_eq!(role.default_node_id.as_deref(), Some("vps-1"));
+        let formatted = format_role_markdown(&role);
+        assert!(formatted.contains("default_node_id: vps-1"));
+        assert_eq!(parse_role(&formatted).unwrap().default_node_id.as_deref(), Some("vps-1"));
+
+        let host_alias = parse_role("command: auto\nhost:   ubuntu-vps  \n\nBody.\n").unwrap();
+        assert_eq!(host_alias.default_node_id.as_deref(), Some("ubuntu-vps"));
+
+        let kebab_alias = parse_role("command: auto\ndefault-node-id: linux-build-02\n\nBody.\n").unwrap();
+        assert_eq!(kebab_alias.default_node_id.as_deref(), Some("linux-build-02"));
+
+        let camel_alias = parse_role("command: auto\ndefaultNodeId: mac-arm64\n\nBody.\n").unwrap();
+        assert_eq!(camel_alias.default_node_id.as_deref(), Some("mac-arm64"));
+
+        for raw in [
+            "command: auto\ndefault_node_id: local\n\nBody.\n",
+            "command: auto\nhost: LOCAL\n\nBody.\n",
+            "command: auto\ndefault_node_id:   \n\nBody.\n",
+            "command: auto\n\nBody.\n",
+        ] {
+            let parsed = parse_role(raw).unwrap();
+            assert_eq!(parsed.default_node_id, None, "expected None for:\n{raw}");
+            assert!(!format_role_markdown(&parsed).contains("default_node_id:"));
         }
     }
 }

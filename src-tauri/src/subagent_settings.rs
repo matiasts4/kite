@@ -106,6 +106,8 @@ pub struct SubagentRoleRecord {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_node_id: Option<String>,
     pub body: String,
 }
 
@@ -125,6 +127,8 @@ pub struct SaveSubagentRoleInput {
     pub effort: Option<String>,
     #[serde(default)]
     pub workspace: Option<String>,
+    #[serde(default)]
+    pub default_node_id: Option<String>,
     #[serde(default)]
     pub body: String,
 }
@@ -1079,6 +1083,7 @@ fn scan_roles_in_dir(dir: &Path, scope: &str, out: &mut Vec<SubagentRoleRecord>)
             model: parsed.model,
             effort: parsed.effort,
             workspace: parsed.workspace,
+            default_node_id: parsed.default_node_id,
             body: parsed.body,
         });
     }
@@ -1112,6 +1117,7 @@ fn append_plugin_roles(
                 model: agent.model.clone(),
                 effort: agent.effort.clone(),
                 workspace: agent.workspace.clone(),
+                default_node_id: None,
                 body: agent.body.clone(),
             });
         }
@@ -1160,6 +1166,7 @@ fn append_builtin_roles(out: &mut Vec<SubagentRoleRecord>) {
             model: None,
             effort: Some(spec.default_effort.to_string()),
             workspace: None,
+            default_node_id: None,
             body: spec.instructions.to_string(),
         });
     }
@@ -1242,6 +1249,12 @@ pub fn save_role_in_roots(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let default_node_id = input
+        .default_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+        .map(str::to_string);
     let role = RoleFile {
         command: command.clone(),
         description: description.clone(),
@@ -1249,6 +1262,7 @@ pub fn save_role_in_roots(
         model: model.clone(),
         effort: effort.clone(),
         workspace: workspace.clone(),
+        default_node_id: default_node_id.clone(),
         body: input.body.trim().to_string(),
     };
 
@@ -1267,6 +1281,7 @@ pub fn save_role_in_roots(
         model,
         effort,
         workspace,
+        default_node_id,
         body: role.body,
     })
 }
@@ -1480,11 +1495,13 @@ mod tests {
                 model: Some("grok-4.7-fast".to_string()),
                 effort: Some("low".to_string()),
                 workspace: Some("inherit".to_string()),
+                default_node_id: Some("  vps-1 ".to_string()),
                 body: "Inspect the modified files cleanly.".to_string(),
             },
         )
         .unwrap();
         assert_eq!(saved_global.scope, "global");
+        assert_eq!(saved_global.default_node_id.as_deref(), Some("vps-1"));
         assert!(Path::new(&saved_global.path).is_file());
 
         let saved_ws = save_role_in_roots(
@@ -1499,16 +1516,20 @@ mod tests {
                 model: Some("gpt-5.3-codex".to_string()),
                 effort: Some("medium".to_string()),
                 workspace: Some("share".to_string()),
+                default_node_id: Some("local".to_string()),
                 body: "Audit repository invariants.".to_string(),
             },
         )
         .unwrap();
         assert!(saved_ws.path.contains(".kite"));
+        assert_eq!(saved_ws.default_node_id, None);
 
         let listed = list_roles_in_roots(&cfg, Some(&ws));
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].slug, "repo-auditor");
+        assert_eq!(listed[0].default_node_id, None);
         assert_eq!(listed[1].slug, "fast-checker");
+        assert_eq!(listed[1].default_node_id.as_deref(), Some("vps-1"));
 
         let bad = save_role_in_roots(
             &cfg,
@@ -1522,6 +1543,7 @@ mod tests {
                 model: None,
                 effort: None,
                 workspace: None,
+                default_node_id: None,
                 body: "x".to_string(),
             },
         );
@@ -1661,6 +1683,7 @@ mod tests {
                 model: None,
                 effort: None,
                 workspace: Some("inherit".to_string()),
+                default_node_id: None,
                 body: "Workspace reviewer body.".to_string(),
             },
         )
@@ -1993,6 +2016,7 @@ mod tests {
                 model: None,
                 effort: Some("medium".to_string()),
                 workspace: None,
+                default_node_id: None,
                 body: "Custom workspace tracker.".to_string(),
             },
         )

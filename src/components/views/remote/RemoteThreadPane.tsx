@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDownToLine,
   ArrowUp,
   Check,
   ChevronDown,
@@ -9,14 +10,17 @@ import {
   History,
   LayoutGrid,
   MessageSquare,
+  Pencil,
   Plus,
   Square,
+  X,
 } from 'lucide-react';
 import type {
   RemoteApprovalDecision,
   RemoteLiveRunInfo,
   RemotePendingApprovalInfo,
   RemoteThreadDetail,
+  RemoteThreadPullBackResult,
 } from '../../../lib/ipc/remote';
 import type { ChatItem } from '../../../types';
 import { BrandLogo } from '../../ui/BrandLogo';
@@ -59,6 +63,15 @@ export interface RemoteThreadPaneProps {
     model?: string;
     mode?: string;
   }) => Promise<unknown>;
+  onPullBackThread?: (opts?: {
+    localWorkspaceId?: string;
+    includeDirty?: boolean;
+    createWorktree?: boolean;
+  }) => Promise<RemoteThreadPullBackResult | null>;
+  onRenameThread?: (
+    threadId: string,
+    title: string
+  ) => Promise<{ ok: boolean; threadId: string; title: string } | null>;
   onOpenOverview?: () => void;
   onOpenNewThread?: () => void;
   t: TranslateFn;
@@ -144,6 +157,8 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   onResolveApproval,
   onLoadEarlierMessages,
   onConfigureThread,
+  onPullBackThread,
+  onRenameThread,
   onOpenOverview,
   onOpenNewThread,
   t,
@@ -152,9 +167,20 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   const [resolvingApproval, setResolvingApproval] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [configuringModel, setConfiguringModel] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
+  const [portDetailsOpen, setPortDetailsOpen] = useState(false);
+  const [pullBackOpen, setPullBackOpen] = useState(false);
+  const [pullBackIncludeDirty, setPullBackIncludeDirty] = useState(true);
+  const [pullBackCreateWorktree, setPullBackCreateWorktree] = useState(true);
+  const [pullingBack, setPullingBack] = useState(false);
+  const [pullBackSuccess, setPullBackSuccess] = useState<RemoteThreadPullBackResult | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
+  const pullBackRef = useRef<HTMLDivElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
   const prevThreadIdRef = useRef<string | null>(null);
   const prevFirstItemIdRef = useRef<string | null>(null);
   const prevScrollHeightRef = useRef<number>(0);
@@ -198,15 +224,20 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   );
 
   useEffect(() => {
-    if (!modelMenuOpen) return;
+    if (!modelMenuOpen && !pullBackOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
-      if (!modelMenuRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (modelMenuOpen && !modelMenuRef.current?.contains(target)) {
         setModelMenuOpen(false);
+      }
+      if (pullBackOpen && !pullBackRef.current?.contains(target)) {
+        setPullBackOpen(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setModelMenuOpen(false);
+        setPullBackOpen(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -215,11 +246,23 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [modelMenuOpen]);
+  }, [modelMenuOpen, pullBackOpen]);
 
   useEffect(() => {
     setModelMenuOpen(false);
+    setRenaming(false);
+    setRenameDraft('');
+    setPortDetailsOpen(false);
+    setPullBackOpen(false);
+    setPullBackSuccess(null);
   }, [activeThread?.id]);
+
+  useEffect(() => {
+    if (renaming) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renaming]);
 
   // Auto-resize composer textarea cleanly up to max height.
   useEffect(() => {
@@ -318,6 +361,48 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
     }
   };
 
+  const handleStartRename = () => {
+    if (!activeThread || !onRenameThread) return;
+    setRenameDraft(activeThread.title || activeThread.id);
+    setRenaming(true);
+  };
+
+  const handleSubmitRename = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    if (!activeThread || !onRenameThread || renamingBusy) return;
+    const nextTitle = renameDraft.trim();
+    if (!nextTitle || nextTitle === (activeThread.title || '').trim()) {
+      setRenaming(false);
+      return;
+    }
+    setRenamingBusy(true);
+    try {
+      const res = await onRenameThread(activeThread.id, nextTitle);
+      if (res) {
+        setRenaming(false);
+      }
+    } finally {
+      setRenamingBusy(false);
+    }
+  };
+
+  const handlePullBackSubmit = async () => {
+    if (!onPullBackThread || pullingBack) return;
+    setPullingBack(true);
+    try {
+      const res = await onPullBackThread({
+        includeDirty: pullBackIncludeDirty,
+        createWorktree: pullBackCreateWorktree,
+      });
+      if (res) {
+        setPullBackSuccess(res);
+        setPullBackOpen(false);
+      }
+    } finally {
+      setPullingBack(false);
+    }
+  };
+
   if (threadLoading && !activeThread) {
     return (
       <div
@@ -381,6 +466,12 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
       ? activeThread.totalItems - items.length
       : 0;
   const canSwitchModel = Boolean(onConfigureThread && availableModels.length > 0);
+  const transfer = activeThread.remoteTransfer ?? null;
+  const originOs = transfer?.originOs?.trim() || transfer?.portReport?.sourceOs?.trim() || '';
+  const targetOs = transfer?.targetOs?.trim() || transfer?.portReport?.targetOs?.trim() || '';
+  const deferredChecks = transfer?.portReport?.deferredChecks ?? [];
+  const portWarnings = transfer?.portReport?.warnings ?? [];
+  const hasPortNotes = deferredChecks.length > 0 || portWarnings.length > 0;
 
   return (
     <div data-testid="remote-thread-pane" className="remote-ws__pane">
@@ -395,9 +486,100 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
               <span className="remote-ws__thread-crumb-sep" aria-hidden="true">/</span>
             </>
           )}
-          <span className="remote-ws__thread-bar-title">
-            {activeThread.title || activeThread.id}
-          </span>
+          {renaming ? (
+            <form
+              onSubmit={(e) => void handleSubmitRename(e)}
+              data-testid="remote-thread-rename-form"
+              className="remote-ws__rename-form"
+            >
+              <input
+                ref={renameInputRef}
+                type="text"
+                value={renameDraft}
+                disabled={renamingBusy}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setRenaming(false);
+                  }
+                }}
+                placeholder={t('renameThreadPlaceholder')}
+                aria-label={t('renameThreadLabel')}
+                data-testid="remote-thread-rename-input"
+                className="remote-ws__rename-input"
+              />
+              <button
+                type="submit"
+                disabled={renamingBusy || !renameDraft.trim()}
+                data-testid="remote-thread-rename-save"
+                aria-label={t('renameThreadSave')}
+                title={t('renameThreadSave')}
+                className="remote-ws__chrome-btn remote-ws__chrome-btn--compact"
+              >
+                <Check size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={renamingBusy}
+                onClick={() => setRenaming(false)}
+                data-testid="remote-thread-rename-cancel"
+                aria-label={t('renameThreadCancel')}
+                title={t('renameThreadCancel')}
+                className="remote-ws__chrome-btn remote-ws__chrome-btn--compact"
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </form>
+          ) : (
+            <div className="remote-ws__thread-title-group">
+              <span className="remote-ws__thread-bar-title">
+                {activeThread.title || activeThread.id}
+              </span>
+              {onRenameThread && (
+                <button
+                  type="button"
+                  onClick={handleStartRename}
+                  data-testid="remote-thread-rename-btn"
+                  aria-label={t('renameThreadLabel')}
+                  title={t('renameThreadLabel')}
+                  className="remote-ws__chrome-btn remote-ws__chrome-btn--compact"
+                >
+                  <Pencil size={11} strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {transfer && originOs && (
+            <span
+              data-testid="remote-thread-provenance-badge"
+              className="remote-ws__provenance-pill"
+            >
+              {targetOs
+                ? t('threadPortedFromTo', { origin: originOs, target: targetOs })
+                : t('threadPortedFrom', { origin: originOs })}
+            </span>
+          )}
+
+          {hasPortNotes && (
+            <button
+              type="button"
+              aria-expanded={portDetailsOpen}
+              onClick={() => setPortDetailsOpen((prev) => !prev)}
+              data-testid="remote-thread-port-details-toggle"
+              className="remote-ws__chrome-btn remote-ws__chrome-btn--compact"
+            >
+              {portDetailsOpen ? (
+                <ChevronDown size={11} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={11} aria-hidden="true" />
+              )}
+              <span>{t('threadPortDetailsToggle')}</span>
+              <span className="remote-ws__seg-count remote-ws__seg-count--amber">
+                {deferredChecks.length + portWarnings.length}
+              </span>
+            </button>
+          )}
         </div>
         <div className="remote-ws__thread-bar-trail">
           {isRunning && (
@@ -410,8 +592,129 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
               <span>{t('threadLiveBadge')}</span>
             </span>
           )}
+
+          {onPullBackThread && (
+            <div className="remote-ws__menu-anchor" ref={pullBackRef}>
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={pullBackOpen}
+                onClick={() => setPullBackOpen((prev) => !prev)}
+                data-testid="remote-thread-pull-back-btn"
+                className="remote-ws__chrome-btn remote-ws__chrome-btn--compact"
+              >
+                <ArrowDownToLine size={12} strokeWidth={1.6} aria-hidden="true" />
+                <span>{t('pullBackButton')}</span>
+              </button>
+
+              {pullBackOpen && (
+                <div
+                  role="dialog"
+                  aria-label={t('pullBackTitle')}
+                  data-testid="remote-thread-pull-back-popover"
+                  className="remote-ws__popover-menu remote-ws__popover-menu--right remote-ws__pull-back-popover"
+                >
+                  <div className="remote-ws__popover-head">{t('pullBackTitle')}</div>
+
+                  <label className="remote-ws__popover-check-row">
+                    <input
+                      type="checkbox"
+                      checked={pullBackIncludeDirty}
+                      onChange={(e) => setPullBackIncludeDirty(e.target.checked)}
+                      data-testid="pull-back-include-dirty"
+                    />
+                    <span>{t('pullBackIncludeDirty')}</span>
+                  </label>
+
+                  <label className="remote-ws__popover-check-row">
+                    <input
+                      type="checkbox"
+                      checked={pullBackCreateWorktree}
+                      onChange={(e) => setPullBackCreateWorktree(e.target.checked)}
+                      data-testid="pull-back-create-worktree"
+                    />
+                    <span>{t('pullBackCreateWorktree')}</span>
+                  </label>
+
+                  <div className="remote-ws__popover-actions">
+                    <button
+                      type="button"
+                      disabled={pullingBack}
+                      onClick={() => setPullBackOpen(false)}
+                      className="remote-ws__chrome-btn remote-ws__chrome-btn--compact"
+                    >
+                      {t('newThreadCancel')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pullingBack}
+                      onClick={() => void handlePullBackSubmit()}
+                      data-testid="pull-back-confirm-btn"
+                      className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--primary"
+                    >
+                      {pullingBack ? t('pullBackWorking') : t('pullBackConfirm')}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
+
+      {hasPortNotes && portDetailsOpen && (
+        <div
+          data-testid="remote-thread-port-details"
+          className="remote-ws__port-details"
+        >
+          {deferredChecks.length > 0 && (
+            <div className="remote-ws__port-details-section">
+              <strong className="remote-ws__port-details-heading">
+                {t('threadPortDeferredChecksTitle')}
+              </strong>
+              <ul className="remote-ws__port-details-list">
+                {deferredChecks.map((item, idx) => (
+                  <li key={`deferred-${idx}`}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {portWarnings.length > 0 && (
+            <div className="remote-ws__port-details-section">
+              <strong className="remote-ws__port-details-heading">
+                {t('threadPortWarningsTitle')}
+              </strong>
+              <ul className="remote-ws__port-details-list">
+                {portWarnings.map((item, idx) => (
+                  <li key={`warn-${idx}`}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {pullBackSuccess && (
+        <div
+          role="status"
+          data-testid="remote-thread-pull-back-success"
+          className="remote-ws__pull-back-banner"
+        >
+          <span>
+            {pullBackSuccess.worktreeBranch
+              ? t('pullBackSuccessBranch', { branch: pullBackSuccess.worktreeBranch })
+              : t('pullBackSuccess')}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPullBackSuccess(null)}
+            aria-label={t('dismissError')}
+            className="remote-ws__chrome-btn remote-ws__chrome-btn--compact"
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       <div
         ref={transcriptRef}

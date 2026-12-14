@@ -471,6 +471,13 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     linkedSkillRefs?: string[];
     commitPolicy?: RoutineCommitPolicy | null;
     sensitiveApprovalPolicy?: RoutineSensitiveApprovalPolicy | null;
+    nodeId?: string | null;
+    budgetPolicy?: {
+      maxTokensPerDay?: number | null;
+      maxWallTimeSecs?: number | null;
+      maxRunsPerDay?: number | null;
+      circuitBreakerThreshold?: number;
+    } | null;
   }): Promise<boolean> => {
     if (readOnly) return false;
     setBusy(true);
@@ -529,6 +536,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               oneShot: Boolean(draft.oneShot),
               deadlineUnixMs: draft.deadlineUnixMs ?? null,
               routineMode: effectiveMode,
+              nodeId: draft.nodeId !== undefined ? draft.nodeId : (editingRoutine.nodeId ?? null),
+              ...(draft.budgetPolicy !== undefined ? { budgetPolicy: draft.budgetPolicy } : {}),
               ...safeBackgroundPayload,
             },
           })
@@ -559,6 +568,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               oneShot: Boolean(draft.oneShot),
               deadlineUnixMs: draft.deadlineUnixMs ?? null,
               routineMode: effectiveMode,
+              nodeId: draft.nodeId ?? null,
+              ...(draft.budgetPolicy !== undefined ? { budgetPolicy: draft.budgetPolicy } : {}),
               ...safeBackgroundPayload,
             },
           })

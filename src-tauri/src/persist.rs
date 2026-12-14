@@ -100,6 +100,8 @@ pub struct AgentProfile {
     pub disabled_plugin_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proactive_posture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_node_id: Option<String>,
 }
 
 impl AgentProfile {
@@ -224,6 +226,7 @@ pub fn default_argos_primary_agent() -> AgentProfile {
         place_display_names: vec![],
         disabled_plugin_ids: vec![],
         proactive_posture: Some("proactive".into()),
+        default_node_id: None,
     }
 }
 
@@ -251,6 +254,7 @@ pub fn seed_agents() -> Vec<AgentProfile> {
             place_display_names: vec![],
             disabled_plugin_ids: vec![],
             proactive_posture: None,
+            default_node_id: None,
         },
         AgentProfile {
             id: "d4444444-4444-4444-8444-444444444444".into(),
@@ -273,6 +277,7 @@ pub fn seed_agents() -> Vec<AgentProfile> {
             place_display_names: vec![],
             disabled_plugin_ids: vec![],
             proactive_posture: None,
+            default_node_id: None,
         },
     ]
 }
@@ -376,6 +381,7 @@ CREATE TABLE IF NOT EXISTS agents (
     disabled_plugin_ids TEXT NOT NULL DEFAULT '[]',
     linked_skill_refs TEXT NOT NULL DEFAULT '[]',
     proactive_posture TEXT,
+    default_node_id TEXT,
     template_id TEXT,
     template_version INTEGER,
     reconciled_contract_version INTEGER
@@ -587,6 +593,7 @@ fn open_connection() -> Connection {
         "brief TEXT", "default_provider_options TEXT", "place_display_names TEXT", "disabled_plugin_ids TEXT",
         "linked_skill_refs TEXT NOT NULL DEFAULT '[]'",
         "proactive_posture TEXT",
+        "default_node_id TEXT",
         "template_id TEXT",
         "template_version INTEGER",
         "reconciled_contract_version INTEGER",
@@ -661,7 +668,7 @@ fn load_legacy_state_json() -> Option<DiskState> {
     Some(state)
 }
 
-const AGENT_COLUMNS_SQL: &str = "id, name, engine, purpose, avatar, created_at_unix_ms, pinned, sort_order, memory_budget, reflection_mode, allow_agent_scheduling, allow_agent_messaging, default_mode, default_plan, default_model, brief, default_provider_options, place_display_names, disabled_plugin_ids, proactive_posture";
+const AGENT_COLUMNS_SQL: &str = "id, name, engine, purpose, avatar, created_at_unix_ms, pinned, sort_order, memory_budget, reflection_mode, allow_agent_scheduling, allow_agent_messaging, default_mode, default_plan, default_model, brief, default_provider_options, place_display_names, disabled_plugin_ids, proactive_posture, default_node_id";
 
 fn map_agent_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProfile> {
     let purpose: String = row.get(3)?;
@@ -718,6 +725,12 @@ fn map_agent_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProfile> {
         place_display_names,
         disabled_plugin_ids,
         proactive_posture: row.get::<_, Option<String>>(19).ok().flatten(),
+        default_node_id: row
+            .get::<_, Option<String>>(20)
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local")),
     })
 }
 
@@ -2317,8 +2330,8 @@ fn sync_agents(tx: &Transaction<'_>, agents: &[AgentProfile]) -> Result<(), rusq
              id, name, engine, purpose, avatar, created_at_unix_ms, pinned, sort_order,
              memory_budget, reflection_mode, allow_agent_scheduling, allow_agent_messaging,
              default_mode, default_plan, default_model, brief, default_provider_options,
-             place_display_names, disabled_plugin_ids, proactive_posture
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+             place_display_names, disabled_plugin_ids, proactive_posture, default_node_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
          ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              engine = excluded.engine,
@@ -2338,7 +2351,8 @@ fn sync_agents(tx: &Transaction<'_>, agents: &[AgentProfile]) -> Result<(), rusq
              default_provider_options = excluded.default_provider_options,
              place_display_names = excluded.place_display_names,
              disabled_plugin_ids = excluded.disabled_plugin_ids,
-             proactive_posture = excluded.proactive_posture
+             proactive_posture = excluded.proactive_posture,
+             default_node_id = excluded.default_node_id
          WHERE agents.name IS NOT excluded.name
             OR agents.engine IS NOT excluded.engine
             OR agents.purpose IS NOT excluded.purpose
@@ -2357,7 +2371,8 @@ fn sync_agents(tx: &Transaction<'_>, agents: &[AgentProfile]) -> Result<(), rusq
             OR agents.default_provider_options IS NOT excluded.default_provider_options
             OR agents.place_display_names IS NOT excluded.place_display_names
             OR agents.disabled_plugin_ids IS NOT excluded.disabled_plugin_ids
-            OR agents.proactive_posture IS NOT excluded.proactive_posture",
+            OR agents.proactive_posture IS NOT excluded.proactive_posture
+            OR agents.default_node_id IS NOT excluded.default_node_id",
     )?;
     let mut ids = Vec::with_capacity(agents.len());
     for (index, agent) in agents.iter().enumerate() {
@@ -2366,6 +2381,11 @@ fn sync_agents(tx: &Transaction<'_>, agents: &[AgentProfile]) -> Result<(), rusq
         let place_display_names_str = serde_json::to_string(&agent.place_display_names).unwrap_or_else(|_| "[]".into());
         let disabled_plugin_ids_str = serde_json::to_string(&agent.disabled_plugin_ids).unwrap_or_else(|_| "[]".into());
         let brief_str = if agent.brief.is_empty() { &agent.purpose } else { &agent.brief };
+        let normalized_default_node_id = agent
+            .default_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"));
         stmt.execute(params![
             agent.id,
             agent.name,
@@ -2387,6 +2407,7 @@ fn sync_agents(tx: &Transaction<'_>, agents: &[AgentProfile]) -> Result<(), rusq
             place_display_names_str,
             disabled_plugin_ids_str,
             agent.proactive_posture,
+            normalized_default_node_id,
         ])?;
         ids.push(agent.id.clone());
     }

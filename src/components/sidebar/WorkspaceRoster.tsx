@@ -34,6 +34,7 @@ import {
   useWorkspaceReorderDrag,
   WorkspaceDragGhost,
 } from './useWorkspaceReorderDrag';
+import { RemoteThreadsSection } from './RemoteThreadsSection';
 import './sidebar-pro.css';
 
 export function getTabDisplayName(
@@ -877,33 +878,36 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
 
   if (workspaces.length === 0) {
     return (
-      <div className={`sidebar-empty sidebar-empty--card ${className}`.trim()}>
-        <span aria-hidden="true" className="sidebar-empty__icon">
-          <FolderPlus size={15} />
-        </span>
-        <h3 className="sidebar-empty__title">{t('noFoldersAdded')}</h3>
-        <p>{t('emptyWorkspaceDesc')}</p>
-        <div className="sidebar-empty__actions">
-          <button
-            type="button"
-            className="sidebar-empty__primary"
-            onClick={() => onAddWorkspace?.()}
-          >
-            <FolderPlus size={12} aria-hidden="true" />
-            <span>{t('addLocalFolder')}</span>
-          </button>
-          {onConnectSsh ? (
+      <>
+        <div className={`sidebar-empty sidebar-empty--card ${className}`.trim()}>
+          <span aria-hidden="true" className="sidebar-empty__icon">
+            <FolderPlus size={15} />
+          </span>
+          <h3 className="sidebar-empty__title">{t('noFoldersAdded')}</h3>
+          <p>{t('emptyWorkspaceDesc')}</p>
+          <div className="sidebar-empty__actions">
             <button
               type="button"
-              className="sidebar-empty__secondary"
-              onClick={onConnectSsh}
+              className="sidebar-empty__primary"
+              onClick={() => onAddWorkspace?.()}
             >
-              <Network size={12} aria-hidden="true" />
-              <span>{t('connectSsh')}</span>
+              <FolderPlus size={12} aria-hidden="true" />
+              <span>{t('addLocalFolder')}</span>
             </button>
-          ) : null}
+            {onConnectSsh ? (
+              <button
+                type="button"
+                className="sidebar-empty__secondary"
+                onClick={onConnectSsh}
+              >
+                <Network size={12} aria-hidden="true" />
+                <span>{t('connectSsh')}</span>
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
+        <RemoteThreadsSection />
+      </>
     );
   }
 
@@ -979,6 +983,8 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             )}
           </>
         )}
+
+        <RemoteThreadsSection />
 
         {(onAddWorkspace || onConnectSsh) && (
           <div className="workspace-roster__bottom" data-testid="workspace-rail-bottom">

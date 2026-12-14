@@ -802,6 +802,7 @@ mod extended_target_tests {
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
         let rid = Uuid::new_v4().to_string();

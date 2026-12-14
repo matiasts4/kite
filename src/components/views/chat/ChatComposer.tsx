@@ -100,6 +100,7 @@ import { ComposerPrimaryActionButton } from './composer/ComposerPrimaryActionBut
 import { resolvePrimaryAction, useDefaultFollowUp } from './composerPrimaryAction';
 import { isAntigravityOrchestratorModel } from './driverDeclaration';
 import { ComposerConfigControls } from './composer/ComposerConfigControls';
+import { HostSelectorPill } from './composer/HostSelectorPill';
 import { usePromptHistory } from './composer/usePromptHistory';
 import { ChangedFilesCard, type ChangedFile } from './ChangedFilesCard';
 import { ComposerModToolbar } from '../../mods/ComposerModToolbar';
@@ -199,6 +200,10 @@ export interface ChatComposerProps {
   changedFilesWorkspaceName?: string | null;
   onOpenTurnDiff?: () => void;
   onOpenChangedFile?: (path: string) => void;
+  /** Optional controlled execution host node id (`null` = Local). */
+  executionHostNodeId?: string | null;
+  /** Called when the user switches the execution host selector pill. */
+  onExecutionHostChange?: (nodeId: string | null) => void;
   /** Called synchronously inside useLayoutEffect whenever composer textarea height changes. */
   onHeightChange?: () => void;
 }
@@ -271,9 +276,23 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   changedFilesWorkspaceName,
   onOpenTurnDiff,
   onOpenChangedFile,
+  executionHostNodeId,
+  onExecutionHostChange,
   onHeightChange,
 }) => {
   const { locale, t } = useMessages(chatComposerToolsMessages);
+  const [internalExecutionHostNodeId, setInternalExecutionHostNodeId] = useState<string | null>(null);
+  const resolvedExecutionHostNodeId =
+    executionHostNodeId !== undefined ? executionHostNodeId : internalExecutionHostNodeId;
+  const handleSelectExecutionHost = useCallback(
+    (nodeId: string | null) => {
+      if (executionHostNodeId === undefined) {
+        setInternalExecutionHostNodeId(nodeId);
+      }
+      onExecutionHostChange?.(nodeId);
+    },
+    [executionHostNodeId, onExecutionHostChange]
+  );
   const reduceMotion = useReduceMotion() || prefersReducedMotion();
   const defaultFollowUp = useDefaultFollowUp();
   const hasStarted = conversationStarted ?? (running || threadItems.length > 0);
@@ -1698,6 +1717,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               ensureDynamicModels={ensureDynamicModels}
               onUpdateConfig={onUpdateConfig}
               onSelectConnection={onSelectConnection}
+            />
+
+            <HostSelectorPill
+              selectedNodeId={resolvedExecutionHostNodeId}
+              onSelectNodeId={handleSelectExecutionHost}
+              disabled={running}
             />
 
             {/* Right Actions */}

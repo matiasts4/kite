@@ -2390,6 +2390,7 @@ mod tests {
             place_display_names: Vec::new(),
             disabled_plugin_ids: disabled.into_iter().map(str::to_string).collect(),
             proactive_posture: None,
+            default_node_id: None,
         }
     }
 

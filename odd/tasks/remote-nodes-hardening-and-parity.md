@@ -61,7 +61,7 @@ Does not change protected zones (`TitleBar.tsx` mode switcher).
 - [x] **T3** (`S3`, Risk: `item 2 (auth/token handling)`, route: `delegated`): Bearer-only tokens + WS tickets, CORS allowlist, rate limiting, OS CSPRNG, Windows token protection, `hidden_command` in Tailscale.
 - [ ] **T4** (`S4`, Risk: `item 1 (device record migration), item 2 (authorization)`, route: `delegated`): Device scopes + migration of existing devices to `admin` + Settings UI.
 - [x] **T5** (`S5`, Risk: `item 3 (desktop RPC surface)`, route: `delegated`): Shared method registry + parity test + expanded allowlist.
-- [ ] **T6** (`S6`, Risk: `item 4 (session epoch/sequence guards)`, route: `delegated`): Reconnect bar, auto-resubscribe, incremental event patching.
+- [x] **T6** (`S6`, Risk: `item 4 (session epoch/sequence guards)`, route: `delegated`): Reconnect bar, auto-resubscribe, incremental event patching (`useRemoteNodeSession.ts` + `events.replay` cursor recovery; verified 13/13 Vitest in `useRemoteNodeSession.test.ts`).
 - [ ] **T7** (`S7`, Risk: `none`, route: `delegated`): Rich remote thread renderer, load-older, full approvals, model picker.
 - [ ] **T8** (`S1–S7`, Risk: `item 2, 3, 4`, route: `inline + independent verifier`): Tier 3 `npm run verify:gate` (`1366x840` and `960x680`), sanitizer check, independent security verifier on T3/T4, update ODD.
 

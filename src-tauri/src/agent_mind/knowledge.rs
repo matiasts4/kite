@@ -948,6 +948,7 @@ mod tests {
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
                 proactive_posture: None,
+                default_node_id: None,
             });
         }
 

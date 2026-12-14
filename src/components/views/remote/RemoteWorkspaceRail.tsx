@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  FolderGit2,
   FolderOpen,
   Layers,
   MessageSquare,
@@ -50,6 +51,11 @@ export interface RemoteWorkspaceRailProps {
   onSetThreadFilter: (filter: RemoteThreadFilter) => Promise<void>;
   onSelectThread: (threadId: string) => Promise<void>;
   onCreateThread: (input: CreateRemoteThreadInput) => Promise<RemoteThreadDetail | null>;
+  onCloneWorkspace?: (params: {
+    gitUrl: string;
+    directoryName?: string;
+    branch?: string;
+  }) => Promise<Record<string, unknown> | null>;
   onThreadOpened: () => void;
   t: TranslateFn;
 }
@@ -72,6 +78,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
   onSetThreadFilter,
   onSelectThread,
   onCreateThread,
+  onCloneWorkspace,
   onThreadOpened,
   t,
 }) => {
@@ -81,6 +88,10 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
   const [creatorProvider, setCreatorProvider] = useState<string>('');
   const [creatorModel, setCreatorModel] = useState<string>('');
   const [creatingThread, setCreatingThread] = useState(false);
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [cloneGitUrl, setCloneGitUrl] = useState('');
+  const [cloneBranch, setCloneBranch] = useState('');
+  const [cloningRepo, setCloningRepo] = useState(false);
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Set<string>>(() => new Set());
 
   const creatorModelOptions = useMemo(
@@ -164,6 +175,28 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
       }
     } finally {
       setCreatingThread(false);
+    }
+  };
+
+  const handleCloneSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onCloneWorkspace || cloningRepo) return;
+    const trimmedUrl = cloneGitUrl.trim();
+    if (!trimmedUrl) return;
+    const trimmedBranch = cloneBranch.trim();
+    setCloningRepo(true);
+    try {
+      const res = await onCloneWorkspace({
+        gitUrl: trimmedUrl,
+        ...(trimmedBranch ? { branch: trimmedBranch } : {}),
+      });
+      if (res) {
+        setCloneGitUrl('');
+        setCloneBranch('');
+        setCloneOpen(false);
+      }
+    } finally {
+      setCloningRepo(false);
     }
   };
 
@@ -267,18 +300,105 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onSetCreatorOpen((prev) => !prev)}
-          data-testid="remote-new-thread-btn"
-          aria-expanded={creatorOpen}
-          aria-label={t('newThreadButton')}
-          title={t('newThreadButton')}
-          className="remote-ws__rail-new-btn"
-        >
-          <Plus size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
+        <div className="remote-ws__rail-head-actions">
+          {onCloneWorkspace && (
+            <button
+              type="button"
+              onClick={() => setCloneOpen((prev) => !prev)}
+              data-testid="remote-clone-toggle-btn"
+              aria-expanded={cloneOpen}
+              aria-label={t('cloneOnNodeButton')}
+              title={t('cloneOnNodeButton')}
+              className={
+                cloneOpen
+                  ? 'remote-ws__chrome-btn remote-ws__chrome-btn--icon is-active'
+                  : 'remote-ws__chrome-btn remote-ws__chrome-btn--icon'
+              }
+            >
+              <FolderGit2 size={14} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onSetCreatorOpen((prev) => !prev)}
+            data-testid="remote-new-thread-btn"
+            aria-expanded={creatorOpen}
+            aria-label={t('newThreadButton')}
+            title={t('newThreadButton')}
+            className="remote-ws__rail-new-btn"
+          >
+            <Plus size={14} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
       </div>
+
+      {cloneOpen && onCloneWorkspace && (
+        <form
+          onSubmit={(e) => void handleCloneSubmit(e)}
+          data-testid="remote-clone-panel"
+          className="remote-ws__creator"
+        >
+          <div className="remote-ws__creator-head">
+            <span className="remote-ws__creator-title">{t('cloneOnNodeTitle')}</span>
+            <button
+              type="button"
+              onClick={() => setCloneOpen(false)}
+              className="remote-ws__chrome-btn remote-ws__chrome-btn--icon"
+              aria-label={t('newThreadCancel')}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+
+          <p className="remote-ws__clone-hint">{t('cloneOnNodeHint')}</p>
+
+          <label className="remote-ws__creator-field">
+            <span className="remote-ws__creator-label">{t('cloneGitUrlLabel')}</span>
+            <input
+              type="text"
+              value={cloneGitUrl}
+              disabled={cloningRepo}
+              onChange={(e) => setCloneGitUrl(e.target.value)}
+              placeholder={t('cloneGitUrlPlaceholder')}
+              data-testid="remote-clone-url-input"
+              className="remote-ws__rail-input"
+            />
+          </label>
+
+          <label className="remote-ws__creator-field">
+            <span className="remote-ws__creator-label">{t('cloneBranchLabel')}</span>
+            <input
+              type="text"
+              value={cloneBranch}
+              disabled={cloningRepo}
+              onChange={(e) => setCloneBranch(e.target.value)}
+              placeholder={t('cloneBranchPlaceholder')}
+              data-testid="remote-clone-branch-input"
+              className="remote-ws__rail-input"
+            />
+          </label>
+
+          <div className="remote-ws__creator-actions">
+            <button
+              type="button"
+              disabled={cloningRepo}
+              onClick={() => setCloneOpen(false)}
+              className="remote-ws__chrome-btn"
+            >
+              {t('newThreadCancel')}
+            </button>
+            <button
+              type="submit"
+              disabled={cloningRepo || !cloneGitUrl.trim()}
+              data-testid="remote-clone-submit-btn"
+              className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--primary"
+            >
+              {cloningRepo ? t('cloneSubmitting') : t('cloneSubmit')}
+            </button>
+          </div>
+        </form>
+      )}
 
       {creatorOpen && (
         <form

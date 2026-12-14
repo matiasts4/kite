@@ -42,6 +42,8 @@ fn make_campaign(focuses: Vec<FocusCharter>) -> EvolutionCampaign {
         goal: None,
         agent_id: "agent-evo".to_string(),
         workspace_id: None,
+        node_id: None,
+        budget_policy: None,
         execution_mode: "autonomous".to_string(),
         debate_mode: "adaptive".to_string(),
         require_visual_pair: false,
@@ -2198,6 +2200,7 @@ fn campaign_stage_thread_inherits_full_access_model_and_effort_and_isolates_glob
         place_display_names: Vec::new(),
         disabled_plugin_ids: Vec::new(),
         proactive_posture: None,
+        default_node_id: None,
     };
 
     // 1. Legacy `{ provider, effort }` option from Agent Settings UI is normalized & honored.
@@ -2326,4 +2329,308 @@ fn campaign_stage_thread_inherits_full_access_model_and_effort_and_isolates_glob
         .lock()
         .unwrap()
         .retain(|a| a.id != agent_id);
+}
+
+#[test]
+fn s2_campaign_node_id_persists_and_dispatches_to_fake_node() {
+    let temp = std::env::temp_dir().join(format!(
+        "kite-camp-s2-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&temp).unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_schema_on(&conn).unwrap();
+
+    // 1. Existing DB row without nodeId / budgetPolicy deserializes cleanly with None.
+    conn.execute(
+        "INSERT INTO agent_campaigns (id, agent_id, status, data, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            "camp-legacy-1",
+            "agent-evo",
+            "idle",
+            json!({
+                "id": "camp-legacy-1",
+                "name": "Legacy Campaign",
+                "agentId": "agent-evo",
+                "executionMode": "autonomous",
+                "debateMode": "adaptive",
+                "requireVisualPair": false,
+                "dryRun": false,
+                "maxRefinementPasses": 2,
+                "status": "idle",
+                "currentStage": "idle",
+                "consecutiveFailures": 0,
+                "quotaPolicy": CampaignQuotaPolicy::default(),
+                "focuses": [],
+                "tasteRejections": [],
+                "createdAtUnixMs": 1000,
+                "updatedAtUnixMs": 1000
+            })
+            .to_string(),
+            1000_i64
+        ],
+    )
+    .unwrap();
+    let legacy = get_campaign_in_conn(&conn, "camp-legacy-1")
+        .unwrap()
+        .expect("legacy campaign loads");
+    assert_eq!(legacy.node_id, None);
+    assert_eq!(legacy.budget_policy, None);
+
+    // 2. Save campaign with nodeId, budgetPolicy, and local paths inside workspaceId/references.
+    let saved = save_campaign_in_conn(
+        &conn,
+        &json!({
+            "id": "camp-remote-1",
+            "name": "Remote Nightly Campaign",
+            "goal": "Polish mobile views",
+            "agentId": "agent-evo",
+            "workspaceId": "C:\\Users\\PC\\Desktop\\Proyectos\\kite",
+            "nodeId": "vps-host-1",
+            "budgetPolicy": {
+                "maxTokensPerDay": 250_000,
+                "maxWallTimeSecs": 900,
+                "maxRunsPerDay": 6,
+                "circuitBreakerThreshold": 3
+            },
+            "focuses": [{
+                "id": "f-rem-1",
+                "title": "Thread polish",
+                "goal": "Improve scroll",
+                "scopePaths": ["src/components/views/chat", "/Users/local/private-dir"],
+                "forbiddenZones": ["src/components/TitleBar.tsx", "C:\\Windows\\System32"],
+                "references": [
+                    { "label": "ODD", "urlOrPath": "odd/tasks/remote-always-on-agent-host.md", "notes": "" },
+                    { "label": "Local Secret", "urlOrPath": "/home/alice/secret.md", "notes": "" }
+                ]
+            }]
+        }),
+    )
+    .unwrap();
+    assert_eq!(saved.node_id.as_deref(), Some("vps-host-1"));
+    assert_eq!(
+        saved.budget_policy.as_ref().and_then(|p| p.max_tokens_per_day),
+        Some(250_000)
+    );
+    let saved_id = saved.id.clone();
+    let hydrated = get_campaign_in_conn(&conn, &saved_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hydrated.node_id.as_deref(), Some("vps-host-1"));
+    assert_eq!(hydrated.budget_policy, saved.budget_policy);
+
+    // 3. Start campaign routes to fake remote node (campaign.save + campaign.start) without local paths or local loop.
+    let budget_store =
+        crate::remote::budgets::BudgetGuardStore::new(temp.join("budgets.json"));
+    let mut rpc_calls: Vec<(String, String, Value)> = Vec::new();
+    let mut local_spawned = false;
+    let started = start_agent_campaign_with_store(
+        &saved_id,
+        &budget_store,
+        |id| get_campaign_in_conn(&conn, id),
+        |c| upsert_campaign_in_conn(&conn, c),
+        |nid, method, params| {
+            rpc_calls.push((nid.to_string(), method.to_string(), params));
+            Ok(json!({ "ok": true, "tokensUsed": 1200, "wallTimeSecs": 15 }))
+        },
+        |_aid, _scope, _nid, _reason| None,
+        |_id| {
+            local_spawned = true;
+        },
+    )
+    .expect("remote campaign start succeeds");
+
+    assert!(!local_spawned, "remote campaign must not spawn local loop");
+    assert_eq!(rpc_calls.len(), 2);
+    assert_eq!(rpc_calls[0].0, "vps-host-1");
+    assert_eq!(rpc_calls[0].1, "campaign.save");
+    let sent_camp = &rpc_calls[0].2["campaign"];
+    assert!(
+        sent_camp.get("nodeId").is_none() || sent_camp["nodeId"].is_null(),
+        "remote campaign.save must clear nodeId so node executes locally"
+    );
+    assert!(
+        sent_camp.get("workspaceId").is_none() || sent_camp["workspaceId"].is_null(),
+        "local path workspaceId must be stripped"
+    );
+    let serialized = sent_camp.to_string();
+    assert!(!serialized.contains("C:\\Users\\PC"));
+    assert!(!serialized.contains("/Users/local/private-dir"));
+    assert!(!serialized.contains("C:\\Windows\\System32"));
+    assert!(!serialized.contains("/home/alice/secret.md"));
+    assert!(serialized.contains("src/components/views/chat"));
+    assert!(serialized.contains("odd/tasks/remote-always-on-agent-host.md"));
+
+    assert_eq!(rpc_calls[1].0, "vps-host-1");
+    assert_eq!(rpc_calls[1].1, "campaign.start");
+    assert_eq!(rpc_calls[1].2["campaignId"], json!(saved_id));
+    assert_eq!(started["campaign"]["status"], json!("running"));
+
+    // 4. Setting nodeId to "local" clears back to None.
+    let cleared = save_campaign_in_conn(
+        &conn,
+        &json!({
+            "id": saved_id,
+            "name": "Remote Nightly Campaign",
+            "nodeId": "local"
+        }),
+    )
+    .unwrap();
+    assert_eq!(cleared.node_id, None);
+
+    let _ = fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn s6_campaign_budget_and_circuit_breaker_pauses_campaign() {
+    let temp = std::env::temp_dir().join(format!(
+        "kite-camp-s6-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mind_root = temp.join("agents");
+    fs::create_dir_all(&mind_root).unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_schema_on(&conn).unwrap();
+
+    // 1. Daily run/token budget trips and pauses campaign with Needs You item.
+    let budget_camp = save_campaign_in_conn(
+        &conn,
+        &json!({
+            "name": "Budgeted Campaign",
+            "agentId": "agent-evo",
+            "nodeId": "vps-1",
+            "budgetPolicy": {
+                "maxTokensPerDay": 500,
+                "maxWallTimeSecs": 600,
+                "maxRunsPerDay": 1,
+                "circuitBreakerThreshold": 3
+            },
+            "focuses": [{
+                "id": "f1",
+                "title": "Focus",
+                "goal": "Polish"
+            }]
+        }),
+    )
+    .unwrap();
+    let budget_camp_id = budget_camp.id.clone();
+
+    let budget_store =
+        crate::remote::budgets::BudgetGuardStore::new(temp.join("budgets.json"));
+
+    let first = start_agent_campaign_with_store(
+        &budget_camp_id,
+        &budget_store,
+        |id| get_campaign_in_conn(&conn, id),
+        |c| upsert_campaign_in_conn(&conn, c),
+        |_nid, _method, _params| Ok(json!({ "ok": true, "tokensUsed": 600, "wallTimeSecs": 10 })),
+        |aid, scope, nid, reason| {
+            crate::remote::budgets::emit_budget_or_breaker_needs_you_at(
+                &mind_root, aid, scope, nid, reason, false,
+            )
+        },
+        |_id| {},
+    )
+    .unwrap();
+    assert_eq!(first["campaign"]["status"], json!("paused"));
+    assert!(first["campaign"]["pauseReason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Daily token budget exceeded"));
+
+    // Subsequent start is blocked BEFORE dispatching RPC.
+    let mut rpc_called = false;
+    let blocked_err = start_agent_campaign_with_store(
+        &budget_camp_id,
+        &budget_store,
+        |id| get_campaign_in_conn(&conn, id),
+        |c| upsert_campaign_in_conn(&conn, c),
+        |_nid, _method, _params| {
+            rpc_called = true;
+            Ok(json!({}))
+        },
+        |aid, scope, nid, reason| {
+            crate::remote::budgets::emit_budget_or_breaker_needs_you_at(
+                &mind_root, aid, scope, nid, reason, false,
+            )
+        },
+        |_id| {},
+    )
+    .expect_err("budget trip must block subsequent start");
+    assert!(!rpc_called);
+    assert!(
+        blocked_err.contains("Daily token budget exceeded")
+            || blocked_err.contains("Daily run limit exceeded")
+    );
+
+    // 2. Circuit breaker trips after 3 consecutive identical remote failures.
+    let cb_camp_saved = save_campaign_in_conn(
+        &conn,
+        &json!({
+            "name": "Breaker Campaign",
+            "agentId": "agent-evo",
+            "nodeId": "vps-1",
+            "budgetPolicy": {
+                "maxTokensPerDay": 500_000,
+                "maxWallTimeSecs": 1800,
+                "maxRunsPerDay": 24,
+                "circuitBreakerThreshold": 3
+            },
+            "focuses": [{
+                "id": "f1",
+                "title": "Focus",
+                "goal": "Polish"
+            }]
+        }),
+    )
+    .unwrap();
+    let cb_camp_id = cb_camp_saved.id.clone();
+
+    for attempt in 1..=3 {
+        let err = start_agent_campaign_with_store(
+            &cb_camp_id,
+            &budget_store,
+            |id| get_campaign_in_conn(&conn, id),
+            |c| upsert_campaign_in_conn(&conn, c),
+            |_nid, _method, _params| Err(format!("Remote RPC timeout at 176562000{attempt}")),
+            |aid, scope, nid, reason| {
+                crate::remote::budgets::emit_budget_or_breaker_needs_you_at(
+                    &mind_root, aid, scope, nid, reason, false,
+                )
+            },
+            |_id| {},
+        )
+        .expect_err("remote failure expected");
+        if attempt == 3 {
+            assert!(
+                err.contains("Circuit breaker tripped"),
+                "expected circuit breaker pause on 3rd identical failure, got: {err}"
+            );
+        }
+    }
+
+    let cb_camp = get_campaign_in_conn(&conn, &cb_camp_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cb_camp.status, "paused");
+    assert!(cb_camp
+        .pause_reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("Circuit breaker tripped"));
+
+    let items_store = crate::agent_items::load_items_store_at(&mind_root, "agent-evo");
+    let camp_needs_you: Vec<_> = items_store
+        .items
+        .iter()
+        .filter(|i| {
+            i.gate_kind.as_deref() == Some("budget_or_breaker_paused")
+                && (i.linked_campaign_id.as_deref() == Some(budget_camp_id.as_str())
+                    || i.linked_campaign_id.as_deref() == Some(cb_camp_id.as_str()))
+        })
+        .collect();
+    assert_eq!(camp_needs_you.len(), 2, "each tripped campaign must emit ONE Needs You item");
+
+    let _ = fs::remove_dir_all(&temp);
 }

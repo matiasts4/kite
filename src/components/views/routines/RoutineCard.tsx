@@ -8,6 +8,8 @@ import {
 } from '../agents/agentWorkspace';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
+import { useRemoteNodes } from '../../../hooks/useRemoteNodes';
+import type { RemoteNodeInfo } from '../../../lib/ipc/remote';
 import {
   Calendar,
   Play,
@@ -22,9 +24,10 @@ import {
 import { formatCadence, formatCompactFutureTime } from '../RoutinesView';
 
 export interface RoutineCardProps {
-  routine: RoutineItem;
+  routine: RoutineItem & { nodeId?: string | null };
   agent?: AgentProfile;
   workspaces?: WorkspaceLike[];
+  remoteNodes?: RemoteNodeInfo[];
   busy: boolean;
   readOnly: boolean;
   isRunning: boolean;
@@ -94,6 +97,7 @@ export const RoutineCard: React.FC<RoutineCardProps> = ({
   routine,
   agent,
   workspaces = [],
+  remoteNodes,
   busy,
   readOnly,
   isRunning,
@@ -108,6 +112,13 @@ export const RoutineCard: React.FC<RoutineCardProps> = ({
   onOpenApprovalDot,
 }) => {
   const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
+  const { nodes: hookRemoteNodes } = useRemoteNodes();
+  const effectiveRemoteNodes = remoteNodes ?? hookRemoteNodes;
+  const routineNodeId = routine.nodeId?.trim() || null;
+  const matchedRemoteNode = routineNodeId
+    ? effectiveRemoteNodes.find((node) => node.id === routineNodeId)
+    : undefined;
+  const remoteNodeLabel = matchedRemoteNode?.name?.trim() || routineNodeId;
   const agentName = agent?.name || t('routineDefaultAgentName');
   const isAgentAuthor =
     routine.author === 'agent' ||
@@ -308,6 +319,43 @@ export const RoutineCard: React.FC<RoutineCardProps> = ({
             {routine.deadlineUnixMs <= Date.now()
               ? t('routineBadgeDeadlineExpired')
               : t('routineBadgeDeadline')}
+          </span>
+        )}
+
+        {routineNodeId && remoteNodeLabel && (
+          <span
+            className="routine-row__badge"
+            data-testid="routine-card-node-badge"
+            title={t('routineBadgeRemoteNodeTitle', { node: remoteNodeLabel })}
+            aria-label={t('routineBadgeRemoteNodeAria', { node: remoteNodeLabel })}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: 'var(--space-0, 2px) var(--space-2, 8px)',
+              borderRadius: 'var(--pill-radius)',
+              fontSize: 'var(--text-badge, 11px)',
+              backgroundColor: 'var(--glass-field-bg, var(--block-fill))',
+              border: '1px solid var(--glass-inner-border, var(--block-stroke))',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                width: '6px',
+                height: '6px',
+                borderRadius: 'var(--pill-radius)',
+                backgroundColor:
+                  matchedRemoteNode?.status === 'connected'
+                    ? 'var(--status-running)'
+                    : matchedRemoteNode?.status === 'error'
+                      ? 'var(--status-failed)'
+                      : 'var(--text-secondary)',
+                flexShrink: 0,
+              }}
+            />
+            <span>{remoteNodeLabel}</span>
           </span>
         )}
 

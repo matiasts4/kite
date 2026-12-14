@@ -180,6 +180,10 @@ pub struct EvolutionCampaign {
     pub agent_id: String,
     #[serde(default)]
     pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_policy: Option<crate::remote::budgets::UnattendedBudgetPolicy>,
     #[serde(default = "default_execution_mode")]
     pub execution_mode: String,
     #[serde(default = "default_debate_mode")]
@@ -546,7 +550,8 @@ pub fn get_campaign_in_conn(
         return Ok(None);
     };
     let text: String = row.get(0).map_err(|e| e.to_string())?;
-    let parsed: EvolutionCampaign = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut parsed: EvolutionCampaign = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    parsed.node_id = normalize_campaign_node_id(parsed.node_id.as_deref());
     Ok(Some(parsed))
 }
 
@@ -564,7 +569,8 @@ pub fn list_campaigns_in_conn(
         .map_err(|e| e.to_string())?;
     for row in rows {
         let text = row.map_err(|e| e.to_string())?;
-        if let Ok(c) = serde_json::from_str::<EvolutionCampaign>(&text) {
+        if let Ok(mut c) = serde_json::from_str::<EvolutionCampaign>(&text) {
+            c.node_id = normalize_campaign_node_id(c.node_id.as_deref());
             if agent_id_filter.map(|f| f == c.agent_id).unwrap_or(true) {
                 out.push(c);
             }
@@ -777,6 +783,10 @@ struct SaveCampaignPayload {
     agent_id: Option<String>,
     #[serde(default, alias = "workspace_id")]
     workspace_id: Option<String>,
+    #[serde(default, alias = "node_id")]
+    node_id: Option<String>,
+    #[serde(default, alias = "budget_policy")]
+    budget_policy: Option<crate::remote::budgets::UnattendedBudgetPolicy>,
     #[serde(default, alias = "execution_mode")]
     execution_mode: Option<String>,
     #[serde(default, alias = "debate_mode")]
@@ -795,6 +805,133 @@ struct SaveCampaignPayload {
 
 fn clean_opt_str(raw: Option<String>) -> Option<String> {
     raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub(crate) fn normalize_campaign_node_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn is_local_absolute_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let has_drive_prefix =
+        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    has_drive_prefix
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with("~\\")
+        || low.starts_with("file://")
+}
+
+fn is_local_workspace_id_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    is_local_absolute_path(trimmed) || trimmed.contains('/') || trimmed.contains('\\')
+}
+
+fn sanitize_campaign_for_remote(campaign: &EvolutionCampaign) -> EvolutionCampaign {
+    let mut sanitized = campaign.clone();
+    // Clear node_id on the remote payload so the target node runs it locally instead of re-forwarding.
+    sanitized.node_id = None;
+    sanitized.workspace_id = sanitized
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_local_workspace_id_path(s))
+        .map(str::to_string);
+    for focus in &mut sanitized.focuses {
+        focus
+            .scope_paths
+            .retain(|p| !p.trim().is_empty() && !is_local_absolute_path(p));
+        focus
+            .forbidden_zones
+            .retain(|p| !p.trim().is_empty() && !is_local_absolute_path(p));
+        focus
+            .references
+            .retain(|r| !r.url_or_path.trim().is_empty() && !is_local_absolute_path(&r.url_or_path));
+    }
+    sanitized
+}
+
+fn run_async_bridge<F, T>(fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    T: Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            return tokio::task::block_in_place(|| handle.block_on(fut));
+        }
+        return std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Failed to initialize async runtime: {e}"))?
+                .block_on(fut)
+        })
+        .join()
+        .map_err(|_| "Remote campaign dispatch thread panicked.".to_string())?;
+    }
+    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        rt.block_on(fut)
+    } else {
+        tauri::async_runtime::block_on(fut)
+    }
+}
+
+/// Dispatches a campaign to a remote node (`campaign.save` + `campaign.start`) through an
+/// injectable RPC caller, stripping local filesystem paths from the transmitted payload.
+pub(crate) fn dispatch_campaign_to_remote_node_with<F>(
+    node_id: &str,
+    campaign: &EvolutionCampaign,
+    mut rpc_caller: F,
+) -> Result<Value, String>
+where
+    F: FnMut(&str, &str, Value) -> Result<Value, String>,
+{
+    let trimmed_node = normalize_campaign_node_id(Some(node_id))
+        .ok_or_else(|| "Remote node ID is required for remote campaign dispatch.".to_string())?;
+    let sanitized = sanitize_campaign_for_remote(campaign);
+    let save_params = json!({ "campaign": sanitized });
+    let _ = rpc_caller(&trimmed_node, "campaign.save", save_params)?;
+    rpc_caller(
+        &trimmed_node,
+        "campaign.start",
+        json!({ "campaignId": campaign.id }),
+    )
+}
+
+fn call_remote_node_rpc(nid: &str, method: &str, params: Value) -> Result<Value, String> {
+    let nid_owned = nid.to_string();
+    let method_owned = method.to_string();
+    run_async_bridge(async move {
+        crate::remote::client::default_store()
+            .call_node_rpc(nid_owned, method_owned, Some(params))
+            .await
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn dispatch_campaign_to_remote_node(
+    node_id: &str,
+    campaign: &EvolutionCampaign,
+) -> Result<Value, String> {
+    dispatch_campaign_to_remote_node_with(node_id, campaign, call_remote_node_rpc)
 }
 
 fn derive_campaign_name_from_goal(goal: &str) -> String {
@@ -910,6 +1047,23 @@ pub fn save_campaign_in_conn(conn: &Connection, req: &Value) -> Result<Evolution
         .or_else(|| existing.as_ref().map(|c| normalize_debate_mode(&c.debate_mode).to_string()))
         .unwrap_or_else(default_debate_mode);
 
+    let has_node_id_field = raw.get("nodeId").is_some() || raw.get("node_id").is_some();
+    let node_id = if has_node_id_field {
+        normalize_campaign_node_id(payload.node_id.as_deref())
+    } else {
+        existing
+            .as_ref()
+            .and_then(|c| normalize_campaign_node_id(c.node_id.as_deref()))
+    };
+
+    let has_budget_policy_field =
+        raw.get("budgetPolicy").is_some() || raw.get("budget_policy").is_some();
+    let budget_policy = if has_budget_policy_field {
+        payload.budget_policy
+    } else {
+        existing.as_ref().and_then(|c| c.budget_policy.clone())
+    };
+
     let campaign = EvolutionCampaign {
         id: existing
             .as_ref()
@@ -920,6 +1074,8 @@ pub fn save_campaign_in_conn(conn: &Connection, req: &Value) -> Result<Evolution
         agent_id,
         workspace_id: clean_opt_str(payload.workspace_id)
             .or_else(|| existing.as_ref().and_then(|c| c.workspace_id.clone())),
+        node_id,
+        budget_policy,
         execution_mode,
         debate_mode,
         require_visual_pair: payload
@@ -1172,25 +1328,155 @@ pub fn delete_agent_campaign(request: Option<Value>) -> Result<Value, String> {
     Ok(json!({ "deleted": true, "campaignId": cid }))
 }
 
+fn resolve_campaign_trip_reason(
+    outcome: &crate::remote::budgets::BudgetCheckOutcome,
+    policy: &crate::remote::budgets::UnattendedBudgetPolicy,
+) -> crate::remote::budgets::BudgetTripReason {
+    outcome.reason.clone().unwrap_or_else(|| {
+        crate::remote::budgets::BudgetTripReason::CircuitBreakerTripped {
+            consecutive_failures: outcome.state.consecutive_failures.max(1),
+            threshold: policy.circuit_breaker_threshold.max(1),
+            signature: outcome
+                .state
+                .pause_reason
+                .clone()
+                .unwrap_or_else(|| "budget_or_breaker_paused".to_string()),
+        }
+    })
+}
+
+pub(crate) fn start_agent_campaign_with_store<L, S, F, N, LSpawn>(
+    cid: &str,
+    budget_store: &crate::remote::budgets::BudgetGuardStore,
+    mut load_campaign: L,
+    mut save_campaign: S,
+    mut rpc_caller: F,
+    mut emit_needs_you: N,
+    mut spawn_local_loop: LSpawn,
+) -> Result<Value, String>
+where
+    L: FnMut(&str) -> Result<Option<EvolutionCampaign>, String>,
+    S: FnMut(&EvolutionCampaign) -> Result<(), String>,
+    F: FnMut(&str, &str, Value) -> Result<Value, String>,
+    N: FnMut(&str, &str, Option<&str>, &crate::remote::budgets::BudgetTripReason) -> Option<String>,
+    LSpawn: FnMut(String),
+{
+    let mut campaign =
+        load_campaign(cid)?.ok_or_else(|| "Campaign not found.".to_string())?;
+    let node_id = normalize_campaign_node_id(campaign.node_id.as_deref());
+    let policy = campaign.budget_policy.clone().unwrap_or_default();
+    let scope_key = format!("campaign:{}", campaign.id);
+
+    let pre = budget_store.check_before_run(&scope_key, node_id.as_deref(), &policy);
+    if !pre.allowed {
+        let reason = resolve_campaign_trip_reason(&pre, &policy);
+        let pause_msg = reason.to_string();
+        campaign.status = "paused".to_string();
+        campaign.pause_reason = Some(pause_msg.clone());
+        campaign.updated_at_unix_ms = now_ms();
+        save_campaign(&campaign)?;
+        let _ = emit_needs_you(&campaign.agent_id, &scope_key, node_id.as_deref(), &reason);
+        return Err(pause_msg);
+    }
+
+    campaign.status = "running".to_string();
+    campaign.pause_reason = None;
+    campaign.consecutive_failures = 0;
+    campaign.updated_at_unix_ms = now_ms();
+    save_campaign(&campaign)?;
+
+    if let Some(nid) = node_id {
+        let started_timer = std::time::Instant::now();
+        match dispatch_campaign_to_remote_node_with(&nid, &campaign, &mut rpc_caller) {
+            Ok(remote_res) => {
+                let tokens_used = remote_res
+                    .get("tokensUsed")
+                    .or_else(|| remote_res.get("tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let wall_secs = remote_res
+                    .get("wallTimeSecs")
+                    .or_else(|| remote_res.get("wallSecs"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| started_timer.elapsed().as_secs());
+                let post = budget_store.record_run_outcome(
+                    &scope_key,
+                    Some(&nid),
+                    tokens_used,
+                    wall_secs,
+                    None,
+                    &policy,
+                );
+                if !post.allowed {
+                    let reason = resolve_campaign_trip_reason(&post, &policy);
+                    let pause_msg = reason.to_string();
+                    campaign.status = "paused".to_string();
+                    campaign.pause_reason = Some(pause_msg);
+                    campaign.updated_at_unix_ms = now_ms();
+                    save_campaign(&campaign)?;
+                    let _ = emit_needs_you(&campaign.agent_id, &scope_key, Some(&nid), &reason);
+                }
+                return Ok(json!({ "campaign": campaign, "remoteResult": remote_res }));
+            }
+            Err(err_msg) => {
+                let wall_secs = started_timer.elapsed().as_secs();
+                let post = budget_store.record_run_outcome(
+                    &scope_key,
+                    Some(&nid),
+                    0,
+                    wall_secs,
+                    Some(&err_msg),
+                    &policy,
+                );
+                if !post.allowed {
+                    let reason = resolve_campaign_trip_reason(&post, &policy);
+                    let pause_msg = reason.to_string();
+                    campaign.status = "paused".to_string();
+                    campaign.pause_reason = Some(pause_msg.clone());
+                    campaign.consecutive_failures = campaign.consecutive_failures.saturating_add(1);
+                    campaign.updated_at_unix_ms = now_ms();
+                    save_campaign(&campaign)?;
+                    let _ = emit_needs_you(&campaign.agent_id, &scope_key, Some(&nid), &reason);
+                    return Err(pause_msg);
+                }
+                campaign.status = "paused".to_string();
+                campaign.pause_reason = Some(err_msg.clone());
+                campaign.consecutive_failures = campaign.consecutive_failures.saturating_add(1);
+                campaign.updated_at_unix_ms = now_ms();
+                save_campaign(&campaign)?;
+                return Err(err_msg);
+            }
+        }
+    }
+
+    spawn_local_loop(cid.to_string());
+    Ok(json!({ "campaign": campaign }))
+}
+
 #[tauri::command]
 pub fn start_agent_campaign(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let cid = req_str(&req, "campaignId", "campaign_id")
         .ok_or_else(|| "campaignId is required.".to_string())?;
-    let campaign = {
-        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
-        let mut c = get_campaign_in_conn(&conn, &cid)?
-            .ok_or_else(|| "Campaign not found.".to_string())?;
-        c.status = "running".to_string();
-        c.pause_reason = None;
-        c.consecutive_failures = 0;
-        c.updated_at_unix_ms = now_ms();
-        upsert_campaign_in_conn(&conn, &c)?;
-        c
-    };
-    runner::spawn_campaign_loop(cid.clone());
+    let res = start_agent_campaign_with_store(
+        &cid,
+        crate::remote::budgets::shared_budget_store(),
+        |id| {
+            let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+            get_campaign_in_conn(&conn, id)
+        },
+        |c| {
+            let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+            upsert_campaign_in_conn(&conn, c)
+        },
+        call_remote_node_rpc,
+        |aid, scope_label, nid, reason| {
+            crate::remote::budgets::emit_budget_or_breaker_needs_you(aid, scope_label, nid, reason)
+        },
+        |id| runner::spawn_campaign_loop(id),
+    );
     emit_campaigns_changed(&cid);
-    Ok(json!({ "campaign": campaign }))
+    res
 }
 
 #[tauri::command]

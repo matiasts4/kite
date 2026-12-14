@@ -884,6 +884,7 @@ pub struct CampaignCliRequest {
     pub focus_id: Option<String>,
     pub agent_id: Option<String>,
     pub workspace_id: Option<String>,
+    pub node_id: Option<String>,
     pub name: Option<String>,
     pub goal: Option<String>,
     pub title: Option<String>,
@@ -939,6 +940,7 @@ pub fn parse_campaign_cli_args(args: &[String]) -> Result<CampaignCliRequest, St
         focus_id: None,
         agent_id: None,
         workspace_id: None,
+        node_id: None,
         name: None,
         goal: None,
         title: None,
@@ -983,6 +985,11 @@ pub fn parse_campaign_cli_args(args: &[String]) -> Result<CampaignCliRequest, St
                 i += 1;
                 let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
                 req.workspace_id = Some(val.trim().to_string());
+            }
+            "--node-id" | "--node" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
+                req.node_id = Some(val.trim().to_string());
             }
             "--name" => {
                 i += 1;
@@ -1251,6 +1258,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
             let mut title = None;
             let mut prompt = None;
             let mut workspace_id = None;
+            let mut host = None;
             let mut provider = None;
             let mut model = None;
             let mut mode = None;
@@ -1274,6 +1282,9 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                     }
                     "--workspace-id" | "--workspace" => {
                         workspace_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--host" => {
+                        host = Some(need_agent_flag(&mut items, flag, inline_val)?);
                     }
                     "--provider" => {
                         let raw = need_agent_flag(&mut items, flag, inline_val)?;
@@ -1375,6 +1386,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 title: clean_opt_string(title),
                 prompt,
                 workspace_id: clean_opt_string(workspace_id),
+                host: clean_opt_string(host),
                 provider,
                 model: clean_opt_string(model),
                 mode: clean_opt_string(mode),
@@ -1386,6 +1398,196 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 watch,
                 wake_policy,
                 batch_group: clean_opt_string(batch_group),
+            })
+        }
+        ("thread", "transfer") => {
+            let mut thread_id = None;
+            let mut host = None;
+            let mut target_workspace_id = None;
+            let mut include_dirty = None;
+            let mut worktree = None;
+            let mut port_mode = None;
+            let mut kickoff_prompt = None;
+            let mut title = None;
+            let mut watch = None;
+            let mut wake_policy = None;
+            let mut batch_group = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--thread-id" | "--thread" | "--id" => {
+                        thread_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--host" | "--node" | "--node-id" => {
+                        host = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--target-workspace-id" | "--workspace-id" | "--workspace" => {
+                        target_workspace_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--include-dirty" => {
+                        if let Some(val) = inline_val {
+                            include_dirty = Some(
+                                parse_bool_flag(val)
+                                    .map_err(|_| agent_bad_args("Invalid `--include-dirty` boolean."))?,
+                            );
+                        } else {
+                            include_dirty = Some(true);
+                        }
+                    }
+                    "--no-dirty" if inline_val.is_none() => {
+                        include_dirty = Some(false);
+                    }
+                    "--worktree" => {
+                        if let Some(val) = inline_val {
+                            worktree = Some(
+                                parse_bool_flag(val)
+                                    .map_err(|_| agent_bad_args("Invalid `--worktree` boolean."))?,
+                            );
+                        } else {
+                            worktree = Some(true);
+                        }
+                    }
+                    "--no-worktree" if inline_val.is_none() => {
+                        worktree = Some(false);
+                    }
+                    "--port-mode" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let norm = match raw.trim().to_ascii_lowercase().as_str() {
+                            "auto" => "auto".to_string(),
+                            "raw" => "raw".to_string(),
+                            _ => {
+                                return Err(agent_bad_args(format!(
+                                    "Invalid `--port-mode` value `{raw}`. Allowed: auto, raw."
+                                )));
+                            }
+                        };
+                        port_mode = Some(norm);
+                    }
+                    "--kickoff-prompt" | "--prompt" => {
+                        kickoff_prompt = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--title" => {
+                        title = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--watch" => {
+                        if let Some(val) = inline_val {
+                            watch = Some(
+                                parse_bool_flag(val)
+                                    .map_err(|_| agent_bad_args("Invalid `--watch` boolean."))?,
+                            );
+                        } else {
+                            watch = Some(true);
+                        }
+                    }
+                    "--no-watch" if inline_val.is_none() => {
+                        watch = Some(false);
+                    }
+                    "--wake-policy" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        wake_policy = Some(normalize_wake_policy(&raw).ok_or_else(|| {
+                            agent_bad_args(format!(
+                                "Invalid `--wake-policy` value `{raw}`. Allowed: on_each, on_all, none."
+                            ))
+                        })?);
+                    }
+                    "--batch-group" => {
+                        batch_group = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent thread transfer`."
+                        )));
+                    }
+                    other if thread_id.is_none() => thread_id = Some(other.to_string()),
+                    other if host.is_none() => host = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent thread transfer`."
+                        )));
+                    }
+                }
+            }
+            let host = clean_opt_string(host)
+                .ok_or_else(|| agent_bad_args("`agent thread transfer` requires `--host <node>`."))?;
+            let thread_id = thread_id
+                .map(|s| s.trim().strip_prefix("thread:").unwrap_or(s.trim()).trim().to_string())
+                .filter(|s| !s.is_empty());
+            Ok(AgentCommand::ThreadTransfer {
+                thread_id,
+                host,
+                target_workspace_id: clean_opt_string(target_workspace_id),
+                include_dirty,
+                worktree,
+                port_mode,
+                kickoff_prompt: clean_opt_string(kickoff_prompt),
+                title: clean_opt_string(title),
+                watch,
+                wake_policy,
+                batch_group: clean_opt_string(batch_group),
+            })
+        }
+        ("thread", "pull-back" | "pull_back") => {
+            let mut target = None;
+            let mut local_workspace_id = None;
+            let mut include_dirty = None;
+            let mut create_worktree = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--target" | "--address" | "--thread-id" | "--thread" | "--id" => {
+                        target = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--workspace-id" | "--workspace" | "--local-workspace-id" => {
+                        local_workspace_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--include-dirty" => {
+                        if let Some(val) = inline_val {
+                            include_dirty = Some(
+                                parse_bool_flag(val)
+                                    .map_err(|_| agent_bad_args("Invalid `--include-dirty` boolean."))?,
+                            );
+                        } else {
+                            include_dirty = Some(true);
+                        }
+                    }
+                    "--no-dirty" if inline_val.is_none() => {
+                        include_dirty = Some(false);
+                    }
+                    "--worktree" | "--create-worktree" => {
+                        if let Some(val) = inline_val {
+                            create_worktree = Some(
+                                parse_bool_flag(val)
+                                    .map_err(|_| agent_bad_args("Invalid `--worktree` boolean."))?,
+                            );
+                        } else {
+                            create_worktree = Some(true);
+                        }
+                    }
+                    "--no-worktree" if inline_val.is_none() => {
+                        create_worktree = Some(false);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent thread pull-back`."
+                        )));
+                    }
+                    other if target.is_none() => target = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent thread pull-back`."
+                        )));
+                    }
+                }
+            }
+            let target = clean_opt_string(target)
+                .ok_or_else(|| agent_bad_args("`agent thread pull-back` requires `--target <remote:node:thread:id>`."))?;
+            Ok(AgentCommand::ThreadPullBack {
+                target,
+                local_workspace_id: clean_opt_string(local_workspace_id),
+                include_dirty,
+                create_worktree,
             })
         }
         ("thread", "watch") => {
@@ -2160,6 +2362,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
             let mut prompt = None;
             let mut cadence_seconds = 3600u64;
             let mut workspace_id = None;
+            let mut node_id = None;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
@@ -2176,6 +2379,9 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                     }
                     "--workspace-id" | "--workspace" => {
                         workspace_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--node-id" | "--node" => {
+                        node_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
                     }
                     other => return Err(agent_bad_args(format!("Unknown argument `{other}` for `agent routine create`."))),
                 }
@@ -2194,6 +2400,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 prompt,
                 cadence_seconds,
                 workspace_id,
+                node_id: clean_opt_string(node_id),
             })
         }
         ("routine", "toggle") => {
@@ -4223,6 +4430,7 @@ mod swarm_parse_tests {
                 title: None,
                 prompt: "Run wave 2".to_string(),
                 workspace_id: None,
+                host: None,
                 provider: None,
                 model: None,
                 mode: None,
@@ -4464,6 +4672,8 @@ mod swarm_parse_tests {
             "Polish UX",
             "--workspace-id",
             "ws-1",
+            "--node-id",
+            "node-vps-1",
             "--debate-mode",
             "adaptive",
         ]))
@@ -4471,6 +4681,7 @@ mod swarm_parse_tests {
         assert_eq!(create.action, "create");
         assert_eq!(create.goal.as_deref(), Some("Polish UX"));
         assert_eq!(create.workspace_id.as_deref(), Some("ws-1"));
+        assert_eq!(create.node_id.as_deref(), Some("node-vps-1"));
         assert_eq!(create.debate_mode.as_deref(), Some("adaptive"));
 
         let draft = parse_campaign_cli_args(&owned(&[
@@ -4517,6 +4728,187 @@ mod swarm_parse_tests {
         .unwrap();
         assert_eq!(accept_all.action, "accept-all-ready");
         assert_eq!(accept_all.campaign_id.as_deref(), Some("camp-1"));
+    }
+
+    #[test]
+    fn parse_agent_thread_transfer_pull_back_launch_host_and_routine_node_id() {
+        use super::{parse_agent_args, AgentCommand};
+        let launch_host = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "thread",
+            "launch",
+            "--prompt",
+            "Verify on Ubuntu",
+            "--host",
+            "ubuntu-vps",
+        ]))
+        .expect("thread launch --host");
+        assert_eq!(
+            launch_host,
+            AgentCommand::ThreadLaunch {
+                title: None,
+                prompt: "Verify on Ubuntu".to_string(),
+                workspace_id: None,
+                host: Some("ubuntu-vps".to_string()),
+                provider: None,
+                model: None,
+                mode: None,
+                effort: None,
+                worktree: false,
+                odd_path: None,
+                open: false,
+                orchestrate: false,
+                watch: None,
+                wake_policy: None,
+                batch_group: None,
+            }
+        );
+
+        let transfer = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "thread",
+            "transfer",
+            "--thread-id",
+            "thread:th-10",
+            "--host",
+            "node-vps-1",
+            "--target-workspace-id",
+            "ws-r-1",
+            "--no-dirty",
+            "--worktree",
+            "--port-mode",
+            "raw",
+            "--kickoff-prompt",
+            "Run linux suite",
+            "--title",
+            "Ported Suite",
+            "--no-watch",
+            "--wake-policy",
+            "on_all",
+            "--batch-group",
+            "w2",
+        ]))
+        .expect("thread transfer");
+        assert_eq!(
+            transfer,
+            AgentCommand::ThreadTransfer {
+                thread_id: Some("th-10".to_string()),
+                host: "node-vps-1".to_string(),
+                target_workspace_id: Some("ws-r-1".to_string()),
+                include_dirty: Some(false),
+                worktree: Some(true),
+                port_mode: Some("raw".to_string()),
+                kickoff_prompt: Some("Run linux suite".to_string()),
+                title: Some("Ported Suite".to_string()),
+                watch: Some(false),
+                wake_policy: Some("on_all".to_string()),
+                batch_group: Some("w2".to_string()),
+            }
+        );
+
+        let transfer_default_tid = parse_agent_args(&owned(&[
+            "kite",
+            "agent",
+            "thread",
+            "transfer",
+            "--host",
+            "ubuntu-vps",
+        ]))
+        .expect("thread transfer without explicit thread_id");
+        assert_eq!(
+            transfer_default_tid,
+            AgentCommand::ThreadTransfer {
+                thread_id: None,
+                host: "ubuntu-vps".to_string(),
+                target_workspace_id: None,
+                include_dirty: None,
+                worktree: None,
+                port_mode: None,
+                kickoff_prompt: None,
+                title: None,
+                watch: None,
+                wake_policy: None,
+                batch_group: None,
+            }
+        );
+
+        assert!(parse_agent_args(&owned(&[
+            "kite", "agent", "thread", "transfer", "--thread-id", "th-10"
+        ]))
+        .is_err());
+
+        let pull_back = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "thread",
+            "pull-back",
+            "--target",
+            "remote:node-vps-1:thread:th-r-5",
+            "--workspace-id",
+            "ws-local",
+            "--include-dirty",
+            "--no-worktree",
+        ]))
+        .expect("thread pull-back");
+        assert_eq!(
+            pull_back,
+            AgentCommand::ThreadPullBack {
+                target: "remote:node-vps-1:thread:th-r-5".to_string(),
+                local_workspace_id: Some("ws-local".to_string()),
+                include_dirty: Some(true),
+                create_worktree: Some(false),
+            }
+        );
+
+        let pull_back_underscore = parse_agent_args(&owned(&[
+            "kite",
+            "agent",
+            "thread",
+            "pull_back",
+            "remote:ubuntu-vps:thread:th-r-6",
+        ]))
+        .expect("thread pull_back positional");
+        assert_eq!(
+            pull_back_underscore,
+            AgentCommand::ThreadPullBack {
+                target: "remote:ubuntu-vps:thread:th-r-6".to_string(),
+                local_workspace_id: None,
+                include_dirty: None,
+                create_worktree: None,
+            }
+        );
+
+        let routine = parse_agent_args(&owned(&[
+            "kite",
+            "agent",
+            "routine",
+            "create",
+            "--name",
+            "Nightly VPS",
+            "--prompt",
+            "Check tests",
+            "--every",
+            "7200",
+            "--node-id",
+            "node-vps-1",
+        ]))
+        .expect("routine create --node-id");
+        assert_eq!(
+            routine,
+            AgentCommand::RoutineCreate {
+                agent_id: None,
+                name: "Nightly VPS".to_string(),
+                prompt: "Check tests".to_string(),
+                cadence_seconds: 7200,
+                workspace_id: None,
+                node_id: Some("node-vps-1".to_string()),
+            }
+        );
     }
 }
 

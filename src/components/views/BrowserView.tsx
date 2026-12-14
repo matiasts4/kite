@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { BrowserSurfaceView } from '../../types';
-import type { BrowserControlAction, DiscoveredBrowserServer } from '../../lib/ipc';
+import * as ipc from '../../lib/ipc';
+import type {
+  BrowserControlAction,
+  DiscoveredBrowserServer,
+  RemotePreviewServer,
+} from '../../lib/ipc';
 import {
   captureBrowserSurfaceScreenshot,
   clearBrowserSessionData,
@@ -79,6 +84,63 @@ function transportOf(displayUrl: string): 'secure' | 'local' | 'insecure' {
   } catch {
     return 'insecure';
   }
+}
+
+async function callListRemoteNodePreviews(): Promise<{ servers: RemotePreviewServer[] }> {
+  try {
+    const fn = (ipc as Record<string, unknown>).listRemoteNodePreviews;
+    if (typeof fn === 'function') {
+      return await (fn as () => Promise<{ servers: RemotePreviewServer[] }>)();
+    }
+  } catch {
+    // Partial mocks of `../../lib/ipc` that omit `listRemoteNodePreviews` throw on lookup.
+  }
+  return { servers: [] };
+}
+
+function mergeDiscoveredServers(
+  localServers: DiscoveredBrowserServer[],
+  remoteServers: RemotePreviewServer[],
+): DiscoveredBrowserServer[] {
+  const merged: DiscoveredBrowserServer[] = [];
+  const seenLocalUrls = new Set<string>();
+  const seenRemoteKeys = new Set<string>();
+
+  const pushServer = (srv: DiscoveredBrowserServer) => {
+    const nodeId = srv.nodeId?.trim() || '';
+    if (nodeId) {
+      const routeKey = srv.routeName?.trim() || '';
+      const key = `${nodeId}:${srv.port}:${routeKey}`;
+      if (seenRemoteKeys.has(key)) return;
+      seenRemoteKeys.add(key);
+      merged.push(srv);
+      return;
+    }
+    if (seenLocalUrls.has(srv.url)) return;
+    seenLocalUrls.add(srv.url);
+    merged.push(srv);
+  };
+
+  for (const srv of localServers) {
+    pushServer(srv);
+  }
+  for (const srv of remoteServers) {
+    pushServer({
+      url: srv.url,
+      host: srv.host,
+      port: srv.port,
+      source: srv.source,
+      frameworkHint: srv.frameworkHint ?? null,
+      titleHint: srv.titleHint ?? null,
+      reachable: srv.reachable,
+      nodeId: srv.nodeId ?? undefined,
+      nodeName: srv.nodeName ?? undefined,
+      proxyUrl: srv.proxyUrl ?? undefined,
+      branch: srv.branch ?? undefined,
+      routeName: srv.routeName ?? undefined,
+    });
+  }
+  return merged;
 }
 
 export const BrowserView: React.FC<BrowserViewProps> = ({
@@ -291,10 +353,33 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const refreshLocalServers = useCallback(async () => {
     setDiscoveringServers(true);
     try {
-      const res = await discoverBrowserServers();
-      setDiscoveredServers(Array.isArray(res?.servers) ? res.servers : []);
+      const [localResult, remoteResult] = await Promise.allSettled([
+        discoverBrowserServers(),
+        callListRemoteNodePreviews(),
+      ]);
+
+      const localServers =
+        localResult.status === 'fulfilled' && Array.isArray(localResult.value?.servers)
+          ? localResult.value.servers
+          : [];
+      const remoteServers =
+        remoteResult.status === 'fulfilled' && Array.isArray(remoteResult.value?.servers)
+          ? remoteResult.value.servers
+          : [];
+
+      if (localResult.status === 'rejected') {
+        console.warn('[BrowserView] Failed to discover local dev servers:', localResult.reason);
+        if (remoteServers.length === 0) {
+          flashNotice(t('browserNoticeScanError'));
+        }
+      }
+      if (remoteResult.status === 'rejected') {
+        console.warn('[BrowserView] Failed to discover remote node previews:', remoteResult.reason);
+      }
+
+      setDiscoveredServers(mergeDiscoveredServers(localServers, remoteServers));
     } catch (err) {
-      console.warn('[BrowserView] Failed to discover local dev servers:', err);
+      console.warn('[BrowserView] Failed to discover dev servers:', err);
       flashNotice(t('browserNoticeScanError'));
     } finally {
       setDiscoveringServers(false);

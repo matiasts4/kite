@@ -2,7 +2,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -16,7 +16,7 @@ const DEFAULT_PROBE_TIMEOUT_MS: u64 = 150;
 const MAX_PROBE_WORKERS: usize = 16;
 const MAX_HTTP_SNIFF_BYTES: usize = 8192;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredServer {
     pub url: String,
@@ -26,6 +26,35 @@ pub struct DiscoveredServer {
     pub framework_hint: Option<String>,
     pub title_hint: Option<String>,
     pub reachable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePreviewEntry {
+    pub node_id: String,
+    pub node_name: String,
+    pub node_base_url: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framework_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_path: Option<String>,
 }
 
 fn strip_ansi_sequences(input: &str) -> String {
@@ -57,6 +86,61 @@ fn is_local_hostname(host: &str) -> bool {
     false
 }
 
+fn parse_authority(authority: &str, default_port: u16) -> Option<(String, u16, String, bool)> {
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let close = after_bracket.find(']')?;
+        let host_inner = after_bracket[..close].to_ascii_lowercase();
+        if host_inner.is_empty() {
+            return None;
+        }
+        let rem = &after_bracket[close + 1..];
+        let (port, has_port) = if rem.is_empty() {
+            (default_port, false)
+        } else {
+            (rem.strip_prefix(':')?.parse::<u16>().ok()?, true)
+        };
+        if port == 0 {
+            return None;
+        }
+        let normalized = if has_port {
+            format!("[{host_inner}]:{port}")
+        } else {
+            format!("[{host_inner}]")
+        };
+        Some((host_inner, port, normalized, has_port))
+    } else {
+        let mut parts = authority.split(':');
+        let host = parts.next()?.to_ascii_lowercase();
+        if host.is_empty() {
+            return None;
+        }
+        let port_opt = parts.next();
+        if parts.next().is_some() {
+            return None;
+        }
+        let (port, has_port) = match port_opt {
+            Some(p) => (p.parse::<u16>().ok()?, true),
+            None => (default_port, false),
+        };
+        if port == 0 {
+            return None;
+        }
+        let normalized = if has_port {
+            format!("{host}:{port}")
+        } else {
+            host.clone()
+        };
+        Some((host, port, normalized, has_port))
+    }
+}
+
 fn parse_local_url_parts(raw_url: &str) -> Option<(String, String, u16)> {
     let trimmed = raw_url
         .trim()
@@ -73,60 +157,27 @@ fn parse_local_url_parts(raw_url: &str) -> Option<(String, String, u16)> {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, ""),
     };
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
 
     let default_port = if scheme == "https" { 443 } else { 80 };
-    let (host, port, normalized_authority) = if let Some(after_bracket) = authority.strip_prefix('[')
-    {
-        let close = after_bracket.find(']')?;
-        let host_inner = after_bracket[..close].to_ascii_lowercase();
-        let rem = &after_bracket[close + 1..];
-        let port = if rem.is_empty() {
-            default_port
-        } else {
-            rem.strip_prefix(':')?.parse::<u16>().ok()?
-        };
-        (
-            host_inner.clone(),
-            port,
-            if rem.is_empty() {
-                format!("[{host_inner}]")
-            } else {
-                format!("[{host_inner}]:{port}")
-            },
-        )
-    } else {
-        let mut parts = authority.split(':');
-        let h_raw = parts.next()?.to_ascii_lowercase();
-        let port_opt = parts.next();
-        if parts.next().is_some() {
-            return None;
-        }
-        let port = match port_opt {
-            Some(p) => p.parse::<u16>().ok()?,
-            None => default_port,
-        };
-        let normalized_host = if h_raw == "0.0.0.0" {
-            "localhost".to_string()
-        } else {
-            h_raw
-        };
-        let auth = if port_opt.is_some() {
-            format!("{normalized_host}:{port}")
-        } else {
-            normalized_host.clone()
-        };
-        (normalized_host, port, auth)
-    };
-
-    if port == 0 || !is_local_hostname(&host) {
+    let (raw_host, port, auth_if_not_zero, has_port) = parse_authority(authority, default_port)?;
+    if !is_local_hostname(&raw_host) {
         return None;
     }
 
+    let (normalized_host, normalized_authority) = if raw_host == "0.0.0.0" {
+        let h = "localhost".to_string();
+        let a = if has_port {
+            format!("{h}:{port}")
+        } else {
+            h.clone()
+        };
+        (h, a)
+    } else {
+        (raw_host, auth_if_not_zero)
+    };
+
     let normalized_url = format!("{scheme}://{normalized_authority}{suffix}");
-    Some((normalized_url, host, port))
+    Some((normalized_url, normalized_host, port))
 }
 
 /// Extracts deduplicated local loopback URLs (`localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0` normalized)
@@ -246,15 +297,22 @@ fn connect_loopback(port: u16, timeout: Duration) -> Option<(TcpStream, &'static
         .map(|stream| (stream, "::1"))
 }
 
-/// Probes a single loopback TCP port with a tight timeout and sniffs HTTP headers/title when available.
-pub fn probe_loopback_port(port: u16, timeout_ms: u64) -> Option<DiscoveredServer> {
-    if port == 0 {
-        return None;
+fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
-    let timeout = Duration::from_millis(timeout_ms.max(10));
-    let started = Instant::now();
-    let (mut stream, host) = connect_loopback(port, timeout)?;
+}
 
+fn sniff_connected_stream(
+    mut stream: TcpStream,
+    host: &str,
+    host_header: &str,
+    port: u16,
+    started: Instant,
+    timeout: Duration,
+) -> DiscoveredServer {
     let remaining = timeout
         .saturating_sub(started.elapsed())
         .max(Duration::from_millis(25));
@@ -262,7 +320,7 @@ pub fn probe_loopback_port(port: u16, timeout_ms: u64) -> Option<DiscoveredServe
     let _ = stream.set_write_timeout(Some(remaining));
 
     let request = format!(
-        "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\nAccept: text/html,*/*;q=0.8\r\nUser-Agent: KiteCode-Discovery/1.0\r\n\r\n"
+        "GET / HTTP/1.1\r\nHost: {host_header}:{port}\r\nConnection: close\r\nAccept: text/html,*/*;q=0.8\r\nUser-Agent: KiteCode-Discovery/1.0\r\n\r\n"
     );
 
     let mut head_text = String::new();
@@ -294,13 +352,9 @@ pub fn probe_loopback_port(port: u16, timeout_ms: u64) -> Option<DiscoveredServe
         (None, None)
     };
 
-    let url = if host == "::1" {
-        format!("http://[::1]:{port}/")
-    } else {
-        format!("http://localhost:{port}/")
-    };
+    let url = format!("http://{}/", format_host_port(host, port));
 
-    Some(DiscoveredServer {
+    DiscoveredServer {
         url,
         host: host.to_string(),
         port,
@@ -308,7 +362,258 @@ pub fn probe_loopback_port(port: u16, timeout_ms: u64) -> Option<DiscoveredServe
         framework_hint,
         title_hint,
         reachable: true,
-    })
+        ..Default::default()
+    }
+}
+
+fn normalize_probe_host(raw_host: &str) -> Option<String> {
+    let trimmed = raw_host.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let unbracketed = if let Some(inner) = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        inner.trim()
+    } else {
+        trimmed
+    };
+    if unbracketed.is_empty()
+        || unbracketed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        || unbracketed.contains(['/', '?', '#', '@', '\\'])
+        || unbracketed.matches(':').count() == 1
+    {
+        return None;
+    }
+    Some(unbracketed.to_string())
+}
+
+/// Probes a single loopback TCP port with a tight timeout and sniffs HTTP headers/title when available.
+pub fn probe_loopback_port(port: u16, timeout_ms: u64) -> Option<DiscoveredServer> {
+    if port == 0 {
+        return None;
+    }
+    let timeout = Duration::from_millis(timeout_ms.max(10));
+    let started = Instant::now();
+    let (stream, host) = connect_loopback(port, timeout)?;
+    Some(sniff_connected_stream(
+        stream,
+        host,
+        "localhost",
+        port,
+        started,
+        timeout,
+    ))
+}
+
+/// Probes a specific `host:port` with a bounded timeout and sniffs HTTP framework/title headers.
+pub fn probe_host_port(host: &str, port: u16, timeout_ms: u64) -> Option<DiscoveredServer> {
+    if port == 0 {
+        return None;
+    }
+    let clean_host = normalize_probe_host(host)?;
+    let timeout = Duration::from_millis(timeout_ms.max(10));
+    let started = Instant::now();
+
+    let addrs: Vec<SocketAddr> = (clean_host.as_str(), port).to_socket_addrs().ok()?.collect();
+    let mut connected: Option<TcpStream> = None;
+    for addr in addrs {
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            break;
+        }
+        let remaining = timeout.saturating_sub(elapsed);
+        if let Ok(stream) = TcpStream::connect_timeout(&addr, remaining) {
+            connected = Some(stream);
+            break;
+        }
+    }
+    let stream = connected?;
+    let host_header = if clean_host.contains(':') {
+        format!("[{clean_host}]")
+    } else {
+        clean_host.clone()
+    };
+
+    Some(sniff_connected_stream(
+        stream,
+        &clean_host,
+        &host_header,
+        port,
+        started,
+        timeout,
+    ))
+}
+
+fn has_unsafe_path_tokens(path: &str) -> bool {
+    if path
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+        || path.contains(['@', '?', '#', '\\'])
+        || path.contains("://")
+        || path.contains("//")
+    {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains("%40")
+    {
+        return true;
+    }
+    path.split('/').any(|seg| seg == "..")
+}
+
+fn parse_remote_base_url(node_base_url: &str) -> Option<(String, String, String)> {
+    let trimmed = node_base_url.trim();
+    if trimmed.len() < 8 {
+        return None;
+    }
+    let (scheme, rest) = if trimmed[..8].eq_ignore_ascii_case("https://") {
+        ("https", &trimmed[8..])
+    } else if trimmed[..7].eq_ignore_ascii_case("http://") {
+        ("http", &trimmed[7..])
+    } else {
+        return None;
+    };
+
+    if rest.is_empty()
+        || rest.chars().any(|c| c.is_whitespace() || c.is_control())
+        || rest.contains(['@', '?', '#', '\\'])
+    {
+        return None;
+    }
+
+    let (authority, raw_base_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let (host, _, normalized_authority, _) = parse_authority(authority, default_port)?;
+    let trimmed_base_path = raw_base_path.trim_end_matches('/');
+    if !trimmed_base_path.is_empty() && has_unsafe_path_tokens(trimmed_base_path) {
+        return None;
+    }
+
+    let clean_base = format!("{scheme}://{normalized_authority}{trimmed_base_path}");
+    Some((clean_base, host, scheme.to_string()))
+}
+
+/// Validates and constructs an authenticated remote preview proxy URL for a paired node.
+pub fn build_remote_preview_proxy_url(
+    node_base_url: &str,
+    port: u16,
+    proxy_path: Option<&str>,
+) -> Option<String> {
+    if port == 0 {
+        return None;
+    }
+    let (clean_base, _, _) = parse_remote_base_url(node_base_url)?;
+
+    let clean_proxy_path = match proxy_path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(raw_path) => {
+            let normalized = if raw_path.starts_with('/') {
+                raw_path.to_string()
+            } else {
+                format!("/{raw_path}")
+            };
+            if has_unsafe_path_tokens(&normalized) {
+                return None;
+            }
+            normalized
+        }
+        None => format!("/api/v1/preview/{port}/"),
+    };
+
+    Some(format!("{clean_base}{clean_proxy_path}"))
+}
+
+fn trim_non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Merges validated remote node preview entries alongside local discovered servers.
+/// Deduplicates remote entries by `(node_id, port, route_name)` so local servers, multiple nodes,
+/// and multiple named branch routes on the same port coexist side-by-side.
+pub fn merge_remote_node_previews(
+    local: Vec<DiscoveredServer>,
+    remote_entries: &[RemotePreviewEntry],
+) -> Vec<DiscoveredServer> {
+    let mut merged = Vec::with_capacity(local.len() + remote_entries.len());
+    let mut seen_remote: HashSet<(String, u16, Option<String>)> = HashSet::new();
+
+    for server in local {
+        if let Some(node_id) = trim_non_empty(server.node_id.as_deref()) {
+            let route_key = trim_non_empty(server.route_name.as_deref());
+            if !seen_remote.insert((node_id, server.port, route_key)) {
+                continue;
+            }
+        }
+        merged.push(server);
+    }
+
+    for entry in remote_entries {
+        let node_id = entry.node_id.trim();
+        if node_id.is_empty() {
+            continue;
+        }
+        let node_name = match entry.node_name.trim() {
+            "" => node_id,
+            name => name,
+        };
+        let route_name = trim_non_empty(entry.route_name.as_deref());
+        let branch = trim_non_empty(entry.branch.as_deref());
+        let dedupe_key = (node_id.to_string(), entry.port, route_name.clone());
+        if seen_remote.contains(&dedupe_key) {
+            continue;
+        }
+
+        let Some(proxy_url) = build_remote_preview_proxy_url(
+            &entry.node_base_url,
+            entry.port,
+            entry.proxy_path.as_deref(),
+        ) else {
+            continue;
+        };
+        let Some((_, host, _)) = parse_remote_base_url(&entry.node_base_url) else {
+            continue;
+        };
+
+        let title_hint = trim_non_empty(entry.title_hint.as_deref()).or_else(|| {
+            let label = route_name.as_deref().or(branch.as_deref());
+            Some(match label {
+                Some(l) => format!("{node_name} ({l}) :{}", entry.port),
+                None => format!("{node_name} :{}", entry.port),
+            })
+        });
+
+        seen_remote.insert(dedupe_key);
+        merged.push(DiscoveredServer {
+            url: proxy_url.clone(),
+            host,
+            port: entry.port,
+            source: "remote_node".to_string(),
+            framework_hint: trim_non_empty(entry.framework_hint.as_deref()),
+            title_hint,
+            reachable: true,
+            node_id: Some(node_id.to_string()),
+            node_name: Some(node_name.to_string()),
+            proxy_url: Some(proxy_url),
+            branch,
+            route_name,
+        });
+    }
+
+    merged
 }
 
 /// Discovers local dev servers concurrently across `COMMON_DEV_PORTS`, `extra_ports`,
@@ -397,6 +702,7 @@ pub fn discover_local_servers(
                     framework_hint: None,
                     title_hint: None,
                     reachable: false,
+                    ..Default::default()
                 },
             );
         }
@@ -494,5 +800,192 @@ mod tests {
         assert_eq!(found.title_hint.as_deref(), Some("Ephemeral Vite"));
 
         let _ = handle.join();
+    }
+
+    #[test]
+    fn probes_host_port_against_live_tcp_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut req_buf = [0u8; 512];
+                let _ = conn.read(&mut req_buf);
+                let body = "<html><head><title>Node Preview</title></head><body>ok</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nX-Powered-By: Next.js\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let probed = probe_host_port("127.0.0.1", port, 200)
+            .expect("host port should be reachable");
+        assert!(probed.reachable);
+        assert_eq!(probed.host, "127.0.0.1");
+        assert_eq!(probed.port, port);
+        assert_eq!(probed.url, format!("http://127.0.0.1:{port}/"));
+        assert_eq!(probed.framework_hint.as_deref(), Some("Next.js"));
+        assert_eq!(probed.title_hint.as_deref(), Some("Node Preview"));
+        assert_eq!(probed.node_id, None);
+        assert!(probe_host_port("user@127.0.0.1", port, 50).is_none());
+        assert!(probe_host_port("127.0.0.1", 0, 50).is_none());
+
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn builds_and_validates_remote_preview_proxy_urls() {
+        assert_eq!(
+            build_remote_preview_proxy_url("https://vps.tailnet.ts.net:8443/", 5173, None)
+                .as_deref(),
+            Some("https://vps.tailnet.ts.net:8443/api/v1/preview/5173/")
+        );
+        assert_eq!(
+            build_remote_preview_proxy_url(
+                "http://100.64.0.10:8080",
+                3000,
+                Some("/api/v1/preview/3000/feat-auth/")
+            )
+            .as_deref(),
+            Some("http://100.64.0.10:8080/api/v1/preview/3000/feat-auth/")
+        );
+
+        assert!(build_remote_preview_proxy_url("javascript:alert(1)", 5173, None).is_none());
+        assert!(build_remote_preview_proxy_url("file:///etc/passwd", 5173, None).is_none());
+        assert!(
+            build_remote_preview_proxy_url("https://user@vps.tailnet.ts.net:8443", 5173, None)
+                .is_none()
+        );
+        assert!(build_remote_preview_proxy_url(
+            "https://vps.tailnet.ts.net:8443",
+            5173,
+            Some("/api/v1/preview/5173/@evil")
+        )
+        .is_none());
+        assert!(build_remote_preview_proxy_url(
+            "https://vps.tailnet.ts.net:8443",
+            5173,
+            Some("/api/v1/preview/../../etc/passwd")
+        )
+        .is_none());
+        assert!(build_remote_preview_proxy_url(
+            "https://vps.tailnet.ts.net:8443/prefix/../escape",
+            5173,
+            None
+        )
+        .is_none());
+        assert!(build_remote_preview_proxy_url("https://vps.tailnet.ts.net:8443", 0, None).is_none());
+    }
+
+    #[test]
+    fn merges_remote_node_previews_with_local_and_named_routes() {
+        let local = vec![DiscoveredServer {
+            url: "http://localhost:5173/".to_string(),
+            host: "localhost".to_string(),
+            port: 5173,
+            source: "port_probe".to_string(),
+            framework_hint: Some("Vite".to_string()),
+            title_hint: Some("Local App".to_string()),
+            reachable: true,
+            ..Default::default()
+        }];
+
+        let remote_entries = vec![
+            RemotePreviewEntry {
+                node_id: "vps-1".to_string(),
+                node_name: "Prod VPS".to_string(),
+                node_base_url: "https://vps-1.tailnet.ts.net:8443/".to_string(),
+                port: 5173,
+                framework_hint: Some("Vite".to_string()),
+                title_hint: None,
+                branch: Some("main".to_string()),
+                route_name: None,
+                proxy_path: None,
+            },
+            // Duplicate (node_id, port, route_name) must be deduplicated
+            RemotePreviewEntry {
+                node_id: "vps-1".to_string(),
+                node_name: "Prod VPS".to_string(),
+                node_base_url: "https://vps-1.tailnet.ts.net:8443".to_string(),
+                port: 5173,
+                framework_hint: Some("Vite".to_string()),
+                title_hint: Some("Duplicate Main".to_string()),
+                branch: Some("main".to_string()),
+                route_name: None,
+                proxy_path: None,
+            },
+            // Same node & port, distinct named branch route -> preserved side-by-side
+            RemotePreviewEntry {
+                node_id: "vps-1".to_string(),
+                node_name: "Prod VPS".to_string(),
+                node_base_url: "https://vps-1.tailnet.ts.net:8443".to_string(),
+                port: 5173,
+                framework_hint: Some("Vite".to_string()),
+                title_hint: Some("Auth Branch".to_string()),
+                branch: Some("feat/auth".to_string()),
+                route_name: Some("feat-auth".to_string()),
+                proxy_path: Some("/api/v1/preview/5173/feat-auth/".to_string()),
+            },
+            // Distinct node on same port
+            RemotePreviewEntry {
+                node_id: "vps-2".to_string(),
+                node_name: "Staging VPS".to_string(),
+                node_base_url: "https://vps-2.tailnet.ts.net:8443".to_string(),
+                port: 5174,
+                framework_hint: Some("Next.js".to_string()),
+                title_hint: None,
+                branch: Some("feat/billing".to_string()),
+                route_name: Some("billing".to_string()),
+                proxy_path: None,
+            },
+            // Invalid URL must be skipped
+            RemotePreviewEntry {
+                node_id: "bad-node".to_string(),
+                node_name: "Bad Node".to_string(),
+                node_base_url: "javascript:alert(1)".to_string(),
+                port: 5173,
+                framework_hint: None,
+                title_hint: None,
+                branch: None,
+                route_name: None,
+                proxy_path: None,
+            },
+        ];
+
+        let merged = merge_remote_node_previews(local, &remote_entries);
+        assert_eq!(merged.len(), 4);
+
+        assert_eq!(merged[0].source, "port_probe");
+        assert_eq!(merged[0].node_id, None);
+        assert_eq!(merged[0].port, 5173);
+
+        assert_eq!(merged[1].source, "remote_node");
+        assert_eq!(merged[1].node_id.as_deref(), Some("vps-1"));
+        assert_eq!(merged[1].node_name.as_deref(), Some("Prod VPS"));
+        assert_eq!(
+            merged[1].proxy_url.as_deref(),
+            Some("https://vps-1.tailnet.ts.net:8443/api/v1/preview/5173/")
+        );
+        assert_eq!(merged[1].url, "https://vps-1.tailnet.ts.net:8443/api/v1/preview/5173/");
+        assert_eq!(merged[1].branch.as_deref(), Some("main"));
+        assert_eq!(merged[1].route_name, None);
+        assert_eq!(merged[1].title_hint.as_deref(), Some("Prod VPS (main) :5173"));
+
+        assert_eq!(merged[2].node_id.as_deref(), Some("vps-1"));
+        assert_eq!(merged[2].route_name.as_deref(), Some("feat-auth"));
+        assert_eq!(merged[2].branch.as_deref(), Some("feat/auth"));
+        assert_eq!(
+            merged[2].url,
+            "https://vps-1.tailnet.ts.net:8443/api/v1/preview/5173/feat-auth/"
+        );
+        assert_eq!(merged[2].title_hint.as_deref(), Some("Auth Branch"));
+
+        assert_eq!(merged[3].node_id.as_deref(), Some("vps-2"));
+        assert_eq!(merged[3].port, 5174);
+        assert_eq!(merged[3].route_name.as_deref(), Some("billing"));
+        assert_eq!(merged[3].title_hint.as_deref(), Some("Staging VPS (billing) :5174"));
     }
 }

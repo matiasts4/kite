@@ -767,6 +767,7 @@ fn compose_manual_and_skill_reflect_configured_stack_and_roles() {
         model: Some("grok-4.7-build-fast".to_string()),
         effort: Some("low".to_string()),
         workspace: Some("inherit".to_string()),
+        default_node_id: None,
         body: "Review carefully.".to_string(),
     }];
 
@@ -1295,6 +1296,7 @@ fn parse_agent_service_tool_commands_across_all_domains() {
             prompt: "Check CI".to_string(),
             cadence_seconds: 3600,
             workspace_id: None,
+            node_id: None,
         }
     );
 

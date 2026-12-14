@@ -5662,6 +5662,14 @@ fn s5_rpc_method_registry_has_no_unclassified_methods() {
         "agent.pending_writes.list",
         "workspace.git_fetch",
         "workspace.git_pull",
+        "workspace.git_checkout_branch",
+        "workspace.git_clone",
+        "thread.rename",
+        "thread.export_portable",
+        "thread.import_portable",
+        "events.replay",
+        "receipts.summary",
+        "budgets.status",
         "subagent.run",
         "subagent.wait",
         "campaign.save",
@@ -6511,4 +6519,607 @@ async fn s3_remote_terminal_estop_kills_all_remote_ptys_and_blocks_new_ones() {
     .await
     .unwrap_err();
     assert_eq!(blocked.code, "estop_active");
+}
+
+struct RemoveWorkspaceGuard(Option<String>);
+impl Drop for RemoveWorkspaceGuard {
+    fn drop(&mut self) {
+        if let Some(ws_id) = self.0.take() {
+            crate::persist::workspaces()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|w| w.id != ws_id);
+            crate::persist::paths()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ws_id);
+        }
+    }
+}
+
+fn make_rpc_test_contexts(
+    dir: &TempDirGuard,
+) -> (
+    Arc<AuthStore>,
+    Arc<RemoteEventBus>,
+    super::rpc::RpcContext,
+    super::rpc::RpcContext,
+) {
+    let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let admin_dev_id = pair_full_scope_test_device(&auth, "Wave2 Admin");
+    let pairing_obs = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (obs_dev, _) = auth
+        .verify_and_consume_pairing_with_scopes(
+            &pairing_obs.code,
+            &pairing_obs.secret,
+            "Wave2 Observer",
+            "web",
+            Some(vec!["observe".to_string()]),
+        )
+        .unwrap();
+    let events = RemoteEventBus::new();
+    let preview_sessions = Arc::new(super::preview_proxy::PreviewSessionStore::new());
+    let admin_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: admin_dev_id,
+        preview_sessions: Arc::clone(&preview_sessions),
+    };
+    let obs_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: obs_dev.id,
+        preview_sessions,
+    };
+    (auth, events, admin_ctx, obs_ctx)
+}
+
+#[tokio::test]
+async fn wave2_bootstrap_includes_host_profile_and_latest_event_seq() {
+    let dir = TempDirGuard::new();
+    let (_auth, events, _admin_ctx, obs_ctx) = make_rpc_test_contexts(&dir);
+
+    events.publish("gateway.ping_note", json!({ "n": 1 }));
+    events.publish_for_thread("thr-boot-1", "thread.delta", json!({ "n": 2 }));
+    assert_eq!(events.latest_seq(), 2);
+
+    let boot = super::rpc::dispatch_method(&obs_ctx, "system.bootstrap", json!({}))
+        .await
+        .expect("system.bootstrap");
+
+    assert_eq!(boot["latestEventSeq"], json!(2));
+    let profile = &boot["hostProfile"];
+    assert!(profile.is_object(), "hostProfile must be present");
+    assert!(
+        matches!(
+            profile["os"].as_str(),
+            Some("windows" | "linux" | "macos" | "unknown")
+        ),
+        "unexpected hostProfile.os: {:?}",
+        profile["os"]
+    );
+    assert!(!profile["arch"].as_str().unwrap_or("").is_empty());
+    assert!(!profile["defaultShell"].as_str().unwrap_or("").is_empty());
+    assert!(profile["toolchains"].is_array());
+    assert!(profile["providers"].is_array());
+    assert!(profile["mcpServers"].is_array());
+
+    let caps: Vec<&str> = boot["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(caps.contains(&"hostProfile"));
+    assert!(caps.contains(&"crossOsPorting"));
+    assert!(caps.contains(&"eventReplay"));
+}
+
+#[tokio::test]
+async fn wave2_thread_rename_updates_title_and_rejects_invalid() {
+    let dir = TempDirGuard::new();
+    let (_auth, events, admin_ctx, obs_ctx) = make_rpc_test_contexts(&dir);
+    let mut rx = events.subscribe_events();
+
+    let tid = format!("th-rename-{}", Uuid::new_v4().simple());
+    let _cleanup = RemoveThreadGuard(Some(tid.clone()));
+    {
+        let mut threads = crate::persist::threads().lock().unwrap();
+        threads.push(json!({
+            "id": tid,
+            "title": "Initial Title",
+            "titleOrigin": "provisional",
+            "provider": "antigravity",
+            "status": "idle",
+            "items": [],
+            "createdAtUnixMs": 1000,
+            "updatedAtUnixMs": 1000,
+        }));
+    }
+
+    // Observe-only device must be rejected.
+    let forbidden = super::rpc::dispatch_method(
+        &obs_ctx,
+        "thread.rename",
+        json!({ "threadId": tid, "title": "Blocked Rename" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(forbidden.code, "forbidden");
+
+    // Empty, control-char, and >200-char titles must be rejected.
+    for bad_title in [
+        "".to_string(),
+        "   ".to_string(),
+        "line1\nline2".to_string(),
+        "tab\there".to_string(),
+        "x".repeat(201),
+    ] {
+        let err = super::rpc::dispatch_method(
+            &admin_ctx,
+            "thread.rename",
+            json!({ "threadId": tid, "title": bad_title }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_params");
+    }
+
+    // Nonexistent thread returns not_found.
+    let missing_err = super::rpc::dispatch_method(
+        &admin_ctx,
+        "thread.rename",
+        json!({ "threadId": "nonexistent-rename-id", "title": "Valid Title" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_err.code, "not_found");
+
+    // Valid rename persists, indexes, and broadcasts thread.summary_updated.
+    let renamed = super::rpc::dispatch_method(
+        &admin_ctx,
+        "thread.rename",
+        json!({ "threadId": tid, "title": "  Clean Ported Title  " }),
+    )
+    .await
+    .expect("thread.rename succeeds");
+    assert_eq!(renamed["ok"], json!(true));
+    assert_eq!(renamed["threadId"], json!(tid));
+    assert_eq!(renamed["title"], json!("Clean Ported Title"));
+
+    {
+        let threads = crate::persist::threads().lock().unwrap();
+        let stored = threads
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+            .expect("thread exists");
+        assert_eq!(stored["title"], json!("Clean Ported Title"));
+        assert_eq!(stored["titleOrigin"], json!("user"));
+    }
+
+    let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("summary_updated event timeout")
+        .expect("summary_updated event");
+    assert_eq!(ev.event, "thread.summary_updated");
+    assert_eq!(ev.payload["threadId"], json!(tid));
+    assert_eq!(ev.payload["summary"]["title"], json!("Clean Ported Title"));
+}
+
+#[tokio::test]
+async fn wave2_events_replay_replays_since_cursor_and_enforces_observe_scope() {
+    let dir = TempDirGuard::new();
+    let (_auth, events, _admin_ctx, obs_ctx) = make_rpc_test_contexts(&dir);
+
+    events.publish_for_thread("thr-a", "thread.delta", json!({ "step": 1 }));
+    events.publish_for_thread("thr-a", "thread.delta", json!({ "step": 2 }));
+    events.publish_for_thread("thr-b", "thread.delta", json!({ "step": 99 }));
+    events.publish("estop_changed", json!({ "active": false }));
+
+    let missing_cursor = super::rpc::dispatch_method(&obs_ctx, "events.replay", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(missing_cursor.code, "invalid_params");
+
+    let page = super::rpc::dispatch_method(
+        &obs_ctx,
+        "events.replay",
+        json!({ "afterSeq": 1, "threadId": "thr-a", "limit": 50 }),
+    )
+    .await
+    .expect("events.replay succeeds with observe scope");
+
+    assert_eq!(page["latestSeq"], json!(4));
+    assert_eq!(page["oldestAvailableSeq"], json!(1));
+    assert_eq!(page["resyncRequired"], json!(false));
+    assert_eq!(page["truncated"], json!(false));
+
+    let replayed = page["events"].as_array().unwrap();
+    assert_eq!(replayed.len(), 2);
+    assert_eq!(replayed[0]["seq"], json!(2));
+    assert_eq!(replayed[0]["event"], json!("thread.delta"));
+    assert_eq!(replayed[1]["seq"], json!(4));
+    assert_eq!(replayed[1]["event"], json!("estop_changed"));
+}
+
+#[tokio::test]
+async fn wave2_workspace_git_clone_rejects_unsafe_urls_flags_and_traversal() {
+    let dir = TempDirGuard::new();
+    let (_auth, _events, admin_ctx, obs_ctx) = make_rpc_test_contexts(&dir);
+
+    // Observe-only device cannot clone.
+    let obs_err = super::rpc::dispatch_method(
+        &obs_ctx,
+        "workspace.git_clone",
+        json!({ "gitUrl": "https://github.com/acme/repo.git" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(obs_err.code, "forbidden");
+
+    // Reject file://, http://, flag injection, traversal, whitespace, control chars, malformed SCP URLs.
+    for bad_url in [
+        "",
+        "   ",
+        "file:///etc/passwd",
+        "FILE://localhost/tmp/repo",
+        "http://github.com/acme/repo.git",
+        "--upload-pack=sh",
+        "-c",
+        "https://github.com/acme/../secret.git",
+        "https://github.com/acme/repo with spaces.git",
+        "https://github.com/acme/repo.git\n",
+        "git@github.com",
+        "git@-evil:org/repo.git",
+        "ext::sh -c id",
+    ] {
+        let err = super::rpc::dispatch_method(
+            &admin_ctx,
+            "workspace.git_clone",
+            json!({ "gitUrl": bad_url }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.code, "invalid_params",
+            "expected invalid_params for gitUrl={bad_url:?}"
+        );
+    }
+
+    // Reject unsafe directoryName values.
+    for bad_dir in ["../escape", "foo/bar", "foo\\bar", ".git", "-dash", "bad dir", "a..b"] {
+        let err = super::rpc::dispatch_method(
+            &admin_ctx,
+            "workspace.git_clone",
+            json!({
+                "gitUrl": "https://github.com/acme/repo.git",
+                "directoryName": bad_dir,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.code, "invalid_params",
+            "expected invalid_params for directoryName={bad_dir:?}"
+        );
+    }
+
+    // Reject branch flag injection.
+    for bad_branch in ["--upload-pack=id", "feat..evil", "bad branch"] {
+        let err = super::rpc::dispatch_method(
+            &admin_ctx,
+            "workspace.git_clone",
+            json!({
+                "gitUrl": "https://github.com/acme/repo.git",
+                "directoryName": "safe-repo",
+                "branch": bad_branch,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.code, "invalid_params",
+            "expected invalid_params for branch={bad_branch:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn wave2_workspace_git_checkout_branch_and_dirty_guard() {
+    let dir = TempDirGuard::new();
+    let (_auth, _events, admin_ctx, _obs_ctx) = make_rpc_test_contexts(&dir);
+    let repo_dir = dir.0.join("checkout-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+
+    let run = |cwd: &std::path::Path, args: &[&str]| {
+        let out = crate::git::run_git(cwd, args).expect("git exec");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&repo_dir, &["init", "-b", "main"]);
+    run(&repo_dir, &["config", "user.email", "test@kite.local"]);
+    run(&repo_dir, &["config", "user.name", "Kite Test"]);
+    std::fs::write(repo_dir.join("README.md"), "init\n").unwrap();
+    std::fs::write(repo_dir.join(".gitignore"), ".kite/\n").unwrap();
+    run(&repo_dir, &["add", "."]);
+    run(&repo_dir, &["commit", "-m", "init"]);
+
+    let ws_id = format!("ws-checkout-{}", Uuid::new_v4().simple());
+    let _ws_cleanup = RemoveWorkspaceGuard(Some(ws_id.clone()));
+    let _ = crate::persist::remember_workspace(
+        crate::persist::Workspace {
+            id: ws_id.clone(),
+            display_name: "Checkout Repo".to_string(),
+            created_at_unix_ms: 1,
+            last_opened_at_unix_ms: 1,
+            pinned: false,
+            available: true,
+        },
+        repo_dir.clone(),
+    );
+
+    // Dirty tree blocks direct checkout, but allows createWorktree: true.
+    std::fs::write(repo_dir.join("dirty.txt"), "uncommitted\n").unwrap();
+    let dirty_err = super::rpc::dispatch_method(
+        &admin_ctx,
+        "workspace.git_checkout_branch",
+        json!({ "workspaceId": ws_id, "branch": "feat/topic", "createIfMissing": true }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(dirty_err.code, "dirty_working_tree");
+
+    let wt_res = super::rpc::dispatch_method(
+        &admin_ctx,
+        "workspace.git_checkout_branch",
+        json!({ "workspaceId": ws_id, "branch": "feat/topic", "createWorktree": true }),
+    )
+    .await
+    .expect("createWorktree succeeds on dirty repo");
+    assert_eq!(wt_res["ok"], json!(true));
+    assert_eq!(wt_res["worktreeCreated"], json!(true));
+    assert!(wt_res["branch"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("kite/port/"));
+
+    // Clean tree checks out new branch when createIfMissing: true.
+    std::fs::remove_file(repo_dir.join("dirty.txt")).unwrap();
+    let co_res = super::rpc::dispatch_method(
+        &admin_ctx,
+        "workspace.git_checkout_branch",
+        json!({ "workspaceId": ws_id, "branch": "feat/clean-branch", "createIfMissing": true }),
+    )
+    .await
+    .expect("checkout createIfMissing succeeds");
+    assert_eq!(co_res["ok"], json!(true));
+    assert_eq!(co_res["branch"], json!("feat/clean-branch"));
+    assert_eq!(co_res["worktreeCreated"], json!(false));
+}
+
+#[tokio::test]
+async fn wave2_thread_export_and_import_portable_round_trip() {
+    let dir = TempDirGuard::new();
+    let (_auth, events, admin_ctx, _obs_ctx) = make_rpc_test_contexts(&dir);
+    let mut rx = events.subscribe_events();
+
+    let src_dir = dir.0.join("src-repo");
+    let dst_dir = dir.0.join("dst-repo");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let init_repo = |repo: &std::path::Path| {
+        let run = |args: &[&str]| {
+            let out = crate::git::run_git(repo, args).expect("git exec");
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "test@kite.local"]);
+        run(&["config", "user.name", "Kite Test"]);
+        std::fs::write(repo.join("lib.rs"), "pub fn ver() -> u32 { 1 }\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "init"]);
+    };
+    init_repo(&src_dir);
+    init_repo(&dst_dir);
+
+    // Dirty edit + safe untracked file + sensitive .env on source workspace.
+    std::fs::write(src_dir.join("lib.rs"), "pub fn ver() -> u32 { 2 }\n").unwrap();
+    std::fs::write(src_dir.join("notes.md"), "port notes\n").unwrap();
+    std::fs::write(src_dir.join(".env"), "SECRET=do_not_port\n").unwrap();
+
+    let src_ws_id = format!("ws-src-port-{}", Uuid::new_v4().simple());
+    let dst_ws_id = format!("ws-dst-port-{}", Uuid::new_v4().simple());
+    let _src_ws_guard = RemoveWorkspaceGuard(Some(src_ws_id.clone()));
+    let _dst_ws_guard = RemoveWorkspaceGuard(Some(dst_ws_id.clone()));
+
+    let _ = crate::persist::remember_workspace(
+        crate::persist::Workspace {
+            id: src_ws_id.clone(),
+            display_name: "Source Repo".to_string(),
+            created_at_unix_ms: 1,
+            last_opened_at_unix_ms: 1,
+            pinned: false,
+            available: true,
+        },
+        src_dir.clone(),
+    );
+    let _ = crate::persist::remember_workspace(
+        crate::persist::Workspace {
+            id: dst_ws_id.clone(),
+            display_name: "Target Repo".to_string(),
+            created_at_unix_ms: 1,
+            last_opened_at_unix_ms: 1,
+            pinned: false,
+            available: true,
+        },
+        dst_dir.clone(),
+    );
+
+    let src_tid = format!("th-port-src-{}", Uuid::new_v4().simple());
+    let _src_thr_guard = RemoveThreadGuard(Some(src_tid.clone()));
+    {
+        let mut threads = crate::persist::threads().lock().unwrap();
+        threads.push(json!({
+            "id": src_tid,
+            "title": "Fix cross-OS build",
+            "workspaceId": src_ws_id,
+            "provider": "codex",
+            "providerSessionId": "private-session-xyz",
+            "apiKey": "sk-proj-secret12345",
+            "status": "idle",
+            "items": [
+                {
+                    "id": "u1",
+                    "kind": "user",
+                    "text": "Check C:\\Users\\alice\\repo\\lib.rs without Bearer secret_tok_99"
+                }
+            ],
+            "createdAtUnixMs": 1000,
+            "updatedAtUnixMs": 1000,
+        }));
+    }
+
+    let exported = super::rpc::dispatch_method(
+        &admin_ctx,
+        "thread.export_portable",
+        json!({ "threadId": src_tid, "includeDirty": true }),
+    )
+    .await
+    .expect("thread.export_portable");
+    assert_eq!(exported["ok"], json!(true));
+    let bundle = exported["bundle"].clone();
+    assert_eq!(bundle["schemaVersion"], json!(2));
+    assert_eq!(bundle["thread"]["providerSessionId"], Value::Null);
+    assert!(bundle["thread"].get("apiKey").is_none());
+    assert!(bundle["sourceHost"]["os"].as_str().is_some());
+    assert!(bundle["dirtyPatch"]["unifiedDiff"]
+        .as_str()
+        .unwrap_or("")
+        .contains("pub fn ver() -> u32 { 2 }"));
+    let exported_text = bundle["thread"]["items"][0]["text"].as_str().unwrap();
+    assert!(!exported_text.contains(r"C:\Users\alice"));
+    assert!(!exported_text.contains("secret_tok_99"));
+
+    let imported = super::rpc::dispatch_method(
+        &admin_ctx,
+        "thread.import_portable",
+        json!({
+            "bundle": bundle,
+            "workspaceId": dst_ws_id,
+            "sourceNodeId": "win-dev-1",
+            "createWorktree": true,
+            "applyDirtyPatch": true,
+            "portMode": "auto",
+            "titleOverride": "Ported Build Fix"
+        }),
+    )
+    .await
+    .expect("thread.import_portable");
+    assert_eq!(imported["ok"], json!(true));
+    let imported_tid = imported["threadId"].as_str().unwrap().to_string();
+    let _imp_thr_guard = RemoveThreadGuard(Some(imported_tid.clone()));
+    assert_eq!(imported["title"], json!("Ported Build Fix"));
+    assert_eq!(imported["dirtyPatchApplied"], json!(true));
+    assert_eq!(imported["resynced"], json!(false));
+    assert!(imported["worktreeBranch"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("kite/port/"));
+    assert!(imported["portReport"]["manifestXml"]
+        .as_str()
+        .unwrap_or("")
+        .contains("<host_port_manifest"));
+
+    let wt_path = std::path::PathBuf::from(imported["worktreePath"].as_str().unwrap());
+    assert!(std::fs::read_to_string(wt_path.join("lib.rs"))
+        .unwrap()
+        .contains("pub fn ver() -> u32 { 2 }"));
+    assert_eq!(
+        std::fs::read_to_string(wt_path.join("notes.md")).unwrap(),
+        "port notes\n"
+    );
+    assert!(!wt_path.join(".env").exists());
+
+    let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("import summary_updated timeout")
+        .expect("import summary_updated event");
+    assert_eq!(ev.event, "thread.summary_updated");
+    assert_eq!(ev.payload["threadId"], json!(imported_tid));
+}
+
+#[tokio::test]
+async fn wave2_receipts_budgets_and_standardized_load_wait_receipt() {
+    let dir = TempDirGuard::new();
+    let (_auth, _events, _admin_ctx, obs_ctx) = make_rpc_test_contexts(&dir);
+
+    let tid = format!("th-rcpt-{}", Uuid::new_v4().simple());
+    let _cleanup = RemoveThreadGuard(Some(tid.clone()));
+    {
+        let mut threads = crate::persist::threads().lock().unwrap();
+        threads.push(json!({
+            "id": tid,
+            "title": "Usage Thread",
+            "provider": "codex",
+            "model": "gpt-5",
+            "status": "done",
+            "usage": {
+                "inputTokens": 300,
+                "outputTokens": 120,
+                "costUsd": 0.015,
+                "wallMs": 900
+            },
+            "items": [
+                { "id": "u1", "kind": "user", "text": "ping" },
+                { "id": "a1", "kind": "assistant", "text": "pong" }
+            ],
+            "createdAtUnixMs": 1000,
+            "updatedAtUnixMs": 1000,
+        }));
+    }
+
+    let loaded = super::rpc::dispatch_method(
+        &obs_ctx,
+        "thread.load",
+        json!({ "threadId": tid }),
+    )
+    .await
+    .expect("thread.load");
+    assert_eq!(loaded["receipt"]["inputTokens"], json!(300));
+    assert_eq!(loaded["receipt"]["outputTokens"], json!(120));
+    assert_eq!(loaded["receipt"]["totalTokens"], json!(420));
+    assert_eq!(loaded["receipt"]["costUsd"], json!(0.015));
+    assert_eq!(loaded["receipt"]["wallMs"], json!(900));
+
+    let waited = super::rpc::dispatch_method(
+        &obs_ctx,
+        "subagent.wait",
+        json!({ "threadId": tid, "timeoutMs": 500 }),
+    )
+    .await
+    .expect("subagent.wait");
+    assert_eq!(waited["receipt"]["totalTokens"], json!(420));
+    assert_eq!(waited["results"][0]["receipt"]["totalTokens"], json!(420));
+
+    let summaries = super::rpc::dispatch_method(
+        &obs_ctx,
+        "receipts.summary",
+        json!({ "limit": 10 }),
+    )
+    .await
+    .expect("receipts.summary");
+    assert!(summaries["summaries"].is_array());
+    assert!(summaries["recent"].is_array());
+
+    let budgets = super::rpc::dispatch_method(&obs_ctx, "budgets.status", json!({}))
+        .await
+        .expect("budgets.status");
+    assert!(budgets["scopes"].is_array());
 }

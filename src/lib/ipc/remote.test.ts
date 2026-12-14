@@ -4,12 +4,16 @@ import {
   addRemoteNode,
   bootstrapRemoteNode,
   callRemoteNodeRpc,
+  cloneWorkspaceOnRemoteNode,
   connectRemoteNode,
   disconnectRemoteNode,
+  getRemoteNodeReceiptsSummary,
+  listRemoteNodePreviews,
   listRemoteNodes,
   onRemoteNodeEvent,
   onRemoteNodesChanged,
   pairRemoteNode,
+  pullBackRemoteThread,
   REMOTE_NODE_EVENT,
   remoteNodeApprove,
   remoteNodeBootstrap,
@@ -25,19 +29,34 @@ import {
   remoteNodeListSubagents,
   remoteNodeListThreads,
   remoteNodeLoadThread,
+  remoteNodeReplayEvents,
   remoteNodeRunPlaybook,
   remoteNodeSendMessage,
   remoteNodeStopSubagent,
   remoteNodeUpdate,
   remoteNodeWorkspaceBranches,
   remoteNodeWorkspaceChanges,
+  remoteTerminalKill,
+  remoteTerminalResize,
+  remoteTerminalStart,
+  remoteTerminalWrite,
   removeRemoteNode,
+  renameRemoteThread,
   setRemoteNodeAutoConnect,
   syncRemoteNodeConfig,
+  transferThreadToRemoteNode,
+  type EventReplayPage,
+  type HostProfile,
+  type NodeReceiptSummary,
+  type PortCompatibilityReport,
   type RemoteNodeBootstrapResult,
   type RemoteNodeConfigSyncResult,
   type RemoteNodeEventEnvelope,
   type RemoteNodeInfo,
+  type RemotePreviewServer,
+  type RemoteTerminalStartResult,
+  type RemoteThreadPullBackResult,
+  type RemoteThreadTransferResult,
 } from './remote';
 
 const SAMPLE_NODE: RemoteNodeInfo = {
@@ -667,6 +686,293 @@ describe('BYO Remote Nodes IPC wrappers', () => {
       'remote_node_update',
       { nodeId: 'node-1', action: 'pull_and_check', workspaceId: 'ws-1' },
       undefined
+    );
+  });
+
+  it('invokes transfer, pull-back, clone-workspace, rename-thread, receipts-summary, and list-previews Tauri commands', async () => {
+    const sampleProfile: HostProfile = {
+      os: 'linux',
+      arch: 'x86_64',
+      defaultShell: 'bash',
+      guiCapable: false,
+      toolchains: ['cargo', 'node', 'git'],
+      providers: ['codex', 'claude'],
+      mcpServers: ['kite-dispatch'],
+      hostName: 'vps-ubuntu',
+      appVersion: '0.1.132',
+      detectedAtUnixMs: 1_760_100_000_000,
+    };
+    expect(sampleProfile.os).toBe('linux');
+
+    const samplePortReport: PortCompatibilityReport = {
+      sourceOs: 'windows',
+      targetOs: 'linux',
+      crossOs: true,
+      compatible: true,
+      sourceShell: 'powershell',
+      targetShell: 'bash',
+      pathMapping: 'workspace-relative',
+      shellTranslationHints: ['Use bash instead of PowerShell'],
+      missingToolchains: [],
+      deferredChecks: ['[DEFER TO WINDOWS] WebView2 CDP test'],
+      warnings: [],
+      manifestXml: '<host_port_manifest />',
+    };
+
+    const transferRes: RemoteThreadTransferResult = {
+      ok: true,
+      sourceThreadId: 'th-local-1',
+      nodeId: 'node-1',
+      nodeName: 'Linux VPS',
+      remoteThreadId: 'th-remote-1',
+      address: 'remote:node-1/th-remote-1',
+      workspaceId: 'ws-1',
+      worktreeBranch: 'port/th-local-1',
+      dirtyPatchApplied: true,
+      portReport: samplePortReport,
+    };
+    mockTauriInvoke.mockResolvedValueOnce(transferRes);
+
+    const transferred = await transferThreadToRemoteNode({
+      nodeId: ' node-1 ',
+      threadId: ' th-local-1 ',
+      targetWorkspaceId: ' ws-1 ',
+      includeDirty: true,
+      worktree: true,
+      portMode: 'auto',
+      kickoffPrompt: ' Continue porting ',
+      titleOverride: ' Ported fix ',
+    });
+    expect(transferred.remoteThreadId).toBe('th-remote-1');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_transfer_thread',
+      {
+        nodeId: 'node-1',
+        threadId: 'th-local-1',
+        targetWorkspaceId: 'ws-1',
+        includeDirty: true,
+        worktree: true,
+        portMode: 'auto',
+        kickoffPrompt: 'Continue porting',
+        titleOverride: 'Ported fix',
+      },
+      undefined
+    );
+
+    const pullBackRes: RemoteThreadPullBackResult = {
+      ok: true,
+      localThreadId: 'th-local-2',
+      workspaceId: 'ws-local-1',
+      worktreeBranch: 'pull/th-remote-1',
+      worktreePath: '/tmp/worktrees/pull',
+      dirtyPatchApplied: true,
+      portReport: samplePortReport,
+    };
+    mockTauriInvoke.mockResolvedValueOnce(pullBackRes);
+
+    const pulledBack = await pullBackRemoteThread({
+      nodeId: ' node-1 ',
+      remoteThreadId: ' th-remote-1 ',
+      localWorkspaceId: ' ws-local-1 ',
+      includeDirty: true,
+      createWorktree: true,
+    });
+    expect(pulledBack.localThreadId).toBe('th-local-2');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_pull_back_thread',
+      {
+        nodeId: 'node-1',
+        remoteThreadId: 'th-remote-1',
+        localWorkspaceId: 'ws-local-1',
+        includeDirty: true,
+        createWorktree: true,
+      },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce({ ok: true, workspaceId: 'ws-cloned' });
+    const cloned = await cloneWorkspaceOnRemoteNode({
+      nodeId: ' node-1 ',
+      gitUrl: ' https://github.com/org/repo.git ',
+      directoryName: ' repo ',
+      branch: ' main ',
+    });
+    expect(cloned.ok).toBe(true);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_clone_workspace',
+      {
+        nodeId: 'node-1',
+        gitUrl: 'https://github.com/org/repo.git',
+        directoryName: 'repo',
+        branch: 'main',
+      },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce({
+      ok: true,
+      threadId: 'th-remote-1',
+      title: 'Clean title',
+    });
+    const renamed = await renameRemoteThread(' node-1 ', ' th-remote-1 ', ' Clean title ');
+    expect(renamed.title).toBe('Clean title');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rename_thread',
+      { nodeId: 'node-1', threadId: 'th-remote-1', title: 'Clean title' },
+      undefined
+    );
+
+    const summaries: NodeReceiptSummary[] = [
+      {
+        nodeId: 'node-1',
+        runCount: 4,
+        inputTokens: 2000,
+        outputTokens: 500,
+        totalTokens: 2500,
+        costUsd: 0.08,
+        totalWallMs: 9200,
+      },
+    ];
+    mockTauriInvoke.mockResolvedValueOnce({ summaries, recent: [{ id: 'rcpt-1' }] });
+    const receipts = await getRemoteNodeReceiptsSummary({
+      nodeId: ' node-1 ',
+      sinceUnixMs: 1_760_000_000_000,
+    });
+    expect(receipts.summaries[0].totalTokens).toBe(2500);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_receipts_summary',
+      { nodeId: 'node-1', sinceUnixMs: 1_760_000_000_000 },
+      undefined
+    );
+
+    const servers: RemotePreviewServer[] = [
+      {
+        url: 'http://127.0.0.1:5173',
+        host: '127.0.0.1',
+        port: 5173,
+        source: 'remote',
+        frameworkHint: 'vite',
+        reachable: true,
+        nodeId: 'node-1',
+        nodeName: 'Linux VPS',
+        proxyUrl: 'http://127.0.0.1:17420/__kite_preview__/open',
+      },
+    ];
+    mockTauriInvoke.mockResolvedValueOnce({ servers });
+    const previews = await listRemoteNodePreviews();
+    expect(previews.servers[0].port).toBe(5173);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_list_previews',
+      {},
+      undefined
+    );
+  });
+
+  it('invokes events.replay and terminal.{start,write,resize,kill} RPC wrappers and validates params', async () => {
+    const replayPage: EventReplayPage = {
+      events: [{ event: 'thread.item', seq: 11, payload: { threadId: 'th-1' } }],
+      latestSeq: 11,
+      oldestAvailableSeq: 1,
+      resyncRequired: false,
+      truncated: false,
+    };
+    mockTauriInvoke.mockResolvedValueOnce(replayPage);
+    const replayed = await remoteNodeReplayEvents(' node-1 ', 10, ' th-1 ', 50);
+    expect(replayed.latestSeq).toBe(11);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      {
+        nodeId: 'node-1',
+        method: 'events.replay',
+        params: { afterSeq: 10, threadId: 'th-1', limit: 50 },
+      },
+      undefined
+    );
+
+    const termStart: RemoteTerminalStartResult = {
+      terminalId: 'term-1',
+      shell: 'bash',
+      cwd: '/srv/kite',
+      cols: 120,
+      rows: 32,
+    };
+    mockTauriInvoke.mockResolvedValueOnce(termStart);
+    const started = await remoteTerminalStart(' node-1 ', {
+      workspaceId: ' ws-1 ',
+      cols: 120,
+      rows: 32,
+      shell: ' bash ',
+    });
+    expect(started.terminalId).toBe('term-1');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      {
+        nodeId: 'node-1',
+        method: 'terminal.start',
+        params: { workspaceId: 'ws-1', cols: 120, rows: 32, shell: 'bash' },
+      },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce({ ok: true });
+    await remoteTerminalWrite(' node-1 ', ' term-1 ', 'ls -la\n');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      {
+        nodeId: 'node-1',
+        method: 'terminal.write',
+        params: { terminalId: 'term-1', data: 'ls -la\n' },
+      },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce({ ok: true });
+    await remoteTerminalResize(' node-1 ', ' term-1 ', 140, 40);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      {
+        nodeId: 'node-1',
+        method: 'terminal.resize',
+        params: { terminalId: 'term-1', cols: 140, rows: 40 },
+      },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce({ ok: true });
+    await remoteTerminalKill(' node-1 ', ' term-1 ');
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_rpc',
+      {
+        nodeId: 'node-1',
+        method: 'terminal.kill',
+        params: { terminalId: 'term-1' },
+      },
+      undefined
+    );
+
+    await expect(
+      transferThreadToRemoteNode({ nodeId: ' ', threadId: 'th-1' })
+    ).rejects.toThrow(/transferThreadToRemoteNode requires a non-empty nodeId/i);
+    await expect(
+      transferThreadToRemoteNode({ nodeId: 'node-1', threadId: ' ' })
+    ).rejects.toThrow(/transferThreadToRemoteNode requires a non-empty threadId/i);
+    await expect(
+      pullBackRemoteThread({ nodeId: 'node-1', remoteThreadId: ' ' })
+    ).rejects.toThrow(/pullBackRemoteThread requires a non-empty remoteThreadId/i);
+    await expect(
+      cloneWorkspaceOnRemoteNode({ nodeId: 'node-1', gitUrl: ' ' })
+    ).rejects.toThrow(/cloneWorkspaceOnRemoteNode requires a non-empty gitUrl/i);
+    await expect(renameRemoteThread('node-1', 'th-1', ' ')).rejects.toThrow(
+      /renameRemoteThread requires a non-empty title/i
+    );
+    await expect(remoteTerminalWrite('node-1', ' ', 'hi')).rejects.toThrow(
+      /remoteTerminalWrite requires a non-empty terminalId/i
+    );
+    await expect(remoteTerminalResize('node-1', ' ', 80, 24)).rejects.toThrow(
+      /remoteTerminalResize requires a non-empty terminalId/i
+    );
+    await expect(remoteTerminalKill('node-1', ' ')).rejects.toThrow(
+      /remoteTerminalKill requires a non-empty terminalId/i
     );
   });
 });

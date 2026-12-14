@@ -1480,6 +1480,7 @@ mod install_tests {
             model: None,
             effort: None,
             workspace: Some("inherit".to_string()),
+            default_node_id: None,
             body: "Review the task.".to_string(),
         }];
 

@@ -129,6 +129,124 @@ export type RemoteNodeStatus =
   | 'reconnecting'
   | 'error';
 
+export interface HostProfile {
+  os: string;
+  arch: string;
+  defaultShell: string;
+  guiCapable: boolean;
+  toolchains: string[];
+  providers: string[];
+  mcpServers: string[];
+  hostName: string;
+  appVersion: string;
+  detectedAtUnixMs: number;
+}
+
+export interface PortCompatibilityReport {
+  sourceOs: string;
+  targetOs: string;
+  crossOs: boolean;
+  compatible: boolean;
+  sourceShell: string;
+  targetShell: string;
+  pathMapping?: string | null;
+  shellTranslationHints: string[];
+  missingToolchains: string[];
+  deferredChecks: string[];
+  warnings: string[];
+  manifestXml: string;
+}
+
+export interface RemoteTransferProvenance {
+  originNodeId?: string | null;
+  originThreadId?: string | null;
+  originHostName?: string | null;
+  originOs?: string | null;
+  targetOs?: string | null;
+  portedAtUnixMs?: number | null;
+  worktreeBranch?: string | null;
+  dirtyPatchApplied?: boolean;
+  portMode?: 'auto' | 'raw' | string;
+  portReport?: PortCompatibilityReport | null;
+}
+
+export interface RemoteThreadTransferResult {
+  ok: boolean;
+  sourceThreadId: string;
+  nodeId: string;
+  nodeName?: string | null;
+  remoteThreadId: string;
+  address: string;
+  workspaceId: string;
+  worktreeBranch?: string | null;
+  dirtyPatchApplied: boolean;
+  portReport: PortCompatibilityReport;
+}
+
+export interface RemoteThreadPullBackResult {
+  ok: boolean;
+  localThreadId: string;
+  workspaceId: string;
+  worktreeBranch?: string | null;
+  worktreePath?: string | null;
+  dirtyPatchApplied: boolean;
+  portReport: PortCompatibilityReport;
+}
+
+export interface RemotePreviewServer {
+  url: string;
+  host: string;
+  port: number;
+  source: string;
+  frameworkHint?: string | null;
+  titleHint?: string | null;
+  reachable: boolean;
+  nodeId?: string | null;
+  nodeName?: string | null;
+  proxyUrl?: string | null;
+  branch?: string | null;
+  routeName?: string | null;
+}
+
+export interface NodeReceiptSummary {
+  nodeId: string;
+  runCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  totalWallMs: number;
+}
+
+export interface EventReplayPage {
+  events: Array<
+    | RemoteNodeEventEnvelope
+    | {
+        event?: string;
+        seq?: number | null;
+        ts?: number | null;
+        nodeId?: string;
+        threadId?: string | null;
+        payload?: Record<string, unknown>;
+        [key: string]: unknown;
+      }
+  >;
+  latestSeq: number;
+  oldestAvailableSeq?: number | null;
+  resyncRequired: boolean;
+  truncated: boolean;
+}
+
+export interface RemoteTerminalStartResult {
+  terminalId: string;
+  sessionId?: string;
+  ok?: boolean;
+  shell?: string;
+  cwd?: string;
+  cols: number;
+  rows: number;
+}
+
 export interface RemoteNodeInfo {
   id: string;
   name: string;
@@ -150,6 +268,8 @@ export interface RemoteNodeInfo {
   lastSyncedAtUnixMs?: number | null;
   estopActive?: boolean;
   estopPending?: boolean;
+  hostProfile?: HostProfile | null;
+  pendingOutboxCount?: number;
 }
 
 export type RemoteConfigSyncDirection = 'push' | 'pull' | 'merge';
@@ -233,6 +353,8 @@ export interface RemoteNodeBootstrapResult {
   workspaces: Array<{ id?: string; name?: string; path?: string }>;
   agents: Array<{ id?: string; name?: string; role?: string }>;
   liveRuns: Array<{ threadId?: string; title?: string; status?: string }>;
+  hostProfile?: HostProfile | null;
+  pendingOutboxCount?: number;
 }
 
 export interface AddRemoteNodeInput {
@@ -601,6 +723,8 @@ export interface RemoteBootstrapPayload {
   liveRuns: RemoteLiveRunInfo[];
   pendingApprovals: RemotePendingApprovalInfo[];
   estop?: RemoteNodeEstopSnapshot | null;
+  hostProfile?: HostProfile | null;
+  latestEventSeq?: number;
 }
 
 export interface RemoteThreadSummary {
@@ -617,6 +741,7 @@ export interface RemoteThreadSummary {
   itemCount?: number;
   pendingApproval?: Record<string, unknown> | null;
   changedFilesSummary?: Record<string, unknown> | null;
+  remoteTransfer?: RemoteTransferProvenance | null;
 }
 
 export interface RemoteThreadItem {
@@ -647,6 +772,7 @@ export interface RemoteThreadDetail {
   pendingApproval?: Record<string, unknown> | null;
   truncated?: boolean;
   totalItems?: number;
+  remoteTransfer?: RemoteTransferProvenance | null;
 }
 
 export type RemoteApprovalDecision =
@@ -1155,6 +1281,236 @@ export async function remoteNodeUpdate(
     nodeId: trimmedNodeId,
     action,
     ...(trimmedWs ? { workspaceId: trimmedWs } : {}),
+  });
+}
+
+/**
+ * Transfers a local thread (and optional dirty patch / isolated worktree) to a paired remote node.
+ */
+export async function transferThreadToRemoteNode(params: {
+  nodeId: string;
+  threadId: string;
+  targetWorkspaceId?: string;
+  includeDirty?: boolean;
+  worktree?: boolean;
+  portMode?: 'auto' | 'raw';
+  kickoffPrompt?: string;
+  titleOverride?: string;
+}): Promise<RemoteThreadTransferResult> {
+  const trimmedNodeId = requireNonEmptyNodeId(params.nodeId, 'transferThreadToRemoteNode');
+  const trimmedThreadId = requireNonEmptyParam(
+    params.threadId,
+    'threadId',
+    'transferThreadToRemoteNode'
+  );
+  const trimmedTargetWs = params.targetWorkspaceId?.trim();
+  const trimmedPrompt = params.kickoffPrompt?.trim();
+  const trimmedTitle = params.titleOverride?.trim();
+  return invokeFlatCommand<RemoteThreadTransferResult>('remote_node_transfer_thread', {
+    nodeId: trimmedNodeId,
+    threadId: trimmedThreadId,
+    ...(trimmedTargetWs ? { targetWorkspaceId: trimmedTargetWs } : {}),
+    ...(params.includeDirty !== undefined ? { includeDirty: params.includeDirty } : {}),
+    ...(params.worktree !== undefined ? { worktree: params.worktree } : {}),
+    ...(params.portMode !== undefined ? { portMode: params.portMode } : {}),
+    ...(trimmedPrompt ? { kickoffPrompt: trimmedPrompt } : {}),
+    ...(trimmedTitle ? { titleOverride: trimmedTitle } : {}),
+  });
+}
+
+/**
+ * Pulls a remote thread (and optional dirty patch / isolated worktree) back to the local host.
+ */
+export async function pullBackRemoteThread(params: {
+  nodeId: string;
+  remoteThreadId: string;
+  localWorkspaceId?: string;
+  includeDirty?: boolean;
+  createWorktree?: boolean;
+}): Promise<RemoteThreadPullBackResult> {
+  const trimmedNodeId = requireNonEmptyNodeId(params.nodeId, 'pullBackRemoteThread');
+  const trimmedRemoteThreadId = requireNonEmptyParam(
+    params.remoteThreadId,
+    'remoteThreadId',
+    'pullBackRemoteThread'
+  );
+  const trimmedLocalWs = params.localWorkspaceId?.trim();
+  return invokeFlatCommand<RemoteThreadPullBackResult>('remote_node_pull_back_thread', {
+    nodeId: trimmedNodeId,
+    remoteThreadId: trimmedRemoteThreadId,
+    ...(trimmedLocalWs ? { localWorkspaceId: trimmedLocalWs } : {}),
+    ...(params.includeDirty !== undefined ? { includeDirty: params.includeDirty } : {}),
+    ...(params.createWorktree !== undefined ? { createWorktree: params.createWorktree } : {}),
+  });
+}
+
+/**
+ * Clones a Git repository onto a remote node using the node's own credentials and registers it as a workspace.
+ */
+export async function cloneWorkspaceOnRemoteNode(params: {
+  nodeId: string;
+  gitUrl: string;
+  directoryName?: string;
+  branch?: string;
+}): Promise<Record<string, unknown>> {
+  const trimmedNodeId = requireNonEmptyNodeId(params.nodeId, 'cloneWorkspaceOnRemoteNode');
+  const trimmedGitUrl = requireNonEmptyParam(
+    params.gitUrl,
+    'gitUrl',
+    'cloneWorkspaceOnRemoteNode'
+  );
+  const trimmedDir = params.directoryName?.trim();
+  const trimmedBranch = params.branch?.trim();
+  return invokeFlatCommand<Record<string, unknown>>('remote_node_clone_workspace', {
+    nodeId: trimmedNodeId,
+    gitUrl: trimmedGitUrl,
+    ...(trimmedDir ? { directoryName: trimmedDir } : {}),
+    ...(trimmedBranch ? { branch: trimmedBranch } : {}),
+  });
+}
+
+/**
+ * Renames a thread on a connected remote node.
+ */
+export async function renameRemoteThread(
+  nodeId: string,
+  threadId: string,
+  title: string
+): Promise<{ ok: boolean; threadId: string; title: string }> {
+  const trimmedNodeId = requireNonEmptyNodeId(nodeId, 'renameRemoteThread');
+  const trimmedThreadId = requireNonEmptyParam(threadId, 'threadId', 'renameRemoteThread');
+  const trimmedTitle = requireNonEmptyParam(title, 'title', 'renameRemoteThread');
+  return invokeFlatCommand<{ ok: boolean; threadId: string; title: string }>(
+    'remote_node_rename_thread',
+    {
+      nodeId: trimmedNodeId,
+      threadId: trimmedThreadId,
+      title: trimmedTitle,
+    }
+  );
+}
+
+/**
+ * Queries aggregated cross-host execution receipts and recent receipt records.
+ */
+export async function getRemoteNodeReceiptsSummary(params?: {
+  nodeId?: string;
+  sinceUnixMs?: number;
+}): Promise<{ summaries: NodeReceiptSummary[]; recent: Array<Record<string, unknown>> }> {
+  const trimmedNodeId = params?.nodeId?.trim();
+  return invokeFlatCommand<{
+    summaries: NodeReceiptSummary[];
+    recent: Array<Record<string, unknown>>;
+  }>('remote_node_receipts_summary', {
+    ...(trimmedNodeId ? { nodeId: trimmedNodeId } : {}),
+    ...(typeof params?.sinceUnixMs === 'number' ? { sinceUnixMs: params.sinceUnixMs } : {}),
+  });
+}
+
+/**
+ * Lists dev-server preview endpoints discovered across connected remote nodes.
+ */
+export async function listRemoteNodePreviews(): Promise<{ servers: RemotePreviewServer[] }> {
+  return invokeFlatCommand<{ servers: RemotePreviewServer[] }>('remote_node_list_previews');
+}
+
+/**
+ * Replays missed events after a sequence cursor from a remote node (`events.replay`).
+ */
+export async function remoteNodeReplayEvents(
+  nodeId: string,
+  afterSeq: number,
+  threadId?: string,
+  limit?: number
+): Promise<EventReplayPage> {
+  const trimmedThreadId = threadId?.trim();
+  return callRemoteNodeRpc<EventReplayPage>(nodeId, 'events.replay', {
+    afterSeq,
+    ...(trimmedThreadId ? { threadId: trimmedThreadId } : {}),
+    ...(typeof limit === 'number' ? { limit } : {}),
+  });
+}
+
+/**
+ * Starts an interactive PTY session on a connected remote node (`terminal.start`).
+ */
+export async function remoteTerminalStart(
+  nodeId: string,
+  params: { workspaceId?: string; cols?: number; rows?: number; shell?: string } = {}
+): Promise<RemoteTerminalStartResult> {
+  const trimmedWorkspaceId = params.workspaceId?.trim();
+  const trimmedShell = params.shell?.trim();
+  const result = await callRemoteNodeRpc<RemoteTerminalStartResult>(nodeId, 'terminal.start', {
+    ...(trimmedWorkspaceId ? { workspaceId: trimmedWorkspaceId } : {}),
+    ...(typeof params.cols === 'number' ? { cols: params.cols } : {}),
+    ...(typeof params.rows === 'number' ? { rows: params.rows } : {}),
+    ...(trimmedShell ? { shell: trimmedShell } : {}),
+  });
+  if (
+    result &&
+    typeof result === 'object' &&
+    !result.terminalId &&
+    typeof result.sessionId === 'string'
+  ) {
+    return { ...result, terminalId: result.sessionId };
+  }
+  return result;
+}
+
+/**
+ * Writes raw input bytes/text to a remote PTY session (`terminal.write`).
+ */
+export async function remoteTerminalWrite(
+  nodeId: string,
+  terminalId: string,
+  data: string
+): Promise<{ ok: boolean }> {
+  const trimmedTerminalId = requireNonEmptyParam(
+    terminalId,
+    'terminalId',
+    'remoteTerminalWrite'
+  );
+  return callRemoteNodeRpc<{ ok: boolean }>(nodeId, 'terminal.write', {
+    terminalId: trimmedTerminalId,
+    data,
+  });
+}
+
+/**
+ * Resizes a remote PTY session (`terminal.resize`).
+ */
+export async function remoteTerminalResize(
+  nodeId: string,
+  terminalId: string,
+  cols: number,
+  rows: number
+): Promise<{ ok: boolean }> {
+  const trimmedTerminalId = requireNonEmptyParam(
+    terminalId,
+    'terminalId',
+    'remoteTerminalResize'
+  );
+  return callRemoteNodeRpc<{ ok: boolean }>(nodeId, 'terminal.resize', {
+    terminalId: trimmedTerminalId,
+    cols,
+    rows,
+  });
+}
+
+/**
+ * Terminates a remote PTY session (`terminal.kill`).
+ */
+export async function remoteTerminalKill(
+  nodeId: string,
+  terminalId: string
+): Promise<{ ok: boolean }> {
+  const trimmedTerminalId = requireNonEmptyParam(
+    terminalId,
+    'terminalId',
+    'remoteTerminalKill'
+  );
+  return callRemoteNodeRpc<{ ok: boolean }>(nodeId, 'terminal.kill', {
+    terminalId: trimmedTerminalId,
   });
 }
 

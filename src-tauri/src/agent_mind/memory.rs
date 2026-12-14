@@ -3097,6 +3097,7 @@ mod autonomy_mind_tests {
             place_display_names: vec![],
             disabled_plugin_ids: vec![],
             proactive_posture: None,
+            default_node_id: None,
         });
     }
 

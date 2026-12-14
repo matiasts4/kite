@@ -31,6 +31,8 @@ import type { ExtendedChatThread } from '../types';
 import type { UseThreadBranchesResult } from './useThreadBranches';
 import { useMessages } from '../../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
+import { useRemoteNodes } from '../../../../hooks/useRemoteNodes';
+import { PortThreadPopover } from './PortThreadPopover';
 
 export interface SingleThreadHeaderProps {
   thread: ExtendedChatThread;
@@ -102,6 +104,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   onClosePane,
 }) => {
   const { t } = useMessages(chatViewCoreMessages);
+  const { nodes: remoteNodes } = useRemoteNodes();
   const [wsDropdownOpen, setWsDropdownOpen] = useState(false);
   const [splitMenuOpen, setSplitMenuOpen] = useState(false);
   const wsDropdownRef = useRef<HTMLDivElement>(null);
@@ -503,6 +506,19 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
         >
           {running ? <AgentStatusIndicator status="running" size={12} /> : <i />}
         </span>
+
+        {/* Port Thread to Remote Node */}
+        {remoteNodes.length > 0 && thread.id.trim().length > 0 && (
+          <PortThreadPopover
+            threadId={thread.id}
+            nodes={remoteNodes}
+            onBeforeOpen={() => {
+              setWsDropdownOpen(false);
+              setBranchDropdownOpen(false);
+              setSplitMenuOpen(false);
+            }}
+          />
+        )}
 
         {/* Split Controls */}
         {onSplit && (

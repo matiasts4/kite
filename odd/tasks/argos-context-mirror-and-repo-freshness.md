@@ -88,3 +88,8 @@
     - `npm run verify:agent-contracts`: PASS (`26 templates, 17 skills, 5 starters | 0 violations`).
     - `npm run verify:design`: PASS (0 errors; 0 warnings in owned files).
     - `node .kite/sanitizer/audit-references.mjs --check`: PASS (`418 file(s)`, zero leaks).
+- **2026-12-14 (v0.1.135 Commit, Push & Live Ubuntu VPS Rollout)**:
+  - Committed Model A slice (`2a0a36b`) and `v0.1.135` release bump (`d9f4d5c`) on `feat/linux-port-and-remote-nodes` and pushed to `origin` (keeping unrelated sibling-thread unstaged edits isolated).
+  - Rebuilt Ubuntu VPS `--release` binaries (`kite-code v0.1.135` + `kite`), installed atomically, and restarted `kite-server` (`active`, `--no-automations` preserved).
+  - Live Tailscale WSS probe (`POST /api/v1/ws-ticket` -> `wss://.../ws?ticket=...`) verified `appVersion: "0.1.135"`, `"contextMirror"` advertised in `system.bootstrap.capabilities`, `hostProfile.automationsEnabled: false`, `context_mirror.status` returning `ok: true`, and `campaign.start` / `playbook.run` still rejecting with `automations_disabled`.
+  - `T7` remains open pending post-merge Desktop CDP visual verification (`1366x840` & `960x680`).

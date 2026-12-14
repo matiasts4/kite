@@ -19,6 +19,26 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.133',
+    tag: 'v0.1.133',
+    date: 'Dec 13, 2026',
+    title: 'Cross-OS Thread Porting & Always-On VPS',
+    items: [
+      {
+        kind: 'added',
+        description: 'Cross-OS active thread porting (Windows, Linux, macOS) with dirty-state patch transfer, HostProfile detection, and bidirectional Pull Back',
+      },
+      {
+        kind: 'added',
+        description: 'Agent-callable kite_thread transfer, pull_back, and remote launch plus unified Remote Threads sidebar and Host Selector pill',
+      },
+      {
+        kind: 'added',
+        description: 'Always-On VPS Waves 2-3 with remote Terminal tab, RightDock node previews, Routines and Campaigns node targeting, shared budgets and circuit breakers, live config sync, cursored event replay, and offline outbox',
+      },
+    ],
+  },
+  {
     version: '0.1.132',
     tag: 'v0.1.132',
     date: 'Dec 13, 2026',

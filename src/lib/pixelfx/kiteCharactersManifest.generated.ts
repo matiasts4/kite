@@ -27,6 +27,11 @@ export interface KiteCharacterStripEntry {
   readonly bytes: number;
 }
 
+export interface KiteCharacterPowerEntry extends KiteCharacterStripEntry {
+  readonly powerName: string;
+  readonly powerAccent: string;
+}
+
 export const KITE_CHARACTERS_V2_MANIFEST: Record<
   KiteCharacterV2Archetype,
   Record<KiteCharacterV2State, KiteCharacterStripEntry>
@@ -425,4 +430,88 @@ export const KITE_CHARACTERS_V2_MANIFEST: Record<
   }
 } as const;
 
+export const KITE_CHARACTERS_V2_SPECIALS: Record<
+  KiteCharacterV2Archetype,
+  KiteCharacterPowerEntry
+> = {
+  "coordinator": {
+    "src": "/assets/pixelfx/chars/coordinator-special.png",
+    "width": 48,
+    "height": 48,
+    "frames": 12,
+    "fps": 12,
+    "durationMs": 1000,
+    "bytes": 11155,
+    "powerName": "Cobalt Howl",
+    "powerAccent": "#38bdf8"
+  },
+  "alpha": {
+    "src": "/assets/pixelfx/chars/alpha-special.png",
+    "width": 48,
+    "height": 48,
+    "frames": 12,
+    "fps": 12,
+    "durationMs": 1000,
+    "bytes": 8712,
+    "powerName": "Lunar Surge",
+    "powerAccent": "#f59e0b"
+  },
+  "tracker": {
+    "src": "/assets/pixelfx/chars/tracker-special.png",
+    "width": 48,
+    "height": 48,
+    "frames": 12,
+    "fps": 12,
+    "durationMs": 1000,
+    "bytes": 4817,
+    "powerName": "Sonic Dash",
+    "powerAccent": "#22d3ee"
+  },
+  "hunter": {
+    "src": "/assets/pixelfx/chars/hunter-special.png",
+    "width": 48,
+    "height": 48,
+    "frames": 12,
+    "fps": 12,
+    "durationMs": 1000,
+    "bytes": 6150,
+    "powerName": "Shadow Fang",
+    "powerAccent": "#a855f7"
+  },
+  "sentinel": {
+    "src": "/assets/pixelfx/chars/sentinel-special.png",
+    "width": 48,
+    "height": 48,
+    "frames": 12,
+    "fps": 12,
+    "durationMs": 1000,
+    "bytes": 8839,
+    "powerName": "Aegis Roar",
+    "powerAccent": "#10b981"
+  },
+  "arctic": {
+    "src": "/assets/pixelfx/chars/arctic-special.png",
+    "width": 48,
+    "height": 48,
+    "frames": 12,
+    "fps": 12,
+    "durationMs": 1000,
+    "bytes": 8720,
+    "powerName": "Frost Nova",
+    "powerAccent": "#60a5fa"
+  },
+  "watcher": {
+    "src": "/assets/pixelfx/chars/watcher-special.png",
+    "width": 48,
+    "height": 48,
+    "frames": 12,
+    "fps": 12,
+    "durationMs": 1000,
+    "bytes": 6965,
+    "powerName": "Starlight Gaze",
+    "powerAccent": "#818cf8"
+  }
+} as const;
+
 export const KITE_CHARACTERS_V2_TOTAL_BYTES = 88486;
+export const KITE_CHARACTERS_V2_SPECIALS_TOTAL_BYTES = 55358;

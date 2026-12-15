@@ -5,7 +5,11 @@ import type {
   CharacterPackCategory,
 } from '../../../lib/ipc/characterPackCatalog';
 import type { PackPixelArchetype } from '../../../lib/pack/packPixelPack';
-import { PixelCharacterV2Sprite } from '../../pixelfx/PixelFxCharacterStage';
+import {
+  PixelCharacterV2Sprite,
+  isBakedPixelCharacterPreset,
+  useCharacterPowerCast,
+} from '../../pixelfx/PixelFxCharacterStage';
 import { useGalleryPreviewImage } from '../settings/useGalleryPreviewImage';
 import { formatBytes } from '../settings/TemplateMarketplaceCards';
 import { useMessages } from '../../../lib/i18n';
@@ -32,6 +36,47 @@ const PREVIEW_ARCHETYPES: readonly PackPixelArchetype[] = [
   'arctic',
   'watcher',
 ];
+
+const InteractiveMarketplaceCharSprite: React.FC<{
+  presetId: string;
+  archetype: PackPixelArchetype;
+  label: string;
+  size: number;
+  onCast: (powerName: string, powerAccent?: string) => void;
+}> = ({ presetId, archetype, label, size, onCast }) => {
+  const { casting, castKey, powerEntry, castPower } = useCharacterPowerCast(
+    presetId,
+    archetype,
+    'balanced',
+  );
+  const handleCast = () => {
+    castPower();
+    if (powerEntry) {
+      onCast(powerEntry.powerName, powerEntry.powerAccent);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className={`mkt-char-actor-btn${casting ? ' mkt-char-actor-btn--casting' : ''}`}
+      data-testid={`marketplace-char-actor-${presetId}-${archetype}`}
+      data-casting-power={casting ? 'true' : undefined}
+      title={powerEntry ? `${label} · ${powerEntry.powerName}` : label}
+      aria-label={powerEntry ? `${label} — ${powerEntry.powerName}` : label}
+      onClick={handleCast}
+    >
+      <PixelCharacterV2Sprite
+        archetype={archetype}
+        state="working"
+        preset={presetId}
+        size={size}
+        budgetMode="balanced"
+        casting={casting}
+        castKey={castKey}
+      />
+    </button>
+  );
+};
 
 export interface MarketplaceCharacterTileProps {
   id: string;
@@ -86,12 +131,24 @@ export const MarketplaceCharacterTile: React.FC<MarketplaceCharacterTileProps> =
     enabled: !builtIn,
   });
   const [failedDataUrl, setFailedDataUrl] = useState<string | null>(null);
+  const [activePowerBanner, setActivePowerBanner] = useState<{
+    name: string;
+    accent?: string;
+    seq: number;
+  } | null>(null);
 
   useEffect(() => {
     setFailedDataUrl(null);
   }, [dataUrl]);
 
-  const showPreviewImg = !builtIn && Boolean(dataUrl && failedDataUrl !== dataUrl);
+  useEffect(() => {
+    if (!activePowerBanner) return;
+    const timer = window.setTimeout(() => setActivePowerBanner(null), 1100);
+    return () => window.clearTimeout(timer);
+  }, [activePowerBanner]);
+
+  const canLiveStage = builtIn || (installed && isBakedPixelCharacterPreset(id));
+  const showPreviewImg = !canLiveStage && Boolean(dataUrl && failedDataUrl !== dataUrl);
   const badge = isActive
     ? t('mktBadgeActive')
     : builtIn
@@ -126,32 +183,58 @@ export const MarketplaceCharacterTile: React.FC<MarketplaceCharacterTileProps> =
       data-testid={`marketplace-character-tile-${id}`}
     >
       <div className="mkt-tile__media mkt-tile__media--character">
-        {builtIn ? (
-          <div className="mkt-char-stage" aria-hidden="true">
+        {canLiveStage ? (
+          <div className="mkt-char-stage" data-testid={`marketplace-char-live-stage-${id}`}>
             <div className="mkt-char-stage__row">
               {PREVIEW_ARCHETYPES.slice(0, 4).map((arch) => (
-                <PixelCharacterV2Sprite
+                <InteractiveMarketplaceCharSprite
                   key={arch}
+                  presetId={id}
                   archetype={arch}
-                  state="working"
-                  preset={id}
+                  label={archetypes[arch]?.label ?? arch}
                   size={id === 'prowl' ? 42 : 48}
-                  budgetMode="balanced"
+                  onCast={(powerName, accent) =>
+                    setActivePowerBanner((prev) => ({
+                      name: powerName,
+                      accent,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }))
+                  }
                 />
               ))}
             </div>
             <div className="mkt-char-stage__row">
               {PREVIEW_ARCHETYPES.slice(4).map((arch) => (
-                <PixelCharacterV2Sprite
+                <InteractiveMarketplaceCharSprite
                   key={arch}
+                  presetId={id}
                   archetype={arch}
-                  state="working"
-                  preset={id}
+                  label={archetypes[arch]?.label ?? arch}
                   size={id === 'prowl' ? 42 : 48}
-                  budgetMode="balanced"
+                  onCast={(powerName, accent) =>
+                    setActivePowerBanner((prev) => ({
+                      name: powerName,
+                      accent,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }))
+                  }
                 />
               ))}
             </div>
+            {activePowerBanner && (
+              <span
+                key={activePowerBanner.seq}
+                className="mkt-char-power-toast"
+                data-testid={`marketplace-char-power-toast-${id}`}
+                style={
+                  activePowerBanner.accent
+                    ? ({ '--px-power-accent': activePowerBanner.accent } as React.CSSProperties)
+                    : undefined
+                }
+              >
+                {activePowerBanner.name}
+              </span>
+            )}
           </div>
         ) : showPreviewImg ? (
           <img

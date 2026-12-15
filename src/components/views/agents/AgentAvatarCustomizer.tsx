@@ -25,6 +25,7 @@ import {
 } from '../../AgentAvatar';
 import {
   PixelCharacterV2Sprite,
+  getBakedCharacterSpecial,
   isBakedPixelCharacterPreset,
 } from '../../pixelfx/PixelFxCharacterStage';
 import {
@@ -206,6 +207,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
       kind: 'character',
       character: { packId, archetype },
     });
+    setPokeSeq((seq) => seq + 1);
   };
 
   const handleShuffleAvatar = () => {
@@ -292,6 +294,13 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
     }
     return `${getFormLabel(derivedAvatar.form)} · ${getEyeLabel(derivedAvatar.eyes)}`;
   }, [availablePacks, customAvatar, derivedAvatar.eyes, derivedAvatar.form, selectedCharacter, t]);
+
+  const selectedPowerMeta = useMemo(() => {
+    if (!selectedCharacter || !isBakedPixelCharacterPreset(selectedCharacter.packId)) {
+      return null;
+    }
+    return getBakedCharacterSpecial(selectedCharacter.packId, selectedCharacter.archetype);
+  }, [selectedCharacter]);
 
   const cardSpriteBudget = toPixelFxSpriteBudgetMode(pixelFxBudget);
 
@@ -389,9 +398,10 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                 <button
                   type="button"
                   className="ap-studio__pill-btn"
+                  data-testid="agent-avatar-cast-power-btn"
                   onClick={handlePokePreview}
                 >
-                  {t('avatarStatePoke')}
+                  {selectedPowerMeta ? selectedPowerMeta.powerName : t('avatarStatePoke')}
                 </button>
               </div>
             </div>

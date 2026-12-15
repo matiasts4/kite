@@ -169,23 +169,11 @@ function getCuratedSummary(
         },
         locale
       );
-    case 'git-worktree-pulse':
-      return { sidebarLine: 'feat/agents-v4 · 2 worktrees', sidebarPill: '+4M', statusText: 'feat/v4 ↑2 · 4M' };
     case 'swarm-mini-tree':
       return pickLocale(
         {
           en: { sidebarLine: 'coord → 3 active workers', sidebarPill: 'Swarm', statusText: 'Swarm 3/3 · Active' },
           es: { sidebarLine: 'coord → 3 workers activos', sidebarPill: 'Swarm', statusText: 'Swarm 3/3 · Activo' },
-        },
-        locale
-      );
-    case 'quality-gate-pulse':
-      return { sidebarLine: 'Gate PASS · 42/42 checks', sidebarPill: 'OK', statusText: 'Gate ✓ · 0 err' };
-    case 'context-cost-meter':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'Context 64% · 128k/200k', sidebarPill: '64%', statusText: 'Ctx 64% · /compact' },
-          es: { sidebarLine: 'Contexto 64% · 128k/200k', sidebarPill: '64%', statusText: 'Ctx 64% · /compact' },
         },
         locale
       );
@@ -279,14 +267,6 @@ function getCuratedSummary(
         },
         locale
       );
-    case 'session-radar':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'Ctx 42% · Quota 78% · 18m', sidebarPill: '78%', statusText: 'Ctx 42% · Quota 78%' },
-          es: { sidebarLine: 'Ctx 42% · Cuota 78% · 18m', sidebarPill: '78%', statusText: 'Ctx 42% · Cuota 78%' },
-        },
-        locale
-      );
     default:
       return null;
   }
@@ -295,8 +275,6 @@ function getCuratedSummary(
 const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
   const { t } = useMessages(settingsCustomizationMessages);
   const [approvals, setApprovals] = useState(['bash: npm run verify:gate', 'write: src/App.tsx']);
-  const [worktree, setWorktree] = useState<'feat/v4' | 'main'>('feat/v4');
-  const [gateVerified, setGateVerified] = useState(false);
   const [copiedPort, setCopiedPort] = useState<string | null>(null);
   const [timerRunning, setTimerRunning] = useState(false);
   const [timerMode, setTimerMode] = useState<'focus' | 'break'>('focus');
@@ -363,33 +341,6 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         </div>
       );
 
-    case 'git-worktree-pulse':
-      return (
-        <div className="gqp-mod-list">
-          <div className="gqp-segmented" role="group" aria-label={t('modDockWorktreeAria')}>
-            {(['feat/v4', 'main'] as const).map((branch) => (
-              <button
-                key={branch}
-                aria-pressed={worktree === branch}
-                className="gqp-segmented__btn"
-                onClick={() => setWorktree(branch)}
-                type="button"
-              >
-                {branch}
-              </button>
-            ))}
-          </div>
-          <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{worktree === 'feat/v4' ? 'App.tsx · +42 -8' : 'README.md · +4 -1'}</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">{worktree === 'feat/v4' ? t('modDockUpCommits') : t('modDockSynced')}</span>
-          </div>
-          <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{worktree === 'feat/v4' ? 'modRuntime.ts · +14 -3' : t('modDockNoChanges')}</span>
-            <span className="gqp-meta-chip">{t('modDockActiveWorktree')}</span>
-          </div>
-        </div>
-      );
-
     case 'swarm-mini-tree':
       return (
         <div className="gqp-mod-list">
@@ -407,42 +358,6 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
           <div className="gqp-mod-row">
             <span className="gqp-mod-row__title">{t('modDockVerifier')}</span>
             <span className="gqp-meta-chip">{t('modDockWaiting')}</span>
-          </div>
-        </div>
-      );
-
-    case 'quality-gate-pulse':
-      return (
-        <div className="gqp-mod-list">
-          <div className="gqp-mod-row">
-            <div className="gqp-mod-row__copy">
-              <span className="gqp-mod-row__title">{t('modDockQualityChecks')}</span>
-              <span className="gqp-mod-row__sub">{t('modDockVitestPassed')}</span>
-            </div>
-            <button
-              className="gqp-mini-btn gqp-mini-btn--accent"
-              onClick={() => setGateVerified((prev) => !prev)}
-              type="button"
-            >
-              {gateVerified ? t('modDockVerified') : 'PASS'}
-            </button>
-          </div>
-        </div>
-      );
-
-    case 'context-cost-meter':
-      return (
-        <div className="gqp-mod-list">
-          <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{t('modDockContextWindow')}</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">64% · 128k / 200k</span>
-          </div>
-          <div className="gqp-meter-track">
-            <span className="gqp-meter-fill gqp-meter-fill--warn" style={{ '--gqp-pct': '64%' } as React.CSSProperties} />
-          </div>
-          <div className="gqp-mod-row">
-            <span className="gqp-mod-row__sub">{t('modDockContextBreakdown')}</span>
-            <span className="gqp-meta-chip">{t('modDockCompactReady')}</span>
           </div>
         </div>
       );
@@ -694,23 +609,6 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
           <div className="gqp-mod-row">
             <span className="gqp-mod-row__title">{t('modDockTrailTouched')}</span>
             <span className="gqp-meta-chip">{t('modDockOpenChip')}</span>
-          </div>
-        </div>
-      );
-
-    case 'session-radar':
-      return (
-        <div className="gqp-mod-list">
-          <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{t('modDockContextPressure')}</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">/compact</span>
-          </div>
-          <div className="gqp-meter-track">
-            <span className="gqp-meter-fill gqp-meter-fill--ok" style={{ '--gqp-pct': '42%' } as React.CSSProperties} />
-          </div>
-          <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">Claude 78% · Antigravity 91%</span>
-            <span className="gqp-meta-chip">{t('modDockQuotasOk')}</span>
           </div>
         </div>
       );

@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bug,
+  CheckCircle2,
   Flame,
   MessageSquarePlus,
   Play,
   RefreshCw,
   Search,
+  ShieldCheck,
   Star,
   Terminal,
 } from 'lucide-react';
@@ -13,7 +16,7 @@ import {
   type WorkspaceScriptCategory,
   type WorkspaceScriptEntry,
 } from '../../../lib/ipc/workspaceMods';
-import { useMessages } from '../../../lib/i18n';
+import { pickLocale, useMessages } from '../../../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { readModState, writeModState } from '../../../lib/ipc/modCatalog';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
@@ -65,7 +68,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
   onAction,
   onOpenInDock,
 }) => {
-  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
+  const { t, locale } = useMessages(modsSecondaryAndArgosUiMessages);
   const git = useModHostSlice('git');
   const workspacePath = useMemo(() => resolveActiveWorkspacePath(git.worktrees), [git.worktrees]);
   const showCargo = config?.showCargoTargets !== false;
@@ -171,6 +174,97 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
     );
   };
 
+  const gateVerifyScript = useMemo(
+    () =>
+      effectiveScripts.find((s) => /verify:gate|verify|check/i.test(s.name)) ?? {
+        id: 'gate:verify',
+        name: 'verify:gate',
+        command: 'npm run verify:gate:fast',
+        runner: 'npm' as const,
+        sourceFile: 'package.json',
+        category: 'lint' as const,
+      },
+    [effectiveScripts]
+  );
+
+  const gateTypecheckScript = useMemo(
+    () =>
+      effectiveScripts.find((s) => /typecheck|tsc/i.test(s.name)) ?? {
+        id: 'gate:typecheck',
+        name: 'typecheck',
+        command: 'npx tsc --noEmit',
+        runner: 'npm' as const,
+        sourceFile: 'package.json',
+        category: 'lint' as const,
+      },
+    [effectiveScripts]
+  );
+
+  const gateTestScript = useMemo(
+    () =>
+      effectiveScripts.find((s) => /^test$|vitest|cargo test/i.test(s.name)) ?? {
+        id: 'gate:test',
+        name: 'test',
+        command: 'npm run test',
+        runner: 'npm' as const,
+        sourceFile: 'package.json',
+        category: 'test' as const,
+      },
+    [effectiveScripts]
+  );
+
+  const handleSendFailureToThread = () => {
+    dispatchModIntent(
+      {
+        type: 'prompt.insert',
+        text: pickLocale(
+          {
+            en: 'Analyze the latest script/quality-gate failure in the terminal and fix the root cause.',
+            es: 'Analiza el último fallo de script o quality gate en la terminal y corrige la causa raíz.',
+          },
+          locale
+        ),
+      },
+      intentOpts
+    );
+  };
+
+  if (slot === 'workspace-row.badge') {
+    return (
+      <span className="imv3-row-badge hum-tone--accent" data-testid="scripts-runner-row-badge">
+        <Terminal aria-hidden="true" size={10} />
+        <span>{effectiveScripts.length}</span>
+      </span>
+    );
+  }
+
+  if (region === 'status-bar') {
+    const activeScript = effectiveScripts.find((s) => s.id === lastTriggeredId);
+    return (
+      <button
+        type="button"
+        className={`hum-status-chip hum-tone--${activeScript ? 'ok' : 'accent'}`}
+        data-testid="scripts-runner-statusbar"
+        onClick={() =>
+          onOpenInDock
+            ? onOpenInDock()
+            : dispatchModIntent({ type: 'mod.openDock', modId: 'scripts-runner' }, intentOpts)
+        }
+        title={t('scriptsRunnerTitle')}
+      >
+        <Terminal aria-hidden="true" size={11} />
+        <span>
+          {activeScript
+            ? activeScript.name
+            : pickLocale(
+                { en: `${effectiveScripts.length} scripts`, es: `${effectiveScripts.length} scripts` },
+                locale
+              )}
+        </span>
+      </button>
+    );
+  }
+
   if (slot === 'composer.toolbar') {
     const quickList = visibleScripts.slice(0, 3);
     return (
@@ -187,6 +281,16 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
             <span>{entry.name}</span>
           </button>
         ))}
+        <button
+          className="imv3-composer-chip"
+          data-testid="scripts-runner-composer-debug"
+          onClick={handleSendFailureToThread}
+          title={pickLocale({ en: 'Debug script failure with agent', es: 'Depurar fallo con agente' }, locale)}
+          type="button"
+        >
+          <Bug aria-hidden="true" size={10} />
+          <span>{pickLocale({ en: 'Debug', es: 'Depurar' }, locale)}</span>
+        </button>
       </div>
     );
   }
@@ -227,7 +331,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
   }
 
   return (
-    <PanelShell className="hum-panel" data-testid="scripts-runner-dock">
+    <PanelShell className="hum-panel hum-panel--scripts" data-testid="scripts-runner-dock">
       <PanelHeader
         actions={
           <button
@@ -247,6 +351,43 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
         })}
         title={t('scriptsRunnerTitle')}
       />
+
+      <div className="imv3-gate-bar" data-testid="scripts-runner-quality-bar">
+        <div className="imv3-gate-bar__head">
+          <span className="imv3-subbox__label">
+            <ShieldCheck aria-hidden="true" size={11} />
+            <span>{pickLocale({ en: 'Quality Gate', es: 'Quality Gate' }, locale)}</span>
+          </span>
+          <button
+            className="imv3-inline-action"
+            data-testid="scripts-runner-send-failure-btn"
+            onClick={handleSendFailureToThread}
+            type="button"
+          >
+            <MessageSquarePlus aria-hidden="true" size={11} />
+            <span>{pickLocale({ en: 'Send failure', es: 'Enviar fallo' }, locale)}</span>
+          </button>
+        </div>
+        <div className="imv3-gate-bar__chips">
+          {[
+            { key: 'verify', label: 'Verify', entry: gateVerifyScript },
+            { key: 'typecheck', label: 'Typecheck', entry: gateTypecheckScript },
+            { key: 'test', label: 'Test', entry: gateTestScript },
+          ].map((chip) => (
+            <button
+              key={chip.key}
+              className={`hum-btn hum-btn--approve${lastTriggeredId === chip.entry.id ? ' imv3-item--highlight' : ''}`}
+              data-testid={`scripts-runner-gate-${chip.key}`}
+              onClick={() => handleRunInTerminal(chip.entry)}
+              title={chip.entry.command}
+              type="button"
+            >
+              <CheckCircle2 aria-hidden="true" size={11} />
+              <span>{chip.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div className="imv3-toolbar">
         <label className="imv3-search">

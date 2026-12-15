@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kittens",
   "name": "Kittens",
-  "version": "2.0.0",
+  "version": "1.2.0",
   "description": "Seven expressive 48x48 pixel-art cat breeds with glossy eyes, animated tails, Halloween arched-back alerts, and cozy curled-loaf naps.",
   "author": "Kite Studio",
   "minKiteVersion": "0.1.128",
@@ -17,34 +17,68 @@
   "frameHeight": 48,
   "frames": 8,
   "fps": 8,
+  "specialFrames": 12,
+  "specialFps": 12,
+  "auraWidth": 64,
+  "auraHeight": 64,
+  "auraFrames": 12,
+  "auraFps": 12,
   "archetypes": {
     "coordinator": {
       "label": "Tuxedo Monarch",
-      "subtitle": "Royal Navy & White · Gold Bell"
+      "subtitle": "Royal Navy & White · Gold Bell",
+      "power": {
+        "name": "Cosmic Pounce",
+        "accent": "#38bdf8"
+      }
     },
     "alpha": {
       "label": "Ginger Tabby",
-      "subtitle": "Warm Marmalade · Tiger Stripes"
+      "subtitle": "Warm Marmalade · Tiger Stripes",
+      "power": {
+        "name": "Solar Zoomies",
+        "accent": "#f59e0b"
+      }
     },
     "tracker": {
       "label": "Blue Siamese",
-      "subtitle": "Cream & Slate Points · Cyan Gaze"
+      "subtitle": "Cream & Slate Points · Cyan Gaze",
+      "power": {
+        "name": "Frost Whisker",
+        "accent": "#22d3ee"
+      }
     },
     "hunter": {
       "label": "Tortie Prowler",
-      "subtitle": "Obsidian & Copper · Violet Eyes"
+      "subtitle": "Obsidian & Copper · Violet Eyes",
+      "power": {
+        "name": "Void Claw",
+        "accent": "#a855f7"
+      }
     },
     "sentinel": {
       "label": "Maine Coon",
-      "subtitle": "Fluffy Forest Tabby · Ear Lynx Tufts"
+      "subtitle": "Fluffy Forest Tabby · Ear Lynx Tufts",
+      "power": {
+        "name": "Emerald Purr Shield",
+        "accent": "#10b981"
+      }
     },
     "arctic": {
       "label": "Cloud Persian",
-      "subtitle": "Snow-White Fluff · Sky-Blue Eyes"
+      "subtitle": "Snow-White Fluff · Sky-Blue Eyes",
+      "power": {
+        "name": "Snowball Leap",
+        "accent": "#60a5fa"
+      }
     },
     "watcher": {
       "label": "Midnight Bombay",
-      "subtitle": "Velvet Obsidian · Moonlit Gold Eyes"
+      "subtitle": "Velvet Obsidian · Moonlit Gold Eyes",
+      "power": {
+        "name": "Moonbeam Wink",
+        "accent": "#818cf8"
+      }
     }
   },
   "sprites": {
@@ -54,7 +88,8 @@
       "needs_you": "sprites/coordinator-needs_you.png",
       "done": "sprites/coordinator-done.png",
       "issue": "sprites/coordinator-issue.png",
-      "retired": "sprites/coordinator-retired.png"
+      "retired": "sprites/coordinator-retired.png",
+      "special": "sprites/coordinator-special.png"
     },
     "alpha": {
       "working": "sprites/alpha-working.png",
@@ -62,7 +97,8 @@
       "needs_you": "sprites/alpha-needs_you.png",
       "done": "sprites/alpha-done.png",
       "issue": "sprites/alpha-issue.png",
-      "retired": "sprites/alpha-retired.png"
+      "retired": "sprites/alpha-retired.png",
+      "special": "sprites/alpha-special.png"
     },
     "tracker": {
       "working": "sprites/tracker-working.png",
@@ -70,7 +106,8 @@
       "needs_you": "sprites/tracker-needs_you.png",
       "done": "sprites/tracker-done.png",
       "issue": "sprites/tracker-issue.png",
-      "retired": "sprites/tracker-retired.png"
+      "retired": "sprites/tracker-retired.png",
+      "special": "sprites/tracker-special.png"
     },
     "hunter": {
       "working": "sprites/hunter-working.png",
@@ -78,7 +115,8 @@
       "needs_you": "sprites/hunter-needs_you.png",
       "done": "sprites/hunter-done.png",
       "issue": "sprites/hunter-issue.png",
-      "retired": "sprites/hunter-retired.png"
+      "retired": "sprites/hunter-retired.png",
+      "special": "sprites/hunter-special.png"
     },
     "sentinel": {
       "working": "sprites/sentinel-working.png",
@@ -86,7 +124,8 @@
       "needs_you": "sprites/sentinel-needs_you.png",
       "done": "sprites/sentinel-done.png",
       "issue": "sprites/sentinel-issue.png",
-      "retired": "sprites/sentinel-retired.png"
+      "retired": "sprites/sentinel-retired.png",
+      "special": "sprites/sentinel-special.png"
     },
     "arctic": {
       "working": "sprites/arctic-working.png",
@@ -94,7 +133,8 @@
       "needs_you": "sprites/arctic-needs_you.png",
       "done": "sprites/arctic-done.png",
       "issue": "sprites/arctic-issue.png",
-      "retired": "sprites/arctic-retired.png"
+      "retired": "sprites/arctic-retired.png",
+      "special": "sprites/arctic-special.png"
     },
     "watcher": {
       "working": "sprites/watcher-working.png",
@@ -102,7 +142,164 @@
       "needs_you": "sprites/watcher-needs_you.png",
       "done": "sprites/watcher-done.png",
       "issue": "sprites/watcher-issue.png",
-      "retired": "sprites/watcher-retired.png"
+      "retired": "sprites/watcher-retired.png",
+      "special": "sprites/watcher-special.png"
+    }
+  },
+  "auras": {
+    "coordinator": {
+      "idle": {
+        "back": "auras/coordinator-idle-back.png",
+        "front": "auras/coordinator-idle-front.png",
+        "accent": "#93c5fd"
+      },
+      "active": {
+        "back": "auras/coordinator-active-back.png",
+        "front": "auras/coordinator-active-front.png",
+        "accent": "#38bdf8"
+      },
+      "surge": {
+        "back": "auras/coordinator-surge-back.png",
+        "front": "auras/coordinator-surge-front.png",
+        "accent": "#facc15"
+      },
+      "alert": {
+        "back": "auras/coordinator-alert-back.png",
+        "front": "auras/coordinator-alert-front.png",
+        "accent": "#ef4444"
+      }
+    },
+    "alpha": {
+      "idle": {
+        "back": "auras/alpha-idle-back.png",
+        "front": "auras/alpha-idle-front.png",
+        "accent": "#fcd34d"
+      },
+      "active": {
+        "back": "auras/alpha-active-back.png",
+        "front": "auras/alpha-active-front.png",
+        "accent": "#f59e0b"
+      },
+      "surge": {
+        "back": "auras/alpha-surge-back.png",
+        "front": "auras/alpha-surge-front.png",
+        "accent": "#f97316"
+      },
+      "alert": {
+        "back": "auras/alpha-alert-back.png",
+        "front": "auras/alpha-alert-front.png",
+        "accent": "#ef4444"
+      }
+    },
+    "tracker": {
+      "idle": {
+        "back": "auras/tracker-idle-back.png",
+        "front": "auras/tracker-idle-front.png",
+        "accent": "#67e8f9"
+      },
+      "active": {
+        "back": "auras/tracker-active-back.png",
+        "front": "auras/tracker-active-front.png",
+        "accent": "#22d3ee"
+      },
+      "surge": {
+        "back": "auras/tracker-surge-back.png",
+        "front": "auras/tracker-surge-front.png",
+        "accent": "#38bdf8"
+      },
+      "alert": {
+        "back": "auras/tracker-alert-back.png",
+        "front": "auras/tracker-alert-front.png",
+        "accent": "#f59e0b"
+      }
+    },
+    "hunter": {
+      "idle": {
+        "back": "auras/hunter-idle-back.png",
+        "front": "auras/hunter-idle-front.png",
+        "accent": "#c084fc"
+      },
+      "active": {
+        "back": "auras/hunter-active-back.png",
+        "front": "auras/hunter-active-front.png",
+        "accent": "#a855f7"
+      },
+      "surge": {
+        "back": "auras/hunter-surge-back.png",
+        "front": "auras/hunter-surge-front.png",
+        "accent": "#c026d3"
+      },
+      "alert": {
+        "back": "auras/hunter-alert-back.png",
+        "front": "auras/hunter-alert-front.png",
+        "accent": "#ef4444"
+      }
+    },
+    "sentinel": {
+      "idle": {
+        "back": "auras/sentinel-idle-back.png",
+        "front": "auras/sentinel-idle-front.png",
+        "accent": "#6ee7b7"
+      },
+      "active": {
+        "back": "auras/sentinel-active-back.png",
+        "front": "auras/sentinel-active-front.png",
+        "accent": "#10b981"
+      },
+      "surge": {
+        "back": "auras/sentinel-surge-back.png",
+        "front": "auras/sentinel-surge-front.png",
+        "accent": "#34d399"
+      },
+      "alert": {
+        "back": "auras/sentinel-alert-back.png",
+        "front": "auras/sentinel-alert-front.png",
+        "accent": "#f59e0b"
+      }
+    },
+    "arctic": {
+      "idle": {
+        "back": "auras/arctic-idle-back.png",
+        "front": "auras/arctic-idle-front.png",
+        "accent": "#bae6fd"
+      },
+      "active": {
+        "back": "auras/arctic-active-back.png",
+        "front": "auras/arctic-active-front.png",
+        "accent": "#60a5fa"
+      },
+      "surge": {
+        "back": "auras/arctic-surge-back.png",
+        "front": "auras/arctic-surge-front.png",
+        "accent": "#38bdf8"
+      },
+      "alert": {
+        "back": "auras/arctic-alert-back.png",
+        "front": "auras/arctic-alert-front.png",
+        "accent": "#f59e0b"
+      }
+    },
+    "watcher": {
+      "idle": {
+        "back": "auras/watcher-idle-back.png",
+        "front": "auras/watcher-idle-front.png",
+        "accent": "#a5b4fc"
+      },
+      "active": {
+        "back": "auras/watcher-active-back.png",
+        "front": "auras/watcher-active-front.png",
+        "accent": "#818cf8"
+      },
+      "surge": {
+        "back": "auras/watcher-surge-back.png",
+        "front": "auras/watcher-surge-front.png",
+        "accent": "#facc15"
+      },
+      "alert": {
+        "back": "auras/watcher-alert-back.png",
+        "front": "auras/watcher-alert-front.png",
+        "accent": "#ef4444"
+      }
     }
   },
   "preview": {

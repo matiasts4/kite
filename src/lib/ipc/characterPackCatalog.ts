@@ -11,9 +11,23 @@ export type CharacterPackCategory =
   | 'figurines'
   | 'fantasy';
 
+export interface CharacterPowerMetaDto {
+  name: string;
+  accent?: string | null;
+}
+
 export interface CharacterArchetypeMetaDto {
   label: string;
   subtitle: string;
+  power?: CharacterPowerMetaDto | null;
+}
+
+export type CharacterAuraPhase = 'idle' | 'active' | 'surge' | 'alert';
+
+export interface CharacterAuraLayerSpecDto {
+  back?: string | null;
+  front?: string | null;
+  accent?: string | null;
 }
 
 export interface CharacterPackPreviewMetaDto {
@@ -35,8 +49,20 @@ export interface KiteCharacterPackManifestDto {
   frameHeight: number;
   frames: number;
   fps: number;
+  specialFrames?: number | null;
+  specialFps?: number | null;
+  auraWidth?: number | null;
+  auraHeight?: number | null;
+  auraFrames?: number | null;
+  auraFps?: number | null;
   archetypes: Record<PackPixelArchetype, CharacterArchetypeMetaDto>;
-  sprites: Record<PackPixelArchetype, Record<PackPixelState, string>>;
+  sprites: Record<
+    PackPixelArchetype,
+    Record<PackPixelState, string> & { special?: string | null }
+  >;
+  auras?: Partial<
+    Record<PackPixelArchetype, Partial<Record<CharacterAuraPhase, CharacterAuraLayerSpecDto>>>
+  > | null;
   preview: CharacterPackPreviewMetaDto;
 }
 
@@ -53,6 +79,8 @@ export interface CharacterCatalogEntryDto {
   frameHeight: number;
   frames: number;
   fps: number;
+  specialFrames?: number | null;
+  specialFps?: number | null;
   archetypes: Record<PackPixelArchetype, CharacterArchetypeMetaDto>;
   swatches: string[];
   downloadUrl: string;
@@ -86,6 +114,8 @@ export interface InstalledCharacterPackDto {
   frameHeight: number;
   frames: number;
   fps: number;
+  specialFrames?: number | null;
+  specialFps?: number | null;
   archetypes: Record<PackPixelArchetype, CharacterArchetypeMetaDto>;
   swatches: string[];
   diskSizeBytes: number;

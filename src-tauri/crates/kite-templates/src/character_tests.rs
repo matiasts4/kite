@@ -4,13 +4,14 @@ use crate::character_catalog::{
 };
 use crate::character_schema::{
     parse_and_validate_character_manifest, CharacterPackCategory, CANONICAL_ARCHETYPES,
-    CANONICAL_STATES, MAX_CHARACTER_MANIFEST_BYTES, RESERVED_CHARACTER_PACK_IDS,
+    CANONICAL_AURA_PHASES, CANONICAL_STATES, MAX_CHARACTER_MANIFEST_BYTES,
+    RESERVED_CHARACTER_PACK_IDS,
 };
 use crate::character_store::{
     characters_dir_at, install_character_pack_bytes_at, list_installed_character_packs_at,
     read_installed_character_pack_at, resolve_character_pack_sprite_path_at,
     sideload_local_character_pack_at, sideload_local_character_pack_in,
-    uninstall_character_pack_at, CHARACTER_MANIFEST_FILENAME,
+    uninstall_character_pack_at, CHARACTER_MANIFEST_FILENAME, MAX_CHARACTER_PACK_FILES,
 };
 use crate::preview_images::{
     read_gallery_preview_image_at, read_gallery_preview_image_at_with_fetcher, PreviewImageRoots,
@@ -757,4 +758,462 @@ fn gallery_preview_images_support_character_kind_across_dist_installed_and_remot
     .expect("cached character preview resolves");
     assert_eq!(cached_dto.source, "cache");
     assert_eq!(cached_dto.data_url, remote_dto.data_url);
+}
+
+fn sample_special_character_manifest_value(id: &str, version: &str) -> Value {
+    let mut manifest = sample_character_manifest_value(id, version);
+    manifest["specialFrames"] = json!(12);
+    manifest["specialFps"] = json!(12);
+    for &arch in CANONICAL_ARCHETYPES {
+        manifest["archetypes"][arch]["power"] = json!({
+            "name": format!("{arch} Surge"),
+            "accent": "#38bdf8"
+        });
+        manifest["sprites"][arch]["special"] = json!(format!("sprites/{arch}_special.png"));
+    }
+    manifest
+}
+
+#[test]
+fn character_pack_special_power_and_backwards_compatibility() {
+    // (a) Existing schemaVersion 1 pack without `special` or `power` still passes cleanly.
+    let legacy_bytes =
+        serde_json::to_vec(&sample_character_manifest_value("legacy-pets", "1.0.0")).unwrap();
+    let legacy = parse_and_validate_character_manifest(&legacy_bytes)
+        .expect("legacy manifest without special/power passes");
+    assert_eq!(legacy.special_frames, None);
+    assert_eq!(legacy.special_fps, None);
+    assert_eq!(legacy.archetypes["coordinator"].power, None);
+
+    // (b) Pack with `sprites.<arch>.special`, `specialFrames`, `specialFps`, and `power`
+    // passes validation, installs from ZIP, and sideloads with `special` PNG preserved on disk.
+    let special_manifest = sample_special_character_manifest_value("power-pets", "1.0.0");
+    let special_bytes = serde_json::to_vec(&special_manifest).unwrap();
+    let parsed_special = parse_and_validate_character_manifest(&special_bytes)
+        .expect("special manifest with power passes");
+    assert_eq!(parsed_special.special_frames, Some(12));
+    assert_eq!(parsed_special.special_fps, Some(12));
+    let coord_power = parsed_special.archetypes["coordinator"]
+        .power
+        .as_ref()
+        .expect("power metadata present");
+    assert_eq!(coord_power.name, "coordinator Surge");
+    assert_eq!(coord_power.accent.as_deref(), Some("#38bdf8"));
+
+    let png = minimal_png_bytes();
+    let mut zip_files: Vec<(String, Vec<u8>)> = vec![
+        (CHARACTER_MANIFEST_FILENAME.to_string(), special_bytes.clone()),
+        ("preview.png".to_string(), png.clone()),
+    ];
+    for &arch in CANONICAL_ARCHETYPES {
+        for &state in CANONICAL_STATES {
+            zip_files.push((format!("sprites/{arch}_{state}.png"), png.clone()));
+        }
+        zip_files.push((format!("sprites/{arch}_special.png"), png.clone()));
+    }
+    let zip_entries: Vec<ZipEntry<'_>> = zip_files
+        .iter()
+        .map(|(n, d)| ZipEntry::file(n, d))
+        .collect();
+    let special_zip = build_stored_zip(&zip_entries);
+    let special_sha = sha256_hex(&special_zip);
+
+    let tmp = TempTestDir::new("special-power");
+    let chars_dir = tmp.path.join("characters");
+    let installed = install_character_pack_bytes_at(&chars_dir, "power-pets", &special_sha, &special_zip)
+        .expect("special pack zip installs");
+    assert_eq!(installed.special_frames, Some(12));
+    assert_eq!(installed.special_fps, Some(12));
+    assert!(chars_dir.join("power-pets/sprites/coordinator_special.png").is_file());
+    assert!(resolve_character_pack_sprite_path_at(
+        &chars_dir,
+        "power-pets",
+        "sprites/coordinator_special.png"
+    )
+    .is_ok());
+
+    // Sideloading preserves `special` PNGs on disk too.
+    let sideload_src = tmp.path.join("sideload-special");
+    populate_local_character_folder(&sideload_src, "sideload-power", "1.0.0", true);
+    let sideload_manifest = sample_special_character_manifest_value("sideload-power", "1.0.0");
+    fs::write(
+        sideload_src.join(CHARACTER_MANIFEST_FILENAME),
+        serde_json::to_vec_pretty(&sideload_manifest).unwrap(),
+    )
+    .unwrap();
+    for &arch in CANONICAL_ARCHETYPES {
+        fs::write(
+            sideload_src.join("sprites").join(format!("{arch}_special.png")),
+            &png,
+        )
+        .unwrap();
+    }
+    let sideloaded = sideload_local_character_pack_at(&chars_dir, &sideload_src)
+        .expect("sideload with special sprites succeeds");
+    assert_eq!(sideloaded.special_frames, Some(12));
+    assert_eq!(sideloaded.special_fps, Some(12));
+    assert!(chars_dir
+        .join("sideload-power/sprites/coordinator_special.png")
+        .is_file());
+
+    // (c) Missing referenced `special` PNG file fails install and sideload.
+    let mut missing_zip_files: Vec<(String, Vec<u8>)> = vec![
+        (CHARACTER_MANIFEST_FILENAME.to_string(), special_bytes.clone()),
+        ("preview.png".to_string(), png.clone()),
+    ];
+    for &arch in CANONICAL_ARCHETYPES {
+        for &state in CANONICAL_STATES {
+            missing_zip_files.push((format!("sprites/{arch}_{state}.png"), png.clone()));
+        }
+        if arch != "watcher" {
+            missing_zip_files.push((format!("sprites/{arch}_special.png"), png.clone()));
+        }
+    }
+    let missing_entries: Vec<ZipEntry<'_>> = missing_zip_files
+        .iter()
+        .map(|(n, d)| ZipEntry::file(n, d))
+        .collect();
+    let missing_zip = build_stored_zip(&missing_entries);
+    let err = install_character_pack_bytes_at(
+        &chars_dir,
+        "power-pets",
+        &sha256_hex(&missing_zip),
+        &missing_zip,
+    )
+    .expect_err("missing referenced special PNG must fail install");
+    assert!(err.contains("watcher_special.png"));
+
+    fs::remove_file(sideload_src.join("sprites/watcher_special.png")).unwrap();
+    let err = sideload_local_character_pack_at(&chars_dir, &sideload_src)
+        .expect_err("missing referenced special PNG must fail sideload");
+    assert!(err.contains("watcher_special.png"));
+
+    // (d) Invalid `power.accent`, out-of-range `specialFrames` / `specialFps`, and unknown state key are rejected.
+    let mut bad_accent = sample_special_character_manifest_value("power-pets", "1.0.0");
+    bad_accent["archetypes"]["coordinator"]["power"]["accent"] = json!("not-hex");
+    assert!(parse_and_validate_character_manifest(&serde_json::to_vec(&bad_accent).unwrap()).is_err());
+
+    for bad_frames in [0, 20] {
+        let mut bad = sample_special_character_manifest_value("power-pets", "1.0.0");
+        bad["specialFrames"] = json!(bad_frames);
+        assert!(
+            parse_and_validate_character_manifest(&serde_json::to_vec(&bad).unwrap()).is_err(),
+            "specialFrames={bad_frames} must be rejected"
+        );
+    }
+
+    for bad_fps in [0, 25] {
+        let mut bad = sample_special_character_manifest_value("power-pets", "1.0.0");
+        bad["specialFps"] = json!(bad_fps);
+        assert!(
+            parse_and_validate_character_manifest(&serde_json::to_vec(&bad).unwrap()).is_err(),
+            "specialFps={bad_fps} must be rejected"
+        );
+    }
+
+    let mut unknown_state = sample_special_character_manifest_value("power-pets", "1.0.0");
+    unknown_state["sprites"]["coordinator"]["dancing"] = json!("sprites/coordinator_dancing.png");
+    assert!(
+        parse_and_validate_character_manifest(&serde_json::to_vec(&unknown_state).unwrap()).is_err()
+    );
+}
+
+fn sample_aura_character_manifest_value(id: &str, version: &str) -> Value {
+    let mut manifest = sample_special_character_manifest_value(id, version);
+    manifest["auraWidth"] = json!(84);
+    manifest["auraHeight"] = json!(84);
+    manifest["auraFrames"] = json!(8);
+    manifest["auraFps"] = json!(10);
+    let mut auras_outer = Map::new();
+    for &arch in CANONICAL_ARCHETYPES {
+        let mut phases = Map::new();
+        for &phase in CANONICAL_AURA_PHASES {
+            phases.insert(
+                phase.to_string(),
+                json!({
+                    "back": format!("auras/{arch}-{phase}-back.png"),
+                    "front": format!("auras/{arch}-{phase}-front.png"),
+                    "accent": "#38bdf8"
+                }),
+            );
+        }
+        auras_outer.insert(arch.to_string(), Value::Object(phases));
+    }
+    manifest["auras"] = Value::Object(auras_outer);
+    manifest
+}
+
+#[test]
+fn character_pack_auras_install_sideload_resolve_and_backwards_compatibility() {
+    let tmp = TempTestDir::new("auras-lifecycle");
+    let chars_dir = tmp.path.join("characters");
+
+    // (a) Backwards compatibility: existing manifest without `auras` installs & reads cleanly.
+    let legacy_zip = build_valid_character_zip("legacy-no-auras", "1.0.0", None, true);
+    install_character_pack_bytes_at(
+        &chars_dir,
+        "legacy-no-auras",
+        &sha256_hex(&legacy_zip),
+        &legacy_zip,
+    )
+    .expect("legacy pack without auras installs cleanly");
+    let legacy_read = read_installed_character_pack_at(&chars_dir, "legacy-no-auras")
+        .expect("legacy pack reads back cleanly");
+    assert_eq!(legacy_read.manifest.aura_width, None);
+    assert_eq!(legacy_read.manifest.aura_height, None);
+    assert_eq!(legacy_read.manifest.aura_frames, None);
+    assert_eq!(legacy_read.manifest.aura_fps, None);
+    assert_eq!(legacy_read.manifest.auras, None);
+
+    // (b) Full pack WITH `auras` across all 7 archetypes x 4 phases x 2 layers (107 total files > 64):
+    // 1 manifest + 1 preview + 49 sprites (7x6 canonical + 7 special) + 56 auras (7x4x2) = 107 files.
+    let aura_manifest = sample_aura_character_manifest_value("aura-legends", "1.0.0");
+    let aura_manifest_bytes = serde_json::to_vec(&aura_manifest).unwrap();
+    let png = minimal_png_bytes();
+
+    let mut owned_files: Vec<(String, Vec<u8>)> = vec![
+        (CHARACTER_MANIFEST_FILENAME.to_string(), aura_manifest_bytes.clone()),
+        ("preview.png".to_string(), png.clone()),
+    ];
+    for &arch in CANONICAL_ARCHETYPES {
+        for &state in CANONICAL_STATES {
+            owned_files.push((format!("sprites/{arch}_{state}.png"), png.clone()));
+        }
+        owned_files.push((format!("sprites/{arch}_special.png"), png.clone()));
+        for &phase in CANONICAL_AURA_PHASES {
+            owned_files.push((format!("auras/{arch}-{phase}-back.png"), png.clone()));
+            owned_files.push((format!("auras/{arch}-{phase}-front.png"), png.clone()));
+        }
+    }
+    assert_eq!(owned_files.len(), 107);
+
+    let entries: Vec<ZipEntry<'_>> = owned_files
+        .iter()
+        .map(|(n, d)| ZipEntry::file(n, d))
+        .collect();
+    let aura_zip = build_stored_zip(&entries);
+    let installed = install_character_pack_bytes_at(
+        &chars_dir,
+        "aura-legends",
+        &sha256_hex(&aura_zip),
+        &aura_zip,
+    )
+    .expect("107-file character pack with auras installs cleanly from ZIP");
+    assert_eq!(installed.id, "aura-legends");
+
+    let read_back = read_installed_character_pack_at(&chars_dir, "aura-legends")
+        .expect("installed aura pack reads back cleanly");
+    assert_eq!(read_back.manifest.aura_width, Some(84));
+    assert_eq!(read_back.manifest.aura_height, Some(84));
+    assert_eq!(read_back.manifest.aura_frames, Some(8));
+    assert_eq!(read_back.manifest.aura_fps, Some(10));
+    let auras_map = read_back.manifest.auras.as_ref().expect("auras map present");
+    assert_eq!(auras_map.len(), 7);
+    assert_eq!(
+        auras_map["coordinator"]["active"].back.as_deref(),
+        Some("auras/coordinator-active-back.png")
+    );
+    assert_eq!(
+        auras_map["coordinator"]["active"].front.as_deref(),
+        Some("auras/coordinator-active-front.png")
+    );
+
+    let resolved_aura = resolve_character_pack_sprite_path_at(
+        &chars_dir,
+        "aura-legends",
+        "auras/coordinator-active-back.png",
+    )
+    .expect("aura PNG resolves through protocol jail check");
+    assert!(resolved_aura.is_file());
+
+    // Sideloading a 107-file folder with `auras/` succeeds and preserves all aura files.
+    let sideload_src = tmp.path.join("sideload-auras");
+    fs::create_dir_all(sideload_src.join("sprites")).unwrap();
+    fs::create_dir_all(sideload_src.join("auras")).unwrap();
+    let sideload_manifest = sample_aura_character_manifest_value("aura-sideload", "1.0.0");
+    fs::write(
+        sideload_src.join(CHARACTER_MANIFEST_FILENAME),
+        serde_json::to_vec_pretty(&sideload_manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(sideload_src.join("preview.png"), &png).unwrap();
+    for &arch in CANONICAL_ARCHETYPES {
+        for &state in CANONICAL_STATES {
+            fs::write(
+                sideload_src.join("sprites").join(format!("{arch}_{state}.png")),
+                &png,
+            )
+            .unwrap();
+        }
+        fs::write(
+            sideload_src.join("sprites").join(format!("{arch}_special.png")),
+            &png,
+        )
+        .unwrap();
+        for &phase in CANONICAL_AURA_PHASES {
+            fs::write(
+                sideload_src.join("auras").join(format!("{arch}-{phase}-back.png")),
+                &png,
+            )
+            .unwrap();
+            fs::write(
+                sideload_src.join("auras").join(format!("{arch}-{phase}-front.png")),
+                &png,
+            )
+            .unwrap();
+        }
+    }
+    let sideloaded = sideload_local_character_pack_at(&chars_dir, &sideload_src)
+        .expect("107-file local character pack with auras sideloads cleanly");
+    assert_eq!(sideloaded.id, "aura-sideload");
+    let resolved_sideload_aura = resolve_character_pack_sprite_path_at(
+        &chars_dir,
+        "aura-sideload",
+        "auras/coordinator-active-back.png",
+    )
+    .expect("sideloaded aura PNG resolves through protocol jail check");
+    assert!(resolved_sideload_aura.is_file());
+}
+
+#[test]
+fn character_pack_auras_security_rejections() {
+    let tmp = TempTestDir::new("auras-security");
+    let chars_dir = tmp.path.join("characters");
+    let png = minimal_png_bytes();
+
+    // 1. Traversal / unsafe paths in `auras` rejected by schema.
+    for bad_aura in [
+        "../secret.png",
+        "auras/../secret.png",
+        "/auras/coordinator-active-back.png",
+        "auras\\coordinator-active-back.png",
+        "auras/sub/coordinator-active-back.png",
+        "auras/coordinator-active-back.svg",
+        "auras/BadUpper.png",
+        "auras/%2e%2e.png",
+        "sprites/coordinator_working.png",
+    ] {
+        let mut bad = sample_aura_character_manifest_value("aura-sec", "1.0.0");
+        bad["auras"]["coordinator"]["active"]["back"] = json!(bad_aura);
+        assert!(
+            parse_and_validate_character_manifest(&serde_json::to_vec(&bad).unwrap()).is_err(),
+            "unsafe aura path '{bad_aura}' must be rejected"
+        );
+    }
+
+    // 2. Unknown aura phase rejected.
+    let mut bad_phase = sample_aura_character_manifest_value("aura-sec", "1.0.0");
+    bad_phase["auras"]["coordinator"]["supernova"] = json!({
+        "back": "auras/coordinator-supernova-back.png"
+    });
+    assert!(
+        parse_and_validate_character_manifest(&serde_json::to_vec(&bad_phase).unwrap()).is_err(),
+        "unknown aura phase must be rejected"
+    );
+
+    // 3. Empty layer spec (neither back nor front) rejected.
+    let mut empty_layer = sample_aura_character_manifest_value("aura-sec", "1.0.0");
+    empty_layer["auras"]["coordinator"]["active"] = json!({ "accent": "#38bdf8" });
+    assert!(
+        parse_and_validate_character_manifest(&serde_json::to_vec(&empty_layer).unwrap()).is_err(),
+        "empty aura layer spec without back or front must be rejected"
+    );
+
+    // 4. Invalid hex accent rejected.
+    let mut bad_accent = sample_aura_character_manifest_value("aura-sec", "1.0.0");
+    bad_accent["auras"]["coordinator"]["active"]["accent"] = json!("#xyz");
+    assert!(
+        parse_and_validate_character_manifest(&serde_json::to_vec(&bad_accent).unwrap()).is_err(),
+        "invalid hex accent in aura layer must be rejected"
+    );
+
+    // 5. Out-of-bounds aura dimensions/timing rejected.
+    for (field, val) in [
+        ("auraWidth", 47),
+        ("auraWidth", 129),
+        ("auraHeight", 32),
+        ("auraHeight", 200),
+        ("auraFrames", 0),
+        ("auraFrames", 17),
+        ("auraFps", 0),
+        ("auraFps", 25),
+    ] {
+        let mut bad = sample_aura_character_manifest_value("aura-sec", "1.0.0");
+        bad[field] = json!(val);
+        assert!(
+            parse_and_validate_character_manifest(&serde_json::to_vec(&bad).unwrap()).is_err(),
+            "out-of-bounds {field}={val} must be rejected"
+        );
+    }
+
+    // 6. Non-PNG magic bytes in `auras/` rejected during ZIP install.
+    let aura_manifest = sample_aura_character_manifest_value("aura-bad-magic", "1.0.0");
+    let aura_manifest_bytes = serde_json::to_vec(&aura_manifest).unwrap();
+    let mut bad_magic_files: Vec<(String, Vec<u8>)> = vec![
+        (CHARACTER_MANIFEST_FILENAME.to_string(), aura_manifest_bytes.clone()),
+        ("preview.png".to_string(), png.clone()),
+    ];
+    for &arch in CANONICAL_ARCHETYPES {
+        for &state in CANONICAL_STATES {
+            bad_magic_files.push((format!("sprites/{arch}_{state}.png"), png.clone()));
+        }
+        bad_magic_files.push((format!("sprites/{arch}_special.png"), png.clone()));
+        for &phase in CANONICAL_AURA_PHASES {
+            let back_bytes = if arch == "coordinator" && phase == "active" {
+                b"<svg>not a png</svg>".to_vec()
+            } else {
+                png.clone()
+            };
+            bad_magic_files.push((format!("auras/{arch}-{phase}-back.png"), back_bytes));
+            bad_magic_files.push((format!("auras/{arch}-{phase}-front.png"), png.clone()));
+        }
+    }
+    let bad_magic_entries: Vec<ZipEntry<'_>> = bad_magic_files
+        .iter()
+        .map(|(n, d)| ZipEntry::file(n, d))
+        .collect();
+    let bad_magic_zip = build_stored_zip(&bad_magic_entries);
+    let err = install_character_pack_bytes_at(
+        &chars_dir,
+        "aura-bad-magic",
+        &sha256_hex(&bad_magic_zip),
+        &bad_magic_zip,
+    )
+    .expect_err("non-PNG magic bytes in auras/ must be rejected");
+    assert!(err.contains("PNG magic-byte"));
+
+    // 7. Exceeding MAX_CHARACTER_PACK_FILES (161 files) rejected during ZIP install.
+    let mut over_limit_files: Vec<(String, Vec<u8>)> = vec![
+        (CHARACTER_MANIFEST_FILENAME.to_string(), aura_manifest_bytes),
+        ("preview.png".to_string(), png.clone()),
+    ];
+    for idx in 0..(MAX_CHARACTER_PACK_FILES - 1) {
+        over_limit_files.push((format!("auras/extra-{idx:03}.png"), png.clone()));
+    }
+    assert_eq!(over_limit_files.len(), MAX_CHARACTER_PACK_FILES + 1);
+    let over_limit_entries: Vec<ZipEntry<'_>> = over_limit_files
+        .iter()
+        .map(|(n, d)| ZipEntry::file(n, d))
+        .collect();
+    let over_limit_zip = build_stored_zip(&over_limit_entries);
+    let err = install_character_pack_bytes_at(
+        &chars_dir,
+        "aura-bad-magic",
+        &sha256_hex(&over_limit_zip),
+        &over_limit_zip,
+    )
+    .expect_err("ZIP with 161 files must exceed MAX_CHARACTER_PACK_FILES");
+    assert!(err.contains("maximum file count"));
+
+    // 8. Protocol jail resolver rejects traversal in auras/ paths.
+    for bad_rel in [
+        "auras/../character-pack.json",
+        "auras/sub/x.png",
+        "auras/x.svg",
+    ] {
+        assert!(
+            resolve_character_pack_sprite_path_at(&chars_dir, "aura-bad-magic", bad_rel).is_err(),
+            "protocol resolver must reject '{bad_rel}'"
+        );
+    }
 }

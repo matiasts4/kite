@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bakePackAuras } from './lib/character-auras.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -26,9 +27,9 @@ const PACK_DIR = path.join(REPO_ROOT, 'template-packs/characters/anime-legends')
 const SPRITES_DIR = path.join(PACK_DIR, 'sprites');
 const MANIFEST_JSON = path.join(PACK_DIR, 'character-pack.json');
 const BANNER_PREVIEW = path.join(PACK_DIR, 'preview.png');
-const PREVIEW_DARK = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/anime-v4-dark.png');
-const PREVIEW_LIGHT = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/anime-v4-light.png');
-const PREVIEW_SIZES = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/anime-v4-sizes.png');
+const PREVIEW_DARK = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/anime-v5-dark.png');
+const PREVIEW_LIGHT = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/anime-v5-light.png');
+const PREVIEW_POWERS = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/anime-v5-powers.png');
 
 const coreUrl = pathToFileURL(path.join(PIXELFX_ROOT, 'src/core/index.js')).href;
 const pngUrl = pathToFileURL(path.join(PIXELFX_ROOT, 'tools/lib/png.mjs')).href;
@@ -39,6 +40,8 @@ const W = 48;
 const H = 48;
 const FRAMES = 8;
 const FPS = 8;
+const SPECIAL_FRAMES = 12;
+const SPECIAL_FPS = 12;
 
 const ARCHETYPES = [
   'coordinator',
@@ -53,13 +56,41 @@ const ARCHETYPES = [
 const STATES = ['working', 'waiting', 'needs_you', 'done', 'issue', 'retired'];
 
 const ARCHETYPE_META = {
-  coordinator: { label: 'Goku', subtitle: 'Super Saiyan · Ki Aura' },
-  alpha: { label: 'Naruto', subtitle: 'Hidden Leaf · Rasengan' },
-  tracker: { label: 'Luffy', subtitle: 'Straw Hat · Captain' },
-  hunter: { label: 'Ichigo', subtitle: 'Soul Reaper · Zangetsu' },
-  sentinel: { label: 'Zoro', subtitle: 'Three-Sword · Santoryu' },
-  arctic: { label: 'Gojo', subtitle: 'Infinity · Six Eyes' },
-  watcher: { label: 'Levi', subtitle: 'Scout Corps · Captain' },
+  coordinator: {
+    label: 'Goku',
+    subtitle: 'Super Saiyan · Ki Aura',
+    power: { name: 'Kamehameha', accent: '#38bdf8' },
+  },
+  alpha: {
+    label: 'Naruto',
+    subtitle: 'Hidden Leaf · Rasengan',
+    power: { name: 'Rasengan', accent: '#38bdf8' },
+  },
+  tracker: {
+    label: 'Luffy',
+    subtitle: 'Straw Hat · Captain',
+    power: { name: 'Gear 2 Red Hawk', accent: '#ef4444' },
+  },
+  hunter: {
+    label: 'Ichigo',
+    subtitle: 'Soul Reaper · Zangetsu',
+    power: { name: 'Getsuga Tenshou', accent: '#38bdf8' },
+  },
+  sentinel: {
+    label: 'Zoro',
+    subtitle: 'Three-Sword · Santoryu',
+    power: { name: 'Santoryu Tatsumaki', accent: '#10b981' },
+  },
+  arctic: {
+    label: 'Gojo',
+    subtitle: 'Infinity · Six Eyes',
+    power: { name: 'Hollow Purple', accent: '#a855f7' },
+  },
+  watcher: {
+    label: 'Levi',
+    subtitle: 'Scout Corps · Captain',
+    power: { name: 'ODM Spin Slash', accent: '#22c55e' },
+  },
 };
 
 const HERO_PALETTES = {
@@ -259,6 +290,8 @@ const HERO_PALETTES = {
     a: '#15803d',
     Y: '#facc15',
     y: '#dc2626',
+    N: '#a855f7',
+    n: '#6b21a8',
     Z: '#0d1410',
   },
   arctic: {
@@ -527,65 +560,52 @@ function drawBackProps(grid, arch, state, frameIdx, cx, bodyY, hx, hy, gy, waveS
   const isWorking = state === 'working';
 
   if (arch === 'hunter') {
-    // ICHIGO: MASSIVE ICONIC ZANGETSU CLEAVER BLADE angled behind left shoulder -> clean wrapped hilt at right hip!
+    // ICHIGO: Harmoniously proportioned Shikai Zangetsu cleaver (~19px) angled behind left shoulder -> neat cloth-wrapped hilt!
     if (isRetired) {
-      fillTriangle(grid, cx - 15, gy - 11, cx - 10, gy - 17, cx + 8, gy - 3, 'U');
-      fillTriangle(grid, cx - 15, gy - 11, cx + 8, gy - 3, cx + 5, gy - 1, 'V');
-      drawLine(grid, cx - 15, gy - 11, cx + 6, gy - 1, 'K');
-      drawLine(grid, cx - 14, gy - 10, cx + 6, gy - 2, 'k');
-      fillCapsule(grid, cx + 7, gy - 2, cx + 12, gy - 3, 1.3, 1.1, (x, y) => ((x + y) % 2 === 0 ? 'C' : 'c'));
+      fillTriangle(grid, cx - 12, gy - 8, cx - 8, gy - 12, cx + 5, gy - 3, 'U');
+      fillTriangle(grid, cx - 12, gy - 8, cx + 5, gy - 3, cx + 3, gy - 1, 'V');
+      drawLine(grid, cx - 12, gy - 8, cx + 4, gy - 1, 'K');
+      fillCapsule(grid, cx + 5, gy - 2, cx + 8.5, gy - 3, 1.2, 1.0, (x, y) => ((x + y) % 2 === 0 ? 'C' : 'c'));
     } else {
-      const tipJitter = isWorking ? lagSin * 0.5 : 0;
-      const tx = cx - 20;
-      const ty = Math.max(3, hy - 10 + tipJitter);
-      const bx = cx + 8;
-      const by = bodyY + 3;
-      // Huge unmistakable broad Zangetsu cleaver silhouette (pointed diagonal top + wide flat blade!)
-      fillTriangle(grid, tx, ty + 2, tx + 6, ty - 2, bx + 2, by - 4, 'U');
-      fillTriangle(grid, tx, ty + 2, bx + 2, by - 4, bx - 4, by + 3, 'u');
-      fillTriangle(grid, tx, ty + 2, tx + 2, ty + 9, bx - 4, by + 3, 'V');
-      // Crisp bright silver beveled cutting edge (2px wide for super clean readability!)
-      drawLine(grid, tx, ty + 2, tx + 2, ty + 9, 'K');
-      drawLine(grid, tx + 1, ty + 8, bx - 4, by + 3, 'K');
-      drawLine(grid, tx + 2, ty + 7, bx - 3, by + 2, 'k');
-      drawLine(grid, tx + 2, ty + 1, bx + 1, by - 3, 'U');
-      // Shorter, crisp white cloth-wrapped Zangetsu hilt (NO needle-like icicle tail!)
-      fillCapsule(grid, bx, by, bx + 5.5, by + 2.5, 1.5, 1.3, (x, y) => ((x + y) % 2 === 0 ? 'C' : 'c'));
-      // Compact fluttering white bandage strip curving down-right from pommel
-      fillQuadBezierTube(
-        grid,
-        [bx + 5, by + 2.5],
-        [bx + 7.5, by + 5 + waveSin * 0.7],
-        [bx + 6.5, by + 8 + lagSin * 1.0],
-        0.9,
-        0.8,
-        0.6,
-        (x, y) => (y > by + 5 ? 'c' : 'C'),
-      );
+      const tipJitter = isWorking ? lagSin * 0.4 : 0;
+      const tx = cx - 15;
+      const ty = Math.max(5, hy - 4 + tipJitter);
+      const bx = cx + 4;
+      const by = bodyY + 1;
+      // Clean, recognizable oversized cleaver-shaped dark-iron blade with pointed cleaver tip
+      fillTriangle(grid, tx, ty + 2, tx + 4.5, ty - 1, bx + 1.5, by - 3, 'U');
+      fillTriangle(grid, tx, ty + 2, bx + 1.5, by - 3, bx - 2.5, by + 2, 'u');
+      fillTriangle(grid, tx, ty + 2, tx + 1.5, ty + 6.5, bx - 2.5, by + 2, 'V');
+      // Gleaming silver beveled cutting edge
+      drawLine(grid, tx, ty + 2, tx + 1.5, ty + 6.5, 'K');
+      drawLine(grid, tx + 1, ty + 6, bx - 2.5, by + 2, 'K');
+      drawLine(grid, tx + 1.5, ty + 5, bx - 2, by + 1, 'k');
+      // Crisp white cloth wrap neatly bound around the hilt (no floppy tail!)
+      fillCapsule(grid, bx, by, bx + 4.5, by + 2, 1.3, 1.1, (x, y) => ((x + y) % 2 === 0 ? 'C' : 'c'));
+      px(grid, bx + 5, by + 2.5, 'c');
       if (isWorking) {
-        // Crisp Getsuga Tensho icy-cyan edge glint traveling along Zangetsu
         const glIdx = frameIdx % 4;
-        const gx = tx + 3 + glIdx * 3;
-        const gyPos = ty + 6 + glIdx * 2;
+        const gx = tx + 2.5 + glIdx * 2.5;
+        const gyPos = ty + 4.5 + glIdx * 1.4;
         px(grid, gx, gyPos, 'A');
         px(grid, gx + 1, gyPos - 1, 'W');
-        lights.push([gx, gyPos, 3.8, pal.A, 0.24]);
+        lights.push([gx, gyPos, 3.4, pal.A, 0.22]);
       }
     }
   } else if (arch === 'sentinel') {
-    // ZORO: THREE PARALLEL KATANA SCABBARDS cleanly spaced behind left hip!
-    const sway = isWorking ? lagSin * 0.4 : 0;
-    const sy = isRetired ? gy - 4 : bodyY + 4;
+    // ZORO: THREE CLEANLY SEPARATED KATANA SCABBARDS behind left hip (Wado white, Kitetsu crimson, Enma purple)
+    const sway = isWorking ? lagSin * 0.3 : 0;
+    const sy = isRetired ? gy - 4 : bodyY + 3.5;
     // Top: White Wado Ichimonji scabbard
-    drawLine(grid, cx - 4, sy - 4, cx - 16, sy - 9 + sway, 'K');
-    drawLine(grid, cx - 4, sy - 3, cx - 16, sy - 8 + sway, 'k');
+    drawLine(grid, cx - 5, sy - 4.5, cx - 15, sy - 8.5 + sway, 'K');
+    drawLine(grid, cx - 5, sy - 3.5, cx - 15, sy - 7.5 + sway, 'k');
     // Mid: Crimson Sandai Kitetsu scabbard
-    drawLine(grid, cx - 4, sy - 0.5, cx - 17, sy - 4.5 + sway, 'y');
-    drawLine(grid, cx - 4, sy + 0.5, cx - 17, sy - 3.5 + sway, 'Z');
-    // Bottom: Jet-black Shusui scabbard with gold ring
-    drawLine(grid, cx - 4, sy + 3, cx - 16, sy + 0.5 + sway, 'P');
-    drawLine(grid, cx - 4, sy + 4, cx - 16, sy + 1.5 + sway, 'Z');
-    px(grid, cx - 12, sy + 0.5 + sway, 'Y');
+    drawLine(grid, cx - 5, sy - 0.5, cx - 16, sy - 3.5 + sway, 'y');
+    drawLine(grid, cx - 5, sy + 0.5, cx - 16, sy - 2.5 + sway, 'Z');
+    // Bottom: Purple Enma scabbard with gold ring
+    drawLine(grid, cx - 5, sy + 3.5, cx - 15, sy + 1.5 + sway, 'N');
+    drawLine(grid, cx - 5, sy + 4.5, cx - 15, sy + 2.5 + sway, 'n');
+    px(grid, cx - 11, sy + 2 + sway, 'Y');
   } else if (arch === 'watcher') {
     // LEVI: ICONIC FOREST-EMERALD SURVEY CORPS HOODED CLOAK billowing cleanly behind him!
     const cloakSway = isRetired ? 0 : state === 'waiting' ? waveSin * 0.6 : lagSin * 1.8;
@@ -731,11 +751,13 @@ function drawHeroBodyAndLimbs(grid, arch, state, frameIdx, cx, bodyY, gy, waveSi
     drawLine(grid, cx - 3, bodyY + 6, cx - legSpread - 1, footY - 3, 'U');
     drawLine(grid, cx + 2, bodyY + 6, cx + legSpread + 1, footY - 3, 'P');
     fillRect(grid, cx - legSpread - 2, footY - 2, cx - legSpread + 2, footY, (x, y) =>
-      y === footY ? 'Z' : 'T',
+      y === footY ? 'Z' : 'C',
     );
     fillRect(grid, cx + legSpread - 2, footY - 2, cx + legSpread + 2.5, footY, (x, y) =>
-      y === footY ? 'Z' : 'T',
+      y === footY ? 'Z' : 'C',
     );
+    px(grid, cx - legSpread, footY - 1, 'Z');
+    px(grid, cx + legSpread, footY - 1, 'Z');
   } else if (arch === 'sentinel') {
     // ZORO: Dark charcoal martial trousers + sturdy black boots!
     fillCapsule(grid, cx - 2.6, bodyY + 6, cx - legSpread, footY - 4, 2.6, 2.3, (x, y, nx) =>
@@ -1011,18 +1033,19 @@ function drawHeroBodyAndLimbs(grid, arch, state, frameIdx, cx, bodyY, gy, waveSi
     fillCapsule(grid, cx + 5.5, bodyY - 2, cx + 7.5, bodyY + 1.5, 1.7, 1.5, 'u');
     fillEllipse(grid, cx + 8, bodyY + 2.2, 1.6, 1.6, 'S');
 
-    // 3 CLEARLY SEPARATED KATANA HILTS with 1px dark Z separators so each hilt pops!
+    // 3 CLEARLY SEPARATED KATANA HILTS at hip: Wado Ichimonji (white), Sandai Kitetsu (red/gold), Enma (purple/gold)
     // Hilt 1 (Top): White Wado Ichimonji
-    px(grid, cx + 5, bodyY + 0, 'Y');
-    drawLine(grid, cx + 6, bodyY + 0, cx + 11, bodyY - 1.5, 'K');
-    drawLine(grid, cx + 6, bodyY + 1, cx + 11, bodyY - 0.5, 'Z');
-    // Hilt 2 (Mid): Gold Sandai Kitetsu
+    px(grid, cx + 5, bodyY - 0.5, 'Y');
+    drawLine(grid, cx + 6, bodyY - 0.5, cx + 11, bodyY - 2.0, 'K');
+    drawLine(grid, cx + 6, bodyY + 0.5, cx + 11, bodyY - 1.0, 'Z');
+    // Hilt 2 (Mid): Red/Gold Sandai Kitetsu
     px(grid, cx + 5, bodyY + 2.5, 'Y');
-    drawLine(grid, cx + 6, bodyY + 2.5, cx + 12, bodyY + 2, 'Y');
-    drawLine(grid, cx + 6, bodyY + 3.5, cx + 12, bodyY + 3, 'Z');
-    // Hilt 3 (Bottom): Crimson Shusui / Enma
-    px(grid, cx + 5, bodyY + 5, 'Y');
-    drawLine(grid, cx + 6, bodyY + 5, cx + 11.5, bodyY + 5.5, 'y');
+    drawLine(grid, cx + 6, bodyY + 2.5, cx + 12, bodyY + 2.0, 'y');
+    drawLine(grid, cx + 6, bodyY + 3.5, cx + 12, bodyY + 3.0, 'Z');
+    // Hilt 3 (Bottom): Purple/Gold Enma
+    px(grid, cx + 5, bodyY + 5.5, 'Y');
+    drawLine(grid, cx + 6, bodyY + 5.5, cx + 11.5, bodyY + 6.0, 'N');
+    drawLine(grid, cx + 6, bodyY + 6.5, cx + 11.5, bodyY + 7.0, 'n');
 
     if (isWorking) {
       lights.push([cx + 10, bodyY + 2, 4.5, pal.A, 0.22]);
@@ -1115,13 +1138,14 @@ function drawHeroHeadAndHair(grid, arch, state, frameIdx, hx, hy, waveSin, lagSi
     }
   }
 
-  const gojoFullBlindfold = arch === 'arctic' && (isWaiting || isRetired);
-  const gojoHalfBlindfold = arch === 'arctic' && (isWorking || isAlert);
+  const gojoFullBlindfold = arch === 'arctic' && !isDone && !isIssue;
 
   if (gojoFullBlindfold) {
-    // Sleek jet-black blindfold wrapping cleanly across both eyes!
-    fillRect(grid, hx - 7.5, ey - 1, hx + 7.5, ey + 2, (x, y) => (y === ey - 1 && x < hx - 1 ? 'C' : 'Z'));
+    // GOJO: FULL MATTE-BLACK BLINDFOLD wrapping cleanly horizontally across BOTH eyes (NO eyepatch, NO visible eyes!)
+    fillRect(grid, hx - 7.8, ey - 1.5, hx + 7.8, ey + 2.0, (x, y) => (y === ey - 1.5 ? 'C' : 'Z'));
+    // Sharp confident Gojo smirk
     drawLine(grid, hx - 1, ey + 4, hx + 2, ey + 3.5, 'd');
+    px(grid, hx + 1.5, ey + 3.8, 'W');
   } else if (isRetired || isBlink) {
     // Serene closed eyes
     drawLine(grid, nearX, ey + 1, nearX + 2, ey + 1, 'O');
@@ -1200,22 +1224,6 @@ function drawHeroHeadAndHair(grid, arch, state, frameIdx, hx, hy, waveSin, lagSi
       px(grid, farX + 1, ey + 1, 'e');
       px(grid, farX + 1, ey + 2, 'E');
       drawLine(grid, hx - 1, ey + 4, hx + 1, ey + 4, 'd');
-    } else if (gojoHalfBlindfold) {
-      // GOJO (working / needs_you): Black blindfold lifted up over left eye revealing RADIANT SKY-BLUE SIX EYE!
-      // Glowing Six Eye (near eye)
-      drawLine(grid, nearX, ey - 1, nearX + 2, ey - 1, 'O');
-      fillRect(grid, nearX, ey, nearX + 2, ey + 2, 'E');
-      px(grid, nearX, ey, 'W');
-      px(grid, nearX + 1, ey + 1, 'W');
-      px(grid, nearX + 2, ey + 2, 'e');
-      lights.push([nearX + 1, ey + 1, 3.6, pal.E, 0.26]);
-      // Black blindfold band clearly lifted diagonally across forehead (visible black edge above left brow + covering right eye!)
-      fillRect(grid, hx - 7.5, ey - 3, hx + 7.5, ey - 1.8, (x, y) => (y === ey - 3 ? 'C' : 'Z'));
-      fillTriangle(grid, hx - 1, ey - 2, hx + 7.5, ey - 2, hx + 7.5, ey + 2.5, 'Z');
-      fillRect(grid, farX - 1, ey - 1.5, hx + 7.5, ey + 2.2, 'Z');
-      // Confident Gojo smirk
-      drawLine(grid, hx - 1, ey + 4, hx + 2, ey + 3.5, 'd');
-      px(grid, hx + 1, ey + 4, 'W');
     } else {
       // GOKU, NARUTO, ICHIGO: Fierce expressive 16-bit shonen anime eyes!
       const fierceBrow = arch === 'coordinator' || arch === 'hunter';
@@ -1251,19 +1259,23 @@ function drawHeroHeadAndHair(grid, arch, state, frameIdx, hx, hy, waveSin, lagSi
       }
 
       if (arch === 'alpha') {
-        // NARUTO: Cheerful grin + CRISP UNMISTAKABLE WHISKER BARS ON BOTH CHEEKS!
+        // NARUTO: Cheerful grin + CRISP UNMISTAKABLE 3 WHISKER MARKS ON EACH CHEEK!
         drawLine(grid, hx - 1, ey + 4, hx + 2, ey + 4, 'd');
         px(grid, hx, ey + 4, 'W');
-        // Left cheek whisker bars (crisp 2px strokes clearly inset from face edge)
-        px(grid, nearX - 2, ey + 2, 'O');
-        px(grid, nearX - 1, ey + 2, 'd');
-        px(grid, nearX - 2, ey + 3.5, 'O');
-        px(grid, nearX - 1, ey + 3.5, 'd');
-        // Right cheek whisker bars
-        px(grid, farX + 2, ey + 2, 'd');
-        px(grid, farX + 3, ey + 2, 'O');
-        px(grid, farX + 2, ey + 3.5, 'd');
-        px(grid, farX + 3, ey + 3.5, 'O');
+        // Left cheek 3 whisker bars
+        px(grid, nearX - 2, ey + 1.5, 'O');
+        px(grid, nearX - 1, ey + 1.5, 'd');
+        px(grid, nearX - 2, ey + 2.8, 'O');
+        px(grid, nearX - 1, ey + 2.8, 'd');
+        px(grid, nearX - 2, ey + 4.1, 'O');
+        px(grid, nearX - 1, ey + 4.1, 'd');
+        // Right cheek 3 whisker bars
+        px(grid, farX + 2, ey + 1.5, 'd');
+        px(grid, farX + 3, ey + 1.5, 'O');
+        px(grid, farX + 2, ey + 2.8, 'd');
+        px(grid, farX + 3, ey + 2.8, 'O');
+        px(grid, farX + 2, ey + 4.1, 'd');
+        px(grid, farX + 3, ey + 4.1, 'O');
       } else if (arch === 'coordinator') {
         drawLine(grid, hx - 1, ey + 4, hx + 2, ey + 3.5, 'd');
       } else if (arch === 'hunter') {
@@ -1272,58 +1284,76 @@ function drawHeroHeadAndHair(grid, arch, state, frameIdx, hx, hy, waveSin, lagSi
     }
   }
 
-  // Naruto whiskers stay visible across all states!
+  // Naruto 3 whiskers stay visible across all states!
   if (arch === 'alpha' && (isDone || isIssue || isRetired || isBlink)) {
-    px(grid, nearX - 2.5, ey + 2, 'd');
-    px(grid, nearX - 1.5, ey + 2, 'd');
-    px(grid, nearX - 2.5, ey + 3.5, 'd');
-    px(grid, farX + 2.5, ey + 2, 'd');
-    px(grid, farX + 3.5, ey + 2, 'd');
-    px(grid, farX + 2.5, ey + 3.5, 'd');
+    px(grid, nearX - 2, ey + 1.5, 'd');
+    px(grid, nearX - 1, ey + 1.5, 'd');
+    px(grid, nearX - 2, ey + 2.8, 'd');
+    px(grid, nearX - 2, ey + 4.1, 'd');
+    px(grid, farX + 2, ey + 1.5, 'd');
+    px(grid, farX + 3, ey + 1.5, 'd');
+    px(grid, farX + 3, ey + 2.8, 'd');
+    px(grid, farX + 3, ey + 4.1, 'd');
   }
 
   // --- 3. BESPOKE ICONIC HAIR SILHOUETTES & HEADGEAR (y = 2..16) ---
   if (arch === 'coordinator') {
-    // GOKU: AUTHENTIC LAYERED FLARING SUPER SAIYAN HAIR (swept jagged banana spikes, NOT a 3-prong fork!)
-    fillEllipse(grid, hx, hy - 5.0, 8.6, 4.6, (x, y, nx, ny) => hairShade(nx, ny, 0.16));
-    // Tall iconic angled central-upward SSJ spikes peaking at y = 2!
-    fillTriangle(grid, hx - 4, hy - 7, hx - 1, Math.max(2, hy - 14.5 + hairWave * 0.4), hx + 3, hy - 7.5, (x, y, w0, w1) =>
-      w1 > 0.45 ? 'H' : 'L',
-    );
-    fillTriangle(grid, hx - 0.5, hy - 7.5, hx + 4.5, Math.max(2, hy - 14 - hairWave * 0.3), hx + 6.5, hy - 6, (x, y, w0, w1) =>
-      w1 > 0.45 ? 'H' : 'L',
-    );
-    // Sweeping upper-left SSJ spike
-    fillTriangle(grid, hx - 6.5, hy - 6, hx - 10.5, Math.max(3, hy - 12.5 + hairWave * 0.5), hx - 2.5, hy - 7.5, (x, y, w0, w1) =>
-      w1 > 0.4 ? 'H' : 'L',
-    );
-    // Wide iconic lower-left Goku side flares
-    fillTriangle(grid, hx - 7.5, hy - 4, hx - 14, hy - 6.5 + hairWave * 0.6, hx - 6, hy, (x, y, w0, w1) =>
-      w1 > 0.4 ? 'L' : 'M',
-    );
-    fillTriangle(grid, hx - 7, hy - 1.5, hx - 12.5, hy + 1.5 + hairWave * 0.5, hx - 6, hy + 2, 'D');
-    // Wide iconic right Goku side flares
-    fillTriangle(grid, hx + 6, hy - 5, hx + 13.5, hy - 7 - hairWave * 0.5, hx + 7, hy - 1, (x, y, w0, w1) =>
-      w1 > 0.45 ? 'L' : 'M',
-    );
-    fillTriangle(grid, hx + 6.5, hy - 2, hx + 12.5, hy + 1 - hairWave * 0.4, hx + 6.5, hy + 2, 'D');
-    // Classic 3 crisp Goku forehead bangs framing brow!
-    fillTriangle(grid, hx - 6.5, hy - 4, hx - 4.5, hy + 0.5, hx - 2.2, hy - 4, 'L');
-    fillTriangle(grid, hx - 1.8, hy - 4.5, hx + 0.2, hy + 0.8, hx + 2.2, hy - 4.5, 'H');
-    fillTriangle(grid, hx + 2.8, hy - 4, hx + 5.5, hy + 0.5, hx + 7.2, hy - 3.5, 'M');
+    if (isWaiting || isRetired) {
+      // BASE GOKU: Classic spiky black Goku hair with iconic 3-left / 2-right asymmetric thick spikes!
+      fillEllipse(grid, hx, hy - 4.5, 8.2, 4.4, (x, y, nx, ny) => hairShade(nx, ny, 0.14));
+      // 3 thick asymmetric left spikes
+      fillTriangle(grid, hx - 6.5, hy - 3, hx - 12.5, hy - 6.5, hx - 5, hy - 7.5, 'L');
+      fillTriangle(grid, hx - 7, hy - 0.5, hx - 13, hy - 1.5, hx - 5.5, hy - 4.5, 'M');
+      fillTriangle(grid, hx - 6.5, hy + 1.5, hx - 11.5, hy + 2.5, hx - 5.5, hy - 1.5, 'D');
+      // 2 thick asymmetric right spikes
+      fillTriangle(grid, hx + 5, hy - 6, hx + 12, hy - 7.5, hx + 6.5, hy - 2.5, 'L');
+      fillTriangle(grid, hx + 6, hy - 2.5, hx + 11.5, hy + 0.5, hx + 6, hy + 1.5, 'D');
+      // Top crown volume
+      fillTriangle(grid, hx - 3, hy - 7.5, hx + 1, hy - 11, hx + 4.5, hy - 7, 'H');
+      // Forehead bangs
+      fillTriangle(grid, hx - 5.5, hy - 4, hx - 3.5, hy + 0.5, hx - 1.5, hy - 4, 'L');
+      fillTriangle(grid, hx - 1, hy - 4.2, hx + 1, hy + 0.5, hx + 3, hy - 4.2, 'M');
+    } else {
+      // SUPER SAIYAN GOKU: Bold sculpted golden-yellow 5-spike crown + sharp central forehead bangs (ZERO 1px toothpick spikes!)
+      fillEllipse(grid, hx, hy - 5.0, 8.6, 4.6, (x, y, nx, ny) => hairShade(nx, ny, 0.18));
+      // Spike 1 (Upper-left broad spike)
+      fillTriangle(grid, hx - 8.0, hy - 4.0, hx - 10.5, Math.max(4, hy - 9.8), hx - 2.5, hy - 7.5, (x, y, w0, w1) =>
+        w1 > 0.45 ? 'H' : 'L',
+      );
+      // Spike 2 (Tall center-left crown spike)
+      fillTriangle(grid, hx - 5.2, hy - 6.8, hx - 2.2, Math.max(2, hy - 13.5), hx + 1.8, hy - 7.5, (x, y, w0, w1) =>
+        w1 > 0.45 ? 'H' : 'L',
+      );
+      // Spike 3 (Tall center-right crown spike)
+      fillTriangle(grid, hx - 1.2, hy - 7.5, hx + 3.0, Math.max(2, hy - 13.2), hx + 6.2, hy - 6.2, (x, y, w0, w1) =>
+        w1 > 0.45 ? 'H' : 'L',
+      );
+      // Spike 4 (Upper-right broad spike)
+      fillTriangle(grid, hx + 3.2, hy - 6.5, hx + 10.2, Math.max(4, hy - 9.2), hx + 7.8, hy - 2.5, (x, y, w0, w1) =>
+        w1 > 0.4 ? 'L' : 'M',
+      );
+      // Spike 5 (Chunky side-swept lower flares)
+      fillTriangle(grid, hx - 8.2, hy - 3.5, hx - 11.0, hy - 3.0, hx - 6.2, hy + 1.2, 'M');
+      fillTriangle(grid, hx + 6.2, hy - 3.0, hx + 10.5, hy - 2.5, hx + 6.2, hy + 1.2, 'D');
+      // 3 sharp central forehead bangs framing the brow
+      fillTriangle(grid, hx - 6.5, hy - 4.0, hx - 4.2, hy + 0.2, hx - 2.0, hy - 4.2, 'L');
+      fillTriangle(grid, hx - 1.8, hy - 4.5, hx + 0.2, hy + 0.8, hx + 2.4, hy - 4.5, 'H');
+      fillTriangle(grid, hx + 2.8, hy - 4.0, hx + 5.2, hy + 0.2, hx + 7.2, hy - 3.5, 'M');
+    }
   } else if (arch === 'alpha') {
-    // NARUTO: Bright golden spiky hair + CRISP BLUE FOREHEAD PROTECTOR WITH GLEAMING SILVER METAL PLATE!
-    fillEllipse(grid, hx, hy - 5.5, 8.0, 3.8, (x, y, nx, ny) => hairShade(nx, ny, 0.12));
-    fillTriangle(grid, hx - 6, hy - 6, hx - 11.5, hy - 9.5 + hairWave * 0.5, hx - 3, hy - 7, 'H');
-    fillTriangle(grid, hx - 4, hy - 7, hx - 5.5, Math.max(3, hy - 12.5), hx - 0.5, hy - 7.5, 'H');
-    fillTriangle(grid, hx - 1, hy - 7.5, hx + 1.5, Math.max(2, hy - 13), hx + 4, hy - 7, 'L');
-    fillTriangle(grid, hx + 3, hy - 7, hx + 9, hy - 10.5, hx + 7, hy - 5.5, 'L');
-    fillTriangle(grid, hx + 5.5, hy - 5.5, hx + 11, hy - 6.5, hx + 7.5, hy - 3, 'M');
-    fillTriangle(grid, hx - 7.5, hy - 2.5, hx - 8.5, hy + 3, hx - 5.5, hy + 1, 'M');
-    fillTriangle(grid, hx + 6, hy - 2.5, hx + 8.5, hy + 2.5, hx + 5.5, hy + 0.5, 'D');
+    // NARUTO: Thick clean sculpted golden hair locks sweeping up above headband & framing face (ZERO thin 1px spikes!)
+    fillEllipse(grid, hx, hy - 5.2, 8.2, 3.8, (x, y, nx, ny) => hairShade(nx, ny, 0.14));
+    fillTriangle(grid, hx - 7.2, hy - 4.8, hx - 9.5, hy - 7.8, hx - 2.8, hy - 7.2, 'H');
+    fillTriangle(grid, hx - 5.2, hy - 6.8, hx - 4.5, Math.max(4, hy - 11.2), hx - 0.5, hy - 7.8, 'H');
+    fillTriangle(grid, hx - 1.5, hy - 7.5, hx + 1.5, Math.max(3, hy - 11.6), hx + 4.5, hy - 7.2, 'L');
+    fillTriangle(grid, hx + 3.0, hy - 7.0, hx + 8.0, hy - 9.0, hx + 7.4, hy - 4.5, 'L');
+    fillTriangle(grid, hx + 5.8, hy - 5.0, hx + 9.2, hy - 5.2, hx + 7.5, hy - 2.5, 'M');
+    // Clean side locks framing cheeks
+    fillTriangle(grid, hx - 7.8, hy - 2.5, hx - 8.5, hy + 2.2, hx - 5.5, hy + 0.5, 'M');
+    fillTriangle(grid, hx + 6.0, hy - 2.5, hx + 8.2, hy + 2.0, hx + 5.5, hy + 0.5, 'D');
     // Blue cloth forehead protector band
     fillRect(grid, hx - 7.5, hy - 4.5, hx + 7.5, hy - 2.0, (x, y) => (y <= hy - 3.5 ? 'C' : 'c'));
-    // Gleaming silver Hidden Leaf metal plate
+    // Gleaming silver Hidden Leaf metal plate + tiny leaf emblem
     fillRect(grid, hx - 4.5, hy - 4.5, hx + 4.5, hy - 2.0, (x, y) => (y === hy - 2.0 ? 'k' : 'K'));
     px(grid, hx - 3.5, hy - 3.2, 'O');
     px(grid, hx + 3.5, hy - 3.2, 'O');
@@ -1357,47 +1387,44 @@ function drawHeroHeadAndHair(grid, arch, state, frameIdx, hx, hy, waveSin, lagSi
       x > hx + 3 || y > hatY ? 'y' : 'Y',
     );
   } else if (arch === 'hunter') {
-    // ICHIGO: Sharp bright tangerine-orange spiky anime hair swept asymmetrically across forehead!
-    fillEllipse(grid, hx, hy - 4.6, 8.2, 4.2, (x, y, nx, ny) => hairShade(nx, ny, 0.12));
-    fillTriangle(grid, hx - 6.5, hy - 6, hx - 12, hy - 8.5 + hairWave * 0.5, hx - 2.5, hy - 7.5, 'H');
-    fillTriangle(grid, hx - 3.5, hy - 7.5, hx - 4.5, Math.max(3, hy - 12.5), hx + 0.5, hy - 7.5, 'H');
-    fillTriangle(grid, hx - 0.5, hy - 7.5, hx + 3.5, Math.max(2, hy - 12.5), hx + 6, hy - 6.5, 'L');
-    fillTriangle(grid, hx + 4.5, hy - 6.5, hx + 11.5, hy - 8.5, hx + 7.5, hy - 3.5, 'L');
-    fillTriangle(grid, hx + 6, hy - 4, hx + 11.5, hy - 3, hx + 7, hy - 1, 'M');
-    fillTriangle(grid, hx - 7.5, hy - 3, hx - 7.5, hy + 2.5, hx - 5, hy - 1, 'M');
-    fillTriangle(grid, hx - 5, hy - 4, hx - 2.5, hy + 0.8, hx - 0.5, hy - 4, 'L');
-    fillTriangle(grid, hx - 0.5, hy - 4, hx + 2, hy + 1.0, hx + 4, hy - 4, 'H');
-    fillTriangle(grid, hx + 4, hy - 4, hx + 6.5, hy + 0.8, hx + 7.5, hy - 3, 'D');
+    // ICHIGO: Sharp layered spiky bright tangerine-orange hair with angled forehead bangs & crisp side tufts (NO sunburst halo!)
+    fillEllipse(grid, hx, hy - 4.4, 8.0, 4.0, (x, y, nx, ny) => hairShade(nx, ny, 0.14));
+    fillTriangle(grid, hx - 6.8, hy - 5.0, hx - 9.5, hy - 8.0, hx - 2.5, hy - 7.2, 'H');
+    fillTriangle(grid, hx - 4.0, hy - 7.0, hx - 3.5, Math.max(4, hy - 10.8), hx + 0.5, hy - 7.5, 'H');
+    fillTriangle(grid, hx - 0.5, hy - 7.5, hx + 3.0, Math.max(4, hy - 10.5), hx + 6.0, hy - 6.2, 'L');
+    fillTriangle(grid, hx + 4.5, hy - 6.0, hx + 9.2, hy - 7.5, hx + 7.2, hy - 3.0, 'L');
+    // Crisp side tufts
+    fillTriangle(grid, hx - 8.0, hy - 3.0, hx - 8.8, hy + 2.2, hx - 5.2, hy - 0.5, 'M');
+    fillTriangle(grid, hx + 6.2, hy - 3.0, hx + 8.8, hy + 1.8, hx + 5.8, hy - 0.5, 'D');
+    // Distinct angled tangerine bangs falling across forehead
+    fillTriangle(grid, hx - 5.2, hy - 4.0, hx - 2.8, hy + 0.6, hx - 0.5, hy - 4.0, 'L');
+    fillTriangle(grid, hx - 0.5, hy - 4.0, hx + 2.0, hy + 1.0, hx + 4.2, hy - 4.0, 'H');
+    fillTriangle(grid, hx + 4.0, hy - 4.0, hx + 6.5, hy + 0.5, hx + 7.8, hy - 3.0, 'D');
   } else if (arch === 'sentinel') {
-    // ZORO: Authentic CLOSE-CROPPED JAGGED MOSS-GREEN HAIR (tight martial spiky silhouette, NOT pineapple stalks!)
-    fillEllipse(grid, hx, hy - 4.8, 8.2, 4.2, (x, y, nx, ny) => hairShade(nx, ny, 0.12));
-    // Compact sharp moss-green martial spikes hugging crown cleanly
-    fillTriangle(grid, hx - 7.5, hy - 4.5, hx - 10.5, hy - 7.5, hx - 4, hy - 7, 'L');
-    fillTriangle(grid, hx - 5.5, hy - 7, hx - 5, Math.max(4, hy - 10.5), hx - 1.5, hy - 7.8, 'H');
-    fillTriangle(grid, hx - 2.5, hy - 7.8, hx + 0.5, Math.max(4, hy - 11.2), hx + 3.5, hy - 7.5, 'H');
-    fillTriangle(grid, hx + 2.5, hy - 7.5, hx + 6.5, Math.max(4, hy - 10.2), hx + 7.5, hy - 5.5, 'L');
-    fillTriangle(grid, hx + 6, hy - 5.5, hx + 10.5, hy - 6.5, hx + 8, hy - 2.5, 'M');
-    // Sharp short bangs sweeping slightly right
-    fillTriangle(grid, hx - 7, hy - 3.5, hx - 4.5, hy - 0.5, hx - 2, hy - 3.8, 'M');
-    fillTriangle(grid, hx - 2, hy - 3.8, hx + 0.8, hy - 0.3, hx + 3, hy - 3.8, 'L');
-    fillTriangle(grid, hx + 3, hy - 3.8, hx + 6, hy - 0.5, hx + 7.5, hy - 3, 'D');
+    // ZORO: Crisp short-cropped spiky moss-green hair (natural forward-angled spiky crop, NOT a cactus bowl!)
+    fillEllipse(grid, hx, hy - 4.4, 8.0, 3.8, (x, y, nx, ny) => hairShade(nx, ny, 0.12));
+    // Low, tight layered spikes hugging the crown
+    fillTriangle(grid, hx - 7.2, hy - 4.0, hx - 9.0, hy - 6.5, hx - 3.5, hy - 6.8, 'L');
+    fillTriangle(grid, hx - 5.0, hy - 6.5, hx - 4.2, Math.max(5, hy - 9.2), hx - 1.0, hy - 7.2, 'H');
+    fillTriangle(grid, hx - 2.0, hy - 7.2, hx + 0.8, Math.max(5, hy - 9.5), hx + 3.8, hy - 6.8, 'H');
+    fillTriangle(grid, hx + 2.5, hy - 6.8, hx + 6.0, Math.max(5, hy - 8.8), hx + 7.2, hy - 4.8, 'L');
+    fillTriangle(grid, hx + 5.8, hy - 4.8, hx + 9.0, hy - 5.5, hx + 7.5, hy - 2.2, 'M');
+    // Short forward-angled bangs
+    fillTriangle(grid, hx - 6.8, hy - 3.5, hx - 4.5, hy - 0.8, hx - 2.2, hy - 3.8, 'M');
+    fillTriangle(grid, hx - 2.0, hy - 3.8, hx + 0.5, hy - 0.5, hx + 2.8, hy - 3.8, 'L');
+    fillTriangle(grid, hx + 2.8, hy - 3.8, hx + 5.5, hy - 0.8, hx + 7.2, hy - 3.0, 'D');
   } else if (arch === 'arctic') {
-    // GOJO: FLUFFY SWEPT-UPWARD SNOW-WHITE HAIR (full billowing layered white volume, NOT a rigid 4-tooth fork!)
-    fillEllipse(grid, hx, hy - 6.0, 8.8, 5.2, (x, y, nx, ny) => hairShade(nx, ny, 0.22));
-    // Lush layered fluffy upward snow-white spikes curving naturally outward
-    fillTriangle(grid, hx - 7.5, hy - 6, hx - 11.5, Math.max(4, hy - 11.5), hx - 3.5, hy - 8.5, 'L');
-    fillTriangle(grid, hx - 6, hy - 8, hx - 6.5, Math.max(2, hy - 14 + hairWave * 0.4), hx - 1, hy - 9, 'H');
-    fillTriangle(grid, hx - 2.5, hy - 8.5, hx + 0.5, Math.max(2, hy - 14.5 + hairWave * 0.3), hx + 4.5, hy - 8.5, 'H');
-    fillTriangle(grid, hx + 2.5, hy - 8.5, hx + 7.5, Math.max(3, hy - 13.5), hx + 7.5, hy - 6.5, 'L');
-    fillTriangle(grid, hx + 6, hy - 6.5, hx + 11.5, hy - 9, hx + 8, hy - 3.5, 'M');
-    if (isDone || isIssue) {
-      // Pushed-up black blindfold resting on forehead during celebration / flinch so Gojo never loses his signature blindfold!
-      fillRect(grid, hx - 7.2, hy - 5.2, hx + 7.2, hy - 3.2, 'Z');
-    }
-    // Soft white side wisps framing temples
-    fillTriangle(grid, hx - 8, hy - 3.5, hx - 8.2, hy + 1.5, hx - 5.5, hy - 1, 'M');
-    fillTriangle(grid, hx - 5, hy - 4.8, hx - 3, hy - 2.0, hx - 1, hy - 4.8, 'H');
-    fillTriangle(grid, hx + 1, hy - 4.8, hx + 3.5, hy - 2.0, hx + 6, hy - 4.8, 'L');
+    // GOJO: Sleek swept-up spiky snow-white hair rising naturally from top edge of the blindfold!
+    fillEllipse(grid, hx, hy - 5.6, 8.6, 4.8, (x, y, nx, ny) => hairShade(nx, ny, 0.22));
+    // Overlapping layered cool-white / ice-blue spikes (broad bases so zero fork gaps!)
+    fillTriangle(grid, hx - 8.0, hy - 3.2, hx - 9.8, Math.max(4, hy - 9.8), hx - 2.0, hy - 7.5, 'L');
+    fillTriangle(grid, hx - 6.2, hy - 6.0, hx - 4.5, Math.max(2, hy - 12.5), hx + 0.5, hy - 8.2, 'H');
+    fillTriangle(grid, hx - 2.5, hy - 7.2, hx + 0.5, Math.max(2, hy - 13.2), hx + 4.5, hy - 7.5, 'H');
+    fillTriangle(grid, hx + 1.5, hy - 7.2, hx + 5.8, Math.max(3, hy - 11.8), hx + 7.8, hy - 4.8, 'L');
+    fillTriangle(grid, hx + 5.0, hy - 5.0, hx + 9.4, hy - 7.5, hx + 7.8, hy - 2.5, 'M');
+    // Soft white temple wisps framing the sides of the blindfold
+    fillTriangle(grid, hx - 8.2, hy - 3.2, hx - 8.2, hy - 0.2, hx - 5.8, hy - 1.5, 'M');
+    fillTriangle(grid, hx + 6.0, hy - 3.2, hx + 8.2, hy - 0.2, hx + 6.2, hy - 1.5, 'D');
   } else if (arch === 'watcher') {
     // LEVI: ICONIC SLEEK JET-BLACK UNDERCUT (glossy center-parted curtain bangs + visibly tapered undercut temples!)
     fillEllipse(grid, hx, hy - 4.8, 8.4, 4.2, (x, y, nx, ny) => hairShade(nx, ny, 0.1));
@@ -1554,6 +1581,412 @@ function renderRetiredHero(grid, arch, frameIdx, lights, pal) {
 
   drawHeroHeadAndHair(grid, arch, 'retired', frameIdx, hx, hy, 0, 0, lights, pal);
   applySelectiveOutline(grid, arch === 'arctic');
+}
+
+/* ============================================================================
+   SIGNATURE SPECIAL POWERS (12 frames @ 12fps)
+   ============================================================================ */
+
+function drawSpecialBodyBase(grid, arch, cx, bodyY, gy, legSpread) {
+  // Draw hero legs & torso cleanly in action stance
+  if (arch === 'coordinator') {
+    fillCapsule(grid, cx - 2.6, bodyY + 6, cx - legSpread, gy - 4, 2.8, 2.5, (x, y, nx) =>
+      nx < -0.1 ? 'P' : nx > 0.35 ? 'q' : 'p',
+    );
+    fillCapsule(grid, cx + 2.6, bodyY + 6, cx + legSpread, gy - 4, 2.7, 2.4, (x, y, nx) => (nx < 0 ? 'p' : 'q'));
+    fillRect(grid, cx - legSpread - 2, gy - 4, cx - legSpread + 2, gy, (x, y) =>
+      y === gy ? 't' : x <= cx - legSpread ? 'T' : 't',
+    );
+    fillRect(grid, cx + legSpread - 2, gy - 4, cx + legSpread + 2.5, gy, (x, y) =>
+      y === gy ? 't' : x <= cx + legSpread ? 'T' : 't',
+    );
+    px(grid, cx - legSpread, gy - 3, 'Y');
+    px(grid, cx + legSpread, gy - 3, 'Y');
+    fillEllipse(grid, cx, bodyY, 6.2, 6.4, (x, y, nx, ny) => (ny > 0.5 ? 'V' : nx < -0.2 ? 'U' : 'u'));
+    fillTriangle(grid, cx - 3.6, bodyY - 5.5, cx + 3.6, bodyY - 5.5, cx + 0.5, bodyY - 0.5, (x) =>
+      x < cx ? 'C' : 'c',
+    );
+    fillRect(grid, cx - 5.5, bodyY + 2, cx + 5.5, bodyY + 4, (x, y) => (y === bodyY + 2 ? 'C' : 'c'));
+  } else if (arch === 'alpha') {
+    fillCapsule(grid, cx - 2.5, bodyY + 6, cx - legSpread, gy - 3, 2.5, 2.1, (x, y, nx) => (nx < 0 ? 'U' : 'u'));
+    fillCapsule(grid, cx + 2.5, bodyY + 6, cx + legSpread, gy - 3, 2.4, 2.0, (x, y, nx) => (nx < 0 ? 'u' : 'V'));
+    fillRect(grid, cx - legSpread - 2, gy - 3, cx - legSpread + 2, gy, (x, y) => (y < gy ? 'T' : 't'));
+    fillRect(grid, cx + legSpread - 2, gy - 3, cx + legSpread + 2.5, gy, (x, y) => (y < gy ? 'T' : 't'));
+    fillEllipse(grid, cx, bodyY, 6.0, 6.4, (x, y, nx, ny) =>
+      ny < -0.05 ? (nx < -0.15 ? 'P' : 'p') : ny > 0.55 ? 'V' : nx < -0.15 ? 'U' : 'u',
+    );
+    fillRect(grid, cx - 4.5, bodyY - 6, cx + 4.5, bodyY - 3.5, (x) => (x < cx ? 'P' : 'p'));
+    drawLine(grid, cx + 0.5, bodyY - 5.5, cx + 0.5, bodyY + 5, 'Y');
+  } else if (arch === 'tracker') {
+    fillCapsule(grid, cx - 2.5, bodyY + 5, cx - legSpread + 0.3, gy - 6, 2.6, 2.5, (x, y, nx) => (nx < 0 ? 'P' : 'p'));
+    fillCapsule(grid, cx + 2.5, bodyY + 5, cx + legSpread - 0.3, gy - 6, 2.5, 2.4, (x, y, nx) => (nx < 0 ? 'p' : 'q'));
+    fillRect(grid, cx - legSpread - 2, gy - 6, cx - legSpread + 2, gy - 5, 'W');
+    fillRect(grid, cx + legSpread - 2, gy - 6, cx + legSpread + 2, gy - 5, 'W');
+    fillRect(grid, cx - legSpread - 1, gy - 4, cx - legSpread + 1, gy - 2, 'S');
+    fillRect(grid, cx + legSpread - 1, gy - 4, cx + legSpread + 1, gy - 2, 's');
+    fillRect(grid, cx - legSpread - 2, gy - 1, cx - legSpread + 2, gy, 'T');
+    fillRect(grid, cx + legSpread - 2, gy - 1, cx + legSpread + 2.5, gy, 'T');
+    fillEllipse(grid, cx, bodyY - 0.5, 5.2, 6.0, (x, y, nx) => (nx < -0.15 ? 'S' : 's'));
+    px(grid, cx - 1, bodyY - 3, 'd');
+    px(grid, cx + 1, bodyY - 3, 'd');
+    px(grid, cx, bodyY - 2, 'd');
+    px(grid, cx - 1, bodyY - 1, 'd');
+    px(grid, cx + 1, bodyY - 1, 'd');
+    fillRect(grid, cx - 6, bodyY - 5, cx - 2.2, bodyY + 2.5, 'U');
+    fillRect(grid, cx + 2.2, bodyY - 5, cx + 6, bodyY + 2.5, 'u');
+    fillRect(grid, cx - 5.2, bodyY + 2.5, cx + 5.2, bodyY + 4.5, 'C');
+  } else if (arch === 'hunter') {
+    fillTriangle(grid, cx - 5, bodyY + 4, cx - legSpread - 3.5, gy - 2, cx - 0.5, gy - 2, 'U');
+    fillTriangle(grid, cx + 5, bodyY + 4, cx + 0.5, gy - 2, cx + legSpread + 3.5, gy - 2, 'u');
+    fillRect(grid, cx - legSpread - 2, gy - 2, cx - legSpread + 2, gy, (x, y) => (y === gy ? 'Z' : 'C'));
+    fillRect(grid, cx + legSpread - 2, gy - 2, cx + legSpread + 2.5, gy, (x, y) => (y === gy ? 'Z' : 'C'));
+    fillEllipse(grid, cx, bodyY, 6.0, 6.4, (x, y, nx, ny) => (ny > 0.5 ? 'V' : nx < -0.2 ? 'U' : 'u'));
+    drawLine(grid, cx - 3.5, bodyY - 5.5, cx + 0.5, bodyY - 0.5, 'C');
+    drawLine(grid, cx + 3.5, bodyY - 5.5, cx + 0.5, bodyY - 0.5, 'C');
+    drawLine(grid, cx - 4.5, bodyY - 5, cx + 4.5, bodyY + 3, 'C');
+    fillRect(grid, cx - 5.5, bodyY + 2.5, cx + 5.5, bodyY + 4.5, 'C');
+  } else if (arch === 'sentinel') {
+    fillCapsule(grid, cx - 2.6, bodyY + 6, cx - legSpread, gy - 4, 2.6, 2.3, 'P');
+    fillCapsule(grid, cx + 2.6, bodyY + 6, cx + legSpread, gy - 4, 2.5, 2.2, 'p');
+    fillRect(grid, cx - legSpread - 2, gy - 4, cx - legSpread + 2, gy, 'T');
+    fillRect(grid, cx + legSpread - 2, gy - 4, cx + legSpread + 2.5, gy, 'T');
+    fillEllipse(grid, cx, bodyY, 6.2, 6.4, (x, y, nx) => (nx < -0.2 ? 'U' : 'u'));
+    drawLine(grid, cx - 3.8, bodyY - 5.5, cx + 0.5, bodyY - 0.5, 'D');
+    drawLine(grid, cx + 3.8, bodyY - 5.5, cx + 0.5, bodyY - 0.5, 'D');
+    fillRect(grid, cx - 6, bodyY + 0.5, cx + 6, bodyY + 5.5, (x, y) => (Math.round(y) % 2 === 0 ? 'C' : 'c'));
+  } else if (arch === 'arctic') {
+    fillCapsule(grid, cx - 2.3, bodyY + 6, cx - legSpread + 0.5, gy - 3, 2.3, 1.9, 'U');
+    fillCapsule(grid, cx + 2.3, bodyY + 6, cx + legSpread - 0.5, gy - 3, 2.2, 1.8, 'P');
+    fillRect(grid, cx - legSpread - 1, gy - 2, cx - legSpread + 2.5, gy, 'T');
+    fillRect(grid, cx + legSpread - 2, gy - 2, cx + legSpread + 2.5, gy, 'T');
+    fillEllipse(grid, cx, bodyY, 5.6, 6.5, (x, y, nx, ny) => (ny > 0.55 ? 'V' : nx < -0.15 ? 'U' : 'u'));
+    fillRect(grid, cx - 4.2, bodyY - 7, cx + 4.2, bodyY - 3, 'U');
+    px(grid, cx + 2, bodyY - 5, 'Y');
+    px(grid, cx + 2, bodyY - 2, 'Y');
+  } else if (arch === 'watcher') {
+    fillCapsule(grid, cx - 2.4, bodyY + 6, cx - legSpread + 0.2, gy - 5, 2.3, 2.1, 'P');
+    fillCapsule(grid, cx + 2.4, bodyY + 6, cx + legSpread - 0.2, gy - 5, 2.2, 2.0, 'p');
+    fillRect(grid, cx - legSpread - 2, gy - 5, cx - legSpread + 2, gy, 'T');
+    fillRect(grid, cx + legSpread - 2, gy - 5, cx + legSpread + 2.5, gy, 'T');
+    fillEllipse(grid, cx, bodyY, 5.6, 6.2, (x, y, nx, ny) => (ny > 0.3 ? 'P' : nx < -0.15 ? 'U' : 'u'));
+    fillRect(grid, cx - 6.8, bodyY - 5.5, cx - 3.2, bodyY - 0.5, 'C');
+    fillRect(grid, cx + 3.2, bodyY - 5.5, cx + 6.8, bodyY - 0.5, 'c');
+    fillTriangle(grid, cx - 2.4, bodyY - 5.8, cx + 2.4, bodyY - 5.8, cx + 0.4, bodyY - 0.5, 'Y');
+    fillRect(grid, cx - 5.5, bodyY + 2.5, cx + 5.5, bodyY + 4.0, 'T');
+  }
+}
+
+function renderSpecialFrame(arch, frameIdx) {
+  const grid = createGrid();
+  const pal = buildPaletteMap(arch, 'working');
+  const lights = [];
+  const postFx = [];
+
+  const gy = 44;
+  let cx = 20;
+  let bobY = 0;
+  let legSpread = 4.5;
+
+  if (arch === 'arctic') {
+    cx = 22;
+    bobY = frameIdx >= 5 && frameIdx <= 7 ? -1 : 0;
+  } else if (arch === 'hunter') {
+    cx = frameIdx >= 4 ? 19 : 21;
+    bobY = frameIdx <= 3 ? -1 : frameIdx === 4 || frameIdx === 5 ? 1 : 0;
+  } else if (arch === 'coordinator') {
+    cx = frameIdx <= 4 ? 16 : 18;
+    bobY = frameIdx >= 5 ? 1 : 0;
+  } else if (arch === 'alpha') {
+    cx = frameIdx <= 4 ? 18 : 22;
+    bobY = frameIdx >= 5 && frameIdx <= 7 ? -1 : 0;
+  } else if (arch === 'sentinel') {
+    cx = 24;
+    bobY = frameIdx >= 4 ? -2 : 0;
+  } else if (arch === 'tracker') {
+    cx = frameIdx <= 3 ? 17 : 21;
+    bobY = frameIdx <= 3 ? 2 : -1;
+  } else if (arch === 'watcher') {
+    cx = 24;
+    const leap = frameIdx >= 3 && frameIdx <= 9 ? -Math.round(Math.sin(((frameIdx - 3) / 6) * Math.PI) * 5) : 0;
+    bobY = leap;
+  }
+
+  const bodyY = gy - 14 + bobY;
+  const hx = cx + 0.5;
+  const hy = bodyY - 12.5;
+
+  if (arch === 'watcher' || arch === 'alpha') {
+    drawBackProps(grid, arch, 'working', frameIdx % 8, cx, bodyY, hx, hy, gy, Math.sin(frameIdx * 0.9), Math.cos(frameIdx * 0.9), lights, pal);
+  }
+
+  drawSpecialBodyBase(grid, arch, cx, bodyY, gy, legSpread);
+
+  // Bespoke arm poses + postFx power choreography per hero!
+  if (arch === 'arctic') {
+    // GOJO — "Hollow Purple" (12 frames): Crimson Red (left) + Azure Blue (right) converge -> Hollow Purple sphere + shockwave!
+    if (frameIdx <= 4) {
+      const t = frameIdx / 4;
+      const spread = Math.round((1 - t) * 9 + 2);
+      fillCapsule(grid, cx - 5, bodyY - 2, cx - 6 - spread * 0.5, bodyY - 5, 1.5, 1.3, 'U');
+      fillEllipse(grid, cx - 6 - spread * 0.5, bodyY - 5.5, 1.4, 1.4, 'S');
+      fillCapsule(grid, cx + 5, bodyY - 2, cx + 6 + spread * 0.5, bodyY - 5, 1.5, 1.3, 'u');
+      fillEllipse(grid, cx + 6 + spread * 0.5, bodyY - 5.5, 1.4, 1.4, 'S');
+
+      const rx = cx - spread - 3;
+      const bx = cx + spread + 4;
+      const oy = bodyY - 7;
+      postFx.push((p) => {
+        p.disc(rx, oy, 3.2, hex('#ef4444'), (d) => 1 - d * 0.5);
+        p.px(rx, oy, hex('#ffffff'));
+        p.disc(bx, oy, 3.2, hex('#38bdf8'), (d) => 1 - d * 0.5);
+        p.px(bx, oy, hex('#ffffff'));
+        p.glow(rx, oy, 5.5, hex('#ef4444'), 0.35);
+        p.glow(bx, oy, 5.5, hex('#38bdf8'), 0.35);
+      });
+    } else {
+      // Thrust forward & Hollow Purple explosion!
+      fillCapsule(grid, cx - 5, bodyY - 2, cx + 3, bodyY - 3, 1.5, 1.3, 'U');
+      fillCapsule(grid, cx + 5, bodyY - 2, cx + 10, bodyY - 4, 1.5, 1.3, 'u');
+      fillEllipse(grid, cx + 10.5, bodyY - 4.5, 1.5, 1.5, 'S');
+      const k = (frameIdx - 5) / 6;
+      const px0 = cx + 14;
+      const py0 = bodyY - 5;
+      const rad = frameIdx === 5 ? 7.0 : 6.2 + Math.sin(k * Math.PI) * 2.2;
+      postFx.push((p) => {
+        p.disc(px0, py0, rad + 3.0, hex('#7e22ce'), (d) => (1 - d) * 0.7);
+        p.disc(px0, py0, rad, hex('#a855f7'), (d) => 1 - d * 0.25);
+        p.disc(px0, py0, rad * 0.55, hex('#f5d0fe'), 0.98);
+        p.px(px0, py0, hex('#ffffff'));
+        // Crisp shockwave ring + crackling violet-white lightning arcs
+        const ringR = rad + 2.5 + k * 4.5;
+        for (let a = 0; a < 16; a += 1) {
+          const ang = (a / 16) * Math.PI * 2 + frameIdx * 0.6;
+          p.px(Math.round(px0 + Math.cos(ang) * ringR), Math.round(py0 + Math.sin(ang) * ringR), a % 2 === 0 ? hex('#ffffff') : hex('#e879f9'));
+        }
+        p.glow(px0, py0, rad + 7, hex('#a855f7'), 0.6);
+      });
+    }
+  } else if (arch === 'hunter') {
+    // ICHIGO — "Getsuga Tenshou" (12 frames): Raises Zangetsu overhead clearly (0-3) -> slashes down releasing crescent wave (4-11)!
+    if (frameIdx <= 3) {
+      // Raised Zangetsu cleanly out to upper-left/overhead
+      fillCapsule(grid, cx - 4, bodyY - 2, cx - 8, bodyY - 9, 1.7, 1.5, 'U');
+      fillEllipse(grid, cx - 8, bodyY - 10, 1.6, 1.6, 'S');
+      fillTriangle(grid, cx - 8, bodyY - 10, cx - 17, hy - 10, cx - 14, hy - 14, 'U');
+      fillTriangle(grid, cx - 8, bodyY - 10, cx - 14, hy - 14, cx - 6, hy - 12, 'u');
+      drawLine(grid, cx - 8, bodyY - 10, cx - 17, hy - 10, 'K');
+      postFx.push((p) => {
+        p.glow(cx - 11, hy - 10, 7, hex('#38bdf8'), 0.28 + frameIdx * 0.09);
+        p.px(cx - 14 + frameIdx, hy - 13, hex('#ef4444'));
+        p.px(cx - 11, hy - 14 + frameIdx, hex('#38bdf8'));
+      });
+    } else {
+      // Slash forward & massive blazing Getsuga Tenshou crescent wave!
+      fillCapsule(grid, cx + 4, bodyY - 1, cx + 10, bodyY + 3, 1.7, 1.4, 'U');
+      fillEllipse(grid, cx + 10.5, bodyY + 3.5, 1.5, 1.5, 'S');
+      drawLine(grid, cx + 10, bodyY + 3, cx + 17, bodyY + 8, 'K');
+      const k = (frameIdx - 4) / 7;
+      const wx = cx + 12 + k * 14;
+      const wy = bodyY - 2;
+      postFx.push((p) => {
+        for (let dy = -15; dy <= 15; dy += 1) {
+          const curve = -Math.pow(dy / 15, 2) * 6;
+          const xBase = Math.round(wx + curve);
+          const yPos = Math.round(wy + dy);
+          p.px(xBase - 3, yPos, hex('#1e1b4b'));
+          p.px(xBase - 2, yPos, Math.abs(dy) % 2 === 0 ? hex('#ef4444') : hex('#0284c7'));
+          p.px(xBase - 1, yPos, hex('#38bdf8'));
+          p.px(xBase, yPos, hex('#7dd3fc'));
+          if (Math.abs(dy) < 11) p.px(xBase + 1, yPos, hex('#ffffff'));
+        }
+        p.glow(wx, wy, 11, hex('#38bdf8'), 0.52);
+        p.px(wx - 4, wy - 10, hex('#ef4444'));
+        p.px(wx - 5, wy + 9, hex('#38bdf8'));
+      });
+    }
+  } else if (arch === 'coordinator') {
+    // GOKU — "Kamehameha" (12 frames): Cupped hands at hip charging cyan Ki orb (0-4) -> blazing beam (5-11)!
+    if (frameIdx <= 4) {
+      fillCapsule(grid, cx - 4, bodyY - 1, cx - 7, bodyY + 2, 1.6, 1.4, 'S');
+      fillCapsule(grid, cx + 4, bodyY - 1, cx - 4, bodyY + 3, 1.6, 1.4, 'S');
+      fillEllipse(grid, cx - 6, bodyY + 2.5, 1.7, 1.7, 'S');
+      const r = 2.2 + (frameIdx / 4) * 2.6;
+      postFx.push((p) => {
+        p.disc(cx - 6, bodyY + 2, r + 1.5, hex('#0284c7'), 0.75);
+        p.disc(cx - 6, bodyY + 2, r * 0.7, hex('#ffffff'), 1.0);
+        p.glow(cx - 6, bodyY + 2, r + 4, hex('#38bdf8'), 0.48);
+        p.px(cx - 10, bodyY - 6 - frameIdx, hex('#fde047'));
+        p.px(cx + 8, bodyY - 4 - frameIdx, hex('#fde047'));
+      });
+    } else {
+      fillCapsule(grid, cx - 4, bodyY - 2, cx + 8, bodyY - 1, 1.6, 1.4, 'S');
+      fillCapsule(grid, cx + 4, bodyY - 2, cx + 9, bodyY + 1, 1.6, 1.4, 'S');
+      fillEllipse(grid, cx + 9.5, bodyY, 1.8, 1.8, 'S');
+      const k = (frameIdx - 5) / 6;
+      const bx = cx + 11;
+      const by = bodyY;
+      const beamLen = Math.min(20, 9 + k * 13);
+      postFx.push((p) => {
+        for (let dy = -7; dy <= 7; dy += 1) {
+          if (Math.abs(dy) >= 4) p.px(bx + 1, by + dy, hex('#38bdf8'));
+          if (Math.abs(dy) >= 5) p.px(bx + 6, by + dy, hex('#7dd3fc'));
+        }
+        for (let dx = 0; dx <= beamLen; dx += 1) {
+          const halfH = dx > beamLen - 3 ? 5.5 : 3.8;
+          for (let dy = -Math.ceil(halfH); dy <= Math.ceil(halfH); dy += 1) {
+            const ady = Math.abs(dy);
+            if (ady <= 1.3) p.px(bx + dx, by + dy, hex('#ffffff'));
+            else if (ady <= 2.8) p.px(bx + dx, by + dy, hex('#7dd3fc'));
+            else p.px(bx + dx, by + dy, hex('#0284c7'));
+          }
+        }
+        p.glow(bx + beamLen * 0.5, by, 11, hex('#38bdf8'), 0.56);
+      });
+    }
+  } else if (arch === 'alpha') {
+    // NARUTO — "Rasengan" (12 frames): Spiraling cyan sphere -> lunges forward into swirling wind vortex!
+    fillCapsule(grid, cx - 5, bodyY - 2, cx - 8, bodyY + 2, 1.7, 1.4, 'P');
+    fillCapsule(grid, cx + 5, bodyY - 1, cx + 11, bodyY, 1.7, 1.4, 'U');
+    fillEllipse(grid, cx + 11.5, bodyY, 1.6, 1.6, 'S');
+    const rx = cx + 14;
+    const ry = bodyY - 1;
+    const k = frameIdx / 11;
+    const rad = frameIdx <= 4 ? 2.5 + k * 3 : 5.2 + Math.sin((frameIdx - 4) * 0.8) * 1.8;
+    postFx.push((p) => {
+      p.disc(rx, ry, rad + 1.8, hex('#0ea5e9'), (d) => 0.9 - d * 0.4);
+      p.disc(rx, ry, rad * 0.55, hex('#ffffff'), 1.0);
+      // Swirling wind-vortex arcs around Rasengan
+      for (let a = 0; a < 3; a += 1) {
+        const baseA = (a / 3) * Math.PI * 2 + frameIdx * 0.9;
+        for (let s = 0; s < 4; s += 1) {
+          const ang = baseA + s * 0.25;
+          const rr = rad + 1.5 + (frameIdx >= 5 ? 2.0 : 0);
+          p.px(Math.round(rx + Math.cos(ang) * rr), Math.round(ry + Math.sin(ang) * rr), s === 0 ? hex('#ffffff') : hex('#7dd3fc'));
+        }
+      }
+      p.glow(rx, ry, rad + 5, hex('#38bdf8'), 0.54);
+    });
+  } else if (arch === 'sentinel') {
+    // ZORO — "Santoryu Tatsumaki" (12 frames): Crosses twin blades + mouth blade (0-3) -> emerald dragon whirlwind arcs (4-11)!
+    if (frameIdx <= 3) {
+      fillCapsule(grid, cx - 5, bodyY - 1, cx - 9, bodyY - 2, 1.6, 1.4, 'U');
+      fillCapsule(grid, cx + 5, bodyY - 1, cx + 9, bodyY - 2, 1.6, 1.4, 'u');
+      postFx.push((p) => {
+        // Draw crossed twin katana blades cleanly in front of chest + mouth blade!
+        for (let i = -7; i <= 7; i += 1) {
+          p.px(cx + i, bodyY - 3 - Math.round(i * 0.7), hex('#f8fafc'));
+          p.px(cx + i, bodyY - 3 + Math.round(i * 0.7), hex('#f8fafc'));
+        }
+        for (let i = 2; i <= 11; i += 1) {
+          p.px(cx + i, hy + 3, hex('#f8fafc'));
+        }
+        p.glow(cx, bodyY - 3, 6, hex('#10b981'), 0.28 + frameIdx * 0.08);
+      });
+    } else {
+      fillCapsule(grid, cx - 5, bodyY - 2, cx - 10, bodyY, 1.6, 1.4, 'U');
+      fillCapsule(grid, cx + 5, bodyY - 2, cx + 10, bodyY, 1.6, 1.4, 'u');
+      const rot = frameIdx * 1.1;
+      postFx.push((p) => {
+        // Bold sweeping emerald-green & white-green crescent whirlwind arcs!
+        for (let ring = 0; ring < 4; ring += 1) {
+          const ry = gy - 4 - ring * 8;
+          const rx = 10 + ring * 2.5;
+          const baseA = rot + ring * 1.4;
+          for (let s = 0; s < 10; s += 1) {
+            const ang = baseA + s * 0.24;
+            const px0 = Math.round(cx + Math.cos(ang) * rx);
+            const py0 = Math.round(ry + Math.sin(ang) * 3.2);
+            const col = s < 3 ? hex('#ffffff') : s < 7 ? hex('#4ade80') : hex('#10b981');
+            p.px(px0, py0, col);
+            p.px(px0, py0 - 1, col);
+          }
+        }
+        p.glow(cx, bodyY - 4, 13, hex('#10b981'), 0.5);
+      });
+    }
+  } else if (arch === 'tracker') {
+    // LUFFY — "Gear 2 Red Hawk" (12 frames): Crouches with Gear 2 steam (0-3) -> flaming crimson-gold punch (4-11)!
+    if (frameIdx <= 3) {
+      fillCapsule(grid, cx - 5, bodyY - 1, cx - 9, bodyY + 2, 1.6, 1.4, 'S');
+      fillCapsule(grid, cx + 5, bodyY - 1, cx - 2, bodyY + 1, 1.6, 1.4, 'S');
+      postFx.push((p) => {
+        p.disc(cx - 5, bodyY - 6 - frameIdx, 2.5, hex('#fbcfe8'), 0.6);
+        p.disc(cx + 5, bodyY - 5 - frameIdx, 2.5, hex('#ffffff'), 0.55);
+        p.glow(cx - 2, bodyY + 1, 4, hex('#ef4444'), 0.38);
+      });
+    } else {
+      fillCapsule(grid, cx - 5, bodyY - 1, cx - 8, bodyY + 2, 1.6, 1.4, 'S');
+      fillCapsule(grid, cx + 5, bodyY - 2, cx + 15, bodyY - 2, 1.6, 1.5, 'S');
+      fillEllipse(grid, cx + 16, bodyY - 2, 2.2, 2.0, 'S');
+      const fx0 = cx + 17;
+      const fy0 = bodyY - 2;
+      postFx.push((p) => {
+        // Trailing crimson-orange flame wake along arm + blazing impact burst!
+        for (let dx = -10; dx <= 0; dx += 1) {
+          const jitter = ((dx + frameIdx) % 2 === 0 ? -1 : 1) * 2;
+          p.px(fx0 + dx, fy0 + jitter, hex('#ef4444'));
+          p.px(fx0 + dx, fy0 - jitter, hex('#f97316'));
+        }
+        p.disc(fx0, fy0, 5.5, hex('#ef4444'), (d) => 1 - d * 0.35);
+        p.disc(fx0, fy0, 3.2, hex('#fde047'), 0.98);
+        p.px(fx0 + 4, fy0, hex('#ffffff'));
+        p.px(fx0 + 2, fy0 - 4, hex('#ffffff'));
+        p.px(fx0 + 2, fy0 + 4, hex('#ffffff'));
+        p.glow(fx0, fy0, 9, hex('#ef4444'), 0.6);
+      });
+    }
+  } else if (arch === 'watcher') {
+    // LEVI — "ODM Spin Slash" (12 frames): Coils with ODM gas (0-2) -> blistering 360° silver-cyan blade slash arcs (3-11)!
+    fillCapsule(grid, cx - 5, bodyY - 1, cx - 9, bodyY + 1, 1.5, 1.3, 'C');
+    fillCapsule(grid, cx + 5, bodyY - 1, cx + 9, bodyY + 1, 1.5, 1.3, 'c');
+    if (frameIdx <= 2) {
+      postFx.push((p) => {
+        p.disc(cx - 7, bodyY + 4, 2.5 + frameIdx * 0.6, hex('#e2e8f0'), 0.65);
+        p.disc(cx + 7, bodyY + 4, 2.5 + frameIdx * 0.6, hex('#e2e8f0'), 0.65);
+      });
+    } else {
+      const rot = frameIdx * 1.4;
+      postFx.push((p) => {
+        // 3 sweeping circular blade slash arcs around Levi!
+        for (let arc = 0; arc < 3; arc += 1) {
+          const baseA = rot + (arc / 3) * Math.PI * 2;
+          const r = 13 + (arc % 2) * 2;
+          for (let s = 0; s < 11; s += 1) {
+            const ang = baseA + s * 0.16;
+            const sx = Math.round(cx + Math.cos(ang) * r);
+            const sy = Math.round(bodyY - 2 + Math.sin(ang) * (r * 0.55));
+            const col = s < 4 ? hex('#ffffff') : s < 8 ? hex('#38bdf8') : hex('#22c55e');
+            p.px(sx, sy, col);
+            p.px(sx, sy + 1, col);
+          }
+        }
+        p.glow(cx, bodyY - 2, 12, hex('#22c55e'), 0.45);
+      });
+    }
+  }
+
+  drawHeroHeadAndHair(grid, arch, 'working', 0, hx, hy, 0, 0, lights, pal);
+  applySelectiveOutline(grid, arch === 'arctic');
+
+  const frame = createFrame(W, H);
+  clearFrame(frame);
+  const p = painterFor(frame);
+
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const ch = grid[y][x];
+      if (!ch) continue;
+      const col = pal[ch];
+      if (col !== undefined) p.px(x, y, col);
+    }
+  }
+
+  for (const fn of postFx) fn(p);
+  for (const [lx, ly, lr, lcol, lk] of lights) {
+    p.glow(lx, ly, lr, lcol, Math.min(0.32, lk));
+  }
+
+  return composite(frame, new Uint8ClampedArray(W * H * 4), null);
 }
 
 /* ============================================================================
@@ -1790,8 +2223,59 @@ function buildScalePreview(renderedMap) {
   return encodePNG(sheetW, sheetH, out);
 }
 
+function buildPowersPreviewSheet(specialMap) {
+  const keyFrames = [0, 2, 4, 6, 8, 10];
+  const cols = keyFrames.length;
+  const rows = ARCHETYPES.length;
+  const zoom = 3;
+  const pad = 6;
+  const cellW = W * zoom + pad * 2;
+  const cellH = H * zoom + pad * 2;
+  const sheetW = cols * cellW;
+  const sheetH = rows * cellH;
+  const out = new Uint8ClampedArray(sheetW * sheetH * 4);
+
+  for (let i = 0; i < sheetW * sheetH; i += 1) {
+    const o = i * 4;
+    out[o] = 11;
+    out[o + 1] = 15;
+    out[o + 2] = 24;
+    out[o + 3] = 255;
+  }
+
+  const blit = (src, col, row) => {
+    const bx = col * cellW + pad;
+    const by = row * cellH + pad;
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const si = (y * W + x) * 4;
+        const a = src[si + 3] / 255;
+        if (a <= 0) continue;
+        for (let zy = 0; zy < zoom; zy += 1) {
+          for (let zx = 0; zx < zoom; zx += 1) {
+            const di = ((by + y * zoom + zy) * sheetW + (bx + x * zoom + zx)) * 4;
+            out[di] = Math.round(src[si] * a + out[di] * (1 - a));
+            out[di + 1] = Math.round(src[si + 1] * a + out[di + 1] * (1 - a));
+            out[di + 2] = Math.round(src[si + 2] * a + out[di + 2] * (1 - a));
+            out[di + 3] = 255;
+          }
+        }
+      }
+    }
+  };
+
+  ARCHETYPES.forEach((arch, rIdx) => {
+    const frames = specialMap[arch];
+    keyFrames.forEach((fIdx, cIdx) => {
+      blit(frames[fIdx], cIdx, rIdx);
+    });
+  });
+
+  return encodePNG(sheetW, sheetH, out);
+}
+
 /* ============================================================================
-   BAKE ALL 42 STRIPS + character-pack.json + preview.png + QA SHEETS
+   BAKE ALL 42 BASE STRIPS + 7 SPECIAL STRIPS + character-pack.json + preview.png + QA SHEETS
    ============================================================================ */
 
 fs.mkdirSync(SPRITES_DIR, { recursive: true });
@@ -1799,6 +2283,7 @@ fs.mkdirSync(path.dirname(PREVIEW_DARK), { recursive: true });
 
 const spritesManifest = {};
 const renderedMap = {};
+const specialMap = {};
 let totalBytes = 0;
 
 for (const arch of ARCHETYPES) {
@@ -1815,13 +2300,26 @@ for (const arch of ARCHETYPES) {
     totalBytes += png.length;
     spritesManifest[arch][state] = `sprites/${filename}`;
   }
+
+  const spFrames = [];
+  for (let f = 0; f < SPECIAL_FRAMES; f += 1) {
+    spFrames.push(renderSpecialFrame(arch, f));
+  }
+  specialMap[arch] = spFrames;
+  const spPng = packHorizontalStrip(spFrames, W, H);
+  const spFilename = `${arch}-special.png`;
+  fs.writeFileSync(path.join(SPRITES_DIR, spFilename), spPng);
+  totalBytes += spPng.length;
+  spritesManifest[arch].special = `sprites/${spFilename}`;
 }
+
+const auraResult = bakePackAuras('anime-legends', PACK_DIR);
 
 const packManifest = {
   schemaVersion: 1,
   id: 'anime-legends',
   name: 'Anime Legends',
-  version: '1.0.0',
+  version: '1.2.0',
   description: '7 iconic shonen anime heroes sculpted in 48x48 animated PixelFX.',
   author: 'Kite Studio',
   minKiteVersion: '0.1.128',
@@ -1831,8 +2329,15 @@ const packManifest = {
   frameHeight: H,
   frames: FRAMES,
   fps: FPS,
+  specialFrames: SPECIAL_FRAMES,
+  specialFps: SPECIAL_FPS,
+  auraWidth: auraResult.auraWidth,
+  auraHeight: auraResult.auraHeight,
+  auraFrames: auraResult.auraFrames,
+  auraFps: auraResult.auraFps,
   archetypes: ARCHETYPE_META,
   sprites: spritesManifest,
+  auras: auraResult.auras,
   preview: {
     previewImage: 'preview.png',
     swatches: ['#f59e0b', '#ef4444', '#38bdf8', '#10b981'],
@@ -1846,11 +2351,11 @@ fs.writeFileSync(BANNER_PREVIEW, bannerPng);
 
 fs.writeFileSync(PREVIEW_DARK, buildPreviewSheet(renderedMap, [11, 15, 24]));
 fs.writeFileSync(PREVIEW_LIGHT, buildPreviewSheet(renderedMap, [238, 242, 247]));
-fs.writeFileSync(PREVIEW_SIZES, buildScalePreview(renderedMap));
+fs.writeFileSync(PREVIEW_POWERS, buildPowersPreviewSheet(specialMap));
 
 console.log(
-  `Baked Anime Legends (${ARCHETYPES.length * STATES.length} strips, ${W}x${H} @ ${FRAMES}f/${FPS}fps): ${(totalBytes / 1024).toFixed(1)} KB sprites + ${(bannerPng.length / 1024).toFixed(1)} KB banner.`,
+  `Baked Anime Legends (${ARCHETYPES.length * STATES.length} base strips + ${ARCHETYPES.length} special strips + ${auraResult.fileCount} aura strips): ${(totalBytes / 1024).toFixed(1)} KB sprites + ${(auraResult.totalBytes / 1024).toFixed(1)} KB auras + ${(bannerPng.length / 1024).toFixed(1)} KB banner.`,
 );
 console.log(`Manifest -> ${MANIFEST_JSON}`);
 console.log(`Banner   -> ${BANNER_PREVIEW}`);
-console.log(`QA       -> ${PREVIEW_DARK}, ${PREVIEW_LIGHT}, ${PREVIEW_SIZES}`);
+console.log(`QA       -> ${PREVIEW_DARK}, ${PREVIEW_LIGHT}, ${PREVIEW_POWERS}`);

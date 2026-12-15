@@ -5,10 +5,12 @@ import {
   readInstalledCharacterPack,
   resolveCharacterPackSpriteUrl,
   type CharacterArchetypeMetaDto,
+  type CharacterAuraPhase,
   type InstalledCharacterPackDto,
   type KiteCharacterPackManifestDto,
 } from '../ipc/characterPackCatalog';
 import type {
+  KiteCharacterPowerEntry,
   KiteCharacterStripEntry,
   KiteCharacterV2Archetype,
   KiteCharacterV2State,
@@ -25,10 +27,24 @@ import {
   type PackPixelPreset,
 } from './packPixelPack';
 
+export interface KiteCharacterAuraEntry {
+  backSrc: string | null;
+  frontSrc: string | null;
+  width: number;
+  height: number;
+  frames: number;
+  fps: number;
+  durationMs: number;
+  accent: string | null;
+  phase: CharacterAuraPhase;
+}
+
 export interface InstalledCharacterPackRuntime {
   dto: InstalledCharacterPackDto;
   manifest: KiteCharacterPackManifestDto;
   entries: Record<KiteCharacterV2Archetype, Record<KiteCharacterV2State, KiteCharacterStripEntry>>;
+  specials: Partial<Record<KiteCharacterV2Archetype, KiteCharacterPowerEntry>>;
+  auras: Partial<Record<KiteCharacterV2Archetype, Partial<Record<CharacterAuraPhase, KiteCharacterAuraEntry>>>>;
 }
 
 export interface AvailableCharacterPresetItem {
@@ -58,17 +74,52 @@ const STATES: readonly KiteCharacterV2State[] = [
   'retired',
 ];
 
+const AURA_PHASES: readonly CharacterAuraPhase[] = [
+  'idle',
+  'active',
+  'surge',
+  'alert',
+];
+
 export const BUILT_IN_CANINE_ARCHETYPE_META: Record<
   PackPixelArchetype,
   CharacterArchetypeMetaDto
 > = {
-  coordinator: { label: 'Argos Lead', subtitle: 'Obsidian & Gold · Guardian' },
-  alpha: { label: 'Timber Wolf', subtitle: 'Silver-Cream · Amber Gaze' },
-  tracker: { label: 'Sighthound', subtitle: 'Aerodynamic Silver · Cyan Optics' },
-  hunter: { label: 'Doberman', subtitle: 'Jet-Black & Rust · Violet Focus' },
-  sentinel: { label: 'Belgian Shepherd', subtitle: 'Sable & Charcoal · Emerald Guard' },
-  arctic: { label: 'Arctic Wolf', subtitle: 'Glacier White · Frost Blue' },
-  watcher: { label: 'Nocturnal Wolf', subtitle: 'Moonlit Indigo · Vigilant' },
+  coordinator: {
+    label: 'Argos Lead',
+    subtitle: 'Obsidian & Gold · Guardian',
+    power: { name: 'Cobalt Howl', accent: '#38bdf8' },
+  },
+  alpha: {
+    label: 'Timber Wolf',
+    subtitle: 'Silver-Cream · Amber Gaze',
+    power: { name: 'Lunar Surge', accent: '#f59e0b' },
+  },
+  tracker: {
+    label: 'Sighthound',
+    subtitle: 'Aerodynamic Silver · Cyan Optics',
+    power: { name: 'Sonic Dash', accent: '#22d3ee' },
+  },
+  hunter: {
+    label: 'Doberman',
+    subtitle: 'Jet-Black & Rust · Violet Focus',
+    power: { name: 'Shadow Fang', accent: '#a855f7' },
+  },
+  sentinel: {
+    label: 'Belgian Shepherd',
+    subtitle: 'Sable & Charcoal · Emerald Guard',
+    power: { name: 'Aegis Roar', accent: '#10b981' },
+  },
+  arctic: {
+    label: 'Arctic Wolf',
+    subtitle: 'Glacier White · Frost Blue',
+    power: { name: 'Frost Nova', accent: '#60a5fa' },
+  },
+  watcher: {
+    label: 'Nocturnal Wolf',
+    subtitle: 'Moonlit Indigo · Vigilant',
+    power: { name: 'Starlight Gaze', accent: '#818cf8' },
+  },
 };
 
 const installedPacksMap = new Map<string, InstalledCharacterPackRuntime>();
@@ -143,6 +194,76 @@ function buildRuntimeEntries(
   return out;
 }
 
+function buildRuntimeSpecials(
+  manifest: KiteCharacterPackManifestDto,
+): Partial<Record<KiteCharacterV2Archetype, KiteCharacterPowerEntry>> {
+  const frames = manifest.specialFrames && manifest.specialFrames > 0 ? manifest.specialFrames : manifest.frames;
+  const fps = manifest.specialFps && manifest.specialFps > 0 ? manifest.specialFps : Math.max(12, manifest.fps);
+  const durationMs = Math.max(125, Math.round((frames / Math.max(1, fps)) * 1000));
+  const out: Partial<Record<KiteCharacterV2Archetype, KiteCharacterPowerEntry>> = {};
+  for (const arch of ARCHETYPES) {
+    const relPath = manifest.sprites[arch]?.special;
+    if (!relPath) continue;
+    const archMeta = manifest.archetypes?.[arch];
+    out[arch] = {
+      src: resolveCharacterPackSpriteUrl(manifest.id, relPath, manifest.version),
+      width: manifest.frameWidth,
+      height: manifest.frameHeight,
+      frames,
+      fps,
+      durationMs,
+      bytes: 0,
+      powerName: archMeta?.power?.name ?? archMeta?.label ?? arch,
+      powerAccent: archMeta?.power?.accent ?? '#38bdf8',
+    };
+  }
+  return out;
+}
+
+function buildRuntimeAuras(
+  manifest: KiteCharacterPackManifestDto,
+): Partial<Record<KiteCharacterV2Archetype, Partial<Record<CharacterAuraPhase, KiteCharacterAuraEntry>>>> {
+  if (!manifest.auras) return {};
+  const width = manifest.auraWidth && manifest.auraWidth > 0 ? manifest.auraWidth : 64;
+  const height = manifest.auraHeight && manifest.auraHeight > 0 ? manifest.auraHeight : 64;
+  const frames = manifest.auraFrames && manifest.auraFrames > 0 ? manifest.auraFrames : 12;
+  const fps = manifest.auraFps && manifest.auraFps > 0 ? manifest.auraFps : 12;
+  const durationMs = Math.max(125, Math.round((frames / Math.max(1, fps)) * 1000));
+  const out: Partial<
+    Record<KiteCharacterV2Archetype, Partial<Record<CharacterAuraPhase, KiteCharacterAuraEntry>>>
+  > = {};
+
+  for (const arch of ARCHETYPES) {
+    const archAuras = manifest.auras[arch];
+    if (!archAuras) continue;
+    const phaseMap: Partial<Record<CharacterAuraPhase, KiteCharacterAuraEntry>> = {};
+    let hasPhase = false;
+    for (const phase of AURA_PHASES) {
+      const spec = archAuras[phase];
+      if (!spec) continue;
+      const backPath = spec.back?.trim() || null;
+      const frontPath = spec.front?.trim() || null;
+      if (!backPath && !frontPath) continue;
+      phaseMap[phase] = {
+        backSrc: backPath ? resolveCharacterPackSpriteUrl(manifest.id, backPath, manifest.version) : null,
+        frontSrc: frontPath ? resolveCharacterPackSpriteUrl(manifest.id, frontPath, manifest.version) : null,
+        width,
+        height,
+        frames,
+        fps,
+        durationMs,
+        accent: spec.accent?.trim() || null,
+        phase,
+      };
+      hasPhase = true;
+    }
+    if (hasPhase) {
+      out[arch] = phaseMap;
+    }
+  }
+  return out;
+}
+
 export function registerInstalledCharacterPackRuntime(
   dto: InstalledCharacterPackDto,
   manifest: KiteCharacterPackManifestDto,
@@ -151,6 +272,8 @@ export function registerInstalledCharacterPackRuntime(
     dto,
     manifest,
     entries: buildRuntimeEntries(manifest),
+    specials: buildRuntimeSpecials(manifest),
+    auras: buildRuntimeAuras(manifest),
   };
   installedPacksMap.set(dto.id, runtime);
   registerDynamicPackPresetId(dto.id);
@@ -214,6 +337,8 @@ export async function hydrateInstalledCharacterPacks(
           dto: item.dto,
           manifest: item.manifest,
           entries: buildRuntimeEntries(item.manifest),
+          specials: buildRuntimeSpecials(item.manifest),
+          auras: buildRuntimeAuras(item.manifest),
         });
         registerDynamicPackPresetId(item.dto.id);
       }
@@ -258,6 +383,25 @@ export function getInstalledCharacterPackEntry(
   const runtime = installedPacksMap.get(preset);
   if (!runtime) return null;
   return runtime.entries[archetype]?.[state] ?? null;
+}
+
+export function getInstalledCharacterPackSpecial(
+  preset: string,
+  archetype: KiteCharacterV2Archetype,
+): KiteCharacterPowerEntry | null {
+  const runtime = installedPacksMap.get(preset);
+  if (!runtime) return null;
+  return runtime.specials[archetype] ?? null;
+}
+
+export function getInstalledCharacterPackAura(
+  packId: string,
+  archetype: KiteCharacterV2Archetype,
+  phase: CharacterAuraPhase,
+): KiteCharacterAuraEntry | null {
+  const runtime = installedPacksMap.get(packId);
+  if (!runtime) return null;
+  return runtime.auras[archetype]?.[phase] ?? null;
 }
 
 export function getCharacterPackArchetypeMeta(

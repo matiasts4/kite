@@ -101,7 +101,35 @@
   pointer-events: none;
   user-select: none;
   contain: layout paint style;
-  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.45));
+  filter: drop-shadow(0 3px 6px color-mix(in srgb, var(--shadow-color, var(--background)) 45%, transparent));
+}
+
+.kite-pxchar-v2--casting {
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--px-power-accent, var(--accent)) 68%, transparent));
+}
+
+.kite-pxstage--acting-power .kite-pxstage__actor {
+  animation: kite-pxact-power 0.92s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.kite-pxpower-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  margin-bottom: 4px;
+  z-index: 6;
+  padding: 2px 8px;
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--pane, var(--bg-panel)) 88%, var(--px-power-accent, var(--accent)) 12%);
+  border: 1px solid color-mix(in srgb, var(--px-power-accent, var(--accent)) 56%, transparent);
+  color: var(--text-primary);
+  font-size: var(--text-micro, 10px);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate3d(-50%, 0, 0);
+  animation: kite-pxpower-pill-pop 0.96s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .kite-pxstage__sprite {
@@ -253,6 +281,40 @@
   100% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes kite-pxact-power {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  18% {
+    transform: translate3d(0, 2px, 0) scale(1.04, 0.95);
+  }
+  42% {
+    transform: translate3d(0, -3px, 0) scale(1.1);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes kite-pxpower-pill-pop {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 4px, 0) scale(0.9);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(-50%, -2px, 0) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translate3d(-50%, -4px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -8px, 0) scale(0.96);
   }
 }
 

@@ -24,6 +24,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bakePackAuras } from './lib/character-auras.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -45,6 +46,8 @@ const W = 48;
 const H = 48;
 const FRAMES = 8;
 const FPS = 8;
+const SPECIAL_FRAMES = 12;
+const SPECIAL_FPS = 12;
 
 const ARCHETYPES = [
   'coordinator',
@@ -62,30 +65,37 @@ const ARCHETYPE_META = {
   coordinator: {
     label: 'V-Fin Commander',
     subtitle: 'Cobalt Chassis · Gold V-Fin',
+    power: { name: 'Ion Pulse', accent: '#38bdf8' },
   },
   alpha: {
     label: 'Twin-Ear Unit',
     subtitle: 'Silver-White Alloy · Amber Visor',
+    power: { name: 'Plasma Overdrive', accent: '#f59e0b' },
   },
   tracker: {
     label: 'Radar Drone',
     subtitle: 'Pearl Hull · Dual Antenna & Hover',
+    power: { name: 'Hyper-Scan', accent: '#22d3ee' },
   },
   hunter: {
     label: 'Carbon Striker',
     subtitle: 'Obsidian & Copper · Violet Optics',
+    power: { name: 'Glitch EMP', accent: '#a855f7' },
   },
   sentinel: {
     label: 'Heavy Bastion',
     subtitle: 'Armored Olive-Steel · Emerald Core',
+    power: { name: 'Aegis Matrix', accent: '#10b981' },
   },
   arctic: {
     label: 'Cryo Explorer',
     subtitle: 'Glacier Dome Helmet · Jetpack',
+    power: { name: 'Cryo Vent', accent: '#60a5fa' },
   },
   watcher: {
     label: 'Halo Telemetry',
     subtitle: 'Slate Chassis · Floating Gold Halo',
+    power: { name: 'Orbital Ping', accent: '#818cf8' },
   },
 };
 
@@ -1122,7 +1132,7 @@ function drawStateFX(grid, cx, hx, hy, baseBodyY, state, frameIdx, lights, pal) 
    MAIN ASTRO BOT 48x48 RENDERER (7 Archetypes x 6 States x 8 Frames)
    ============================================================================ */
 
-function renderAstroBotFrame(arch, state, frameIdx) {
+function renderAstroBotFrame(arch, state, frameIdx, postFx = null) {
   const grid = createGrid();
   const pal = buildPaletteMap(arch, state);
   const spec = BOT_SPECS[arch];
@@ -1597,7 +1607,108 @@ function renderAstroBotFrame(arch, state, frameIdx) {
     p.glow(24, 43, 8.5, pal.G, 0.07 * mod.glowK);
   }
 
+  if (postFx) {
+    postFx(p);
+  }
+
   return composite(frame, new Uint8ClampedArray(W * H * 4), null);
+}
+
+function renderSpecialAstroBotFrame(arch, frameIdx) {
+  const poseState = frameIdx <= 3 ? 'needs_you' : frameIdx <= 8 ? 'done' : 'working';
+  const burst = frameIdx >= 4 && frameIdx <= 9 ? (frameIdx - 4) / 5 : 0;
+  const fade = frameIdx >= 9 ? 1 - (frameIdx - 9) / 3 : 1;
+
+  return renderAstroBotFrame(arch, poseState, frameIdx % FRAMES, (p) => {
+    if (arch === 'coordinator' && frameIdx >= 3 && frameIdx <= 10) {
+      const k = (frameIdx - 3) / 7;
+      const r = 6 + k * 10;
+      for (let i = 0; i < 12; i += 1) {
+        const ang = (i / 12) * Math.PI * 2 + k * 1.2;
+        const x = Math.round(24 + Math.cos(ang) * r);
+        const y = Math.round(27 + Math.sin(ang) * r);
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.dot(x, y, i % 3 === 0 ? hex('#ffd24c') : hex('#38bdf8'), 0.85 * (1 - k * 0.4));
+        }
+      }
+      p.glow(24, 27, r + 2, hex('#38bdf8'), 0.26 * (1 - k * 0.5));
+    } else if (arch === 'alpha' && frameIdx >= 3 && frameIdx <= 10) {
+      const k = (frameIdx - 3) / 7;
+      p.disc(24, 26, 2.5 + burst * 2.0, hex('#fde68a'), 0.45 * (1 - k * 0.6));
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i / 8) * Math.PI * 2 + k * 2.0;
+        const x = Math.round(24 + Math.cos(ang) * (7 + k * 9));
+        const y = Math.round(26 + Math.sin(ang) * (7 + k * 9));
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#f59e0b'));
+        }
+      }
+      p.glow(24, 26, 9, hex('#f59e0b'), 0.28 * (1 - k * 0.5));
+    } else if (arch === 'tracker' && frameIdx >= 2 && frameIdx <= 10) {
+      const k = (frameIdx - 2) / 8;
+      const r = 7 + k * 11;
+      for (let i = -4; i <= 4; i += 1) {
+        const ang = -Math.PI / 2 + i * 0.22;
+        const x = Math.round(24 + Math.cos(ang) * r);
+        const y = Math.round(22 + Math.sin(ang) * r * 0.85);
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.dot(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#22d3ee'), 0.85 * fade);
+        }
+      }
+      p.glow(24, 15, 7, hex('#22d3ee'), 0.24 * fade);
+    } else if (arch === 'hunter' && frameIdx >= 3 && frameIdx <= 10) {
+      const k = (frameIdx - 3) / 7;
+      const r = 6 + k * 10;
+      for (let i = 0; i < 10; i += 1) {
+        const ang = (i / 10) * Math.PI * 2 + (frameIdx % 2) * 0.35;
+        const x = Math.round(24 + Math.cos(ang) * r);
+        const y = Math.round(25 + Math.sin(ang) * r);
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#e879f9') : hex('#a855f7'));
+        }
+      }
+      p.glow(24, 25, r + 2, hex('#a855f7'), 0.28 * (1 - k * 0.5));
+    } else if (arch === 'sentinel' && frameIdx >= 3 && frameIdx <= 10) {
+      const k = (frameIdx - 3) / 7;
+      const r = 8 + k * 8;
+      for (let i = 0; i < 6; i += 1) {
+        const a0 = (i / 6) * Math.PI * 2 + Math.PI / 6;
+        const a1 = ((i + 1) / 6) * Math.PI * 2 + Math.PI / 6;
+        p.line(
+          Math.max(3, Math.min(44, Math.round(24 + Math.cos(a0) * r))),
+          Math.max(3, Math.min(44, Math.round(27 + Math.sin(a0) * r))),
+          Math.max(3, Math.min(44, Math.round(24 + Math.cos(a1) * r))),
+          Math.max(3, Math.min(44, Math.round(27 + Math.sin(a1) * r))),
+          hex('#10b981'),
+          0.85 * (1 - k * 0.4),
+        );
+      }
+      p.glow(24, 27, r + 2, hex('#10b981'), 0.26 * (1 - k * 0.5));
+    } else if (arch === 'arctic' && frameIdx >= 3 && frameIdx <= 10) {
+      const k = (frameIdx - 3) / 7;
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i / 8) * Math.PI * 2 + k * 1.8;
+        const x = Math.round(24 + Math.cos(ang) * (7 + k * 9));
+        const y = Math.round(27 + Math.sin(ang) * (7 + k * 9));
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#60a5fa'));
+        }
+      }
+      p.glow(24, 27, 9, hex('#60a5fa'), 0.25 * (1 - k * 0.5));
+    } else if (arch === 'watcher' && frameIdx >= 3 && frameIdx <= 10) {
+      const k = (frameIdx - 3) / 7;
+      const r = 7 + k * 10;
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i / 8) * Math.PI * 2 + k * 0.8;
+        const x = Math.round(24 + Math.cos(ang) * r);
+        const y = Math.round(14 + Math.sin(ang) * r * 0.55);
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#fde047') : hex('#818cf8'));
+        }
+      }
+      p.glow(24, 14, 8, hex('#818cf8'), 0.26 * (1 - k * 0.5));
+    }
+  });
 }
 
 /* ============================================================================
@@ -1888,13 +1999,25 @@ for (const arch of ARCHETYPES) {
     totalBytes += png.length;
     spritesManifest[arch][state] = `sprites/${filename}`;
   }
+
+  const spFrames = [];
+  for (let f = 0; f < SPECIAL_FRAMES; f += 1) {
+    spFrames.push(renderSpecialAstroBotFrame(arch, f));
+  }
+  const spPng = packHorizontalStrip(spFrames, W, H);
+  const spFilename = `${arch}-special.png`;
+  fs.writeFileSync(path.join(SPRITES_DIR, spFilename), spPng);
+  totalBytes += spPng.length;
+  spritesManifest[arch].special = `sprites/${spFilename}`;
 }
+
+const auraResult = bakePackAuras('bots', PACK_DIR);
 
 const characterPackManifest = {
   schemaVersion: 1,
   id: 'bots',
   name: 'Astro Bots',
-  version: '2.0.0',
+  version: '1.2.0',
   description:
     'Seven studio-grade 48px sci-fi companion robots with metallic plating, glossy LED visors, glowing cores, and animated thrusters.',
   author: 'Kite Studio',
@@ -1905,8 +2028,15 @@ const characterPackManifest = {
   frameHeight: H,
   frames: FRAMES,
   fps: FPS,
+  specialFrames: SPECIAL_FRAMES,
+  specialFps: SPECIAL_FPS,
+  auraWidth: auraResult.auraWidth,
+  auraHeight: auraResult.auraHeight,
+  auraFrames: auraResult.auraFrames,
+  auraFps: auraResult.auraFps,
   archetypes: ARCHETYPE_META,
   sprites: spritesManifest,
+  auras: auraResult.auras,
   preview: {
     previewImage: 'preview.png',
     swatches: ['#38bdf8', '#f59e0b', '#a855f7', '#10b981'],
@@ -1921,7 +2051,7 @@ fs.writeFileSync(PREVIEW_LIGHT, buildPreviewSheet(renderedMap, [238, 242, 247]))
 fs.writeFileSync(PREVIEW_SIZES, buildScalePreview(renderedMap));
 
 console.log(
-  `Baked ${ARCHETYPES.length * STATES.length} Astro Bots V4 strips (${W}x${H} @ ${FRAMES}f/${FPS}fps): ${(totalBytes / 1024).toFixed(1)} KB total.`,
+  `Baked ${ARCHETYPES.length * STATES.length} Astro Bots V4 strips + ${auraResult.fileCount} aura strips: ${(totalBytes / 1024).toFixed(1)} KB sprites + ${(auraResult.totalBytes / 1024).toFixed(1)} KB auras.`,
 );
 console.log(`Manifest -> ${MANIFEST_JSON}`);
 console.log(`Banner (${(bannerPng.length / 1024).toFixed(1)} KB, 448x252) -> ${BANNER_PREVIEW}`);

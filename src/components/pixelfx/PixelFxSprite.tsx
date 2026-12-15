@@ -3,6 +3,7 @@ import {
   KITE_PIXELFX_MANIFEST,
   type KitePixelFxId,
 } from '../../lib/pixelfx/kitePixelFxManifest.generated';
+import type { KiteCharacterAuraEntry } from '../../lib/pack/characterPackRegistry';
 import './pixel-fx.css';
 
 export type PixelFxBudgetMode = 'balanced' | 'eco' | 'reduced';
@@ -91,3 +92,81 @@ export const PixelFxSprite: React.FC<PixelFxSpriteProps> = React.memo(
 );
 
 PixelFxSprite.displayName = 'PixelFxSprite';
+
+export interface PixelFxAuraSpriteProps {
+  aura: KiteCharacterAuraEntry;
+  layer: PixelFxLayerKind;
+  size?: number;
+  budgetMode?: PixelFxBudgetMode;
+  paused?: boolean;
+  className?: string;
+}
+
+/**
+ * Zero-rAF GPU-composited horizontal sprite-strip player for per-character pack phase auras.
+ * Reuses the exact `.kite-pxfx` CSS `steps()` pipeline without Canvas or JS animation loops.
+ */
+export const PixelFxAuraSprite: React.FC<PixelFxAuraSpriteProps> = React.memo(
+  ({
+    aura,
+    layer,
+    size = 96,
+    budgetMode = 'balanced',
+    paused = false,
+    className = '',
+  }) => {
+    const src = layer === 'back' ? aura.backSrc : aura.frontSrc;
+    if (!src) return null;
+
+    const isEcoStaticIdle = budgetMode === 'eco' && aura.phase === 'idle';
+    const isStatic = paused || budgetMode === 'reduced' || isEcoStaticIdle;
+    const effectiveDurationMs =
+      budgetMode === 'eco' ? Math.round(aura.durationMs * 1.8) : aura.durationMs;
+
+    const staticFrameIndex = Math.floor(aura.frames * 0.25);
+    const staticShiftPct = aura.frames > 0 ? -((staticFrameIndex / aura.frames) * 100) : 0;
+
+    const style = {
+      '--px-size': `${size}px`,
+      '--px-frames': aura.frames,
+      '--px-dur': `${effectiveDurationMs}ms`,
+      '--px-iter': 'infinite',
+      '--px-static-shift': `${staticShiftPct.toFixed(4)}%`,
+    } as React.CSSProperties;
+
+    return (
+      <span
+        key={`char-aura-${aura.phase}-${layer}`}
+        className={[
+          'kite-pxfx',
+          `kite-pxfx--${layer}`,
+          'kite-pxfx--loop',
+          isStatic ? 'kite-pxfx--static' : 'kite-pxfx--playing',
+          className,
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        style={style}
+        aria-hidden="true"
+        data-testid={`pixelfx-char-aura-${aura.phase}-${layer}`}
+        data-pixelfx-aura-phase={aura.phase}
+        data-pixelfx-layer={layer}
+        data-pixelfx-budget={budgetMode}
+        data-pixelfx-frames={aura.frames}
+        data-pixelfx-source="character-pack"
+      >
+        <img
+          src={src}
+          alt=""
+          width={aura.width * aura.frames}
+          height={aura.height}
+          className="kite-pxfx__strip"
+          decoding="async"
+          draggable={false}
+        />
+      </span>
+    );
+  },
+);
+
+PixelFxAuraSprite.displayName = 'PixelFxAuraSprite';

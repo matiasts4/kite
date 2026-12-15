@@ -72,15 +72,6 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
         },
         locale
       );
-    case 'git-worktree-pulse':
-      return {
-        badge: 'feat/v2 ↑2',
-        tone: 'accent',
-        dockRows: [['App.tsx', '+42 -8', 'ok'], ['modRuntime.ts', '+14 -3', 'accent']],
-        sidebarLine: 'feat/v2 · 2 worktrees',
-        sidebarPill: '4M',
-        statusText: 'feat/v2 ↑2 · 4M',
-      };
     case 'swarm-mini-tree':
       return pickLocale(
         {
@@ -99,44 +90,6 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
             sidebarLine: 'coord · 2 workers',
             sidebarPill: 'Swarm',
             statusText: 'Swarm 3/3 · Activo',
-          },
-        },
-        locale
-      );
-    case 'quality-gate-pulse':
-      return {
-        badge: 'PASS',
-        tone: 'ok',
-        dockRows: [
-          [pickLocale({ en: 'IPC · Design · TSC', es: 'IPC · Diseño · TSC' }, locale), 'OK', 'ok'],
-          ['Vitest 42/42', 'Re-run', 'accent'],
-        ],
-        sidebarLine: 'Gate PASS · 0 err',
-        sidebarPill: 'OK',
-        statusText: 'Gate ✓ · 0 err',
-      };
-    case 'context-cost-meter':
-      return pickLocale(
-        {
-          en: {
-            badge: 'Ctx 64%',
-            tone: 'warn',
-            meterClass: 'mod-mini-bar__fill--64',
-            sparkline: true,
-            dockRows: [['Active context', '64%', 'warn'], ['Quick action', '/compact', 'accent']],
-            sidebarLine: 'Ctx 64% · Quota 72%',
-            sidebarPill: '64%',
-            statusText: 'Ctx 64% · 72% quota',
-          },
-          es: {
-            badge: 'Ctx 64%',
-            tone: 'warn',
-            meterClass: 'mod-mini-bar__fill--64',
-            sparkline: true,
-            dockRows: [['Contexto activo', '64%', 'warn'], ['Acción rápida', '/compact', 'accent']],
-            sidebarLine: 'Ctx 64% · Cuota 72%',
-            sidebarPill: '64%',
-            statusText: 'Ctx 64% · 72% cuota',
           },
         },
         locale
@@ -331,22 +284,22 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
       return pickLocale(
         {
           en: {
-            badge: 'Observatory',
+            badge: 'PixelFX Studio',
             tone: 'running',
             diorama: true,
-            dockRows: [['3 live pods', 'Showcase', 'running']],
-            sidebarLine: 'Observatory · 3 pods',
+            dockRows: [['Live Pack Sprites', 'Cast', 'running']],
+            sidebarLine: 'Studio · 3 live sprites',
             sidebarPill: '3',
-            statusText: 'Observatory · 3 pods',
+            statusText: 'KiteVerse · 3 active',
           },
           es: {
-            badge: 'Observatorio',
+            badge: 'Estudio PixelFX',
             tone: 'running',
             diorama: true,
-            dockRows: [['3 pods en vivo', 'Showcase', 'running']],
-            sidebarLine: 'Observatorio · 3 pods',
+            dockRows: [['Sprites en vivo', 'Cast', 'running']],
+            sidebarLine: 'Estudio · 3 sprites vivos',
             sidebarPill: '3',
-            statusText: 'Observatorio · 3 pods',
+            statusText: 'KiteVerse · 3 activos',
           },
         },
         locale
@@ -355,19 +308,19 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
       return pickLocale(
         {
           en: {
-            badge: '4 scripts',
-            tone: 'accent',
-            dockRows: [['verify:gate', 'Run', 'ok'], ['vitest run', 'Run', 'accent']],
-            sidebarLine: 'dev · test · verify:gate',
-            sidebarPill: 'Scripts',
+            badge: 'Gate + Scripts',
+            tone: 'ok',
+            dockRows: [['Verify · Typecheck · Test', 'Gate', 'ok'], ['npm run dev', 'Run', 'accent']],
+            sidebarLine: 'verify:gate · test · dev',
+            sidebarPill: 'Gate',
             statusText: 'Scripts · 4 ready',
           },
           es: {
-            badge: '4 scripts',
-            tone: 'accent',
-            dockRows: [['verify:gate', 'Ejecutar', 'ok'], ['vitest run', 'Ejecutar', 'accent']],
-            sidebarLine: 'dev · test · verify:gate',
-            sidebarPill: 'Scripts',
+            badge: 'Gate + Scripts',
+            tone: 'ok',
+            dockRows: [['Verify · Typecheck · Test', 'Gate', 'ok'], ['npm run dev', 'Correr', 'accent']],
+            sidebarLine: 'verify:gate · test · dev',
+            sidebarPill: 'Gate',
             statusText: 'Scripts · 4 listos',
           },
         },
@@ -375,12 +328,12 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
       );
     case 'git-timeline':
       return {
-        badge: '16 commits',
+        badge: 'feat/v4 · 4M',
         tone: 'accent',
-        dockRows: [['feat/agents-v4 · ↑2', 'HEAD', 'accent'], ['src/quota.ts', '+14 -3', 'ok']],
-        sidebarLine: 'feat/v4 · 16 commits',
-        sidebarPill: 'Git',
-        statusText: 'feat/v4 · ↑2',
+        dockRows: [['Worktrees · Dirty (4M)', 'Review', 'warn'], ['HEAD · 16 commits ↑2', 'Diffs', 'accent']],
+        sidebarLine: 'feat/v4 · 2 worktrees · 4M',
+        sidebarPill: '↑2',
+        statusText: 'feat/v4 ↑2 · 4M',
       };
     case 'prompt-deck':
       return pickLocale(
@@ -422,32 +375,6 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
             sidebarLine: '3 agentes · 5 archivos',
             sidebarPill: 'Trail',
             statusText: 'Trail · 5 archivos',
-          },
-        },
-        locale
-      );
-    case 'session-radar':
-      return pickLocale(
-        {
-          en: {
-            badge: 'Ctx 42%',
-            tone: 'ok',
-            meterClass: 'mod-mini-bar__fill--78',
-            sparkline: true,
-            dockRows: [['Context · 42%', '/compact', 'ok'], ['Claude quota 78%', 'OK', 'accent']],
-            sidebarLine: 'Ctx 42% · Quota 78%',
-            sidebarPill: '78%',
-            statusText: 'Ctx 42% · Quota 78%',
-          },
-          es: {
-            badge: 'Ctx 42%',
-            tone: 'ok',
-            meterClass: 'mod-mini-bar__fill--78',
-            sparkline: true,
-            dockRows: [['Contexto · 42%', '/compact', 'ok'], ['Cuota Claude 78%', 'OK', 'accent']],
-            sidebarLine: 'Ctx 42% · Cuota 78%',
-            sidebarPill: '78%',
-            statusText: 'Ctx 42% · Cuota 78%',
           },
         },
         locale

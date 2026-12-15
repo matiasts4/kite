@@ -198,7 +198,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
     <PanelShell
       surface="nested"
       padded
-      className="hum-panel"
+      className="hum-panel hum-panel--triage"
       data-testid="approvals-triage-dock"
     >
       <PanelHeader

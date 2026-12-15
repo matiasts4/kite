@@ -190,7 +190,7 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
     <PanelShell
       surface="nested"
       padded
-      className="hum-panel"
+      className="hum-panel hum-panel--ports"
       data-testid="local-ports-watcher-dock"
     >
       <PanelHeader

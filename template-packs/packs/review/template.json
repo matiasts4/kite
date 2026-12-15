@@ -24,7 +24,7 @@
       "bottomBand": "none",
       "workspaceCompanion": "review-diff-left",
       "frameWorkspace": false,
-      "recommendedMods": ["git-timeline", "quality-gate-pulse", "prompt-deck"],
+      "recommendedMods": ["git-timeline", "scripts-runner", "prompt-deck"],
       "accent": "#f59e0b",
       "surface": "#12100d",
       "ink": "#fef3c7",
@@ -72,7 +72,7 @@
       "companionRatioPct": 54,
       "frameWorkspace": false
     },
-    "recommendedMods": ["git-timeline", "quality-gate-pulse", "prompt-deck"],
+    "recommendedMods": ["git-timeline", "scripts-runner", "prompt-deck"],
     "defaultDockPanels": ["agents", "files", "show"]
   },
   "options": [

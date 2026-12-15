@@ -1,4 +1,4 @@
-/* Kite Code — Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-trail, session-radar)
+/* Kite Code — Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-trail)
    Strictly token-backed: 4-tier radii, 3-tier control heights, zero hardcoded hex/rgb/rgba. */
 
 .imv3-head-actions {
@@ -220,6 +220,48 @@
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--glass-inner-border, var(--vl-stroke));
   background: var(--glass-field-bg, var(--chip-fill));
+}
+
+.imv3-subbox--git {
+  border-color: color-mix(in srgb, var(--info-ink, var(--accent)) 28%, var(--vl-stroke));
+}
+
+.imv3-subbox__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.imv3-gate-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid color-mix(in srgb, var(--status-running, var(--success)) 28%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--status-running, var(--success)) 6%, var(--glass-field-bg, var(--chip-fill)));
+}
+
+.imv3-gate-bar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.imv3-gate-bar__head .imv3-subbox__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--status-running, var(--success));
+}
+
+.imv3-gate-bar__chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .imv3-subbox__label {

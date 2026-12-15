@@ -303,6 +303,24 @@ pub(crate) fn inspect_and_validate_zip_for(
     max_unpacked_bytes: u64,
     pack_label: &str,
 ) -> Result<(Vec<ZipPlanEntry>, Option<String>), String> {
+    inspect_and_validate_zip_with_limit(
+        bytes,
+        manifest_filename,
+        max_archive_bytes,
+        max_unpacked_bytes,
+        pack_label,
+        MAX_PACK_FILES,
+    )
+}
+
+pub(crate) fn inspect_and_validate_zip_with_limit(
+    bytes: &[u8],
+    manifest_filename: &str,
+    max_archive_bytes: usize,
+    max_unpacked_bytes: u64,
+    pack_label: &str,
+    max_files: usize,
+) -> Result<(Vec<ZipPlanEntry>, Option<String>), String> {
     if bytes.len() > max_archive_bytes {
         return Err(format!(
             "{pack_label} archive exceeds maximum allowed size ({max_archive_bytes} bytes)."
@@ -354,9 +372,10 @@ pub(crate) fn inspect_and_validate_zip_for(
     if total_entries == u16::MAX || cd_size == u32::MAX || cd_offset == u32::MAX {
         return Err("ZIP64 template packs are not supported.".to_string());
     }
-    if total_entries == 0 || (total_entries as usize) > MAX_ZIP_ENTRIES {
+    let max_zip_entries = MAX_ZIP_ENTRIES.max(max_files.saturating_mul(2));
+    if total_entries == 0 || (total_entries as usize) > max_zip_entries {
         return Err(format!(
-            "Template pack entry count ({total_entries}) must be between 1 and {MAX_ZIP_ENTRIES}."
+            "{pack_label} pack entry count ({total_entries}) must be between 1 and {max_zip_entries}."
         ));
     }
 
@@ -458,9 +477,9 @@ pub(crate) fn inspect_and_validate_zip_for(
             }
         } else {
             file_count += 1;
-            if file_count > MAX_PACK_FILES {
+            if file_count > max_files {
                 return Err(format!(
-                    "Template archive exceeds maximum file count ({MAX_PACK_FILES})."
+                    "{pack_label} archive exceeds maximum file count ({max_files})."
                 ));
             }
             total_uncompressed = total_uncompressed.saturating_add(uncompressed_size as u64);
@@ -629,6 +648,30 @@ pub(crate) fn extract_deflated_zip_via_os_for(
     max_unpacked_bytes: u64,
     pack_label: &str,
 ) -> Result<(), String> {
+    extract_deflated_zip_via_os_with_limit(
+        bytes,
+        staging_root,
+        wrapper_prefix,
+        pack_dest,
+        manifest_filename,
+        max_manifest_bytes,
+        max_unpacked_bytes,
+        pack_label,
+        MAX_PACK_FILES,
+    )
+}
+
+pub(crate) fn extract_deflated_zip_via_os_with_limit(
+    bytes: &[u8],
+    staging_root: &Path,
+    wrapper_prefix: Option<&str>,
+    pack_dest: &Path,
+    manifest_filename: &str,
+    max_manifest_bytes: usize,
+    max_unpacked_bytes: u64,
+    pack_label: &str,
+    max_files: usize,
+) -> Result<(), String> {
     let zip_file = staging_root.join("template-pack.zip");
     fs::write(&zip_file, bytes)
         .map_err(|err| format!("Failed writing temporary archive: {err}"))?;
@@ -690,13 +733,14 @@ pub(crate) fn extract_deflated_zip_via_os_for(
 
     let canon_raw = fs::canonicalize(&raw_extract)
         .map_err(|err| format!("Failed resolving raw extract dir: {err}"))?;
-    let _ = inspect_pack_tree_for(
+    let _ = inspect_pack_tree_with_limit(
         &source_root,
         &canon_raw,
         manifest_filename,
         max_manifest_bytes,
         max_unpacked_bytes,
         pack_label,
+        max_files,
     )?;
     fs::rename(&source_root, pack_dest)
         .map_err(|err| format!("Failed staging extracted {pack_label} pack: {err}"))?;
@@ -710,6 +754,26 @@ pub(crate) fn inspect_pack_tree_for(
     max_manifest_bytes: usize,
     max_unpacked_bytes: u64,
     pack_label: &str,
+) -> Result<(u64, Vec<InstalledTemplateAssetDto>), String> {
+    inspect_pack_tree_with_limit(
+        pack_root,
+        canonical_boundary,
+        manifest_filename,
+        max_manifest_bytes,
+        max_unpacked_bytes,
+        pack_label,
+        MAX_PACK_FILES,
+    )
+}
+
+pub(crate) fn inspect_pack_tree_with_limit(
+    pack_root: &Path,
+    canonical_boundary: &Path,
+    manifest_filename: &str,
+    max_manifest_bytes: usize,
+    max_unpacked_bytes: u64,
+    pack_label: &str,
+    max_files: usize,
 ) -> Result<(u64, Vec<InstalledTemplateAssetDto>), String> {
     let canonical_pack = fs::canonicalize(pack_root)
         .map_err(|err| format!("Failed resolving pack directory {}: {err}", pack_root.display()))?;
@@ -729,6 +793,7 @@ pub(crate) fn inspect_pack_tree_for(
         manifest_filename: &str,
         max_manifest_bytes: usize,
         max_unpacked_bytes: u64,
+        max_files: usize,
         pack_label: &str,
         total_bytes: &mut u64,
         file_count: &mut usize,
@@ -784,6 +849,7 @@ pub(crate) fn inspect_pack_tree_for(
                     manifest_filename,
                     max_manifest_bytes,
                     max_unpacked_bytes,
+                    max_files,
                     pack_label,
                     total_bytes,
                     file_count,
@@ -792,9 +858,9 @@ pub(crate) fn inspect_pack_tree_for(
                 )?;
             } else if meta.is_file() {
                 *file_count += 1;
-                if *file_count > MAX_PACK_FILES {
+                if *file_count > max_files {
                     return Err(format!(
-                        "{pack_label} pack exceeds maximum file count ({MAX_PACK_FILES})."
+                        "{pack_label} pack exceeds maximum file count ({max_files})."
                     ));
                 }
                 let size = meta.len();
@@ -839,6 +905,7 @@ pub(crate) fn inspect_pack_tree_for(
         manifest_filename,
         max_manifest_bytes,
         max_unpacked_bytes,
+        max_files,
         pack_label,
         &mut total_bytes,
         &mut file_count,

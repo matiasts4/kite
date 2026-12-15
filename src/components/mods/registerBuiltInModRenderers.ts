@@ -89,13 +89,6 @@ const HIGH_UTILITY_RENDERER_SPECS: ReadonlyArray<{
         default: m.AgentTrailMod,
       })),
   },
-  {
-    id: 'session-radar',
-    load: () =>
-      import('./widgets/SessionRadarMod').then((m) => ({
-        default: m.SessionRadarMod,
-      })),
-  },
 ];
 
 /**

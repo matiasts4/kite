@@ -107,26 +107,40 @@ export interface EffortChoice {
 
 export const EFFORT_LABELS: Record<string, string> = {
   none: 'Off',
+  off: 'Off',
   minimal: 'Minimal',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
   xhigh: 'Very High',
+  'x-high': 'Very High',
   'extra-high': 'Very High',
+  extra_high: 'Very High',
+  'extra high': 'Very High',
   'very-high': 'Very High',
+  'very high': 'Very High',
+  overthinking: 'Overthinking',
+  overthink: 'Overthinking',
   max: 'Max',
   ultra: 'Ultra',
 };
 
 export const EFFORT_DETAILS: Record<string, string> = {
   none: 'No extra reasoning budget',
+  off: 'No extra reasoning budget',
   minimal: 'Fastest minimal reasoning for direct answers',
   low: 'Quick responses with focused reasoning',
   medium: 'Balanced reasoning for everyday tasks',
   high: 'Deep reasoning and thorough analysis',
   xhigh: 'Intensive multi-step reasoning and verification',
+  'x-high': 'Intensive multi-step reasoning and verification',
   'extra-high': 'Intensive multi-step reasoning and verification',
+  extra_high: 'Intensive multi-step reasoning and verification',
+  'extra high': 'Intensive multi-step reasoning and verification',
   'very-high': 'Intensive multi-step reasoning and verification',
+  'very high': 'Intensive multi-step reasoning and verification',
+  overthinking: 'Exhaustive deliberation with deep self-critique',
+  overthink: 'Exhaustive deliberation with deep self-critique',
   max: 'Maximum compute budget and formal verification',
   ultra: 'Ultra reasoning pushed to the model ceiling',
 };
@@ -219,6 +233,8 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   startedByAgent?: boolean;
   sideChat?: boolean;
   subagentRole?: string | null;
+  campaignId?: string | null;
+  campaignStage?: string | null;
   usageReported?: boolean;
   contextWindowTokens?: number;
   queuedRuns?: QueuedRunItem[];

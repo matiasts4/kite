@@ -192,7 +192,8 @@ export interface ModelEffortInput {
 }
 
 export function resolveEffortChoicesForModel(
-  model: ModelEffortInput | undefined | null
+  model: ModelEffortInput | undefined | null,
+  provider?: ChatProvider | string | null,
 ): { choices: DriverChoice[]; defaultEffort: string } | null {
   if (!model || !model.supportsEffort) {
     return null;
@@ -228,23 +229,29 @@ export function resolveEffortChoicesForModel(
     return { choices, defaultEffort };
   }
 
-  // 2. Infer appropriate tiers for known models that support effort
+  // 2. Infer appropriate tiers for known models/providers that support effort
   const idLower = (model.id || '').toLowerCase();
+  const provLower = (provider || '').toLowerCase();
   let tierIds: string[] = ['low', 'medium', 'high'];
 
   if (idLower.includes('gemini') || idLower.includes('argon')) {
     tierIds = ['minimal', 'low', 'medium', 'high'];
-  } else if (idLower.includes('claude') || idLower.includes('thinking')) {
+  } else if (idLower.includes('claude') || idLower.includes('thinking') || provLower === 'claude') {
     tierIds = ['low', 'medium', 'high', 'max'];
   } else if (
+    provLower === 'codex' ||
+    provLower === 'grok' ||
     idLower.includes('o1') ||
     idLower.includes('o3') ||
     idLower.includes('o4') ||
+    idLower.includes('gpt-5') ||
     idLower.includes('reasoning')
   ) {
     tierIds = ['low', 'medium', 'high', 'xhigh'];
   } else if (idLower.includes('deepseek') || idLower.includes('r1')) {
     tierIds = ['low', 'medium', 'high', 'max'];
+  } else if (provLower === 'pi') {
+    tierIds = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
   }
 
   const choices: DriverChoice[] = tierIds.map((id) => ({
@@ -255,6 +262,26 @@ export function resolveEffortChoicesForModel(
 
   const defaultEffort = choices.find((c) => c.id === 'medium')?.id || choices[0]?.id || 'medium';
   return { choices, defaultEffort };
+}
+
+const PROVIDER_DEFAULT_EFFORT_PROFILES: Partial<
+  Record<ChatProvider, { tiers: readonly string[]; defaultEffort: string }>
+> = {
+  codex: { tiers: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+  pi: { tiers: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+};
+
+function resolveProviderDefaultEffortChoices(
+  provider: ChatProvider,
+): { choices: DriverChoice[]; defaultEffort: string } | null {
+  const profile = PROVIDER_DEFAULT_EFFORT_PROFILES[provider];
+  if (!profile || profile.tiers.length < 2) return null;
+  const choices: DriverChoice[] = profile.tiers.map((id) => ({
+    id,
+    label: EFFORT_LABELS[id] || id.charAt(0).toUpperCase() + id.slice(1),
+    detail: EFFORT_DETAILS[id] || `${id} reasoning effort`,
+  }));
+  return { choices, defaultEffort: profile.defaultEffort };
 }
 
 const EFFORT_LEVEL_RANK: Record<string, number> = {
@@ -270,11 +297,15 @@ const EFFORT_LEVEL_RANK: Record<string, number> = {
   'x-high': 5,
   'extra-high': 5,
   extra_high: 5,
+  'extra high': 5,
   'very-high': 5,
+  'very high': 5,
   extra: 5,
-  max: 6,
-  maximum: 6,
-  ultra: 7,
+  overthinking: 6,
+  overthink: 6,
+  max: 7,
+  maximum: 7,
+  ultra: 8,
 };
 
 /**
@@ -489,8 +520,14 @@ export function declarationFromCatalog({
   ];
 
   const selectedOption = liveModels.find((model) => model.id === selectedModel);
-  const effortResolved = resolveEffortChoicesForModel(selectedOption);
-  const supportsEffort = Boolean(selectedOption?.supportsEffort && effortResolved);
+  const modelEffortResolved = resolveEffortChoicesForModel(selectedOption, provider);
+  const isAutomaticSelection = !selectedModel || selectedModel === AUTOMATIC_MODEL_ID;
+  const providerFallbackEffort =
+    !selectedOption && isAutomaticSelection && liveModels.length === 0
+      ? resolveProviderDefaultEffortChoices(provider)
+      : null;
+  const effortResolved = modelEffortResolved ?? providerFallbackEffort;
+  const supportsEffort = Boolean(effortResolved);
   const orchestrator =
     provider === 'antigravity' && isAntigravityOrchestratorModel(selectedModel)
       ? buildDriverOrchestratorConfig(sourceModels, orchestratorConfig)

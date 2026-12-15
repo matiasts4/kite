@@ -459,6 +459,73 @@ describe('ModelPickerPopover — Connected Providers Rail & Add Shortcut', () =>
     );
   });
 
+  it('dynamically adapts thinking tiers (including overthinking and provider defaults) across models and providers', () => {
+    const onChangeEffort = vi.fn();
+    const readyProviders: ChatProviderDescriptor[] = [
+      { id: 'antigravity', label: 'Antigravity', transportKind: 'acp', status: 'ready' },
+      { id: 'codex', label: 'Codex', transportKind: 'codex-app-server', status: 'ready' },
+    ];
+    const fiveTierDecl = declarationFromCatalog({
+      provider: 'antigravity',
+      selectedModel: 'frontier-deep',
+      dynamicModels: [
+        {
+          id: 'frontier-deep',
+          name: 'Frontier Deep',
+          supportsEffort: true,
+          effortLevels: ['low', 'medium', 'high', 'xhigh', 'overthinking'],
+          defaultEffort: 'medium',
+        },
+      ],
+      liveProviders: readyProviders,
+    });
+
+    const { rerender } = render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model="frontier-deep"
+        effort="medium"
+        declaration={fiveTierDecl}
+        liveProviders={readyProviders}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+        onChangeEffort={onChangeEffort}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+    const effortSection = screen.getByTestId('model-picker-effort-section');
+    expect(within(effortSection).getAllByRole('radio')).toHaveLength(5);
+    fireEvent.click(within(effortSection).getByRole('radio', { name: 'Overthinking' }));
+    expect(onChangeEffort).toHaveBeenCalledWith('overthinking');
+
+    // Switching to Codex Automatic exposes Codex's 4 provider-level tiers dynamically
+    const codexDecl = declarationFromCatalog({
+      provider: 'codex',
+      selectedModel: null,
+      dynamicModels: [],
+      liveProviders: readyProviders,
+    });
+
+    rerender(
+      <ModelPickerPopover
+        provider="codex"
+        model={null}
+        effort="high"
+        declaration={codexDecl}
+        liveProviders={readyProviders}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+        onChangeEffort={onChangeEffort}
+      />,
+    );
+
+    expect(screen.getByTestId('model-effort-badge')).toHaveTextContent('High');
+    const codexEffortSection = screen.getByTestId('model-picker-effort-section');
+    expect(within(codexEffortSection).getAllByRole('radio')).toHaveLength(4);
+    expect(within(codexEffortSection).getByRole('radio', { name: 'Very High' })).toBeInTheDocument();
+  });
+
   afterEach(() => {
     resetAppLocaleForTests();
   });

@@ -50,7 +50,7 @@ pub fn cached_provider_models(provider: &str, connection_id: Option<&str>) -> Ve
 }
 
 fn strip_effort_suffix(model: &str) -> &str {
-    for suffix in ["-xhigh", "-high", "-medium", "-low", "-max", "-minimal", "-ultra"] {
+    for suffix in ["-overthinking", "-xhigh", "-high", "-medium", "-low", "-max", "-minimal", "-ultra"] {
         if let Some(base) = model.strip_suffix(suffix) {
             if !base.is_empty() {
                 return base;

@@ -45,7 +45,7 @@ vi.mock('../../../lib/ipc', () => ({
           isExhausted: false,
         },
       ],
-      metadata: { email: 'developer@kite.local', planType: 'Pro' },
+      metadata: { email: 'developer@kite.local', planType: 'Google AI Ultra', planSchema: 2 },
       lastUpdatedMs: Date.now(),
       error: null,
     },
@@ -165,9 +165,9 @@ describe('QuotasTab Component', () => {
   it('displays detected session status and plan details for active CLI providers', async () => {
     render(<QuotasTab />);
 
-    // Antigravity is selected by default; verify detected CLI status
+    // Antigravity is selected by default; verify live quota plan overrides stale CLI planName
     expect(await screen.findByText(/Sesión CLI detectada|CLI session detected/i)).toBeInTheDocument();
-    expect(screen.getByText('Google Cloud AI / Gemini')).toBeInTheDocument();
+    expect(screen.getByText('Google AI Ultra')).toBeInTheDocument();
     expect(screen.getAllByText('developer@kite.local').length).toBeGreaterThanOrEqual(1);
   });
 
@@ -255,7 +255,7 @@ describe('QuotasTab Component', () => {
             isExhausted: false,
           },
         ],
-        metadata: { email: 'developer@kite.local', planType: 'Pro' },
+        metadata: { email: 'developer@kite.local', planType: 'Google AI Ultra', planSchema: 2 },
         lastUpdatedMs: Date.now() - 45 * 60 * 1000,
         error: null,
       },
@@ -310,5 +310,33 @@ describe('QuotasTab Component', () => {
     });
 
     expect(screen.getByText('Providers')).toBeInTheDocument();
+  });
+
+  it('does not render duplicate legacy OpenCode API form when opencode is selected', async () => {
+    seedQuotaPreferences([PROVIDERS.OPENCODE]);
+    render(<QuotasTab />);
+
+    expect((await screen.findAllByText('OpenCode')).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByLabelText('OpenCode Go API key')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove Kite key' })).not.toBeInTheDocument();
+  });
+
+  it('surfaces vercel and cloudflare in AddProviderModal and configures them without creating quota cards', async () => {
+    const user = userEvent.setup();
+    seedQuotaPreferences([PROVIDERS.ANTIGRAVITY]);
+    render(<QuotasTab />);
+
+    await user.click(await screen.findByRole('button', { name: /\+ add provider/i }));
+    expect(screen.getByText('Vercel AI')).toBeInTheDocument();
+    expect(screen.getByText('Cloudflare AI')).toBeInTheDocument();
+
+    await user.click(screen.getByText('Vercel AI'));
+    await user.click(screen.getByRole('button', { name: /add 1 provider/i }));
+
+    // Vercel appears in sidebar and can be selected for Vault config, but does not render a quota usage card
+    const vercelBtn = await screen.findByRole('button', { name: /^Vercel AI/ });
+    await user.click(vercelBtn);
+    expect(screen.getByRole('tab', { name: /api key in vault/i })).toBeInTheDocument();
+    expect(document.querySelectorAll('.qt-usage-card')).toHaveLength(1);
   });
 });

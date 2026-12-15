@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "unreal": {
+      "url": "http://127.0.0.1:${PLUGIN_CONFIG.LOCAL_PORT}/mcp"
+    }
+  }
+}

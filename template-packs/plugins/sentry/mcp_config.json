@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "sentry": {
+      "url": "${PLUGIN_CONFIG.SENTRY_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.SENTRY_AUTH_TOKEN}"
+      }
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "zernio",
+  "displayName": "Zernio",
+  "version": "1.0.0",
+  "description": "Schedule social posts and inspect multi-channel engagement metrics via Zernio MCP.",
+  "author": "Kite Code",
+  "homepage": "https://zernio.com",
+  "license": "Apache-2.0",
+  "category": "marketing",
+  "keywords": ["zernio", "social", "scheduling", "marketing", "mcp"],
+  "configSchema": [
+    {
+      "key": "ZERNIO_API_KEY",
+      "label": "Zernio API Key",
+      "description": "API key from your Zernio organization settings.",
+      "placeholder": "Paste your Zernio API key",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "ZERNIO_ENDPOINT",
+      "label": "Zernio MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Zernio.",
+      "placeholder": "https://mcp.zernio.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.zernio.com/mcp"
+    }
+  ]
+}

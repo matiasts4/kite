@@ -4,10 +4,12 @@ import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages
 import type { ActivePlugin, OfficialPlugin, PluginAction, PluginCategory, PluginConfig, PluginConnection } from './types';
 import type { AgentProfile } from '../../../types';
 import { Sheet } from '../../ui/Sheet';
+import { SettingsInlineSubview } from '../settings/settingsNavigation';
 import { BrandLogo } from './PluginCard';
 import { BrandLogo as EngineBrandLogo, getEngineDisplayName, getEngineVendor } from '../agents/engineMetadata';
 import { AgentAvatar } from '../../AgentAvatar';
 import { invokeCommand } from '../../../lib/ipc';
+import { getMcpHostEngineKeys, useProviderRegistry } from '../../../lib/providers/providerRegistry';
 import {
   ShieldIcon,
   KeyIcon,
@@ -16,20 +18,13 @@ import {
   LockIcon,
 } from './pluginIcons';
 
-export const SUPPORTED_MCP_ENGINES = [
-  'claude-code',
-  'codex',
-  'antigravity',
-  'open-code',
-  'cursor',
-  'gemini',
-  'grok',
-] as const;
+export const getSupportedMcpEngines = getMcpHostEngineKeys;
 
 export interface PluginDetailsDrawerProps {
   plugin: OfficialPlugin | ActivePlugin | null;
   isOpen: boolean;
   onClose: () => void;
+  presentation?: 'modal' | 'inline';
   onToggleStatus?: (plugin: any) => void;
   onSaveConfig?: (pluginId: string, config: PluginConfig) => void;
   onAction?: (id: string, action: PluginAction) => void;
@@ -43,6 +38,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
   plugin,
   isOpen,
   onClose,
+  presentation = 'modal',
   onToggleStatus,
   onSaveConfig,
   onAction,
@@ -52,13 +48,15 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
   onTogglePluginForAgent,
 }) => {
   const { t } = useMessages(routinesPluginsNotificationsMessages);
+  useProviderRegistry();
+  const mcpEngines = getMcpHostEngineKeys();
   const [activeTab, setActiveTab] = useState<'config' | 'providers' | 'agents'>('config');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [readOnly, setReadOnly] = useState(true);
   const [account, setAccount] = useState('');
   const [customPort, setCustomPort] = useState(8080);
-  const [enabledProviders, setEnabledProviders] = useState<string[]>([...SUPPORTED_MCP_ENGINES]);
+  const [enabledProviders, setEnabledProviders] = useState<string[]>(() => getMcpHostEngineKeys());
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -74,7 +72,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
     if (Array.isArray(initialConfig?.enabledProviders) && initialConfig.enabledProviders.length > 0) {
       setEnabledProviders(initialConfig.enabledProviders);
     } else {
-      setEnabledProviders([...SUPPORTED_MCP_ENGINES]);
+      setEnabledProviders(getMcpHostEngineKeys());
     }
     setShowKey(false);
     setSavedSuccess(false);
@@ -237,101 +235,399 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
     await onTogglePluginForAgent(agent.id, plugin.id, !isEnabled);
   };
 
+  const headerDescription = (
+    <div className="plugin-details__header-meta">
+      <div className="plugin-details__header-badges">
+        <span
+          className={`plugin-card__tile plugin-details__tile${plugin.prefersDarkTile ? ' plugin-card__tile--ink' : ''}`}
+        >
+          <BrandLogo alt={plugin.name} size={16} variant={plugin.logo} fallbackIcon={plugin.fallbackIcon} />
+        </span>
+        <span className="installed-drawer__chip installed-drawer__chip--mono">
+          {plugin.version}
+        </span>
+        <span className="plugin-details__category-chip">
+          {(() => {
+            const catMap: Record<PluginCategory, keyof typeof routinesPluginsNotificationsMessages.en> = {
+              developer: 'pluginCategoryBadgeDeveloper',
+              productivity: 'pluginCategoryBadgeProductivity',
+              creative: 'pluginCategoryBadgeCreative',
+              marketing: 'pluginCategoryBadgeMarketing',
+              finance: 'pluginCategoryBadgeFinance',
+            };
+            return t(catMap[plugin.category] ?? 'pluginCategoryBadgeDeveloper');
+          })()}
+        </span>
+        <span className="plugin-details__vendor-meta">
+          {t('pluginDetailsMetaBy', { vendor: plugin.vendor, auth: plugin.authentication })}
+        </span>
+      </div>
+
+      {/* Connection Status Pill */}
+      <span
+        className={`installed-drawer__status-pill${isInstalled ? ' installed-drawer__status-pill--active' : ''}`}
+      >
+        <i aria-hidden="true" className="installed-drawer__status-dot" />
+        {isInstalled ? t('pluginDetailsStatusConnected') : t('pluginDetailsStatusDisconnected')}
+      </span>
+    </div>
+  );
+
+  const detailsBody = (
+    <div className="plugin-details__body">
+      {presentation === 'inline' ? (
+        <div className="installed-drawer__inline-bar">{headerDescription}</div>
+      ) : null}
+
+      {/* Segmented Tab Navigation */}
+      <div className="segmented-control plugin-details__tabs">
+        <button
+          type="button"
+          className={`segmented-control__button plugin-details__tab${activeTab === 'config' ? ' segmented-control__button--selected' : ''}`}
+          onClick={() => setActiveTab('config')}
+        >
+          {t('pluginDetailsTabConfig')}
+        </button>
+        <button
+          type="button"
+          className={`segmented-control__button plugin-details__tab${activeTab === 'providers' ? ' segmented-control__button--selected' : ''}`}
+          onClick={() => setActiveTab('providers')}
+        >
+          {t('pluginDetailsTabProviders', { count: mcpEngines.length })}
+        </button>
+        <button
+          type="button"
+          className={`segmented-control__button plugin-details__tab${activeTab === 'agents' ? ' segmented-control__button--selected' : ''}`}
+          onClick={() => setActiveTab('agents')}
+        >
+          {t('pluginDetailsTabAgents', { count: agents.length })}
+        </button>
+      </div>
+
+      {/* Validation Error Banner */}
+      {validationError && (
+        <div role="alert" className="installed-drawer__error">
+          <span>{validationError}</span>
+        </div>
+      )}
+
+      {/* Success Banner */}
+      {savedSuccess && (
+        <div className="plugin-details__success">
+          <CheckIcon size={14} />
+          <span>{t('pluginDetailsSavedSuccess')}</span>
+        </div>
+      )}
+
+      {/* TAB 1: CONFIGURATION & CREDENTIALS */}
+      {activeTab === 'config' && (
+        <div className="plugin-details__config-grid">
+          <div className="plugin-details__col">
+            {/* Overview */}
+            <div className="installed-drawer__section">
+              <label className="installed-drawer__section-title">
+                {t('pluginDetailsDescLabel')}
+              </label>
+              <p className="installed-drawer__description">
+                {plugin.description}
+              </p>
+            </div>
+
+            {/* Permissions / Capabilities */}
+            <div className="installed-drawer__section">
+              <label className="installed-drawer__section-title plugin-details__label-icon">
+                <ShieldIcon size={13} className="plugin-details__accent-icon" />
+                <span>{t('pluginDetailsCapabilitiesLabel')}</span>
+              </label>
+              <div className="plugin-details__perm-list">
+                {plugin.permissions.map((perm, idx) => (
+                  <div key={idx} className="plugin-details__perm-item">
+                    <CheckIcon size={13} className="plugin-details__ok-icon" />
+                    <span>{perm}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="plugin-details__col">
+            {/* Credentials Configuration */}
+            <div className="installed-drawer__config-card">
+              <label className="installed-drawer__section-title plugin-details__label-icon">
+                <KeyIcon size={13} className="plugin-details__accent-icon" />
+                <span>{t('pluginDetailsCredentialsLabel')}</span>
+              </label>
+
+              {/* API Key field */}
+              {plugin.authentication === 'apiKey' && (
+                <div className="installed-drawer__config-field">
+                  <label className="install-plugin-modal__label">
+                    {t('pluginDetailsApiKeyLabel')}
+                  </label>
+                  <div className="installed-drawer__config-input-row">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      value={apiKey}
+                      onChange={(e) => {
+                        setApiKey(e.target.value);
+                        if (validationError) setValidationError(null);
+                      }}
+                      placeholder={t('pluginDetailsApiKeyPlaceholder', { name: plugin.name })}
+                      className={`install-plugin-modal__input${showKey ? ' plugin-details__input--mono' : ''}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey(!showKey)}
+                      className="secondary-button install-plugin-modal__browse-btn"
+                    >
+                      {showKey ? t('pluginDetailsHideKey') : t('pluginDetailsShowKey')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Local IPC Port */}
+              {plugin.authentication === 'localMCP' && (
+                <div className="installed-drawer__config-field">
+                  <label className="install-plugin-modal__label">
+                    {t('pluginDetailsLocalPortLabel')}
+                  </label>
+                  <input
+                    type="number"
+                    value={customPort}
+                    onChange={(e) => {
+                      setCustomPort(Number(e.target.value));
+                      if (validationError) setValidationError(null);
+                    }}
+                    className="install-plugin-modal__input plugin-details__port-input"
+                  />
+                </div>
+              )}
+
+              {/* Connected Account */}
+              {plugin.authentication.startsWith('oauth') && (
+                <div className="installed-drawer__config-field">
+                  <label className="install-plugin-modal__label">
+                    {t('pluginDetailsAccountLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={account}
+                    onChange={(e) => setAccount(e.target.value)}
+                    placeholder={t('pluginDetailsAccountPlaceholder')}
+                    className="install-plugin-modal__input"
+                  />
+                </div>
+              )}
+
+              {/* Read-Only Mode Toggle */}
+              <div className="plugin-details__readonly-row">
+                <div className="plugin-details__readonly-copy">
+                  <div className="plugin-details__readonly-title">
+                    <LockIcon size={13} />
+                    <span>{t('pluginDetailsReadOnlyTitle')}</span>
+                  </div>
+                  <div className="installed-drawer__config-desc">
+                    {t('pluginDetailsReadOnlyDesc')}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={readOnly}
+                  onClick={() => setReadOnly(!readOnly)}
+                  className="ui-switch"
+                >
+                  <span className="ui-switch__knob" />
+                </button>
+              </div>
+
+              <div className="plugin-details__actions-row">
+                <button
+                  type="button"
+                  onClick={handleSaveConfigOnly}
+                  className="secondary-button installed-drawer__config-save-btn"
+                >
+                  {t('pluginDetailsSaveSettingsBtn')}
+                </button>
+
+                {plugin.docUrl && (
+                  <a
+                    href={plugin.docUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="installed-drawer__link plugin-details__docs-link"
+                  >
+                    <span>{t('pluginDetailsProviderDocs')}</span>
+                    <ExternalLinkIcon size={12} />
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: SELECTION BY AI ENGINES / PROVIDERS */}
+      {activeTab === 'providers' && (
+        <div className="installed-drawer__section">
+          <p className="installed-drawer__description">
+            {t('pluginDetailsProvidersIntro')}
+          </p>
+
+          <div className="plugin-details__entity-grid">
+            {mcpEngines.map((engineKey) => {
+              const name = getEngineDisplayName(engineKey);
+              const vendor = getEngineVendor(engineKey) || '';
+              const engineAgents = agents.filter((a) => a.engine === engineKey);
+              const isEnabled = enabledProviders.includes(engineKey);
+
+              return (
+                <div key={engineKey} className="installed-drawer__agent-row">
+                  <div className="installed-drawer__agent-info">
+                    <EngineBrandLogo engine={engineKey} size={24} label={name} />
+                    <div>
+                      <div className="plugin-details__entity-head">
+                        <strong className="installed-drawer__agent-name">{name}</strong>
+                        <span className="installed-drawer__chip">
+                          {engineAgents.length === 0
+                            ? t('pluginDetailsEngineAgentZero')
+                            : engineAgents.length === 1
+                              ? t('pluginDetailsEngineAgentOne', { count: engineAgents.length })
+                              : t('pluginDetailsEngineAgentMany', { count: engineAgents.length })}
+                        </span>
+                      </div>
+                      <span className="installed-drawer__agent-engine">
+                        {vendor ? `${vendor} · ` : ''}Model Context Protocol
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={t('pluginDetailsEnableForEngineAria', {
+                      plugin: plugin.name,
+                      engine: name,
+                    })}
+                    aria-checked={isEnabled}
+                    onClick={() => handleToggleProvider(engineKey)}
+                    className="ui-switch"
+                  >
+                    <span className="ui-switch__knob" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: SELECTION BY WORKSPACE AGENTS */}
+      {activeTab === 'agents' && (
+        <div className="installed-drawer__section">
+          <p className="installed-drawer__description">
+            {t('pluginDetailsAgentsIntro')}
+          </p>
+
+          {agents.length === 0 ? (
+            <div className="plugin-details__empty-box">
+              {t('pluginDetailsAgentsEmpty')}
+            </div>
+          ) : (
+            <div className="plugin-details__entity-grid">
+              {agents.map((agent) => {
+                const isEnabled = isPluginEnabledForAgent
+                  ? isPluginEnabledForAgent(agent.id, plugin.id)
+                  : !agent.disabledPluginIds?.includes(plugin.id);
+                const engineName = getEngineDisplayName(agent.engine);
+
+                return (
+                  <div key={agent.id} className="installed-drawer__agent-row">
+                    <div className="installed-drawer__agent-info">
+                      <AgentAvatar id={agent.id} name={agent.name} avatar={agent.avatar} size={32} />
+                      <div>
+                        <strong className="installed-drawer__agent-name">{agent.name}</strong>
+                        <div className="installed-drawer__agent-engine">
+                          <EngineBrandLogo engine={agent.engine} size={14} label={engineName} />
+                          <span>{engineName}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t('pluginDetailsEnableForAgentAria', {
+                        plugin: plugin.name,
+                        agent: agent.name,
+                      })}
+                      aria-checked={isEnabled}
+                      onClick={() => handleToggleAgent(agent.id)}
+                      className="ui-switch"
+                    >
+                      <span className="ui-switch__knob" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {presentation === 'inline' ? (
+        <footer className="installed-drawer__footer-zone plugin-details__inline-footer">
+          <button
+            type="button"
+            className="secondary-button install-plugin-modal__footer-btn"
+            onClick={onClose}
+          >
+            {t('commonBack')}
+          </button>
+          {isInstalled ? (
+            <button
+              type="button"
+              className="primary-button danger-button install-plugin-modal__footer-btn"
+              onClick={handleDisconnect}
+            >
+              {t('pluginDetailsBtnDisconnect')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary-button install-plugin-modal__footer-btn"
+              onClick={() => void handleConnect()}
+            >
+              {t('pluginDetailsBtnConnectService')}
+            </button>
+          )}
+        </footer>
+      ) : null}
+    </div>
+  );
+
+  if (presentation === 'inline') {
+    return (
+      <SettingsInlineSubview
+        title={plugin.name}
+        subtitle={plugin.summary}
+        parentLabel={t('pluginsTitle')}
+        testId="plugin-details-inline-view"
+      >
+        {detailsBody}
+      </SettingsInlineSubview>
+    );
+  }
+
   return (
     <Sheet
       open={isOpen}
       onCancel={onClose}
-      width={600}
+      size="wide"
       title={plugin.name}
-      description={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: '12px', marginTop: '2px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span
-              className={`plugin-card__tile${plugin.prefersDarkTile ? ' plugin-card__tile--ink' : ''}`}
-              style={{
-                width: '24px',
-                height: '24px',
-                borderRadius: 'var(--radius-chip)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <BrandLogo alt={plugin.name} size={16} variant={plugin.logo} fallbackIcon={plugin.fallbackIcon} />
-            </span>
-            <span
-              style={{
-                fontSize: 'var(--text-badge)',
-                fontFamily: 'var(--font-mono)',
-                padding: '1px 6px',
-                borderRadius: 'var(--radius-chip)',
-                backgroundColor: 'var(--chip-fill)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              {plugin.version}
-            </span>
-            <span
-              style={{
-                fontSize: 'var(--text-badge)',
-                fontWeight: 'var(--weight-semibold)',
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
-                padding: '1px 6px',
-                borderRadius: 'var(--radius-chip)',
-                backgroundColor: 'color-mix(in srgb, var(--accent) 15%, transparent)',
-                color: 'var(--accent)',
-              }}
-            >
-              {(() => {
-                const catMap: Record<PluginCategory, keyof typeof routinesPluginsNotificationsMessages.en> = {
-                  developer: 'pluginCategoryBadgeDeveloper',
-                  productivity: 'pluginCategoryBadgeProductivity',
-                  creative: 'pluginCategoryBadgeCreative',
-                  marketing: 'pluginCategoryBadgeMarketing',
-                  finance: 'pluginCategoryBadgeFinance',
-                };
-                return t(catMap[plugin.category] ?? 'pluginCategoryBadgeDeveloper');
-              })()}
-            </span>
-            <span style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)' }}>
-              {t('pluginDetailsMetaBy', { vendor: plugin.vendor, auth: plugin.authentication })}
-            </span>
-          </div>
-
-          {/* Connection Status Pill */}
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '2px 8px',
-              borderRadius: 'var(--radius-pill)',
-              fontSize: 'var(--text-meta)',
-              fontWeight: 'var(--weight-medium)',
-              backgroundColor: isInstalled
-                ? 'color-mix(in srgb, #22c55e 15%, transparent)'
-                : 'var(--chip-fill)',
-              color: isInstalled ? '#4ade80' : 'var(--text-secondary)',
-              border: isInstalled
-                ? '1px solid color-mix(in srgb, #22c55e 30%, transparent)'
-                : '1px solid var(--block-stroke)',
-              flexShrink: 0,
-            }}
-          >
-            <i
-              style={{
-                width: '6px',
-                height: '6px',
-                borderRadius: '50%',
-                backgroundColor: isInstalled ? '#4ade80' : 'var(--text-faint)',
-              }}
-            />
-            {isInstalled ? t('pluginDetailsStatusConnected') : t('pluginDetailsStatusDisconnected')}
-          </span>
-        </div>
-      }
+      description={headerDescription}
       secondary={{
         label: t('commonClose'),
         onClick: onClose,
@@ -350,525 +646,7 @@ export const PluginDetailsDrawer: React.FC<PluginDetailsDrawerProps> = ({
             }
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-        {/* Segmented Tab Navigation */}
-        <div
-          className="segmented-control"
-          style={{
-            display: 'flex',
-            gap: '4px',
-            backgroundColor: 'var(--block-fill)',
-            padding: '3px',
-            borderRadius: 'var(--radius-card)',
-            border: '1px solid var(--block-stroke)',
-          }}
-        >
-          <button
-            type="button"
-            className={`segmented-control__button${activeTab === 'config' ? ' segmented-control__button--selected' : ''}`}
-            onClick={() => setActiveTab('config')}
-            style={{
-              flex: 1,
-              padding: '6px 10px',
-              fontSize: 'var(--text-row)',
-              borderRadius: 'var(--radius-chip)',
-              border: 0,
-              cursor: 'pointer',
-              backgroundColor: activeTab === 'config' ? 'var(--selected-fill)' : 'transparent',
-              color: activeTab === 'config' ? 'var(--text-primary)' : 'var(--text-secondary)',
-              fontWeight: activeTab === 'config' ? 'var(--weight-semibold)' : 'var(--weight-regular)',
-            }}
-          >
-            {t('pluginDetailsTabConfig')}
-          </button>
-          <button
-            type="button"
-            className={`segmented-control__button${activeTab === 'providers' ? ' segmented-control__button--selected' : ''}`}
-            onClick={() => setActiveTab('providers')}
-            style={{
-              flex: 1,
-              padding: '6px 10px',
-              fontSize: 'var(--text-row)',
-              borderRadius: 'var(--radius-chip)',
-              border: 0,
-              cursor: 'pointer',
-              backgroundColor: activeTab === 'providers' ? 'var(--selected-fill)' : 'transparent',
-              color: activeTab === 'providers' ? 'var(--text-primary)' : 'var(--text-secondary)',
-              fontWeight: activeTab === 'providers' ? 'var(--weight-semibold)' : 'var(--weight-regular)',
-            }}
-          >
-            {t('pluginDetailsTabProviders', { count: SUPPORTED_MCP_ENGINES.length })}
-          </button>
-          <button
-            type="button"
-            className={`segmented-control__button${activeTab === 'agents' ? ' segmented-control__button--selected' : ''}`}
-            onClick={() => setActiveTab('agents')}
-            style={{
-              flex: 1,
-              padding: '6px 10px',
-              fontSize: 'var(--text-row)',
-              borderRadius: 'var(--radius-chip)',
-              border: 0,
-              cursor: 'pointer',
-              backgroundColor: activeTab === 'agents' ? 'var(--selected-fill)' : 'transparent',
-              color: activeTab === 'agents' ? 'var(--text-primary)' : 'var(--text-secondary)',
-              fontWeight: activeTab === 'agents' ? 'var(--weight-semibold)' : 'var(--weight-regular)',
-            }}
-          >
-            {t('pluginDetailsTabAgents', { count: agents.length })}
-          </button>
-        </div>
-
-        {/* Validation Error Banner */}
-        {validationError && (
-          <div
-            style={{
-              padding: '10px 14px',
-              borderRadius: 'var(--radius-chip)',
-              backgroundColor: 'var(--danger-fill)',
-              color: 'var(--danger-ink)',
-              fontSize: 'var(--text-meta)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              border: '1px solid color-mix(in srgb, var(--danger-ink) 30%, transparent)',
-            }}
-          >
-            <span>{validationError}</span>
-          </div>
-        )}
-
-        {/* Success Banner */}
-        {savedSuccess && (
-          <div
-            style={{
-              padding: '8px 12px',
-              borderRadius: 'var(--radius-chip)',
-              backgroundColor: 'color-mix(in srgb, #22c55e 15%, transparent)',
-              color: '#4ade80',
-              fontSize: 'var(--text-meta)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            <CheckIcon size={14} />
-            <span>{t('pluginDetailsSavedSuccess')}</span>
-          </div>
-        )}
-
-        {/* TAB 1: CONFIGURATION & CREDENTIALS */}
-        {activeTab === 'config' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-            {/* Overview */}
-            <div>
-              <label
-                style={{
-                  fontSize: 'var(--text-meta)',
-                  fontWeight: 'var(--weight-semibold)',
-                  color: 'var(--text-secondary)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.08em',
-                  display: 'block',
-                  marginBottom: 'var(--space-1)',
-                }}
-              >
-                {t('pluginDetailsDescLabel')}
-              </label>
-              <p style={{ margin: 0, fontSize: 'var(--text-body)', lineHeight: 'var(--leading-body)', color: 'var(--text-secondary)' }}>
-                {plugin.description}
-              </p>
-            </div>
-
-            {/* Permissions / Capabilities */}
-            <div>
-              <label
-                style={{
-                  fontSize: 'var(--text-meta)',
-                  fontWeight: 'var(--weight-semibold)',
-                  color: 'var(--text-secondary)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.08em',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  marginBottom: 'var(--space-2)',
-                }}
-              >
-                <ShieldIcon size={13} style={{ color: 'var(--accent)' }} />
-                <span>{t('pluginDetailsCapabilitiesLabel')}</span>
-              </label>
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px',
-                  padding: '10px 12px',
-                  backgroundColor: 'var(--block-fill)',
-                  borderRadius: 'var(--radius-chip)',
-                  border: '1px solid var(--block-stroke)',
-                }}
-              >
-                {plugin.permissions.map((perm, idx) => (
-                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-row)', color: 'var(--text-primary)' }}>
-                    <CheckIcon size={13} style={{ color: '#4ade80', flexShrink: 0 }} />
-                    <span>{perm}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Credentials Configuration */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-              <label
-                style={{
-                  fontSize: 'var(--text-meta)',
-                  fontWeight: 'var(--weight-semibold)',
-                  color: 'var(--text-secondary)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.08em',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                <KeyIcon size={13} style={{ color: 'var(--accent)' }} />
-                <span>{t('pluginDetailsCredentialsLabel')}</span>
-              </label>
-
-              {/* API Key field */}
-              {plugin.authentication === 'apiKey' && (
-                <div>
-                  <label style={{ display: 'block', fontSize: 'var(--text-meta)', fontWeight: 'var(--weight-medium)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    {t('pluginDetailsApiKeyLabel')}
-                  </label>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                      type={showKey ? 'text' : 'password'}
-                      value={apiKey}
-                      onChange={(e) => {
-                        setApiKey(e.target.value);
-                        if (validationError) setValidationError(null);
-                      }}
-                      placeholder={t('pluginDetailsApiKeyPlaceholder', { name: plugin.name })}
-                      style={{
-                        flex: 1,
-                        height: '32px',
-                        padding: '0 10px',
-                        backgroundColor: 'var(--block-fill)',
-                        border: '1px solid var(--block-stroke)',
-                        borderRadius: 'var(--radius-chip)',
-                        color: 'var(--text-primary)',
-                        fontSize: 'var(--text-row)',
-                        fontFamily: showKey ? 'var(--font-mono)' : 'inherit',
-                        outline: 'none',
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowKey(!showKey)}
-                      className="secondary-button"
-                      style={{
-                        padding: '0 12px',
-                        height: '32px',
-                        fontSize: 'var(--text-caption)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {showKey ? t('pluginDetailsHideKey') : t('pluginDetailsShowKey')}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Local IPC Port */}
-              {plugin.authentication === 'localMCP' && (
-                <div>
-                  <label style={{ display: 'block', fontSize: 'var(--text-meta)', fontWeight: 'var(--weight-medium)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    {t('pluginDetailsLocalPortLabel')}
-                  </label>
-                  <input
-                    type="number"
-                    value={customPort}
-                    onChange={(e) => {
-                      setCustomPort(Number(e.target.value));
-                      if (validationError) setValidationError(null);
-                    }}
-                    style={{
-                      width: '130px',
-                      height: '32px',
-                      padding: '0 10px',
-                      backgroundColor: 'var(--block-fill)',
-                      border: '1px solid var(--block-stroke)',
-                      borderRadius: 'var(--radius-chip)',
-                      color: 'var(--text-primary)',
-                      fontSize: 'var(--text-row)',
-                      outline: 'none',
-                    }}
-                  />
-                </div>
-              )}
-
-              {/* Connected Account */}
-              {plugin.authentication.startsWith('oauth') && (
-                <div>
-                  <label style={{ display: 'block', fontSize: 'var(--text-meta)', fontWeight: 'var(--weight-medium)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    {t('pluginDetailsAccountLabel')}
-                  </label>
-                  <input
-                    type="text"
-                    value={account}
-                    onChange={(e) => setAccount(e.target.value)}
-                    placeholder={t('pluginDetailsAccountPlaceholder')}
-                    style={{
-                      width: '100%',
-                      height: '32px',
-                      padding: '0 10px',
-                      backgroundColor: 'var(--block-fill)',
-                      border: '1px solid var(--block-stroke)',
-                      borderRadius: 'var(--radius-chip)',
-                      color: 'var(--text-primary)',
-                      fontSize: 'var(--text-row)',
-                      outline: 'none',
-                      boxSizing: 'border-box',
-                    }}
-                  />
-                </div>
-              )}
-
-              {/* Read-Only Mode Toggle */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-chip)',
-                  backgroundColor: 'var(--block-fill)',
-                  border: '1px solid var(--block-stroke)',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 'var(--text-row)', fontWeight: 'var(--weight-medium)', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <LockIcon size={13} />
-                    <span>{t('pluginDetailsReadOnlyTitle')}</span>
-                  </div>
-                  <div style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                    {t('pluginDetailsReadOnlyDesc')}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={readOnly}
-                  onClick={() => setReadOnly(!readOnly)}
-                  className="ui-switch"
-                  style={{ marginLeft: '12px' }}
-                >
-                  <span className="ui-switch__knob" />
-                </button>
-              </div>
-
-              <div style={{ display: 'flex', gap: '8px', marginTop: 'var(--space-1)' }}>
-                <button
-                  type="button"
-                  onClick={handleSaveConfigOnly}
-                  className="secondary-button"
-                  style={{
-                    padding: '6px 14px',
-                    fontSize: 'var(--text-meta)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {t('pluginDetailsSaveSettingsBtn')}
-                </button>
-
-                {plugin.docUrl && (
-                  <a
-                    href={plugin.docUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{
-                      marginLeft: 'auto',
-                      fontSize: 'var(--text-meta)',
-                      color: 'var(--accent)',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      textDecoration: 'none',
-                    }}
-                  >
-                    <span>{t('pluginDetailsProviderDocs')}</span>
-                    <ExternalLinkIcon size={12} />
-                  </a>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: SELECTION BY AI ENGINES / PROVIDERS */}
-        {activeTab === 'providers' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-            <div>
-              <p style={{ margin: 0, fontSize: 'var(--text-row)', color: 'var(--text-secondary)' }}>
-                {t('pluginDetailsProvidersIntro')}
-              </p>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {SUPPORTED_MCP_ENGINES.map((engineKey) => {
-                const name = getEngineDisplayName(engineKey);
-                const vendor = getEngineVendor(engineKey) || '';
-                const engineAgents = agents.filter((a) => a.engine === engineKey);
-                const isEnabled = enabledProviders.includes(engineKey);
-
-                return (
-                  <div
-                    key={engineKey}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '10px 14px',
-                      borderRadius: 'var(--radius-card)',
-                      backgroundColor: 'var(--block-fill)',
-                      border: '1px solid var(--block-stroke)',
-                      transition: 'border-color var(--duration-ink) var(--ease-ink)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                      <EngineBrandLogo engine={engineKey} size={24} label={name} />
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <span style={{ fontSize: 'var(--text-row)', fontWeight: 'var(--weight-semibold)', color: 'var(--text-primary)' }}>
-                            {name}
-                          </span>
-                          <span
-                            style={{
-                              fontSize: 'var(--text-badge)',
-                              padding: '1px 6px',
-                              borderRadius: 'var(--radius-chip)',
-                              backgroundColor: 'var(--chip-fill)',
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            {engineAgents.length === 0
-                              ? t('pluginDetailsEngineAgentZero')
-                              : engineAgents.length === 1
-                                ? t('pluginDetailsEngineAgentOne', { count: engineAgents.length })
-                                : t('pluginDetailsEngineAgentMany', { count: engineAgents.length })}
-                          </span>
-                        </div>
-                        <span style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)' }}>
-                          {vendor ? `${vendor} · ` : ''}Model Context Protocol
-                        </span>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-label={t('pluginDetailsEnableForEngineAria', {
-                        plugin: plugin.name,
-                        engine: name,
-                      })}
-                      aria-checked={isEnabled}
-                      onClick={() => handleToggleProvider(engineKey)}
-                      className="ui-switch"
-                    >
-                      <span className="ui-switch__knob" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: SELECTION BY WORKSPACE AGENTS */}
-        {activeTab === 'agents' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-            <div>
-              <p style={{ margin: 0, fontSize: 'var(--text-row)', color: 'var(--text-secondary)' }}>
-                {t('pluginDetailsAgentsIntro')}
-              </p>
-            </div>
-
-            {agents.length === 0 ? (
-              <div
-                style={{
-                  padding: '24px',
-                  borderRadius: 'var(--radius-card)',
-                  backgroundColor: 'var(--block-fill)',
-                  border: '1px solid var(--block-stroke)',
-                  textAlign: 'center',
-                  color: 'var(--text-secondary)',
-                  fontSize: 'var(--text-row)',
-                }}
-              >
-                {t('pluginDetailsAgentsEmpty')}
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {agents.map((agent) => {
-                  const isEnabled = isPluginEnabledForAgent
-                    ? isPluginEnabledForAgent(agent.id, plugin.id)
-                    : !agent.disabledPluginIds?.includes(plugin.id);
-                  const engineName = getEngineDisplayName(agent.engine);
-
-                  return (
-                    <div
-                      key={agent.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '10px 14px',
-                        borderRadius: 'var(--radius-card)',
-                        backgroundColor: 'var(--block-fill)',
-                        border: '1px solid var(--block-stroke)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <AgentAvatar id={agent.id} name={agent.name} avatar={agent.avatar} size={28} />
-                        <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span style={{ fontSize: 'var(--text-row)', fontWeight: 'var(--weight-semibold)', color: 'var(--text-primary)' }}>
-                              {agent.name}
-                            </span>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-                            <EngineBrandLogo engine={agent.engine} size={14} label={engineName} />
-                            <span style={{ fontSize: 'var(--text-meta)', color: 'var(--text-secondary)' }}>
-                              {engineName}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-label={t('pluginDetailsEnableForAgentAria', {
-                          plugin: plugin.name,
-                          agent: agent.name,
-                        })}
-                        aria-checked={isEnabled}
-                        onClick={() => handleToggleAgent(agent.id)}
-                        className="ui-switch"
-                      >
-                        <span className="ui-switch__knob" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {detailsBody}
     </Sheet>
   );
 };

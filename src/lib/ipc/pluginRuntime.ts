@@ -132,10 +132,60 @@ export interface PluginRuntimeSettings {
 }
 
 export const DEFAULT_PLUGIN_RUNTIME_SETTINGS: PluginRuntimeSettings = {
-  enableSharedSystemRoots: true,
+  enableSharedSystemRoots: false,
   extraPluginDirs: [],
   autoStartUiSidecars: false,
 };
+
+export interface KiteCoreModuleDto {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  alwaysActive: boolean;
+}
+
+export const DEFAULT_KITE_CORE_MODULES: readonly KiteCoreModuleDto[] = [
+  {
+    id: 'kite-dispatch',
+    name: 'Kite Dispatch',
+    description: 'Native subagent orchestration, swarm messaging, and RightDock threads.',
+    category: 'Orchestration',
+    alwaysActive: true,
+  },
+  {
+    id: 'kite-ctx',
+    name: 'Kite Context Engine',
+    description: 'Lossless command folding, read caching, and token economy.',
+    category: 'Context',
+    alwaysActive: true,
+  },
+  {
+    id: 'kite_browser',
+    name: 'Kite Browser',
+    description: 'Embedded RightDock browser automation with layout snapshots.',
+    category: 'Browser',
+    alwaysActive: true,
+  },
+  {
+    id: 'kite_android',
+    name: 'Kite Android',
+    description: 'ADB, AVD, and Device Hub inspection with compact UI trees.',
+    category: 'Mobile',
+    alwaysActive: true,
+  },
+];
+
+export async function listKiteCoreModules(): Promise<KiteCoreModuleDto[]> {
+  if (!isTauriEnvironment()) return [...DEFAULT_KITE_CORE_MODULES];
+  try {
+    const res = await invokeCommand<KiteCoreModuleDto[]>('plugin_runtime_list_core_modules');
+    return Array.isArray(res) && res.length > 0 ? res : [...DEFAULT_KITE_CORE_MODULES];
+  } catch (err) {
+    console.warn('[IPC] listKiteCoreModules failed:', err);
+    return [...DEFAULT_KITE_CORE_MODULES];
+  }
+}
 
 export async function listInstalledPlugins(
   opts?: { workspaceId?: string | null; workspacePath?: string | null; refresh?: boolean },
@@ -358,6 +408,8 @@ export interface PluginCatalogEntry {
   installed: boolean;
   installedVersion?: string | null;
   updateAvailable: boolean;
+  category?: string | null;
+  configSchema?: PluginConfigFieldSchema[];
 }
 
 export interface PluginCatalogFetchError {

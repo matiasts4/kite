@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { PluginDetailsDrawer } from './PluginDetailsDrawer';
+import { PluginDetailsDrawer, getSupportedMcpEngines } from './PluginDetailsDrawer';
+import { getMcpHostEngineKeys } from '../../../lib/providers/providerRegistry';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type { ActivePlugin } from './types';
 import type { AgentProfile } from '../../../types';
@@ -129,6 +130,7 @@ describe('PluginDetailsDrawer - Credentials & Governance Tests', () => {
 
     // Click on Providers tab
     const providersTab = screen.getByRole('button', { name: /Providers/i });
+    expect(getSupportedMcpEngines()).toEqual(getMcpHostEngineKeys());
     await user.click(providersTab);
 
     expect(screen.getByText('Claude Code')).toBeInTheDocument();

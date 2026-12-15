@@ -56,6 +56,7 @@ pub mod misc;
 pub mod usage_ledger;
 pub mod tickets;
 pub mod quota;
+pub mod providers;
 pub mod updater;
 pub mod local_feed;
 pub mod account_switcher;
@@ -1196,6 +1197,7 @@ fn main() {
             audio_ducking::operator_get_ducking_state,
             audio_ducking::operator_set_audio_ducking_enabled,
             get_provider_credentials,
+            providers::list_provider_descriptors,
             get_active_provider_key,
             save_provider_credential,
             delete_provider_credential,
@@ -1205,6 +1207,7 @@ fn main() {
             plugins::get_plugin_config,
             plugins::save_plugin_config,
             plugin_runtime::commands::plugin_runtime_list,
+            plugin_runtime::commands::plugin_runtime_list_core_modules,
             plugin_runtime::commands::plugin_runtime_refresh,
             plugin_runtime::commands::plugin_runtime_get_settings,
             plugin_runtime::commands::plugin_runtime_save_settings,

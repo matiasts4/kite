@@ -1,0 +1,30 @@
+{
+  "name": "slack",
+  "displayName": "Slack",
+  "version": "1.0.0",
+  "description": "Search workspace channels, read threads, and post updates via Slack MCP.",
+  "author": "Kite Code",
+  "homepage": "https://slack.com",
+  "license": "Apache-2.0",
+  "category": "productivity",
+  "keywords": ["slack", "messaging", "channels", "team", "mcp"],
+  "configSchema": [
+    {
+      "key": "SLACK_BOT_TOKEN",
+      "label": "Slack Bot Token",
+      "description": "OAuth bot token (xoxb-...) for your Slack workspace app.",
+      "placeholder": "xoxb-...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "SLACK_ENDPOINT",
+      "label": "Slack MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Slack.",
+      "placeholder": "https://mcp.slack.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.slack.com/mcp"
+    }
+  ]
+}

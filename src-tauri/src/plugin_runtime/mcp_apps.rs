@@ -1200,6 +1200,7 @@ mod tests {
             agents: Vec::new(),
             config_schema: Vec::new(),
             missing_required_config: Vec::new(),
+            capabilities: crate::plugin_runtime::types::PluginCapabilities::default(),
         }
     }
 
@@ -1214,6 +1215,7 @@ mod tests {
                 env: BTreeMap::new(),
             },
             needs_config: false,
+            reserved_builtin: false,
         }
     }
 
@@ -1630,6 +1632,7 @@ mod tests {
                 headers: BTreeMap::new(),
             },
             needs_config: false,
+            reserved_builtin: false,
         };
         let plugins = vec![
             make_test_plugin(

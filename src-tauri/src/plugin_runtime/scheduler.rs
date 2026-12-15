@@ -704,6 +704,8 @@ mod tests {
             plugin_root: plugin_root.clone(),
             plugin_data: plugin_data.clone(),
             allows_user_interactions: false,
+            feature_flags: BTreeMap::new(),
+            inject_host_app_data_dir: false,
         };
 
         DiscoveredPlugin {
@@ -735,6 +737,7 @@ mod tests {
             agents: Vec::new(),
             config_schema: Vec::new(),
             missing_required_config: Vec::new(),
+            capabilities: crate::plugin_runtime::types::PluginCapabilities::default(),
         }
     }
 

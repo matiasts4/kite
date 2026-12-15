@@ -114,7 +114,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Amazon',
     installHint: 'Install Kiro CLI from kiro.dev/docs/cli and ensure kiro-cli is on PATH.',
     installSupport: 'manual',
-    logoVariant: null,
+    logoVariant: { file: 'agent-kiro' },
     supportsChat: true,
   },
   cline: {
@@ -122,7 +122,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Cline',
     installHint: 'npm install -g cline',
     installSupport: 'auto',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-cline-onDark', onLight: 'agent-cline-onLight' },
     supportsChat: true,
   },
   goose: {
@@ -130,7 +130,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Block',
     installHint: 'Install Goose CLI from block.github.io/goose/docs/getting-started/installation.',
     installSupport: 'manual',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-goose-onDark', onLight: 'agent-goose-onLight' },
     supportsChat: true,
   },
   'qwen-code': {
@@ -138,7 +138,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Alibaba',
     installHint: 'npm install -g @qwen-code/qwen-code',
     installSupport: 'auto',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-qwen-code-onDark', onLight: 'agent-qwen-code-onLight' },
     supportsChat: true,
   },
   hermes: {
@@ -146,7 +146,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Nous Research',
     installHint: 'pip install hermes-agent',
     installSupport: 'manual',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-hermes-onDark', onLight: 'agent-hermes-onLight' },
     supportsChat: true,
   },
   aug: {
@@ -154,7 +154,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Augment Code',
     installHint: 'npm install -g @augmentcode/auggie',
     installSupport: 'auto',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-aug-onDark', onLight: 'agent-aug-onLight' },
     supportsChat: true,
   },
   devin: {
@@ -162,7 +162,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Cognition',
     installHint: 'Install Devin CLI from docs.devin.ai and ensure devin is on PATH.',
     installSupport: 'manual',
-    logoVariant: null,
+    logoVariant: { file: 'agent-devin' },
     supportsChat: true,
   },
   omp: {
@@ -170,7 +170,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Oh My Pi',
     installHint: 'npm install -g @oh-my-pi/pi-coding-agent',
     installSupport: 'auto',
-    logoVariant: null,
+    logoVariant: { file: 'agent-omp' },
     supportsChat: true,
   },
   kilo: {
@@ -178,7 +178,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Kilo',
     installHint: 'npm install -g @kilocode/cli',
     installSupport: 'auto',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-kilo-onDark', onLight: 'agent-kilo-onLight' },
     supportsChat: true,
   },
   'mimo-code': {
@@ -186,7 +186,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Xiaomi',
     installHint: 'Install MiMo Code CLI from Xiaomi docs and ensure mimo is on PATH.',
     installSupport: 'manual',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-mimo-code-onDark', onLight: 'agent-mimo-code-onLight' },
     supportsChat: true,
   },
   codebuddy: {
@@ -194,7 +194,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Tencent',
     installHint: 'npm install -g @tencent-ai/codebuddy-code',
     installSupport: 'auto',
-    logoVariant: null,
+    logoVariant: { file: 'agent-codebuddy' },
     supportsChat: true,
   },
   pi: {
@@ -202,7 +202,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Pi',
     installHint: 'npm install -g @mariozechner/pi-coding-agent',
     installSupport: 'auto',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-pi-onDark', onLight: 'agent-pi-onLight' },
     supportsChat: true,
   },
   amp: {
@@ -258,7 +258,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Meta',
     installHint: 'No native Windows installer',
     installSupport: 'unavailable',
-    logoVariant: null,
+    logoVariant: { file: 'agent-muse' },
     supportsChat: false,
   },
   terminal: {
@@ -274,7 +274,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Qoder',
     installHint: 'Download Qoder CLI from qoder.com and ensure qodercli is on PATH.',
     installSupport: 'manual',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-qoder-onDark', onLight: 'agent-qoder-onLight' },
     supportsChat: false,
   },
   qodercli: {
@@ -282,7 +282,7 @@ export const ENGINE_METADATA: Record<string, EngineMeta> = {
     vendor: 'Qoder',
     installHint: 'Download Qoder CLI from qoder.com and ensure qodercli is on PATH.',
     installSupport: 'manual',
-    logoVariant: null,
+    logoVariant: { onDark: 'agent-qoder-onDark', onLight: 'agent-qoder-onLight' },
     supportsChat: false,
   },
   claude: {
@@ -355,8 +355,10 @@ export function normalizeEngineKey(engine?: string | null): string {
   if (!engine) return '';
   const raw = engine.toLowerCase().trim();
   const aliasMap: Record<string, string> = {
+    agy: 'antigravity',
     claude: 'claude-code',
     copilot: 'github-copilot',
+    'gemini-cli': 'gemini',
     opencode: 'open-code',
     'open-code-2': 'opencode2',
     'opencode-2': 'opencode2',
@@ -375,6 +377,8 @@ export function normalizeEngineKey(engine?: string | null): string {
     mimocode: 'mimo-code',
     'code-buddy': 'codebuddy',
     'pi-cli': 'pi',
+    'pi-coding-agent': 'pi',
+    qodercli: 'qoder',
     deepseek: 'deep-seek',
     gentle: 'gentle-shell',
     gentleshell: 'gentle-shell',
@@ -470,14 +474,31 @@ export function isTerminalEngine(engine?: string | null): boolean {
   return !supportsAgentChat(engine);
 }
 
+export type BrandLogoVariant =
+  | { file: string }
+  | { onDark: string; onLight: string };
+
+const EXTRA_BRAND_VARIANTS: Record<string, BrandLogoVariant> = {
+  vercel: { onDark: 'plugin-vercel-onDark', onLight: 'plugin-vercel-onLight' },
+  cloudflare: { onDark: 'plugin-cloudflare-onDark', onLight: 'plugin-cloudflare-onLight' },
+};
+
+export function resolveBrandLogoVariant(engine?: string | null): BrandLogoVariant | null {
+  const raw = (engine || '').toLowerCase().trim();
+  if (!raw) return null;
+  if (raw in EXTRA_BRAND_VARIANTS) {
+    return EXTRA_BRAND_VARIANTS[raw];
+  }
+  const meta = ENGINE_METADATA[raw] || ENGINE_METADATA[normalizeEngineKey(raw)];
+  return meta?.logoVariant ?? null;
+}
+
 export const BrandLogo: React.FC<{
   engine: string;
   size: number;
   label?: string;
 }> = ({ engine, size, label = '' }) => {
-  const raw = (engine || '').toLowerCase().trim();
-  const meta = ENGINE_METADATA[raw] || ENGINE_METADATA[normalizeEngineKey(raw)];
-  const variant = meta?.logoVariant ?? null;
+  const variant = resolveBrandLogoVariant(engine);
   const style = { '--brand-logo-size': `${size}px` } as React.CSSProperties;
 
   if (variant === null) {

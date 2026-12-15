@@ -37,6 +37,31 @@ const STATUS_LABEL_KEYS: Record<
   updates: 'catalogStatusUpdates',
 };
 
+const CATEGORY_ORDER = ['developer', 'productivity', 'creative', 'design', 'finance', 'marketing'];
+
+const CATEGORY_LABEL_KEYS: Record<string, keyof typeof routinesPluginsNotificationsMessages.en> = {
+  developer: 'catalogCatDeveloper',
+  productivity: 'catalogCatProductivity',
+  creative: 'catalogCatCreative',
+  design: 'catalogCatDesign',
+  finance: 'catalogCatFinance',
+  marketing: 'catalogCatMarketing',
+};
+
+function normalizeCatalogCategory(raw?: string | null): string {
+  return (raw ?? '').trim().toLowerCase();
+}
+
+function formatCategoryLabel(
+  categoryKey: string,
+  t: (key: keyof typeof routinesPluginsNotificationsMessages.en) => string,
+): string {
+  if (categoryKey === 'all') return t('catalogCatAll');
+  const mapped = CATEGORY_LABEL_KEYS[categoryKey];
+  if (mapped) return t(mapped);
+  return categoryKey.charAt(0).toUpperCase() + categoryKey.slice(1);
+}
+
 function formatCatalogError(err: unknown, locale?: AppLocale): string {
   if (err instanceof Error && err.message.trim()) return err.message;
   if (typeof err === 'string' && err.trim()) return err;
@@ -78,7 +103,8 @@ function isSafeHttpHref(raw?: string | null): raw is string {
 export function filterCatalogEntries(
   entries: readonly PluginCatalogEntry[],
   searchQuery: string,
-  statusFilter: CatalogStatusFilter
+  statusFilter: CatalogStatusFilter,
+  categoryFilter: string = 'all'
 ): PluginCatalogEntry[] {
   let list = entries;
   if (statusFilter === 'available') {
@@ -87,6 +113,11 @@ export function filterCatalogEntries(
     list = list.filter((entry) => entry.installed);
   } else if (statusFilter === 'updates') {
     list = list.filter((entry) => entry.installed && entry.updateAvailable);
+  }
+
+  const normalizedCategory = normalizeCatalogCategory(categoryFilter);
+  if (normalizedCategory && normalizedCategory !== 'all') {
+    list = list.filter((entry) => normalizeCatalogCategory(entry.category) === normalizedCategory);
   }
 
   const query = searchQuery.trim().toLowerCase();
@@ -100,6 +131,7 @@ export function filterCatalogEntries(
       entry.id,
       entry.description,
       entry.author ?? '',
+      entry.category ?? '',
       entry.sourceName,
       ...entry.keywords,
     ]
@@ -124,11 +156,13 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<CatalogStatusFilter>('all');
-  const [sourcesExpanded, setSourcesExpanded] = useState(true);
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [newFeedName, setNewFeedName] = useState('');
   const [newFeedUrl, setNewFeedUrl] = useState('');
 
   const mountedRef = useRef(true);
+  const didInitSourcesRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -141,15 +175,26 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
     try {
       const result = await pluginCatalogFetch(workspaceId ?? undefined);
       if (!mountedRef.current) return;
-      setSources(Array.isArray(result.sources) ? result.sources : []);
-      setEntries(Array.isArray(result.entries) ? result.entries : []);
-      setFeedErrors(Array.isArray(result.errors) ? result.errors : []);
+      const nextSources = Array.isArray(result.sources) ? result.sources : [];
+      const nextEntries = Array.isArray(result.entries) ? result.entries : [];
+      const nextErrors = Array.isArray(result.errors) ? result.errors : [];
+      setSources(nextSources);
+      setEntries(nextEntries);
+      setFeedErrors(nextErrors);
       setRequestError(null);
+      if (!didInitSourcesRef.current) {
+        didInitSourcesRef.current = true;
+        setSourcesExpanded(nextEntries.length === 0 || nextErrors.length > 0);
+      }
     } catch (err) {
       const msg = formatCatalogError(err, locale);
       console.warn('[PluginCatalogTab] pluginCatalogFetch failed:', err);
       if (!mountedRef.current) return;
       setRequestError(msg);
+      if (!didInitSourcesRef.current) {
+        didInitSourcesRef.current = true;
+        setSourcesExpanded(true);
+      }
     } finally {
       if (mountedRef.current) {
         setLoading(false);
@@ -281,10 +326,26 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
     [entries.length, availableCount, installedCount, updatesCount, t]
   );
 
+  const availableCategories = useMemo(() => {
+    const found = new Set<string>();
+    for (const entry of entries) {
+      const cat = normalizeCatalogCategory(entry.category);
+      if (cat) found.add(cat);
+    }
+    return Array.from(found).sort((a, b) => {
+      const ai = CATEGORY_ORDER.indexOf(a);
+      const bi = CATEGORY_ORDER.indexOf(b);
+      if (ai !== -1 && bi !== -1) return ai - bi;
+      if (ai !== -1) return -1;
+      if (bi !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  }, [entries]);
+
   const deferredSearch = useDeferredValue(searchQuery);
   const filteredEntries = useMemo(
-    () => filterCatalogEntries(entries, deferredSearch, statusFilter),
-    [entries, deferredSearch, statusFilter]
+    () => filterCatalogEntries(entries, deferredSearch, statusFilter, categoryFilter),
+    [entries, deferredSearch, statusFilter, categoryFilter]
   );
 
   const hasAlerts = Boolean(requestError) || feedErrors.length > 0;
@@ -341,6 +402,25 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
           </button>
         </div>
       </div>
+
+      {availableCategories.length > 0 ? (
+        <div className="plugin-category-strip" role="group" aria-label={t('catalogFilterSelectLabel')}>
+          {(['all', ...availableCategories] as const).map((cat) => {
+            const active = categoryFilter === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setCategoryFilter(cat)}
+                className={`plugin-category-pill${active ? ' plugin-category-pill--active' : ''}`}
+              >
+                {formatCategoryLabel(cat, t)}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       <section className="plugin-catalog__sources" aria-label={t('catalogSourcesAria')}>
         <div className="plugin-catalog__sources-header">
@@ -523,6 +603,11 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                     <div className="plugin-catalog__meta-row">
                       <span className="plugin-catalog__source-pill">{entry.sourceName}</span>
                       <span className="plugin-catalog__kind-pill">{entry.installKind}</span>
+                      {entry.configSchema && entry.configSchema.length > 0 ? (
+                        <span className="plugin-catalog__schema-pill">
+                          {t('catalogConfigSchemaBadge', { count: entry.configSchema.length })}
+                        </span>
+                      ) : null}
                       {entry.author ? (
                         <span className="plugin-catalog__author">{entry.author}</span>
                       ) : null}

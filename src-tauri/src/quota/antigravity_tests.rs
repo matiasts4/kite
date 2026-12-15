@@ -454,3 +454,77 @@ fn linux_cli_oauth_token_file_reads_and_parses_antigravity_identity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn parse_load_code_assist_plan_prefers_paid_tier_for_ultra_and_pro_and_maps_free() {
+    let ultra_payload = serde_json::json!({
+        "currentTier": { "id": "free-tier", "name": "Antigravity" },
+        "paidTier": { "id": "g1-ultra-tier", "name": "Google AI Ultra" }
+    });
+    assert_eq!(
+        parse_load_code_assist_plan(&ultra_payload).as_deref(),
+        Some("Google AI Ultra")
+    );
+
+    let pro_payload = serde_json::json!({
+        "currentTier": { "id": "free-tier", "name": "Antigravity" },
+        "paidTier": { "id": "g1-pro-tier", "name": "Google AI Pro" }
+    });
+    assert_eq!(
+        parse_load_code_assist_plan(&pro_payload).as_deref(),
+        Some("Google AI Pro")
+    );
+
+    let free_payload = serde_json::json!({
+        "currentTier": { "id": "free-tier", "name": "Antigravity" }
+    });
+    assert_eq!(
+        parse_load_code_assist_plan(&free_payload).as_deref(),
+        Some("Free")
+    );
+
+    let enterprise_payload = serde_json::json!({
+        "currentTier": { "id": "enterprise-tier", "name": "Gemini Code Assist Enterprise" }
+    });
+    assert_eq!(
+        parse_load_code_assist_plan(&enterprise_payload).as_deref(),
+        Some("Gemini Code Assist Enterprise")
+    );
+
+    let future_paid_payload = serde_json::json!({
+        "currentTier": { "id": "free-tier", "name": "Antigravity" },
+        "paidTier": { "id": "g1-max-tier", "name": "Google AI Max" }
+    });
+    assert_eq!(
+        parse_load_code_assist_plan(&future_paid_payload).as_deref(),
+        Some("Google AI Max")
+    );
+
+    let empty_payload = serde_json::json!({ "isWorkspaceUser": false });
+    assert_eq!(parse_load_code_assist_plan(&empty_payload), None);
+}
+
+#[test]
+fn provider_plan_formatters_normalize_codex_claude_and_cursor_tiers() {
+    assert_eq!(crate::quota::codex::format_codex_plan_type("plus"), "ChatGPT Plus");
+    assert_eq!(crate::quota::codex::format_codex_plan_type("pro"), "ChatGPT Pro");
+    assert_eq!(crate::quota::codex::format_codex_plan_type("free"), "ChatGPT Free");
+
+    assert_eq!(
+        crate::quota::claude::format_claude_plan(Some("max"), Some("default_claude_max_20x")).as_deref(),
+        Some("Claude Max (20x)")
+    );
+    assert_eq!(
+        crate::quota::claude::format_claude_plan(Some("pro"), None).as_deref(),
+        Some("Claude Pro")
+    );
+
+    assert_eq!(
+        crate::quota::cursor::format_cursor_plan("ultra").as_deref(),
+        Some("Cursor Ultra")
+    );
+    assert_eq!(
+        crate::quota::cursor::format_cursor_plan("pro_plus").as_deref(),
+        Some("Cursor Pro+")
+    );
+}

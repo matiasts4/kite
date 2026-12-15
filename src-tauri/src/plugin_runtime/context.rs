@@ -579,6 +579,8 @@ mod tests {
             plugin_root: PathBuf::from(format!("/plugins/{plugin_id}")),
             plugin_data: PathBuf::from(format!("/plugin_data/{plugin_id}")),
             allows_user_interactions: false,
+            feature_flags: BTreeMap::new(),
+            inject_host_app_data_dir: false,
         }
     }
 
@@ -612,6 +614,7 @@ mod tests {
             agents: Vec::new(),
             config_schema: Vec::new(),
             missing_required_config: Vec::new(),
+            capabilities: crate::plugin_runtime::types::PluginCapabilities::default(),
         }
     }
 

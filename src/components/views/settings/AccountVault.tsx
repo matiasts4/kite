@@ -10,6 +10,10 @@ import {
   quotaKeyForProvider,
 } from '../../../lib/accounts/accountVaultStore';
 import { useAccountVault } from '../../../lib/accounts/useAccountVault';
+import {
+  getMultiAccountProviders,
+  useProviderRegistry,
+} from '../../../lib/providers/providerRegistry';
 import { subscriptionQuotaManager } from '../../../lib/quota/quotaManager';
 import type { ProviderQuotaStatus } from '../../../lib/quota/types';
 import {
@@ -28,13 +32,7 @@ import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
 /** Providers whose local session can be snapshotted into the account vault. */
-export const MULTI_ACCOUNT_PROVIDERS: { id: string; label: string }[] = [
-  { id: 'antigravity', label: 'Antigravity' },
-  { id: 'codex', label: 'Codex' },
-  { id: 'claude', label: 'Claude Code' },
-  { id: 'grok', label: 'Grok' },
-  { id: 'opencode', label: 'OpenCode' },
-];
+export const MULTI_ACCOUNT_PROVIDERS: { id: string; label: string }[] = getMultiAccountProviders();
 
 const toneFor = (pct: number) => (pct >= 45 ? 'ok' : pct >= 20 ? 'warn' : 'low');
 
@@ -57,7 +55,12 @@ export interface AccountVaultProps {
 
 export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: externalQuotas }) => {
   const { locale, t } = useMessages(settingsRuntimeMessages);
-  const [provider, setProvider] = useState<string>(MULTI_ACCOUNT_PROVIDERS[0].id);
+  const { descriptors } = useProviderRegistry();
+  const multiAccountProviders = React.useMemo(() => {
+    const list = getMultiAccountProviders();
+    return list.length > 0 ? list : MULTI_ACCOUNT_PROVIDERS;
+  }, [descriptors]);
+  const [provider, setProvider] = useState<string>(multiAccountProviders[0]?.id ?? 'antigravity');
   const [label, setLabel] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingLabel, setEditingLabel] = useState('');
@@ -78,7 +81,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
       loginState.phase === 'waiting' ||
       loginState.phase === 'saving');
 
-  const providerLabel = MULTI_ACCOUNT_PROVIDERS.find((p) => p.id === provider)?.label ?? provider;
+  const providerLabel = multiAccountProviders.find((p) => p.id === provider)?.label ?? provider;
 
   useEffect(() => {
     setEditingId(null);
@@ -160,7 +163,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
   return (
     <div className="qt-vault">
       <div className="qt-segment" role="tablist" aria-label={t('subagentsProviderLabel')}>
-        {MULTI_ACCOUNT_PROVIDERS.map((p) => (
+        {multiAccountProviders.map((p) => (
           <button
             key={p.id}
             type="button"

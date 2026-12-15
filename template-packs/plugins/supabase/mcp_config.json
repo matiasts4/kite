@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "supabase": {
+      "url": "${PLUGIN_CONFIG.SUPABASE_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.SUPABASE_ACCESS_TOKEN}"
+      }
+    }
+  }
+}

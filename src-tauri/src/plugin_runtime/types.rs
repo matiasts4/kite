@@ -59,6 +59,10 @@ pub struct SidecarSpec {
     pub plugin_root: PathBuf,
     pub plugin_data: PathBuf,
     pub allows_user_interactions: bool,
+    #[serde(default)]
+    pub feature_flags: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub inject_host_app_data_dir: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +141,8 @@ pub struct PluginMcpServer {
     pub config: PluginMcpTransport,
     #[serde(default)]
     pub needs_config: bool,
+    #[serde(default)]
+    pub reserved_builtin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +175,17 @@ pub struct PluginAgentProfileInfo {
     pub workspace: Option<String>,
     pub body: String,
     pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCapabilities {
+    #[serde(default)]
+    pub reserved_builtin_mcp: bool,
+    #[serde(default)]
+    pub sidecar_flags: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub host_app_data_env: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,16 +221,14 @@ pub struct DiscoveredPlugin {
     pub config_schema: Vec<PluginConfigFieldSchema>,
     #[serde(default)]
     pub missing_required_config: Vec<String>,
-}
-
-fn default_true() -> bool {
-    true
+    #[serde(default)]
+    pub capabilities: PluginCapabilities,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginRuntimeSettings {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enable_shared_system_roots: bool,
     #[serde(default)]
     pub extra_plugin_dirs: Vec<String>,
@@ -224,11 +239,21 @@ pub struct PluginRuntimeSettings {
 impl Default for PluginRuntimeSettings {
     fn default() -> Self {
         Self {
-            enable_shared_system_roots: true,
+            enable_shared_system_roots: false,
             extra_plugin_dirs: Vec::new(),
             auto_start_ui_sidecars: false,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KiteCoreModuleDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub always_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

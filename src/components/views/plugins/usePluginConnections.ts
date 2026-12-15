@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { OFFICIAL_PLUGINS } from './catalog';
 import type { PluginAction, PluginConnection, PluginConnectionState } from './types';
 
 export const PLUGIN_CONNECTIONS_POLL_MS = 15_000;
@@ -15,12 +14,7 @@ export interface UsePluginConnectionsResult {
 }
 
 export function getDefaultConnections(): PluginConnection[] {
-  return OFFICIAL_PLUGINS.map((plugin) => ({
-    id: plugin.id,
-    state: plugin.initialState,
-    account: null,
-    message: null,
-  }));
+  return [];
 }
 
 export function areConnectionsEqual(
@@ -57,24 +51,17 @@ export function getFallbackConnections(): PluginConnection[] {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const map = new Map<string, PluginConnection>(parsed.map((c) => [c.id, c]));
-        return OFFICIAL_PLUGINS.map((p) => {
-          const existing = map.get(p.id);
-          if (existing) {
-            return {
-              id: p.id,
-              state: existing.state ?? p.initialState,
-              account: existing.account ?? null,
-              message: existing.message ?? null,
-            };
-          }
-          return {
-            id: p.id,
-            state: p.initialState,
-            account: null,
-            message: null,
-          };
-        });
+        return parsed
+          .filter(
+            (c): c is PluginConnection =>
+              Boolean(c && typeof c.id === 'string' && c.state === 'connected')
+          )
+          .map((c) => ({
+            id: c.id,
+            state: c.state,
+            account: c.account ?? null,
+            message: c.message ?? null,
+          }));
       }
     }
   } catch {
@@ -232,26 +219,7 @@ export const usePluginConnections = (): UsePluginConnectionsResult => {
 
       const handleFallback = () => {
         const currentFallback = getFallbackConnections();
-        const updated = currentFallback.map((c) => {
-          if (c.id !== id) return c;
-          if (act === 'connect') {
-            return {
-              ...c,
-              state: 'connected' as PluginConnectionState,
-              account: 'demo@kite.dev',
-              message: null,
-            };
-          }
-          if (act === 'cancel' || act === 'disconnect') {
-            return {
-              ...c,
-              state: 'disconnected' as PluginConnectionState,
-              account: null,
-              message: null,
-            };
-          }
-          return c;
-        });
+        const updated = currentFallback.filter((c) => !(c.id === id && (act === 'cancel' || act === 'disconnect')));
         saveFallbackConnections(updated);
         setConnections((prev) => (areConnectionsEqual(prev, updated) ? prev : updated));
       };

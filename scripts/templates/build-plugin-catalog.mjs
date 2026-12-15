@@ -215,9 +215,13 @@ export function buildPluginCatalog(options = {}) {
       displayName,
       description,
       version,
+      ...(manifest.category ? { category: String(manifest.category).trim() } : {}),
       ...(manifest.author ? { author: manifest.author } : {}),
       ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
       ...(Array.isArray(manifest.keywords) ? { keywords: manifest.keywords } : {}),
+      ...(Array.isArray(manifest.configSchema) && manifest.configSchema.length > 0
+        ? { configSchema: manifest.configSchema }
+        : {}),
       installKind: 'archive',
       installLocation,
     });

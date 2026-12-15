@@ -7,6 +7,7 @@ export * from './prompts';
 export * from './agents';
 export * from './git';
 export * from './accounts';
+export * from './providers';
 export * from './operator';
 export * from './remote';
 export * from './pluginRuntime';

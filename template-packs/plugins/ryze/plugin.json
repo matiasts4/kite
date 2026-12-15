@@ -1,0 +1,30 @@
+{
+  "name": "ryze",
+  "displayName": "Ryze",
+  "version": "1.0.0",
+  "description": "Manage paid acquisition campaigns and ad performance insights via Ryze MCP.",
+  "author": "Kite Code",
+  "homepage": "https://ryze.ai",
+  "license": "Apache-2.0",
+  "category": "marketing",
+  "keywords": ["ryze", "ads", "campaigns", "marketing", "mcp"],
+  "configSchema": [
+    {
+      "key": "RYZE_API_KEY",
+      "label": "Ryze API Key",
+      "description": "API key from your Ryze workspace settings.",
+      "placeholder": "Paste your Ryze API key",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "RYZE_ENDPOINT",
+      "label": "Ryze MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Ryze.",
+      "placeholder": "https://mcp.ryze.ai/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.ryze.ai/mcp"
+    }
+  ]
+}

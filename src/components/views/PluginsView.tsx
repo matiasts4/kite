@@ -1,18 +1,12 @@
-import React, { useState, useMemo, useCallback, useDeferredValue, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useDeferredValue, useEffect } from 'react';
 import { useMessages } from '../../lib/i18n';
 import { routinesPluginsNotificationsMessages } from '../../lib/i18n/messages/routinesPluginsNotifications';
-import type {
-  ActivePlugin,
-  OfficialPlugin,
-  PluginCategory,
-  PluginConfig,
-  PluginConnection,
-  PluginConnectionState,
-} from './plugins/types';
-import type { PluginRecordDto } from '../../lib/ipc/pluginRuntime';
-import { OFFICIAL_PLUGINS } from './plugins/catalog';
-import { PluginCard } from './plugins/PluginCard';
-import { PluginDetailsDrawer } from './plugins/PluginDetailsDrawer';
+import {
+  DEFAULT_KITE_CORE_MODULES,
+  listKiteCoreModules,
+  type KiteCoreModuleDto,
+  type PluginRecordDto,
+} from '../../lib/ipc/pluginRuntime';
 import { InstalledPluginCard } from './plugins/InstalledPluginCard';
 import { InstalledPluginDrawer } from './plugins/InstalledPluginDrawer';
 import { InstallPluginModal } from './plugins/InstallPluginModal';
@@ -27,6 +21,7 @@ import {
 import { usePluginConnections } from './plugins/usePluginConnections';
 import { useAgentPluginCoverage } from './plugins/useAgentPluginCoverage';
 import { useInstalledPlugins } from './plugins/useInstalledPlugins';
+import { useSettingsNavigation } from './settings/settingsNavigation';
 import './plugins/plugins.css';
 
 export interface PluginsViewProps {
@@ -49,64 +44,6 @@ const PlusIcon: React.FC = () => (
     <path d="M5 12h14" />
   </svg>
 );
-
-export function isConnectionActiveOrPending(state?: PluginConnectionState): boolean {
-  return state === 'connected' || state === 'needsReauth' || state === 'disconnectPending';
-}
-
-export function sortPlugins(
-  plugins: readonly OfficialPlugin[],
-  connectionsMap: Map<string, PluginConnection>
-): OfficialPlugin[] {
-  return [...plugins].sort((a, b) => {
-    const connA = connectionsMap.get(a.id);
-    const connB = connectionsMap.get(b.id);
-    const stateA = connA?.state ?? a.initialState;
-    const stateB = connB?.state ?? b.initialState;
-
-    const aActive = isConnectionActiveOrPending(stateA);
-    const bActive = isConnectionActiveOrPending(stateB);
-
-    if (aActive && !bActive) return -1;
-    if (!aActive && bActive) return 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
-  });
-}
-
-export function filterPlugins(
-  plugins: readonly OfficialPlugin[],
-  searchQuery: string,
-  category: 'all' | PluginCategory = 'all',
-  statusFilter: 'all' | 'installed' | 'available' = 'all',
-  connectionsMap?: Map<string, PluginConnection>
-): OfficialPlugin[] {
-  let list = plugins;
-
-  if (category !== 'all') {
-    list = list.filter((p) => p.category === category);
-  }
-
-  if (statusFilter !== 'all' && connectionsMap) {
-    if (statusFilter === 'installed') {
-      list = list.filter((p) => connectionsMap.get(p.id)?.state === 'connected');
-    } else if (statusFilter === 'available') {
-      list = list.filter((p) => connectionsMap.get(p.id)?.state !== 'connected');
-    }
-  }
-
-  const query = searchQuery.trim().toLowerCase();
-  if (!query) return [...list];
-
-  const tokens = query.split(/\s+/).filter(Boolean);
-  return list.filter((p) => {
-    const name = p.name.toLowerCase();
-    const vendor = p.vendor.toLowerCase();
-    const summary = p.summary.toLowerCase();
-    return tokens.every(
-      (token) => name.includes(token) || vendor.includes(token) || summary.includes(token)
-    );
-  });
-}
 
 export function filterInstalledPlugins(
   plugins: readonly PluginRecordDto[],
@@ -135,90 +72,116 @@ export function filterInstalledPlugins(
 
 export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) => {
   const { t } = useMessages(routinesPluginsNotificationsMessages);
-  const [activeMode, setActiveMode] = useState<'extensions' | 'catalog' | 'connectors'>('connectors');
-  const userSelectedModeRef = useRef(false);
-  const didAutoSwitchRef = useRef(false);
+  const settingsNav = useSettingsNavigation();
+  const useInlineNav = embedded && settingsNav.isInSettings;
+  const [activeMode, setActiveMode] = useState<'installed' | 'catalog'>('installed');
 
-  const [connectorSearchQuery, setConnectorSearchQuery] = useState('');
   const [extensionSearchQuery, setExtensionSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<'all' | PluginCategory>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'installed' | 'available'>('all');
-  const [activeDrawerPlugin, setActiveDrawerPlugin] = useState<ActivePlugin | null>(null);
-  const [activeInstalledDirId, setActiveInstalledDirId] = useState<string | null>(null);
-  const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
-  const [connectorError, setConnectorError] = useState<string | null>(null);
+  const [localInstalledDirId, setLocalInstalledDirId] = useState<string | null>(null);
+  const [localInstallModalOpen, setLocalInstallModalOpen] = useState(false);
   const [savingRoots, setSavingRoots] = useState(false);
+  const [legacyActionError, setLegacyActionError] = useState<string | null>(null);
+  const [coreModules, setCoreModules] = useState<KiteCoreModuleDto[]>(() => [
+    ...DEFAULT_KITE_CORE_MODULES,
+  ]);
 
-  const { connections, action } = usePluginConnections();
+  const { connections, action: legacyAction } = usePluginConnections();
   const coverage = useAgentPluginCoverage();
   const installedRuntime = useInstalledPlugins();
 
   useEffect(() => {
-    if (
-      !didAutoSwitchRef.current &&
-      !userSelectedModeRef.current &&
-      installedRuntime.plugins.length > 0
-    ) {
-      didAutoSwitchRef.current = true;
-      setActiveMode('extensions');
-    }
-  }, [installedRuntime.plugins.length]);
-
-  const handleSelectMode = useCallback((mode: 'extensions' | 'catalog' | 'connectors') => {
-    userSelectedModeRef.current = true;
-    setActiveMode(mode);
+    let mounted = true;
+    void listKiteCoreModules().then((modules) => {
+      if (mounted && Array.isArray(modules) && modules.length > 0) {
+        setCoreModules(modules);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  const connectionsMap = useMemo(() => {
-    return new Map<string, PluginConnection>(connections.map((c) => [c.id, c]));
-  }, [connections]);
+  const inlineSubviewKey = useInlineNav ? settingsNav.activeSubviewKey : null;
+  const activeInstalledDirId = useInlineNav
+    ? inlineSubviewKey?.startsWith('installed:')
+      ? inlineSubviewKey.slice('installed:'.length)
+      : null
+    : localInstalledDirId;
+  const isInstallModalOpen = useInlineNav
+    ? inlineSubviewKey === 'install'
+    : localInstallModalOpen;
 
-  const installedCount = useMemo(() => {
-    return connections.filter((c) => c.state === 'connected').length;
-  }, [connections]);
+  const openInstalledDetails = useCallback(
+    (item: PluginRecordDto) => {
+      if (useInlineNav) {
+        settingsNav.pushSubview(`installed:${item.dirId}`, item.displayName || item.name);
+      } else {
+        setLocalInstalledDirId(item.dirId);
+      }
+    },
+    [useInlineNav, settingsNav]
+  );
 
-  const sortedPlugins = useMemo(() => {
-    return sortPlugins(OFFICIAL_PLUGINS, connectionsMap);
-  }, [connectionsMap]);
+  const openInstallFlow = useCallback(() => {
+    if (useInlineNav) {
+      settingsNav.pushSubview('install', t('installModalTitle'));
+    } else {
+      setLocalInstallModalOpen(true);
+    }
+  }, [useInlineNav, settingsNav, t]);
 
-  const deferredConnectorSearch = useDeferredValue(connectorSearchQuery);
-  const filteredPlugins = useMemo(() => {
-    return filterPlugins(
-      sortedPlugins,
-      deferredConnectorSearch,
-      selectedCategory,
-      statusFilter,
-      connectionsMap
-    );
-  }, [sortedPlugins, deferredConnectorSearch, selectedCategory, statusFilter, connectionsMap]);
+  const closeInstalledDetails = useCallback(() => {
+    if (useInlineNav) {
+      settingsNav.exitSubview();
+    } else {
+      setLocalInstalledDirId(null);
+    }
+  }, [useInlineNav, settingsNav]);
+
+  const closeInstallFlow = useCallback(() => {
+    if (useInlineNav) {
+      settingsNav.exitSubview();
+    } else {
+      setLocalInstallModalOpen(false);
+    }
+  }, [useInlineNav, settingsNav]);
+
+  const activeLegacyConnections = useMemo(
+    () => connections.filter((c) => c.state === 'connected'),
+    [connections]
+  );
 
   const deferredExtensionSearch = useDeferredValue(extensionSearchQuery);
-  const filteredExtensions = useMemo(() => {
-    return filterInstalledPlugins(installedRuntime.plugins, deferredExtensionSearch);
-  }, [installedRuntime.plugins, deferredExtensionSearch]);
+  const filteredExtensions = useMemo(
+    () => filterInstalledPlugins(installedRuntime.plugins, deferredExtensionSearch),
+    [installedRuntime.plugins, deferredExtensionSearch]
+  );
 
   const activeInstalledPlugin = useMemo(() => {
     if (!activeInstalledDirId) return null;
     return installedRuntime.plugins.find((p) => p.dirId === activeInstalledDirId) ?? null;
   }, [installedRuntime.plugins, activeInstalledDirId]);
 
-  const handleToggleFromDrawer = useCallback(
-    (plugin: ActivePlugin) => {
-      const conn = connectionsMap.get(plugin.id);
-      const isConnected = conn?.state === 'connected';
-      setConnectorError(null);
-      action(plugin.id, isConnected ? 'disconnect' : 'connect').catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn('[PluginsView] Connector toggle failed:', err);
-        setConnectorError(message);
-      });
-    },
-    [action, connectionsMap]
-  );
+  useEffect(() => {
+    if (
+      useInlineNav &&
+      activeInstalledDirId &&
+      !installedRuntime.loading &&
+      !activeInstalledPlugin
+    ) {
+      settingsNav.exitSubview({ replace: true });
+    }
+  }, [useInlineNav, activeInstalledDirId, installedRuntime.loading, activeInstalledPlugin, settingsNav]);
 
-  const handleSaveConfig = useCallback((_pluginId: string, _config: PluginConfig) => {
-    // Config persistence is handled via PluginDetailsDrawer IPC
-  }, []);
+  const handleUninstallInstalled = useCallback(
+    async (dirId: string) => {
+      await installedRuntime.uninstall(dirId);
+      if (useInlineNav) {
+        settingsNav.exitSubview({ replace: true });
+      }
+    },
+    [installedRuntime, useInlineNav, settingsNav]
+  );
 
   const handleToggleSharedRoots = async () => {
     if (savingRoots) return;
@@ -235,9 +198,18 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
     }
   };
 
+  const handleDisconnectLegacy = (id: string) => {
+    setLegacyActionError(null);
+    legacyAction(id, 'disconnect').catch((err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn('[PluginsView] Legacy connector disconnect failed:', err);
+      setLegacyActionError(message);
+    });
+  };
+
   const handleInstallFolder = async (path: string) => {
     const installed = await installedRuntime.installFolder(path);
-    handleSelectMode('extensions');
+    setActiveMode('installed');
     return installed;
   };
 
@@ -246,19 +218,19 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
     opts?: { gitRef?: string; subdir?: string }
   ) => {
     const installed = await installedRuntime.installGit(repoUrl, opts);
-    handleSelectMode('extensions');
+    setActiveMode('installed');
     return installed;
   };
 
   const handleInstallArchive = async (path: string) => {
     const installed = await installedRuntime.installArchive(path);
-    handleSelectMode('extensions');
+    setActiveMode('installed');
     return installed;
   };
 
   const catalogueContent = (
     <div className="plugin-catalogue">
-      {/* Top Mode Switcher + Install CTA */}
+      {/* Top 2-Tab Mode Switcher + Install CTA */}
       <div className="plugin-mode-bar">
         <div
           role="tablist"
@@ -268,13 +240,13 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
           <button
             type="button"
             role="tab"
-            aria-selected={activeMode === 'extensions'}
+            aria-selected={activeMode === 'installed'}
             className={`plugin-mode-switcher__tab${
-              activeMode === 'extensions' ? ' plugin-mode-switcher__tab--active' : ''
+              activeMode === 'installed' ? ' plugin-mode-switcher__tab--active' : ''
             }`}
-            onClick={() => handleSelectMode('extensions')}
+            onClick={() => setActiveMode('installed')}
           >
-            {t('pluginsTabExtensions', { count: installedRuntime.plugins.length })}
+            {t('pluginsTabInstalled', { count: installedRuntime.plugins.length })}
           </button>
           <button
             type="button"
@@ -283,79 +255,89 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
             className={`plugin-mode-switcher__tab${
               activeMode === 'catalog' ? ' plugin-mode-switcher__tab--active' : ''
             }`}
-            onClick={() => handleSelectMode('catalog')}
+            onClick={() => setActiveMode('catalog')}
           >
             {t('pluginsTabCatalog')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeMode === 'connectors'}
-            className={`plugin-mode-switcher__tab${
-              activeMode === 'connectors' ? ' plugin-mode-switcher__tab--active' : ''
-            }`}
-            onClick={() => handleSelectMode('connectors')}
-          >
-            {t('pluginsTabConnectors', { count: OFFICIAL_PLUGINS.length })}
           </button>
         </div>
 
         <button
           type="button"
           className="primary-button plugin-install-btn"
-          onClick={() => setIsInstallModalOpen(true)}
+          onClick={openInstallFlow}
         >
           <PlusIcon />
           <span>{t('pluginsInstallExtensionBtn')}</span>
         </button>
       </div>
 
-      {activeMode === 'extensions' ? (
-        <>
-          {/* Extensions Search + Shared Roots + Refresh */}
-          <div className="plugin-toolbar">
-            <div className="plugin-toolbar__row">
-              <label className="plugin-search plugin-toolbar__search">
-                <SearchIcon size={13} />
-                <input
-                  aria-label={t('pluginsSearchExtensionsAria')}
-                  onChange={(e) => setExtensionSearchQuery(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape' && extensionSearchQuery) {
-                      e.preventDefault();
-                      setExtensionSearchQuery('');
-                    }
-                  }}
-                  placeholder={t('pluginsSearchExtensionsPlaceholder')}
-                  type="search"
-                  value={extensionSearchQuery}
-                />
-                {extensionSearchQuery ? (
-                  <button
-                    aria-label={t('pluginsClearExtensionsSearchAria')}
-                    onClick={() => setExtensionSearchQuery('')}
-                    type="button"
-                  >
-                    <ClearIcon size={12} />
-                  </button>
-                ) : null}
-              </label>
+      {activeMode === 'installed' ? (
+        <div className="plugin-installed-stack">
+          {/* 1. Kite Core (Built-in) */}
+          <section
+            className="plugin-section"
+            data-testid="kite-core-modules-section"
+            aria-label={t('pluginsCoreTitle')}
+          >
+            <div className="plugin-section__header">
+              <h3 className="plugin-section__title">{t('pluginsCoreTitle')}</h3>
+              <span className="plugin-core-badge">{t('pluginsCoreBadgeBuiltin')}</span>
+            </div>
 
-              <div className="plugin-extensions-actions">
-                <div className="plugin-roots-toggle">
-                  <span>{t('pluginsSharedRootsLabel')}</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-label={t('pluginsSharedRootsAria')}
-                    aria-checked={installedRuntime.settings.enableSharedSystemRoots}
-                    className="ui-switch"
-                    disabled={savingRoots}
-                    onClick={() => void handleToggleSharedRoots()}
-                  >
-                    <span className="ui-switch__knob" />
-                  </button>
+            <div className="plugin-core-grid">
+              {coreModules.map((mod) => (
+                <div key={mod.id} className="plugin-core-card">
+                  <div className="plugin-core-card__head">
+                    <strong className="plugin-core-card__name">{mod.name}</strong>
+                    <span className="plugin-core-card__category">{mod.category}</span>
+                    <span className="plugin-core-badge plugin-core-badge--active">
+                      {t('pluginsCoreBadgeBuiltin')}
+                    </span>
+                  </div>
+                  <p className="plugin-core-card__desc">{mod.description}</p>
                 </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 2. Installed Plugins */}
+          <section
+            className="plugin-section"
+            data-testid="installed-plugins-section"
+            aria-label={t('pluginsInstalledSectionTitle')}
+          >
+            <div className="plugin-section__header">
+              <h3 className="plugin-section__title">{t('pluginsInstalledSectionTitle')}</h3>
+              <span className="plugin-section__count">{installedRuntime.plugins.length}</span>
+            </div>
+
+            <div className="plugin-toolbar">
+              <div className="plugin-toolbar__row">
+                <label className="plugin-search plugin-toolbar__search">
+                  <SearchIcon size={13} />
+                  <input
+                    aria-label={t('pluginsSearchExtensionsAria')}
+                    onChange={(e) => setExtensionSearchQuery(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape' && extensionSearchQuery) {
+                        e.preventDefault();
+                        setExtensionSearchQuery('');
+                      }
+                    }}
+                    placeholder={t('pluginsSearchExtensionsPlaceholder')}
+                    type="search"
+                    value={extensionSearchQuery}
+                  />
+                  {extensionSearchQuery ? (
+                    <button
+                      aria-label={t('pluginsClearExtensionsSearchAria')}
+                      onClick={() => setExtensionSearchQuery('')}
+                      type="button"
+                    >
+                      <ClearIcon size={12} />
+                    </button>
+                  ) : null}
+                </label>
 
                 <button
                   type="button"
@@ -368,207 +350,155 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
                 </button>
               </div>
             </div>
-          </div>
 
-          {installedRuntime.error ? (
-            <div role="alert" className="plugin-error-banner">
-              <span>{installedRuntime.error}</span>
-            </div>
-          ) : null}
-
-          {installedRuntime.plugins.length === 0 ? (
-            <div className="plugin-empty-card">
-              <span aria-hidden="true" className="plugin-empty-card__icon">
-                <PuzzleIcon size={18} />
-              </span>
-              <h3 className="plugin-empty-card__title">
-                {installedRuntime.loading
-                  ? t('pluginsExtensionsLoadingTitle')
-                  : t('pluginsExtensionsEmptyTitle')}
-              </h3>
-              <p className="plugin-empty-card__copy">
-                {t('pluginsExtensionsEmptyDesc')}
-              </p>
-              {!installedRuntime.loading ? (
-                <button
-                  type="button"
-                  className="primary-button plugin-install-btn"
-                  onClick={() => setIsInstallModalOpen(true)}
-                >
-                  {t('pluginsInstallExtensionBtn')}
-                </button>
-              ) : null}
-            </div>
-          ) : filteredExtensions.length === 0 ? (
-            <p className="plugin-grid__empty">
-              {t('pluginsExtensionsSearchEmpty', { query: extensionSearchQuery.trim() })}
-            </p>
-          ) : (
-            <div className="installed-plugin-grid">
-              {filteredExtensions.map((plugin) => (
-                <InstalledPluginCard
-                  key={plugin.dirId}
-                  plugin={plugin}
-                  onOpenDetails={(item) => setActiveInstalledDirId(item.dirId)}
-                  onToggleEnabled={installedRuntime.toggleEnabled}
-                />
-              ))}
-            </div>
-          )}
-
-          <InstalledPluginDrawer
-            plugin={activeInstalledPlugin}
-            isOpen={Boolean(activeInstalledPlugin)}
-            onClose={() => setActiveInstalledDirId(null)}
-            onToggleEnabled={installedRuntime.toggleEnabled}
-            onSidecarAction={installedRuntime.runSidecar}
-            onFetchLogs={installedRuntime.getLogs}
-            onUninstall={installedRuntime.uninstall}
-            onPluginsUpdated={() => void installedRuntime.refresh(true)}
-            agents={coverage.agents}
-            isPluginEnabledForAgent={coverage.isPluginEnabledForAgent}
-            onTogglePluginForAgent={coverage.togglePluginForAgent}
-          />
-        </>
-      ) : activeMode === 'catalog' ? (
-        <PluginCatalogTab onInstalled={() => void installedRuntime.refresh(true)} />
-      ) : (
-        <>
-          {/* Search & Category Filter Toolbar */}
-          <div className="plugin-toolbar">
-            <div className="plugin-toolbar__row">
-              <label className="plugin-search plugin-toolbar__search">
-                <SearchIcon size={13} />
-                <input
-                  aria-label={t('pluginsSearchConnectorsAria')}
-                  onChange={(e) => setConnectorSearchQuery(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape' && connectorSearchQuery) {
-                      e.preventDefault();
-                      setConnectorSearchQuery('');
-                    }
-                  }}
-                  placeholder={t('pluginsSearchConnectorsPlaceholder')}
-                  type="search"
-                  value={connectorSearchQuery}
-                />
-                {connectorSearchQuery ? (
-                  <button
-                    aria-label={t('commonClearSearch')}
-                    onClick={() => setConnectorSearchQuery('')}
-                    type="button"
-                  >
-                    <ClearIcon size={12} />
-                  </button>
-                ) : null}
-              </label>
-
-              {/* Status filter chips */}
-              <div className="plugin-status-chips">
-                {(
-                  [
-                    { id: 'all', label: t('pluginsStatusAll', { count: OFFICIAL_PLUGINS.length }) },
-                    { id: 'installed', label: t('pluginsStatusInstalled', { count: installedCount }) },
-                    { id: 'available', label: t('pluginsStatusAvailable') },
-                  ] as const
-                ).map((s) => {
-                  const active = statusFilter === s.id;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => setStatusFilter(s.id)}
-                      className={`plugin-status-chips__btn${
-                        active ? ' plugin-status-chips__btn--active' : ''
-                      }`}
-                    >
-                      {s.label}
-                    </button>
-                  );
-                })}
+            {installedRuntime.error ? (
+              <div role="alert" className="plugin-error-banner">
+                <span>{installedRuntime.error}</span>
               </div>
-            </div>
+            ) : null}
 
-            {/* Category Pills */}
-            <div className="plugin-category-strip">
-              {(
-                [
-                  { id: 'all', label: t('pluginsCatAll') },
-                  { id: 'developer', label: t('pluginsCatDeveloper') },
-                  { id: 'productivity', label: t('pluginsCatProductivity') },
-                  { id: 'creative', label: t('pluginsCatCreative') },
-                  { id: 'marketing', label: t('pluginsCatMarketing') },
-                  { id: 'finance', label: t('pluginsCatFinance') },
-                ] as const
-              ).map((cat) => {
-                const active = selectedCategory === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat.id)}
-                    className={`plugin-category-pill${
-                      active ? ' plugin-category-pill--active' : ''
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+            {installedRuntime.plugins.length === 0 ? (
+              <div className="plugin-empty-card" data-testid="plugins-empty-state">
+                <span aria-hidden="true" className="plugin-empty-card__icon">
+                  <PuzzleIcon size={18} />
+                </span>
+                <h3 className="plugin-empty-card__title">
+                  {installedRuntime.loading
+                    ? t('pluginsExtensionsLoadingTitle')
+                    : t('pluginsExtensionsEmptyTitle')}
+                </h3>
+                <p className="plugin-empty-card__copy">
+                  {t('pluginsExtensionsEmptyDesc')}
+                </p>
+                {!installedRuntime.loading ? (
+                  <div className="plugin-empty-card__actions">
+                    <button
+                      type="button"
+                      className="primary-button plugin-install-btn"
+                      onClick={() => setActiveMode('catalog')}
+                    >
+                      <span>{t('pluginsBrowseCatalogBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button plugin-refresh-btn"
+                      onClick={openInstallFlow}
+                    >
+                      <PlusIcon />
+                      <span>{t('pluginsInstallExtensionBtn')}</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : filteredExtensions.length === 0 ? (
+              <p className="plugin-grid__empty">
+                {t('pluginsExtensionsSearchEmpty', { query: extensionSearchQuery.trim() })}
+              </p>
+            ) : (
+              <div className="installed-plugin-grid">
+                {filteredExtensions.map((plugin) => (
+                  <InstalledPluginCard
+                    key={plugin.dirId}
+                    plugin={plugin}
+                    onOpenDetails={openInstalledDetails}
+                    onToggleEnabled={installedRuntime.toggleEnabled}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
 
-          {connectorError ? (
-            <div role="alert" className="plugin-error-banner">
-              <span>{connectorError}</span>
+          {/* 3. External Host Plugin Roots (Opt-in) */}
+          <section
+            className="plugin-roots-card"
+            data-testid="shared-roots-optin-card"
+            aria-label={t('pluginsSharedRootsOptInTitle')}
+          >
+            <div className="plugin-roots-card__copy">
+              <strong className="plugin-roots-card__title">
+                {t('pluginsSharedRootsOptInTitle')}
+              </strong>
+              <p className="plugin-roots-card__desc">
+                {t('pluginsSharedRootsOptInDesc')}
+              </p>
             </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label={t('pluginsSharedRootsAria')}
+              aria-checked={installedRuntime.settings.enableSharedSystemRoots}
+              className="ui-switch"
+              disabled={savingRoots}
+              onClick={() => void handleToggleSharedRoots()}
+            >
+              <span className="ui-switch__knob" />
+            </button>
+          </section>
+
+          {/* 4. Legacy Active Connectors (only rendered if genuinely connected) */}
+          {activeLegacyConnections.length > 0 ? (
+            <section
+              className="plugin-legacy-card"
+              data-testid="legacy-connectors-section"
+              aria-label={t('pluginsLegacyConnectorsTitle')}
+            >
+              <div className="plugin-section__header">
+                <h3 className="plugin-section__title">{t('pluginsLegacyConnectorsTitle')}</h3>
+                <span className="plugin-section__count">{activeLegacyConnections.length}</span>
+              </div>
+              <p className="plugin-legacy-card__desc">{t('pluginsLegacyConnectorsDesc')}</p>
+
+              {legacyActionError ? (
+                <div role="alert" className="plugin-error-banner">
+                  <span>{legacyActionError}</span>
+                </div>
+              ) : null}
+
+              <div className="plugin-legacy-list">
+                {activeLegacyConnections.map((conn) => (
+                  <div key={conn.id} className="plugin-legacy-row">
+                    <div className="plugin-legacy-row__meta">
+                      <strong className="plugin-legacy-row__id">{conn.id}</strong>
+                      {conn.account ? (
+                        <span className="plugin-legacy-row__account">{conn.account}</span>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary-button plugin-refresh-btn"
+                      onClick={() => handleDisconnectLegacy(conn.id)}
+                    >
+                      {t('pluginActionDisconnect')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
           ) : null}
-
-          {/* Grid of 29 Canonical Plugins */}
-          {filteredPlugins.length === 0 ? (
-            <p className="plugin-grid__empty">
-              {connectorSearchQuery.trim()
-                ? t('pluginsConnectorsSearchEmpty', { query: connectorSearchQuery.trim() })
-                : t('pluginsConnectorsFilterEmpty')}
-            </p>
-          ) : (
-            <div className="plugin-grid plugin-grid--spaced">
-              {filteredPlugins.map((plugin) => (
-                <PluginCard
-                  key={plugin.id}
-                  plugin={plugin}
-                  connection={connectionsMap.get(plugin.id)}
-                  onAction={action}
-                  onOpenDetails={(p) => setActiveDrawerPlugin(p as ActivePlugin)}
-                />
-              ))}
-            </div>
-          )}
-
-          {/* Canonical Footnote */}
-          <p className="plugin-pane__footnote plugin-pane__footnote--spaced">
-            {t('pluginsFootnote')}
-          </p>
-
-          {/* Plugin Details & Settings Drawer */}
-          <PluginDetailsDrawer
-            plugin={activeDrawerPlugin}
-            isOpen={Boolean(activeDrawerPlugin)}
-            onClose={() => setActiveDrawerPlugin(null)}
-            onToggleStatus={handleToggleFromDrawer}
-            onSaveConfig={handleSaveConfig}
-            onAction={action}
-            connection={activeDrawerPlugin ? connectionsMap.get(activeDrawerPlugin.id) : null}
-            agents={coverage.agents}
-            isPluginEnabledForAgent={coverage.isPluginEnabledForAgent}
-            onTogglePluginForAgent={coverage.togglePluginForAgent}
-          />
-        </>
+        </div>
+      ) : (
+        <PluginCatalogTab onInstalled={() => void installedRuntime.refresh(true)} />
       )}
+
+      <InstalledPluginDrawer
+        plugin={activeInstalledPlugin}
+        isOpen={Boolean(activeInstalledPlugin)}
+        onClose={closeInstalledDetails}
+        presentation={useInlineNav ? 'inline' : 'modal'}
+        onToggleEnabled={installedRuntime.toggleEnabled}
+        onSidecarAction={installedRuntime.runSidecar}
+        onFetchLogs={installedRuntime.getLogs}
+        onUninstall={handleUninstallInstalled}
+        onPluginsUpdated={() => void installedRuntime.refresh(true)}
+        agents={coverage.agents}
+        isPluginEnabledForAgent={coverage.isPluginEnabledForAgent}
+        onTogglePluginForAgent={coverage.togglePluginForAgent}
+      />
 
       <InstallPluginModal
         open={isInstallModalOpen}
-        onClose={() => setIsInstallModalOpen(false)}
+        onClose={closeInstallFlow}
+        presentation={useInlineNav ? 'inline' : 'modal'}
         onInstallFolder={handleInstallFolder}
         onInstallGit={handleInstallGit}
         onInstallArchive={handleInstallArchive}
@@ -594,7 +524,12 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
         {/* Global info pill */}
         <span className="plugin-pane__count-pill">
           <LayersIcon size={12} />
-          <span>{t('pluginsOfficialCountPill', { count: OFFICIAL_PLUGINS.length })}</span>
+          <span>
+            {t('pluginsHeaderCountPill', {
+              installed: installedRuntime.plugins.length,
+              core: coreModules.length,
+            })}
+          </span>
         </span>
       </header>
       <div className="plugin-pane__body">

@@ -169,6 +169,13 @@ describe('ProviderConnectionPanel', () => {
         },
       },
       isChecking: false,
+      preferences: { autoUpdate: false, disabledEngines: [] },
+      autoUpdate: false,
+      trackedEngines: ['antigravity'],
+      isEngineTracked: () => true,
+      isEngineUpdateDetectionEnabled: () => true,
+      setAutoUpdate: vi.fn(),
+      setEngineUpdateTracking: vi.fn(),
       refresh: vi.fn(),
       triggerJob: vi.fn(),
     });
@@ -226,6 +233,13 @@ describe('ProviderConnectionPanel', () => {
         },
       },
       isChecking: false,
+      preferences: { autoUpdate: false, disabledEngines: [] },
+      autoUpdate: false,
+      trackedEngines: ['codex'],
+      isEngineTracked: () => true,
+      isEngineUpdateDetectionEnabled: () => true,
+      setAutoUpdate: vi.fn(),
+      setEngineUpdateTracking: vi.fn(),
       refresh: vi.fn(),
       triggerJob: vi.fn(),
     });
@@ -245,6 +259,91 @@ describe('ProviderConnectionPanel', () => {
 
     expect(screen.getByText(/installing in background/i)).toBeInTheDocument();
     expect(screen.getByText('Extracting codex.exe...')).toBeInTheDocument();
+    spy.mockRestore();
+  });
+
+  it('renders the per-provider update detection switch and hides update prompts when disabled', async () => {
+    const user = userEvent.setup();
+    const agentUpdatesMod = await import('../../lib/agentUpdates');
+    const setTrackingMock = vi.fn();
+    let trackingEnabled = true;
+
+    const spy = vi.spyOn(agentUpdatesMod, 'useAgentUpdates').mockImplementation(() => ({
+      summary: {
+        totalSupported: 1,
+        installedCount: 1,
+        outdatedCount: trackingEnabled ? 1 : 0,
+        advisories: {
+          antigravity: {
+            engine: 'antigravity',
+            displayName: 'Antigravity',
+            state: 'outdated',
+            currentVersion: '1.5.17',
+            latestVersion: '1.5.18',
+            updateCommand: 'agy update',
+            checkedAtUnixMs: Date.now(),
+          },
+        },
+        lastCheckedUnixMs: Date.now(),
+      },
+      activeJobs: {},
+      isChecking: false,
+      preferences: {
+        autoUpdate: false,
+        disabledEngines: trackingEnabled ? [] : ['antigravity'],
+      },
+      autoUpdate: false,
+      trackedEngines: trackingEnabled ? ['antigravity'] : [],
+      isEngineTracked: () => trackingEnabled,
+      isEngineUpdateDetectionEnabled: () => trackingEnabled,
+      setAutoUpdate: vi.fn(),
+      setEngineUpdateTracking: setTrackingMock,
+      refresh: vi.fn(),
+      triggerJob: vi.fn(),
+    }));
+
+    const { rerender } = render(
+      <ProviderConnectionPanel
+        providerId="antigravity"
+        detectedSession={{
+          providerId: 'antigravity',
+          hasSession: true,
+          sessionType: 'cli_authenticated',
+          statusLabel: 'Connected',
+          statusTone: 'ok',
+        }}
+      />,
+    );
+
+    const toggle = screen.getByTestId('provider-update-tracking-antigravity');
+    expect(toggle).toHaveAttribute('role', 'switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText(/update available/i)).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(setTrackingMock).toHaveBeenCalledWith('antigravity', false);
+
+    trackingEnabled = false;
+    rerender(
+      <ProviderConnectionPanel
+        providerId="antigravity"
+        detectedSession={{
+          providerId: 'antigravity',
+          hasSession: true,
+          sessionType: 'cli_authenticated',
+          statusLabel: 'Connected',
+          statusTone: 'ok',
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('provider-update-tracking-antigravity')).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+    expect(screen.getByText(/updates off/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /update to v1\.5\.18/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/v1\.5\.17/)).toBeInTheDocument();
     spy.mockRestore();
   });
 });

@@ -1,0 +1,30 @@
+{
+  "name": "cloudflare",
+  "displayName": "Cloudflare",
+  "version": "1.0.0",
+  "description": "Manage Workers, KV, D1, R2, and DNS zones via the Cloudflare MCP connector.",
+  "author": "Kite Code",
+  "homepage": "https://cloudflare.com",
+  "license": "Apache-2.0",
+  "category": "developer",
+  "keywords": ["cloudflare", "workers", "dns", "edge", "mcp"],
+  "configSchema": [
+    {
+      "key": "CLOUDFLARE_API_KEY",
+      "label": "Cloudflare API Token",
+      "description": "Scoped API token from Cloudflare Dashboard -> My Profile -> API Tokens.",
+      "placeholder": "Paste your Cloudflare API token",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "CLOUDFLARE_ENDPOINT",
+      "label": "Cloudflare MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Cloudflare.",
+      "placeholder": "https://bindings.mcp.cloudflare.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://bindings.mcp.cloudflare.com/mcp"
+    }
+  ]
+}

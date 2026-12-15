@@ -1,0 +1,30 @@
+{
+  "name": "paddle",
+  "displayName": "Paddle",
+  "version": "1.0.0",
+  "description": "Manage SaaS products, prices, subscriptions, and transactions via Paddle MCP.",
+  "author": "Kite Code",
+  "homepage": "https://www.paddle.com",
+  "license": "Apache-2.0",
+  "category": "finance",
+  "keywords": ["paddle", "billing", "subscriptions", "saas", "mcp"],
+  "configSchema": [
+    {
+      "key": "PADDLE_API_KEY",
+      "label": "Paddle API Key",
+      "description": "API key from Paddle Developer Tools -> Authentication.",
+      "placeholder": "pdl_...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "PADDLE_ENDPOINT",
+      "label": "Paddle MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Paddle.",
+      "placeholder": "https://mcp.paddle.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.paddle.com/mcp"
+    }
+  ]
+}

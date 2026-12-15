@@ -2,6 +2,7 @@
   "name": "google-stitch",
   "displayName": "Google Stitch",
   "version": "1.0.0",
+  "category": "creative",
   "description": "Generate UI screens and design variants via Google Stitch MCP, sync workspace DESIGN.md tokens, and render sandboxed live previews in RightDock Show.",
   "author": "Kite Code",
   "homepage": "https://stitch.withgoogle.com",

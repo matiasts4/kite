@@ -1008,13 +1008,9 @@ fn expand_tokens(input: &str, spec: &SidecarSpec) -> String {
             out.push_str(&plugin_root);
         } else if token == "PLUGIN_DATA" {
             out.push_str(&plugin_data);
-        } else if token == "flag:enable-swarm-overview"
-            || token == "flag:enable-swarm-graph-tab"
-            || token == "flag:enable-swarm-raw-tab"
-        {
-            out.push_str("true");
-        } else if token.starts_with("flag:") {
-            out.push_str("false");
+        } else if let Some(flag_name) = token.strip_prefix("flag:") {
+            let enabled = spec.feature_flags.get(flag_name).copied().unwrap_or(false);
+            out.push_str(if enabled { "true" } else { "false" });
         } else {
             out.push_str("${");
             out.push_str(token);
@@ -1040,7 +1036,7 @@ fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn resolve_antigravity_builtin_app_data_dir(spec: &SidecarSpec) -> Option<PathBuf> {
+fn resolve_host_builtin_app_data_dir(spec: &SidecarSpec) -> Option<PathBuf> {
     let mut cur: Option<&Path> = Some(spec.plugin_root.as_path());
     while let Some(dir) = cur {
         if dir.file_name().and_then(|n| n.to_str()) == Some("plugins") {
@@ -1056,7 +1052,7 @@ fn resolve_antigravity_builtin_app_data_dir(spec: &SidecarSpec) -> Option<PathBu
                             .file_name()
                             .and_then(|n| n.to_str())
                             == Some("antigravity-cli");
-                        if under_gemini && (is_agy_cli || spec.id == "swarm_board") {
+                        if (under_gemini && is_agy_cli) || spec.inject_host_app_data_dir {
                             return Some(strip_windows_verbatim_prefix(app_data_dir));
                         }
                     }
@@ -1066,7 +1062,7 @@ fn resolve_antigravity_builtin_app_data_dir(spec: &SidecarSpec) -> Option<PathBu
         cur = dir.parent();
     }
 
-    if spec.id == "swarm_board" {
+    if spec.inject_host_app_data_dir {
         let mut cur: Option<&Path> = Some(spec.plugin_root.as_path());
         while let Some(dir) = cur {
             if let Some(parent) = dir.parent() {
@@ -1206,7 +1202,7 @@ fn build_env_pairs(
         "KITE_EXECUTABLE_DATA_DIR".to_string(),
         data_root.to_string_lossy().into_owned(),
     ));
-    if let Some(app_data_dir) = resolve_antigravity_builtin_app_data_dir(spec) {
+    if let Some(app_data_dir) = resolve_host_builtin_app_data_dir(spec) {
         env_pairs.push((
             "ANTIGRAVITY_SIDECAR_APP_DATA_DIR".to_string(),
             app_data_dir.to_string_lossy().into_owned(),
@@ -1359,6 +1355,8 @@ mod tests {
             plugin_root,
             plugin_data,
             allows_user_interactions: false,
+            feature_flags: BTreeMap::new(),
+            inject_host_app_data_dir: false,
         }
     }
 
@@ -1392,6 +1390,7 @@ mod tests {
             agents: Vec::new(),
             config_schema: Vec::new(),
             missing_required_config: Vec::new(),
+            capabilities: crate::plugin_runtime::types::PluginCapabilities::default(),
         }
     }
 
@@ -1428,7 +1427,7 @@ mod tests {
     #[test]
     fn expands_tokens_and_converts_unknown_flags() {
         let tmp = TempTestDir::new("tokens");
-        let spec = make_spec(
+        let mut spec = make_spec(
             &tmp.path,
             "alpha",
             "srv",
@@ -1437,12 +1436,16 @@ mod tests {
             SidecarRestartPolicy::Never,
             false,
         );
+        spec.feature_flags
+            .insert("enable-custom-overview".to_string(), true);
+        spec.feature_flags
+            .insert("disabled-tab".to_string(), false);
         let expanded = expand_tokens(
-            "--root=${PLUGIN_ROOT}/dist --data=${PLUGIN_DATA} --flag=${flag:experimental_ui} --ov=${flag:enable-swarm-overview} --gr=${flag:enable-swarm-graph-tab} --raw=${flag:enable-swarm-raw-tab} --keep=${OTHER} ${UNCLOSED",
+            "--root=${PLUGIN_ROOT}/dist --data=${PLUGIN_DATA} --flag=${flag:experimental_ui} --ov=${flag:enable-custom-overview} --dis=${flag:disabled-tab} --keep=${OTHER} ${UNCLOSED",
             &spec,
         );
         let expected = format!(
-            "--root={}/dist --data={} --flag=false --ov=true --gr=true --raw=true --keep=${{OTHER}} ${{UNCLOSED",
+            "--root={}/dist --data={} --flag=false --ov=true --dis=false --keep=${{OTHER}} ${{UNCLOSED",
             spec.plugin_root.display(),
             spec.plugin_data.display()
         );
@@ -1453,25 +1456,39 @@ mod tests {
     fn build_env_pairs_sets_antigravity_sidecar_app_data_dir_for_builtin_swarm() {
         let tmp = TempTestDir::new("agy-env");
         let app_data = tmp.path.join(".gemini").join("antigravity-cli");
-        let plugin_root = app_data.join("builtin").join("plugins").join("swarm");
-        let working_dir = plugin_root.join("sidecars").join("swarm_board");
-        let plugin_data = tmp.path.join("roaming").join("plugin_data").join("swarm");
-        let sidecar_data_dir = tmp.path.join("roaming").join("sidecar_data").join("swarm").join("swarm_board").join("data");
+        let plugin_root = app_data.join("builtin").join("plugins").join("custom-plugin");
+        let working_dir = plugin_root.join("sidecars").join("custom_board");
+        let plugin_data = tmp.path.join("roaming").join("plugin_data").join("custom-plugin");
+        let sidecar_data_dir = tmp
+            .path
+            .join("roaming")
+            .join("sidecar_data")
+            .join("custom-plugin")
+            .join("custom_board")
+            .join("data");
         fs::create_dir_all(&working_dir).unwrap();
         fs::create_dir_all(&plugin_data).unwrap();
 
         let mut env = BTreeMap::new();
-        env.insert("SWARM_OVERVIEW".to_string(), "${flag:enable-swarm-overview}".to_string());
-        env.insert("SWARM_GRAPH_TAB".to_string(), "${flag:enable-swarm-graph-tab}".to_string());
-        env.insert("SWARM_RAW_TAB".to_string(), "${flag:enable-swarm-raw-tab}".to_string());
+        env.insert(
+            "CUSTOM_OVERVIEW".to_string(),
+            "${flag:enable-custom-overview}".to_string(),
+        );
+        env.insert(
+            "UNDECLARED_FLAG".to_string(),
+            "${flag:undeclared-tab}".to_string(),
+        );
+
+        let mut feature_flags = BTreeMap::new();
+        feature_flags.insert("enable-custom-overview".to_string(), true);
 
         let spec = SidecarSpec {
-            id: "swarm_board".to_string(),
-            namespaced_id: "swarm/swarm_board".to_string(),
-            plugin_id: "swarm".to_string(),
-            plugin_name: "swarm".to_string(),
-            display_name: "Swarm".to_string(),
-            description: "Swarm board".to_string(),
+            id: "custom_board".to_string(),
+            namespaced_id: "custom-plugin/custom_board".to_string(),
+            plugin_id: "custom-plugin".to_string(),
+            plugin_name: "custom-plugin".to_string(),
+            display_name: "Custom Board".to_string(),
+            description: "Custom board".to_string(),
             command: "node".to_string(),
             args: vec!["main.mjs".to_string()],
             env,
@@ -1483,6 +1500,8 @@ mod tests {
             plugin_root,
             plugin_data,
             allows_user_interactions: false,
+            feature_flags,
+            inject_host_app_data_dir: true,
         };
 
         let pairs = build_env_pairs(&spec, 4567, &tmp.path.join("roaming"), &sidecar_data_dir);
@@ -1492,9 +1511,14 @@ mod tests {
             Some(app_data.to_string_lossy().as_ref())
         );
         assert!(!map.contains_key("ANTIGRAVITY_EXECUTABLE_DATA_DIR"));
-        assert_eq!(map.get("SWARM_OVERVIEW").map(String::as_str), Some("true"));
-        assert_eq!(map.get("SWARM_GRAPH_TAB").map(String::as_str), Some("true"));
-        assert_eq!(map.get("SWARM_RAW_TAB").map(String::as_str), Some("true"));
+        assert_eq!(
+            map.get("CUSTOM_OVERVIEW").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            map.get("UNDECLARED_FLAG").map(String::as_str),
+            Some("false")
+        );
     }
 
     #[test]

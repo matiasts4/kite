@@ -1967,7 +1967,7 @@ fn detect_antigravity_cli_account() -> DetectedCliAccount {
         details: if source.is_empty() {
             None
         } else {
-            Some(format!("Sesión detectada en {source}"))
+            Some(format!("Session detected in {source}"))
         },
     }
 }
@@ -2018,16 +2018,17 @@ fn detect_codex_cli_account(home: &Path) -> DetectedCliAccount {
         "not_installed"
     };
 
+    let live_plan = get_cached_live_quota("codex").and_then(|q| q.plan);
     DetectedCliAccount {
         provider: "codex".into(),
         display_name: "Codex".into(),
         auth_state: auth_state.into(),
         account_label: email.clone().or_else(|| Some("ChatGPT Account".into())),
         email,
-        plan_name: plan.or_else(|| Some("ChatGPT Plus / OpenAI".into())),
+        plan_name: live_plan.or(plan),
         binary_path: bin,
         config_path: Some(auth_file.to_string_lossy().to_string()),
-        details: Some("Tokens CLI detectados en ~/.codex/auth.json".into()),
+        details: Some("CLI tokens detected in ~/.codex/auth.json".into()),
     }
 }
 
@@ -2068,16 +2069,35 @@ fn detect_grok_cli_account(home: &Path) -> DetectedCliAccount {
         "not_installed"
     };
 
+    let cached_settings_tier = fs::read_to_string(home.join(".grok").join("settings_cache.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("payload")
+                .and_then(|p| p.as_str())
+                .and_then(|ps| serde_json::from_str::<Value>(ps).ok())
+        })
+        .and_then(|pj| {
+            pj.pointer("/settings/subscription_tier_display")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
+    let live_plan = get_cached_live_quota("grok")
+        .and_then(|q| q.plan)
+        .or(cached_settings_tier);
+
     DetectedCliAccount {
         provider: "grok".into(),
         display_name: "Grok".into(),
         auth_state: auth_state.into(),
         account_label: email.clone().or_else(|| Some("xAI Account".into())),
         email,
-        plan_name: Some("xAI Grok CLI".into()),
+        plan_name: live_plan,
         binary_path: bin,
         config_path: Some(auth_file.to_string_lossy().to_string()),
-        details: Some("Sesión OIDC detectada en ~/.grok/auth.json".into()),
+        details: Some("OIDC session detected in ~/.grok/auth.json".into()),
     }
 }
 
@@ -2119,9 +2139,9 @@ fn detect_opencode_cli_account(home: &Path) -> DetectedCliAccount {
     };
 
     let details = if !providers_list.is_empty() {
-        Some(format!("Proveedores autenticados: {}", providers_list.join(", ")))
+        Some(format!("Authenticated providers: {}", providers_list.join(", ")))
     } else {
-        Some("Sesión local en ~/.local/share/opencode".into())
+        Some("Local session in ~/.local/share/opencode".into())
     };
 
     DetectedCliAccount {
@@ -2130,7 +2150,9 @@ fn detect_opencode_cli_account(home: &Path) -> DetectedCliAccount {
         auth_state: auth_state.into(),
         account_label,
         email: None,
-        plan_name: Some("Multi-proveedor / OpenCode Go".into()),
+        plan_name: get_cached_live_quota("opencode")
+            .and_then(|q| q.plan)
+            .or_else(|| Some("OpenCode CLI".into())),
         binary_path: bin,
         config_path: Some(auth_file.to_string_lossy().to_string()),
         details,
@@ -2181,10 +2203,10 @@ fn detect_cursor_cli_account(home: &Path, appdata: &Path) -> DetectedCliAccount 
         auth_state: auth_state.into(),
         account_label: email.clone().or_else(|| Some("Cursor CLI / Agent".into())),
         email,
-        plan_name: Some("Cursor Pro / Agent".into()),
+        plan_name: get_cached_live_quota("cursor").and_then(|q| q.plan),
         binary_path: bin,
         config_path: auth_file.map(|p| p.to_string_lossy().to_string()),
-        details: Some("cursor-agent en PATH".into()),
+        details: Some("cursor-agent detected on PATH".into()),
     }
 }
 
@@ -2195,12 +2217,18 @@ fn detect_claude_cli_account(home: &Path) -> DetectedCliAccount {
     let mut email: Option<String> = None;
     let mut has_auth = false;
 
+    let mut cred_plan: Option<String> = None;
+
     if creds_file.exists() {
         if let Ok(bytes) = fs::read(&creds_file) {
             if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
                 if val.pointer("/claudeAiOauth/accessToken").is_some() {
                     has_auth = true;
                 }
+                cred_plan = crate::quota::claude::format_claude_plan(
+                    val.pointer("/claudeAiOauth/subscriptionType").and_then(|v| v.as_str()),
+                    val.pointer("/claudeAiOauth/rateLimitTier").and_then(|v| v.as_str()),
+                );
             }
         }
     }
@@ -2232,10 +2260,12 @@ fn detect_claude_cli_account(home: &Path) -> DetectedCliAccount {
         auth_state: auth_state.into(),
         account_label: email.clone().or_else(|| Some("Claude CLI".into())),
         email,
-        plan_name: Some("Anthropic Claude Code".into()),
+        plan_name: get_cached_live_quota("claude")
+            .and_then(|q| q.plan)
+            .or(cred_plan),
         binary_path: bin,
         config_path: Some(creds_file.to_string_lossy().to_string()),
-        details: Some("Sesión OAuth en ~/.claude".into()),
+        details: Some("OAuth session in ~/.claude".into()),
     }
 }
 
@@ -2274,34 +2304,55 @@ fn detect_gemini_cli_account(home: &Path) -> DetectedCliAccount {
         binary_path: bin,
         config_path,
         details: if has_oauth {
-            Some("Sesión OAuth CLI en ~/.gemini".into())
+            Some("CLI OAuth session in ~/.gemini".into())
         } else {
             None
         },
     }
 }
 
+fn detect_cli_account_for_provider(
+    provider_id: &str,
+    home: &Path,
+    appdata: &Path,
+) -> Option<DetectedCliAccount> {
+    match provider_id {
+        "antigravity" => Some(detect_antigravity_cli_account()),
+        "codex" => Some(detect_codex_cli_account(home)),
+        "grok" => Some(detect_grok_cli_account(home)),
+        "opencode" => Some(detect_opencode_cli_account(home)),
+        "cursor" => Some(detect_cursor_cli_account(home, appdata)),
+        "claude" => Some(detect_claude_cli_account(home)),
+        "gemini" => Some(detect_gemini_cli_account(home)),
+        _ => None,
+    }
+}
+
 fn detect_all_cli_accounts_uncached() -> Value {
     let home = user_home_dir();
     let appdata = appdata_dir();
-    let accounts = std::thread::scope(|s| {
-        let h_agy = s.spawn(detect_antigravity_cli_account);
-        let h_codex = s.spawn(|| detect_codex_cli_account(&home));
-        let h_grok = s.spawn(|| detect_grok_cli_account(&home));
-        let h_opencode = s.spawn(|| detect_opencode_cli_account(&home));
-        let h_cursor = s.spawn(|| detect_cursor_cli_account(&home, &appdata));
-        let h_claude = s.spawn(|| detect_claude_cli_account(&home));
-        let h_gemini = s.spawn(|| detect_gemini_cli_account(&home));
+    let provider_ids = crate::providers::registry::cli_detectable_provider_ids();
+    let accounts: Vec<DetectedCliAccount> = std::thread::scope(|s| {
+        let handles: Vec<(&str, _)> = provider_ids
+            .iter()
+            .map(|&id| {
+                let home_ref = &home;
+                let appdata_ref = &appdata;
+                (
+                    id,
+                    s.spawn(move || detect_cli_account_for_provider(id, home_ref, appdata_ref)),
+                )
+            })
+            .collect();
 
-        vec![
-            h_agy.join().unwrap_or_else(|_| detect_antigravity_cli_account()),
-            h_codex.join().unwrap_or_else(|_| detect_codex_cli_account(&home)),
-            h_grok.join().unwrap_or_else(|_| detect_grok_cli_account(&home)),
-            h_opencode.join().unwrap_or_else(|_| detect_opencode_cli_account(&home)),
-            h_cursor.join().unwrap_or_else(|_| detect_cursor_cli_account(&home, &appdata)),
-            h_claude.join().unwrap_or_else(|_| detect_claude_cli_account(&home)),
-            h_gemini.join().unwrap_or_else(|_| detect_gemini_cli_account(&home)),
-        ]
+        handles
+            .into_iter()
+            .filter_map(|(id, handle)| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| detect_cli_account_for_provider(id, &home, &appdata))
+            })
+            .collect()
     });
 
     json!({

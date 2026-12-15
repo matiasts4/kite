@@ -1,136 +1,188 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, within, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { PluginsView, sortPlugins, filterPlugins } from './PluginsView';
-import { OFFICIAL_PLUGINS } from './plugins/catalog';
+import { PluginsView, filterInstalledPlugins } from './PluginsView';
 import { invoke } from '@tauri-apps/api/core';
-import type { PluginConnection } from './plugins/types';
+import type { PluginRecordDto } from '../../lib/ipc/pluginRuntime';
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n/core';
+import * as installedPluginsHook from './plugins/useInstalledPlugins';
+import * as pluginConnectionsHook from './plugins/usePluginConnections';
+import * as pluginRuntime from '../../lib/ipc/pluginRuntime';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
 }));
 
+function makeInstalledPlugin(overrides: Partial<PluginRecordDto> = {}): PluginRecordDto {
+  return {
+    dirId: 'alpha-tools',
+    name: 'alpha-tools',
+    displayName: 'Alpha Tools',
+    description: 'Automation utilities for local workspaces.',
+    version: '1.0.0',
+    author: 'Kite Labs',
+    homepage: null,
+    repository: null,
+    license: null,
+    keywords: ['automation'],
+    suggestedPrompts: [],
+    logoDataUri: null,
+    source: 'globalKite',
+    format: 'native',
+    rootPath: '/plugins/alpha-tools',
+    enabled: true,
+    canUninstall: true,
+    hasHooks: false,
+    skills: [],
+    ruleNames: [],
+    agentSlugs: [],
+    mcpServers: [],
+    sidecars: [],
+    ...overrides,
+  };
+}
+
 describe('PluginsView Component', () => {
   const mockInvoke = vi.mocked(invoke);
+  const updateSettingsMock = vi.fn().mockResolvedValue({
+    enableSharedSystemRoots: true,
+    extraPluginDirs: [],
+    autoStartUiSidecars: false,
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();
-    resetAppLocaleForTests('es');
+    resetAppLocaleForTests('en');
     mockInvoke.mockResolvedValue([]);
+
+    vi.spyOn(pluginConnectionsHook, 'usePluginConnections').mockReturnValue({
+      connections: [],
+      ready: true,
+      error: null,
+      pending: false,
+      action: vi.fn().mockResolvedValue(undefined),
+      refresh: vi.fn().mockResolvedValue(undefined),
+    });
+
+    vi.spyOn(installedPluginsHook, 'useInstalledPlugins').mockReturnValue({
+      plugins: [],
+      settings: {
+        enableSharedSystemRoots: false,
+        extraPluginDirs: [],
+        autoStartUiSidecars: false,
+      },
+      loading: false,
+      error: null,
+      refresh: vi.fn().mockResolvedValue(undefined),
+      toggleEnabled: vi.fn().mockResolvedValue([]),
+      installFolder: vi.fn(),
+      installGit: vi.fn(),
+      installArchive: vi.fn(),
+      uninstall: vi.fn().mockResolvedValue(undefined),
+      updateSettings: updateSettingsMock,
+      runSidecar: vi.fn(),
+      getLogs: vi.fn().mockResolvedValue([]),
+    });
+
+    vi.spyOn(pluginRuntime, 'pluginCatalogFetch').mockResolvedValue({
+      sources: [
+        {
+          id: 'official',
+          name: 'Kite Official',
+          url: 'template-packs/dist/plugins-catalog.json',
+          enabled: true,
+        },
+      ],
+      entries: [],
+      errors: [],
+    });
   });
 
   afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
     resetAppLocaleForTests();
   });
 
-  it('renders all 29 canonical plugins from catalog and switches labels live', async () => {
+  it('renders Kite Core (Built-in) and 0 third-party installed plugins on fresh install with no stub connectors', async () => {
     render(<PluginsView />);
 
-    expect(screen.getByText('29 integraciones oficiales')).toBeInTheDocument();
-    const articles = screen.getAllByRole('article');
-    expect(articles).toHaveLength(29);
+    expect(screen.getByRole('tab', { name: 'Installed (0)' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Catalog' })).toHaveAttribute('aria-selected', 'false');
+    expect(screen.queryByRole('tab', { name: /Connectors/i })).not.toBeInTheDocument();
+
+    const coreSection = screen.getByTestId('kite-core-modules-section');
+    expect(within(coreSection).getByText('Kite Core (Built-in)')).toBeInTheDocument();
+    expect(within(coreSection).getByText('Kite Dispatch')).toBeInTheDocument();
+    expect(within(coreSection).getByText('Kite Context Engine')).toBeInTheDocument();
+    expect(within(coreSection).getByText('Kite Browser')).toBeInTheDocument();
+    expect(within(coreSection).getByText('Kite Android')).toBeInTheDocument();
+
+    const installedSection = screen.getByTestId('installed-plugins-section');
+    expect(within(installedSection).getByTestId('plugins-empty-state')).toBeInTheDocument();
+    expect(within(installedSection).getByText('No extensions installed yet')).toBeInTheDocument();
+
+    // Zero legacy 29-connector stubs or preview/unavailable badges
+    expect(screen.queryByText(/@kite_agent/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Stripe')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('legacy-connectors-section')).not.toBeInTheDocument();
+
+    expect(screen.getByText('0 installed · 4 core')).toBeInTheDocument();
 
     act(() => {
-      setAppLocale('en');
+      setAppLocale('es');
     });
-    expect(screen.getByText('29 official integrations')).toBeInTheDocument();
+    expect(screen.getByText('0 instalados · 4 nativos')).toBeInTheDocument();
+    expect(screen.getByText('Kite Core (Nativo)')).toBeInTheDocument();
   });
 
-  it('displays canonical footnote at the bottom', () => {
-    render(<PluginsView />);
-
-    const footnote = screen.getByText(
-      /Conecta una sola vez en Kite\. Elige los plugins de cada agente en Ajustes del agente/i
-    );
-    expect(footnote).toBeInTheDocument();
-    expect(footnote).toHaveClass('plugin-pane__footnote');
-  });
-
-  it('filters live search across name, vendor, summary, and clears on Escape', async () => {
+  it('defaults external host plugin roots switch to false and calls updateSettings on toggle', async () => {
     const user = userEvent.setup();
     render(<PluginsView />);
 
-    const searchInput = screen.getByPlaceholderText(/Buscar plugins por nombre, proveedor o capacidades/i);
+    const optInCard = screen.getByTestId('shared-roots-optin-card');
+    expect(within(optInCard).getByText('Import external host plugins')).toBeInTheDocument();
 
-    // Search by name
-    await user.type(searchInput, 'Stripe');
-    const articles = screen.getAllByRole('article');
-    expect(articles).toHaveLength(1);
-    expect(screen.getByText('Stripe')).toBeInTheDocument();
+    const toggle = within(optInCard).getByRole('switch', { name: 'Enable shared system roots' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
 
-    // Escape clears search
-    await user.keyboard('{Escape}');
-    expect(searchInput).toHaveValue('');
-    expect(screen.getAllByRole('article')).toHaveLength(29);
+    await user.click(toggle);
+
+    expect(updateSettingsMock).toHaveBeenCalledWith({
+      enableSharedSystemRoots: true,
+      extraPluginDirs: [],
+      autoStartUiSidecars: false,
+    });
   });
 
-  it('displays empty state when search has 0 matches', async () => {
+  it('switches to Catalog tab from top tab bar and from empty state Browse Catalog button', async () => {
     const user = userEvent.setup();
     render(<PluginsView />);
 
-    const searchInput = screen.getByPlaceholderText(/Buscar plugins por nombre, proveedor o capacidades/i);
-    await user.type(searchInput, 'nonexistentxyz123');
+    // Click "Browse Catalog" inside empty state
+    await user.click(screen.getByRole('button', { name: 'Browse Catalog' }));
 
-    expect(screen.queryAllByRole('article')).toHaveLength(0);
-    expect(screen.getByText('Ningún plugin coincide con “nonexistentxyz123”.')).toBeInTheDocument();
-  });
+    expect(screen.getByRole('tab', { name: 'Catalog' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByLabelText('Search catalog')).toBeInTheDocument();
 
-  it('opens details drawer when a plugin card is clicked', async () => {
-    const user = userEvent.setup();
-    render(<PluginsView />);
+    // Switch back to Installed tab
+    await user.click(screen.getByRole('tab', { name: 'Installed (0)' }));
+    expect(screen.getByTestId('installed-plugins-section')).toBeInTheDocument();
 
-    // Click on Stripe card
-    const stripeCard = screen.getByRole('article', { name: /Stripe/i });
-    await user.click(stripeCard);
-
-    // Dialog should be visible
-    expect(screen.getByRole('heading', { level: 2, name: 'Stripe' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Configuración y Credenciales/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Proveedores/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Agentes/i })).toBeInTheDocument();
-    expect(screen.getByText(/Capacidades otorgadas/i)).toBeInTheDocument();
-
-    // Close button dismisses dialog
-    const closeBtn = screen.getByRole('button', { name: /Cerrar/i });
-    await user.click(closeBtn);
-
-    expect(screen.queryByRole('heading', { level: 2, name: 'Stripe' })).not.toBeInTheDocument();
+    // Switch to Catalog via top tab
+    await user.click(screen.getByRole('tab', { name: 'Catalog' }));
+    expect(await screen.findByLabelText('Search catalog')).toBeInTheDocument();
   });
 });
 
-describe('PluginsView - Sorting & Filtering Logic', () => {
-  it('sorts active/pending connections first, then alphabetically by name', () => {
-    const map = new Map<string, PluginConnection>([
-      ['stripe', { id: 'stripe', state: 'connected', account: 'acct_1', message: null }],
-      ['github', { id: 'github', state: 'needsReauth', account: 'octocat', message: null }],
-      ['slack', { id: 'slack', state: 'disconnectPending', account: null, message: null }],
-      ['apollo', { id: 'apollo', state: 'disconnected', account: null, message: null }],
-      ['fal', { id: 'fal', state: 'disconnected', account: null, message: null }],
-    ]);
+describe('PluginsView - Installed Plugin Filtering', () => {
+  it('filters installed plugins by displayName, description, and capabilities', () => {
+    const plugins = [
+      makeInstalledPlugin({ dirId: 'alpha', displayName: 'Alpha Tools', description: 'CLI helper' }),
+      makeInstalledPlugin({ dirId: 'beta', displayName: 'Beta Sync', description: 'Cloud sync' }),
+    ];
 
-    const sorted = sortPlugins(OFFICIAL_PLUGINS, map);
-
-    // The first 3 should be github, slack, stripe (alphabetically among active/pending)
-    const top3Ids = sorted.slice(0, 3).map((p) => p.id);
-    expect(top3Ids).toContain('stripe');
-    expect(top3Ids).toContain('github');
-    expect(top3Ids).toContain('slack');
-
-    // GitHub should be before Slack, Slack before Stripe
-    expect(top3Ids).toEqual(['github', 'slack', 'stripe']);
-
-    // The rest should be sorted alphabetically
-    const rest = sorted.slice(3);
-    for (let i = 0; i < rest.length - 1; i++) {
-      expect(rest[i].name.localeCompare(rest[i + 1].name)).toBeLessThanOrEqual(0);
-    }
-  });
-
-  it('filters by name, vendor, and summary', () => {
-    const results = filterPlugins(OFFICIAL_PLUGINS, 'invoices');
-    expect(results.length).toBeGreaterThan(0);
-    // Stripe has invoices in summary
-    expect(results.some((p) => p.id === 'stripe')).toBe(true);
+    expect(filterInstalledPlugins(plugins, 'sync').map((p) => p.dirId)).toEqual(['beta']);
+    expect(filterInstalledPlugins(plugins, '').map((p) => p.dirId)).toEqual(['alpha', 'beta']);
   });
 });

@@ -1,0 +1,30 @@
+{
+  "name": "linear",
+  "displayName": "Linear",
+  "version": "1.0.0",
+  "description": "Manage issues, cycles, roadmaps, and team projects via the Linear MCP server.",
+  "author": "Kite Code",
+  "homepage": "https://linear.app",
+  "license": "Apache-2.0",
+  "category": "productivity",
+  "keywords": ["linear", "issues", "roadmap", "tickets", "mcp"],
+  "configSchema": [
+    {
+      "key": "LINEAR_API_KEY",
+      "label": "Linear API Key",
+      "description": "Personal API key from Linear Settings -> Account -> Security & Access.",
+      "placeholder": "lin_api_...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "LINEAR_ENDPOINT",
+      "label": "Linear MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Linear.",
+      "placeholder": "https://mcp.linear.app/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.linear.app/mcp"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { getSubscriptionQuotas, listConnections, type ConnectionSummary } from '../ipc';
+import { getQuotaProviderIds } from '../providers/providerRegistry';
 import { hasUsableQuotaData, isUsableQuotaUpdate } from './providerState';
 import {
   type ProviderQuotaStatus,
@@ -19,7 +20,16 @@ export function readQuotaCache(): Record<string, ProviderQuotaStatus> {
   if (typeof window === 'undefined') return {};
   try {
     const raw = localStorage.getItem(CACHE_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, ProviderQuotaStatus>;
+      const agy = parsed?.antigravity;
+      if (agy?.metadata && agy.metadata.planSchema !== 2 && agy.metadata.planType === 'Google AI Pro') {
+        const nextMeta = { ...agy.metadata };
+        delete nextMeta.planType;
+        parsed.antigravity = { ...agy, metadata: nextMeta };
+      }
+      return parsed;
+    }
   } catch (_) {}
   return {};
 }
@@ -449,7 +459,9 @@ class SubscriptionQuotaManager {
       if (needsQuotaSetupMigration()) {
         prefs = this.migrateLegacySetup();
       }
-      providers = providersOverride ?? resolveEnabledProviderIds(prefs);
+      const quotaCapableSet = new Set(getQuotaProviderIds());
+      const requestedProviders = providersOverride ?? resolveEnabledProviderIds(prefs);
+      providers = requestedProviders.filter((id) => quotaCapableSet.has(id));
       // Nothing added: do not poll every backend provider behind the user's back.
       if (providers.length === 0) {
         return this.getAllQuotas();

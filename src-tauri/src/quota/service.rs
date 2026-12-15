@@ -288,7 +288,7 @@ fn merge_quota_status(
             let mut preserved = previous.clone();
             let err_msg = incoming
                 .error
-                .unwrap_or_else(|| "No se pudo obtener respuesta al actualizar la cuota".to_string());
+                .unwrap_or_else(|| "Could not fetch a response while refreshing quota".to_string());
             preserved
                 .metadata
                 .insert("lastRefreshError".to_string(), serde_json::json!(err_msg));
@@ -378,7 +378,7 @@ fn parse_persisted_cache_bytes(
 ) -> HashMap<String, (Option<Instant>, ProviderQuotaStatus)> {
     let mut map = HashMap::new();
     if let Ok(saved) = serde_json::from_slice::<HashMap<String, ProviderQuotaStatus>>(data) {
-        for (k, v) in saved {
+        for (k, mut v) in saved {
             // Drop pre-v2 OpenCode entries: they reported a fake 0% without calling the API.
             if k == "opencode"
                 && v.metadata
@@ -386,6 +386,20 @@ fn parse_persisted_cache_bytes(
                     .and_then(|value| value.as_i64())
                     != Some(2)
             {
+                continue;
+            }
+            // Strip legacy hardcoded Antigravity planType ("Google AI Pro") from pre-v2 cache
+            // entries and force immediate background SWR revalidation for the real live plan.
+            if k == "antigravity"
+                && v.metadata
+                    .get("planSchema")
+                    .and_then(|value| value.as_i64())
+                    != Some(2)
+            {
+                v.metadata.remove("planType");
+                if has_usable_quota_data(&v) {
+                    map.insert(k, (None, v));
+                }
                 continue;
             }
             let ttl_ms = (cache_ttl_secs(&k) * 1000) as i64;
@@ -472,28 +486,19 @@ pub fn fetch_single_provider(p: &str) -> ProviderQuotaStatus {
     }
 }
 
-fn provider_name(p: &str) -> &str {
-    match p {
-        "antigravity" => "Antigravity",
-        "qoder" => "Qoder",
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "opencode" => "OpenCode Go",
-        "grok" => "Grok",
-        "gemini" => "Gemini",
-        "cursor" => "Cursor",
-        "droid" => "Droid",
-        "copilot" => "GitHub Copilot",
-        "deepseek" => "DeepSeek",
-        "kimi" => "Kimi",
-        _ => p,
+fn provider_name(p: &str) -> String {
+    if p == "opencode" {
+        return "OpenCode Go".to_string();
     }
+    crate::providers::registry::find_descriptor(p)
+        .map(|d| d.display_name)
+        .unwrap_or_else(|| p.to_string())
 }
 
 fn default_provider_status(p: &str) -> ProviderQuotaStatus {
     ProviderQuotaStatus {
         provider_id: p.to_string(),
-        display_name: provider_name(p).to_string(),
+        display_name: provider_name(p),
         is_available: false,
         is_auth: false,
         primary_usage_percent: 0.0,
@@ -541,20 +546,7 @@ pub fn get_subscription_quotas_direct(request: Option<Value>, force: Option<bool
             .and_then(|r| r.get("force").and_then(|v| v.as_bool()))
             .unwrap_or(false);
 
-    let all_supported = [
-        "antigravity",
-        "qoder",
-        "claude",
-        "codex",
-        "opencode",
-        "grok",
-        "gemini",
-        "cursor",
-        "droid",
-        "copilot",
-        "deepseek",
-        "kimi",
-    ];
+    let all_supported = crate::providers::registry::quota_provider_ids();
 
     let requested_providers: Vec<String> = request
         .as_ref()

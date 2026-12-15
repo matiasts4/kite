@@ -17,9 +17,26 @@ vi.mock('../../lib/settingsNav', () => ({
   SETTINGS_PROVIDER_STORAGE_KEY: 'kite_settings_provider',
 }));
 
-vi.mock('../../lib/agentUpdates', () => ({
-  useAgentUpdates: () => ({ summary: null }),
-}));
+vi.mock('../../lib/agentUpdates', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/agentUpdates')>();
+  return {
+    ...actual,
+    useAgentUpdates: () => ({
+      summary: null,
+      activeJobs: {},
+      isChecking: false,
+      preferences: { autoUpdate: false, disabledEngines: [] },
+      autoUpdate: false,
+      trackedEngines: [],
+      isEngineTracked: () => false,
+      isEngineUpdateDetectionEnabled: () => true,
+      setAutoUpdate: vi.fn(),
+      setEngineUpdateTracking: vi.fn(),
+      refresh: vi.fn(),
+      triggerJob: vi.fn(),
+    }),
+  };
+});
 
 let mockProfiles: SavedAccountProfile[] = [];
 let mockUnregistered: { provider: string; email: string; planName?: string | null } | null = null;

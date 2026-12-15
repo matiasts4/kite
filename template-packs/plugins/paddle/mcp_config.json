@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "paddle": {
+      "url": "${PLUGIN_CONFIG.PADDLE_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.PADDLE_API_KEY}"
+      }
+    }
+  }
+}

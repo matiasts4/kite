@@ -477,22 +477,7 @@ pub fn remove_vault_credential(provider: &str) -> Result<(), String> {
 
 /// Environment variable names associated with each provider
 pub fn provider_env_vars(provider: &str) -> &'static [&'static str] {
-    match provider {
-        "deepseek" => &["DEEPSEEK_API_KEY"],
-        "grok" => &["GROK_API_KEY", "XAI_API_KEY"],
-        "grok_transcription" => &["GROK_TRANSCRIPTION_API_KEY", "GROK_API_KEY", "XAI_API_KEY"],
-        "opencode" => &["OPENCODE_API_KEY"],
-        "vercel" => &["VERCEL_API_KEY", "VERCEL_AI_GATEWAY_TOKEN"],
-        "cloudflare" => &["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_AUTH_TOKEN"],
-        "cloudflare_account_id" => &["CLOUDFLARE_ACCOUNT_ID"],
-        "elevenlabs" => &["ELEVENLABS_API_KEY", "XI_API_KEY"],
-        "gemini" => &["GEMINI_API_KEY"],
-        "antigravity" => &[],
-        "kimi" => &["KIMI_API_KEY", "MOONSHOT_API_KEY"],
-        "claude" => &["CLAUDE_CODE_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"],
-        "codex" => &["CODEX_ACCESS_TOKEN", "CODEX_TOKEN", "OPENAI_API_KEY"],
-        _ => &[],
-    }
+    crate::providers::registry::provider_env_vars(provider)
 }
 
 /// Resolves an API key using injected vault/env lookup functions so caller
@@ -562,27 +547,14 @@ pub fn resolve_provider_key(provider: &str) -> Option<String> {
 
 /// Synchronous core for reading status and previews of all known providers in one SQLite pass.
 pub fn get_provider_credentials_direct() -> Value {
-    let known_providers = [
-        "grok",
-        "grok_transcription",
-        "opencode",
-        "deepseek",
-        "vercel",
-        "cloudflare",
-        "cloudflare_account_id",
-        "elevenlabs",
-        "gemini",
-        "kimi",
-        "claude",
-        "codex",
-    ];
+    let known_providers = crate::providers::registry::credential_provider_ids();
 
-    let vault_map = get_vault_credentials_batch(&known_providers);
+    let vault_map = get_vault_credentials_batch(known_providers);
     let vault_lookup = |provider: &str| vault_map.get(provider).cloned();
     let env_lookup = |var_name: &str| std::env::var(var_name).ok().filter(|s| !s.trim().is_empty());
 
     let mut list = Vec::with_capacity(known_providers.len());
-    for &p in &known_providers {
+    for &p in known_providers {
         let (is_configured, source, preview) =
             match resolve_provider_credential_with(p, &vault_lookup, &env_lookup) {
                 Some((key, src)) => (true, src, Some(mask_key_preview(&key))),

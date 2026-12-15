@@ -1,0 +1,30 @@
+{
+  "name": "stripe",
+  "displayName": "Stripe",
+  "version": "1.0.0",
+  "description": "Inspect customers, subscriptions, invoices, and payment intents via Stripe MCP.",
+  "author": "Kite Code",
+  "homepage": "https://stripe.com",
+  "license": "Apache-2.0",
+  "category": "finance",
+  "keywords": ["stripe", "payments", "billing", "subscriptions", "mcp"],
+  "configSchema": [
+    {
+      "key": "STRIPE_API_KEY",
+      "label": "Stripe Secret / Restricted Key",
+      "description": "Restricted API key (rk_...) or secret key from your Stripe Dashboard.",
+      "placeholder": "rk_live_...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "STRIPE_ENDPOINT",
+      "label": "Stripe MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Stripe.",
+      "placeholder": "https://mcp.stripe.com",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.stripe.com"
+    }
+  ]
+}

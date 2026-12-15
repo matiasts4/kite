@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "slack": {
+      "url": "${PLUGIN_CONFIG.SLACK_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.SLACK_BOT_TOKEN}"
+      }
+    }
+  }
+}

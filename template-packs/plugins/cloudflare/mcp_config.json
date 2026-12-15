@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "cloudflare": {
+      "url": "${PLUGIN_CONFIG.CLOUDFLARE_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.CLOUDFLARE_API_KEY}"
+      }
+    }
+  }
+}

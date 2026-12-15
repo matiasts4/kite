@@ -319,6 +319,7 @@
 
 .plugin-catalog__source-pill,
 .plugin-catalog__kind-pill,
+.plugin-catalog__schema-pill,
 .plugin-catalog__status-pill {
   font-size: var(--text-badge, 10px);
   font-weight: var(--weight-semibold, 600);
@@ -328,6 +329,12 @@
   background-color: var(--chip-fill);
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+.plugin-catalog__schema-pill {
+  color: var(--accent-ink, var(--accent));
+  border-color: var(--accent-tint-strong, var(--vl-stroke));
+  background-color: var(--accent-tint);
 }
 
 .plugin-catalog__status-pill--installed {

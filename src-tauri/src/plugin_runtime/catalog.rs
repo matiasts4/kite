@@ -7,7 +7,7 @@ use crate::plugin_runtime::registry::{
     install_from_git_at,
 };
 use crate::plugin_runtime::types::{
-    DiscoveredPlugin, PluginRecordDto, PluginRuntimeSettings,
+    DiscoveredPlugin, PluginConfigFieldSchema, PluginRecordDto, PluginRuntimeSettings,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -74,6 +74,10 @@ pub struct PluginCatalogEntry {
     pub installed: bool,
     pub installed_version: Option<String>,
     pub update_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_schema: Vec<PluginConfigFieldSchema>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -574,6 +578,12 @@ fn parse_feed_entry(
         .unwrap_or_else(|| name.clone());
     let description = non_empty_str(obj.get("description")).unwrap_or_default();
     let version = non_empty_str(obj.get("version"));
+    let category = non_empty_str(obj.get("category"));
+    let config_schema = obj
+        .get("configSchema")
+        .or_else(|| obj.get("config_schema"))
+        .and_then(|v| serde_json::from_value::<Vec<PluginConfigFieldSchema>>(v.clone()).ok())
+        .unwrap_or_default();
     let author = extract_author(obj.get("author"));
     let homepage = non_empty_str(obj.get("homepage"));
     let repository = non_empty_str(obj.get("repository"));
@@ -655,6 +665,8 @@ fn parse_feed_entry(
         installed: false,
         installed_version: None,
         update_available: false,
+        category,
+        config_schema,
     })
 }
 
@@ -967,7 +979,7 @@ pub fn install_catalog_entry_at(
     entry_id: &str,
 ) -> Result<DiscoveredPlugin, String> {
     let entry = find_catalog_entry(app_dir, source_id, entry_id, None)?;
-    match entry.install_kind {
+    let installed = match entry.install_kind {
         PluginCatalogInstallKind::Git => install_from_git_at(
             app_dir,
             &entry.install_location,
@@ -982,7 +994,33 @@ pub fn install_catalog_entry_at(
             let (archive_path, _guard) = prepare_archive_path(&entry.install_location)?;
             install_from_archive_at(app_dir, &archive_path)
         }
+    }?;
+
+    let schema = if installed.config_schema.is_empty() {
+        &entry.config_schema
+    } else {
+        &installed.config_schema
+    };
+    let migrated = crate::plugins::migrate_legacy_plugin_config_to_runtime(
+        app_dir,
+        &installed.dir_id,
+        schema,
+    );
+    if migrated > 0 {
+        let settings = PluginRuntimeSettings {
+            enable_shared_system_roots: false,
+            extra_plugin_dirs: Vec::new(),
+            auto_start_ui_sidecars: false,
+        };
+        if let Some(refreshed) = discover_plugins_at(app_dir, None, None, &settings)
+            .into_iter()
+            .find(|p| p.dir_id == installed.dir_id)
+        {
+            return Ok(refreshed);
+        }
     }
+
+    Ok(installed)
 }
 
 pub fn install_catalog_entry(
@@ -993,7 +1031,7 @@ pub fn install_catalog_entry(
     let app_dir = roaming_app_dir();
     let entry = find_catalog_entry(&app_dir, source_id, entry_id, workspace_dir)?;
 
-    match entry.install_kind {
+    let record = match entry.install_kind {
         PluginCatalogInstallKind::Git => crate::plugin_runtime::install_git_and_sync(
             &entry.install_location,
             entry.git_ref.as_deref(),
@@ -1008,7 +1046,28 @@ pub fn install_catalog_entry(
             let (archive_path, _guard) = prepare_archive_path(&entry.install_location)?;
             crate::plugin_runtime::install_archive_and_sync(&archive_path, workspace_dir)
         }
+    }?;
+
+    let schema = if record.config_schema.is_empty() {
+        &entry.config_schema
+    } else {
+        &record.config_schema
+    };
+    let migrated = crate::plugins::migrate_legacy_plugin_config_to_runtime(
+        &app_dir,
+        &record.dir_id,
+        schema,
+    );
+    if migrated > 0 {
+        if let Some(refreshed) = crate::plugin_runtime::plugin_records_for(workspace_dir, true)
+            .into_iter()
+            .find(|p| p.dir_id == record.dir_id)
+        {
+            return Ok(refreshed);
+        }
     }
+
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -1370,5 +1429,111 @@ mod tests {
         assert_eq!(installed.version.as_deref(), Some("1.0.0"));
         assert!(installed.mcp_servers.iter().any(|s| s.server_name == "stitch"));
         assert!(installed.skills.iter().any(|s| s.id == "stitch-ui-design"));
+    }
+
+    #[test]
+    fn parses_category_and_config_schema_and_migrates_legacy_credentials_on_install() {
+        use crate::plugin_runtime::registry::load_plugin_config_values;
+        use crate::plugins::{save_configs_to_disk, PluginConfig};
+        use std::collections::HashMap;
+
+        let tmp = TempTestDir::new("category-schema-migrate");
+        let app_dir = tmp.path.join("roaming");
+        fs::create_dir_all(&app_dir).unwrap();
+
+        // Pre-populate legacy plugins_config.json for `linear`.
+        let mut legacy_configs = HashMap::new();
+        legacy_configs.insert(
+            "linear".to_string(),
+            PluginConfig {
+                api_key: Some("lin_api_legacy_secret".to_string()),
+                endpoint: None,
+                read_only: None,
+                account: None,
+                custom_port: None,
+                enabled_providers: None,
+            },
+        );
+        save_configs_to_disk(&app_dir.join("plugins_config.json"), &legacy_configs).unwrap();
+
+        // Create a local plugin bundle with category + configSchema.
+        let bundle_dir = tmp.path.join("feed_root").join("bundles").join("linear");
+        fs::create_dir_all(&bundle_dir).unwrap();
+        let manifest = serde_json::json!({
+            "name": "linear",
+            "displayName": "Linear",
+            "description": "Linear issue tracking MCP connector.",
+            "version": "1.0.0",
+            "category": "productivity",
+            "configSchema": [
+                {
+                    "key": "LINEAR_API_KEY",
+                    "label": "Linear API Key",
+                    "secret": true,
+                    "required": true
+                }
+            ]
+        });
+        fs::write(
+            bundle_dir.join("plugin.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let feed_path = tmp.path.join("feed_root").join("catalog.json");
+        let feed = serde_json::json!({
+            "schemaVersion": 1,
+            "plugins": [{
+                "id": "linear",
+                "name": "linear",
+                "displayName": "Linear",
+                "description": "Linear issue tracking MCP connector.",
+                "version": "1.0.0",
+                "category": "productivity",
+                "configSchema": [{
+                    "key": "LINEAR_API_KEY",
+                    "label": "Linear API Key",
+                    "secret": true,
+                    "required": true
+                }],
+                "installKind": "folder",
+                "installLocation": "bundles/linear"
+            }]
+        });
+        fs::write(&feed_path, serde_json::to_string_pretty(&feed).unwrap()).unwrap();
+
+        save_catalog_sources_at(
+            &app_dir,
+            vec![PluginCatalogSource {
+                id: "local-cat".to_string(),
+                name: "Local Catalog".to_string(),
+                url: feed_path.to_string_lossy().into_owned(),
+                enabled: true,
+            }],
+        )
+        .unwrap();
+
+        let settings = PluginRuntimeSettings {
+            enable_shared_system_roots: false,
+            extra_plugin_dirs: Vec::new(),
+            auto_start_ui_sidecars: false,
+        };
+        let fetched = fetch_catalog_at(&app_dir, None, None, &settings).unwrap();
+        let entry = fetched.entries.iter().find(|e| e.id == "linear").unwrap();
+        assert_eq!(entry.category.as_deref(), Some("productivity"));
+        assert_eq!(entry.config_schema.len(), 1);
+        assert_eq!(entry.config_schema[0].key, "LINEAR_API_KEY");
+
+        let installed =
+            install_catalog_entry_at(&app_dir, "local-cat", "linear").expect("install linear");
+        assert!(
+            installed.missing_required_config.is_empty(),
+            "migrated legacy API key should satisfy required LINEAR_API_KEY"
+        );
+        let runtime_vals = load_plugin_config_values(&app_dir.join("plugin_data").join("linear"));
+        assert_eq!(
+            runtime_vals.get("LINEAR_API_KEY").map(String::as_str),
+            Some("lin_api_legacy_secret")
+        );
     }
 }

@@ -664,11 +664,6 @@ pub fn enrich_antigravity_identity(status: &mut ProviderQuotaStatus) {
             status.metadata.insert("accountSource".to_string(), json!("Antigravity IDE"));
         }
     }
-
-    // Default planType if not already present
-    if !status.metadata.contains_key("planType") {
-        status.metadata.insert("planType".to_string(), json!("Google AI Pro"));
-    }
 }
 
 pub fn enrich_google_identity(status: &mut ProviderQuotaStatus) {

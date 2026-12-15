@@ -113,15 +113,15 @@ pub fn fetch_deepseek_quota() -> ProviderQuotaStatus {
                 status.metadata.insert("balance".to_string(), json!(format!("{} {}", total, cur).trim().to_string()));
             }
             if data.get("is_available").and_then(|v| v.as_bool()) == Some(false) {
-                status.error = Some("Saldo insuficiente en la cuenta de DeepSeek".to_string());
+                status.error = Some("Insufficient balance in DeepSeek account".to_string());
             }
         }
         Some((401, _)) | Some((403, _)) => {
             status.is_auth = false;
-            status.error = Some("DeepSeek rechazó la clave de API".to_string());
+            status.error = Some("DeepSeek rejected the API key".to_string());
         }
-        Some((code, _)) => status.error = Some(format!("La consulta de saldo de DeepSeek falló (HTTP {})", code)),
-        None => status.error = Some("No se pudo contactar api.deepseek.com".to_string()),
+        Some((code, _)) => status.error = Some(format!("DeepSeek balance check failed (HTTP {})", code)),
+        None => status.error = Some("Could not reach api.deepseek.com".to_string()),
     }
     status
 }
@@ -177,7 +177,7 @@ pub fn fetch_kimi_quota() -> ProviderQuotaStatus {
                 status.is_available = true;
                 return fetch_moonshot_balance(&key, status);
             }
-            status.error = Some("No se encontraron credenciales de Kimi Code (~/.kimi-code)".to_string());
+            status.error = Some("No Kimi Code credentials found (~/.kimi-code)".to_string());
             return status;
         }
     };
@@ -204,7 +204,7 @@ pub fn fetch_kimi_quota() -> ProviderQuotaStatus {
 
     if access_token.is_empty() {
         status.is_auth = false;
-        status.error = Some("Sesión de Kimi Code expirada. Ejecuta 'kimi login' en la terminal para renovarla.".to_string());
+        status.error = Some("Kimi Code session expired. Run 'kimi login' in the terminal to renew it.".to_string());
         return status;
     }
 
@@ -267,7 +267,7 @@ pub fn fetch_kimi_quota() -> ProviderQuotaStatus {
     }
 
     status.is_auth = false;
-    status.error = Some("Sesión de Kimi Code expirada. Ejecuta 'kimi login' en la terminal para renovar.".to_string());
+    status.error = Some("Kimi Code session expired. Run 'kimi login' in the terminal to renew it.".to_string());
     status
 }
 

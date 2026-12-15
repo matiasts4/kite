@@ -37,7 +37,11 @@ pub(crate) fn live_quota_from_status(q: &crate::quota::ProviderQuotaStatus) -> L
         plan: q
             .metadata
             .get("planType")
+            .or_else(|| q.metadata.get("planName"))
+            .or_else(|| q.metadata.get("tier"))
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(String::from),
         windows,
     }

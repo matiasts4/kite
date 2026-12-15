@@ -4,6 +4,44 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub(crate) fn format_claude_plan(subscription_type: Option<&str>, rate_limit_tier: Option<&str>) -> Option<String> {
+    let sub = subscription_type.map(str::trim).filter(|s| !s.is_empty());
+    let tier = rate_limit_tier.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(t) = tier {
+        let lower = t.to_ascii_lowercase();
+        if lower.contains("max_20x") || lower.contains("20x") {
+            return Some("Claude Max (20x)".to_string());
+        }
+        if lower.contains("max_5x") || lower.contains("5x") {
+            return Some("Claude Max (5x)".to_string());
+        }
+        if lower.contains("max") {
+            return Some("Claude Max".to_string());
+        }
+        if lower.contains("enterprise") {
+            return Some("Claude Enterprise".to_string());
+        }
+        if lower.contains("team") {
+            return Some("Claude Team".to_string());
+        }
+        if lower.contains("pro") {
+            return Some("Claude Pro".to_string());
+        }
+    }
+
+    let s = sub?;
+    match s.to_ascii_lowercase().as_str() {
+        "max" => Some("Claude Max".to_string()),
+        "pro" => Some("Claude Pro".to_string()),
+        "team" => Some("Claude Team".to_string()),
+        "enterprise" => Some("Claude Enterprise".to_string()),
+        "free" => Some("Claude Free".to_string()),
+        _ if s.to_ascii_lowercase().starts_with("claude") => Some(s.to_string()),
+        _ => Some(format!("Claude {s}")),
+    }
+}
+
 pub fn fetch_claude_quota() -> ProviderQuotaStatus {
     let mut status = ProviderQuotaStatus {
         provider_id: "claude".to_string(),
@@ -27,13 +65,23 @@ pub fn fetch_claude_quota() -> ProviderQuotaStatus {
     let mut token: Option<String> = std::env::var("ANTHROPIC_OAUTH_TOKEN")
         .or_else(|_| std::env::var("CLAUDE_CODE_TOKEN"))
         .ok();
+    let mut cred_plan: Option<String> = None;
 
-    if token.is_none() && creds_file.exists() {
+    if creds_file.exists() {
         if let Ok(content) = std::fs::read_to_string(&creds_file) {
             if let Ok(val) = serde_json::from_str::<Value>(&content) {
-                if let Some(t) = val.pointer("/claudeAiOauth/accessToken").and_then(|v| v.as_str()) {
-                    token = Some(t.to_string());
+                if token.is_none() {
+                    if let Some(t) = val.pointer("/claudeAiOauth/accessToken").and_then(|v| v.as_str()) {
+                        token = Some(t.to_string());
+                    }
                 }
+                let sub = val
+                    .pointer("/claudeAiOauth/subscriptionType")
+                    .and_then(|v| v.as_str());
+                let tier = val
+                    .pointer("/claudeAiOauth/rateLimitTier")
+                    .and_then(|v| v.as_str());
+                cred_plan = format_claude_plan(sub, tier);
             }
         }
     }
@@ -73,9 +121,9 @@ pub fn fetch_claude_quota() -> ProviderQuotaStatus {
         None => {
             if is_installed {
                 status.is_auth = false;
-                status.error = Some("Claude Code instalado pero sin sesión activa. Ejecuta 'claude login' en la terminal.".to_string());
+                status.error = Some("Claude Code installed without an active session. Run 'claude login' in the terminal.".to_string());
             } else {
-                status.error = Some("Claude Code no encontrado (~/.claude)".to_string());
+                status.error = Some("Claude Code not found (~/.claude)".to_string());
             }
             return status;
         }
@@ -148,6 +196,22 @@ pub fn fetch_claude_quota() -> ProviderQuotaStatus {
                     }
                 }
 
+                let live_plan = format_claude_plan(
+                    data.get("subscription_type")
+                        .or_else(|| data.get("subscriptionType"))
+                        .or_else(|| data.get("plan_type"))
+                        .or_else(|| data.get("plan"))
+                        .and_then(|v| v.as_str()),
+                    data.get("rate_limit_tier")
+                        .or_else(|| data.get("rateLimitTier"))
+                        .or_else(|| data.get("tier"))
+                        .and_then(|v| v.as_str()),
+                )
+                .or(cred_plan);
+                if let Some(plan) = live_plan {
+                    status.metadata.insert("planType".to_string(), json!(plan));
+                }
+
                 let rem = (100.0 - max_usage).clamp(0.0, 100.0);
                 status.primary_usage_percent = (max_usage * 10.0).round() / 10.0;
                 status.primary_remaining_percent = (rem * 10.0).round() / 10.0;
@@ -159,7 +223,7 @@ pub fn fetch_claude_quota() -> ProviderQuotaStatus {
     }
 
     status.is_auth = false;
-    status.error = Some("Sesión de Claude Code expirada. Ejecuta 'claude login' en la terminal.".to_string());
+    status.error = Some("Claude Code session expired. Run 'claude login' in the terminal.".to_string());
     status
 }
 

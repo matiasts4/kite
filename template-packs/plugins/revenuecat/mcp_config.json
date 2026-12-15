@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "revenuecat": {
+      "url": "${PLUGIN_CONFIG.REVENUECAT_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.REVENUECAT_API_KEY}"
+      }
+    }
+  }
+}

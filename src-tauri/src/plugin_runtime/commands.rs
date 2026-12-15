@@ -6,8 +6,8 @@ use crate::plugin_runtime::mcp_apps::{McpAppEntrypointDto, McpAppResourcePayload
 use crate::plugin_runtime::registry::load_runtime_settings;
 use crate::plugin_runtime::scheduler::ScheduledSidecarStatusDto;
 use crate::plugin_runtime::types::{
-    PluginConfigFieldStatusDto, PluginConfigSaveResultDto, PluginMcpTestResultDto,
-    PluginRecordDto, PluginRuntimeSettings, SidecarStatusSnapshot,
+    KiteCoreModuleDto, PluginConfigFieldStatusDto, PluginConfigSaveResultDto,
+    PluginMcpTestResultDto, PluginRecordDto, PluginRuntimeSettings, SidecarStatusSnapshot,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -497,4 +497,38 @@ pub async fn plugin_runtime_test_mcp_server(
         required_str_field(&req, &["serverId", "server_id", "id"], "serverId")?.to_string();
     let ws = resolve_workspace_from_req(Some(&req));
     crate::plugin_runtime::test_plugin_mcp_server(&server_id, ws.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn plugin_runtime_list_core_modules() -> Vec<KiteCoreModuleDto> {
+    vec![
+        KiteCoreModuleDto {
+            id: "kite-dispatch".to_string(),
+            name: "Kite Dispatch".to_string(),
+            description: "Subagent, swarm, routine, campaign, and inter-agent messaging orchestration.".to_string(),
+            category: "orchestration".to_string(),
+            always_active: true,
+        },
+        KiteCoreModuleDto {
+            id: "kite-ctx".to_string(),
+            name: "Kite Context Engine".to_string(),
+            description: "Lossless context compression, batch search, code outlines, and session handoffs.".to_string(),
+            category: "context".to_string(),
+            always_active: true,
+        },
+        KiteCoreModuleDto {
+            id: "kite_browser".to_string(),
+            name: "Kite Browser".to_string(),
+            description: "Embedded RightDock web browser automation, DOM snapshots, and UI verification.".to_string(),
+            category: "browser".to_string(),
+            always_active: true,
+        },
+        KiteCoreModuleDto {
+            id: "kite_android".to_string(),
+            name: "Kite Android".to_string(),
+            description: "Android device and AVD control, layout inspection, and screenshot telemetry.".to_string(),
+            category: "mobile".to_string(),
+            always_active: true,
+        },
+    ]
 }

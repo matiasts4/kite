@@ -398,6 +398,8 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
         return t('runStatusError');
       case 'done':
         return t('runStatusDone');
+      case 'pinned':
+        return t('runStatusPinned');
       default:
         return status;
     }
@@ -476,7 +478,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
             <AgentAvatar
               id={agent.id}
               choice={agent.avatar}
-              size={28}
+              size={34}
               state={
                 hasSensitiveApproval
                   ? 'needsYou'

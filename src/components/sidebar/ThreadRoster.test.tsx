@@ -2508,4 +2508,59 @@ describe('ThreadRoster unified remote threads', () => {
     expect(screen.getByText('Local UI Work')).toBeInTheDocument();
     expect(screen.getByText('Matched VPS Thread')).toBeInTheDocument();
   });
+
+  it('shows unregistered workingDirectory folder tag in Other threads and exposes Add as project in context menu', async () => {
+    resetAppLocaleForTests('en');
+    const ipcCore = await import('../../lib/ipc/core');
+    const addSpy = vi.spyOn(ipcCore, 'addWorkspaceByPath').mockResolvedValue({
+      id: 'ws-mobile-confirmed',
+      displayName: 'kite-mobile',
+      createdAtUnixMs: 1,
+      lastOpenedAtUnixMs: 1,
+      pinned: false,
+      available: true,
+    });
+    const onOpenMenu = vi.fn();
+
+    try {
+      render(
+        <ThreadRoster
+          threads={[
+            thread({
+              id: 'th-mobile-orphan',
+              title: 'Fix Mobile Bugs',
+              workspaceId: null,
+              workingDirectory: 'C:\\Users\\PC\\Desktop\\Proyectos\\kite-mobile',
+              status: 'running',
+            }),
+          ]}
+          workspaces={[workspace]}
+          onOpenMenu={onOpenMenu}
+        />,
+      );
+
+      const otherRegion = screen.getByRole('region', { name: 'Other threads' });
+      expect(within(otherRegion).getByText('Fix Mobile Bugs')).toBeInTheDocument();
+      expect(within(otherRegion).getByText('kite-mobile')).toBeInTheDocument();
+
+      const rowBtn = within(otherRegion).getByRole('button', { name: /^Fix Mobile Bugs,/ });
+      fireEvent.contextMenu(rowBtn);
+      expect(onOpenMenu).toHaveBeenCalled();
+
+      const menuPayload = onOpenMenu.mock.calls[0][0];
+      const flatItems = (menuPayload.sections as Array<Array<{ id: string; title: string; action: () => void }>>).flat();
+      const addItem = flatItems.find((item) => item.id === 'add-folder-as-project');
+      expect(addItem).toBeDefined();
+      expect(addItem?.title).toBe('Add "kite-mobile" as project');
+
+      addItem?.action();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(addSpy).toHaveBeenCalledWith('C:\\Users\\PC\\Desktop\\Proyectos\\kite-mobile');
+    } finally {
+      addSpy.mockRestore();
+      resetAppLocaleForTests();
+    }
+  });
 });

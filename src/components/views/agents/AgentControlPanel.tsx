@@ -146,6 +146,7 @@ export interface AgentControlPanelProps {
   profile?: FullAgentProfile | null;
   mind?: AgentMindSnapshot | null;
   workspaces?: Workspace[];
+  activeWorkspaceId?: string | null;
   activeTab: AgentControlPanelTab;
   onTabChange: (tab: AgentControlPanelTab) => void;
   needsYouCount?: number;
@@ -237,6 +238,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
   profile,
   mind,
   workspaces,
+  activeWorkspaceId = null,
   activeTab,
   onTabChange,
   needsYouCount = 0,
@@ -920,6 +922,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
             {activeTab === 'suggestions' && (
               <AgentSuggestionsPanel
                 agentId={agent.id}
+                activeWorkspaceId={activeWorkspaceId}
                 embedded
                 onStartInChat={onStartSuggestionInChat}
                 onOpenRoutines={onOpenRoutines}
@@ -931,6 +934,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
               <AgentEvolutionPanel
                 agent={agent}
                 workspaces={workspaces}
+                activeWorkspaceId={activeWorkspaceId}
                 onSummaryChange={setEvolutionSummary}
               />
             )}

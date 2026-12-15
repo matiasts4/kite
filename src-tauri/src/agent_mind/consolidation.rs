@@ -284,7 +284,7 @@ pub fn consolidate_agent_memory_at(
     let mem_clean_lines: Vec<String> = mem_clean_text
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !is_noisy_memory_line(l))
         .map(str::to_string)
         .collect();
     let mem_stripped = mem_lines_raw.len().saturating_sub(mem_clean_lines.len());
@@ -351,7 +351,7 @@ pub fn consolidate_agent_memory_at(
     let user_clean_lines: Vec<String> = user_clean_text
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !is_noisy_memory_line(l))
         .map(str::to_string)
         .collect();
     let user_stripped = user_lines_raw.len().saturating_sub(user_clean_lines.len());
@@ -407,6 +407,34 @@ pub fn consolidate_agent_memory_at(
         user_chars_after: user_final.chars().count(),
         consolidated_at_unix_ms: now_unix_ms,
     })
+}
+
+fn is_noisy_memory_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    let body = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .unwrap_or(trimmed)
+        .trim();
+    crate::agent_mind::learning::is_prompt_echo_or_injected_context(trimmed)
+        || crate::agent_mind::learning::is_prompt_echo_or_injected_context(body)
+        || crate::agent_mind::learning::is_ephemeral_conversational_clause(body)
+}
+
+/// Runs nightly consolidation if at least 24 hours have passed since the last run,
+/// returning `None` when skipped or on non-fatal I/O errors.
+pub fn maybe_run_nightly_consolidation_at(
+    root: &Path,
+    agent_id: &str,
+    now_unix_ms: i64,
+) -> Option<MemoryConsolidationReport> {
+    if !should_run_nightly_consolidation_at(root, agent_id, now_unix_ms) {
+        return None;
+    }
+    consolidate_agent_memory_at(root, agent_id, None, None, now_unix_ms).ok()
 }
 
 #[cfg(test)]
@@ -471,6 +499,43 @@ mod tests {
             &aid,
             now + NIGHTLY_CONSOLIDATION_INTERVAL_MS
         ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn maybe_run_nightly_consolidation_strips_echo_and_ephemeral_noise_and_respects_24h_window() {
+        let root = std::env::temp_dir().join(format!("kite-nightly-auto-{}", Uuid::new_v4()));
+        let aid = Uuid::new_v4().to_string();
+        fs::create_dir_all(root.join(&aid)).unwrap();
+
+        let now = 1_765_600_000_000_i64;
+        let mut lines = vec![
+            "- [Constraint · thread:t1] - [Preference · thread:t0] nested echo line".to_string(),
+            "- Quiero que me ayudes con esto".to_string(),
+            "- Vamos con lo recomendado".to_string(),
+        ];
+        // Add enough valid operational lines to exceed PROMPT_MEMORY_DISPLAY_BUDGET (2200 chars).
+        for i in 0..35 {
+            lines.push(format!(
+                "- Operational rule #{i}: Always verify IPC contract parity and keep module boundaries clean in domain slice {i}."
+            ));
+        }
+        fs::write(root.join(&aid).join("MEMORY.md"), lines.join("\n")).unwrap();
+
+        let report = maybe_run_nightly_consolidation_at(&root, &aid, now)
+            .expect("first nightly consolidation should run when due");
+        assert!(report.stripped_boilerplate_lines >= 3);
+        assert!(report.archived_memory_entries > 0);
+        assert!(report.memory_chars_after <= PROMPT_MEMORY_DISPLAY_BUDGET);
+
+        let cleaned_md = fs::read_to_string(root.join(&aid).join("MEMORY.md")).unwrap();
+        assert!(!cleaned_md.contains("nested echo line"));
+        assert!(!cleaned_md.contains("Quiero que me ayudes"));
+        assert!(!cleaned_md.contains("Vamos con lo recomendado"));
+
+        // Within 24h window -> skipped cleanly.
+        assert!(maybe_run_nightly_consolidation_at(&root, &aid, now + 60_000).is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

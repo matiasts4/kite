@@ -421,9 +421,7 @@ pub(crate) fn write_agent_memory_at_with_budget(
         })?;
     }
     let _ = sync_agent_instructions(root, agent_id);
-    if (target == "memory" || target == "user")
-        && (crate::agents::is_argos_primary_agent_id(agent_id) || target == "user")
-    {
+    if target == "memory" || target == "user" {
         crate::remote::schedule_context_mirror_sync_debounced();
     }
     load_agent_mind_at(root, agent_id)
@@ -733,11 +731,11 @@ pub fn render_proactive_initiative_contract(posture: &str, effective_mode: &str)
 
 - **Active Posture**: `{normalized}`
 {posture_behavior}
-- **Silent Heartbeat (`HEARTBEAT_OK`)**: During background checks, scheduled routines, or look-arounds, if everything is healthy and nothing actionable is found, respond **solely** with `HEARTBEAT_OK` (no filler prose).
-- **Structured Suggestions (`:::suggestion` & `kite_agent_suggest`)**: Surface safe proactive improvements, open task completions, or hygiene proposals via `kite_agent_suggest` or by emitting a `:::suggestion` block so Kite extracts and tracks them, and maintain proposal integrity with `kite_agent_suggest` (`list`, `update`, `resolve`, `delete` without polluting user `dismissed_titles`) whenever pending proposals become stale, superseded, or completed (write `title`, `why`, and `ask` in the builder's language; keep technical identifiers and paths exact):
+- **Silent Heartbeat (`HEARTBEAT_OK`)**: Silence is the default during background checks, scheduled routines, or look-arounds. Only propose an item when a concrete, high-impact improvement clearly crosses the action bar; never emit routine chatter, status padding, or nitpick suggestions. When nothing material is found, respond **solely** with `HEARTBEAT_OK` (no filler prose).
+- **Structured Suggestions (`:::suggestion` & `kite_agent_suggest`)**: Surface safe, high-impact proactive improvements, open task completions, or hygiene proposals via `kite_agent_suggest` or by emitting a `:::suggestion` block so Kite extracts and tracks them, and maintain proposal integrity with `kite_agent_suggest` (`list`, `update`, `resolve`, `delete` without polluting user `dismissed_titles`) whenever pending proposals become stale, superseded, or completed. Use the 2-layer schema: keep `title` and `summary` concise and outcome-focused (in the builder's language), and place concrete file paths, symbol names, observed evidence, and execution instructions in `technicalDetails` and `ask` (keeping technical identifiers and paths exact):
 ```markdown
 :::suggestion
-{{\"title\": \"Short actionable title\", \"why\": \"Concrete evidence observed\", \"ask\": \"Prompt to execute if accepted\", \"link\": \"optional/relative/path\"}}
+{{\"title\": \"Short outcome-focused title\", \"summary\": \"Concise outcome-focused summary\", \"technicalDetails\": \"Concrete file paths, symbol names, and observed evidence\", \"ask\": \"Prompt to execute if accepted\", \"impact\": \"high | medium\", \"link\": \"optional/relative/path\"}}
 :::
 ```
 - **Escalation (`needs_you` / `kite_agent_items`)**: Escalate via `needs_you` only for genuine ambiguity, risky or sensitive operations, missing prerequisites/authorized Places, or blocked approval gates. Include a clear `question` and concise `options`.
@@ -806,22 +804,38 @@ fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
             crate::autonomy::AutonomyOutcome::Allow => allowed_families.push(*family),
         }
     }
-    let places_summary = agent_opt
+    let clean_places: Vec<&str> = agent_opt
         .as_ref()
         .map(|a| {
-            let clean: Vec<&str> = a
-                .place_display_names
+            a.place_display_names
                 .iter()
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
-                .collect();
-            if clean.is_empty() {
-                "(none configured)".to_string()
-            } else {
-                clean.join(", ")
-            }
+                .collect()
         })
-        .unwrap_or_else(|| "(none configured)".to_string());
+        .unwrap_or_default();
+    let places_summary = if !clean_places.is_empty() {
+        clean_places.join(", ")
+    } else if crate::persist::is_argos_primary_agent_id(agent_id) {
+        let count = crate::persist::workspaces()
+            .lock()
+            .map(|wss| {
+                let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+                for ws in wss.iter() {
+                    if let Some(ws_path) = crate::persist::workspace_path(&ws.id) {
+                        let trimmed = ws_path.trim();
+                        if !trimmed.is_empty() && std::path::Path::new(trimmed).is_dir() {
+                            seen.insert(trimmed.to_ascii_lowercase());
+                        }
+                    }
+                }
+                seen.len()
+            })
+            .unwrap_or(0);
+        format!("All registered workspaces ({count})")
+    } else {
+        "(none configured)".to_string()
+    };
 
     let mut out = String::new();
     out.push_str("## Autonomy & Macro-Approval Policy\n\n");
@@ -1934,6 +1948,21 @@ fn compile_snapshot_envelope_with_options_at(
         stable_prefix.push_str(&block);
     }
 
+    let mut calibration_chars = 0usize;
+    if let Some(cal_block) =
+        crate::agent_mind::calibration::format_calibration_prompt_section_at(root, agent_id)
+    {
+        let formatted = ensure_trailing_double_newline(cal_block);
+        calibration_chars = formatted.chars().count();
+        sections.push(PromptSectionFootprint {
+            id: "builder-calibration".to_string(),
+            label: "Builder taste & calibration".to_string(),
+            chars: calibration_chars,
+            layer: "stable".to_string(),
+        });
+        stable_prefix.push_str(&formatted);
+    }
+
     let kite_ctx_disabled = is_kite_ctx_disabled(agent_opt.as_ref());
     if !kite_ctx_disabled
         && !workspace_roots.is_empty()
@@ -2181,33 +2210,32 @@ fn compile_snapshot_envelope_with_options_at(
         }
     }
 
-    if crate::agents::is_argos_primary_agent_id(agent_id) {
-        let roaming_dir = if root.file_name().and_then(|n| n.to_str()) == Some("agents") {
-            root.parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(crate::persist::roaming_app_dir)
-        } else {
-            crate::persist::roaming_app_dir()
-        };
-        if let Some(block) =
-            crate::remote::context_mirror::format_argos_primary_context_block_at(
-                &roaming_dir,
-                workspace_roots,
-            )
+    let roaming_dir = if root.file_name().and_then(|n| n.to_str()) == Some("agents") {
+        root.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(crate::persist::roaming_app_dir)
+    } else {
+        crate::persist::roaming_app_dir()
+    };
+    if let Some(block) = crate::remote::context_mirror::format_agent_primary_context_block_at(
+        &roaming_dir,
+        agent_id,
+        workspace_roots,
+    ) {
+        if !stable_prefix.contains("<primary_host_context>")
+            && !volatile_suffix.contains("<primary_host_context>")
         {
-            if !stable_prefix.contains("<primary_host_context>")
-                && !volatile_suffix.contains("<primary_host_context>")
-            {
-                let formatted = ensure_trailing_double_newline(block);
-                sections.push(PromptSectionFootprint {
-                    id: "primary-host-context".to_string(),
-                    label: "Primary host context mirror".to_string(),
-                    chars: formatted.chars().count(),
-                    layer: "volatile".to_string(),
-                });
-                volatile_suffix.push_str(&formatted);
-            }
+            let formatted = ensure_trailing_double_newline(block);
+            sections.push(PromptSectionFootprint {
+                id: "primary-host-context".to_string(),
+                label: "Primary host context mirror".to_string(),
+                chars: formatted.chars().count(),
+                layer: "volatile".to_string(),
+            });
+            volatile_suffix.push_str(&formatted);
         }
+    }
+    if crate::agents::is_argos_primary_agent_id(agent_id) {
         if let Some(digest) =
             crate::remote::context_mirror::format_remote_activity_digest_at(&roaming_dir)
         {
@@ -2241,6 +2269,7 @@ fn compile_snapshot_envelope_with_options_at(
         volatile_suffix_chars,
         memory_chars: memory.trim().chars().count(),
         user_chars: user.trim().chars().count(),
+        calibration_chars,
         skills_index_chars,
         guardrails_chars,
         project_memory_chars,
@@ -2629,14 +2658,19 @@ fn apply_post_turn_reflection_detailed_at(
 
     let candidates =
         crate::agent_mind::learning::extract_reflection_candidates(user_prompt, assistant_reply);
+    let now = crate::agent_mind::learning::now_unix_ms();
     if candidates.is_empty() {
+        let _ = crate::agent_mind::consolidation::maybe_run_nightly_consolidation_at(
+            root, agent_id, now,
+        );
         return (None, false);
     }
 
     let dir = root.join(agent_id);
     let mem_file = dir.join("memory.txt");
     let existing = fs::read_to_string(&mem_file).unwrap_or_default();
-    let budget = clamp_memory_budget(agent.memory_budget);
+    let budget =
+        clamp_memory_budget(agent.memory_budget).min(crate::agent_mind::types::PROMPT_MEMORY_DISPLAY_BUDGET);
 
     let clean_tid = thread_id.map(str::trim).filter(|s| !s.is_empty());
     let source_ref = clean_tid
@@ -2647,7 +2681,6 @@ fn apply_post_turn_reflection_detailed_at(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let now = crate::agent_mind::learning::now_unix_ms();
 
     if mode == "auto" {
         let mut combined = existing;
@@ -2705,7 +2738,11 @@ fn apply_post_turn_reflection_detailed_at(
         }
         if memory_changed || learning_changed {
             let _ = sync_agent_instructions(root, agent_id);
+            crate::remote::schedule_context_mirror_sync_debounced();
         }
+        let _ = crate::agent_mind::consolidation::maybe_run_nightly_consolidation_at(
+            root, agent_id, now,
+        );
         return (None, learning_changed);
     }
 
@@ -2761,6 +2798,9 @@ fn apply_post_turn_reflection_detailed_at(
         }
     }
 
+    let _ = crate::agent_mind::consolidation::maybe_run_nightly_consolidation_at(
+        root, agent_id, now,
+    );
     (first_candidate, learning_changed)
 }
 
@@ -3129,6 +3169,12 @@ mod autonomy_mind_tests {
     use crate::agents::{load_agent_autonomy_config, save_agent_autonomy_config};
     use crate::persist::{agents, AgentProfile};
     use uuid::Uuid;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("kite-mind-{label}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     fn push_test_agent(id: &str, engine: &str, default_mode: Option<&str>) {
         let mut list = agents().lock().unwrap();
@@ -3538,6 +3584,248 @@ mod autonomy_mind_tests {
             .iter()
             .any(|s| s.id == "primary-host-context" || s.id == "remote-node-activity"));
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn render_autonomy_macro_policy_section_shows_all_registered_workspaces_for_argos_and_none_for_specialist() {
+        crate::persist::initial_state();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let ws1_id = format!("ws-mem-1-{suffix}");
+        let ws2_id = format!("ws-mem-2-{suffix}");
+        let ws1_dir = std::env::temp_dir().join(format!("kite-mem-ws1-{suffix}"));
+        let ws2_dir = std::env::temp_dir().join(format!("kite-mem-ws2-{suffix}"));
+        fs::create_dir_all(&ws1_dir).unwrap();
+        fs::create_dir_all(&ws2_dir).unwrap();
+
+        {
+            let mut wss = crate::persist::workspaces().lock().unwrap();
+            for (id, name, dir) in [
+                (&ws1_id, "Mem Repo 1", &ws1_dir),
+                (&ws2_id, "Mem Repo 2", &ws2_dir),
+            ] {
+                wss.push(crate::persist::Workspace {
+                    id: id.clone(),
+                    display_name: name.to_string(),
+                    created_at_unix_ms: 1,
+                    last_opened_at_unix_ms: 1,
+                    pinned: false,
+                    available: true,
+                });
+                crate::persist::paths()
+                    .lock()
+                    .unwrap()
+                    .insert(id.clone(), ws_path_str(dir));
+            }
+        }
+
+        let _ = crate::persist::list_agents_snapshot();
+        let orig_places = crate::persist::agents()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|a| a.id == crate::persist::ARGOS_PRIMARY_AGENT_ID)
+            .map(|a| a.place_display_names.clone())
+            .unwrap_or_default();
+
+        {
+            let mut list = crate::persist::agents().lock().unwrap();
+            if let Some(argos) = list
+                .iter_mut()
+                .find(|a| a.id == crate::persist::ARGOS_PRIMARY_AGENT_ID)
+            {
+                argos.place_display_names.clear();
+            }
+        }
+
+        let argos_section =
+            render_autonomy_macro_policy_section(crate::persist::ARGOS_PRIMARY_AGENT_ID);
+        assert!(
+            argos_section.contains("Authorized Places**: All registered workspaces ("),
+            "expected Argos to render All registered workspaces (<N>), got:\n{argos_section}"
+        );
+        assert!(!argos_section.contains("Authorized Places**: (none configured)"));
+
+        // Explicit places override on Argos
+        {
+            let mut list = crate::persist::agents().lock().unwrap();
+            if let Some(argos) = list
+                .iter_mut()
+                .find(|a| a.id == crate::persist::ARGOS_PRIMARY_AGENT_ID)
+            {
+                argos.place_display_names = vec!["Mem Repo 1".to_string()];
+            }
+        }
+        let argos_explicit =
+            render_autonomy_macro_policy_section(crate::persist::ARGOS_PRIMARY_AGENT_ID);
+        assert!(argos_explicit.contains("Authorized Places**: Mem Repo 1"));
+
+        // Specialist with empty places still renders (none configured)
+        let spec = crate::agents::create_agent(Some(serde_json::json!({
+            "name": "Memory Policy Specialist",
+            "engine": "claude-code",
+            "brief": "Scoped",
+            "placeDisplayNames": []
+        })));
+        let spec_id = spec["id"].as_str().unwrap().to_string();
+        let spec_section = render_autonomy_macro_policy_section(&spec_id);
+        assert!(spec_section.contains("Authorized Places**: (none configured)"));
+
+        // Cleanup
+        {
+            let mut list = crate::persist::agents().lock().unwrap();
+            if let Some(argos) = list
+                .iter_mut()
+                .find(|a| a.id == crate::persist::ARGOS_PRIMARY_AGENT_ID)
+            {
+                argos.place_display_names = orig_places;
+            }
+            list.retain(|a| a.id != spec_id);
+        }
+        crate::persist::workspaces()
+            .lock()
+            .unwrap()
+            .retain(|w| w.id != ws1_id && w.id != ws2_id);
+        {
+            let mut p = crate::persist::paths().lock().unwrap();
+            p.remove(&ws1_id);
+            p.remove(&ws2_id);
+        }
+        let _ = fs::remove_dir_all(&ws1_dir);
+        let _ = fs::remove_dir_all(&ws2_dir);
+        let _ = fs::remove_dir_all(crate::agent_mind::agents_root().join(&spec_id));
+    }
+
+    fn ws_path_str(dir: &Path) -> String {
+        dir.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn proactive_initiative_contract_enforces_silence_and_two_layer_suggestion_schema() {
+        assert!(render_proactive_initiative_contract("on_demand", "supervised").is_empty());
+
+        for (posture, mode) in [
+            ("proactive", "supervised"),
+            ("autonomous", "fullAccess"),
+        ] {
+            let contract = render_proactive_initiative_contract(posture, mode);
+            assert!(contract.contains("## Proactive Initiative Contract"));
+            assert!(contract.contains("HEARTBEAT_OK"));
+            assert!(contract.contains("Silence is the default"));
+            assert!(contract.contains("nitpick suggestions"));
+            assert!(contract.contains("\"summary\""));
+            assert!(contract.contains("\"technicalDetails\""));
+            assert!(contract.contains("\"ask\""));
+            assert!(contract.contains("\"impact\": \"high | medium\""));
+            assert!(contract.contains("\"link\""));
+            assert!(!contract.contains("\"why\": \"Concrete evidence observed\""));
+        }
+    }
+
+    #[test]
+    fn compile_envelope_injects_builder_calibration_into_stable_prefix_and_footprint() {
+        let tmp = temp_dir("cal-envelope");
+        let aid = uuid::Uuid::new_v4().to_string();
+        fs::create_dir_all(tmp.join(&aid)).unwrap();
+
+        crate::agent_mind::calibration::save_global_calibration_at(
+            &tmp,
+            "- Prefer macro consolidated waves over micro tweaks.",
+        )
+        .unwrap();
+        crate::agent_mind::calibration::save_agent_calibration_at(
+            &tmp,
+            &aid,
+            "- Keep suggestion cards outcome-first.",
+        )
+        .unwrap();
+
+        let env = compile_agent_envelope(&tmp, &aid);
+        assert!(env.stable_prefix.contains("## Builder Taste & Calibration"));
+        assert!(env
+            .stable_prefix
+            .contains("Prefer macro consolidated waves over micro tweaks."));
+        assert!(env
+            .stable_prefix
+            .contains("Keep suggestion cards outcome-first."));
+        assert!(env.footprint.calibration_chars > 0);
+        assert!(env
+            .footprint
+            .sections
+            .iter()
+            .any(|s| s.id == "builder-calibration" && s.layer == "stable" && s.chars > 0));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn post_turn_auto_reflection_clamps_memory_budget_to_display_cap_and_runs_nightly_consolidation()
+    {
+        let tmp = temp_dir("reflect-cap-consolidation");
+        let aid = uuid::Uuid::new_v4().to_string();
+        fs::create_dir_all(tmp.join(&aid)).unwrap();
+
+        let prev_agents = crate::persist::agents().lock().unwrap().clone();
+        crate::persist::agents().lock().unwrap().push(crate::persist::AgentProfile {
+            id: aid.clone(),
+            name: "Reflection Cap Test".to_string(),
+            engine: "antigravity".to_string(),
+            purpose: "Test".to_string(),
+            brief: "Test".to_string(),
+            avatar: None,
+            created_at_unix_ms: 1,
+            pinned: false,
+            order: 99,
+            memory_budget: Some(4000),
+            reflection_mode: Some("auto".to_string()),
+            allow_agent_scheduling: None,
+            allow_agent_messaging: None,
+            default_mode: Some("fullAccess".to_string()),
+            default_plan: None,
+            default_model: None,
+            default_provider_options: vec![],
+            place_display_names: vec![],
+            disabled_plugin_ids: vec![],
+            proactive_posture: Some("on_demand".to_string()),
+            default_node_id: None,
+        });
+
+        // Seed MEMORY.md near PROMPT_MEMORY_DISPLAY_BUDGET (2200 chars) so auto-reflection cannot overshoot it.
+        let mut seed = String::new();
+        for i in 0..38 {
+            seed.push_str(&format!("- Operational fact #{i:02}: always keep CI green.\n"));
+        }
+        assert!(seed.chars().count() > 1900 && seed.chars().count() < 2200);
+        fs::write(tmp.join(&aid).join("memory.txt"), &seed).unwrap();
+        fs::write(
+            crate::agent_mind::home::memory_markdown_path(&tmp, &aid),
+            &seed,
+        )
+        .unwrap();
+
+        let _ = apply_post_turn_reflection_detailed_at(
+            &tmp,
+            &aid,
+            Some("th-cap"),
+            None,
+            "Always remember: never bypass the sanitizer before committing any branch.",
+            "Understood, I will always run the sanitizer first.",
+        );
+
+        let after_mem = fs::read_to_string(tmp.join(&aid).join("memory.txt")).unwrap();
+        assert!(
+            after_mem.chars().count() <= crate::agent_mind::types::PROMPT_MEMORY_DISPLAY_BUDGET,
+            "auto-reflection memory exceeded display budget: {} chars",
+            after_mem.chars().count()
+        );
+        assert!(
+            crate::agent_mind::consolidation::consolidation_state_path(&tmp, &aid)
+                .unwrap()
+                .is_file(),
+            "nightly consolidation state should be created lazily after post-turn reflection"
+        );
+
+        *crate::persist::agents().lock().unwrap() = prev_agents;
         let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -2120,6 +2120,77 @@ describe('Option A AgentChatSwitcher & Unified Header (S2)', () => {
     ).toBeInTheDocument();
   });
 
+  it('pins and unpins manual and routine conversations in AgentChatSwitcher with live en/es labels', () => {
+    const onTogglePin = vi.fn();
+    const tActive = createAgentThread('manual-1', 'Architecture Sync');
+
+    render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          agentId: 'agent-1',
+          agentName: 'Architect',
+          engineLabel: 'Antigravity',
+          workspaceId: 'ws-1',
+          workspaceName: 'Workspace',
+          workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+          activeThread: tActive,
+          tabs: [
+            { id: 'manual-1', title: 'Architecture Sync', pinned: true },
+            { id: 'manual-2', title: 'Security Audit', pinned: false },
+            { id: 'routine-1', title: 'Nightly Check', routineId: 'r-1', pinned: false },
+          ],
+          selectedId: 'manual-1',
+          isDraft: false,
+          running: false,
+          prompt: '',
+          attachments: [],
+          totalTokens: 0,
+          dynamicModels: [],
+          onNew: vi.fn(),
+          onSelect: vi.fn(),
+          onRename: vi.fn(),
+          onArchive: vi.fn(),
+          onTogglePin,
+          onChangePrompt: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+          onPickAttachments: vi.fn(),
+          onStageFiles: vi.fn(),
+          onStagePaths: vi.fn(),
+          onRemoveAttachment: vi.fn(),
+          onUpdateConfig: vi.fn(),
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId('agent-chat-switcher-trigger'));
+    const popover = screen.getByTestId('agent-chat-switcher-popover');
+
+    const unpinArchBtn = within(popover).getByRole('button', { name: 'Unpin Architecture Sync' });
+    expect(unpinArchBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(unpinArchBtn).toHaveAttribute('data-pinned', 'true');
+    fireEvent.click(unpinArchBtn);
+    expect(onTogglePin).toHaveBeenCalledWith('manual-1', false);
+
+    const pinAuditBtn = within(popover).getByRole('button', { name: 'Pin Security Audit' });
+    expect(pinAuditBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(pinAuditBtn);
+    expect(onTogglePin).toHaveBeenCalledWith('manual-2', true);
+
+    fireEvent.click(within(popover).getByTestId('agent-chat-switcher-routines-toggle'));
+    const pinRoutineBtn = within(popover).getByRole('button', { name: 'Pin Nightly Check' });
+    fireEvent.click(pinRoutineBtn);
+    expect(onTogglePin).toHaveBeenCalledWith('routine-1', true);
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(within(popover).getByRole('button', { name: 'Desfijar Architecture Sync' })).toBeInTheDocument();
+    expect(within(popover).getByRole('button', { name: 'Fijar Security Audit' })).toBeInTheDocument();
+  });
+
   it('renders canonical AgentStatusIndicator for running/waiting states, separates background running from unread dots, and formats real relative timestamps', () => {
     const tActive = createAgentThread('manual-idle', 'Current Idle Chat');
     const now = Date.now();
@@ -2365,5 +2436,167 @@ describe('Option A AgentChatSwitcher & Unified Header (S2)', () => {
       if (prevMotion === undefined) delete document.documentElement.dataset.motion;
       else document.documentElement.dataset.motion = prevMotion;
     }
+  });
+
+  it('rewinds the agent transcript when using Edit from here so repeated edits never stack duplicate user bubbles', async () => {
+    const initialThread: ExtendedChatThread = {
+      ...createAgentThread('argos-t1', 'Optimizacion Arquitectura VPS'),
+      items: [
+        {
+          id: 'u-early',
+          kind: 'user',
+          text: 'Earlier turn that must remain',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 900,
+          attachments: [],
+        },
+        {
+          id: 'a-early',
+          kind: 'assistant',
+          text: 'Earlier reply that must remain',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 950,
+          attachments: [],
+        },
+        {
+          id: 'u-v1',
+          kind: 'user',
+          text: 'First draft message',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 1000,
+          attachments: [],
+        },
+      ],
+    };
+
+    const rewindCalls: string[] = [];
+
+    function Harness() {
+      const [thread, setThread] = useState<ExtendedChatThread>(initialThread);
+      const [prompt, setPrompt] = useState('');
+      return createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          agentId: 'argos',
+          agentName: 'Argos',
+          engineLabel: 'Antigravity',
+          workspaceId: 'ws-1',
+          workspaceName: 'Workspace',
+          workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+          tabs: [{ id: thread.id, title: thread.title }],
+          selectedId: thread.id,
+          activeThread: thread,
+          isDraft: false,
+          running: false,
+          prompt,
+          attachments: [],
+          totalTokens: 0,
+          dynamicModels: [],
+          onNew: vi.fn(),
+          onSelect: vi.fn(),
+          onRename: vi.fn(),
+          onArchive: vi.fn(),
+          onChangePrompt: setPrompt,
+          onSend: () => {
+            setThread((prev) => ({
+              ...prev,
+              items: [
+                ...prev.items,
+                {
+                  id: `u-v${rewindCalls.length + 1}`,
+                  kind: 'user',
+                  text: prompt,
+                  title: null,
+                  detail: null,
+                  status: null,
+                  streaming: false,
+                  exitCode: null,
+                  createdAtUnixMs: Date.now(),
+                  attachments: [],
+                },
+              ],
+            }));
+            setPrompt('');
+          },
+          onStop: vi.fn(),
+          onPickAttachments: vi.fn(),
+          onStageFiles: vi.fn(),
+          onStagePaths: vi.fn(),
+          onRemoveAttachment: vi.fn(),
+          onUpdateConfig: vi.fn(),
+          onRewindThread: async (messageId: string) => {
+            rewindCalls.push(messageId);
+            setThread((prev) => {
+              const idx = prev.items.findIndex(
+                (item) => item.id === messageId && item.kind === 'user'
+              );
+              return idx < 0 ? prev : { ...prev, items: prev.items.slice(0, idx) };
+            });
+          },
+        })
+      );
+    }
+
+    const { container } = render(createElement(Harness));
+    expect(screen.getByText('First draft message')).toBeInTheDocument();
+
+    // First edit: Edit from here on u-v1 -> Rewind and keep file changes
+    const v1Bubble = container.querySelector('[data-turn-user-id="u-v1"]') as HTMLElement;
+    expect(v1Bubble).not.toBeNull();
+    fireEvent.click(within(v1Bubble).getByTitle('Edit from here'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rewind and keep file changes' }));
+
+    await waitFor(() => {
+      expect(rewindCalls).toEqual(['u-v1']);
+      expect(container.querySelector('[data-turn-user-id="u-v1"]')).toBeNull();
+    });
+    expect(screen.getByText('Earlier turn that must remain')).toBeInTheDocument();
+
+    // Send v2
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('First draft message');
+    fireEvent.change(textarea, { target: { value: 'Second edited message' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', code: 'Enter' });
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-turn-user-id="u-v2"]')).not.toBeNull();
+      expect(screen.getByText('Second edited message')).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-turn-user-id="u-v1"]')).toBeNull();
+
+    // Second edit: Edit from here on u-v2 -> Rewind again -> send v3
+    const v2Bubble = container.querySelector('[data-turn-user-id="u-v2"]') as HTMLElement;
+    expect(v2Bubble).not.toBeNull();
+    fireEvent.click(within(v2Bubble).getByTitle('Edit from here'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rewind and keep file changes' }));
+
+    await waitFor(() => {
+      expect(rewindCalls).toEqual(['u-v1', 'u-v2']);
+      expect(container.querySelector('[data-turn-user-id="u-v2"]')).toBeNull();
+    });
+
+    fireEvent.change(textarea, { target: { value: 'Third final message' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', code: 'Enter' });
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-turn-user-id="u-v3"]')).not.toBeNull();
+      expect(screen.getByText('Third final message')).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-turn-user-id="u-v1"]')).toBeNull();
+    expect(container.querySelector('[data-turn-user-id="u-v2"]')).toBeNull();
+    expect(container.querySelectorAll('[data-turn-user-id]')).toHaveLength(2);
   });
 });

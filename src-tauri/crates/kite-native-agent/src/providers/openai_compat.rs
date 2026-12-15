@@ -20,39 +20,47 @@ pub fn chat_completions_endpoint(base_url: &str) -> String {
 }
 
 pub fn build_openai_payload(req: &NativeTurnRequest) -> Value {
-    let mut messages: Vec<Value> = Vec::new();
+    let mut system_parts: Vec<String> = Vec::new();
     if let Some(sys) = req
         .system_prompt
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        messages.push(json!({
-            "role": "system",
-            "content": sys
-        }));
+        system_parts.push(sys.to_string());
     }
 
-    for msg in &req.messages {
+    let dropped_reasoning = super::dropped_reasoning_indices(&req.messages, &req.steering);
+    let mut dialogue_messages: Vec<Value> = Vec::new();
+
+    for (idx, msg) in req.messages.iter().enumerate() {
         match msg.role {
             NativeRole::System => {
-                messages.push(json!({
-                    "role": "system",
-                    "content": msg.content
-                }));
+                let s = msg.content.trim();
+                if !s.is_empty() {
+                    system_parts.push(s.to_string());
+                }
             }
             NativeRole::User => {
-                messages.push(json!({
+                dialogue_messages.push(json!({
                     "role": "user",
                     "content": msg.content
                 }));
             }
             NativeRole::Assistant => {
+                let kept_reasoning = msg
+                    .reasoning
+                    .as_deref()
+                    .filter(|r| !r.is_empty() && !dropped_reasoning.contains(&idx));
                 if msg.tool_calls.is_empty() {
-                    messages.push(json!({
+                    let mut obj = json!({
                         "role": "assistant",
                         "content": msg.content
-                    }));
+                    });
+                    if let Some(reasoning) = kept_reasoning {
+                        obj["reasoning_content"] = json!(reasoning);
+                    }
+                    dialogue_messages.push(obj);
                 } else {
                     let tool_calls: Vec<Value> = msg
                         .tool_calls
@@ -73,15 +81,19 @@ pub fn build_openai_payload(req: &NativeTurnRequest) -> Value {
                     } else {
                         json!(msg.content)
                     };
-                    messages.push(json!({
+                    let mut obj = json!({
                         "role": "assistant",
                         "content": content_val,
                         "tool_calls": tool_calls
-                    }));
+                    });
+                    if let Some(reasoning) = kept_reasoning {
+                        obj["reasoning_content"] = json!(reasoning);
+                    }
+                    dialogue_messages.push(obj);
                 }
             }
             NativeRole::Tool => {
-                messages.push(json!({
+                dialogue_messages.push(json!({
                     "role": "tool",
                     "tool_call_id": msg.tool_call_id.as_deref().unwrap_or(""),
                     "content": msg.content
@@ -89,6 +101,18 @@ pub fn build_openai_payload(req: &NativeTurnRequest) -> Value {
             }
         }
     }
+
+    let (effective_system, effective_effort) =
+        super::resolve_system_and_effort(req, &system_parts.join("\n\n"));
+
+    let mut messages: Vec<Value> = Vec::new();
+    if !effective_system.is_empty() {
+        messages.push(json!({
+            "role": "system",
+            "content": effective_system
+        }));
+    }
+    messages.extend(dialogue_messages);
 
     let mut payload = json!({
         "model": req.endpoint.model,
@@ -102,6 +126,10 @@ pub fn build_openai_payload(req: &NativeTurnRequest) -> Value {
 
     if let Some(max_tokens) = req.max_tokens {
         payload["max_tokens"] = json!(max_tokens);
+    }
+
+    if let Some(effort) = effective_effort {
+        payload["reasoning_effort"] = json!(effort);
     }
 
     if !req.tools.is_empty() {
@@ -424,6 +452,7 @@ mod tests {
                     content: "Hello".to_string(),
                     tool_call_id: None,
                     tool_calls: vec![],
+                    reasoning: None,
                 }],
                 tools: vec![NativeToolDef {
                     name: "find_files".to_string(),
@@ -431,6 +460,7 @@ mod tests {
                     parameters: json!({"type": "object"}),
                 }],
                 max_tokens: Some(512),
+                steering: Default::default(),
             };
 
             let mut chunks = Vec::new();
@@ -498,9 +528,11 @@ mod tests {
                     content: "Hi".to_string(),
                     tool_call_id: None,
                     tool_calls: vec![],
+                    reasoning: None,
                 }],
                 tools: vec![],
                 max_tokens: None,
+                steering: Default::default(),
             };
 
             let mut chunks = Vec::new();
@@ -518,5 +550,92 @@ mod tests {
                 }]
             );
         });
+    }
+
+    #[test]
+    fn openai_steering_appends_tail_clamps_effort_and_drops_closed_round_reasoning() {
+        use super::super::super::types::{NativeSteeringOptions, NativeToolCall};
+
+        let endpoint = resolve_fast_lane_endpoint(
+            "openai",
+            "gpt-4.1",
+            Some("sk-test"),
+            None,
+            "api_key",
+            None,
+        )
+        .unwrap();
+
+        let long_reasoning = "t".repeat(2500);
+        let req = NativeTurnRequest {
+            endpoint,
+            system_prompt: Some("System base.".to_string()),
+            messages: vec![
+                NativeMessage {
+                    role: NativeRole::User,
+                    content: "Do work".to_string(),
+                    tool_call_id: None,
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+                NativeMessage {
+                    role: NativeRole::Assistant,
+                    content: String::new(),
+                    tool_call_id: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "c1".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: "{}".to_string(),
+                    }],
+                    reasoning: Some(long_reasoning),
+                },
+                NativeMessage {
+                    role: NativeRole::Tool,
+                    content: "ok".to_string(),
+                    tool_call_id: Some("c1".to_string()),
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+                NativeMessage {
+                    role: NativeRole::Assistant,
+                    content: String::new(),
+                    tool_call_id: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "c2".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: "{}".to_string(),
+                    }],
+                    reasoning: Some("inflight".to_string()),
+                },
+                NativeMessage {
+                    role: NativeRole::Tool,
+                    content: "ok2".to_string(),
+                    tool_call_id: Some("c2".to_string()),
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+            ],
+            tools: vec![],
+            max_tokens: None,
+            steering: NativeSteeringOptions {
+                enabled: true,
+                verbosity_level: 3,
+                effort_routing: true,
+                effort: Some("high".to_string()),
+                reasoning_drop: true,
+                strict_echo: false,
+            },
+        };
+
+        let payload = build_openai_payload(&req);
+        let sys = payload.pointer("/messages/0/content").and_then(Value::as_str).unwrap();
+        assert!(sys.starts_with("System base."));
+        assert!(sys.contains("<kite_output_steering>"));
+        assert_eq!(payload.get("reasoning_effort"), Some(&json!("low")));
+        assert!(payload.pointer("/messages/2/reasoning_content").is_none());
+        assert_eq!(
+            payload.pointer("/messages/4/reasoning_content"),
+            Some(&json!("inflight"))
+        );
     }
 }

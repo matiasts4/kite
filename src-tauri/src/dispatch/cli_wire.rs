@@ -43,10 +43,16 @@ pub fn offline_receipt_json(id: &str, op: &str) -> Value {
 
 pub fn format_subagent_wait_output(response_text: &str, child_thread_id: &str) -> String {
     let trimmed = response_text.trim();
-    if trimmed.is_empty() {
-        format!("[subagent_id: thread:{child_thread_id}]")
+    let clean_target = child_thread_id.trim();
+    let tag_addr = if clean_target.contains(':') {
+        clean_target.to_string()
     } else {
-        format!("{trimmed}\n\n[subagent_id: thread:{child_thread_id}]")
+        format!("thread:{clean_target}")
+    };
+    if trimmed.is_empty() {
+        format!("[subagent_id: {tag_addr}]")
+    } else {
+        format!("{trimmed}\n\n[subagent_id: {tag_addr}]")
     }
 }
 

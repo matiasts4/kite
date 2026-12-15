@@ -552,7 +552,7 @@ pub struct VerifyOutcome {
     pub refinement_findings: Vec<String>,
 }
 
-pub trait StageExecutor {
+pub trait StageExecutor: Sync {
     fn fetch_quota(&self, provider_id: &str) -> Option<ProviderQuotaStatus>;
     fn run_scout(
         &self,
@@ -560,6 +560,15 @@ pub trait StageExecutor {
         focus: &FocusCharter,
         workspace_dir: Option<&Path>,
     ) -> Result<CandidateProposal, String>;
+    fn run_scout_with_skips(
+        &self,
+        campaign: &EvolutionCampaign,
+        focus: &FocusCharter,
+        workspace_dir: Option<&Path>,
+        _skipped_titles: &[String],
+    ) -> Result<CandidateProposal, String> {
+        self.run_scout(campaign, focus, workspace_dir)
+    }
     fn run_scout_revise(
         &self,
         _campaign: &EvolutionCampaign,
@@ -869,6 +878,8 @@ impl LiveStageExecutor {
                     t["campaignId"] = json!(campaign.id);
                     t["campaignStage"] = json!(stage);
                     t["titleOrigin"] = json!("campaign");
+                    t["startedByAgent"] = json!(true);
+                    t["sideChat"] = json!(true);
                     if let Some(ref wt_s) = wt_str {
                         if is_isolated_worktree {
                             t["workspaceMode"] = json!("branch");
@@ -1002,6 +1013,56 @@ impl LiveStageExecutor {
     }
 }
 
+impl LiveStageExecutor {
+    fn run_scout_internal(
+        &self,
+        campaign: &EvolutionCampaign,
+        focus: &FocusCharter,
+        workspace_dir: Option<&Path>,
+        skipped_titles: &[String],
+    ) -> Result<CandidateProposal, String> {
+        let existing_slices = db_connection()
+            .lock()
+            .ok()
+            .and_then(|conn| list_slices_in_conn(&conn, Some(&campaign.id), None).ok())
+            .unwrap_or_default();
+        let mut corpus = workspace_dir
+            .map(|dir| {
+                mine_odd_corpus_with_context(
+                    dir,
+                    focus,
+                    &campaign.taste_rejections,
+                    &existing_slices,
+                )
+            })
+            .unwrap_or_default();
+        for skipped in skipped_titles {
+            let clean = skipped.trim();
+            if !clean.is_empty()
+                && !corpus
+                    .suppressed_titles
+                    .iter()
+                    .any(|t| crate::agent_suggestions::is_semantically_similar_title(t, clean))
+            {
+                corpus.suppressed_titles.push(clean.to_string());
+            }
+        }
+        let prompt = build_scout_prompt(campaign, focus, &corpus);
+        let focus_id = focus.id.clone();
+        self.run_stage_turn_parsed(
+            campaign,
+            None,
+            "scout",
+            &format!("Campaign Scout: {} · {}", campaign.name, focus.title),
+            prompt,
+            workspace_dir,
+            true,
+            SCOUT_JSON_SCHEMA_HINT,
+            |raw| parse_candidate_proposal(raw, &focus_id),
+        )
+    }
+}
+
 impl StageExecutor for LiveStageExecutor {
     fn fetch_quota(&self, provider_id: &str) -> Option<ProviderQuotaStatus> {
         let val = crate::quota::service::get_subscription_quotas_direct(
@@ -1018,34 +1079,17 @@ impl StageExecutor for LiveStageExecutor {
         focus: &FocusCharter,
         workspace_dir: Option<&Path>,
     ) -> Result<CandidateProposal, String> {
-        let existing_slices = db_connection()
-            .lock()
-            .ok()
-            .and_then(|conn| list_slices_in_conn(&conn, Some(&campaign.id), None).ok())
-            .unwrap_or_default();
-        let corpus = workspace_dir
-            .map(|dir| {
-                mine_odd_corpus_with_context(
-                    dir,
-                    focus,
-                    &campaign.taste_rejections,
-                    &existing_slices,
-                )
-            })
-            .unwrap_or_default();
-        let prompt = build_scout_prompt(campaign, focus, &corpus);
-        let focus_id = focus.id.clone();
-        self.run_stage_turn_parsed(
-            campaign,
-            None,
-            "scout",
-            &format!("Campaign Scout: {} · {}", campaign.name, focus.title),
-            prompt,
-            workspace_dir,
-            true,
-            SCOUT_JSON_SCHEMA_HINT,
-            |raw| parse_candidate_proposal(raw, &focus_id),
-        )
+        self.run_scout_internal(campaign, focus, workspace_dir, &[])
+    }
+
+    fn run_scout_with_skips(
+        &self,
+        campaign: &EvolutionCampaign,
+        focus: &FocusCharter,
+        workspace_dir: Option<&Path>,
+        skipped_titles: &[String],
+    ) -> Result<CandidateProposal, String> {
+        self.run_scout_internal(campaign, focus, workspace_dir, skipped_titles)
     }
 
     fn run_scout_revise(
@@ -1318,6 +1362,7 @@ impl StageExecutor for LiveStageExecutor {
         let bundle = EvidenceBundle {
             odd_path: build.odd_path.clone(),
             branch_name: slice.branch_name.clone(),
+            merged_branch: None,
             commit_sha: sha.or_else(|| build.commit_sha.clone()),
             diff_stat: stat.or_else(|| build.diff_stat.clone()),
             gate_verdict: parsed.gate_verdict.clone(),
@@ -1875,6 +1920,9 @@ pub fn run_campaign_loop_with_store(
     store: &mut dyn CampaignStore,
 ) -> Result<(), String> {
     let max_iterations = 64usize;
+    let mut skipped_focus_id: Option<String> = None;
+    let mut skipped_duplicate_titles: Vec<String> = Vec::new();
+    let mut consecutive_dup_skips: usize = 0;
     for _ in 0..max_iterations {
         if cancel_flag.load(Ordering::SeqCst) {
             return Ok(());
@@ -2011,6 +2059,11 @@ pub fn run_campaign_loop_with_store(
                 };
 
                 let focus = campaign.focuses[focus_idx].clone();
+                if skipped_focus_id.as_deref() != Some(focus.id.as_str()) {
+                    skipped_focus_id = Some(focus.id.clone());
+                    skipped_duplicate_titles.clear();
+                    consecutive_dup_skips = 0;
+                }
                 if focus.completed_slices >= focus.target_slices_max {
                     campaign.focuses[focus_idx].status = "solid".to_string();
                     campaign.updated_at_unix_ms = now_ms();
@@ -2031,7 +2084,12 @@ pub fn run_campaign_loop_with_store(
                 executor.on_state_changed(campaign_id);
 
                 // STAGE 1: SCOUT
-                let mut proposal = match executor.run_scout(&campaign, &focus, ws_dir) {
+                let mut proposal = match executor.run_scout_with_skips(
+                    &campaign,
+                    &focus,
+                    ws_dir,
+                    &skipped_duplicate_titles,
+                ) {
                     Ok(p) => p,
                     Err(err) => {
                         campaign.consecutive_failures += 1;
@@ -2049,6 +2107,8 @@ pub fn run_campaign_loop_with_store(
                 }
 
                 if proposal.focus_solid {
+                    skipped_duplicate_titles.clear();
+                    consecutive_dup_skips = 0;
                     campaign.focuses[focus_idx].status = "solid".to_string();
                     campaign.current_stage = "idle".to_string();
                     campaign.pause_reason = None;
@@ -2064,18 +2124,43 @@ pub fn run_campaign_loop_with_store(
                     matches!(
                         s.status.as_str(),
                         "awaiting_approval" | "approved_for_build" | "ready_for_review" | "accepted"
-                    ) && super::debate::normalize_title(&s.title)
-                        == super::debate::normalize_title(&proposal.title)
+                    ) && crate::agent_suggestions::is_semantically_similar_title(
+                        &s.title,
+                        &proposal.title,
+                    )
                 });
-                if dup_active || is_proposal_suppressed(&proposal.title, &campaign.taste_rejections)
+                let dup_skipped = skipped_duplicate_titles.iter().any(|t| {
+                    crate::agent_suggestions::is_semantically_similar_title(t, &proposal.title)
+                });
+                if dup_active
+                    || dup_skipped
+                    || is_proposal_suppressed(&proposal.title, &campaign.taste_rejections)
                 {
-                    campaign.consecutive_failures += 1;
+                    consecutive_dup_skips += 1;
+                    let clean_title = proposal.title.trim();
+                    if !clean_title.is_empty()
+                        && !skipped_duplicate_titles.iter().any(|t| {
+                            crate::agent_suggestions::is_semantically_similar_title(t, clean_title)
+                        })
+                    {
+                        skipped_duplicate_titles.push(clean_title.to_string());
+                    }
+                    if consecutive_dup_skips >= 2 {
+                        campaign.focuses[focus_idx].status = "solid".to_string();
+                        campaign.current_stage = "idle".to_string();
+                        campaign.pause_reason = None;
+                        skipped_duplicate_titles.clear();
+                        consecutive_dup_skips = 0;
+                    }
                     campaign.updated_at_unix_ms = now_ms();
                     if !save_campaign_preserving_external_pause(store, &mut campaign)? {
                         return Ok(());
                     }
+                    executor.on_state_changed(campaign_id);
                     continue;
                 }
+                skipped_duplicate_titles.clear();
+                consecutive_dup_skips = 0;
 
                 // Create slice checkpoint
                 let slice_id = format!("slice-{}", &Uuid::new_v4().simple().to_string()[..8]);
@@ -2137,20 +2222,34 @@ pub fn run_campaign_loop_with_store(
                 if run_debate {
                     final_decision = "REJECT";
                     for round in 1..=2u32 {
-                        let judge_a =
-                            match executor.run_judge(&campaign, "product_value", &focus, &proposal) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    judge_stage_failed = Some(err);
-                                    break;
-                                }
-                            };
-                        let judge_b = match executor.run_judge(
-                            &campaign,
-                            "skeptic_blast_radius",
-                            &focus,
-                            &proposal,
-                        ) {
+                        let (res_a, res_b) = std::thread::scope(|s| {
+                            let h_a = s.spawn(|| {
+                                executor.run_judge(&campaign, "product_value", &focus, &proposal)
+                            });
+                            let h_b = s.spawn(|| {
+                                executor.run_judge(
+                                    &campaign,
+                                    "skeptic_blast_radius",
+                                    &focus,
+                                    &proposal,
+                                )
+                            });
+                            let a = h_a.join().unwrap_or_else(|_| {
+                                Err("product_value judge thread panicked".to_string())
+                            });
+                            let b = h_b.join().unwrap_or_else(|_| {
+                                Err("skeptic_blast_radius judge thread panicked".to_string())
+                            });
+                            (a, b)
+                        });
+                        let judge_a = match res_a {
+                            Ok(v) => v,
+                            Err(err) => {
+                                judge_stage_failed = Some(err);
+                                break;
+                            }
+                        };
+                        let judge_b = match res_b {
                             Ok(v) => v,
                             Err(err) => {
                                 judge_stage_failed = Some(err);
@@ -2598,10 +2697,9 @@ pub fn run_campaign_loop_with_store(
                 .park_needs_you(&campaign, &slice, &reason)
                 .ok()
                 .filter(|s| !s.is_empty());
-            if let (Some((_, repo_root)), Some(ref wt)) = (ws_paths.as_ref(), wt_path.as_ref()) {
-                let _ = crate::chat::subagents::remove_campaign_worktree(repo_root, wt, true);
-                slice.worktree_path = None;
-            }
+            // Keep slice.worktree_path and slice.branch_name intact on needs_you so partial
+            // progress can be inspected/resumed; reject_slice_with_repo and delete_agent_campaign
+            // handle cleanup when discarded.
             slice.status = "needs_you".to_string();
             slice.needs_you_item_id = item_id;
             slice.needs_you_question = Some(reason.clone());

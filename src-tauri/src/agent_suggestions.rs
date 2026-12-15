@@ -158,11 +158,16 @@ fn impact_sort_rank(impact: Option<&str>) -> u8 {
     }
 }
 
-fn is_granular_nitpick_noise(title: &str, summary: Option<&str>, impact: Option<&str>) -> bool {
+fn is_granular_nitpick_noise(
+    title: &str,
+    summary: Option<&str>,
+    why: &str,
+    impact: Option<&str>,
+) -> bool {
     if impact == Some("high") {
         return false;
     }
-    let combined = format!("{} {}", title, summary.unwrap_or("")).to_ascii_lowercase();
+    let combined = format!("{} {} {}", title, summary.unwrap_or(""), why).to_ascii_lowercase();
     const NOISE_PATTERNS: &[&str] = &[
         "fix typo",
         "minor formatting",
@@ -183,6 +188,25 @@ fn is_granular_nitpick_noise(title: &str, summary: Option<&str>, impact: Option<
     NOISE_PATTERNS.iter().any(|pat| combined.contains(pat))
 }
 
+fn is_ungrounded_missing_impact_suggestion(
+    title: &str,
+    why: &str,
+    technical_details: Option<&str>,
+    impact: Option<&str>,
+) -> bool {
+    if impact.is_some() {
+        return false;
+    }
+    let has_tech = technical_details
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if has_tech {
+        return false;
+    }
+    let trimmed_why = why.trim();
+    trimmed_why.is_empty() || trimmed_why.eq_ignore_ascii_case(title.trim())
+}
+
 fn prune_stale_and_excess_pending(store: &mut AgentSuggestionsStore, now: i64) -> bool {
     let mut mutated = false;
     if now > 0 {
@@ -190,7 +214,7 @@ fn prune_stale_and_excess_pending(store: &mut AgentSuggestionsStore, now: i64) -
             if item.status != "pending" {
                 continue;
             }
-            let ts = item.updated_at_unix_ms.unwrap_or(item.created_at_unix_ms);
+            let ts = item.created_at_unix_ms;
             if ts > 0 && now.saturating_sub(ts) > STALE_PENDING_TTL_MS {
                 item.status = "expired".to_string();
                 item.decided_at_unix_ms = Some(now);
@@ -342,6 +366,88 @@ fn is_dismissed_title_match(store: &AgentSuggestionsStore, candidate_title: &str
         .dismissed_titles
         .iter()
         .any(|existing| is_semantically_similar_title(existing, candidate_title))
+}
+
+fn is_dismissed_title_match_across_agents(
+    root: &Path,
+    agent_id: &str,
+    own_store: &AgentSuggestionsStore,
+    candidate_title: &str,
+) -> bool {
+    if is_dismissed_title_match(own_store, candidate_title) {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Some(dir_name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(safe_sib) = validate_agent_id(&dir_name) else {
+            continue;
+        };
+        if safe_sib == agent_id {
+            continue;
+        }
+        let sibling_store = load_suggestions_store_at(root, &safe_sib);
+        if sibling_store
+            .dismissed_titles
+            .iter()
+            .any(|existing| is_semantically_similar_title(existing, candidate_title))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_matching_pending_in_sibling_agents(
+    root: &Path,
+    agent_id: &str,
+    candidate_title: &str,
+    now: i64,
+) -> Option<String> {
+    let norm = normalize_suggestion_title(candidate_title);
+    if norm.is_empty() {
+        return None;
+    }
+    let entries = fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Some(dir_name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(safe_sib) = validate_agent_id(&dir_name) else {
+            continue;
+        };
+        if safe_sib == agent_id {
+            continue;
+        }
+        let sibling_store = load_suggestions_store_at(root, &safe_sib);
+        let has_match = sibling_store.suggestions.iter().any(|s| {
+            if s.status != "pending" {
+                return false;
+            }
+            if now > 0
+                && s.created_at_unix_ms > 0
+                && now.saturating_sub(s.created_at_unix_ms) > STALE_PENDING_TTL_MS
+            {
+                return false;
+            }
+            normalize_suggestion_title(&s.title) == norm
+                || is_semantically_similar_title(&s.title, candidate_title)
+        });
+        if has_match {
+            return Some(safe_sib);
+        }
+    }
+    None
 }
 
 /// Persists a dismissed title into `<root>/<agent_id>/suggestions.json` so semantic
@@ -539,6 +645,16 @@ fn parse_suggestion_blocks(output: &str) -> Vec<ParsedSuggestionEntry> {
             .as_deref()
             .map(|l| clamp_trimmed(l, MAX_LINK_CHARS))
             .filter(|l| !l.is_empty());
+        if is_granular_nitpick_noise(&title, summary.as_deref(), &why, impact.as_deref())
+            || is_ungrounded_missing_impact_suggestion(
+                &title,
+                &why,
+                technical_details.as_deref(),
+                impact.as_deref(),
+            )
+        {
+            continue;
+        }
         results.push(ParsedSuggestionEntry {
             title,
             summary,
@@ -617,7 +733,7 @@ pub fn build_look_around_instruction_suffix_with_workspace_at(
         "Presentation rule (2 layers): keep `title` and `summary` concise and outcome-focused (1-2 clear sentences naming the affected module/area when helpful—never vague path-stripped prose). Place concrete file paths, symbol names, observed command/test evidence, and constraints in `technicalDetails` and `ask`.".to_string(),
         "For each macro or advisory improvement that truly clears the bar, emit a `:::suggestion` block or call `kite_agent_suggest(action=\"create\")`:".to_string(),
         ":::suggestion".to_string(),
-        "{\"title\": \"Short outcome-focused title\", \"summary\": \"Clear outcome-focused summary naming the affected area\", \"technicalDetails\": \"Concrete file paths, symbol names, observed evidence, and constraints\", \"ask\": \"Detailed technical specification / prompt to execute if accepted\", \"impact\": \"high\", \"link\": \"optional/path/or/url\"}".to_string(),
+        "{\"title\": \"Short outcome-focused title\", \"summary\": \"Clear outcome-focused summary naming the affected area\", \"technicalDetails\": \"Concrete file paths, symbol names, observed evidence, and constraints\", \"ask\": \"Detailed technical specification / prompt to execute if accepted\", \"impact\": \"high | medium\", \"link\": \"optional/path/or/url\"}".to_string(),
         ":::".to_string(),
         format!("Write all user-facing fields (`title`, `summary`, `why`, `ask`) in {builder_lang} (keep file paths, symbol names, and technical identifiers exact in `technicalDetails`, `ask`, and `summary` when clarifying scope)."),
         "If nothing high-impact and genuinely worth the builder's attention is found, respond solely with HEARTBEAT_OK.".to_string(),
@@ -702,10 +818,20 @@ pub fn extract_suggestions_from_output_at(
         let mut updated_existing = prune_stale_and_excess_pending(&mut store, now);
 
         for entry in parsed {
-            if is_granular_nitpick_noise(&entry.title, entry.summary.as_deref(), entry.impact.as_deref()) {
+            if is_granular_nitpick_noise(
+                &entry.title,
+                entry.summary.as_deref(),
+                &entry.why,
+                entry.impact.as_deref(),
+            ) || is_ungrounded_missing_impact_suggestion(
+                &entry.title,
+                &entry.why,
+                entry.technical_details.as_deref(),
+                entry.impact.as_deref(),
+            ) {
                 continue;
             }
-            if is_dismissed_title_match(&store, &entry.title) {
+            if is_dismissed_title_match_across_agents(root, &safe_id, &store, &entry.title) {
                 continue;
             }
             if let Some(existing_idx) = find_matching_pending_index(&store, &entry.title) {
@@ -720,6 +846,9 @@ pub fn extract_suggestions_from_output_at(
                     now,
                 );
                 updated_existing = true;
+                continue;
+            }
+            if has_matching_pending_in_sibling_agents(root, &safe_id, &entry.title, now).is_some() {
                 continue;
             }
             if added >= MAX_SUGGESTIONS_PER_EXTRACTION
@@ -922,16 +1051,6 @@ pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, Str
         .and_then(Value::as_str)
         .map(|s| clamp_trimmed(s, MAX_SUMMARY_CHARS))
         .filter(|s| !s.is_empty());
-    if is_granular_nitpick_noise(&title, summary.as_deref(), impact.as_deref()) {
-        let pending_count = pending_suggestions_count_at(root, &agent_id);
-        return Ok(json!({
-            "created": false,
-            "suppressed": true,
-            "reason": LOW_SIGNAL_REJECT_REASON,
-            "suggestion": Value::Null,
-            "pendingCount": pending_count,
-        }));
-    }
     let technical_details = get_field(req, "technicalDetails", "technical_details")
         .and_then(Value::as_str)
         .map(|s| clamp_trimmed(s, MAX_WHY_CHARS))
@@ -949,6 +1068,23 @@ pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, Str
     } else {
         String::new()
     };
+    if is_granular_nitpick_noise(&title, summary.as_deref(), &why, impact.as_deref())
+        || is_ungrounded_missing_impact_suggestion(
+            &title,
+            &why,
+            technical_details.as_deref(),
+            impact.as_deref(),
+        )
+    {
+        let pending_count = pending_suggestions_count_at(root, &agent_id);
+        return Ok(json!({
+            "created": false,
+            "suppressed": true,
+            "reason": LOW_SIGNAL_REJECT_REASON,
+            "suggestion": Value::Null,
+            "pendingCount": pending_count,
+        }));
+    }
     let raw_ask = clamp_trimmed(
         req.get("ask").and_then(Value::as_str).unwrap_or(""),
         MAX_ASK_CHARS,
@@ -979,6 +1115,10 @@ pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, Str
             reason: String,
             pending_count: usize,
         },
+        SuppressedSiblingDuplicate {
+            reason: String,
+            pending_count: usize,
+        },
         Deduplicated {
             suggestion: AgentSuggestion,
             pending_count: usize,
@@ -995,7 +1135,7 @@ pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, Str
         let now = now_ms();
         let pruned = prune_stale_and_excess_pending(&mut store, now);
 
-        if is_dismissed_title_match(&store, &title) {
+        if is_dismissed_title_match_across_agents(root, &agent_id, &store, &title) {
             if pruned {
                 let _ = save_suggestions_store_at(root, &agent_id, &store);
             }
@@ -1019,6 +1159,14 @@ pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, Str
             save_suggestions_store_at(root, &agent_id, &store)?;
             CreateOutcome::Deduplicated {
                 suggestion: merged,
+                pending_count: count_pending(&store),
+            }
+        } else if has_matching_pending_in_sibling_agents(root, &agent_id, &title, now).is_some() {
+            if pruned {
+                let _ = save_suggestions_store_at(root, &agent_id, &store);
+            }
+            CreateOutcome::SuppressedSiblingDuplicate {
+                reason: "Equivalent proposal is already pending on another agent.".to_string(),
                 pending_count: count_pending(&store),
             }
         } else if count_pending(&store) >= MAX_PENDING_SUGGESTIONS_PER_AGENT {
@@ -1068,6 +1216,17 @@ pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, Str
         } => Ok(json!({
             "created": false,
             "suppressed": true,
+            "reason": reason,
+            "suggestion": Value::Null,
+            "pendingCount": pending_count,
+        })),
+        CreateOutcome::SuppressedSiblingDuplicate {
+            reason,
+            pending_count,
+        } => Ok(json!({
+            "created": false,
+            "suppressed": true,
+            "deduplicated": true,
             "reason": reason,
             "suggestion": Value::Null,
             "pendingCount": pending_count,
@@ -1406,7 +1565,11 @@ pub fn dismiss_all_agent_suggestions_at(root: &Path, req: &Value) -> Result<Valu
 pub fn dismiss_all_agent_suggestions(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let root = crate::agent_mind::agents_root();
-    dismiss_all_agent_suggestions_at(&root, &req)
+    let res = dismiss_all_agent_suggestions_at(&root, &req)?;
+    if res.get("dismissedCount").and_then(Value::as_u64).unwrap_or(0) > 0 {
+        crate::remote::schedule_context_mirror_sync_debounced();
+    }
+    Ok(res)
 }
 
 pub fn clear_dismissed_suggestions_at(root: &Path, req: &Value) -> Result<Value, String> {
@@ -1524,14 +1687,20 @@ pub fn accept_agent_suggestion(request: Option<Value>) -> Result<Value, String> 
 pub fn dismiss_agent_suggestion(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let root = crate::agent_mind::agents_root();
-    dismiss_agent_suggestion_at(&root, &req)
+    let res = dismiss_agent_suggestion_at(&root, &req)?;
+    crate::remote::schedule_context_mirror_sync_debounced();
+    Ok(res)
 }
 
 #[tauri::command]
 pub fn clear_dismissed_suggestions(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let root = crate::agent_mind::agents_root();
-    clear_dismissed_suggestions_at(&root, &req)
+    let res = clear_dismissed_suggestions_at(&root, &req)?;
+    if res.get("clearedCount").and_then(Value::as_u64).unwrap_or(0) > 0 {
+        crate::remote::schedule_context_mirror_sync_debounced();
+    }
+    Ok(res)
 }
 
 #[cfg(test)]
@@ -2314,6 +2483,232 @@ Here are findings:
             classify_suggestion_small_vs_mandate(1, 50, 10, false),
             "mandate_proposal"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cross_agent_dismissed_title_suppresses_equivalent_proposals() {
+        let root = temp_root();
+        let agent_a = "agent-a";
+        let agent_b = "agent-b";
+
+        let created = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_a,
+                "title": "Consolidate WebSocket reconnect backoff logic",
+                "summary": "Unify retry jitter across desktop and remote transports",
+                "technicalDetails": "src/lib/ws.ts and src-tauri/src/remote.rs duplicate backoff timers",
+                "impact": "high"
+            }),
+        )
+        .unwrap();
+        assert_eq!(created["created"], json!(true));
+        let sid = created["suggestion"]["id"].as_str().unwrap().to_string();
+
+        dismiss_agent_suggestion_at(&root, &json!({ "agentId": agent_a, "suggestionId": sid }))
+            .unwrap();
+
+        let created_b = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_b,
+                "title": "Consolidate WebSocket reconnect backoff timers",
+                "summary": "Same topic proposed by sibling agent",
+                "technicalDetails": "src/lib/ws.ts",
+                "impact": "high"
+            }),
+        )
+        .unwrap();
+        assert_eq!(created_b["created"], json!(false));
+        assert_eq!(created_b["suppressed"], json!(true));
+        assert!(created_b["reason"]
+            .as_str()
+            .unwrap()
+            .contains("dismissed"));
+        assert_eq!(pending_suggestions_count_at(&root, agent_b), 0);
+
+        let extracted_b = extract_suggestions_from_output_at(
+            &root,
+            agent_b,
+            Some("routine-1"),
+            Some("ws-1"),
+            ":::suggestion\n{\"title\": \"Unify WebSocket reconnect backoff logic\", \"summary\": \"Sibling repeat\", \"technicalDetails\": \"src/lib/ws.ts\", \"impact\": \"high\"}\n:::",
+        );
+        assert_eq!(extracted_b, 0);
+        assert_eq!(pending_suggestions_count_at(&root, agent_b), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cross_agent_pending_proposal_suppresses_sibling_duplicate() {
+        let root = temp_root();
+        let agent_a = "agent-alpha";
+        let agent_b = "agent-beta";
+
+        let created = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_a,
+                "title": "Harden IPC schema validation for campaign runs",
+                "summary": "Reject malformed campaign payloads early",
+                "technicalDetails": "src-tauri/src/campaigns.rs",
+                "impact": "high"
+            }),
+        )
+        .unwrap();
+        assert_eq!(created["created"], json!(true));
+
+        let dup_b = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_b,
+                "title": "Harden IPC schema validation for campaign execution",
+                "summary": "Sibling duplicate",
+                "technicalDetails": "src-tauri/src/campaigns.rs",
+                "impact": "high"
+            }),
+        )
+        .unwrap();
+        assert_eq!(dup_b["created"], json!(false));
+        assert_eq!(dup_b["suppressed"], json!(true));
+        assert_eq!(dup_b["deduplicated"], json!(true));
+        assert_eq!(
+            dup_b["reason"],
+            json!("Equivalent proposal is already pending on another agent.")
+        );
+        assert_eq!(pending_suggestions_count_at(&root, agent_b), 0);
+
+        let extracted_b = extract_suggestions_from_output_at(
+            &root,
+            agent_b,
+            Some("routine-2"),
+            Some("ws-1"),
+            ":::suggestion\n{\"title\": \"Harden IPC schema validation for campaign runs\", \"summary\": \"Sibling repeat\", \"technicalDetails\": \"src-tauri/src/campaigns.rs\", \"impact\": \"high\"}\n:::",
+        );
+        assert_eq!(extracted_b, 0);
+        assert_eq!(pending_suggestions_count_at(&root, agent_b), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn look_around_suffix_does_not_hardcode_high_impact() {
+        let root = temp_root();
+        let suffix = build_look_around_instruction_suffix_at(&root, "prompt-check-agent");
+        assert!(suffix.contains("\"impact\": \"high | medium\""));
+        assert!(!suffix.contains("\"impact\": \"high\","));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ungrounded_and_missing_impact_nitpicks_are_rejected() {
+        let root = temp_root();
+        let agent_id = "ungrounded-filter-agent";
+
+        // Missing impact + empty why + no technicalDetails -> rejected
+        let empty_why = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": "Refactor helper module",
+                "why": ""
+            }),
+        )
+        .unwrap();
+        assert_eq!(empty_why["created"], json!(false));
+        assert_eq!(empty_why["suppressed"], json!(true));
+
+        // Missing impact + why echoes title + no technicalDetails -> rejected
+        let echo_why = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": "Clean up sidebar CSS",
+                "why": "clean up sidebar css"
+            }),
+        )
+        .unwrap();
+        assert_eq!(echo_why["created"], json!(false));
+        assert_eq!(echo_why["suppressed"], json!(true));
+
+        // Nitpick pattern in `why` when impact is non-high -> rejected
+        let nit_in_why = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": "Touch up helper file",
+                "why": "Just a minor formatting nitpick",
+                "impact": "medium"
+            }),
+        )
+        .unwrap();
+        assert_eq!(nit_in_why["created"], json!(false));
+        assert_eq!(nit_in_why["suppressed"], json!(true));
+
+        // Same rejections apply in extract_suggestions_from_output_at
+        let extracted = extract_suggestions_from_output_at(
+            &root,
+            agent_id,
+            None,
+            None,
+            ":::suggestion\n{\"title\": \"Empty evidence\"}\n:::\n:::suggestion\n{\"title\": \"Echo title\", \"why\": \"Echo title\"}\n:::\n:::suggestion\n{\"title\": \"Helper tweak\", \"why\": \"unused import cleanup\", \"impact\": \"medium\"}\n:::",
+        );
+        assert_eq!(extracted, 0);
+        assert_eq!(pending_suggestions_count_at(&root, agent_id), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn in_place_merge_updates_timestamp_without_extending_seven_day_ttl() {
+        let root = temp_root();
+        let agent_id = "ttl-anchor-agent";
+        let now = now_ms();
+        let eight_days_ago = now - (8 * 24 * 60 * 60 * 1000);
+        let one_minute_ago = now - (60 * 1000);
+
+        let mut item = AgentSuggestion {
+            id: "old-merged".to_string(),
+            agent_id: agent_id.to_string(),
+            title: "Consolidate background sync retries".to_string(),
+            summary: Some("Initial summary".to_string()),
+            why: "Initial evidence".to_string(),
+            technical_details: Some("src-tauri/src/sync.rs".to_string()),
+            ask: "Unify retry timers".to_string(),
+            impact: Some("high".to_string()),
+            link: None,
+            workspace_id: None,
+            source_routine_id: None,
+            status: "pending".to_string(),
+            created_at_unix_ms: eight_days_ago,
+            updated_at_unix_ms: None,
+            decided_at_unix_ms: None,
+        };
+
+        merge_into_pending_suggestion(
+            &mut item,
+            Some("Updated summary".to_string()),
+            "Updated evidence".to_string(),
+            Some("src-tauri/src/sync.rs".to_string()),
+            "Unify retry timers".to_string(),
+            Some("high".to_string()),
+            None,
+            one_minute_ago,
+        );
+        assert_eq!(item.updated_at_unix_ms, Some(one_minute_ago));
+        assert_eq!(item.created_at_unix_ms, eight_days_ago);
+
+        let mut store = AgentSuggestionsStore {
+            suggestions: vec![item],
+            dismissed_titles: Vec::new(),
+        };
+        let mutated = prune_stale_and_excess_pending(&mut store, now);
+        assert!(mutated);
+        assert_eq!(store.suggestions[0].status, "expired");
+        assert_eq!(store.suggestions[0].decided_at_unix_ms, Some(now));
 
         let _ = fs::remove_dir_all(&root);
     }

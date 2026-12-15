@@ -32,6 +32,8 @@ pub struct SubagentMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_activity: Option<String>,
     #[serde(default)]
     pub step_count: usize,

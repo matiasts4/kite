@@ -171,6 +171,8 @@ export async function run(ctx) {
     await updatesBadge.click();
     const updatesDialog = page.locator('.agent-updates-popover[role="dialog"]');
     await assertDialogClean(page, updatesDialog, 'AgentUpdatesPopover (1366x840)');
+    const autoUpdateSwitch = updatesDialog.locator('[data-testid="agent-updates-auto-switch"]');
+    await assertVisibleAndClickableRect(autoUpdateSwitch, 'AgentUpdatesPopover Auto-update switch');
     await captureArtifactScreenshot(page, artifactsDir, '06-updates-popover-1366x840');
     await page.keyboard.press('Escape');
     await updatesDialog.waitFor({ state: 'hidden', timeout: 5_000 });

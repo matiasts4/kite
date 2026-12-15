@@ -2,16 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
   AGENT_AVAILABILITY_CHANGED_EVENT,
+  AGENT_UPDATE_PREFS_STORAGE_KEY,
   AGENT_UPDATES_AUTO_CHECK_COOLDOWN_MS,
   AGENT_UPDATES_INITIAL_DELAY_MS,
+  AGENT_UPDATES_PERIODIC_INTERVAL_MS,
   fetchAgentUpdatesSummary,
   getToolJobForEngine,
   normalizeToolJobEngineId,
+  readAgentUpdatePreferences,
   resetAgentUpdatesForTest,
+  setAutoUpdateEnabled,
+  setEngineUpdateTracking,
   triggerAgentToolJob,
   useAgentUpdates,
   type AgentUpdatesSummary,
 } from './agentUpdates';
+import { saveQuotaPreferences } from './quota/quotaManager';
 
 const { invokeCommandMock, isTauriEnvironmentMock } = vi.hoisted(() => ({
   invokeCommandMock: vi.fn(),
@@ -47,6 +53,8 @@ describe('agentUpdates singleton store', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    localStorage.clear();
+    saveQuotaPreferences({ enabledProviders: ['claude'] });
     resetAgentUpdatesForTest();
     isTauriEnvironmentMock.mockReturnValue(true);
     invokeCommandMock.mockResolvedValue(sampleSummary);
@@ -54,6 +62,7 @@ describe('agentUpdates singleton store', () => {
 
   afterEach(() => {
     resetAgentUpdatesForTest();
+    localStorage.clear();
     vi.useRealTimers();
   });
 
@@ -71,6 +80,7 @@ describe('agentUpdates singleton store', () => {
     expect(invokeCommandMock).toHaveBeenCalledTimes(1);
     expect(invokeCommandMock).toHaveBeenCalledWith('get_agent_updates_summary', {
       forceRefresh: false,
+      trackedEngines: ['claude'],
     });
     expect(h1.result.current.summary?.outdatedCount).toBe(1);
     expect(h2.result.current.summary?.outdatedCount).toBe(1);
@@ -105,6 +115,7 @@ describe('agentUpdates singleton store', () => {
     expect(invokeCommandMock).toHaveBeenCalledTimes(2);
     expect(invokeCommandMock).toHaveBeenLastCalledWith('get_agent_updates_summary', {
       forceRefresh: true,
+      trackedEngines: ['claude'],
     });
 
     second.unmount();
@@ -126,7 +137,7 @@ describe('agentUpdates singleton store', () => {
     });
     invokeCommandMock
       .mockReturnValueOnce(firstPromise)
-      .mockResolvedValueOnce({ ...sampleSummary, outdatedCount: 0 });
+      .mockResolvedValueOnce({ ...sampleSummary, outdatedCount: 0, advisories: {} });
 
     const p1 = fetchAgentUpdatesSummary(false);
     const p2 = fetchAgentUpdatesSummary(false);
@@ -202,6 +213,203 @@ describe('agentUpdates singleton store', () => {
 
     window.removeEventListener(AGENT_AVAILABILITY_CHANGED_EVENT, availabilitySpy);
     window.removeEventListener('kite:accounts-changed', accountsSpy);
+    h.unmount();
+  });
+
+  it('filters advisories strictly to configured providers and supports per-provider tracking toggles', async () => {
+    saveQuotaPreferences({ enabledProviders: ['antigravity'] });
+    resetAgentUpdatesForTest();
+
+    const multiSummary: AgentUpdatesSummary = {
+      totalSupported: 2,
+      installedCount: 2,
+      outdatedCount: 2,
+      lastCheckedUnixMs: 2_000,
+      advisories: {
+        antigravity: {
+          engine: 'antigravity',
+          displayName: 'Antigravity',
+          state: 'outdated',
+          currentVersion: '1.5.17',
+          latestVersion: '1.5.18',
+          updateCommand: 'agy update',
+          checkedAtUnixMs: 2_000,
+        },
+        grok: {
+          engine: 'grok',
+          displayName: 'Grok Build',
+          state: 'outdated',
+          currentVersion: '1.0.60',
+          latestVersion: '1.0.70',
+          updateCommand: 'grok update',
+          checkedAtUnixMs: 2_000,
+        },
+      },
+    };
+    invokeCommandMock.mockResolvedValue(multiSummary);
+
+    const h = renderHook(() => useAgentUpdates());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_UPDATES_INITIAL_DELAY_MS);
+    });
+
+    expect(invokeCommandMock).toHaveBeenCalledWith('get_agent_updates_summary', {
+      forceRefresh: false,
+      trackedEngines: ['antigravity'],
+    });
+    expect(h.result.current.summary?.outdatedCount).toBe(1);
+    expect(h.result.current.summary?.advisories.antigravity?.state).toBe('outdated');
+    expect(h.result.current.summary?.advisories.grok?.state).toBe('up_to_date');
+    expect(h.result.current.isEngineTracked('antigravity')).toBe(true);
+    expect(h.result.current.isEngineTracked('grok')).toBe(false);
+
+    // Disable per-provider tracking for antigravity -> immediately hides update without IPC wait
+    act(() => {
+      setEngineUpdateTracking('antigravity', false);
+    });
+    expect(h.result.current.summary?.outdatedCount).toBe(0);
+    expect(h.result.current.isEngineTracked('antigravity')).toBe(false);
+    expect(h.result.current.isEngineUpdateDetectionEnabled('antigravity')).toBe(false);
+    expect(readAgentUpdatePreferences().disabledEngines).toEqual(['antigravity']);
+
+    // Re-enabling triggers a refresh with antigravity tracked again
+    await act(async () => {
+      setEngineUpdateTracking('antigravity', true);
+      await Promise.resolve();
+    });
+    expect(h.result.current.isEngineTracked('antigravity')).toBe(true);
+    expect(h.result.current.summary?.outdatedCount).toBe(1);
+    expect(invokeCommandMock).toHaveBeenLastCalledWith('get_agent_updates_summary', {
+      forceRefresh: false,
+      trackedEngines: ['antigravity'],
+    });
+
+    h.unmount();
+  });
+
+  it('auto-updates tracked outdated engines when autoUpdate is enabled and deduplicates attempts per version', async () => {
+    saveQuotaPreferences({ enabledProviders: ['antigravity'] });
+    resetAgentUpdatesForTest();
+
+    const agyOutdatedV18: AgentUpdatesSummary = {
+      totalSupported: 2,
+      installedCount: 2,
+      outdatedCount: 2,
+      lastCheckedUnixMs: 3_000,
+      advisories: {
+        antigravity: {
+          engine: 'antigravity',
+          displayName: 'Antigravity',
+          state: 'outdated',
+          currentVersion: '1.5.17',
+          latestVersion: '1.5.18',
+          updateCommand: 'agy update',
+          checkedAtUnixMs: 3_000,
+        },
+        grok: {
+          engine: 'grok',
+          displayName: 'Grok Build',
+          state: 'outdated',
+          currentVersion: '1.0.60',
+          latestVersion: '1.0.70',
+          updateCommand: 'grok update',
+          checkedAtUnixMs: 3_000,
+        },
+      },
+    };
+
+    invokeCommandMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_agent_updates_summary') return agyOutdatedV18;
+      if (cmd === 'start_agent_tool_job') {
+        return {
+          jobId: 'auto-job-1',
+          engine: 'antigravity',
+          action: 'update',
+          status: 'running',
+          startedAtUnixMs: 3_100,
+        };
+      }
+      return null;
+    });
+
+    const h = renderHook(() => useAgentUpdates());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_UPDATES_INITIAL_DELAY_MS);
+    });
+
+    // Auto-update defaults to false -> must NOT start any update job yet
+    expect(h.result.current.autoUpdate).toBe(false);
+    expect(invokeCommandMock).not.toHaveBeenCalledWith('start_agent_tool_job', expect.anything());
+
+    // Turning auto-update ON persists preference and immediately updates ONLY tracked antigravity
+    await act(async () => {
+      setAutoUpdateEnabled(true);
+      await Promise.resolve();
+    });
+    expect(JSON.parse(localStorage.getItem(AGENT_UPDATE_PREFS_STORAGE_KEY) ?? '{}')).toMatchObject({
+      autoUpdate: true,
+    });
+    expect(invokeCommandMock).toHaveBeenCalledWith('start_agent_tool_job', {
+      engine: 'antigravity',
+      action: 'update',
+    });
+    expect(invokeCommandMock).not.toHaveBeenCalledWith('start_agent_tool_job', {
+      engine: 'grok',
+      action: 'update',
+    });
+
+    const startJobCallsAfterFirst = invokeCommandMock.mock.calls.filter(
+      (call) => call[0] === 'start_agent_tool_job',
+    ).length;
+    expect(startJobCallsAfterFirst).toBe(1);
+
+    // Periodic check finding the exact same version (1.5.18) must NOT re-trigger in a loop
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_UPDATES_PERIODIC_INTERVAL_MS);
+    });
+    const startJobCallsAfterRepeat = invokeCommandMock.mock.calls.filter(
+      (call) => call[0] === 'start_agent_tool_job',
+    ).length;
+    expect(startJobCallsAfterRepeat).toBe(1);
+
+    // When a newer version (1.5.19) arrives and no job is running, auto-update triggers again
+    invokeCommandMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_agent_updates_summary') {
+        return {
+          ...agyOutdatedV18,
+          advisories: {
+            ...agyOutdatedV18.advisories,
+            antigravity: {
+              ...agyOutdatedV18.advisories.antigravity,
+              latestVersion: '1.5.19',
+            },
+          },
+        };
+      }
+      if (cmd === 'start_agent_tool_job') {
+        return {
+          jobId: 'auto-job-2',
+          engine: 'antigravity',
+          action: 'update',
+          status: 'failed',
+          error: 'transient',
+          startedAtUnixMs: 4_000,
+        };
+      }
+      return null;
+    });
+
+    // Clear running state via failed job simulation by refreshing after a failed job
+    await act(async () => {
+      await triggerAgentToolJob('antigravity', 'update');
+      await h.result.current.refresh(true);
+    });
+
+    const startJobCallsFinal = invokeCommandMock.mock.calls.filter(
+      (call) => call[0] === 'start_agent_tool_job',
+    ).length;
+    expect(startJobCallsFinal).toBe(3);
+
     h.unmount();
   });
 });

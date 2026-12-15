@@ -8,7 +8,9 @@ import {
 } from 'lucide-react';
 import {
   listAgentCampaigns,
+  resumeAgentCampaign,
   saveAgentCampaign,
+  startAgentCampaign,
   upsertCampaignFocus,
 } from '../../../lib/ipc/agentCampaigns';
 import {
@@ -27,6 +29,7 @@ type TranslateFn = (key: AgentControlPanelMessageKey, params?: MessageParams) =>
 
 export interface AgentSuggestionsPanelProps {
   agentId: string;
+  activeWorkspaceId?: string | null;
   embedded?: boolean;
   onStartInChat?: (suggestion: AgentSuggestion) => void | Promise<void>;
   onOpenRoutines?: () => void;
@@ -82,6 +85,7 @@ function formatUpdatedAt(ts: number, t: TranslateFn): string {
 
 export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
   agentId,
+  activeWorkspaceId = null,
   embedded = false,
   onStartInChat,
   onOpenRoutines,
@@ -185,12 +189,14 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
       const listRes = await listAgentCampaigns(agentId);
       const campaigns = Array.isArray(listRes?.campaigns) ? listRes.campaigns : [];
       const target = campaigns.find((c) => c.status !== 'completed');
+      const resolvedWorkspaceId = suggestion.workspaceId ?? activeWorkspaceId ?? null;
       const goal =
         suggestion.technicalDetails ||
         suggestion.why ||
         suggestion.ask ||
         suggestion.summary ||
         suggestion.title;
+      let targetCampaignId: string | null = target?.id ?? null;
       if (target) {
         await upsertCampaignFocus(target.id, {
           title: suggestion.title,
@@ -199,15 +205,25 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
           scopePaths: [],
         });
       } else {
-        await saveAgentCampaign({
+        const saved = await saveAgentCampaign({
           name: suggestion.title,
           goal,
           agentId,
-          workspaceId: suggestion.workspaceId ?? null,
+          workspaceId: resolvedWorkspaceId,
           executionMode: 'autonomous',
           debateMode: 'adaptive',
         });
+        targetCampaignId = saved?.campaign?.id ?? null;
       }
+      if (targetCampaignId) {
+        if (!target || target.status === 'idle') {
+          await startAgentCampaign(targetCampaignId);
+        } else if (target.status === 'paused') {
+          await resumeAgentCampaign(targetCampaignId);
+        }
+      }
+      await acceptAgentSuggestion(agentId, suggestion.id);
+      setSuggestions((prev) => prev.filter((item) => item.id !== suggestion.id));
       setQueuedCampaignId(suggestion.id);
       if (queuedTimerRef.current !== null) clearTimeout(queuedTimerRef.current);
       queuedTimerRef.current = setTimeout(() => {
@@ -216,7 +232,12 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
       }, 2200);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
-          new CustomEvent('kite:agent-campaigns-changed', { detail: { agentId } }),
+          new CustomEvent('kite:agent-campaigns-changed', {
+            detail: { agentId, campaignId: targetCampaignId },
+          }),
+        );
+        window.dispatchEvent(
+          new CustomEvent('kite:agent-suggestions-changed', { detail: { agentId } }),
         );
       }
     } catch (err: unknown) {

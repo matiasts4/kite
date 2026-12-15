@@ -125,6 +125,43 @@ describe('AgentUpdatesBadge', () => {
     expect(badge.querySelector('[data-slot="agent-updates-dot"]')).toBeInTheDocument();
     expect(badge.querySelector('svg[data-canto-icon="arrow-up-right"]')).toBeInTheDocument();
   });
+
+  it('stays visible with updating state while an automatic background update job is running', async () => {
+    const mod = await import('../../lib/agentUpdates');
+    vi.mocked(mod.useAgentUpdates).mockReturnValueOnce({
+      summary: {
+        totalSupported: 1,
+        installedCount: 1,
+        outdatedCount: 0,
+        advisories: {},
+        lastCheckedUnixMs: Date.now(),
+      },
+      activeJobs: {
+        antigravity: {
+          jobId: 'auto-1',
+          engine: 'antigravity',
+          action: 'update',
+          status: 'running',
+          startedAtUnixMs: Date.now(),
+        },
+      },
+      isChecking: false,
+      preferences: { autoUpdate: true, disabledEngines: [] },
+      autoUpdate: true,
+      trackedEngines: ['antigravity'],
+      isEngineTracked: () => true,
+      isEngineUpdateDetectionEnabled: () => true,
+      setAutoUpdate: vi.fn(),
+      setEngineUpdateTracking: vi.fn(),
+      refresh: vi.fn(),
+      triggerJob: vi.fn(),
+    });
+
+    render(<AgentUpdatesBadge />);
+    const badge = screen.getByRole('button', { name: /actualizando 1 agente en segundo plano/i });
+    expect(badge).toHaveAttribute('data-updating', 'true');
+    expect(badge.querySelector('.agent-updates-badge__label')).toHaveTextContent('Actualizando');
+  });
 });
 
 describe('AgentUpdatesPopover', () => {
@@ -333,5 +370,47 @@ describe('AgentUpdatesPopover', () => {
     expect(dialog.querySelector('svg[data-canto-icon="arrow-right"]')).toHaveAttribute('data-icon-pack', 'solid');
     expect(dialog.querySelector('svg[data-canto-icon="download"]')).toHaveAttribute('data-icon-pack', 'solid');
     expect(dialog.querySelector('svg.lucide-chevron-right')).toBeInTheDocument();
+  });
+
+  it('renders the Auto-update switch in the popover and toggles it cleanly in EN and ES', () => {
+    resetAppLocaleForTests('en');
+    const onToggleAutoUpdate = vi.fn();
+    const { rerender } = render(
+      <AgentUpdatesPopover
+        summary={mockSummary}
+        activeJobs={{}}
+        isChecking={false}
+        autoUpdate={false}
+        onToggleAutoUpdate={onToggleAutoUpdate}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const toggle = screen.getByTestId('agent-updates-auto-switch');
+    expect(toggle).toHaveAttribute('role', 'switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Auto-update')).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(onToggleAutoUpdate).toHaveBeenCalledWith(true);
+
+    rerender(
+      <AgentUpdatesPopover
+        summary={mockSummary}
+        activeJobs={{}}
+        isChecking={false}
+        autoUpdate={true}
+        onToggleAutoUpdate={onToggleAutoUpdate}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('agent-updates-auto-switch')).toHaveAttribute('aria-checked', 'true');
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByText('Auto-actualizar')).toBeInTheDocument();
   });
 });

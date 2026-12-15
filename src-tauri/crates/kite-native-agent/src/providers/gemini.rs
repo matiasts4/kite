@@ -55,10 +55,11 @@ pub fn build_gemini_payload(req: &NativeTurnRequest) -> Value {
         system_parts.push(sys.to_string());
     }
 
+    let dropped_reasoning = super::dropped_reasoning_indices(&req.messages, &req.steering);
     let mut tool_id_to_name: HashMap<String, String> = HashMap::new();
     let mut contents: Vec<Value> = Vec::new();
 
-    for msg in &req.messages {
+    for (idx, msg) in req.messages.iter().enumerate() {
         match msg.role {
             NativeRole::System => {
                 let s = msg.content.trim();
@@ -71,6 +72,13 @@ pub fn build_gemini_payload(req: &NativeTurnRequest) -> Value {
             }
             NativeRole::Assistant => {
                 let mut parts: Vec<Value> = Vec::new();
+                if let Some(reasoning) = msg
+                    .reasoning
+                    .as_deref()
+                    .filter(|r| !r.is_empty() && !dropped_reasoning.contains(&idx))
+                {
+                    parts.push(json!({ "thought": true, "text": reasoning }));
+                }
                 if !msg.content.is_empty() {
                     parts.push(json!({ "text": msg.content }));
                 }
@@ -112,13 +120,16 @@ pub fn build_gemini_payload(req: &NativeTurnRequest) -> Value {
         }
     }
 
+    let (effective_system, effective_effort) =
+        super::resolve_system_and_effort(req, &system_parts.join("\n\n"));
+
     let mut payload = json!({
         "contents": contents,
     });
 
-    if !system_parts.is_empty() {
+    if !effective_system.is_empty() {
         payload["systemInstruction"] = json!({
-            "parts": [{ "text": system_parts.join("\n\n") }]
+            "parts": [{ "text": effective_system }]
         });
     }
 
@@ -137,10 +148,18 @@ pub fn build_gemini_payload(req: &NativeTurnRequest) -> Value {
         payload["tools"] = json!([{ "functionDeclarations": decls }]);
     }
 
+    let mut gen_cfg = serde_json::Map::new();
     if let Some(max_tokens) = req.max_tokens {
-        payload["generationConfig"] = json!({
-            "maxOutputTokens": max_tokens
-        });
+        gen_cfg.insert("maxOutputTokens".to_string(), json!(max_tokens));
+    }
+    if let Some(effort) = effective_effort {
+        gen_cfg.insert(
+            "thinkingConfig".to_string(),
+            json!({ "thinkingLevel": effort }),
+        );
+    }
+    if !gen_cfg.is_empty() {
+        payload["generationConfig"] = Value::Object(gen_cfg);
     }
 
     payload
@@ -352,6 +371,7 @@ mod tests {
                     content: "Search symbol".to_string(),
                     tool_call_id: None,
                     tool_calls: vec![],
+                    reasoning: None,
                 },
                 NativeMessage {
                     role: NativeRole::Assistant,
@@ -362,12 +382,14 @@ mod tests {
                         name: "grep_search".to_string(),
                         arguments: r#"{"pattern":"FastLane"}"#.to_string(),
                     }],
+                    reasoning: None,
                 },
                 NativeMessage {
                     role: NativeRole::Tool,
                     content: "types.rs:10".to_string(),
                     tool_call_id: Some("call_g1".to_string()),
                     tool_calls: vec![],
+                    reasoning: None,
                 },
             ],
             tools: vec![NativeToolDef {
@@ -376,6 +398,7 @@ mod tests {
                 parameters: json!({"type": "object"}),
             }],
             max_tokens: Some(2048),
+            steering: Default::default(),
         };
 
         let payload = build_gemini_payload(&req);
@@ -475,9 +498,11 @@ mod tests {
                     content: "Ping".to_string(),
                     tool_call_id: None,
                     tool_calls: vec![],
+                    reasoning: None,
                 }],
                 tools: vec![],
                 max_tokens: None,
+                steering: Default::default(),
             };
 
             let mut chunks = Vec::new();
@@ -501,5 +526,100 @@ mod tests {
                 ]
             );
         });
+    }
+
+    #[test]
+    fn gemini_steering_appends_tail_clamps_effort_and_drops_closed_round_reasoning() {
+        use super::super::super::types::NativeSteeringOptions;
+
+        let ep = resolve_fast_lane_endpoint(
+            "gemini",
+            "gemini-2.5-pro",
+            Some("AIzaTest"),
+            None,
+            "api_key",
+            None,
+        )
+        .unwrap();
+
+        let long_reasoning = "g".repeat(2500);
+        let req = NativeTurnRequest {
+            endpoint: ep,
+            system_prompt: Some("Gemini system.".to_string()),
+            messages: vec![
+                NativeMessage {
+                    role: NativeRole::User,
+                    content: "Run check".to_string(),
+                    tool_call_id: None,
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+                NativeMessage {
+                    role: NativeRole::Assistant,
+                    content: String::new(),
+                    tool_call_id: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "c1".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: "{}".to_string(),
+                    }],
+                    reasoning: Some(long_reasoning),
+                },
+                NativeMessage {
+                    role: NativeRole::Tool,
+                    content: "ok".to_string(),
+                    tool_call_id: Some("c1".to_string()),
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+                NativeMessage {
+                    role: NativeRole::Assistant,
+                    content: String::new(),
+                    tool_call_id: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "c2".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: "{}".to_string(),
+                    }],
+                    reasoning: Some("inflight".to_string()),
+                },
+                NativeMessage {
+                    role: NativeRole::Tool,
+                    content: "ok2".to_string(),
+                    tool_call_id: Some("c2".to_string()),
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+            ],
+            tools: vec![],
+            max_tokens: Some(1024),
+            steering: NativeSteeringOptions {
+                enabled: true,
+                verbosity_level: 2,
+                effort_routing: true,
+                effort: Some("high".to_string()),
+                reasoning_drop: true,
+                strict_echo: false,
+            },
+        };
+
+        let payload = build_gemini_payload(&req);
+        let sys = payload
+            .pointer("/systemInstruction/parts/0/text")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(sys.starts_with("Gemini system."));
+        assert!(sys.contains("<kite_output_steering>"));
+        assert_eq!(
+            payload.pointer("/generationConfig/thinkingConfig/thinkingLevel"),
+            Some(&json!("low"))
+        );
+        // Closed round (index 1) dropped thought part -> first part is functionCall
+        assert!(payload.pointer("/contents/1/parts/0/functionCall").is_some());
+        // In-flight round (index 3) kept thought part
+        assert_eq!(
+            payload.pointer("/contents/3/parts/0/thought"),
+            Some(&json!(true))
+        );
     }
 }

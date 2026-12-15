@@ -7420,8 +7420,22 @@ async fn context_mirror_push_validates_persists_dedups_and_publishes_event() {
         "sourceOs": "windows",
         "checksum": unique_checksum,
         "sharedUserMd": "# User\nPrefers concise replies.\n",
+        "sharedCalibrationMd": "# Calibration\nMacro consolidated waves.\n",
         "argosMemoryMd": "# Argos Memory\nPrimary brain.\n",
         "argosLearned": [],
+        "agentSnapshots": [
+            {
+                "agentId": "evolution-architect",
+                "name": "Evolution Architect",
+                "purpose": "Macro UX upgrades",
+                "engine": "claude-code",
+                "proactivePosture": "proactive",
+                "reflectionMode": "auto",
+                "soulMd": "# Soul\n",
+                "calibrationMd": "# Agent Calibration\n",
+                "memoryMd": "# Memory\n"
+            }
+        ],
         "projectMemoryDigest": [],
         "activeWorkstreams": [],
         "repoStates": []
@@ -7439,6 +7453,7 @@ async fn context_mirror_push_validates_persists_dedups_and_publishes_event() {
     assert_eq!(pushed["updated"], json!(true));
     assert_eq!(pushed["skippedNoOp"], json!(false));
     assert_eq!(pushed["synced"], json!(true));
+    assert_eq!(pushed["syncedAgentCount"], json!(1));
     assert_eq!(pushed["checksum"], json!(unique_checksum));
     assert_eq!(pushed["sourceHostName"], json!("desktop-primary"));
     assert_eq!(pushed["sourceOs"], json!("windows"));
@@ -7446,6 +7461,8 @@ async fn context_mirror_push_validates_persists_dedups_and_publishes_event() {
     let roaming = crate::persist::roaming_app_dir();
     assert!(roaming.join("primary-context-mirror.json").is_file());
     assert!(roaming.join("context-mirror").join("mirror-user.md").is_file());
+    assert!(roaming.join("context-mirror").join("mirror-calibration.md").is_file());
+    assert!(roaming.join("context-mirror").join("mirror-roster.json").is_file());
     assert!(roaming.join("context-mirror").join("mirror-memory.md").is_file());
     assert!(roaming.join("context-mirror").join("mirror-learned.json").is_file());
 

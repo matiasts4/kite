@@ -1842,7 +1842,11 @@ export const RemoteTab: React.FC = () => {
                               data-testid={`remote-node-mirror-badge-${node.id}`}
                             >
                               {mirrorStatus?.synced
-                                ? t('remoteNodesMirrorSyncedBadge')
+                                ? mirrorStatus.syncedAgentCount && mirrorStatus.syncedAgentCount > 0
+                                  ? t('remoteNodesMirrorSyncedAgentsBadge', {
+                                      count: mirrorStatus.syncedAgentCount,
+                                    })
+                                  : t('remoteNodesMirrorSyncedBadge')
                                 : t('remoteNodesMirrorNotSyncedBadge')}
                             </span>
                             {mirrorStatus && mirrorStatus.pendingRemoteProposalsCount > 0 && (

@@ -2286,6 +2286,7 @@ impl RemoteNodeStore {
                 repo_count: payload.repo_states.len(),
                 project_memory_count: payload.project_memory_digest.len(),
                 pending_remote_proposals_count: 0,
+                synced_agent_count: payload.agent_snapshots.len(),
                 skipped_no_op: true,
                 drained_proposals_count: drained_count,
             };
@@ -4751,6 +4752,7 @@ mod tests {
                                                 "repoCount": 0,
                                                 "projectMemoryCount": 0,
                                                 "pendingRemoteProposalsCount": 0,
+                                                "syncedAgentCount": 0,
                                                 "skippedNoOp": false
                                             }
                                         })
@@ -4769,6 +4771,7 @@ mod tests {
                                             "repoCount": 0,
                                             "projectMemoryCount": 0,
                                             "pendingRemoteProposalsCount": 0,
+                                            "syncedAgentCount": 0,
                                             "skippedNoOp": false
                                         }
                                     }),

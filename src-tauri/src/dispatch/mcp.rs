@@ -524,14 +524,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_thread",
-            "description": "List, search, or read Kite threads, launch a separate user-requested top-level conversation (locally or on a paired remote `host`), port an active thread across OSes (`transfer` / `pull_back`), or watch/unwatch a thread for reactive completion wakeups. NEVER use action='launch' for subtasks, parallel ODD tasks, reviews, or as a fallback when kite_subagent_run fails (use kite_subagent_run or kite_swarm for all subtasks).",
+            "description": "List, search, or read Kite threads, inspect registered local projects (`workspaces`), change a thread's workspace or working directory (`set_workspace`, never auto-registering new projects), launch a separate user-requested top-level conversation (locally or on a paired remote `host`), port an active thread across OSes (`transfer` / `pull_back`), or watch/unwatch a thread for reactive completion wakeups. NEVER use action='launch' for subtasks, parallel ODD tasks, reviews, or as a fallback when kite_subagent_run fails (use kite_subagent_run or kite_swarm for all subtasks).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "search", "read", "launch", "transfer", "pull_back", "watch", "unwatch"],
-                        "description": "Thread service operation ('launch' creates a visible top-level sidebar thread locally or on a paired remote `host` and is reserved strictly for explicit user requests for a separate conversation; 'transfer' ports an active thread across OSes to a paired remote node; 'pull_back' imports a remote thread back to local; 'watch'/'unwatch' manage reactive completion wakeups)."
+                        "enum": ["list", "search", "read", "workspaces", "set_workspace", "launch", "transfer", "pull_back", "watch", "unwatch"],
+                        "description": "Thread service operation ('workspaces' lists registered local Kite projects; 'set_workspace' rebinds a thread's workspace or working directory without auto-registering projects; 'launch' creates a visible top-level sidebar thread locally or on a paired remote `host` and is reserved strictly for explicit user requests for a separate conversation; 'transfer' ports an active thread across OSes to a paired remote node; 'pull_back' imports a remote thread back to local; 'watch'/'unwatch' manage reactive completion wakeups)."
                     },
                     "query": {
                         "type": "string",
@@ -539,7 +539,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "thread_id": {
                         "type": "string",
-                        "description": "Target thread ID (for action='read', 'transfer', 'pull_back', 'watch', or 'unwatch'; defaults to caller KITE_ADDRESS thread for 'transfer')."
+                        "description": "Target thread ID (for action='read', 'set_workspace', 'transfer', 'pull_back', 'watch', or 'unwatch'; defaults to caller KITE_ADDRESS thread for 'set_workspace' and 'transfer')."
                     },
                     "target": {
                         "type": "string",
@@ -578,7 +578,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "workspace_id": {
                         "type": "string",
-                        "description": "Optional workspace ID or directory path (for list/search/launch)."
+                        "description": "Optional workspace ID, display name, or directory path (for list/search/launch; required for action='set_workspace', or pass 'none' to clear)."
                     },
                     "provider": {
                         "type": "string",
@@ -1156,7 +1156,17 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["read_compact", "search", "share_put", "share_get", "ccr_retrieve"]
+                        "enum": [
+                            "read_compact",
+                            "search",
+                            "share_put",
+                            "share_get",
+                            "ccr_retrieve",
+                            "fold_status",
+                            "fold_restore",
+                            "cache_report",
+                            "read_original_image"
+                        ]
                     },
                     "path": { "type": "string", "description": "File or directory path inside authorized agent Places." },
                     "mode": { "type": "string", "description": "Compact read mode (signatures, map, lines:N-M, full)." },
@@ -1166,10 +1176,14 @@ pub fn tool_definitions() -> Vec<Value> {
                     "content": { "type": "string", "description": "Shared context content payload." },
                     "scope": { "type": "string", "description": "Shared context scope (workspace, thread, global)." },
                     "scope_id": { "type": "string", "description": "Shared context scope identifier." },
-                    "full": { "type": "boolean", "description": "Return full content for share_get." },
-                    "hash": { "type": "string", "description": "CCR artifact hash for ccr_retrieve." },
+                    "full": { "type": "boolean", "description": "Return full content for share_get or full breakdown for cache_report." },
+                    "hash": { "type": "string", "description": "CCR artifact hash for ccr_retrieve or read_original_image." },
                     "lines": { "type": "string", "description": "Line range N-M for ccr_retrieve." },
-                    "search": { "type": "string", "description": "Filter term for ccr_retrieve." }
+                    "search": { "type": "string", "description": "Filter term for ccr_retrieve." },
+                    "session_id": { "type": "string", "description": "Target session ID for fold_status, fold_restore, or cache_report." },
+                    "block_id": { "type": "string", "description": "Fold block ID (e.g. b1) for fold_restore." },
+                    "to_file": { "type": "boolean", "description": "Write restored content to an isolated file instead of mutating live context (default true for fold_restore)." },
+                    "out_dir": { "type": "string", "description": "Optional output directory inside authorized agent Places for fold_restore or read_original_image." }
                 },
                 "required": ["action"]
             }
@@ -2088,11 +2102,13 @@ impl ToolPermissions {
                         }
                     }
                 }
+                let mut has_explicit_places = false;
                 for place in &agent_meta.place_display_names {
                     let trimmed = place.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
+                    has_explicit_places = true;
                     let mut resolved_place = None;
                     for db in agent_db_path.iter().chain(db_candidates.iter()) {
                         if let Some(folder) = lookup_workspace_place_in_sqlite(db, trimmed) {
@@ -2106,6 +2122,13 @@ impl ToolPermissions {
                         let direct = std::path::Path::new(trimmed);
                         if is_usable_workspace_dir(direct) {
                             push_unique_root(&mut roots, direct.to_path_buf());
+                        }
+                    }
+                }
+                if !has_explicit_places && is_argos_primary_agent_id_str(aid) {
+                    for db in agent_db_path.iter().chain(db_candidates.iter()) {
+                        for folder in lookup_all_workspace_folders_in_sqlite(db) {
+                            push_unique_root(&mut roots, std::path::PathBuf::from(folder));
                         }
                     }
                 }
@@ -2405,6 +2428,13 @@ impl ToolPermissions {
             }
             if let Some(cwd) = args.get("cwd").and_then(Value::as_str) {
                 self.validate_path_against_places(cwd)?;
+            }
+            if let Some(out_dir) = args
+                .get("out_dir")
+                .or_else(|| args.get("outDir"))
+                .and_then(Value::as_str)
+            {
+                self.validate_path_against_places(out_dir)?;
             }
             if let Some(paths) = args.get("paths").and_then(Value::as_array) {
                 for p in paths.iter().filter_map(Value::as_str) {
@@ -5156,9 +5186,13 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                 let (code, output) = runner(&argv);
                 if wait && code != 0 && is_timeout_output(&output) {
                     let msg = if let Some(addr) = extract_timeout_address(&output) {
-                        let child_id = addr.strip_prefix("thread:").unwrap_or(&addr);
+                        let tag_addr = if addr.contains(':') {
+                            addr.clone()
+                        } else {
+                            format!("thread:{addr}")
+                        };
                         format!(
-                            "Subagent {addr} is still running after {timeout_ms}ms wait slice.\nCall `kite_subagent_wait` with targets=[\"{addr}\"] to continue waiting rather than polling `kite_subagent_read`.\n\n[subagent_id: thread:{child_id}]"
+                            "Subagent {addr} is still running after {timeout_ms}ms wait slice.\nCall `kite_subagent_wait` with targets=[\"{addr}\"] to continue waiting rather than polling `kite_subagent_read`.\n\n[subagent_id: {tag_addr}]"
                         )
                     } else {
                         format!(
@@ -6257,8 +6291,43 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     let (code, out) = runner(&argv);
                     tool_result(extract_text_from_cli_output(&out), code != 0)
                 }
+                "workspaces" => {
+                    argv.push("workspaces".to_string());
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
+                "set_workspace" => {
+                    let ws = args
+                        .get("workspace_id")
+                        .or_else(|| args.get("workspaceId"))
+                        .or_else(|| args.get("workspace"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if ws.is_empty() {
+                        return tool_result(
+                            "kite_thread action='set_workspace' requires non-empty 'workspace_id' (registered project ID/name, existing directory path, or 'none').",
+                            true,
+                        );
+                    }
+                    argv.push("set-workspace".to_string());
+                    if let Some(tid) = args
+                        .get("thread_id")
+                        .or_else(|| args.get("threadId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--thread-id".to_string());
+                        argv.push(tid.to_string());
+                    }
+                    argv.push("--workspace-id".to_string());
+                    argv.push(ws.to_string());
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
                 other => tool_result(
-                    format!("Unknown kite_thread action '{other}'. Expected: list, search, read, launch, transfer, pull_back, watch, unwatch."),
+                    format!("Unknown kite_thread action '{other}'. Expected: list, search, read, workspaces, set_workspace, launch, transfer, pull_back, watch, unwatch."),
                     true,
                 ),
             }
@@ -7435,9 +7504,12 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                         argv.push(search.to_string());
                     }
                 }
+                "fold_status" | "fold_restore" | "cache_report" | "read_original_image" => {
+                    return call_kite_ctx_v5_action(action, args, perms, ctx, kite_db_path);
+                }
                 other => {
                     return tool_result(
-                        format!("Unknown kite_ctx action '{other}'. Expected: read_compact, search, share_put, share_get, ccr_retrieve."),
+                        format!("Unknown kite_ctx action '{other}'. Expected: read_compact, search, share_put, share_get, ccr_retrieve, fold_status, fold_restore, cache_report, read_original_image."),
                         true,
                     );
                 }
@@ -8303,6 +8375,40 @@ fn lookup_workspace_folder_in_sqlite(db_path: &std::path::Path, workspace_id: &s
     }
 }
 
+fn is_argos_primary_agent_id_str(id: &str) -> bool {
+    id.trim() == "a1111111-1111-4111-8111-111111111111"
+}
+
+fn lookup_all_workspace_folders_in_sqlite(db_path: &std::path::Path) -> Vec<String> {
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(db_path, flags) else {
+        return Vec::new();
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(250));
+    let Ok(mut stmt) = conn.prepare("SELECT folder_path FROM workspaces") else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for folder in rows.flatten() {
+        let trimmed = folder.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = std::path::Path::new(trimmed);
+        if is_usable_workspace_dir(path) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
 fn lookup_workspace_folder_by_id(workspace_id: &str) -> Option<String> {
     default_kite_sqlite_paths()
         .into_iter()
@@ -8557,6 +8663,333 @@ fn resolve_mcp_telemetry_agent(perms: &ToolPermissions) -> Option<String> {
     env_opt_str("KITE_AGENT_NAME")
         .or_else(|| perms.agent_id.clone())
         .or_else(|| Some("mcp".to_string()))
+}
+
+fn resolve_kite_ctx_out_dir(
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, String> {
+    let cwd = resolve_mcp_default_cwd_with_context(args, perms, ctx, kite_db_path);
+    if let Some(raw_out) = args
+        .get("out_dir")
+        .or_else(|| args.get("outDir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        perms.validate_path_against_places(raw_out)?;
+        let p = std::path::Path::new(raw_out);
+        let resolved = if p.is_absolute() {
+            p.to_path_buf()
+        } else if let Some(base) = cwd.as_deref() {
+            std::path::Path::new(base).join(p)
+        } else if let Some(first_root) = perms.authorized_roots.first() {
+            first_root.join(p)
+        } else {
+            std::env::current_dir()
+                .map_err(|e| e.to_string())?
+                .join(p)
+        };
+        perms.validate_path_against_places(&resolved.to_string_lossy())?;
+        return Ok(resolved);
+    }
+
+    if let Some(base) = cwd.as_deref() {
+        return Ok(std::path::Path::new(base)
+            .join(".kite")
+            .join("cache")
+            .join("restores"));
+    }
+    if let Some(first_root) = perms.authorized_roots.first() {
+        return Ok(first_root.join(".kite").join("cache").join("restores"));
+    }
+    Ok(std::env::temp_dir().join("kite-ctx-restores"))
+}
+
+fn mcp_ctx_fold_status(
+    engine: &kite_ctx::ContextEngine,
+    session_id: Option<&str>,
+) -> Result<Value, String> {
+    let sid = session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let state_opt = kite_ctx::load_fold_state(engine.store(), sid).map_err(|e| e.to_string())?;
+    let Some(state) = state_opt else {
+        return Ok(json!({
+            "sessionId": sid,
+            "found": false,
+            "status": format!("Fold status: no fold state recorded for session '{sid}'."),
+            "activeBlocks": 0,
+            "totalBlocks": 0,
+            "tokensCompressed": 0,
+            "blocks": [],
+        }));
+    };
+    let status = kite_ctx::format_fold_status(&state, &[], &kite_ctx::FoldConfig::default());
+    let active_blocks = state
+        .blocks
+        .iter()
+        .filter(|b| b.active && !b.restored_inline)
+        .count();
+    let blocks: Vec<Value> = state
+        .blocks
+        .iter()
+        .map(|b| {
+            json!({
+                "blockId": b.block_id,
+                "tier": b.tier,
+                "topic": b.topic,
+                "active": b.active,
+                "restoredInline": b.restored_inline,
+                "ccrHash": b.ccr_hash,
+                "messageCount": b.effective_message_ids.len(),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "sessionId": sid,
+        "found": true,
+        "status": status,
+        "activeBlocks": active_blocks,
+        "totalBlocks": state.blocks.len(),
+        "tokensCompressed": state.tokens_compressed,
+        "blocks": blocks,
+    }))
+}
+
+fn mcp_ctx_fold_restore(
+    engine: &kite_ctx::ContextEngine,
+    session_id: &str,
+    block_id: &str,
+    to_file: bool,
+    out_dir: Option<&std::path::Path>,
+) -> Result<Value, String> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Err("kite_ctx fold_restore requires non-empty 'session_id'.".to_string());
+    }
+    let bid = block_id.trim();
+    if bid.is_empty() {
+        return Err("kite_ctx fold_restore requires non-empty 'block_id'.".to_string());
+    }
+    let mut state = kite_ctx::load_fold_state(engine.store(), sid)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("No fold state recorded for session '{sid}'."))?;
+    if to_file {
+        let target_dir = out_dir
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::env::temp_dir().join("kite-ctx-restores"));
+        let receipt = kite_ctx::decompress_block_to_file(&state, bid, engine.ccr(), &target_dir)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "mode": "to_file",
+            "sessionId": sid,
+            "blockId": receipt.block_id,
+            "path": receipt.path.to_string_lossy(),
+            "lineCount": receipt.line_count,
+            "tokenCount": receipt.token_count,
+            "ccrHash": receipt.ccr_hash,
+        }))
+    } else {
+        let block =
+            kite_ctx::restore_block_inline(&mut state, bid).map_err(|e| e.to_string())?;
+        kite_ctx::save_fold_state(engine.store(), sid, None, &state)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "mode": "inline",
+            "sessionId": sid,
+            "blockId": block.block_id,
+            "tier": block.tier,
+            "topic": block.topic,
+            "ccrHash": block.ccr_hash,
+            "restoredInline": block.restored_inline,
+        }))
+    }
+}
+
+fn mcp_ctx_cache_report(
+    engine: &kite_ctx::ContextEngine,
+    session_id: Option<&str>,
+    full: bool,
+) -> Result<Value, String> {
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let report = engine
+            .cache_ledger()
+            .build_session_report(sid, &kite_ctx::PriceProfile::default())
+            .map_err(|e| e.to_string())?;
+        let text = kite_ctx::format_cache_report_text(&report, full);
+        Ok(json!({
+            "scope": "session",
+            "sessionId": sid,
+            "text": text,
+            "report": report,
+        }))
+    } else {
+        let summary = engine
+            .cache_ledger()
+            .build_global_summary()
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "scope": "global",
+            "summary": summary,
+        }))
+    }
+}
+
+fn mcp_ctx_read_original_image(
+    engine: &kite_ctx::ContextEngine,
+    hash: &str,
+    to_file: bool,
+    out_dir: Option<&std::path::Path>,
+) -> Result<Value, String> {
+    let trimmed = hash.trim();
+    if trimmed.is_empty() {
+        return Err("kite_ctx read_original_image requires non-empty 'hash'.".to_string());
+    }
+    let entry = engine
+        .ccr()
+        .retrieve(trimmed)
+        .map_err(|e| e.to_string())?;
+    let mime = entry
+        .original_text
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split(';').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    if to_file {
+        let target_dir = out_dir
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::env::temp_dir().join("kite-ctx-restores"));
+        std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+        let short_hash: String = trimmed
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        let safe_id = if short_hash.is_empty() { "image" } else { &short_hash };
+        let out_path = target_dir.join(format!("kite-original-image-{safe_id}.txt"));
+        std::fs::write(&out_path, entry.original_text.as_bytes()).map_err(|e| e.to_string())?;
+        return Ok(json!({
+            "mode": "to_file",
+            "hash": entry.hash,
+            "mime": mime,
+            "bytes": entry.original_text.len(),
+            "preview": entry.compressed_preview,
+            "path": out_path.to_string_lossy(),
+            "sourceTool": kite_ctx::READ_ORIGINAL_IMAGE_TOOL,
+        }));
+    }
+    Ok(json!({
+        "mode": "inline",
+        "hash": entry.hash,
+        "mime": mime,
+        "bytes": entry.original_text.len(),
+        "preview": entry.compressed_preview,
+        "dataUri": entry.original_text,
+        "sourceTool": kite_ctx::READ_ORIGINAL_IMAGE_TOOL,
+    }))
+}
+
+fn call_kite_ctx_v5_action(
+    action: &str,
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+    kite_db_path: Option<&std::path::Path>,
+) -> Value {
+    let Some(engine) = open_mcp_ctx_engine() else {
+        return tool_result("Failed to open kite-ctx engine.", true);
+    };
+    let explicit_sid = args
+        .get("session_id")
+        .or_else(|| args.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let resolved_sid = explicit_sid.or_else(|| ctx.resolved_session_id());
+
+    match action {
+        "fold_status" => match mcp_ctx_fold_status(&engine, resolved_sid.as_deref()) {
+            Ok(v) => tool_result(v.to_string(), false),
+            Err(err) => tool_result(err, true),
+        },
+        "fold_restore" => {
+            let sid = resolved_sid.as_deref().unwrap_or("");
+            if sid.trim().is_empty() {
+                return tool_result("kite_ctx fold_restore requires non-empty 'session_id'.", true);
+            }
+            let block_id = args
+                .get("block_id")
+                .or_else(|| args.get("blockId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if block_id.is_empty() {
+                return tool_result("kite_ctx fold_restore requires non-empty 'block_id'.", true);
+            }
+            let to_file = args
+                .get("to_file")
+                .or_else(|| args.get("toFile"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let out_dir = if to_file {
+                match resolve_kite_ctx_out_dir(args, perms, ctx, kite_db_path) {
+                    Ok(dir) => Some(dir),
+                    Err(err) => return tool_result(err, true),
+                }
+            } else {
+                None
+            };
+            match mcp_ctx_fold_restore(&engine, sid, block_id, to_file, out_dir.as_deref()) {
+                Ok(v) => tool_result(v.to_string(), false),
+                Err(err) => tool_result(err, true),
+            }
+        }
+        "cache_report" => {
+            let full = args.get("full").and_then(Value::as_bool) == Some(true);
+            match mcp_ctx_cache_report(&engine, resolved_sid.as_deref(), full) {
+                Ok(v) => tool_result(v.to_string(), false),
+                Err(err) => tool_result(err, true),
+            }
+        }
+        "read_original_image" => {
+            let hash = args
+                .get("hash")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if hash.is_empty() {
+                return tool_result(
+                    "kite_ctx read_original_image requires non-empty 'hash'.",
+                    true,
+                );
+            }
+            let to_file = args
+                .get("to_file")
+                .or_else(|| args.get("toFile"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let out_dir = if to_file {
+                match resolve_kite_ctx_out_dir(args, perms, ctx, kite_db_path) {
+                    Ok(dir) => Some(dir),
+                    Err(err) => return tool_result(err, true),
+                }
+            } else {
+                None
+            };
+            match mcp_ctx_read_original_image(&engine, hash, to_file, out_dir.as_deref()) {
+                Ok(v) => tool_result(v.to_string(), false),
+                Err(err) => tool_result(err, true),
+            }
+        }
+        other => tool_result(format!("Unsupported kite_ctx action '{other}'."), true),
+    }
 }
 
 fn call_kite_ctx_offline_fallback(
@@ -13628,5 +14061,392 @@ mod tests {
             ]
         );
         assert!(calls[5].windows(2).any(|w| w == ["--node-id", "node-vps-1"]));
+    }
+
+    #[test]
+    fn kite_thread_workspaces_and_set_workspace_schema_and_argv() {
+        let defs = tool_definitions();
+        let thread_def = defs.iter().find(|t| t["name"] == "kite_thread").unwrap();
+        let actions: Vec<&str> = thread_def["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        for act in ["workspaces", "set_workspace"] {
+            assert!(
+                actions.contains(&act),
+                "kite_thread missing action `{act}`"
+            );
+        }
+
+        let recorded: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
+        let runner = |argv: &[String]| -> (i32, String) {
+            recorded.lock().unwrap().push(argv.to_vec());
+            (0, r#"{"ok":true}"#.to_string())
+        };
+
+        let res_ws = call_tool_with("kite_thread", &json!({ "action": "workspaces" }), &runner);
+        assert_eq!(res_ws["isError"], json!(false));
+
+        let res_set = call_tool_with(
+            "kite_thread",
+            &json!({
+                "action": "set_workspace",
+                "thread_id": "th-77",
+                "workspace_id": "C:/repos/kite-mobile"
+            }),
+            &runner,
+        );
+        assert_eq!(res_set["isError"], json!(false));
+
+        let res_err = call_tool_with("kite_thread", &json!({ "action": "set_workspace" }), &runner);
+        assert_eq!(res_err["isError"], json!(true));
+
+        let calls = recorded.lock().unwrap();
+        assert_eq!(
+            calls[0],
+            vec!["kite", "dispatch", "agent", "thread", "workspaces"]
+        );
+        assert_eq!(
+            calls[1],
+            vec![
+                "kite",
+                "dispatch",
+                "agent",
+                "thread",
+                "set-workspace",
+                "--thread-id",
+                "th-77",
+                "--workspace-id",
+                "C:/repos/kite-mobile"
+            ]
+        );
+    }
+
+    #[test]
+    fn argos_cross_project_authorization_and_specialist_restriction() {
+        crate::persist::initial_state();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let base = std::env::temp_dir().join(format!("kite-mcp-argos-{suffix}"));
+        let ws_a = base.join("repo-a");
+        let ws_b = base.join("repo-b");
+        let agents_dir = base.join("agents");
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+        std::fs::create_dir_all(&agents_dir).unwrap();
+
+        let ws_a_id = format!("ws-mcp-a-{suffix}");
+        let ws_b_id = format!("ws-mcp-b-{suffix}");
+        let ws_a_str = ws_a.to_string_lossy().to_string();
+        let ws_b_str = ws_b.to_string_lossy().to_string();
+
+        {
+            let mut wss = crate::persist::workspaces().lock().unwrap();
+            for (id, name, path_str) in [
+                (&ws_a_id, "Repo A", &ws_a_str),
+                (&ws_b_id, "Repo B", &ws_b_str),
+            ] {
+                wss.push(crate::persist::Workspace {
+                    id: id.clone(),
+                    display_name: name.to_string(),
+                    created_at_unix_ms: 1,
+                    last_opened_at_unix_ms: 1,
+                    pinned: false,
+                    available: true,
+                });
+                crate::persist::paths()
+                    .lock()
+                    .unwrap()
+                    .insert(id.clone(), path_str.clone());
+            }
+        }
+
+        let spec = crate::agents::create_agent(Some(json!({
+            "name": "MCP Restricted Specialist",
+            "engine": "claude-code",
+            "brief": "Restricted",
+            "placeDisplayNames": []
+        })));
+        let spec_id = spec["id"].as_str().unwrap().to_string();
+
+        let orig_argos_places = crate::persist::agents()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|a| a.id == crate::persist::ARGOS_PRIMARY_AGENT_ID)
+            .map(|a| a.place_display_names.clone())
+            .unwrap_or_default();
+        {
+            let mut list = crate::persist::agents().lock().unwrap();
+            if let Some(argos) = list
+                .iter_mut()
+                .find(|a| a.id == crate::persist::ARGOS_PRIMARY_AGENT_ID)
+            {
+                argos.place_display_names.clear();
+            }
+        }
+
+        assert!(is_workspace_authorized_for_agent(
+            crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            Some(&ws_b_id)
+        ));
+        assert!(!is_workspace_authorized_for_agent(&spec_id, Some(&ws_b_id)));
+
+        // Also verify SQLite-backed ToolPermissions::from_env_and_context_at for Argos vs specialist.
+        let db_file = base.join("kite.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_file).unwrap();
+            conn.execute(
+                "CREATE TABLE workspaces (id TEXT PRIMARY KEY, display_name TEXT, folder_path TEXT NOT NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workspaces (id, display_name, folder_path) VALUES (?1, ?2, ?3), (?4, ?5, ?6)",
+                rusqlite::params![ws_a_id, "Repo A", ws_a_str, ws_b_id, "Repo B", ws_b_str],
+            )
+            .unwrap();
+            conn.execute(
+                "CREATE TABLE agents (id TEXT PRIMARY KEY, place_display_names_json TEXT, allow_scheduling INTEGER, allow_messaging INTEGER, disabled_plugins_json TEXT)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agents (id, place_display_names_json, allow_scheduling, allow_messaging, disabled_plugins_json) VALUES (?1, '[]', 1, 1, '[]'), (?2, '[]', 1, 1, '[]')",
+                rusqlite::params![crate::persist::ARGOS_PRIMARY_AGENT_ID, spec_id],
+            )
+            .unwrap();
+        }
+
+        let argos_ctx = McpCallContext {
+            agent_id: Some(crate::persist::ARGOS_PRIMARY_AGENT_ID.to_string()),
+            ..Default::default()
+        };
+        let argos_perms =
+            ToolPermissions::from_env_and_context_at(&argos_ctx, Some(&db_file), Some(&agents_dir));
+        assert!(crate::agents::validate_path_within_authorized_roots(
+            &ws_b.join("file.txt"),
+            &argos_perms.authorized_roots
+        )
+        .is_ok());
+
+        let spec_ctx = McpCallContext {
+            agent_id: Some(spec_id.clone()),
+            ..Default::default()
+        };
+        let spec_perms =
+            ToolPermissions::from_env_and_context_at(&spec_ctx, Some(&db_file), Some(&agents_dir));
+        assert!(crate::agents::validate_path_within_authorized_roots(
+            &ws_b.join("file.txt"),
+            &spec_perms.authorized_roots
+        )
+        .is_err());
+
+        // Cleanup
+        {
+            let mut list = crate::persist::agents().lock().unwrap();
+            if let Some(argos) = list
+                .iter_mut()
+                .find(|a| a.id == crate::persist::ARGOS_PRIMARY_AGENT_ID)
+            {
+                argos.place_display_names = orig_argos_places;
+            }
+            list.retain(|a| a.id != spec_id);
+        }
+        crate::persist::workspaces()
+            .lock()
+            .unwrap()
+            .retain(|w| w.id != ws_a_id && w.id != ws_b_id);
+        {
+            let mut p = crate::persist::paths().lock().unwrap();
+            p.remove(&ws_a_id);
+            p.remove(&ws_b_id);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&spec_id));
+    }
+
+    #[test]
+    fn kite_ctx_v5_schema_deterministic_and_exposes_new_actions() {
+        let tools_a = tool_definitions();
+        let tools_b = tool_definitions();
+        assert_eq!(tools_a, tools_b, "tools/list schema must remain deterministic");
+        let ctx_tool = tools_a
+            .iter()
+            .find(|t| t.get("name").and_then(Value::as_str) == Some("kite_ctx"))
+            .expect("kite_ctx schema present");
+        let actions: Vec<&str> = ctx_tool["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        for expected in [
+            "fold_status",
+            "fold_restore",
+            "cache_report",
+            "read_original_image",
+        ] {
+            assert!(
+                actions.contains(&expected),
+                "kite_ctx action enum missing '{expected}'"
+            );
+        }
+        let props = ctx_tool["inputSchema"]["properties"].as_object().unwrap();
+        for prop in ["session_id", "block_id", "to_file", "out_dir"] {
+            assert!(props.contains_key(prop), "kite_ctx missing property '{prop}'");
+        }
+    }
+
+    #[test]
+    fn kite_ctx_v5_fold_restore_places_validation_and_actions_roundtrip() {
+        struct DbEnvGuard {
+            prev: Option<String>,
+        }
+        impl Drop for DbEnvGuard {
+            fn drop(&mut self) {
+                match self.prev.as_deref() {
+                    Some(v) => std::env::set_var(kite_ctx::ENV_DB_PATH, v),
+                    None => std::env::remove_var(kite_ctx::ENV_DB_PATH),
+                }
+            }
+        }
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        let _guard = DbEnvGuard { prev };
+        let base = std::env::temp_dir().join(format!("kite-mcp-ctx-v5-{}", uuid::Uuid::new_v4().simple()));
+        let ws_dir = base.join("ws");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let db_path = base.join("ctx.sqlite");
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db_path);
+
+        let engine = kite_ctx::ContextEngine::open(&db_path).unwrap();
+        let sid = "mcp-v5-session";
+        let msgs = vec![
+            kite_ctx::FoldMessage {
+                id: "u1".to_string(),
+                role: kite_ctx::FoldRole::User,
+                content_type: kite_ctx::FoldContentType::Text,
+                text: "Root user prompt".to_string(),
+                tool_name: None,
+                tool_call_id: None,
+            },
+            kite_ctx::FoldMessage {
+                id: "a1".to_string(),
+                role: kite_ctx::FoldRole::Assistant,
+                content_type: kite_ctx::FoldContentType::Text,
+                text: "Folded assistant turn src/dispatch/mcp.rs:100".to_string(),
+                tool_name: None,
+                tool_call_id: None,
+            },
+        ];
+        let cfg = kite_ctx::FoldConfig {
+            preserve_recent_messages: 0,
+            ..kite_ctx::FoldConfig::default()
+        };
+        let turn = kite_ctx::process_turn(&msgs, &kite_ctx::FoldState::default(), &cfg, 400);
+        let a1_ref = turn.state.ref_by_raw.get("a1").unwrap().clone();
+        let folded = kite_ctx::apply_fold(
+            &msgs,
+            &turn.state,
+            &[kite_ctx::FoldRangeSpec {
+                start_ref: a1_ref.clone(),
+                end_ref: a1_ref,
+                summary: String::new(),
+                topic: Some("mcp_test".to_string()),
+            }],
+            &cfg,
+            Some(engine.ccr()),
+        );
+        let block_id = folded.created_block_ids[0].clone();
+        kite_ctx::save_fold_state(engine.store(), sid, None, &folded.state).unwrap();
+
+        let img_hash = engine
+            .ccr()
+            .put(
+                "data:image/png;base64,iVBORw0KGgo=",
+                "[rescaled_image 320x240]",
+                "image_rescale",
+                kite_ctx::READ_ORIGINAL_IMAGE_TOOL,
+            )
+            .unwrap();
+
+        let perms = ToolPermissions {
+            authorized_roots: vec![ws_dir.clone()],
+            ..Default::default()
+        };
+        // Reject out_dir outside authorized Places
+        let err = perms
+            .check_call_permissions(
+                "kite_ctx",
+                &json!({
+                    "action": "fold_restore",
+                    "session_id": sid,
+                    "block_id": block_id,
+                    "to_file": true,
+                    "out_dir": outside_dir.to_string_lossy(),
+                }),
+            )
+            .expect_err("out_dir outside authorized Places must be rejected");
+        assert!(err.contains("outside the authorized agent Places"));
+
+        let ctx = McpCallContext::default();
+        // fold_status
+        let status_res = call_kite_ctx_v5_action(
+            "fold_status",
+            &json!({ "session_id": sid }),
+            &perms,
+            &ctx,
+            None,
+        );
+        assert_eq!(status_res["isError"], false);
+        assert!(status_res["content"][0]["text"].as_str().unwrap().contains("activeBlocks"));
+
+        // fold_restore to authorized out_dir
+        let restore_dir = ws_dir.join("restores");
+        let restore_res = call_kite_ctx_v5_action(
+            "fold_restore",
+            &json!({
+                "session_id": sid,
+                "block_id": block_id,
+                "to_file": true,
+                "out_dir": restore_dir.to_string_lossy(),
+            }),
+            &perms,
+            &ctx,
+            None,
+        );
+        assert_eq!(restore_res["isError"], false);
+        let restore_payload: Value =
+            serde_json::from_str(restore_res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(std::path::Path::new(restore_payload["path"].as_str().unwrap()).exists());
+
+        // cache_report
+        let report_res = call_kite_ctx_v5_action(
+            "cache_report",
+            &json!({ "session_id": sid, "full": true }),
+            &perms,
+            &ctx,
+            None,
+        );
+        assert_eq!(report_res["isError"], false);
+
+        // read_original_image
+        let img_res = call_kite_ctx_v5_action(
+            "read_original_image",
+            &json!({ "hash": img_hash }),
+            &perms,
+            &ctx,
+            None,
+        );
+        assert_eq!(img_res["isError"], false);
+        assert!(img_res["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("data:image/png;base64,iVBORw0KGgo="));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

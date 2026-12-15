@@ -10,17 +10,21 @@ import {
   getRemoteNodeReceiptsSummary,
   listRemoteNodePreviews,
   listRemoteNodes,
+  onRemoteContextMirrorUpdated,
   onRemoteNodeEvent,
   onRemoteNodesChanged,
   pairRemoteNode,
   pullBackRemoteThread,
+  REMOTE_CONTEXT_MIRROR_UPDATED_EVENT,
   REMOTE_NODE_EVENT,
   remoteNodeApprove,
   remoteNodeBootstrap,
   remoteNodeCampaignAction,
   remoteNodeCancelThread,
+  remoteNodeContextMirrorStatus,
   remoteNodeContextSummary,
   remoteNodeCreateThread,
+  remoteNodeFastForwardWorkspace,
   remoteNodeFileDiff,
   remoteNodeGitFetch,
   remoteNodeGitPull,
@@ -29,7 +33,9 @@ import {
   remoteNodeListSubagents,
   remoteNodeListThreads,
   remoteNodeLoadThread,
+  remoteNodePushContextMirror,
   remoteNodeReplayEvents,
+  remoteNodeRepoFreshness,
   remoteNodeRunPlaybook,
   remoteNodeSendMessage,
   remoteNodeStopSubagent,
@@ -974,5 +980,124 @@ describe('BYO Remote Nodes IPC wrappers', () => {
     await expect(remoteTerminalKill('node-1', ' ')).rejects.toThrow(
       /remoteTerminalKill requires a non-empty terminalId/i
     );
+  });
+
+  it('calls context mirror and repo freshness IPC commands with expected payloads', async () => {
+    const mirrorStatus = {
+      nodeId: 'node-1',
+      synced: true,
+      checksum: 'sha256:abcdef123456',
+      syncedAtUnixMs: 1_760_010_000_000,
+      sourceHostName: 'DESKTOP-MAIN',
+      sourceOs: 'windows',
+      workstreamCount: 4,
+      repoCount: 2,
+      projectMemoryCount: 18,
+      pendingRemoteProposalsCount: 1,
+      syncedAgentCount: 5,
+      skippedNoOp: false,
+      drainedProposalsCount: 0,
+    };
+    mockTauriInvoke.mockResolvedValueOnce(mirrorStatus);
+    const pushed = await remoteNodePushContextMirror(' node-1 ', true);
+    expect(pushed).toEqual(mirrorStatus);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_push_context_mirror',
+      { nodeId: 'node-1', force: true },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce(mirrorStatus);
+    const status = await remoteNodeContextMirrorStatus(' node-1 ');
+    expect(status).toEqual(mirrorStatus);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_context_mirror_status',
+      { nodeId: 'node-1' },
+      undefined
+    );
+
+    const freshness = {
+      nodeId: 'node-1',
+      workspaceId: 'ws-1',
+      workspaceName: 'kite',
+      matchedLocalWorkspaceName: 'kite',
+      gitRemote: 'git@github.com:org/kite.git',
+      remoteBranch: 'main',
+      remoteHeadSha: '1111111',
+      remoteDirtyCount: 0,
+      remoteAhead: 0,
+      remoteBehind: 2,
+      primaryBranch: 'main',
+      primaryHeadSha: '2222222',
+      primaryAhead: 0,
+      primaryBehind: 0,
+      primaryDirtyCount: 0,
+      status: 'behind',
+      canFastForward: true,
+      reason: 'Remote checkout is 2 commits behind primary.',
+    };
+    mockTauriInvoke.mockResolvedValueOnce(freshness);
+    const fetchedFreshness = await remoteNodeRepoFreshness(' node-1 ', ' ws-1 ');
+    expect(fetchedFreshness).toEqual(freshness);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_repo_freshness',
+      { nodeId: 'node-1', workspaceId: 'ws-1' },
+      undefined
+    );
+
+    const ffResult = { ok: true, fastForwarded: true, branch: 'main' };
+    mockTauriInvoke.mockResolvedValueOnce(ffResult);
+    const ff = await remoteNodeFastForwardWorkspace(' node-1 ', ' ws-1 ');
+    expect(ff).toEqual(ffResult);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_fast_forward_workspace',
+      { nodeId: 'node-1', workspaceId: 'ws-1' },
+      undefined
+    );
+
+    await expect(remoteNodePushContextMirror(' ')).rejects.toThrow(
+      /remoteNodePushContextMirror requires a non-empty nodeId/i
+    );
+    await expect(remoteNodeContextMirrorStatus(' ')).rejects.toThrow(
+      /remoteNodeContextMirrorStatus requires a non-empty nodeId/i
+    );
+    await expect(remoteNodeRepoFreshness('node-1', ' ')).rejects.toThrow(
+      /remoteNodeRepoFreshness requires a non-empty workspaceId/i
+    );
+    await expect(remoteNodeFastForwardWorkspace('node-1', ' ')).rejects.toThrow(
+      /remoteNodeFastForwardWorkspace requires a non-empty workspaceId/i
+    );
+
+    const callbackBox: { fn: ((event: unknown) => void) | null } = { fn: null };
+    win.__TAURI_INTERNALS__ = {
+      invoke: mockTauriInvoke,
+      transformCallback: (cb) => {
+        callbackBox.fn = cb as (event: unknown) => void;
+        return 77;
+      },
+      unregisterCallback: () => {},
+    };
+    mockTauriInvoke.mockResolvedValueOnce(12);
+    const receivedMirror: unknown[] = [];
+    const unlisten = await onRemoteContextMirrorUpdated((status) => receivedMirror.push(status));
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'plugin:event|listen',
+      expect.objectContaining({
+        event: REMOTE_CONTEXT_MIRROR_UPDATED_EVENT,
+        handler: 77,
+      }),
+      undefined
+    );
+    callbackBox.fn?.({
+      event: REMOTE_CONTEXT_MIRROR_UPDATED_EVENT,
+      id: 12,
+      payload: mirrorStatus,
+    });
+    expect(receivedMirror).toEqual([mirrorStatus]);
+    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: vi.fn(),
+    };
+    mockTauriInvoke.mockResolvedValueOnce(undefined);
+    await unlisten();
   });
 });

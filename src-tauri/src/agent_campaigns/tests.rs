@@ -228,6 +228,7 @@ impl StageExecutor for MockExecutor {
                 evidence: EvidenceBundle {
                     odd_path: build.odd_path.clone(),
                     branch_name: slice.branch_name.clone(),
+                    merged_branch: None,
                     commit_sha: build.commit_sha.clone(),
                     diff_stat: build.diff_stat.clone(),
                     gate_verdict: "PASS".to_string(),
@@ -537,6 +538,7 @@ fn campaign_loop_parks_needs_you_and_continues_then_trips_circuit_breaker() {
             evidence: EvidenceBundle {
                 odd_path: None,
                 branch_name: None,
+                merged_branch: None,
                 commit_sha: None,
                 diff_stat: None,
                 gate_verdict: "FAILED".to_string(),
@@ -559,6 +561,7 @@ fn campaign_loop_parks_needs_you_and_continues_then_trips_circuit_breaker() {
         evidence: EvidenceBundle {
             odd_path: Some("odd/tasks/good.md".to_string()),
             branch_name: None,
+            merged_branch: None,
             commit_sha: Some("deadbeef".to_string()),
             diff_stat: None,
             gate_verdict: "PASS".to_string(),
@@ -916,79 +919,138 @@ fn diff_guardrails_blocks_titlebar_and_out_of_scope_and_allows_valid_paths() {
 fn accept_slice_with_repo_preserves_worktree_on_collision_and_merges_when_clean() {
     let repo = init_temp_git_repo("accept_merge");
     let store = TempSqliteCampaignStore::new("accept_merge", Some(repo.clone()));
-    let camp = make_campaign(vec![make_focus("f1", "Repo Slice", 1, 2)]);
+    let camp = make_campaign(vec![make_focus("f1", "Repo Slice", 1, 3)]);
     upsert_campaign_in_conn(&store.conn, &camp).unwrap();
 
-    let slice_id = "slice-accept01";
-    let branch = "auto/evolve-repo-slice-accept01";
-    let wt_path = crate::chat::subagents::provision_campaign_worktree(&repo, branch, slice_id)
-        .expect("provision worktree");
-
-    // Commit a new file on the slice branch
-    fs::write(wt_path.join("feature.txt"), "from slice\n").unwrap();
-    let add_out = crate::hidden_exec::hidden_command("git")
-        .arg("-C")
-        .arg(&wt_path)
-        .args(["add", "feature.txt"])
-        .output()
-        .unwrap();
-    assert!(add_out.status.success());
-    let c_out = crate::hidden_exec::hidden_command("git")
-        .arg("-C")
-        .arg(&wt_path)
-        .args(["commit", "-m", "feat: add feature"])
-        .output()
-        .unwrap();
-    assert!(c_out.status.success());
-
-    let slice = CampaignSlice {
-        id: slice_id.to_string(),
-        campaign_id: camp.id.clone(),
-        focus_id: "f1".to_string(),
-        title: "Add feature".to_string(),
-        summary: "Adds feature.txt".to_string(),
-        status: "ready_for_review".to_string(),
-        branch_name: Some(branch.to_string()),
-        worktree_path: Some(wt_path.to_string_lossy().to_string()),
-        odd_path: None,
-        debate_id: None,
-        debate: None,
-        evidence: Some(EvidenceBundle {
-            odd_path: None,
+    // Helper to create a committed slice branch + worktree
+    let make_slice = |slice_id: &str, branch: &str, file_name: &str, content: &str| {
+        let wt_path = crate::chat::subagents::provision_campaign_worktree(&repo, branch, slice_id)
+            .expect("provision worktree");
+        fs::write(wt_path.join(file_name), content).unwrap();
+        assert!(crate::hidden_exec::hidden_command("git")
+            .arg("-C")
+            .arg(&wt_path)
+            .args(["add", file_name])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::hidden_exec::hidden_command("git")
+            .arg("-C")
+            .arg(&wt_path)
+            .args(["commit", "-m", &format!("feat: {slice_id}")])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let slice = CampaignSlice {
+            id: slice_id.to_string(),
+            campaign_id: camp.id.clone(),
+            focus_id: "f1".to_string(),
+            title: format!("Add {file_name} ({slice_id})"),
+            summary: format!("Adds {file_name}"),
+            status: "ready_for_review".to_string(),
             branch_name: Some(branch.to_string()),
-            commit_sha: None,
-            diff_stat: None,
-            gate_verdict: "PASS".to_string(),
-            tier: "tier1".to_string(),
-            verifier_verdict: Some("APPROVE".to_string()),
-            test_summary: None,
-            artifacts: Vec::new(),
-        }),
-        proposal: None,
-        required_guards: Vec::new(),
-        needs_you_item_id: None,
-        needs_you_question: None,
-        active_thread_id: None,
-        review_note: None,
-        refinement_pass: 1,
-        max_refinement_passes: 3,
-        refinement_history: Vec::new(),
-        created_at_unix_ms: now_ms(),
-        updated_at_unix_ms: now_ms(),
+            worktree_path: Some(wt_path.to_string_lossy().to_string()),
+            odd_path: None,
+            debate_id: None,
+            debate: None,
+            evidence: Some(EvidenceBundle {
+                odd_path: None,
+                branch_name: Some(branch.to_string()),
+                merged_branch: None,
+                commit_sha: None,
+                diff_stat: None,
+                gate_verdict: "PASS".to_string(),
+                tier: "tier1".to_string(),
+                verifier_verdict: Some("APPROVE".to_string()),
+                test_summary: None,
+                artifacts: Vec::new(),
+            }),
+            proposal: None,
+            required_guards: Vec::new(),
+            needs_you_item_id: None,
+            needs_you_question: None,
+            active_thread_id: None,
+            review_note: None,
+            refinement_pass: 1,
+            max_refinement_passes: 3,
+            refinement_history: Vec::new(),
+            created_at_unix_ms: now_ms(),
+            updated_at_unix_ms: now_ms(),
+        };
+        upsert_slice_in_conn(&store.conn, &slice).unwrap();
+        wt_path
     };
-    upsert_slice_in_conn(&store.conn, &slice).unwrap();
 
-    // Dirty main checkout with conflicting untracked file -> merge must fail and worktree must stay intact
+    // (a) Dirty main checkout with default "auto" -> merges cleanly into kite/integration without
+    // mutating the dirty main file, and sets merged_branch = Some("kite/integration")
+    let wt1 = make_slice(
+        "slice-accept01",
+        "auto/evolve-repo-slice-accept01",
+        "feature.txt",
+        "from slice 1\n",
+    );
     fs::write(repo.join("feature.txt"), "dirty local\n").unwrap();
-    assert!(accept_slice_with_repo(&store.conn, slice_id, Some(&repo)).is_err());
-    assert!(wt_path.exists(), "worktree must be preserved when merge fails");
+    let accepted_integ = accept_slice_with_repo(&store.conn, "slice-accept01", Some(&repo))
+        .expect("auto target should merge into kite/integration when main is dirty");
+    assert_eq!(accepted_integ.status, "accepted");
+    assert_eq!(
+        accepted_integ
+            .evidence
+            .as_ref()
+            .and_then(|e| e.merged_branch.as_deref()),
+        Some("kite/integration")
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("feature.txt")).unwrap(),
+        "dirty local\n"
+    );
+    assert!(!wt1.exists(), "slice 1 worktree should be cleaned up");
 
-    // Clean dirty file -> merge succeeds and removes worktree
+    // (b) Explicit "current" target on dirty collision -> fails preserving worktree, then merges when clean
+    let wt2 = make_slice(
+        "slice-accept02",
+        "auto/evolve-repo-slice-accept02",
+        "feature.txt",
+        "from slice 2\n",
+    );
+    assert!(
+        accept_slice_with_repo_target(&store.conn, "slice-accept02", Some(&repo), "current")
+            .is_err()
+    );
+    assert!(wt2.exists(), "worktree must be preserved when current merge fails");
+
     fs::remove_file(repo.join("feature.txt")).unwrap();
-    let accepted = accept_slice_with_repo(&store.conn, slice_id, Some(&repo)).unwrap();
-    assert_eq!(accepted.status, "accepted");
+    let accepted_cur =
+        accept_slice_with_repo_target(&store.conn, "slice-accept02", Some(&repo), "current")
+            .unwrap();
+    assert_eq!(accepted_cur.status, "accepted");
+    assert_eq!(
+        accepted_cur
+            .evidence
+            .as_ref()
+            .and_then(|e| e.merged_branch.as_deref()),
+        None
+    );
     assert!(repo.join("feature.txt").is_file());
-    assert!(!wt_path.exists(), "worktree should be cleaned up after successful merge");
+    assert!(!wt2.exists(), "worktree should be cleaned up after current merge");
+
+    // (c) Conflicting slice into kite/integration -> returns Err with conflict path and preserves worktree
+    let wt3 = make_slice(
+        "slice-accept03",
+        "auto/evolve-repo-slice-accept03",
+        "feature.txt",
+        "conflicting slice 3\n",
+    );
+    let conflict_err =
+        accept_slice_with_repo_target(&store.conn, "slice-accept03", Some(&repo), "integration")
+            .expect_err("conflicting slice into kite/integration must fail");
+    assert!(
+        conflict_err.contains("feature.txt"),
+        "expected conflict path in error: {conflict_err}"
+    );
+    assert!(wt3.exists(), "worktree must be preserved on integration conflict");
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -1164,6 +1226,7 @@ fn round1_revise_invokes_run_scout_revise_before_round2_rejudge() {
                 evidence: EvidenceBundle {
                     odd_path: None,
                     branch_name: None,
+                    merged_branch: None,
                     commit_sha: Some("abc".to_string()),
                     diff_stat: None,
                     gate_verdict: "PASS".to_string(),
@@ -1259,6 +1322,7 @@ fn media_resolver_serves_valid_evidence_and_rejects_traversal() {
         evidence: Some(EvidenceBundle {
             odd_path: None,
             branch_name: None,
+            merged_branch: None,
             commit_sha: None,
             diff_stat: None,
             gate_verdict: "PASS".to_string(),
@@ -1637,6 +1701,7 @@ fn multi_pass_refinement_converges_from_refine_to_approve_and_persists_history()
         evidence: EvidenceBundle {
             odd_path: Some("odd/tasks/polish.md".to_string()),
             branch_name: None,
+            merged_branch: None,
             commit_sha: Some("sha-pass-1".to_string()),
             diff_stat: None,
             gate_verdict: "PASS".to_string(),
@@ -1654,6 +1719,7 @@ fn multi_pass_refinement_converges_from_refine_to_approve_and_persists_history()
         evidence: EvidenceBundle {
             odd_path: Some("odd/tasks/polish.md".to_string()),
             branch_name: None,
+            merged_branch: None,
             commit_sha: Some("sha-pass-2".to_string()),
             diff_stat: None,
             gate_verdict: "PASS".to_string(),
@@ -1714,6 +1780,7 @@ fn multi_pass_refinement_max_pass_with_passing_gate_settles_ready_for_review() {
             evidence: EvidenceBundle {
                 odd_path: Some("odd/tasks/max.md".to_string()),
                 branch_name: None,
+                merged_branch: None,
                 commit_sha: Some(format!("sha-{pass}")),
                 diff_stat: None,
                 gate_verdict: "PASS".to_string(),
@@ -1774,6 +1841,7 @@ fn multi_pass_refinement_quota_pause_mid_refinement_preserves_checkpoint() {
         evidence: EvidenceBundle {
             odd_path: Some("odd/tasks/qp.md".to_string()),
             branch_name: None,
+            merged_branch: None,
             commit_sha: Some("sha-1".to_string()),
             diff_stat: None,
             gate_verdict: "PASS".to_string(),
@@ -2078,6 +2146,7 @@ fn campaign_loop_clears_stale_pause_reason_after_scout_recovery() {
         evidence: EvidenceBundle {
             odd_path: Some("odd/tasks/gallery.md".to_string()),
             branch_name: None,
+            merged_branch: None,
             commit_sha: Some("sha-recovered".to_string()),
             diff_stat: Some("1 file changed".to_string()),
             gate_verdict: "PASS".to_string(),
@@ -2697,4 +2766,342 @@ fn on_demand_kill_switch_and_node_policy_gate_campaigns() {
         let conn = db_connection().lock().unwrap();
         let _ = delete_campaign_in_conn(&conn, &cid);
     }
+}
+
+#[test]
+fn blind_debate_judges_run_concurrently() {
+    struct ParallelJudgeExecutor {
+        barrier: std::sync::Barrier,
+        roles_seen: Mutex<Vec<String>>,
+    }
+
+    impl StageExecutor for ParallelJudgeExecutor {
+        fn fetch_quota(&self, _provider_id: &str) -> Option<ProviderQuotaStatus> {
+            Some(make_quota_status(vec![], 90.0))
+        }
+        fn run_scout(
+            &self,
+            _c: &EvolutionCampaign,
+            focus: &FocusCharter,
+            _ws: Option<&Path>,
+        ) -> Result<CandidateProposal, String> {
+            let mut prop = sample_proposal(&focus.id, "Tier 3 Parallel Debate Slice");
+            prop.tier = "tier3".to_string();
+            Ok(prop)
+        }
+        fn run_judge(
+            &self,
+            _c: &EvolutionCampaign,
+            role: &str,
+            _focus: &FocusCharter,
+            _proposal: &CandidateProposal,
+        ) -> Result<DebateJudgeVerdict, String> {
+            self.roles_seen.lock().unwrap().push(role.to_string());
+            // Deterministic proof of concurrent execution: sequential calls would deadlock here.
+            self.barrier.wait();
+            Ok(DebateJudgeVerdict {
+                judge_role: role.to_string(),
+                verdict: "REJECT".to_string(),
+                confidence: 0.9,
+                rationale: "Parallel test reject".to_string(),
+                blocking_objections: vec![],
+                required_guards: vec![],
+            })
+        }
+        fn run_build(
+            &self,
+            _c: &EvolutionCampaign,
+            _f: &FocusCharter,
+            _s: &CampaignSlice,
+            _p: &CandidateProposal,
+            _g: &[String],
+            _fb: Option<&str>,
+            _r: u32,
+            _wt: Option<&Path>,
+        ) -> Result<BuildOutcome, String> {
+            unreachable!("debate rejects before build")
+        }
+        fn run_verify_and_evidence(
+            &self,
+            _c: &EvolutionCampaign,
+            _f: &FocusCharter,
+            _s: &CampaignSlice,
+            _p: &CandidateProposal,
+            _b: &BuildOutcome,
+            _wt: Option<&Path>,
+        ) -> Result<VerifyOutcome, String> {
+            unreachable!("debate rejects before verify")
+        }
+        fn notify_quota(&self, _: &str, _: &str, _: &str, _: &str, _: f64, _: f64, _: Option<&str>) {
+        }
+        fn park_needs_you(&self, _: &EvolutionCampaign, _: &CampaignSlice, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn on_state_changed(&self, _: &str) {}
+    }
+
+    let mut store = InMemoryCampaignStore::new();
+    let mut camp = make_campaign(vec![make_focus("f1", "Parallel Debate", 1, 1)]);
+    camp.debate_mode = "always".to_string();
+    store.save_campaign(&camp).unwrap();
+
+    let exec = ParallelJudgeExecutor {
+        barrier: std::sync::Barrier::new(2),
+        roles_seen: Mutex::new(Vec::new()),
+    };
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    let roles = exec.roles_seen.lock().unwrap();
+    assert_eq!(roles.len(), 2);
+    assert!(roles.iter().any(|r| r == "product_value"));
+    assert!(roles.iter().any(|r| r == "skeptic_blast_radius"));
+}
+
+#[test]
+fn duplicate_scout_proposals_do_not_increment_failures_and_mark_focus_solid() {
+    struct DupScoutExecutor {
+        seen_skips: Mutex<Vec<Vec<String>>>,
+        calls: Mutex<usize>,
+    }
+
+    impl StageExecutor for DupScoutExecutor {
+        fn fetch_quota(&self, _provider_id: &str) -> Option<ProviderQuotaStatus> {
+            Some(make_quota_status(vec![], 90.0))
+        }
+        fn run_scout(
+            &self,
+            _c: &EvolutionCampaign,
+            focus: &FocusCharter,
+            _ws: Option<&Path>,
+        ) -> Result<CandidateProposal, String> {
+            Ok(sample_proposal(&focus.id, "Improve keyboard focus rings"))
+        }
+        fn run_scout_with_skips(
+            &self,
+            c: &EvolutionCampaign,
+            focus: &FocusCharter,
+            ws: Option<&Path>,
+            skipped_titles: &[String],
+        ) -> Result<CandidateProposal, String> {
+            *self.calls.lock().unwrap() += 1;
+            self.seen_skips.lock().unwrap().push(skipped_titles.to_vec());
+            self.run_scout(c, focus, ws)
+        }
+        fn run_judge(
+            &self,
+            _c: &EvolutionCampaign,
+            _role: &str,
+            _focus: &FocusCharter,
+            _proposal: &CandidateProposal,
+        ) -> Result<DebateJudgeVerdict, String> {
+            unreachable!("duplicate scout skips before debate")
+        }
+        fn run_build(
+            &self,
+            _c: &EvolutionCampaign,
+            _f: &FocusCharter,
+            _s: &CampaignSlice,
+            _p: &CandidateProposal,
+            _g: &[String],
+            _fb: Option<&str>,
+            _r: u32,
+            _wt: Option<&Path>,
+        ) -> Result<BuildOutcome, String> {
+            unreachable!("duplicate scout skips before build")
+        }
+        fn run_verify_and_evidence(
+            &self,
+            _c: &EvolutionCampaign,
+            _f: &FocusCharter,
+            _s: &CampaignSlice,
+            _p: &CandidateProposal,
+            _b: &BuildOutcome,
+            _wt: Option<&Path>,
+        ) -> Result<VerifyOutcome, String> {
+            unreachable!("duplicate scout skips before verify")
+        }
+        fn notify_quota(&self, _: &str, _: &str, _: &str, _: &str, _: f64, _: f64, _: Option<&str>) {
+        }
+        fn park_needs_you(&self, _: &EvolutionCampaign, _: &CampaignSlice, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn on_state_changed(&self, _: &str) {}
+    }
+
+    let mut store = InMemoryCampaignStore::new();
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus Ring", 1, 2)]);
+    camp.quota_policy.max_consecutive_failures = 2;
+    store.save_campaign(&camp).unwrap();
+
+    // Seed an accepted slice whose title is semantically similar to what the scout proposes
+    let existing = CampaignSlice {
+        id: "slice-existing".to_string(),
+        campaign_id: camp.id.clone(),
+        focus_id: "f1".to_string(),
+        title: "Improve keyboard focus ring".to_string(),
+        summary: "Already accepted".to_string(),
+        status: "accepted".to_string(),
+        branch_name: None,
+        worktree_path: None,
+        odd_path: None,
+        debate_id: None,
+        debate: None,
+        evidence: None,
+        proposal: None,
+        required_guards: Vec::new(),
+        needs_you_item_id: None,
+        needs_you_question: None,
+        active_thread_id: None,
+        review_note: None,
+        refinement_pass: 1,
+        max_refinement_passes: 3,
+        refinement_history: Vec::new(),
+        created_at_unix_ms: now_ms(),
+        updated_at_unix_ms: now_ms(),
+    };
+    store.save_slice(&existing).unwrap();
+
+    let exec = DupScoutExecutor {
+        seen_skips: Mutex::new(Vec::new()),
+        calls: Mutex::new(0),
+    };
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    let after = store.get_campaign(&camp.id).unwrap().unwrap();
+    assert_eq!(after.consecutive_failures, 0);
+    assert_eq!(after.focuses[0].status, "solid");
+    assert_eq!(after.status, "completed");
+
+    let skips = exec.seen_skips.lock().unwrap();
+    assert_eq!(skips.len(), 2);
+    assert!(skips[0].is_empty());
+    assert_eq!(skips[1], vec!["Improve keyboard focus rings".to_string()]);
+}
+
+#[test]
+fn needs_you_preserves_worktree_and_branch_until_rejected() {
+    let repo = init_temp_git_repo("needs_you_wt");
+    let mut store = TempSqliteCampaignStore::new("needs_you_wt", Some(repo.clone()));
+    let mut camp = make_campaign(vec![make_focus("f1", "Needs You Wt", 1, 1)]);
+    camp.quota_policy.max_consecutive_failures = 1;
+    store.save_campaign(&camp).unwrap();
+
+    let exec = MockExecutor::new();
+    let mut prop = sample_proposal("f1", "Blocked Slice");
+    prop.tier = "tier1".to_string();
+    exec.scouts.lock().unwrap().push_back(Ok(prop));
+    exec.builds.lock().unwrap().push_back(Ok(BuildOutcome {
+        odd_path: None,
+        commit_sha: None,
+        diff_stat: None,
+        summary: "Partial build blocked on product decision".to_string(),
+        needs_you_question: Some("Need product decision on fallback behavior".to_string()),
+    }));
+
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    let slices = store.list_slices(&camp.id).unwrap();
+    assert_eq!(slices.len(), 1);
+    let parked = &slices[0];
+    assert_eq!(parked.status, "needs_you");
+
+    let wt_str = parked
+        .worktree_path
+        .as_deref()
+        .expect("worktree_path must be preserved on needs_you");
+    let branch = parked
+        .branch_name
+        .as_deref()
+        .expect("branch_name must be preserved on needs_you");
+    assert!(
+        Path::new(wt_str).exists(),
+        "worktree directory must remain on disk while slice is in needs_you"
+    );
+    let branch_check = crate::hidden_exec::hidden_command("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["branch", "--list", branch])
+        .output()
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&branch_check.stdout)
+            .trim()
+            .is_empty(),
+        "campaign branch must remain while slice is in needs_you"
+    );
+
+    let rejected = reject_slice_with_repo(
+        &store.conn,
+        &parked.id,
+        "Discard partial progress",
+        Some(&repo),
+        None,
+    )
+    .unwrap();
+    assert_eq!(rejected.status, "rejected");
+    assert!(rejected.worktree_path.is_none());
+    assert!(
+        !Path::new(wt_str).exists(),
+        "reject_slice_with_repo must clean up preserved needs_you worktree"
+    );
+    let branch_after = crate::hidden_exec::hidden_command("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["branch", "--list", branch])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&branch_after.stdout)
+            .trim()
+            .is_empty(),
+        "reject_slice_with_repo must delete preserved needs_you branch"
+    );
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn scout_and_judges_inject_calibration_rubric_and_rebalanced_macro_rules() {
+    let focus = make_focus("f-calib", "Architecture & UX", 1, 2);
+    let camp = make_campaign(vec![focus.clone()]);
+    let corpus = super::debate::OddCorpusSummary::default();
+    let prop = sample_proposal("f-calib", "Unified thread drawer experience");
+    let calibration_section = "## Builder Taste & Calibration\n\n- **Macro Consolidated Waves**: Prefer cohesive upgrades.";
+
+    let scout_prompt = super::debate::build_scout_prompt_with_calibration(
+        &camp,
+        &focus,
+        &corpus,
+        Some(calibration_section),
+    );
+    assert!(scout_prompt.contains("## Builder Taste & Calibration"));
+    assert!(scout_prompt.contains("Macro Consolidated Waves"));
+    assert!(scout_prompt.contains("holistic multi-file systemic refactors"));
+    assert!(scout_prompt.contains("scan sibling files sharing the same architectural pattern"));
+    assert!(scout_prompt.contains("Keep card-face fields (`title` and `expectedUserValue`) plain, behavioral, and non-technical"));
+
+    let judge_a = super::debate::build_judge_a_prompt_with_calibration(
+        &focus,
+        &prop,
+        &corpus,
+        "fn demo() {}",
+        Some(calibration_section),
+    );
+    assert!(judge_a.contains("## Builder Taste & Calibration"));
+    assert!(judge_a.contains("Reward bold macro product/UX upgrades and holistic multi-file systemic refactors"));
+    assert!(judge_a.contains("penalize isolated single-file chores or overly technical card-face copy"));
+
+    let judge_b = super::debate::build_judge_prompt_with_calibration(
+        "skeptic_blast_radius",
+        &focus,
+        &prop,
+        "fn demo() {}",
+        Some(calibration_section),
+    );
+    assert!(judge_b.contains("## Builder Taste & Calibration"));
+    assert!(judge_b.contains("Do NOT reject bold macro UX or architectural waves merely for touching multiple files"));
+    assert!(judge_b.contains("flag narrow single-file refactors that missed sibling monoliths sharing the same pattern"));
 }

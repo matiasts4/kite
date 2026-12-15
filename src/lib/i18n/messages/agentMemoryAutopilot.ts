@@ -19,6 +19,7 @@ export const agentMemoryAutopilotMessages = defineMessages({
     tabCoreMemory: 'Core Memory',
     tabAboutYou: 'About you',
     tabSoul: 'Soul',
+    tabCalibration: 'Calibration',
     tabTopics: 'Topics',
     tabKnowledgePacks: 'Knowledge Packs',
     tabLearned: 'Learned',
@@ -130,6 +131,22 @@ export const agentMemoryAutopilotMessages = defineMessages({
     turnDeltaError: 'Failed to compute turn delta',
     turnDeltaChanged: 'Detected edits in {count} file(s)',
     turnDeltaUnchanged: 'No external home changes since last turn snapshot',
+
+    // AgentMemoryTab - Calibration room
+    calibrationLedePrefix: 'Define shared Builder Taste and per-agent calibration in ',
+    calibrationLedeSuffix: '. Syncs automatically to compiled prompts and paired remote nodes.',
+    calibrationGlobalTitle: 'Shared Builder Rubric (Global)',
+    calibrationGlobalLabel: 'Global calibration markdown',
+    calibrationGlobalPlaceholder: '- Macro consolidated waves over micro-fixes\n- Plain, outcome-focused card summaries...',
+    calibrationAgentTitle: 'Role Calibration ({agent})',
+    calibrationAgentLabel: 'Agent calibration markdown',
+    calibrationAgentPlaceholder: '- Role-specific taste, quality bar, and boundaries...',
+    calibrationBudget: '{used} / {max} chars',
+    calibrationSaveGlobal: 'Save Global Rubric',
+    calibrationSaveAgent: 'Save Agent Calibration',
+    calibrationSaveSuccess: 'Saved CALIBRATION.md and queued context sync.',
+    calibrationLoadError: 'Failed to load CALIBRATION.md',
+    calibrationSaveError: 'Failed to save CALIBRATION.md',
 
     // AgentMemoryTab - Topics room
     topicsLedePrefix: 'Store structured reference notes under ',
@@ -397,6 +414,7 @@ export const agentMemoryAutopilotMessages = defineMessages({
     tabCoreMemory: 'Memoria central',
     tabAboutYou: 'Sobre ti',
     tabSoul: 'Identidad',
+    tabCalibration: 'Calibración',
     tabTopics: 'Temas',
     tabKnowledgePacks: 'Paquetes de conocimiento',
     tabLearned: 'Aprendido',
@@ -510,6 +528,22 @@ export const agentMemoryAutopilotMessages = defineMessages({
     turnDeltaChanged: 'Se detectaron cambios en {count} archivo(s)',
     turnDeltaUnchanged:
       'Sin cambios externos en el directorio del agente desde la última captura de turno',
+
+    // AgentMemoryTab - Calibration room
+    calibrationLedePrefix: 'Define el criterio compartido del constructor y la calibración por agente en ',
+    calibrationLedeSuffix: '. Se sincroniza automáticamente con los prompts compilados y nodos remotos.',
+    calibrationGlobalTitle: 'Rúbrica compartida (Global)',
+    calibrationGlobalLabel: 'Markdown de calibración global',
+    calibrationGlobalPlaceholder: '- Olas macro consolidadas sobre micro-arreglos\n- Resúmenes de tarjetas en lenguaje simple...',
+    calibrationAgentTitle: 'Calibración del rol ({agent})',
+    calibrationAgentLabel: 'Markdown de calibración del agente',
+    calibrationAgentPlaceholder: '- Criterio específico del rol, barra de calidad y límites...',
+    calibrationBudget: '{used} / {max} caracteres',
+    calibrationSaveGlobal: 'Guardar rúbrica global',
+    calibrationSaveAgent: 'Guardar calibración del agente',
+    calibrationSaveSuccess: 'CALIBRATION.md guardado y sincronización en cola.',
+    calibrationLoadError: 'No se pudo cargar CALIBRATION.md',
+    calibrationSaveError: 'No se pudo guardar CALIBRATION.md',
 
     // AgentMemoryTab - Topics room
     topicsLedePrefix: 'Guarda notas de referencia estructuradas en ',

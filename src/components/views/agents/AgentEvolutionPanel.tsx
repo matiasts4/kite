@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -43,6 +43,7 @@ export interface AgentEvolutionSummary {
 export interface AgentEvolutionPanelProps {
   agent: AgentProfile;
   workspaces?: Workspace[];
+  activeWorkspaceId?: string | null;
   onSummaryChange?: (summary: AgentEvolutionSummary) => void;
 }
 
@@ -85,6 +86,7 @@ function getVerdictTone(verdict: string): string {
 export const AgentEvolutionPanel: React.FC<AgentEvolutionPanelProps> = ({
   agent,
   workspaces = [],
+  activeWorkspaceId = null,
   onSummaryChange,
 }) => {
   const { t } = useMessages(agentControlPanelMessages);
@@ -106,7 +108,27 @@ export const AgentEvolutionPanel: React.FC<AgentEvolutionPanelProps> = ({
   const [rejectingSliceId, setRejectingSliceId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
 
-  const defaultWorkspaceId = workspaces[0]?.id ?? null;
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
+    activeWorkspaceId ?? workspaces[0]?.id ?? null,
+  );
+  const prevActiveWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
+
+  useEffect(() => {
+    const activeChanged = prevActiveWorkspaceIdRef.current !== activeWorkspaceId;
+    prevActiveWorkspaceIdRef.current = activeWorkspaceId;
+    setSelectedWorkspaceId((prev) => {
+      if (activeChanged && activeWorkspaceId) {
+        return activeWorkspaceId;
+      }
+      if (prev && workspaces.some((w) => w.id === prev)) {
+        return prev;
+      }
+      return activeWorkspaceId ?? workspaces[0]?.id ?? null;
+    });
+  }, [activeWorkspaceId, workspaces]);
+
+  const effectiveWorkspaceId =
+    selectedWorkspaceId ?? activeWorkspaceId ?? workspaces[0]?.id ?? null;
 
   const selectedCampaign = useMemo(() => {
     if (campaigns.length === 0) return null;
@@ -197,7 +219,7 @@ export const AgentEvolutionPanel: React.FC<AgentEvolutionPanelProps> = ({
         name: derivedName,
         goal: trimmedGoal,
         agentId: agent.id,
-        workspaceId: defaultWorkspaceId,
+        workspaceId: effectiveWorkspaceId,
         executionMode: 'autonomous',
         debateMode: 'adaptive',
         maxRefinementPasses: maxPasses,
@@ -240,7 +262,7 @@ export const AgentEvolutionPanel: React.FC<AgentEvolutionPanelProps> = ({
     try {
       const res = await draftCampaignFromRoadmap({
         agentId: agent.id,
-        workspaceId: defaultWorkspaceId,
+        workspaceId: effectiveWorkspaceId,
         maxRefinementPasses: maxPasses,
       });
       await loadData(res?.campaign?.id ?? null);
@@ -379,6 +401,16 @@ export const AgentEvolutionPanel: React.FC<AgentEvolutionPanelProps> = ({
     [selectedCampaign?.currentSliceId, slices],
   );
 
+  const workspaceRows: SelectMenuRow[] = workspaces.map((w) => ({
+    id: w.id,
+    title: w.displayName || w.id,
+    detail: w.displayName && w.displayName !== w.id ? w.id : undefined,
+    selected: w.id === effectiveWorkspaceId,
+  }));
+
+  const selectedWorkspace =
+    workspaces.find((w) => w.id === effectiveWorkspaceId) ?? workspaces[0] ?? null;
+
   const cycleRows: SelectMenuRow[] = campaigns.map((c) => ({
     id: c.id,
     title: c.name,
@@ -452,6 +484,19 @@ export const AgentEvolutionPanel: React.FC<AgentEvolutionPanelProps> = ({
             })}
           </div>
         </div>
+
+        {workspaces.length > 0 && (
+          <div className="agent-evolution-passes-row" data-testid="agent-evolution-workspace-row">
+            <span className="agent-evolution-passes-label">{t('evolutionWorkspaceLabel')}</span>
+            <SelectMenu
+              label={t('evolutionWorkspaceSelectAria')}
+              value={effectiveWorkspaceId}
+              rows={workspaceRows}
+              triggerLabel={selectedWorkspace?.displayName || selectedWorkspace?.id || ''}
+              onSelect={(id) => setSelectedWorkspaceId(id)}
+            />
+          </div>
+        )}
 
         <div className="agent-evolution-actions">
           <button

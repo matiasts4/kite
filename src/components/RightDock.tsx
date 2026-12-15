@@ -2132,6 +2132,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
       window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
     };
 
+    asideRef.current?.classList.add('app-browser-sidebar--resizing');
     setBrowserDragChromeCacheActive(true);
     setTerminalDividerDragging(true);
     window.dispatchEvent(
@@ -2169,6 +2170,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
       }
       applyDomWidth(widthRef.current);
       suppressNextWidthGlideRef.current = true;
+      asideRef.current?.classList.remove('app-browser-sidebar--resizing');
       setDragging(false);
       setBrowserDragChromeCacheActive(false);
       setTerminalDividerDragging(false);

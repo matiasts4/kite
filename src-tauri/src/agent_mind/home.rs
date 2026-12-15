@@ -473,6 +473,7 @@ pub fn write_agent_soul_at(
     })?;
     let _ = sync_agent_home_metadata_at(root, agent_id);
     let _ = sync_agent_instructions(root, agent_id);
+    crate::remote::schedule_context_mirror_sync_debounced();
     load_agent_soul_at(root, agent_id)
 }
 
@@ -696,6 +697,7 @@ pub fn write_agent_memory_topic_at(
     })?;
     let _ = sync_agent_home_metadata_at(root, agent_id);
     let _ = sync_agent_instructions(root, agent_id);
+    crate::remote::schedule_context_mirror_sync_debounced();
     read_agent_memory_topic_at(root, agent_id, &clean_slug)
 }
 
@@ -770,6 +772,7 @@ pub fn delete_agent_memory_topic_at(
     })?;
     let _ = sync_agent_home_metadata_at(root, agent_id);
     let _ = sync_agent_instructions(root, agent_id);
+    crate::remote::schedule_context_mirror_sync_debounced();
     let topics = list_agent_memory_topics_at(root, agent_id)?;
     Ok(json!({
         "deleted": true,
@@ -1158,6 +1161,7 @@ pub fn forget_memory_fact_at(
         }
         let _ = sync_agent_home_metadata_at(root, agent_id);
         let _ = sync_agent_instructions(root, agent_id);
+        crate::remote::schedule_context_mirror_sync_debounced();
     }
 
     Ok(ForgetFactResult {

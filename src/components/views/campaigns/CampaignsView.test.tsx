@@ -777,4 +777,25 @@ describe('CampaignsView', () => {
       );
     });
   });
+
+  it('surfaces merged integration branch badge when accepted slices have evidence.mergedBranch', async () => {
+    const acceptedSlice: CampaignSlice = {
+      ...SAMPLE_SLICE,
+      status: 'accepted',
+      evidence: {
+        ...SAMPLE_SLICE.evidence!,
+        mergedBranch: 'kite/integration',
+      },
+    };
+    vi.mocked(campaignsIpc.listCampaignSlices).mockResolvedValue({
+      slices: [acceptedSlice],
+    });
+
+    render(<CampaignsView agents={SAMPLE_AGENTS} workspaces={SAMPLE_WORKSPACES} />);
+    await screen.findByRole('heading', { name: 'Overnight Thread Evolution' });
+
+    expect(screen.getByTestId('campaign-accepted-merged-branch')).toHaveTextContent(
+      'Merged to kite/integration',
+    );
+  });
 });

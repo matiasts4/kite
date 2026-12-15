@@ -38,6 +38,15 @@ pub(crate) fn now_unix_ms() -> i64 {
         .as_millis() as i64
 }
 
+pub type LearnedEntry = AgentLearningRecord;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NoisePurgeReport {
+    pub removed_learned: usize,
+    pub removed_memory_lines: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLearningRecord {
@@ -438,7 +447,11 @@ fn upsert_entry_unlocked(
     now_ms: i64,
 ) -> UpsertOutcome {
     let clean_text = clean_single_line(&input.text, 400);
-    if clean_text.is_empty() || contains_sensitive_token(&clean_text) {
+    if clean_text.is_empty()
+        || contains_sensitive_token(&clean_text)
+        || is_prompt_echo_or_injected_context(&clean_text)
+        || (input.source_kind != "manual" && is_ephemeral_conversational_clause(&clean_text))
+    {
         return UpsertOutcome::SkippedInvalid;
     }
     let norm_key = normalized_learning_key(&clean_text);
@@ -723,7 +736,194 @@ fn split_prompt_clauses(prompt: &str) -> Vec<String> {
     clauses
 }
 
+/// Detects recursive prompt echoes and system-injected context so agents never re-learn
+/// their own compiled prompt sections.
+pub fn is_prompt_echo_or_injected_context(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const ECHO_MARKERS: &[&str] = &[
+        "- [preference · thread:",
+        "- [constraint · thread:",
+        "- [dislike · thread:",
+        "- [convention · thread:",
+        "- [decision · thread:",
+        "- [open odd · thread:",
+        "[preference · thread:",
+        "[constraint · thread:",
+        "[dislike · thread:",
+        "[convention · thread:",
+        "[decision · thread:",
+        "[open odd · thread:",
+        "[preference ·",
+        "[constraint ·",
+        "[dislike ·",
+        "[convention ·",
+        "[decision ·",
+        "do not repeat these previously dismissed",
+        "previously dismissed",
+        "[agent mind update]",
+        "--- agent instructions",
+        "existing slices in this focus",
+        "only propose an item when a concrete, high-impact improvement",
+        "only surface material wip, scope, or roadmap-drift proposals",
+        "duplicates of dismissed titles are rejected automatically",
+        "## learned preferences & guardrails",
+        "## builder taste & calibration",
+    ];
+    ECHO_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+fn has_concrete_technical_or_behavior_rule(lower: &str) -> bool {
+    const CONCRETE_TERMS: &[&str] = &[
+        "vitest",
+        "cargo",
+        "tsc",
+        "eslint",
+        "prettier",
+        "ipc",
+        "tauri",
+        "sqlite",
+        "rusqlite",
+        "rust",
+        "typescript",
+        "react",
+        "css",
+        "tailwind",
+        "token",
+        "oklch",
+        "squircle",
+        "git",
+        "commit",
+        "push",
+        "branch",
+        "odd",
+        "lock",
+        "mutex",
+        "async",
+        "spawn",
+        "hidden_command",
+        "mcp",
+        "rpc",
+        "vps",
+        "hex",
+        "aria",
+        "a11y",
+        "wcag",
+        "apca",
+        "json",
+        "toml",
+        "yaml",
+        "markdown",
+        "api",
+        "http",
+        "ssh",
+        "pty",
+        "cdp",
+        "e2e",
+        "test",
+        "lint",
+        "build",
+        "deploy",
+        "security",
+        "secret",
+        "auth",
+        "cache",
+        "debounce",
+        "cooldown",
+        "budget",
+        "utf-8",
+        "spanish",
+        "english",
+        "español",
+        "inglés",
+        "ingles",
+        "concise",
+        "conciso",
+        "camelcase",
+        "snake_case",
+        "conventional commit",
+        "identidad",
+        "clean-room",
+    ];
+    CONCRETE_TERMS
+        .iter()
+        .any(|term| has_word_phrase(lower, term))
+}
+
+/// Filters raw voice-transcription filler and one-off turn directives in Spanish/English
+/// that do not express an enduring cross-session rule, preference, or constraint.
+pub fn is_ephemeral_conversational_clause(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+
+    const EPHEMERAL_PHRASES: &[&str] = &[
+        // Spanish turn requests / voice filler
+        "quiero que me ayudes",
+        "quiero que continúes",
+        "quiero que continues",
+        "quiero que hagas",
+        "quiero que armes",
+        "quiero que pases",
+        "quiero que tomes",
+        "quiero que comencemos",
+        "quiero que lo configures",
+        "quiero que lo combines",
+        "quiero que portes",
+        "quiero que vaya",
+        "quiero que pasemos",
+        "quiero que valides",
+        "vamos con lo recomendado",
+        "entonces, bueno",
+        "entonces bueno",
+        "eh, básicamente",
+        "eh básicamente",
+        "eh, basicamente",
+        "eh basicamente",
+        "por el momento sería eso",
+        "por el momento seria eso",
+        "y siempre se cargan",
+        "para que me entiendas el contexto",
+        "quiero que eso sea bastante fuerte",
+        "quiero que tengas como esas cosas",
+        "diría que son las opciones",
+        "diria que son las opciones",
+        "sí, confirmo",
+        "si, confirmo",
+        "sí confirmo",
+        "si confirmo",
+        "no necesitas pedirme permiso",
+        "no es que quiero que modifiques",
+        // English ephemeral turn requests
+        "i want you to help me",
+        "i want you to continue",
+        "let's go with",
+        "for now that's it",
+        "i just want you to check",
+    ];
+
+    if EPHEMERAL_PHRASES
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+    {
+        return true;
+    }
+
+    if trimmed.chars().count() < 24 && !has_concrete_technical_or_behavior_rule(&lower) {
+        return true;
+    }
+
+    false
+}
+
 fn classify_prompt_clause(clause: &str) -> Option<(&'static str, &'static str)> {
+    if is_prompt_echo_or_injected_context(clause) || is_ephemeral_conversational_clause(clause) {
+        return None;
+    }
     let lower = clause.to_lowercase();
 
     // Order matters: check dislike & constraint BEFORE preference so "no me gustó" never hits "me gustó"
@@ -849,7 +1049,10 @@ pub fn extract_reflection_candidates(
 ) -> Vec<ExtractedPromptSignal> {
     let mut out = Vec::new();
     for clause in split_prompt_clauses(user_prompt) {
-        if contains_sensitive_token(&clause) {
+        if contains_sensitive_token(&clause)
+            || is_prompt_echo_or_injected_context(&clause)
+            || is_ephemeral_conversational_clause(&clause)
+        {
             continue;
         }
         if let Some((cat, label)) = classify_prompt_clause(&clause) {
@@ -859,7 +1062,11 @@ pub fn extract_reflection_candidates(
 
     if out.is_empty() {
         let prompt_clean = clean_single_line(user_prompt, 400);
-        if !prompt_clean.is_empty() && !contains_sensitive_token(&prompt_clean) {
+        if !prompt_clean.is_empty()
+            && !contains_sensitive_token(&prompt_clean)
+            && !is_prompt_echo_or_injected_context(&prompt_clean)
+            && !is_ephemeral_conversational_clause(&prompt_clean)
+        {
             if let Some((cat, label)) = classify_prompt_clause(&prompt_clean) {
                 push_unique_extracted_signal(&mut out, cat, label, prompt_clean, "explicit");
             }
@@ -884,7 +1091,11 @@ pub fn extract_reflection_candidates(
             };
             if let Some((cat, label, rest)) = matched {
                 let c = clean_single_line(rest, 240);
-                if !c.is_empty() && !contains_sensitive_token(&c) {
+                if !c.is_empty()
+                    && !contains_sensitive_token(&c)
+                    && !is_prompt_echo_or_injected_context(&c)
+                    && !is_ephemeral_conversational_clause(&c)
+                {
                     push_unique_extracted_signal(&mut out, cat, label, c, "inferred");
                     break;
                 }
@@ -1515,33 +1726,71 @@ fn category_guardrail_priority(category: &str) -> u8 {
     }
 }
 
-/// Formats a bounded `## Learned Preferences & Guardrails` markdown section from active
-/// learned entries (plus confirmed workspace-level learnings for `workspace_ids`).
-pub fn render_learned_guardrails_section_at(
+fn entry_matches_workspace_filter(entry: &AgentLearningRecord, active_workspace_id: Option<&str>) -> bool {
+    let Some(ws) = active_workspace_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    entry
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none_or(|entry_ws| entry_ws == ws)
+}
+
+fn entry_matches_workspace_list(entry: &AgentLearningRecord, workspace_ids: &[String]) -> bool {
+    if workspace_ids.is_empty() {
+        return true;
+    }
+    entry
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none_or(|entry_ws| workspace_ids.iter().any(|b| b.trim() == entry_ws))
+}
+
+/// Loads active learned entries for `agent_id`, excluding prompt echoes, ephemeral filler,
+/// and entries stamped with a different `workspace_id` when `active_workspace_id` is `Some`.
+pub fn load_active_learned_entries_for_workspace_at(
     root: &Path,
     agent_id: &str,
-    workspace_ids: &[String],
-    char_budget: usize,
-) -> String {
-    if char_budget < 80 || validate_learning_scope_id(agent_id).is_err() {
-        return String::new();
+    active_workspace_id: Option<&str>,
+) -> Vec<AgentLearningRecord> {
+    if validate_learning_scope_id(agent_id).is_err() {
+        return Vec::new();
     }
-
+    let active_ws = active_workspace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let mut entries: Vec<AgentLearningRecord> = {
         let _guard = learning_lock().lock().unwrap_or_else(|e| e.into_inner());
         let mut items = load_learned_store_unlocked(root, agent_id)
             .map(|s| s.entries)
             .unwrap_or_default();
-        if agent_id != WORKSPACE_LEARNING_DIR && !workspace_ids.is_empty() {
-            items.extend(matching_workspace_queue_entries_unlocked(root, workspace_ids));
+        if agent_id != WORKSPACE_LEARNING_DIR {
+            if let Some(ws) = active_ws {
+                items.extend(matching_workspace_queue_entries_unlocked(
+                    root,
+                    &[ws.to_string()],
+                ));
+            }
         }
         items
     };
+    entries.retain(|e| {
+        e.status == "active"
+            && (e.source_kind != "odd" || e.pinned)
+            && !is_prompt_echo_or_injected_context(&e.text)
+            && !is_ephemeral_conversational_clause(&e.text)
+            && entry_matches_workspace_filter(e, active_ws)
+    });
+    sort_entries_for_display(&mut entries);
+    entries
+}
 
-    // ODD-derived entries stay pull-only inside `kite-ctx` ProjectMemoryStore unless explicitly
-    // pinned by the builder so prompts never get flooded with raw ODD quotes.
-    entries.retain(|e| e.status == "active" && (e.source_kind != "odd" || e.pinned));
-    if entries.is_empty() {
+fn format_guardrails_from_entries(mut entries: Vec<AgentLearningRecord>, char_budget: usize) -> String {
+    if char_budget < 80 || entries.is_empty() {
         return String::new();
     }
 
@@ -1587,6 +1836,67 @@ pub fn render_learned_guardrails_section_at(
     }
     out.push('\n');
     out
+}
+
+/// Formats a bounded `## Learned Preferences & Guardrails` markdown section scoped to
+/// `active_workspace_id` (including global `workspace_id == None` entries, excluding other workspaces).
+pub fn format_learned_guardrails_section_for_workspace_at(
+    root: &Path,
+    agent_id: &str,
+    active_workspace_id: Option<&str>,
+    max_chars: usize,
+) -> Option<String> {
+    let entries = load_active_learned_entries_for_workspace_at(root, agent_id, active_workspace_id);
+    let rendered = format_guardrails_from_entries(entries, max_chars);
+    if rendered.is_empty() {
+        None
+    } else {
+        Some(rendered)
+    }
+}
+
+/// Backwards-compatible guardrail formatter without workspace filtering.
+pub fn format_learned_guardrails_section_at(
+    root: &Path,
+    agent_id: &str,
+    max_chars: usize,
+) -> Option<String> {
+    format_learned_guardrails_section_for_workspace_at(root, agent_id, None, max_chars)
+}
+
+/// Formats a bounded `## Learned Preferences & Guardrails` markdown section from active
+/// learned entries (plus confirmed workspace-level learnings for `workspace_ids`).
+pub fn render_learned_guardrails_section_at(
+    root: &Path,
+    agent_id: &str,
+    workspace_ids: &[String],
+    char_budget: usize,
+) -> String {
+    if char_budget < 80 || validate_learning_scope_id(agent_id).is_err() {
+        return String::new();
+    }
+
+    let mut entries: Vec<AgentLearningRecord> = {
+        let _guard = learning_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut items = load_learned_store_unlocked(root, agent_id)
+            .map(|s| s.entries)
+            .unwrap_or_default();
+        if agent_id != WORKSPACE_LEARNING_DIR && !workspace_ids.is_empty() {
+            items.extend(matching_workspace_queue_entries_unlocked(root, workspace_ids));
+        }
+        items
+    };
+
+    // ODD-derived entries stay pull-only inside `kite-ctx` ProjectMemoryStore unless explicitly
+    // pinned by the builder so prompts never get flooded with raw ODD quotes.
+    entries.retain(|e| {
+        e.status == "active"
+            && (e.source_kind != "odd" || e.pinned)
+            && !is_prompt_echo_or_injected_context(&e.text)
+            && !is_ephemeral_conversational_clause(&e.text)
+            && entry_matches_workspace_list(e, workspace_ids)
+    });
+    format_guardrails_from_entries(entries, char_budget)
 }
 
 pub fn render_learned_guardrails_section_for_routine(
@@ -2059,6 +2369,104 @@ pub fn purge_legacy_odd_learnings_at(
     Ok(count)
 }
 
+/// Removes prompt-echo chains, ephemeral voice-filler entries, and cross-workspace leaks
+/// from `learned.json` and `MEMORY.md` / `memory.txt`, preserving valid operational notes and headers.
+pub fn purge_noisy_learnings_and_memory_at(
+    root: &Path,
+    agent_id: &str,
+    active_workspace_id: Option<&str>,
+) -> Result<NoisePurgeReport, AgentMindError> {
+    validate_learning_scope_id(agent_id)?;
+    let active_ws = active_workspace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let removed_learned = {
+        let _guard = learning_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = load_learned_store_unlocked(root, agent_id)?;
+        let before = store.entries.len();
+        store.entries.retain(|entry| {
+            !is_prompt_echo_or_injected_context(&entry.text)
+                && !is_ephemeral_conversational_clause(&entry.text)
+                && entry_matches_workspace_filter(entry, active_ws)
+        });
+        let removed = before.saturating_sub(store.entries.len());
+        if removed > 0 {
+            save_learned_store_unlocked(root, agent_id, &store)?;
+        }
+        removed
+    };
+
+    let mut removed_memory_lines = 0usize;
+    if agent_id != WORKSPACE_LEARNING_DIR {
+        let _ = sync_memory_files_at(root, agent_id);
+        let md_path = crate::agent_mind::home::memory_markdown_path(root, agent_id);
+        let txt_path = crate::agent_mind::memory::memory_path(root, agent_id, "memory")?;
+
+        let raw_opt = match read_regular(&md_path) {
+            Ok(Some(bytes)) => Some(String::from_utf8_lossy(&bytes).to_string()),
+            Ok(None) => match read_regular(&txt_path) {
+                Ok(Some(bytes)) => Some(String::from_utf8_lossy(&bytes).to_string()),
+                Ok(None) => None,
+                Err(_) => {
+                    return Err(AgentMindError::new(
+                        "agent_data_unreadable",
+                        "Agent memory.txt could not be read.",
+                    ));
+                }
+            },
+            Err(_) => {
+                return Err(AgentMindError::new(
+                    "agent_data_unreadable",
+                    "Agent MEMORY.md could not be read.",
+                ));
+            }
+        };
+
+        if let Some(raw) = raw_opt {
+            let mut kept_lines: Vec<String> = Vec::new();
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    kept_lines.push(line.to_string());
+                    continue;
+                }
+                let body = trimmed
+                    .strip_prefix("- ")
+                    .or_else(|| trimmed.strip_prefix("* "))
+                    .unwrap_or(trimmed)
+                    .trim();
+                let noisy = is_prompt_echo_or_injected_context(trimmed)
+                    || is_prompt_echo_or_injected_context(body)
+                    || is_ephemeral_conversational_clause(body)
+                    || crate::agent_mind::memory::is_routine_boilerplate_text(body);
+                if noisy {
+                    removed_memory_lines += 1;
+                } else {
+                    kept_lines.push(line.to_string());
+                }
+            }
+
+            if removed_memory_lines > 0 {
+                let mut cleaned = kept_lines.join("\n").trim().to_string();
+                if !cleaned.is_empty() {
+                    cleaned.push('\n');
+                }
+                atomic_write_bytes(root, &txt_path, cleaned.as_bytes())?;
+                atomic_write_bytes(root, &md_path, cleaned.as_bytes())?;
+                if crate::agent_mind::utils::is_uuid(agent_id) {
+                    let _ = sync_agent_instructions(root, agent_id);
+                }
+            }
+        }
+    }
+
+    Ok(NoisePurgeReport {
+        removed_learned,
+        removed_memory_lines,
+    })
+}
+
 #[cfg(test)]
 mod purge_tests {
     use super::*;
@@ -2151,6 +2559,190 @@ mod purge_tests {
 
         // Idempotent second call returns 0
         assert_eq!(purge_legacy_odd_learnings_at(&root, &aid, false).unwrap(), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod hygiene_tests {
+    use super::*;
+
+    fn make_record(
+        agent_id: &str,
+        id: &str,
+        text: &str,
+        workspace_id: Option<&str>,
+    ) -> AgentLearningRecord {
+        AgentLearningRecord {
+            id: id.to_string(),
+            agent_id: agent_id.to_string(),
+            text: text.to_string(),
+            summary: clean_single_line(text, 140),
+            category: "preference".to_string(),
+            source_kind: "prompt".to_string(),
+            source_ref: "thread:t1".to_string(),
+            workspace_id: workspace_id.map(str::to_string),
+            linked_thread_id: Some("t1".to_string()),
+            status: "active".to_string(),
+            confidence: "explicit".to_string(),
+            learned_at_unix_ms: 100,
+            last_seen_at_unix_ms: 100,
+            seen_count: 1,
+            pinned: false,
+        }
+    }
+
+    #[test]
+    fn filters_voice_filler_and_four_level_prompt_echo_chains_while_keeping_valid_rules() {
+        let noisy_clauses = [
+            "Quiero que me ayudes con esto",
+            "Quiero que continúes con lo recomendado",
+            "Quiero que hagas el refactor",
+            "Vamos con lo recomendado",
+            "Entonces, bueno, arrancamos",
+            "Eh, básicamente eso",
+            "Por el momento sería eso",
+            "y siempre se cargan.",
+            "quiero que hagas todo",
+            "I want you to help me debug this",
+            "Let's go with option A",
+            "For now that's it",
+            "- [Constraint · thread:t1] - [Preference · thread:t0] - [Dislike · thread:t-1] - [Decision · thread:t-2] old echo",
+            "Do NOT repeat these previously dismissed suggestions",
+            "[Agent Mind Update] synced",
+            "--- Agent Instructions ---",
+            "Existing Slices in This Focus: foo",
+        ];
+
+        for clause in noisy_clauses {
+            assert!(
+                extract_reflection_candidates(clause, "").is_empty(),
+                "expected noisy clause to be filtered: {clause}"
+            );
+        }
+
+        let valid_clauses = [
+            "Never push to main without approval",
+            "No quiero que se precarguen todas las conversaciones porque consume mucha memoria",
+            "Always use Conventional Commits",
+            "Prefer concise Spanish replies",
+            "No quiero clonar exacto, sino adaptar con nuestra identidad",
+        ];
+
+        for clause in valid_clauses {
+            let extracted = extract_reflection_candidates(clause, "");
+            assert!(
+                !extracted.is_empty(),
+                "expected valid enduring rule to pass: {clause}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_scoped_guardrails_isolate_other_workspaces() {
+        let root = std::env::temp_dir().join(format!("kite-ws-learn-{}", Uuid::new_v4()));
+        let aid = Uuid::new_v4().to_string();
+        fs::create_dir_all(root.join(&aid)).unwrap();
+
+        let store = LearnedStoreFile {
+            schema_version: 1,
+            entries: vec![
+                make_record(&aid, "global-1", "Always use Conventional Commits", None),
+                make_record(
+                    &aid,
+                    "ws-a-1",
+                    "Prefer Canto UI squircle tokens in this repo",
+                    Some("ws-a"),
+                ),
+                make_record(
+                    &aid,
+                    "ws-b-1",
+                    "Never touch legacy billing tables in ws-b",
+                    Some("ws-b"),
+                ),
+            ],
+            dismissed_keys: Vec::new(),
+            last_odd_sync_unix_ms: None,
+        };
+        save_learned_store_unlocked(&root, &aid, &store).unwrap();
+
+        let loaded_a = load_active_learned_entries_for_workspace_at(&root, &aid, Some("ws-a"));
+        assert_eq!(loaded_a.len(), 2);
+        assert!(loaded_a.iter().any(|e| e.id == "global-1"));
+        assert!(loaded_a.iter().any(|e| e.id == "ws-a-1"));
+        assert!(!loaded_a.iter().any(|e| e.id == "ws-b-1"));
+
+        let section_a =
+            format_learned_guardrails_section_for_workspace_at(&root, &aid, Some("ws-a"), 2000)
+                .expect("guardrails for ws-a");
+        assert!(section_a.contains("Conventional Commits"));
+        assert!(section_a.contains("squircle tokens"));
+        assert!(!section_a.contains("legacy billing tables"));
+
+        let section_all = format_learned_guardrails_section_at(&root, &aid, 2000).unwrap();
+        assert!(section_all.contains("legacy billing tables"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn purge_noisy_learnings_and_memory_removes_echoes_filler_and_foreign_workspace_entries() {
+        let root = std::env::temp_dir().join(format!("kite-purge-noise-{}", Uuid::new_v4()));
+        let aid = Uuid::new_v4().to_string();
+        fs::create_dir_all(root.join(&aid)).unwrap();
+
+        let store = LearnedStoreFile {
+            schema_version: 1,
+            entries: vec![
+                make_record(&aid, "keep-1", "Always use Conventional Commits", Some("ws-a")),
+                make_record(
+                    &aid,
+                    "noise-echo",
+                    "- [Constraint · thread:t1] - [Preference · thread:t0] nested echo",
+                    None,
+                ),
+                make_record(&aid, "noise-filler", "Quiero que me ayudes con esto", None),
+                make_record(
+                    &aid,
+                    "foreign-ws",
+                    "Prefer Python poetry in foreign repo",
+                    Some("ws-other"),
+                ),
+            ],
+            dismissed_keys: Vec::new(),
+            last_odd_sync_unix_ms: None,
+        };
+        save_learned_store_unlocked(&root, &aid, &store).unwrap();
+
+        let mem_content = [
+            "# Memory",
+            "- Always run scoped cargo tests before committing.",
+            "- [Preference · thread:t1] recursive echo line",
+            "- Quiero que continúes con lo recomendado",
+            "HEARTBEAT_OK",
+            "- Builder prefers Spanish chat replies and English technical artifacts.",
+        ]
+        .join("\n");
+        fs::write(root.join(&aid).join("MEMORY.md"), &mem_content).unwrap();
+        fs::write(root.join(&aid).join("memory.txt"), &mem_content).unwrap();
+
+        let report =
+            purge_noisy_learnings_and_memory_at(&root, &aid, Some("ws-a")).unwrap();
+        assert_eq!(report.removed_learned, 3);
+        assert_eq!(report.removed_memory_lines, 3);
+
+        let cleaned_store = load_learned_store_unlocked(&root, &aid).unwrap();
+        assert_eq!(cleaned_store.entries.len(), 1);
+        assert_eq!(cleaned_store.entries[0].id, "keep-1");
+
+        let cleaned_md = fs::read_to_string(root.join(&aid).join("MEMORY.md")).unwrap();
+        assert!(cleaned_md.contains("# Memory"));
+        assert!(cleaned_md.contains("Always run scoped cargo tests"));
+        assert!(cleaned_md.contains("Builder prefers Spanish chat replies"));
+        assert!(!cleaned_md.contains("recursive echo line"));
+        assert!(!cleaned_md.contains("Quiero que continúes"));
+        assert!(!cleaned_md.contains("HEARTBEAT_OK"));
 
         let _ = fs::remove_dir_all(&root);
     }

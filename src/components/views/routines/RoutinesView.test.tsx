@@ -1412,6 +1412,7 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
         lastConnectedAtUnixMs: 1000,
         lastError: null,
         hasToken: true,
+        allowAutomations: true,
         hostProfile: {
           os: 'linux',
           arch: 'x86_64',

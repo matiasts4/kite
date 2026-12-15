@@ -189,6 +189,10 @@ export const agentShellHubMessages = defineMessages({
     switcherRoutineRuns: 'Routine runs ({count})',
     switcherNewConversation: 'New conversation',
     renameChatAria: 'Rename {title}',
+    pinConversationAria: 'Pin {title}',
+    unpinConversationAria: 'Unpin {title}',
+    pinConversationTitle: 'Pin to agent sidebar',
+    unpinConversationTitle: 'Unpin from agent sidebar',
 
     // AgentsEnvironmentHub
     hubAvailabilityError: 'Could not refresh engine availability cleanly.',
@@ -649,6 +653,10 @@ export const agentShellHubMessages = defineMessages({
     switcherRoutineRuns: 'Corridas de rutinas ({count})',
     switcherNewConversation: 'Nueva conversación',
     renameChatAria: 'Renombrar {title}',
+    pinConversationAria: 'Fijar {title}',
+    unpinConversationAria: 'Desfijar {title}',
+    pinConversationTitle: 'Fijar en la barra del agente',
+    unpinConversationTitle: 'Desfijar de la barra del agente',
 
     // AgentsEnvironmentHub
     hubAvailabilityError: 'No se pudo actualizar la disponibilidad de motores correctamente.',

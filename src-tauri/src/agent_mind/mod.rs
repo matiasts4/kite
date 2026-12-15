@@ -1,3 +1,4 @@
+pub mod calibration;
 pub mod consolidation;
 pub mod home;
 pub mod intent_backlog;
@@ -15,6 +16,14 @@ pub mod utils;
 #[cfg(test)]
 mod tests;
 
+pub use calibration::{
+    agent_calibration_path, default_agent_calibration_for_template,
+    default_global_calibration_markdown, format_calibration_prompt_section_at,
+    global_calibration_path, read_agent_calibration_at, read_calibration_bundle_at,
+    read_global_calibration_at, save_agent_calibration, save_agent_calibration_at,
+    save_global_calibration, save_global_calibration_at, AgentCalibrationBundle,
+    CALIBRATION_FILENAME, CALIBRATION_LAYER_CHAR_BUDGET, CALIBRATION_PROMPT_MAX_CHARS,
+};
 pub use consolidation::{
     consolidate_agent_memory_at, load_consolidation_state_at, should_run_nightly_consolidation_at,
     ConsolidationState, MemoryConsolidationReport, NIGHTLY_CONSOLIDATION_INTERVAL_MS,

@@ -1000,11 +1000,149 @@ describe('Sidebar Phase 1 structural modes (right-edge resize, per-layout persis
     expect(toggleBtn).toHaveTextContent('2');
 
     fireEvent.click(toggleBtn);
-    const activeConv = screen.getByRole('button', { name: /Inspect workspace hooks/i });
+    const activeConv = screen.getByRole('button', { name: /^Inspect workspace hooks,/i });
     expect(activeConv).toHaveAttribute('aria-current', 'page');
 
-    const unreadConv = screen.getByRole('button', { name: /Routine: Daily summary/i });
+    const unreadConv = screen.getByRole('button', { name: /^Routine: Daily summary,/i });
     fireEvent.click(unreadConv);
     expect(onSelectAgentThread).toHaveBeenCalledWith('a-1', 't-agent-unread');
+  });
+
+  it('pins an agent conversation from SidebarAgentsBand and refreshes list_agent_rail_activity to retain it once read', async () => {
+    let isPinned = false;
+    let isUnread = true;
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_agent_availability') {
+        return { hasProbed: true, phase: 'ready', teammates: [{ engine: 'claude', installed: true }] };
+      }
+      if (cmd === 'set_chat_thread_pinned') {
+        isPinned = Boolean(args?.pinned);
+        return { id: args?.threadId, pinned: isPinned };
+      }
+      if (cmd === 'list_agent_rail_activity') {
+        const childRuns = isUnread || isPinned
+          ? [
+              {
+                id: 't-agent-keep',
+                threadId: 't-agent-keep',
+                title: 'Release Checklist',
+                status: isUnread ? 'unread' : 'pinned',
+                attention: isUnread ? 'unread' : 'pinned',
+                unread: isUnread,
+                pinned: isPinned,
+                provider: 'claude',
+              },
+            ]
+          : [];
+        return [
+          {
+            agentId: 'a-1',
+            runningCount: 0,
+            unreadCount: isUnread ? 1 : 0,
+            childRuns,
+          },
+        ];
+      }
+      return null;
+    });
+
+    render(
+      <Sidebar
+        {...makeProps()}
+        activeThreadSurface="agent"
+        selectedAgentThreadId={null}
+      />,
+    );
+
+    const toggleBtn = await screen.findByRole('button', {
+      name: 'Expand conversations for Architect',
+    });
+    fireEvent.click(toggleBtn);
+
+    const pinBtn = screen.getByRole('button', { name: 'Pin Release Checklist' });
+    await act(async () => {
+      fireEvent.click(pinBtn);
+    });
+
+    expect(mockInvokeCommand).toHaveBeenCalledWith('set_chat_thread_pinned', {
+      supportedSchemaVersion: 1,
+      threadId: 't-agent-keep',
+      pinned: true,
+    });
+
+    // Simulate reading the conversation -> unread becomes false, kite:threads-changed refreshes rail activity
+    isUnread = false;
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+      await new Promise((r) => setTimeout(r, 180));
+    });
+
+    expect(screen.getByText('Release Checklist')).toBeInTheDocument();
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
+  });
+
+  it('forwards totalConversationCount from list_agent_rail_activity and loads extra conversations only on Show more click', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_agent_availability') {
+        return { hasProbed: true, phase: 'ready', teammates: [{ engine: 'claude', installed: true }] };
+      }
+      if (cmd === 'list_agent_rail_activity') {
+        return [
+          {
+            agentId: 'a-1',
+            runningCount: 0,
+            unreadCount: 0,
+            totalConversationCount: 5,
+            childRuns: [
+              { id: 't-1', threadId: 't-1', title: 'Conv 1', status: 'idle', attention: 'idle', unread: false },
+              { id: 't-2', threadId: 't-2', title: 'Conv 2', status: 'idle', attention: 'idle', unread: false },
+              { id: 't-3', threadId: 't-3', title: 'Conv 3', status: 'idle', attention: 'idle', unread: false },
+            ],
+          },
+        ];
+      }
+      if (cmd === 'list_agent_chat_summaries') {
+        return {
+          summaries: [
+            { id: 't-4', title: 'Conv 4', status: 'idle', unread: false },
+            { id: 't-5', title: 'Conv 5', status: 'idle', unread: false },
+          ],
+          totalCount: 5,
+          hasMore: false,
+        };
+      }
+      return null;
+    });
+
+    render(
+      <Sidebar
+        {...makeProps()}
+        activeThreadSurface="agent"
+        selectedAgentThreadId={null}
+      />,
+    );
+
+    const toggleBtn = await screen.findByRole('button', {
+      name: 'Expand conversations for Architect',
+    });
+    expect(toggleBtn).toHaveTextContent('5');
+    expect(mockInvokeCommand).not.toHaveBeenCalledWith('list_agent_chat_summaries', expect.anything());
+
+    fireEvent.click(toggleBtn);
+    expect(screen.getByText('Conv 1')).toBeInTheDocument();
+    expect(mockInvokeCommand).not.toHaveBeenCalledWith('list_agent_chat_summaries', expect.anything());
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Show more (2)' }));
+    });
+
+    expect(mockInvokeCommand).toHaveBeenCalledWith('list_agent_chat_summaries', {
+      agentId: 'a-1',
+      offset: 0,
+      limit: 10,
+      excludeIds: ['t-1', 't-2', 't-3'],
+    });
+    expect(screen.getByText('Conv 4')).toBeInTheDocument();
+    expect(screen.getByText('Conv 5')).toBeInTheDocument();
   });
 });

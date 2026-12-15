@@ -297,7 +297,10 @@ pub fn is_wait_timeout_receipt(output: Option<&str>) -> bool {
             let has_thread_addr = receipt
                 .get("address")
                 .and_then(Value::as_str)
-                .is_some_and(|addr| addr.trim().starts_with("thread:"));
+                .is_some_and(|addr| {
+                    let trimmed = addr.trim();
+                    trimmed.starts_with("thread:") || trimmed.starts_with("remote:")
+                });
             if op_is_wait || has_thread_addr {
                 return true;
             }

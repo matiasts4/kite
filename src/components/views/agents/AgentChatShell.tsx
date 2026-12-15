@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   ArrowDown,
   ArrowUpRight,
@@ -11,7 +11,7 @@ import {
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { shift, springs, tweens } from '../../../motion/standard/tokens';
+import { shift, tweens } from '../../../motion/standard/tokens';
 import {
   PlusIcon,
   ArchiveIcon,
@@ -26,7 +26,7 @@ import { TurnActivityStatus } from '../chat/TurnActivityStatus';
 import { BackgroundTasksPill } from '../chat/BackgroundTasksPill';
 import { QueuedRunsControl, type QueuedRunRow } from '../chat/QueuedRunsControl';
 import { ChatComposer } from '../chat/ChatComposer';
-import { DraftHeroMotion, useEnteredFromDraft } from '../chat/DraftTransitionMotion';
+import { DraftHeroMotion, useDraftAndTurnTransition } from '../chat/DraftTransitionMotion';
 import { ConsultativeDraftCard } from '../chat/ConsultativeDraftCard';
 import { AgentReflectionCard } from '../chat/AgentReflectionCard';
 import { AgentOfferCard, parseAgentOfferBlocks } from './AgentOfferCard';
@@ -37,7 +37,7 @@ import {
   publishAgentLiveApproval,
   type AgentLiveApprovalDecisionDetail,
 } from './agentLiveApprovalBridge';
-import { buildComposerChangedFilesProps } from '../chat/pane/threadTurnHelpers';
+import { buildComposerChangedFilesProps, composeRewoundPrompt } from '../chat/pane/threadTurnHelpers';
 import { SessionLifecycleBar } from '../chat/SessionLifecycleBar';
 import { declarationFromCatalog } from '../chat/driverDeclaration';
 import {
@@ -52,16 +52,19 @@ import { useThreadFailureBanner } from '../chat/ThreadErrorBanner';
 import { AgentAvatar } from '../../AgentAvatar';
 import { translate, useMessages } from '../../../lib/i18n';
 import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import {
   invokeCommand,
   listWorkspaceBranches,
   switchWorkspaceBranch,
   createWorkspaceBranch,
   renameChatThread,
+  rewindThreadTranscript,
+  restoreThreadCheckpoint,
 } from '../../../lib/ipc';
 import { useVoiceSession, voiceSessionStore, type VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
 import { isDefaultDraftTitle, isEphemeralDraftId } from '../chat/ephemeralDraft';
-import { compactSendText } from '../chat/threadInteraction';
+import { compactSendText, fileRestoreAllowed } from '../chat/threadInteraction';
 import {
   buildVoiceSessionBoundaryItem,
   extractSeededThreadMessages,
@@ -186,6 +189,7 @@ export interface AgentChatSurfaceProps {
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onArchive: (id: string) => void;
+  onTogglePin?: (id: string, pinned: boolean) => void;
   onOpenArchived?: () => void;
   onReorder?: (draggedId: string, targetId: string, insertAfter: boolean) => void;
   onChangePrompt: (val: string) => void;
@@ -214,6 +218,7 @@ export interface AgentChatSurfaceProps {
     workspaceId?: string | null;
   }) => void;
   onApprovalDecision?(decision: ApprovalDecision, reqId: string): void;
+  onRewindThread?: (messageId: string) => Promise<void>;
 }
 
 interface AgentTranscriptMotionProps {
@@ -317,6 +322,9 @@ interface AgentChatTranscriptContentProps {
   dismissedReflectionNote: string | null;
   onDismissReflection: (note: string | null) => void;
   enterFor: (id: string) => boolean;
+  isFileRestoreAllowed: boolean;
+  onRewindTranscript: (messageId: string) => Promise<void>;
+  onRestoreFiles: (messageId: string) => Promise<void>;
   onEditUserMessage: (text: string) => void;
   dismissedOfferKeys: Set<string>;
   onDismissOffer: (offerKey: string) => void;
@@ -348,6 +356,9 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
   dismissedReflectionNote,
   onDismissReflection,
   enterFor,
+  isFileRestoreAllowed,
+  onRewindTranscript,
+  onRestoreFiles,
   onEditUserMessage,
   dismissedOfferKeys,
   onDismissOffer,
@@ -421,6 +432,11 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
                   subagentRuns={subagentRuns}
                   swarmState={swarmState}
                   enter={enterFor(row.item.id)}
+                  fileRestoreEnabled={isFileRestoreAllowed}
+                  onRewindTranscript={
+                    isWorkItemAnswerItem(row.item) ? undefined : onRewindTranscript
+                  }
+                  onRestoreFiles={isWorkItemAnswerItem(row.item) ? undefined : onRestoreFiles}
                   onEditUserMessage={isWorkItemAnswerItem(row.item) ? undefined : onEditUserMessage}
                 />
                 {row.item.kind === 'assistant' && !row.item.streaming && row.item.text
@@ -535,6 +551,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   onSelect,
   onRename,
   onArchive,
+  onTogglePin,
   onOpenArchived,
   onChangePrompt,
   onSend,
@@ -552,6 +569,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   onRemoveAttachment,
   onUpdateConfig,
   onApprovalDecision,
+  onRewindThread,
 }) => {
   const { t } = useMessages(agentShellHubMessages);
   const effectiveWsId = activeThread
@@ -827,15 +845,34 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     };
   }, [moreOpen]);
 
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const atLiveEdgeRef = useRef(true);
   const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+  const [hiddenFromId, setHiddenFromId] = useState<string | null>(null);
   const threadId = activeThread?.id ?? null;
 
   useEffect(() => {
     setAutoScrollPaused(false);
+    setHiddenFromId(null);
   }, [threadId]);
   const effectiveThreadId = activeThread?.id || 'draft';
-  const activeItems = Array.isArray(activeThread?.items) ? activeThread.items : [];
+  const rawActiveItems = Array.isArray(activeThread?.items) ? activeThread.items : [];
+  useEffect(() => {
+    if (!hiddenFromId) return;
+    const stillPresent = rawActiveItems.some(
+      (item) => item.id === hiddenFromId && item.kind === 'user'
+    );
+    if (!stillPresent) {
+      setHiddenFromId(null);
+    }
+  }, [rawActiveItems, hiddenFromId]);
+  const activeItems = React.useMemo(() => {
+    if (!hiddenFromId) return rawActiveItems;
+    const index = rawActiveItems.findIndex(
+      (item) => item.id === hiddenFromId && item.kind === 'user'
+    );
+    return index < 0 ? rawActiveItems : rawActiveItems.slice(0, index);
+  }, [rawActiveItems, hiddenFromId]);
   const voice = useVoiceSession();
   const [voiceTurns, setVoiceTurns] = useState<VoiceTurnRecord[]>(() =>
     voice.getThreadVoiceTurns(effectiveThreadId)
@@ -1198,7 +1235,6 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     latestThreadReceipt,
   ]);
   const effectiveIsDraft = isDraft && timelineItems.length === 0 && voiceTurns.length === 0 && !liveVoiceTurn;
-  const enteredFromDraft = useEnteredFromDraft(effectiveIsDraft);
   const [detectedInspectorVisible, setDetectedInspectorVisible] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const widthOk = window.innerWidth >= 1120;
@@ -1403,6 +1439,22 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
       onPauseChange: setAutoScrollPaused,
     },
   );
+  const composerRegionRef = useRef<HTMLDivElement>(null);
+  const userItemIds = useMemo(
+    () =>
+      timelineItems
+        .filter((item) => item.kind === 'user' && !item.internalDispatch)
+        .map((item) => item.id),
+    [timelineItems],
+  );
+  const { enteredFromDraft, capturePreSendGeometry } = useDraftAndTurnTransition({
+    threadId: effectiveThreadId,
+    isDraft: effectiveIsDraft,
+    userItemIds,
+    reducedMotion,
+    transcriptRef,
+    composerRegionRef,
+  });
   const handleShowEarlier = useCallback(() => {
     pauseLiveEdge();
     const el = transcriptRef.current;
@@ -1421,14 +1473,52 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   }, [pauseLiveEdge]);
   const onChangePromptRef = useRef(onChangePrompt);
   onChangePromptRef.current = onChangePrompt;
+  const promptRef = useRef(prompt);
+  promptRef.current = prompt;
+
+  const rewindFromMessage = useCallback(
+    async (messageId: string) => {
+      if (!activeThread?.id || isEphemeralDraftId(activeThread.id)) return;
+      if (onRewindThread) {
+        await onRewindThread(messageId);
+      } else {
+        const result = await rewindThreadTranscript(activeThread.id, messageId);
+        if (result?.error) throw new Error(result.error);
+      }
+      setHiddenFromId(messageId);
+    },
+    [activeThread?.id, onRewindThread]
+  );
+
+  const handleRestoreFiles = useCallback(
+    async (messageId: string) => {
+      if (!activeThread?.id || isEphemeralDraftId(activeThread.id)) return;
+      const result = await restoreThreadCheckpoint(activeThread.id);
+      if (!result?.restored || result.error) {
+        throw new Error(
+          result?.error || translate(chatComposerToolsMessages, 'fileRestoreDidNotRun')
+        );
+      }
+      await rewindFromMessage(messageId);
+    },
+    [activeThread?.id, rewindFromMessage]
+  );
+
+  const isFileRestoreAllowed = fileRestoreAllowed(
+    Boolean(activeThread?.providerCanRewind),
+    Boolean(activeThread?.isolatedCheckout)
+  );
 
   const handleEditUserMessage = useCallback(
     (text: string) => {
-      onChangePromptRef.current(text);
-      const el = document.querySelector('.chat-composer textarea') as HTMLTextAreaElement | null;
+      const nextPrompt = composeRewoundPrompt(promptRef.current, text);
+      onChangePromptRef.current(nextPrompt);
+      const el =
+        (surfaceRef.current?.querySelector('textarea') as HTMLTextAreaElement | null) ??
+        (document.querySelector('.chat-composer textarea') as HTMLTextAreaElement | null);
       if (el) {
         el.focus();
-        el.setSelectionRange(text.length, text.length);
+        el.setSelectionRange(nextPrompt.length, nextPrompt.length);
       }
     },
     [],
@@ -1437,7 +1527,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   const isHeaderWorking = Boolean(running || (unifiedHeader && unifiedHeader.currentRunningCount > 0));
 
   return (
-    <div className="_surface_85ff1_11 agent-chat-surface">
+    <div ref={surfaceRef} className="_surface_85ff1_11 agent-chat-surface">
       {/* Unified 44px Header + Option A Chat Switcher */}
       <header className="agent-pane__header agent-pane__header--unified">
         <div className="agent-chat-header__left">
@@ -1445,7 +1535,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             id={agentId}
             name={agentName}
             avatar={agentAvatar}
-            size={unifiedHeader ? 26 : 24}
+            size={32}
             state={isHeaderWorking ? 'running' : 'idle'}
             variant="avatar"
             label={agentName}
@@ -1469,6 +1559,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             onNew={onNew}
             onRename={onRename}
             onArchive={onArchive}
+            onTogglePin={onTogglePin}
             onOpenArchived={() => {
               if (onOpenArchived) onOpenArchived();
               else setArchivedModalOpen(true);
@@ -1505,6 +1596,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 threadRunning={running}
                 threadItems={timelineItems}
                 onSubmitThreadPrompt={async (nextPrompt) => {
+                  capturePreSendGeometry();
                   if (activeThread?.id) {
                     try {
                       await invokeCommand('start_agent_chat_turn', {
@@ -1750,6 +1842,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             inspectorVisible={effectiveInspectorVisible}
             onStartPrompt={(promptText) => {
               if (!promptText.trim()) return;
+              capturePreSendGeometry();
               if (isDraft && !activeThread && onSendInitial) {
                 onSendInitial(promptText);
               } else {
@@ -1791,6 +1884,9 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                     dismissedReflectionNote={dismissedReflectionNote}
                     onDismissReflection={(note) => setDismissedReflectionNote(note)}
                     enterFor={enterFor}
+                    isFileRestoreAllowed={isFileRestoreAllowed}
+                    onRewindTranscript={rewindFromMessage}
+                    onRestoreFiles={handleRestoreFiles}
                     onEditUserMessage={handleEditUserMessage}
                     dismissedOfferKeys={dismissedOfferKeys}
                     onDismissOffer={handleDismissOffer}
@@ -1876,10 +1972,8 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             ) : null}
           </AnimatePresence>
 
-          <motion.div
-            layout={reducedMotion ? false : 'position'}
-            layoutDependency={effectiveIsDraft}
-            transition={reducedMotion ? tweens.instant : springs.selection}
+          <div
+            ref={composerRegionRef}
             className="chat-thread-layout__composer"
             data-testid="thread-composer-region"
           >
@@ -1985,7 +2079,14 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               onChangePrompt={onChangePrompt}
               onHeightChange={syncLiveEdge}
               onQueue={activeThread ? handleQueueFromComposer : undefined}
-              onSteer={activeThread ? onSteerPrompt : undefined}
+              onSteer={
+                activeThread && onSteerPrompt
+                  ? (text, atts) => {
+                      capturePreSendGeometry();
+                      return onSteerPrompt(text, atts);
+                    }
+                  : undefined
+              }
               editingQueuedId={editingQueuedId}
               onCancelQueueEdit={handleCancelQueueEdit}
               onEditLastQueued={
@@ -2000,6 +2101,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                   queuedRuns.length > 0)
               }
               onSend={() => {
+                capturePreSendGeometry();
                 if (isDraft && !activeThread && onSendInitial) {
                   onSendInitial(prompt);
                 } else {
@@ -2019,10 +2121,14 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 if (!activeThread) return;
                 const text = compactSendText(effectiveProvider);
                 if (!text) return;
+                capturePreSendGeometry();
                 onSend(text);
               }}
               onStop={onStop}
-              onSendVoiceTurn={handleSendVoiceTurn}
+              onSendVoiceTurn={(text) => {
+                capturePreSendGeometry();
+                return handleSendVoiceTurn(text);
+              }}
               onStartVoiceMode={() => void startVoiceMode()}
               onPickAttachments={onPickAttachments}
               onStageFiles={onStageFiles}
@@ -2042,7 +2148,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               onJumpToApproval={scrollToBottom}
               onApprovalDecision={onApprovalDecision}
             />
-          </motion.div>
+          </div>
 
           <div aria-hidden="true" className="chat-thread-layout__tail" />
         </div>

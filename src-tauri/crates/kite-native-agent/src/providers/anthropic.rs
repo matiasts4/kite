@@ -61,8 +61,9 @@ pub fn build_anthropic_payload(req: &NativeTurnRequest) -> Value {
         system_parts.push(sys.to_string());
     }
 
+    let dropped_reasoning = super::dropped_reasoning_indices(&req.messages, &req.steering);
     let mut messages: Vec<Value> = Vec::new();
-    for msg in &req.messages {
+    for (idx, msg) in req.messages.iter().enumerate() {
         match msg.role {
             NativeRole::System => {
                 let s = msg.content.trim();
@@ -77,13 +78,20 @@ pub fn build_anthropic_payload(req: &NativeTurnRequest) -> Value {
                 );
             }
             NativeRole::Assistant => {
-                if msg.tool_calls.is_empty() {
+                let kept_reasoning = msg
+                    .reasoning
+                    .as_deref()
+                    .filter(|r| !r.is_empty() && !dropped_reasoning.contains(&idx));
+                if msg.tool_calls.is_empty() && kept_reasoning.is_none() {
                     messages.push(json!({
                         "role": "assistant",
                         "content": msg.content
                     }));
                 } else {
                     let mut blocks: Vec<Value> = Vec::new();
+                    if let Some(thinking) = kept_reasoning {
+                        blocks.push(json!({ "type": "thinking", "thinking": thinking }));
+                    }
                     if !msg.content.is_empty() {
                         blocks.push(json!({ "type": "text", "text": msg.content }));
                     }
@@ -116,6 +124,51 @@ pub fn build_anthropic_payload(req: &NativeTurnRequest) -> Value {
         }
     }
 
+    // Rolling history cache breakpoint on the last eligible non-empty, non-thinking
+    // content block of the conversation tail (never attaching to empty text or thinking blocks).
+    'breakpoint: for msg in messages.iter_mut().rev() {
+        if let Some(s) = msg
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        {
+            if !s.is_empty() {
+                msg["content"] = json!([
+                    {
+                        "type": "text",
+                        "text": s,
+                        "cache_control": { "type": "ephemeral" }
+                    }
+                ]);
+                break 'breakpoint;
+            }
+        } else if let Some(arr) = msg.get_mut("content").and_then(Value::as_array_mut) {
+            for block in arr.iter_mut().rev() {
+                let Some(obj) = block.as_object_mut() else {
+                    continue;
+                };
+                let btype = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                if btype == "thinking" || btype == "redacted_thinking" {
+                    continue;
+                }
+                if btype == "text"
+                    && obj
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::is_empty)
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+                obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+                break 'breakpoint;
+            }
+        }
+    }
+
+    let (effective_system, effective_effort) =
+        super::resolve_system_and_effort(req, &system_parts.join("\n\n"));
+
     let mut payload = json!({
         "model": req.endpoint.model,
         "max_tokens": req.max_tokens.unwrap_or(8192),
@@ -123,14 +176,18 @@ pub fn build_anthropic_payload(req: &NativeTurnRequest) -> Value {
         "messages": messages,
     });
 
-    if !system_parts.is_empty() {
+    if !effective_system.is_empty() {
         payload["system"] = json!([
             {
                 "type": "text",
-                "text": system_parts.join("\n\n"),
+                "text": effective_system,
                 "cache_control": { "type": "ephemeral" }
             }
         ]);
+    }
+
+    if let Some(effort) = effective_effort {
+        payload["output_config"] = json!({ "effort": effort });
     }
 
     if !req.tools.is_empty() {
@@ -439,6 +496,7 @@ mod tests {
                     content: "Read foo.rs".to_string(),
                     tool_call_id: None,
                     tool_calls: vec![],
+                    reasoning: None,
                 },
                 NativeMessage {
                     role: NativeRole::Assistant,
@@ -449,12 +507,14 @@ mod tests {
                         name: "read_file".to_string(),
                         arguments: r#"{"path":"foo.rs"}"#.to_string(),
                     }],
+                    reasoning: None,
                 },
                 NativeMessage {
                     role: NativeRole::Tool,
                     content: "fn main() {}".to_string(),
                     tool_call_id: Some("toolu_1".to_string()),
                     tool_calls: vec![],
+                    reasoning: None,
                 },
             ],
             tools: vec![
@@ -470,6 +530,7 @@ mod tests {
                 },
             ],
             max_tokens: Some(4096),
+            steering: Default::default(),
         };
 
         let payload = build_anthropic_payload(&req);
@@ -487,6 +548,10 @@ mod tests {
         assert_eq!(
             payload.pointer("/messages/2/content/0/type"),
             Some(&json!("tool_result"))
+        );
+        assert_eq!(
+            payload.pointer("/messages/2/content/0/cache_control/type"),
+            Some(&json!("ephemeral"))
         );
     }
 
@@ -603,9 +668,11 @@ mod tests {
                     content: "Inspect lib.rs".to_string(),
                     tool_call_id: None,
                     tool_calls: vec![],
+                    reasoning: None,
                 }],
                 tools: vec![],
                 max_tokens: None,
+                steering: Default::default(),
             };
 
             let mut chunks = Vec::new();
@@ -640,5 +707,245 @@ mod tests {
                 ]
             );
         });
+    }
+
+    #[test]
+    fn anthropic_rolling_history_breakpoint_wraps_string_last_message() {
+        let ep = resolve_fast_lane_endpoint(
+            "anthropic",
+            "claude-sonnet-4-20250514",
+            Some("sk-ant-api03-test"),
+            None,
+            "api_key",
+            None,
+        )
+        .unwrap();
+
+        let req = NativeTurnRequest {
+            endpoint: ep,
+            system_prompt: Some("Base system.".to_string()),
+            messages: vec![
+                NativeMessage {
+                    role: NativeRole::User,
+                    content: "Hi".to_string(),
+                    tool_call_id: None,
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+                NativeMessage {
+                    role: NativeRole::Assistant,
+                    content: "Final string reply".to_string(),
+                    tool_call_id: None,
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+            ],
+            tools: vec![],
+            max_tokens: None,
+            steering: Default::default(),
+        };
+
+        let payload = build_anthropic_payload(&req);
+        assert_eq!(
+            payload.pointer("/messages/1/content/0/type"),
+            Some(&json!("text"))
+        );
+        assert_eq!(
+            payload.pointer("/messages/1/content/0/text"),
+            Some(&json!("Final string reply"))
+        );
+        assert_eq!(
+            payload.pointer("/messages/1/content/0/cache_control/type"),
+            Some(&json!("ephemeral"))
+        );
+        assert!(payload.pointer("/messages/0/content/0/cache_control").is_none());
+    }
+
+    #[test]
+    fn anthropic_output_steering_appends_tail_directive_and_clamps_effort_only_when_present() {
+        use super::super::super::types::NativeSteeringOptions;
+
+        let ep = resolve_fast_lane_endpoint(
+            "anthropic",
+            "claude-sonnet-4-20250514",
+            Some("sk-ant-api03-test"),
+            None,
+            "api_key",
+            None,
+        )
+        .unwrap();
+
+        // 1. MechanicalContinuation with explicit effort="high" -> clamped to "low"
+        let req_with_effort = NativeTurnRequest {
+            endpoint: ep.clone(),
+            system_prompt: Some("Base system.".to_string()),
+            messages: vec![
+                NativeMessage {
+                    role: NativeRole::User,
+                    content: "Check status".to_string(),
+                    tool_call_id: None,
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+                NativeMessage {
+                    role: NativeRole::Assistant,
+                    content: String::new(),
+                    tool_call_id: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "c1".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: "{}".to_string(),
+                    }],
+                    reasoning: None,
+                },
+                NativeMessage {
+                    role: NativeRole::Tool,
+                    content: "ok".to_string(),
+                    tool_call_id: Some("c1".to_string()),
+                    tool_calls: vec![],
+                    reasoning: None,
+                },
+            ],
+            tools: vec![],
+            max_tokens: None,
+            steering: NativeSteeringOptions {
+                enabled: true,
+                verbosity_level: 2,
+                effort_routing: true,
+                effort: Some("high".to_string()),
+                reasoning_drop: true,
+                strict_echo: false,
+            },
+        };
+        let payload = build_anthropic_payload(&req_with_effort);
+        let sys_text = payload
+            .pointer("/system/0/text")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(sys_text.starts_with("Base system."));
+        assert!(sys_text.contains("<kite_output_steering>"));
+        assert_eq!(payload.pointer("/output_config/effort"), Some(&json!("low")));
+
+        // 2. Absent effort -> never injects output_config
+        let mut req_no_effort = req_with_effort;
+        req_no_effort.steering.effort = None;
+        let payload_no_effort = build_anthropic_payload(&req_no_effort);
+        assert!(payload_no_effort.get("output_config").is_none());
+    }
+
+    #[test]
+    fn anthropic_drops_closed_round_reasoning_but_preserves_inflight_and_strict_echo() {
+        use super::super::super::types::NativeSteeringOptions;
+
+        let ep = resolve_fast_lane_endpoint(
+            "anthropic",
+            "claude-sonnet-4-20250514",
+            Some("sk-ant-api03-test"),
+            None,
+            "api_key",
+            None,
+        )
+        .unwrap();
+
+        let long_reasoning = "r".repeat(2500);
+        let inflight_reasoning = "i".repeat(2500);
+        let messages = vec![
+            NativeMessage {
+                role: NativeRole::User,
+                content: "Start".to_string(),
+                tool_call_id: None,
+                tool_calls: vec![],
+                reasoning: None,
+            },
+            NativeMessage {
+                role: NativeRole::Assistant,
+                content: String::new(),
+                tool_call_id: None,
+                tool_calls: vec![NativeToolCall {
+                    id: "c1".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: "{}".to_string(),
+                }],
+                reasoning: Some(long_reasoning),
+            },
+            NativeMessage {
+                role: NativeRole::Tool,
+                content: "file_a".to_string(),
+                tool_call_id: Some("c1".to_string()),
+                tool_calls: vec![],
+                reasoning: None,
+            },
+            NativeMessage {
+                role: NativeRole::Assistant,
+                content: String::new(),
+                tool_call_id: None,
+                tool_calls: vec![NativeToolCall {
+                    id: "c2".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: "{}".to_string(),
+                }],
+                reasoning: Some(inflight_reasoning),
+            },
+            NativeMessage {
+                role: NativeRole::Tool,
+                content: "file_b".to_string(),
+                tool_call_id: Some("c2".to_string()),
+                tool_calls: vec![],
+                reasoning: None,
+            },
+        ];
+
+        let req = NativeTurnRequest {
+            endpoint: ep.clone(),
+            system_prompt: None,
+            messages: messages.clone(),
+            tools: vec![],
+            max_tokens: None,
+            steering: NativeSteeringOptions {
+                enabled: false,
+                verbosity_level: 0,
+                effort_routing: false,
+                effort: None,
+                reasoning_drop: true,
+                strict_echo: false,
+            },
+        };
+        let payload = build_anthropic_payload(&req);
+        // Closed round (index 1) had its thinking block dropped -> only tool_use remains
+        assert_eq!(
+            payload.pointer("/messages/1/content/0/type"),
+            Some(&json!("tool_use"))
+        );
+        // In-flight round (index 3) still keeps its thinking block
+        assert_eq!(
+            payload.pointer("/messages/3/content/0/type"),
+            Some(&json!("thinking"))
+        );
+
+        // With strict_echo = true, closed round reasoning is preserved
+        let req_strict = NativeTurnRequest {
+            endpoint: ep,
+            system_prompt: None,
+            messages,
+            tools: vec![],
+            max_tokens: None,
+            steering: NativeSteeringOptions {
+                enabled: false,
+                verbosity_level: 0,
+                effort_routing: false,
+                effort: None,
+                reasoning_drop: true,
+                strict_echo: true,
+            },
+        };
+        let payload_strict = build_anthropic_payload(&req_strict);
+        assert_eq!(
+            payload.pointer("/messages/1/content/0/type"),
+            Some(&json!("tool_use"))
+        );
+        assert_eq!(
+            payload_strict.pointer("/messages/1/content/0/type"),
+            Some(&json!("thinking"))
+        );
     }
 }

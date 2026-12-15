@@ -1668,6 +1668,67 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 .ok_or_else(|| agent_bad_args("`agent thread unwatch` requires a target."))?;
             Ok(AgentCommand::ThreadUnwatch { target })
         }
+        ("thread", "workspaces") => {
+            while let Some(next) = items.next() {
+                let (flag, _) = parse_run::split_flag(next);
+                match flag {
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent thread workspaces`."
+                        )));
+                    }
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent thread workspaces`."
+                        )));
+                    }
+                }
+            }
+            Ok(AgentCommand::ThreadWorkspaces)
+        }
+        ("thread", "set-workspace") | ("thread", "set_workspace") => {
+            let mut thread_id = None;
+            let mut workspace_id = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--thread-id" | "--thread" | "--id" => {
+                        thread_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--workspace-id" | "--workspace" | "--path" => {
+                        workspace_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent thread set-workspace`."
+                        )));
+                    }
+                    other if workspace_id.is_none() => workspace_id = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent thread set-workspace`."
+                        )));
+                    }
+                }
+            }
+            let workspace_id = workspace_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    agent_bad_args(
+                        "`agent thread set-workspace` requires `--workspace-id <id|name|path|none>`.",
+                    )
+                })?;
+            let thread_id = thread_id
+                .map(|s| s.trim().strip_prefix("thread:").unwrap_or(s.trim()).to_string())
+                .filter(|s| !s.is_empty());
+            Ok(AgentCommand::ThreadSetWorkspace {
+                thread_id,
+                workspace_id,
+            })
+        }
         ("memory", "read") => {
             let mut target = "agent".to_string();
             let mut target_explicit = false;
@@ -4909,6 +4970,46 @@ mod swarm_parse_tests {
                 node_id: Some("node-vps-1".to_string()),
             }
         );
+    }
+
+    #[test]
+    fn parses_thread_workspaces_and_set_workspace_subcommands() {
+        use super::{is_agent_argv, parse_agent_args, AgentCommand};
+        let owned = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let ws_argv = owned(&["kite", "agent", "thread", "workspaces"]);
+        assert!(is_agent_argv(&ws_argv));
+        assert_eq!(parse_agent_args(&ws_argv).unwrap(), AgentCommand::ThreadWorkspaces);
+
+        let set_argv = owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "thread",
+            "set-workspace",
+            "--thread-id",
+            "thread:th-42",
+            "--workspace-id",
+            "kite",
+        ]);
+        assert_eq!(
+            parse_agent_args(&set_argv).unwrap(),
+            AgentCommand::ThreadSetWorkspace {
+                thread_id: Some("th-42".to_string()),
+                workspace_id: "kite".to_string(),
+            }
+        );
+
+        let set_self = owned(&["kite", "agent", "thread", "set_workspace", "C:/repos/kite-mobile"]);
+        assert_eq!(
+            parse_agent_args(&set_self).unwrap(),
+            AgentCommand::ThreadSetWorkspace {
+                thread_id: None,
+                workspace_id: "C:/repos/kite-mobile".to_string(),
+            }
+        );
+
+        assert!(parse_agent_args(&owned(&["kite", "agent", "thread", "set-workspace"])).is_err());
     }
 }
 

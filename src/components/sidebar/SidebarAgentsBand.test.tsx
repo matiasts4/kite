@@ -165,8 +165,8 @@ describe('SidebarAgentsBand', () => {
     expect(screen.getByText('Security Reviewer')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Security Reviewer/i })).toHaveAttribute('aria-current', 'page');
     const avatarSvg = document.querySelector('.sidebar-agent-row__select svg');
-    expect(avatarSvg).toHaveAttribute('width', '26');
-    expect(avatarSvg).toHaveAttribute('height', '26');
+    expect(avatarSvg).toHaveAttribute('width', '34');
+    expect(avatarSvg).toHaveAttribute('height', '34');
   });
 
   it('routes agent selection, new agent creation, and needs-you shortcut without rendering Group Rooms in the upper Agents band', () => {
@@ -628,14 +628,14 @@ describe('SidebarAgentsBand', () => {
     expect(screen.getByText('Check release tags')).toBeInTheDocument();
     expect(screen.queryByText('Routine: Nightly summary')).toBeNull();
 
-    const activeRow = screen.getByRole('button', { name: /Audit API schema/i });
+    const activeRow = screen.getByRole('button', { name: /^Audit API schema,/i });
     expect(activeRow).toHaveAttribute('aria-current', 'page');
 
     fireEvent.click(screen.getByRole('button', { name: '+2 more' }));
     expect(screen.getByText('Routine: Nightly summary')).toBeInTheDocument();
     expect(screen.getByText('Draft notes reply')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Routine: Nightly summary/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Routine: Nightly summary,/i }));
     expect(onSelectAgentThread).toHaveBeenCalledWith('a-1', 'thr-4');
 
     fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
@@ -643,5 +643,323 @@ describe('SidebarAgentsBand', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Collapse conversations for Ship Guard' }));
     expect(screen.queryByText('Approve deploy key')).toBeNull();
+  });
+
+  it('pins and unpins agent conversations inline without selecting the thread, displays pinned read conversations calmly, and switches pin labels en/es', async () => {
+    const isTauriSpy = vi.spyOn(ipc, 'isTauriEnvironment').mockReturnValue(true);
+    const invokeSpy = vi.spyOn(ipc, 'invokeCommand').mockResolvedValue(null);
+    const onSelectAgentThread = vi.fn();
+    const threadsChangedSpy = vi.fn();
+    window.addEventListener('kite:threads-changed', threadsChangedSpy);
+
+    try {
+      render(
+        <SidebarAgentsBand
+          agents={[makeAgent({ id: 'a-1', name: 'Ship Guard', pinned: true })]}
+          selectedAgentId="a-1"
+          selectedAgentThreadId={null}
+          isAgentSurfaceActive={true}
+          onSelectAgent={vi.fn()}
+          onSelectAgentThread={onSelectAgentThread}
+          onNewAgent={vi.fn()}
+          agentActivity={{
+            'a-1': {
+              runningCount: 1,
+              unreadCount: 1,
+              childRuns: [
+                {
+                  id: 'thr-run',
+                  threadId: 'thr-run',
+                  title: 'Live Build Check',
+                  status: 'running',
+                  attention: 'running',
+                  pinned: false,
+                },
+                {
+                  id: 'thr-pinned-read',
+                  threadId: 'thr-pinned-read',
+                  title: 'Architecture Spec',
+                  status: 'pinned',
+                  attention: 'pinned',
+                  pinned: true,
+                  unread: false,
+                },
+                {
+                  id: 'thr-unread',
+                  threadId: 'thr-unread',
+                  title: 'Nightly Digest',
+                  status: 'unread',
+                  attention: 'unread',
+                  pinned: false,
+                  unread: true,
+                },
+              ],
+            },
+          }}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand conversations for Ship Guard' }));
+
+      // Settled pinned conversation shows calm "Pinned" status and filled pin toggle
+      expect(screen.getByText('Architecture Spec')).toBeInTheDocument();
+      expect(screen.getByText('Pinned')).toBeInTheDocument();
+
+      const pinBuildBtn = screen.getByRole('button', { name: 'Pin Live Build Check' });
+      expect(pinBuildBtn).toHaveAttribute('aria-pressed', 'false');
+
+      const unpinSpecBtn = screen.getByRole('button', { name: 'Unpin Architecture Spec' });
+      expect(unpinSpecBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(unpinSpecBtn).toHaveAttribute('data-pinned', 'true');
+
+      // Pinning a running conversation must NOT trigger navigation
+      await act(async () => {
+        fireEvent.click(pinBuildBtn);
+      });
+      expect(onSelectAgentThread).not.toHaveBeenCalled();
+      expect(invokeSpy).toHaveBeenCalledWith('set_chat_thread_pinned', {
+        supportedSchemaVersion: 1,
+        threadId: 'thr-run',
+        pinned: true,
+      });
+      expect(threadsChangedSpy).toHaveBeenCalled();
+
+      // Optimistic toggle updates aria-pressed & aria-label immediately
+      const unpinBuildBtn = screen.getByRole('button', { name: 'Unpin Live Build Check' });
+      expect(unpinBuildBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(unpinBuildBtn).toHaveAttribute('data-pinned', 'true');
+
+      // Live i18n switch en -> es
+      act(() => {
+        setAppLocale('es');
+      });
+      expect(screen.getByText('Fijada')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Desfijar Architecture Spec' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Fijar Nightly Digest' })).toBeInTheDocument();
+
+      // Unpinning Architecture Spec invokes set_chat_thread_pinned(..., false)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Desfijar Architecture Spec' }));
+      });
+      expect(invokeSpy).toHaveBeenCalledWith('set_chat_thread_pinned', {
+        supportedSchemaVersion: 1,
+        threadId: 'thr-pinned-read',
+        pinned: false,
+      });
+    } finally {
+      window.removeEventListener('kite:threads-changed', threadsChangedSpy);
+      isTauriSpy.mockRestore();
+    }
+  });
+
+  it('shows settled idle conversations with totalConversationCount, zero preload IPC on mount/expand, and lazy pagination on Show more', async () => {
+    const isTauriSpy = vi.spyOn(ipc, 'isTauriEnvironment').mockReturnValue(true);
+    const invokeSpy = vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_chat_summaries') {
+        return {
+          summaries: [
+            // Duplicate of top-3 id should be deduplicated
+            {
+              id: 'thr-3',
+              title: 'Settled Chat 3',
+              status: 'idle',
+              unread: false,
+              isPinned: false,
+              provider: 'claude',
+            },
+            {
+              id: 'thr-4',
+              title: 'Older Chat 4',
+              status: 'idle',
+              unread: false,
+              isPinned: false,
+              provider: 'claude',
+              updatedAtUnixMs: Date.now() - 3600_000,
+            },
+            {
+              id: 'thr-5',
+              title: 'Older Chat 5',
+              status: 'error',
+              unread: false,
+              isPinned: false,
+              provider: 'claude',
+            },
+          ],
+          totalCount: 5,
+          hasMore: false,
+        };
+      }
+      return null;
+    });
+    const onSelectAgentThread = vi.fn();
+
+    try {
+      const { container } = render(
+        <SidebarAgentsBand
+          agents={[makeAgent({ id: 'a-1', name: 'Ship Guard', pinned: false })]}
+          selectedAgentId={null}
+          selectedAgentThreadId={null}
+          onSelectAgent={vi.fn()}
+          onSelectAgentThread={onSelectAgentThread}
+          onNewAgent={vi.fn()}
+          agentActivity={{
+            'a-1': {
+              runningCount: 0,
+              unreadCount: 0,
+              needsYou: false,
+              totalConversationCount: 5,
+              childRuns: [
+                {
+                  id: 'thr-1',
+                  threadId: 'thr-1',
+                  title: 'Settled Chat 1',
+                  status: 'idle',
+                  attention: 'idle',
+                  unread: false,
+                },
+                {
+                  id: 'thr-2',
+                  threadId: 'thr-2',
+                  title: 'Settled Chat 2',
+                  status: 'idle',
+                  attention: 'idle',
+                  unread: false,
+                },
+                {
+                  id: 'thr-3',
+                  threadId: 'thr-3',
+                  title: 'Settled Chat 3',
+                  status: 'idle',
+                  attention: 'idle',
+                  unread: false,
+                },
+              ],
+            },
+          }}
+        />,
+      );
+
+      // No unread dot on agent row for settled idle conversations
+      expect(screen.queryByTestId('agent-row-unread-dot')).toBeNull();
+      // Zero preload IPC calls on mount
+      expect(invokeSpy).not.toHaveBeenCalledWith('list_agent_chat_summaries', expect.anything());
+
+      const toggleBtn = screen.getByRole('button', { name: 'Expand conversations for Ship Guard' });
+      expect(toggleBtn).toHaveTextContent('5');
+
+      // Expand immediately renders top 3 with ZERO IPC calls
+      fireEvent.click(toggleBtn);
+      expect(invokeSpy).not.toHaveBeenCalledWith('list_agent_chat_summaries', expect.anything());
+      expect(screen.getByText('Settled Chat 1')).toBeInTheDocument();
+      expect(screen.getByText('Settled Chat 2')).toBeInTheDocument();
+      expect(screen.getByText('Settled Chat 3')).toBeInTheDocument();
+      expect(container.querySelectorAll('.sidebar-agent-child-row__dot--idle')).toHaveLength(3);
+      expect(container.querySelectorAll('.sidebar-agent-child-row__dot--unread')).toHaveLength(0);
+
+      const showMoreBtn = screen.getByRole('button', { name: 'Show more (2)' });
+      await act(async () => {
+        fireEvent.click(showMoreBtn);
+      });
+
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith('list_agent_chat_summaries', {
+        agentId: 'a-1',
+        offset: 0,
+        limit: 10,
+        excludeIds: ['thr-1', 'thr-2', 'thr-3'],
+      });
+
+      expect(screen.getByText('Older Chat 4')).toBeInTheDocument();
+      expect(screen.getByText('Older Chat 5')).toBeInTheDocument();
+      // Deduplicated: Settled Chat 3 appears only once
+      expect(screen.getAllByText('Settled Chat 3')).toHaveLength(1);
+
+      // Clicking a lazily loaded row selects it
+      fireEvent.click(screen.getByRole('button', { name: /^Older Chat 4,/i }));
+      expect(onSelectAgentThread).toHaveBeenCalledWith('a-1', 'thr-4');
+
+      // Pinning a lazily loaded row works identically
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Pin Older Chat 4' }));
+      });
+      expect(invokeSpy).toHaveBeenCalledWith('set_chat_thread_pinned', {
+        supportedSchemaVersion: 1,
+        threadId: 'thr-4',
+        pinned: true,
+      });
+
+      // Show less collapses extra rows back to top 3 and releases lazy state
+      fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+      expect(screen.queryByText('Older Chat 4')).toBeNull();
+      expect(screen.getByText('Settled Chat 1')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Show more (2)' })).toBeInTheDocument();
+    } finally {
+      isTauriSpy.mockRestore();
+      invokeSpy.mockRestore();
+    }
+  });
+
+  it('shows inline error retry when lazy conversation pagination fails', async () => {
+    const isTauriSpy = vi.spyOn(ipc, 'isTauriEnvironment').mockReturnValue(true);
+    let shouldFail = true;
+    const invokeSpy = vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_chat_summaries') {
+        if (shouldFail) {
+          throw new Error('network timeout');
+        }
+        return {
+          summaries: [
+            {
+              id: 'thr-4',
+              title: 'Recovered Chat 4',
+              status: 'idle',
+              unread: false,
+            },
+          ],
+          totalCount: 4,
+          hasMore: false,
+        };
+      }
+      return null;
+    });
+
+    try {
+      render(
+        <SidebarAgentsBand
+          agents={[makeAgent({ id: 'a-1', name: 'Ship Guard' })]}
+          selectedAgentId={null}
+          onSelectAgent={vi.fn()}
+          onNewAgent={vi.fn()}
+          agentActivity={{
+            'a-1': {
+              totalConversationCount: 4,
+              childRuns: [
+                { id: 'thr-1', threadId: 'thr-1', title: 'Chat 1', status: 'idle', attention: 'idle', unread: false },
+                { id: 'thr-2', threadId: 'thr-2', title: 'Chat 2', status: 'idle', attention: 'idle', unread: false },
+                { id: 'thr-3', threadId: 'thr-3', title: 'Chat 3', status: 'idle', attention: 'idle', unread: false },
+              ],
+            },
+          }}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand conversations for Ship Guard' }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Show more (1)' }));
+      });
+
+      const retryBtn = screen.getByRole('button', { name: 'Could not load more conversations · Retry' });
+      expect(retryBtn).toBeInTheDocument();
+
+      shouldFail = false;
+      await act(async () => {
+        fireEvent.click(retryBtn);
+      });
+
+      expect(screen.getByText('Recovered Chat 4')).toBeInTheDocument();
+    } finally {
+      isTauriSpy.mockRestore();
+      invokeSpy.mockRestore();
+    }
   });
 });

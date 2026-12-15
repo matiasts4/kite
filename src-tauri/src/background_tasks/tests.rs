@@ -1052,3 +1052,110 @@ fn time_reminders_now_push_cap_consumes_single_slot_per_reminder_across_db_and_n
         }
     }
 }
+
+#[test]
+fn subagent_child_threads_cannot_be_watched_as_background_tasks_and_legacy_rows_are_filtered() {
+    let temp = TempDbGuard::new("subagent-thread-filter");
+    let owner = format!("owner-bg-{}", uuid::Uuid::new_v4().simple());
+    let sub_tid = format!("sub-child-{}", uuid::Uuid::new_v4().simple());
+    let top_tid = format!("top-thread-{}", uuid::Uuid::new_v4().simple());
+    let _guard = TestWakeupGuard::for_owner(&owner);
+    let now = now_unix_ms();
+
+    {
+        let mut all = crate::persist::threads().lock().unwrap();
+        all.push(json!({
+            "id": sub_tid,
+            "title": "backend",
+            "parentThreadId": owner,
+            "startedByAgent": true,
+            "subagentRole": "backend",
+            "sideChat": true,
+            "ephemeral": true,
+            "status": "idle"
+        }));
+        all.push(json!({
+            "id": top_tid,
+            "title": "Standalone Launched Thread",
+            "status": "running"
+        }));
+    }
+
+    // 1. Registering a watch on a subagent child thread or remote subagent address must fail.
+    let sub_err = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        &sub_tid,
+        "Macro-Ola 1A",
+        true,
+        Some("on_all"),
+        Some("macro-wave-a"),
+    )
+    .expect_err("watching subagent child thread as background task must be rejected");
+    assert!(sub_err.contains("not background tasks"));
+
+    let remote_err = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        "remote:vps-1:thread:t-remote-1",
+        "Remote Worker",
+        true,
+        Some("on_each"),
+        None,
+    )
+    .expect_err("watching remote subagent address as background task must be rejected");
+    assert!(remote_err.contains("not background tasks"));
+
+    // 2. Legitimate top-level launched threads remain watchable as background tasks.
+    let top_watch = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        &top_tid,
+        "Standalone Launched Thread",
+        true,
+        Some("on_each"),
+        None,
+    )
+    .expect("legitimate top-level thread watch must succeed");
+
+    // 3. Simulate a legacy persisted SQLite row with target_kind='thread' pointing at the subagent.
+    {
+        let conn = open_db_at(&temp.db_path).expect("open db");
+        conn.execute(
+            "INSERT INTO background_tasks (
+                id, owner_thread_id, target_kind, target_id, title, status, outlive,
+                wake_policy, started_at_unix_ms, updated_at_unix_ms
+            ) VALUES ('legacy-sub-thread', ?1, 'thread', ?2, 'Macro-Ola 1A', 'done', 1, 'on_all', ?3, ?3)",
+            params![owner, sub_tid, now],
+        )
+        .unwrap();
+    }
+
+    let owner_list = list_tasks_for_owner_with_runs_at(&temp.db_path, &owner, None);
+    let owner_tasks = owner_list["tasks"].as_array().unwrap();
+    assert_eq!(owner_tasks.len(), 1, "only the top-level thread should remain visible: {owner_tasks:?}");
+    assert_eq!(owner_tasks[0]["id"], json!(top_watch.id));
+
+    let global_list = list_all_tasks_at(&temp.db_path, 50);
+    let global_tasks = global_list["tasks"].as_array().unwrap();
+    assert!(
+        !global_tasks.iter().any(|t| t["targetId"] == sub_tid),
+        "legacy subagent thread row must be excluded from list_all_tasks: {global_tasks:?}"
+    );
+    assert!(
+        read_task_detail_at(&temp.db_path, "legacy-sub-thread", Some(&owner), 1000).is_err(),
+        "legacy subagent thread row must not be readable as a background task"
+    );
+
+    // Cleanup test threads from in-memory store.
+    crate::persist::threads()
+        .lock()
+        .unwrap()
+        .retain(|t| {
+            let id = t.get("id").and_then(Value::as_str);
+            id != Some(sub_tid.as_str()) && id != Some(top_tid.as_str())
+        });
+}

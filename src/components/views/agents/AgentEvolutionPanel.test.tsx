@@ -47,6 +47,14 @@ const SAMPLE_WORKSPACES: Workspace[] = [
     pinned: false,
     available: true,
   },
+  {
+    id: 'ws-canto',
+    displayName: 'canto-ui',
+    createdAtUnixMs: 1000,
+    lastOpenedAtUnixMs: 1000,
+    pinned: false,
+    available: true,
+  },
 ];
 
 const SAMPLE_CAMPAIGN: EvolutionCampaign = {
@@ -267,5 +275,49 @@ describe('AgentEvolutionPanel', () => {
     fireEvent.click(screen.getByTestId('agent-evolution-all-review'));
     expect(openCampaignsSpy).toHaveBeenCalledTimes(1);
     window.removeEventListener('kite:open-campaigns', openCampaignsSpy);
+  });
+
+  it('defaults workspace from activeWorkspaceId and allows switching target project via selector', async () => {
+    vi.mocked(campaignsIpc.listAgentCampaigns).mockResolvedValue({ campaigns: [] });
+    vi.mocked(campaignsIpc.listCampaignSlices).mockResolvedValue({ slices: [] });
+
+    render(
+      <AgentEvolutionPanel
+        agent={SAMPLE_AGENT}
+        workspaces={SAMPLE_WORKSPACES}
+        activeWorkspaceId="ws-canto"
+      />,
+    );
+
+    expect(await screen.findByTestId('agent-evolution-workspace-row')).toBeInTheDocument();
+    const workspaceTrigger = screen.getByRole('combobox', { name: 'Select target project' });
+    expect(workspaceTrigger).toHaveTextContent('canto-ui');
+
+    // Switch back to ws-kite via SelectMenu
+    fireEvent.click(workspaceTrigger);
+    fireEvent.click(await screen.findByRole('option', { name: /kite/i }));
+    expect(workspaceTrigger).toHaveTextContent('kite');
+
+    fireEvent.change(screen.getByTestId('agent-evolution-goal-input'), {
+      target: { value: 'Improve keyboard navigation' },
+    });
+    fireEvent.click(screen.getByTestId('agent-evolution-launch-cycle'));
+
+    await waitFor(() => {
+      expect(campaignsIpc.saveAgentCampaign).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: 'ws-kite',
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('agent-evolution-seed-roadmap'));
+    await waitFor(() => {
+      expect(campaignsIpc.draftCampaignFromRoadmap).toHaveBeenCalledWith({
+        agentId: 'evolution-architect',
+        workspaceId: 'ws-kite',
+        maxRefinementPasses: 3,
+      });
+    });
   });
 });

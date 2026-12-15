@@ -4,6 +4,193 @@ use kite_ctx::{ContextEngine, ContextScope, ReadMode};
 use serde_json::{json, Value};
 use super::AgentToolCommand;
 
+pub(crate) fn execute_ctx_fold_status(
+    engine: &ContextEngine,
+    session_id: Option<&str>,
+) -> Result<Value, String> {
+    let sid = session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let state_opt = kite_ctx::load_fold_state(engine.store(), sid).map_err(|e| e.to_string())?;
+    let Some(state) = state_opt else {
+        return Ok(json!({
+            "sessionId": sid,
+            "found": false,
+            "status": format!("Fold status: no fold state recorded for session '{sid}'."),
+            "activeBlocks": 0,
+            "totalBlocks": 0,
+            "tokensCompressed": 0,
+            "blocks": [],
+        }));
+    };
+    let status = kite_ctx::format_fold_status(&state, &[], &kite_ctx::FoldConfig::default());
+    let active_blocks = state
+        .blocks
+        .iter()
+        .filter(|b| b.active && !b.restored_inline)
+        .count();
+    let blocks: Vec<Value> = state
+        .blocks
+        .iter()
+        .map(|b| {
+            json!({
+                "blockId": b.block_id,
+                "tier": b.tier,
+                "topic": b.topic,
+                "active": b.active,
+                "restoredInline": b.restored_inline,
+                "ccrHash": b.ccr_hash,
+                "messageCount": b.effective_message_ids.len(),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "sessionId": sid,
+        "found": true,
+        "status": status,
+        "activeBlocks": active_blocks,
+        "totalBlocks": state.blocks.len(),
+        "tokensCompressed": state.tokens_compressed,
+        "blocks": blocks,
+    }))
+}
+
+pub(crate) fn execute_ctx_fold_restore(
+    engine: &ContextEngine,
+    session_id: &str,
+    block_id: &str,
+    to_file: bool,
+    out_dir: Option<&Path>,
+) -> Result<Value, String> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Err("kite_ctx fold_restore requires non-empty 'session_id'.".to_string());
+    }
+    let bid = block_id.trim();
+    if bid.is_empty() {
+        return Err("kite_ctx fold_restore requires non-empty 'block_id'.".to_string());
+    }
+    let mut state = kite_ctx::load_fold_state(engine.store(), sid)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("No fold state recorded for session '{sid}'."))?;
+    if to_file {
+        let target_dir = out_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::temp_dir().join("kite-ctx-restores"));
+        let receipt = kite_ctx::decompress_block_to_file(&state, bid, engine.ccr(), &target_dir)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "mode": "to_file",
+            "sessionId": sid,
+            "blockId": receipt.block_id,
+            "path": receipt.path.to_string_lossy(),
+            "lineCount": receipt.line_count,
+            "tokenCount": receipt.token_count,
+            "ccrHash": receipt.ccr_hash,
+        }))
+    } else {
+        let block =
+            kite_ctx::restore_block_inline(&mut state, bid).map_err(|e| e.to_string())?;
+        kite_ctx::save_fold_state(engine.store(), sid, None, &state)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "mode": "inline",
+            "sessionId": sid,
+            "blockId": block.block_id,
+            "tier": block.tier,
+            "topic": block.topic,
+            "ccrHash": block.ccr_hash,
+            "restoredInline": block.restored_inline,
+        }))
+    }
+}
+
+pub(crate) fn execute_ctx_cache_report(
+    engine: &ContextEngine,
+    session_id: Option<&str>,
+    full: bool,
+) -> Result<Value, String> {
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let report = engine
+            .cache_ledger()
+            .build_session_report(sid, &kite_ctx::PriceProfile::default())
+            .map_err(|e| e.to_string())?;
+        let text = kite_ctx::format_cache_report_text(&report, full);
+        Ok(json!({
+            "scope": "session",
+            "sessionId": sid,
+            "text": text,
+            "report": report,
+        }))
+    } else {
+        let summary = engine
+            .cache_ledger()
+            .build_global_summary()
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "scope": "global",
+            "summary": summary,
+        }))
+    }
+}
+
+pub(crate) fn execute_ctx_read_original_image(
+    engine: &ContextEngine,
+    hash: &str,
+    to_file: bool,
+    out_dir: Option<&Path>,
+) -> Result<Value, String> {
+    let trimmed = hash.trim();
+    if trimmed.is_empty() {
+        return Err("kite_ctx read_original_image requires non-empty 'hash'.".to_string());
+    }
+    let entry = engine
+        .ccr()
+        .retrieve(trimmed)
+        .map_err(|e| e.to_string())?;
+    let mime = entry
+        .original_text
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split(';').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    if to_file {
+        let target_dir = out_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::temp_dir().join("kite-ctx-restores"));
+        std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+        let short_hash: String = trimmed
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        let safe_id = if short_hash.is_empty() { "image" } else { &short_hash };
+        let out_path = target_dir.join(format!("kite-original-image-{safe_id}.txt"));
+        std::fs::write(&out_path, entry.original_text.as_bytes()).map_err(|e| e.to_string())?;
+        return Ok(json!({
+            "mode": "to_file",
+            "hash": entry.hash,
+            "mime": mime,
+            "bytes": entry.original_text.len(),
+            "preview": entry.compressed_preview,
+            "path": out_path.to_string_lossy(),
+            "sourceTool": kite_ctx::READ_ORIGINAL_IMAGE_TOOL,
+        }));
+    }
+    Ok(json!({
+        "mode": "inline",
+        "hash": entry.hash,
+        "mime": mime,
+        "bytes": entry.original_text.len(),
+        "preview": entry.compressed_preview,
+        "dataUri": entry.original_text,
+        "sourceTool": kite_ctx::READ_ORIGINAL_IMAGE_TOOL,
+    }))
+}
+
 pub fn tool_family_for_command(cmd: &AgentToolCommand) -> &'static str {
     match cmd {
         AgentToolCommand::TasksList { .. }
@@ -2251,5 +2438,118 @@ mod tests {
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&full_aid));
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&ro_aid));
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&fx_aid));
+    }
+
+    #[test]
+    fn ctx_v5_handlers_fold_status_restore_cache_report_and_read_original_image() {
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let sid = format!("agent-tools-ctx-{}", Uuid::new_v4().simple());
+
+        // Empty fold_status
+        let empty_status = execute_ctx_fold_status(&engine, Some(&sid)).unwrap();
+        assert_eq!(empty_status["found"], false);
+
+        // Seed fold state + CCR block
+        let msgs = vec![
+            kite_ctx::FoldMessage {
+                id: "m1".to_string(),
+                role: kite_ctx::FoldRole::User,
+                content_type: kite_ctx::FoldContentType::Text,
+                text: "Initial goal".to_string(),
+                tool_name: None,
+                tool_call_id: None,
+            },
+            kite_ctx::FoldMessage {
+                id: "m2".to_string(),
+                role: kite_ctx::FoldRole::Assistant,
+                content_type: kite_ctx::FoldContentType::Text,
+                text: "Detailed analysis at src/main.rs:10".to_string(),
+                tool_name: None,
+                tool_call_id: None,
+            },
+        ];
+        let cfg = kite_ctx::FoldConfig {
+            preserve_recent_messages: 0,
+            ..kite_ctx::FoldConfig::default()
+        };
+        let turn = kite_ctx::process_turn(&msgs, &kite_ctx::FoldState::default(), &cfg, 500);
+        let m2_ref = turn.state.ref_by_raw.get("m2").unwrap().clone();
+        let folded = kite_ctx::apply_fold(
+            &msgs,
+            &turn.state,
+            &[kite_ctx::FoldRangeSpec {
+                start_ref: m2_ref.clone(),
+                end_ref: m2_ref,
+                summary: String::new(),
+                topic: Some("analysis".to_string()),
+            }],
+            &cfg,
+            Some(engine.ccr()),
+        );
+        assert_eq!(folded.blocks_created, 1);
+        let block_id = folded.created_block_ids[0].clone();
+        kite_ctx::save_fold_state(engine.store(), &sid, None, &folded.state).unwrap();
+
+        let status = execute_ctx_fold_status(&engine, Some(&sid)).unwrap();
+        assert_eq!(status["found"], true);
+        assert_eq!(status["activeBlocks"], 1);
+
+        // fold_restore to_file: true
+        let out_dir = std::env::temp_dir().join(format!("kite-ctx-restore-{}", Uuid::new_v4().simple()));
+        let restored_file =
+            execute_ctx_fold_restore(&engine, &sid, &block_id, true, Some(&out_dir)).unwrap();
+        assert_eq!(restored_file["mode"], "to_file");
+        let restored_path = PathBuf::from(restored_file["path"].as_str().unwrap());
+        assert!(restored_path.exists());
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        // fold_restore inline
+        let restored_inline =
+            execute_ctx_fold_restore(&engine, &sid, &block_id, false, None).unwrap();
+        assert_eq!(restored_inline["mode"], "inline");
+        assert_eq!(restored_inline["restoredInline"], true);
+
+        // cache_report (session + global)
+        engine
+            .cache_ledger()
+            .record_sample(
+                &sid,
+                &kite_ctx::CacheSample {
+                    at_ms: 1000,
+                    input_tokens: 1000,
+                    cached_tokens: 800,
+                    output_tokens: 100,
+                },
+                &kite_ctx::SampleMeta {
+                    model: Some("gemini-4-hydrogen".to_string()),
+                    provider: Some("antigravity".to_string()),
+                    cred_fp: Some("cred1".to_string()),
+                    effort_fp: Some("medium".to_string()),
+                    sys_fp: Some("sys1".to_string()),
+                    canon_sys_fp: Some("csys1".to_string()),
+                    body_digest: Some("body1".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let sess_report = execute_ctx_cache_report(&engine, Some(&sid), true).unwrap();
+        assert_eq!(sess_report["scope"], "session");
+        assert!(sess_report["text"].as_str().unwrap().contains("GRAND LEDGER"));
+        let global_report = execute_ctx_cache_report(&engine, None, false).unwrap();
+        assert_eq!(global_report["scope"], "global");
+
+        // read_original_image
+        let img_hash = engine
+            .ccr()
+            .put(
+                "data:image/png;base64,iVBORw0KGgo=",
+                "[rescaled_image 640x480]",
+                "image_rescale",
+                kite_ctx::READ_ORIGINAL_IMAGE_TOOL,
+            )
+            .unwrap();
+        let img_res = execute_ctx_read_original_image(&engine, &img_hash, false, None).unwrap();
+        assert_eq!(img_res["mime"], "image/png");
+        assert_eq!(img_res["dataUri"], "data:image/png;base64,iVBORw0KGgo=");
     }
 }

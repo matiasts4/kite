@@ -439,7 +439,7 @@ fn fetch_version_from_json_key(url: &str, key: &str) -> Option<String> {
 
 pub(crate) struct AgentUpdatesSummaryCache {
     ttl: Duration,
-    state: Mutex<Option<(Instant, AgentUpdatesSummary)>>,
+    state: Mutex<Option<(Instant, Option<Vec<String>>, AgentUpdatesSummary)>>,
     in_flight: Mutex<()>,
 }
 
@@ -456,12 +456,13 @@ impl AgentUpdatesSummaryCache {
         &self,
         force_refresh: bool,
         bypass_time_ttl: bool,
+        tracked_key: Option<&[String]>,
         compute: impl FnOnce() -> AgentUpdatesSummary,
     ) -> AgentUpdatesSummary {
         if !force_refresh && !bypass_time_ttl {
             let guard = self.state.lock().unwrap();
-            if let Some((cached_at, summary)) = guard.as_ref() {
-                if cached_at.elapsed() < self.ttl {
+            if let Some((cached_at, cached_tracked, summary)) = guard.as_ref() {
+                if cached_at.elapsed() < self.ttl && cached_tracked.as_deref() == tracked_key {
                     return summary.clone();
                 }
             }
@@ -470,8 +471,8 @@ impl AgentUpdatesSummaryCache {
         let _singleflight = self.in_flight.lock().unwrap();
         if !force_refresh && !bypass_time_ttl {
             let guard = self.state.lock().unwrap();
-            if let Some((cached_at, summary)) = guard.as_ref() {
-                if cached_at.elapsed() < self.ttl {
+            if let Some((cached_at, cached_tracked, summary)) = guard.as_ref() {
+                if cached_at.elapsed() < self.ttl && cached_tracked.as_deref() == tracked_key {
                     return summary.clone();
                 }
             }
@@ -479,7 +480,11 @@ impl AgentUpdatesSummaryCache {
 
         let fresh = compute();
         if !bypass_time_ttl {
-            *self.state.lock().unwrap() = Some((Instant::now(), fresh.clone()));
+            *self.state.lock().unwrap() = Some((
+                Instant::now(),
+                tracked_key.map(|k| k.to_vec()),
+                fresh.clone(),
+            ));
         }
         fresh
     }
@@ -490,9 +495,39 @@ impl AgentUpdatesSummaryCache {
 }
 
 static SUMMARY_CACHE: OnceLock<AgentUpdatesSummaryCache> = OnceLock::new();
+static LAST_TRACKED_ENGINES: OnceLock<RwLock<Option<Vec<String>>>> = OnceLock::new();
 
 fn get_summary_cache() -> &'static AgentUpdatesSummaryCache {
     SUMMARY_CACHE.get_or_init(|| AgentUpdatesSummaryCache::new(SUMMARY_CACHE_TTL))
+}
+
+fn get_last_tracked_engines() -> &'static RwLock<Option<Vec<String>>> {
+    LAST_TRACKED_ENGINES.get_or_init(|| RwLock::new(None))
+}
+
+pub(crate) fn normalize_tracked_engines(raw: Option<Vec<String>>) -> Option<Vec<String>> {
+    let list = raw?;
+    let mut normalized: Vec<String> = list
+        .into_iter()
+        .map(|s| normalize_maintenance_engine_id(&s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    normalized.sort();
+    normalized.dedup();
+    Some(normalized)
+}
+
+pub(crate) fn extract_tracked_engines_from_payload(
+    payload: Option<&serde_json::Value>,
+) -> Option<Vec<String>> {
+    let raw_arr = payload
+        .and_then(|b| b.get("trackedEngines").or_else(|| b.get("tracked_engines")))
+        .and_then(|v| v.as_array())?;
+    let items: Vec<String> = raw_arr
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    normalize_tracked_engines(Some(items))
 }
 
 pub fn invalidate_summary_cache() {
@@ -510,6 +545,7 @@ pub fn invalidate_remote_cache(engine: &str) {
 fn probe_single_engine_advisory(
     cfg: &EngineConfig,
     force_refresh: bool,
+    track_updates: bool,
     now: i64,
     read_installed: &(dyn Fn(&str) -> Option<(String, String)> + Sync),
     check_installed: &(dyn Fn(&str) -> bool + Sync),
@@ -523,7 +559,7 @@ fn probe_single_engine_advisory(
         None => (None, resolve_program(cfg.engine_id)),
     };
 
-    let latest_ver = if is_installed || force_refresh {
+    let latest_ver = if track_updates && (is_installed || force_refresh) {
         fetch_remote(cfg.engine_id, force_refresh)
     } else {
         None
@@ -542,7 +578,7 @@ fn probe_single_engine_advisory(
             None => "up_to_date".to_string(),
         }
     } else {
-        // Binary exists, latest version not yet fetched or check failed
+        // Binary exists, update tracking disabled or latest version not yet fetched
         "up_to_date".to_string()
     };
 
@@ -564,6 +600,7 @@ fn compute_agent_updates_summary_with(
     engines: &[EngineConfig],
     max_concurrency: usize,
     force_refresh: bool,
+    tracked_engines: Option<&[String]>,
     read_installed: &(dyn Fn(&str) -> Option<(String, String)> + Sync),
     check_installed: &(dyn Fn(&str) -> bool + Sync),
     resolve_program: &(dyn Fn(&str) -> Option<String> + Sync),
@@ -586,9 +623,13 @@ fn compute_agent_updates_summary_with(
                                 break;
                             }
                             let cfg = &engines[idx];
+                            let track_updates = tracked_engines
+                                .map(|list| list.iter().any(|id| id == cfg.engine_id))
+                                .unwrap_or(true);
                             let (installed, outdated, advisory) = probe_single_engine_advisory(
                                 cfg,
                                 force_refresh,
+                                track_updates,
                                 now,
                                 read_installed,
                                 check_installed,
@@ -632,7 +673,10 @@ fn compute_agent_updates_summary_with(
     }
 }
 
-fn compute_agent_updates_summary_uncached(force_refresh: bool) -> AgentUpdatesSummary {
+fn compute_agent_updates_summary_uncached(
+    force_refresh: bool,
+    tracked_engines: Option<&[String]>,
+) -> AgentUpdatesSummary {
     if force_refresh {
         terminal::refresh_process_path_from_registry();
     }
@@ -640,6 +684,7 @@ fn compute_agent_updates_summary_uncached(force_refresh: bool) -> AgentUpdatesSu
         SUPPORTED_ENGINES,
         MAX_CONCURRENT_ENGINE_PROBES,
         force_refresh,
+        tracked_engines,
         &read_installed_version,
         &terminal::engine_installed,
         &terminal::resolve_engine_program,
@@ -647,11 +692,20 @@ fn compute_agent_updates_summary_uncached(force_refresh: bool) -> AgentUpdatesSu
     )
 }
 
+/// Generates the summary of supported engines, optionally limiting remote version
+/// probes and `outdated` advisories to `tracked_engines`.
+pub fn compute_agent_updates_summary_for(
+    force_refresh: bool,
+    tracked_engines: Option<&[String]>,
+) -> AgentUpdatesSummary {
+    get_summary_cache().get_or_compute(force_refresh, cfg!(test), tracked_engines, || {
+        compute_agent_updates_summary_uncached(force_refresh, tracked_engines)
+    })
+}
+
 /// Generates the complete summary of all supported engines and their update advisories.
 pub fn compute_agent_updates_summary(force_refresh: bool) -> AgentUpdatesSummary {
-    get_summary_cache().get_or_compute(force_refresh, cfg!(test), || {
-        compute_agent_updates_summary_uncached(force_refresh)
-    })
+    compute_agent_updates_summary_for(force_refresh, None)
 }
 
 // ── Background Tool Execution ──────────────────────────────────────────────────
@@ -1100,7 +1154,20 @@ pub fn execute_tool_job_background(
                     terminal::refresh_process_path_from_registry();
                     invalidate_remote_cache(&canonical_engine);
                     crate::account_switcher::invalidate_detected_cli_accounts_cache();
-                    let summary = compute_agent_updates_summary(true);
+                    let mut post_tracked = get_last_tracked_engines()
+                        .read()
+                        .ok()
+                        .and_then(|g| g.clone());
+                    if action == "update" {
+                        if let Some(ref mut list) = post_tracked {
+                            if !list.iter().any(|id| id == &canonical_engine) {
+                                list.push(canonical_engine.clone());
+                                list.sort();
+                                list.dedup();
+                            }
+                        }
+                    }
+                    let summary = compute_agent_updates_summary_for(true, post_tracked.as_deref());
                     let post_check_err = if action == "install" {
                         let detected = terminal::engine_installed(&canonical_engine);
                         validate_post_install_detection(&canonical_engine, detected, fallback_output)
@@ -1179,11 +1246,21 @@ fn extract_payload(req: &Option<serde_json::Value>) -> Option<&serde_json::Value
 pub fn get_agent_updates_summary_direct(
     request: Option<serde_json::Value>,
 ) -> Result<AgentUpdatesSummary, String> {
-    let force_refresh = extract_payload(&request)
+    let payload = extract_payload(&request);
+    let force_refresh = payload
         .and_then(|b| b.get("forceRefresh"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    Ok(compute_agent_updates_summary(force_refresh))
+    let tracked_engines = extract_tracked_engines_from_payload(payload);
+    if tracked_engines.is_some() {
+        if let Ok(mut guard) = get_last_tracked_engines().write() {
+            *guard = tracked_engines.clone();
+        }
+    }
+    Ok(compute_agent_updates_summary_for(
+        force_refresh,
+        tracked_engines.as_deref(),
+    ))
 }
 
 #[tauri::command]
@@ -1332,6 +1409,7 @@ mod tests {
             engines,
             3,
             false,
+            None,
             &|engine_id| {
                 let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(cur, Ordering::SeqCst);
@@ -1362,40 +1440,129 @@ mod tests {
         assert!(peak.load(Ordering::SeqCst) <= 3);
         assert!(peak.load(Ordering::SeqCst) >= 2, "probes should run concurrently");
 
-        // Cache hit, force_refresh refresh, write invalidation, and test bypass behavior.
+        // Cache hit, force_refresh refresh, tracked-key mismatch, and write invalidation.
         let cache = AgentUpdatesSummaryCache::new(Duration::from_secs(60));
         let compute_count = AtomicUsize::new(0);
-        let _ = cache.get_or_compute(false, false, || {
+        let tracked_a = vec!["antigravity".to_string()];
+        let tracked_b = vec!["antigravity".to_string(), "codex".to_string()];
+        let _ = cache.get_or_compute(false, false, Some(&tracked_a), || {
             let n = compute_count.fetch_add(1, Ordering::SeqCst) + 1;
             let mut s = summary.clone();
             s.last_checked_unix_ms = n as i64;
             s
         });
-        let cached = cache.get_or_compute(false, false, || {
+        let cached = cache.get_or_compute(false, false, Some(&tracked_a), || {
             compute_count.fetch_add(1, Ordering::SeqCst);
             summary.clone()
         });
         assert_eq!(compute_count.load(Ordering::SeqCst), 1);
         assert_eq!(cached.last_checked_unix_ms, 1);
 
-        let forced = cache.get_or_compute(true, false, || {
+        // Changing tracked engines must miss the cache and recompute.
+        let switched = cache.get_or_compute(false, false, Some(&tracked_b), || {
             let n = compute_count.fetch_add(1, Ordering::SeqCst) + 1;
             let mut s = summary.clone();
             s.last_checked_unix_ms = n as i64;
             s
         });
         assert_eq!(compute_count.load(Ordering::SeqCst), 2);
-        assert_eq!(forced.last_checked_unix_ms, 2);
+        assert_eq!(switched.last_checked_unix_ms, 2);
 
-        cache.invalidate();
-        let after_inv = cache.get_or_compute(false, false, || {
+        let forced = cache.get_or_compute(true, false, Some(&tracked_b), || {
             let n = compute_count.fetch_add(1, Ordering::SeqCst) + 1;
             let mut s = summary.clone();
             s.last_checked_unix_ms = n as i64;
             s
         });
         assert_eq!(compute_count.load(Ordering::SeqCst), 3);
-        assert_eq!(after_inv.last_checked_unix_ms, 3);
+        assert_eq!(forced.last_checked_unix_ms, 3);
+
+        cache.invalidate();
+        let after_inv = cache.get_or_compute(false, false, Some(&tracked_b), || {
+            let n = compute_count.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut s = summary.clone();
+            s.last_checked_unix_ms = n as i64;
+            s
+        });
+        assert_eq!(compute_count.load(Ordering::SeqCst), 4);
+        assert_eq!(after_inv.last_checked_unix_ms, 4);
+    }
+
+    #[test]
+    fn tracked_engines_skips_remote_checks_for_untracked_installed_binaries() {
+        let remote_probed = Mutex::new(Vec::<String>::new());
+        let engines = &SUPPORTED_ENGINES[..4]; // antigravity, claude, codex, grok
+        let tracked = vec!["antigravity".to_string()];
+
+        let summary = compute_agent_updates_summary_with(
+            engines,
+            2,
+            false,
+            Some(&tracked),
+            &|engine_id| match engine_id {
+                "antigravity" => Some(("1.5.17".to_string(), "/bin/agy".to_string())),
+                "grok" => Some(("1.0.60".to_string(), "/bin/grok".to_string())),
+                _ => None,
+            },
+            &|_| false,
+            &|_| None,
+            &|engine_id, _| {
+                remote_probed.lock().unwrap().push(engine_id.to_string());
+                match engine_id {
+                    "antigravity" => Some("1.5.18".to_string()),
+                    "grok" => Some("1.0.70".to_string()),
+                    _ => None,
+                }
+            },
+        );
+
+        assert_eq!(*remote_probed.lock().unwrap(), vec!["antigravity".to_string()]);
+        assert_eq!(summary.installed_count, 2);
+        assert_eq!(summary.outdated_count, 1);
+        assert_eq!(summary.advisories["antigravity"].state, "outdated");
+        assert_eq!(summary.advisories["grok"].state, "up_to_date");
+        assert_eq!(summary.advisories["grok"].current_version.as_deref(), Some("1.0.60"));
+        assert_eq!(summary.advisories["grok"].latest_version, None);
+
+        // Empty tracked slice skips all remote checks and reports 0 outdated.
+        remote_probed.lock().unwrap().clear();
+        let none_summary = compute_agent_updates_summary_with(
+            engines,
+            2,
+            true,
+            Some(&[]),
+            &|engine_id| match engine_id {
+                "antigravity" => Some(("1.5.17".to_string(), "/bin/agy".to_string())),
+                _ => None,
+            },
+            &|_| false,
+            &|_| None,
+            &|engine_id, _| {
+                remote_probed.lock().unwrap().push(engine_id.to_string());
+                Some("9.9.9".to_string())
+            },
+        );
+        assert!(remote_probed.lock().unwrap().is_empty());
+        assert_eq!(none_summary.outdated_count, 0);
+        assert_eq!(none_summary.advisories["antigravity"].state, "up_to_date");
+    }
+
+    #[test]
+    fn extract_tracked_engines_normalizes_aliases_and_preserves_empty_arrays() {
+        assert_eq!(extract_tracked_engines_from_payload(None), None);
+        let no_field = serde_json::json!({ "forceRefresh": true });
+        assert_eq!(extract_tracked_engines_from_payload(Some(&no_field)), None);
+
+        let empty = serde_json::json!({ "trackedEngines": [] });
+        assert_eq!(extract_tracked_engines_from_payload(Some(&empty)), Some(vec![]));
+
+        let aliased = serde_json::json!({
+            "trackedEngines": ["claude-code", "agy", "antigravity", "  "]
+        });
+        assert_eq!(
+            extract_tracked_engines_from_payload(Some(&aliased)),
+            Some(vec!["antigravity".to_string(), "claude".to_string()])
+        );
     }
 
     #[test]

@@ -481,7 +481,7 @@ pub fn is_proposal_suppressed(title: &str, rejections: &[TasteRejection]) -> boo
     }
     rejections
         .iter()
-        .any(|r| normalize_title(&r.title) == norm)
+        .any(|r| crate::agent_suggestions::is_semantically_similar_title(&r.title, title))
 }
 
 pub fn mine_odd_corpus(
@@ -641,10 +641,30 @@ pub fn format_internal_references_block(references: &[FocusReference]) -> String
     )
 }
 
+fn format_calibration_block(calibration_section: Option<&str>) -> String {
+    let Some(raw) = calibration_section.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    format!("\n{raw}\n")
+}
+
 pub fn build_scout_prompt(
     campaign: &EvolutionCampaign,
     focus: &FocusCharter,
     corpus: &OddCorpusSummary,
+) -> String {
+    let calibration = crate::agent_mind::calibration::format_calibration_prompt_section_at(
+        &crate::agent_mind::agents_root(),
+        &campaign.agent_id,
+    );
+    build_scout_prompt_with_calibration(campaign, focus, corpus, calibration.as_deref())
+}
+
+pub fn build_scout_prompt_with_calibration(
+    campaign: &EvolutionCampaign,
+    focus: &FocusCharter,
+    corpus: &OddCorpusSummary,
+    calibration_section: Option<&str>,
 ) -> String {
     let open_list = if corpus.open_matching_tasks.is_empty() {
         "- (No matching open ODD tasks found; inspect scopePaths for concrete gaps or mark focusSolid=true if solid.)".to_string()
@@ -666,15 +686,26 @@ pub fn build_scout_prompt(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let rejected_list = if campaign.taste_rejections.is_empty() {
-        "- (none)".to_string()
-    } else {
-        campaign
+    let mut rejected_items: Vec<String> = campaign
+        .taste_rejections
+        .iter()
+        .map(|r| format!("- {} (reason: {}, source: {})", r.title, r.reason, r.source))
+        .collect();
+    for title in &corpus.suppressed_titles {
+        if !campaign
             .taste_rejections
             .iter()
-            .map(|r| format!("- {} (reason: {}, source: {})", r.title, r.reason, r.source))
-            .collect::<Vec<_>>()
-            .join("\n")
+            .any(|r| crate::agent_suggestions::is_semantically_similar_title(&r.title, title))
+        {
+            rejected_items.push(format!(
+                "- {title} (reason: skipped duplicate candidate, source: scout)"
+            ));
+        }
+    }
+    let rejected_list = if rejected_items.is_empty() {
+        "- (none)".to_string()
+    } else {
+        rejected_items.join("\n")
     };
 
     let recent_commits_list = if corpus.recent_commits.is_empty() {
@@ -735,6 +766,7 @@ pub fn build_scout_prompt(
 
     let refs_block = format_internal_references_block(&focus.references);
     let builder_lang = crate::agent_mind::memory::resolve_builder_proposal_language();
+    let calibration_block = format_calibration_block(calibration_section);
 
     format!(
         "You are the read-only Scout for Kite Code Evolution Campaign '{}'.\n\
@@ -743,7 +775,8 @@ pub fn build_scout_prompt(
         Scope Paths (soft focus guidance; empty = full workspace): {:?}\n\
         Forbidden Zones (NEVER modify): {:?}\n\
         Completed Slices in Focus: {} (target range {}-{})\n\n\
-        Internal Design References (Clean-Room Only):\n{}\n\n\
+        Internal Design References (Clean-Room Only):\n{}\n\
+        {}\n\
         Project Roadmap Highlights:\n{}\n\n\
         Project Memory Context:\n{}\n\n\
         ODD Corpus Context ({} files scanned):\n\
@@ -756,8 +789,8 @@ pub fn build_scout_prompt(
         User Preference / Product Direction Signals from ODDs (Align with these):\n{}\n\n\
         Instructions:\n\
         1. Prioritize inspecting files in Scope Paths read-only (or full workspace when Scope Paths is empty).\n\
-        2. Either select ONE high-value, testable improvement/feature within this Focus OR set \"focusSolid\": true if the Focus already meets its goal.\n\
-        3. Write all user-facing proposal fields (`title`, `proposedChange`, `expectedUserValue`, and summary explanations) in {}, while keeping code identifiers, file paths, and clean-room technical terms accurate.\n\
+        2. Either select ONE high-value, testable improvement/feature within this Focus OR set \"focusSolid\": true if the Focus already meets its goal. Follow a hybrid macro bar: prioritize either (a) macro product/UX/visual upgrades adapted with Kite's own identity, or (b) holistic multi-file systemic refactors—before proposing any refactor or modularization, scan sibling files sharing the same architectural pattern or size threshold and propose one coherent wave instead of an isolated single-file cleanup.\n\
+        3. Write all user-facing proposal fields (`title`, `proposedChange`, `expectedUserValue`, and summary explanations) in {}. Keep card-face fields (`title` and `expectedUserValue`) plain, behavioral, and non-technical; keep file paths, symbols, and implementation specifics inside `problemEvidence`, technical details, `verificationPlan`, and `codeSnippets`.\n\
         4. Reply ONLY with a single valid raw JSON object (no prose outside the JSON, no triple-backtick fences inside string values, keep `codeSnippets` concise <= 40 lines) matching:\n\
         {{\"title\":\"...\",\"focusId\":\"{}\",\"problemEvidence\":[\"path:line - fact\"],\"proposedChange\":\"...\",\"expectedUserValue\":\"...\",\"verificationPlan\":\"...\",\"tier\":\"tier1|tier2|tier3\",\"nonGoals\":[\"...\"],\"focusSolid\":false,\"codeSnippets\":\"relevant path:line excerpts\"}}",
         campaign.name,
@@ -770,6 +803,7 @@ pub fn build_scout_prompt(
         focus.target_slices_min,
         focus.target_slices_max,
         refs_block,
+        calibration_block,
         roadmap_list,
         memory_block,
         corpus.total_odd_files,
@@ -922,13 +956,28 @@ pub fn build_judge_prompt(
     proposal: &CandidateProposal,
     code_snippets: &str,
 ) -> String {
+    let calibration = crate::agent_mind::calibration::format_calibration_prompt_section_at(
+        &crate::agent_mind::agents_root(),
+        "",
+    );
+    build_judge_prompt_with_calibration(role, focus, proposal, code_snippets, calibration.as_deref())
+}
+
+pub fn build_judge_prompt_with_calibration(
+    role: &str,
+    focus: &FocusCharter,
+    proposal: &CandidateProposal,
+    code_snippets: &str,
+    calibration_section: Option<&str>,
+) -> String {
     let persona = if role == "product_value" {
-        "Judge A (Product Value & Focus Fit): Evaluate concrete user value, coherence with the Focus Charter, and simplicity vs unnecessary bloat."
+        "Judge A (Product Value & Focus Fit): Evaluate concrete user value, coherence with the Focus Charter, and macro leverage. Reward bold macro product/UX upgrades and holistic multi-file systemic refactors; penalize isolated single-file chores or overly technical card-face copy (`title` / `expectedUserValue` cluttered with file paths or code jargon)."
     } else {
-        "Judge B (Skeptic & Blast-Radius): Attack assumptions, check regressions/shared contracts/forbidden zones, check simpler alternatives, verify falsifiability of tests, and REJECT if any external reference brand/URL leaks into public specs or UI strings."
+        "Judge B (Skeptic & Blast-Radius): Attack real assumptions, check regressions/shared contracts/protected zones, verify falsifiability of tests, and REJECT if any external reference brand/URL leaks into public specs or UI strings. Do NOT reject bold macro UX or architectural waves merely for touching multiple files; instead flag narrow single-file refactors that missed sibling monoliths sharing the same pattern."
     };
     let refs_block = format_internal_references_block(&focus.references);
     let builder_lang = crate::agent_mind::memory::resolve_builder_proposal_language();
+    let calibration_block = format_calibration_block(calibration_section);
 
     format!(
         "Context-Isolated Pre-Build Debate — {}\n\
@@ -936,7 +985,8 @@ pub fn build_judge_prompt(
         Focus Title: {}\n\
         Focus Goal: {}\n\
         Forbidden Zones: {:?}\n\
-        Internal References (Clean-Room Check):\n{}\n\n\
+        Internal References (Clean-Room Check):\n{}\n\
+        {}\n\
         Candidate Proposal:\n\
         - Title: {}\n\
         - Problem Evidence: {:?}\n\
@@ -954,6 +1004,7 @@ pub fn build_judge_prompt(
         focus.goal,
         focus.forbidden_zones,
         refs_block,
+        calibration_block,
         proposal.title,
         proposal.problem_evidence,
         proposal.proposed_change,
@@ -973,7 +1024,33 @@ pub fn build_judge_a_prompt(
     corpus: &OddCorpusSummary,
     code_snippets: &str,
 ) -> String {
-    let base = build_judge_prompt("product_value", focus, proposal, code_snippets);
+    let calibration = crate::agent_mind::calibration::format_calibration_prompt_section_at(
+        &crate::agent_mind::agents_root(),
+        "",
+    );
+    build_judge_a_prompt_with_calibration(
+        focus,
+        proposal,
+        corpus,
+        code_snippets,
+        calibration.as_deref(),
+    )
+}
+
+pub fn build_judge_a_prompt_with_calibration(
+    focus: &FocusCharter,
+    proposal: &CandidateProposal,
+    corpus: &OddCorpusSummary,
+    code_snippets: &str,
+    calibration_section: Option<&str>,
+) -> String {
+    let base = build_judge_prompt_with_calibration(
+        "product_value",
+        focus,
+        proposal,
+        code_snippets,
+        calibration_section,
+    );
     let dislikes_list = if corpus.user_dislike_signals.is_empty() {
         "- (none)".to_string()
     } else {

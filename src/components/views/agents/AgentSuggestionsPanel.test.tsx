@@ -423,32 +423,38 @@ describe('AgentSuggestionsPanel (S3)', () => {
     );
   });
 
-  it('queues a pending suggestion into an active campaign focus or creates a new campaign (S4)', async () => {
-    const campaignEvents: Array<{ agentId?: string }> = [];
+  it('queues a pending suggestion into an idle/paused/running campaign or creates a new campaign, starts/resumes it, and resolves the card (S7)', async () => {
+    const campaignEvents: Array<{ agentId?: string; campaignId?: string | null }> = [];
+    const suggestionEvents: Array<{ agentId?: string }> = [];
     const onCampaignsChanged = (ev: Event) => {
-      campaignEvents.push((ev as CustomEvent<{ agentId?: string }>).detail);
+      campaignEvents.push((ev as CustomEvent<{ agentId?: string; campaignId?: string | null }>).detail);
+    };
+    const onSuggestionsChanged = (ev: Event) => {
+      suggestionEvents.push((ev as CustomEvent<{ agentId?: string }>).detail);
     };
     window.addEventListener('kite:agent-campaigns-changed', onCampaignsChanged);
+    window.addEventListener('kite:agent-suggestions-changed', onSuggestionsChanged);
 
     let campaignsList: Array<{ id: string; status: string }> = [{ id: 'camp-active', status: 'idle' }];
+    let currentSuggestions = [
+      {
+        id: 'sug-1',
+        agentId: 'agent-1',
+        title: 'Add unit tests for precheck skips',
+        why: 'Precheck exit non-zero path had no regression assertion.',
+        ask: 'Add Rust unit tests verifying skipped run creation.',
+        workspaceId: null as string | null,
+        status: 'pending',
+        createdAtUnixMs: Date.now() - 120_000,
+      },
+    ];
     mockInvokeCommand.mockImplementation(async (cmd: string) => {
       if (cmd === 'list_agent_suggestions') {
         return {
           agentId: 'agent-1',
-          suggestions: [
-            {
-              id: 'sug-1',
-              agentId: 'agent-1',
-              title: 'Add unit tests for precheck skips',
-              why: 'Precheck exit non-zero path had no regression assertion.',
-              ask: 'Add Rust unit tests verifying skipped run creation.',
-              workspaceId: 'ws-1',
-              status: 'pending',
-              createdAtUnixMs: Date.now() - 120_000,
-            },
-          ],
+          suggestions: currentSuggestions,
           dismissedTitles: [],
-          pendingCount: 1,
+          pendingCount: currentSuggestions.length,
         };
       }
       if (cmd === 'list_agent_campaigns') {
@@ -460,11 +466,24 @@ describe('AgentSuggestionsPanel (S3)', () => {
       if (cmd === 'save_agent_campaign') {
         return { campaign: { id: 'camp-created' } };
       }
+      if (cmd === 'start_agent_campaign') {
+        return { campaign: { id: 'camp-active', status: 'running' } };
+      }
+      if (cmd === 'resume_agent_campaign') {
+        return { campaign: { id: 'camp-active', status: 'running' } };
+      }
+      if (cmd === 'accept_agent_suggestion') {
+        currentSuggestions = [];
+        return { accepted: true, pendingCount: 0 };
+      }
       return null;
     });
 
     try {
-      render(<AgentSuggestionsPanel agentId="agent-1" />);
+      // 1. Idle existing campaign -> upsert focus + start + accept + remove card
+      const { unmount } = render(
+        <AgentSuggestionsPanel agentId="agent-1" activeWorkspaceId="ws-active" />,
+      );
       await waitFor(() => {
         expect(screen.getByTestId('suggestion-to-campaign-sug-1')).toHaveTextContent('To campaign');
       });
@@ -480,26 +499,111 @@ describe('AgentSuggestionsPanel (S3)', () => {
             scopePaths: [],
           },
         });
-        expect(screen.getByTestId('suggestion-to-campaign-sug-1')).toHaveTextContent('In campaign');
+        expect(mockInvokeCommand).toHaveBeenCalledWith('start_agent_campaign', {
+          campaignId: 'camp-active',
+        });
+        expect(mockInvokeCommand).toHaveBeenCalledWith('accept_agent_suggestion', {
+          agentId: 'agent-1',
+          suggestionId: 'sug-1',
+        });
+        expect(screen.queryByTestId('suggestion-to-campaign-sug-1')).not.toBeInTheDocument();
       });
+      unmount();
 
+      // 2. No campaign exists -> save_agent_campaign with activeWorkspaceId fallback + start + accept
+      mockInvokeCommand.mockClear();
       campaignsList = [];
-      fireEvent.click(screen.getByTestId('suggestion-to-campaign-sug-1'));
+      currentSuggestions = [
+        {
+          id: 'sug-2',
+          agentId: 'agent-1',
+          title: 'Create new campaign from suggestion',
+          why: 'Needs dedicated campaign.',
+          ask: 'Launch campaign.',
+          workspaceId: null,
+          status: 'pending',
+          createdAtUnixMs: Date.now() - 60_000,
+        },
+      ];
+      const view2 = render(
+        <AgentSuggestionsPanel agentId="agent-1" activeWorkspaceId="ws-active" />,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('suggestion-to-campaign-sug-2')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId('suggestion-to-campaign-sug-2'));
       await waitFor(() => {
         expect(mockInvokeCommand).toHaveBeenCalledWith('save_agent_campaign', {
           campaign: {
-            name: 'Add unit tests for precheck skips',
-            goal: 'Precheck exit non-zero path had no regression assertion.',
+            name: 'Create new campaign from suggestion',
+            goal: 'Needs dedicated campaign.',
             agentId: 'agent-1',
-            workspaceId: 'ws-1',
+            workspaceId: 'ws-active',
             executionMode: 'autonomous',
             debateMode: 'adaptive',
           },
         });
+        expect(mockInvokeCommand).toHaveBeenCalledWith('start_agent_campaign', {
+          campaignId: 'camp-created',
+        });
+        expect(mockInvokeCommand).toHaveBeenCalledWith('accept_agent_suggestion', {
+          agentId: 'agent-1',
+          suggestionId: 'sug-2',
+        });
+        expect(screen.queryByTestId('suggestion-to-campaign-sug-2')).not.toBeInTheDocument();
       });
-      expect(campaignEvents).toEqual([{ agentId: 'agent-1' }, { agentId: 'agent-1' }]);
+      view2.unmount();
+
+      // 3. Already running campaign -> upsert focus + accept WITHOUT calling start_agent_campaign
+      mockInvokeCommand.mockClear();
+      campaignsList = [{ id: 'camp-running', status: 'running' }];
+      currentSuggestions = [
+        {
+          id: 'sug-3',
+          agentId: 'agent-1',
+          title: 'Append to running campaign',
+          why: 'Already active.',
+          ask: 'Queue focus.',
+          workspaceId: 'ws-1',
+          status: 'pending',
+          createdAtUnixMs: Date.now() - 30_000,
+        },
+      ];
+      render(<AgentSuggestionsPanel agentId="agent-1" activeWorkspaceId="ws-active" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('suggestion-to-campaign-sug-3')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId('suggestion-to-campaign-sug-3'));
+      await waitFor(() => {
+        expect(mockInvokeCommand).toHaveBeenCalledWith('upsert_campaign_focus', {
+          campaignId: 'camp-running',
+          focus: {
+            title: 'Append to running campaign',
+            goal: 'Already active.',
+            oddFilters: [],
+            scopePaths: [],
+          },
+        });
+        expect(mockInvokeCommand).toHaveBeenCalledWith('accept_agent_suggestion', {
+          agentId: 'agent-1',
+          suggestionId: 'sug-3',
+        });
+        expect(screen.queryByTestId('suggestion-to-campaign-sug-3')).not.toBeInTheDocument();
+      });
+      expect(mockInvokeCommand).not.toHaveBeenCalledWith('start_agent_campaign', expect.anything());
+      expect(campaignEvents).toEqual([
+        { agentId: 'agent-1', campaignId: 'camp-active' },
+        { agentId: 'agent-1', campaignId: 'camp-created' },
+        { agentId: 'agent-1', campaignId: 'camp-running' },
+      ]);
+      expect(suggestionEvents).toEqual([
+        { agentId: 'agent-1' },
+        { agentId: 'agent-1' },
+        { agentId: 'agent-1' },
+      ]);
     } finally {
       window.removeEventListener('kite:agent-campaigns-changed', onCampaignsChanged);
+      window.removeEventListener('kite:agent-suggestions-changed', onSuggestionsChanged);
     }
   });
 });

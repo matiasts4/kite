@@ -4,7 +4,7 @@ import type {
   MemoryTopicDocument,
   MemoryTopicSummary,
 } from '../../components/views/agents/types';
-import { invokeCommand } from './core';
+import { invokeCommand, invokeFlatCommand } from './core';
 
 export interface MemoryTopicsListResult {
   schemaVersion: number;
@@ -27,6 +27,35 @@ export interface ForgetMemoryFactResult {
   removedCount: number;
   affectedFiles: string[];
   removedLines: string[];
+}
+
+export interface AgentCalibrationBundle {
+  globalMarkdown: string;
+  agentMarkdown: string;
+  effectiveMarkdown: string;
+  globalChars: number;
+  agentChars: number;
+  maxLayerChars: number;
+}
+
+export async function getAgentCalibration(
+  agentId: string | null = null,
+): Promise<AgentCalibrationBundle> {
+  return invokeFlatCommand<AgentCalibrationBundle>('get_agent_calibration', {
+    agentId,
+  });
+}
+
+export async function saveAgentCalibration(
+  scope: 'global' | 'agent',
+  content: string,
+  agentId: string | null = null,
+): Promise<AgentCalibrationBundle> {
+  return invokeFlatCommand<AgentCalibrationBundle>('save_agent_calibration', {
+    scope,
+    agentId,
+    content,
+  });
 }
 
 export async function loadAgentSoul(agentId: string): Promise<AgentHomeSnapshot> {

@@ -121,6 +121,7 @@ export interface EvidenceArtifact {
 export interface EvidenceBundle {
   oddPath?: string | null;
   branchName?: string | null;
+  mergedBranch?: string | null;
   commitSha?: string | null;
   diffStat?: string | null;
   gateVerdict: string;
@@ -329,9 +330,11 @@ export async function listCampaignSlices(
 
 export async function acceptCampaignSlice(
   sliceId: string,
+  mergeTarget?: 'auto' | 'integration' | 'current',
 ): Promise<{ slice: CampaignSlice }> {
   return invokeCommand<{ slice: CampaignSlice }>('accept_campaign_slice', {
     sliceId,
+    ...(mergeTarget !== undefined ? { mergeTarget } : {}),
   });
 }
 
@@ -409,9 +412,13 @@ export async function requestCampaignLaunch(
 
 export async function acceptAllReadyCampaignSlices(
   campaignId: string,
+  mergeTarget?: 'auto' | 'integration' | 'current',
 ): Promise<AcceptAllReadySlicesResponse> {
   return invokeCommand<AcceptAllReadySlicesResponse>(
     'accept_all_ready_campaign_slices',
-    { campaignId },
+    {
+      campaignId,
+      ...(mergeTarget !== undefined ? { mergeTarget } : {}),
+    },
   );
 }

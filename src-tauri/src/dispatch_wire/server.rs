@@ -1171,67 +1171,221 @@ fn normalize_cmp_path(raw: &str) -> String {
     }
 }
 
-fn resolve_launch_workspace(
-    workspace_arg: Option<&str>,
-    request: &Value,
-) -> (Option<String>, Option<PathBuf>) {
-    if let Some(raw) = workspace_arg.map(str::trim).filter(|s| !s.is_empty()) {
-        let workspaces_snap = if crate::persist::is_daemon_process() {
-            crate::persist::list_workspaces_direct()
-        } else {
-            crate::persist::workspaces()
-                .lock()
-                .map(|w| w.clone())
-                .unwrap_or_default()
-        };
-        if let Some(ws) = workspaces_snap
-            .iter()
-            .find(|w| w.id == raw || w.display_name.eq_ignore_ascii_case(raw))
-        {
-            let dir = crate::persist::workspace_path(&ws.id).map(PathBuf::from);
-            return (Some(ws.id.clone()), dir);
-        }
+pub(crate) fn is_strict_subdir_norm(target_norm: &str, root_norm: &str) -> bool {
+    if root_norm.is_empty() || target_norm.len() <= root_norm.len() {
+        return false;
+    }
+    if root_norm == "/" {
+        return target_norm.starts_with('/');
+    }
+    target_norm.starts_with(root_norm)
+        && target_norm.as_bytes().get(root_norm.len()) == Some(&b'/')
+}
 
-        let target_norm = normalize_cmp_path(raw);
-        let canon_target_norm = std::fs::canonicalize(raw)
+#[derive(Debug, Clone)]
+struct ResolvedLaunchWorkspace {
+    workspace_id: Option<String>,
+    dir: Option<PathBuf>,
+    is_strict_subdir: bool,
+    explicit_unmatched: bool,
+}
+
+fn registered_workspaces_with_paths() -> Vec<(crate::persist::Workspace, Option<String>)> {
+    let workspaces_snap = if crate::persist::is_daemon_process() {
+        crate::persist::list_workspaces_direct()
+    } else {
+        crate::persist::workspaces()
+            .lock()
+            .map(|w| w.clone())
+            .unwrap_or_default()
+    };
+    let mut all_paths = if crate::persist::is_daemon_process() {
+        crate::persist::all_workspace_paths_direct()
+    } else {
+        crate::persist::all_workspace_paths()
+    };
+    for ws in &workspaces_snap {
+        if !all_paths.contains_key(&ws.id) {
+            if let Some(p) = crate::persist::workspace_path(&ws.id) {
+                all_paths.insert(ws.id.clone(), p);
+            }
+        }
+    }
+    workspaces_snap
+        .into_iter()
+        .map(|ws| {
+            let folder = all_paths.remove(&ws.id);
+            (ws, folder)
+        })
+        .collect()
+}
+
+fn all_registered_path_pairs(
+    entries: &[(crate::persist::Workspace, Option<String>)],
+) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (ws, folder_opt) in entries {
+        if let Some(p) = folder_opt {
+            if seen.insert(ws.id.clone()) {
+                out.push((ws.id.clone(), p.clone()));
+            }
+        }
+    }
+    let extra = if crate::persist::is_daemon_process() {
+        crate::persist::all_workspace_paths_direct()
+    } else {
+        crate::persist::all_workspace_paths()
+    };
+    for (ws_id, ws_path) in extra {
+        if seen.insert(ws_id.clone()) {
+            out.push((ws_id, ws_path));
+        }
+    }
+    out
+}
+
+fn match_registered_workspace_by_path(
+    raw_path: &str,
+    path_pairs: &[(String, String)],
+) -> Option<(String, PathBuf, bool)> {
+    let target_norm = normalize_cmp_path(raw_path);
+    let canon_target_norm = std::fs::canonicalize(raw_path)
+        .ok()
+        .map(|p| normalize_cmp_path(&p.to_string_lossy()));
+
+    // Pass 1: exact root path match
+    for (ws_id, ws_path) in path_pairs {
+        let ws_norm = normalize_cmp_path(ws_path);
+        let canon_ws_norm = std::fs::canonicalize(ws_path)
             .ok()
             .map(|p| normalize_cmp_path(&p.to_string_lossy()));
+        let matches_raw = ws_norm == target_norm
+            || canon_target_norm
+                .as_ref()
+                .is_some_and(|c| c == &ws_norm)
+            || canon_ws_norm.as_ref().is_some_and(|c| {
+                c == &target_norm
+                    || canon_target_norm.as_ref().is_some_and(|ct| ct == c)
+            });
+        if matches_raw {
+            return Some((ws_id.clone(), PathBuf::from(ws_path), false));
+        }
+    }
 
-        let mut all_paths = if crate::persist::is_daemon_process() {
-            crate::persist::all_workspace_paths_direct()
-        } else {
-            crate::persist::all_workspace_paths()
-        };
-        for ws in &workspaces_snap {
-            if !all_paths.contains_key(&ws.id) {
-                if let Some(p) = crate::persist::workspace_path(&ws.id) {
-                    all_paths.insert(ws.id.clone(), p);
+    // Pass 2: deepest enclosing registered workspace (strict subdirectory)
+    let mut best_subdir: Option<(usize, String, PathBuf)> = None;
+    for (ws_id, ws_path) in path_pairs {
+        let ws_norm = normalize_cmp_path(ws_path);
+        let canon_ws_norm = std::fs::canonicalize(ws_path)
+            .ok()
+            .map(|p| normalize_cmp_path(&p.to_string_lossy()));
+        let matched_len = if is_strict_subdir_norm(&target_norm, &ws_norm) {
+            Some(ws_norm.len())
+        } else if let Some(ct) = canon_target_norm.as_deref() {
+            if is_strict_subdir_norm(ct, &ws_norm) {
+                Some(ws_norm.len())
+            } else if let Some(cw) = canon_ws_norm.as_deref() {
+                if is_strict_subdir_norm(ct, cw) || is_strict_subdir_norm(&target_norm, cw) {
+                    Some(cw.len())
+                } else {
+                    None
                 }
+            } else {
+                None
+            }
+        } else if let Some(cw) = canon_ws_norm.as_deref() {
+            if is_strict_subdir_norm(&target_norm, cw) {
+                Some(cw.len())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(len) = matched_len {
+            let replace = best_subdir
+                .as_ref()
+                .is_none_or(|(best_len, _, _)| len > *best_len);
+            if replace {
+                best_subdir = Some((len, ws_id.clone(), PathBuf::from(ws_path)));
             }
         }
-        for (ws_id, ws_path) in all_paths {
-            let ws_norm = normalize_cmp_path(&ws_path);
-            let canon_ws_norm = std::fs::canonicalize(&ws_path)
-                .ok()
-                .map(|p| normalize_cmp_path(&p.to_string_lossy()));
-            let matches_raw = ws_norm == target_norm
-                || canon_target_norm
-                    .as_ref()
-                    .is_some_and(|c| c == &ws_norm)
-                || canon_ws_norm.as_ref().is_some_and(|c| {
-                    c == &target_norm
-                        || canon_target_norm.as_ref().is_some_and(|ct| ct == c)
-                });
-            if matches_raw {
-                return (Some(ws_id), Some(PathBuf::from(ws_path)));
-            }
+    }
+    best_subdir.map(|(_, ws_id, root)| (ws_id, root, true))
+}
+
+fn format_registered_workspaces_hint(
+    entries: &[(crate::persist::Workspace, Option<String>)],
+) -> String {
+    if entries.is_empty() {
+        return "none".to_string();
+    }
+    entries
+        .iter()
+        .take(12)
+        .map(|(ws, _)| format!("{} ({})", ws.display_name, ws.id))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn resolve_launch_workspace_detail(
+    workspace_arg: Option<&str>,
+    request: &Value,
+) -> ResolvedLaunchWorkspace {
+    let entries = registered_workspaces_with_paths();
+    let path_pairs = all_registered_path_pairs(&entries);
+
+    if let Some(raw) = workspace_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((ws, folder_opt)) = entries
+            .iter()
+            .find(|(w, _)| w.id == raw || w.display_name.eq_ignore_ascii_case(raw))
+        {
+            let dir = folder_opt
+                .as_deref()
+                .map(PathBuf::from)
+                .or_else(|| crate::persist::workspace_path(&ws.id).map(PathBuf::from));
+            return ResolvedLaunchWorkspace {
+                workspace_id: Some(ws.id.clone()),
+                dir,
+                is_strict_subdir: false,
+                explicit_unmatched: false,
+            };
         }
 
+        if let Some((ws_id, ws_root, is_strict_subdir)) =
+            match_registered_workspace_by_path(raw, &path_pairs)
+        {
+            let direct = Path::new(raw);
+            let dir = if is_strict_subdir && direct.is_dir() {
+                direct.to_path_buf()
+            } else {
+                ws_root
+            };
+            return ResolvedLaunchWorkspace {
+                workspace_id: Some(ws_id),
+                dir: Some(dir),
+                is_strict_subdir,
+                explicit_unmatched: false,
+            };
+        }
+
+        // Unregistered existing local directory: run there without auto-registering a project.
         let direct = Path::new(raw);
         if direct.is_dir() && !crate::dispatch::cli_wire::is_plugin_config_directory(direct) {
-            return (None, Some(direct.to_path_buf()));
+            return ResolvedLaunchWorkspace {
+                workspace_id: None,
+                dir: Some(direct.to_path_buf()),
+                is_strict_subdir: false,
+                explicit_unmatched: false,
+            };
         }
-        return (None, None);
+        return ResolvedLaunchWorkspace {
+            workspace_id: None,
+            dir: None,
+            is_strict_subdir: false,
+            explicit_unmatched: true,
+        };
     }
 
     let caller_ws_id = request_thread_id(request).and_then(|tid| {
@@ -1252,7 +1406,55 @@ fn resolve_launch_workspace(
                 .map(PathBuf::from)
         })
         .or_else(|| resolve_request_workspace_path(request));
-    (caller_ws_id, caller_dir)
+
+    if caller_ws_id.is_none() {
+        if let Some(ref dir) = caller_dir {
+            if let Some((ws_id, _ws_root, is_strict_subdir)) =
+                match_registered_workspace_by_path(&dir.to_string_lossy(), &path_pairs)
+            {
+                return ResolvedLaunchWorkspace {
+                    workspace_id: Some(ws_id),
+                    dir: Some(dir.clone()),
+                    is_strict_subdir,
+                    explicit_unmatched: false,
+                };
+            }
+        }
+    }
+
+    ResolvedLaunchWorkspace {
+        workspace_id: caller_ws_id,
+        dir: caller_dir,
+        is_strict_subdir: false,
+        explicit_unmatched: false,
+    }
+}
+
+fn resolve_launch_workspace(
+    workspace_arg: Option<&str>,
+    request: &Value,
+) -> (Option<String>, Option<PathBuf>) {
+    let resolved = resolve_launch_workspace_detail(workspace_arg, request);
+    (resolved.workspace_id, resolved.dir)
+}
+
+const UNREGISTERED_WORKSPACE_HINT: &str = "Directory is not registered as a Kite project yet (projects are never added without explicit user confirmation). The thread is running in this directory under Other threads; the user can add it as a project from the UI.";
+
+fn emit_thread_updated_event(
+    thread_id: &str,
+    workspace_id: Option<&str>,
+    working_directory: Option<&str>,
+) {
+    let payload = json!({
+        "threadId": thread_id,
+        "workspaceId": workspace_id,
+        "workingDirectory": working_directory,
+    });
+    if let Some(app) = crate::get_app_handle() {
+        use tauri::Emitter;
+        let _ = app.emit("chat:thread-updated", payload.clone());
+    }
+    crate::core_daemon::broadcast_daemon_ui_event("chat:thread-updated", payload);
 }
 
 fn resolve_launch_provider(requested_provider: Option<&str>, perms: &CallerPermissions) -> String {
@@ -1300,7 +1502,9 @@ fn agent_command_tool_meta(cmd: &cli::AgentCommand) -> (String, &'static str) {
         | cli::AgentCommand::ThreadTransfer { .. }
         | cli::AgentCommand::ThreadPullBack { .. }
         | cli::AgentCommand::ThreadWatch { .. }
-        | cli::AgentCommand::ThreadUnwatch { .. } => ("kite_thread".to_string(), "thread"),
+        | cli::AgentCommand::ThreadUnwatch { .. }
+        | cli::AgentCommand::ThreadWorkspaces
+        | cli::AgentCommand::ThreadSetWorkspace { .. } => ("kite_thread".to_string(), "thread"),
         cli::AgentCommand::MemoryRead { .. }
         | cli::AgentCommand::MemoryAdd { .. }
         | cli::AgentCommand::MemorySearch { .. } => ("kite_memory".to_string(), "memory"),
@@ -1352,6 +1556,15 @@ fn describe_agent_command(cmd: &cli::AgentCommand) -> String {
         cli::AgentCommand::ThreadUnwatch { target } => {
             format!("kite_thread.unwatch target={target}")
         }
+        cli::AgentCommand::ThreadWorkspaces => "kite_thread.workspaces".to_string(),
+        cli::AgentCommand::ThreadSetWorkspace {
+            thread_id,
+            workspace_id,
+        } => format!(
+            "kite_thread.set_workspace thread={} workspace={}",
+            thread_id.as_deref().unwrap_or("self"),
+            workspace_id.chars().take(60).collect::<String>()
+        ),
         cli::AgentCommand::MemoryRead { target, .. } => format!("kite_memory.read target={target}"),
         cli::AgentCommand::MemoryAdd { target, .. } => format!("kite_memory.add target={target}"),
         cli::AgentCommand::MemorySearch { target, query, .. } => format!(
@@ -1433,7 +1646,9 @@ fn execute_agent_command(
         | cli::AgentCommand::ThreadTransfer { .. }
         | cli::AgentCommand::ThreadPullBack { .. }
         | cli::AgentCommand::ThreadWatch { .. }
-        | cli::AgentCommand::ThreadUnwatch { .. } => {
+        | cli::AgentCommand::ThreadUnwatch { .. }
+        | cli::AgentCommand::ThreadWorkspaces
+        | cli::AgentCommand::ThreadSetWorkspace { .. } => {
             if crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite-thread")
                 || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "thread")
                 || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite_thread")
@@ -1968,8 +2183,21 @@ fn execute_agent_command_inner(
                     Err(err) => agent_error_envelope(id, err),
                 };
             }
-            let (resolved_workspace_id, resolved_ws_dir) =
-                resolve_launch_workspace(workspace_id.as_deref(), request);
+            let resolved = resolve_launch_workspace_detail(workspace_id.as_deref(), request);
+            if resolved.explicit_unmatched {
+                let raw_ws = workspace_id.as_deref().unwrap_or("").trim();
+                let entries = registered_workspaces_with_paths();
+                return agent_error_envelope(
+                    id,
+                    format!(
+                        "Workspace '{raw_ws}' did not match any registered Kite project or existing local directory. Call `kite_thread(action='workspaces')` to list registered projects, or pass a valid directory path. Registered projects: {}",
+                        format_registered_workspaces_hint(&entries)
+                    ),
+                );
+            }
+            let resolved_workspace_id = resolved.workspace_id;
+            let resolved_ws_dir = resolved.dir;
+            let is_strict_subdir = resolved.is_strict_subdir;
             let safe_provider = resolve_launch_provider(provider.as_deref(), perms);
             let safe_title = derive_launch_title(title.as_deref(), prompt);
             let created = crate::chat::create_thread(
@@ -2042,7 +2270,8 @@ fn execute_agent_command_inner(
                 .map(str::to_string);
             let needs_thread_patch = clean_odd_path.is_some()
                 || wt_path_opt.is_some()
-                || (resolved_workspace_id.is_none() && resolved_ws_dir.is_some());
+                || ((resolved_workspace_id.is_none() || is_strict_subdir)
+                    && resolved_ws_dir.is_some());
             if needs_thread_patch {
                 let mut mutated_thread: Option<Value> = None;
                 crate::persist::hydrate_thread(&tid);
@@ -2059,7 +2288,7 @@ fn execute_agent_command_inner(
                                 thread["worktreePath"] = json!(wt_str);
                                 thread["workingDirectory"] = json!(wt_str);
                                 thread["workspaceMode"] = json!("branch");
-                            } else if resolved_workspace_id.is_none() {
+                            } else if resolved_workspace_id.is_none() || is_strict_subdir {
                                 if let Some(ref dir) = resolved_ws_dir {
                                     thread["workingDirectory"] =
                                         json!(dir.to_string_lossy().to_string());
@@ -2136,18 +2365,30 @@ fn execute_agent_command_inner(
             }
             crate::core_daemon::broadcast_daemon_ui_event("chat:thread-created", event_payload);
 
+            let effective_working_dir = wt_path_opt
+                .clone()
+                .or_else(|| resolved_ws_dir.as_ref().map(|d| d.to_string_lossy().to_string()));
+            let workspace_registered = resolved_workspace_id.is_some();
             let mut launch_result = json!({
                 "schema": "kite.thread-launch/v1",
                 "threadId": tid,
                 "runId": run_id,
                 "provider": safe_provider,
                 "workspaceId": resolved_workspace_id,
+                "workingDirectory": effective_working_dir,
+                "workspaceRegistered": workspace_registered,
                 "worktreePath": wt_path_opt,
                 "open": *open,
                 "status": "running",
                 "watched": watched_flag,
             });
             if let Some(obj) = launch_result.as_object_mut() {
+                if !workspace_registered && resolved_ws_dir.is_some() {
+                    obj.insert(
+                        "workspaceHint".to_string(),
+                        json!(UNREGISTERED_WORKSPACE_HINT),
+                    );
+                }
                 if let Some(task_id) = watch_task_id {
                     obj.insert("taskId".to_string(), json!(task_id));
                 }
@@ -2322,6 +2563,9 @@ fn execute_agent_command_inner(
             if clean_tid.is_empty() {
                 return agent_error_envelope(id, "thread watch requires a valid thread_id.");
             }
+            if crate::background_tasks::is_subagent_watch_target(thread_id) {
+                return agent_error_envelope(id, crate::background_tasks::SUBAGENT_WATCH_REJECT_MSG);
+            }
             let target_title = resolve_thread_title_for_watch(clean_tid);
             let Some(found_title) = target_title else {
                 return agent_error_envelope(id, format!("Thread '{clean_tid}' not found."));
@@ -2356,6 +2600,183 @@ fn execute_agent_command_inner(
                 Ok(unwatched) => agent_ok_envelope(json!({ "unwatched": unwatched })),
                 Err(err) => agent_error_envelope(id, err),
             }
+        }
+        cli::AgentCommand::ThreadWorkspaces => {
+            let entries = registered_workspaces_with_paths();
+            let caller_ws_id = request_thread_id(request).and_then(|tid| {
+                read_thread_with(tid, |t| {
+                    t.get("workspaceId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+            });
+            let caller_dir = request_thread_id(request)
+                .and_then(thread_workspace_path_by_ref)
+                .map(|p| p.to_string_lossy().to_string());
+            let list: Vec<Value> = entries
+                .into_iter()
+                .map(|(ws, folder_path)| {
+                    let is_current = caller_ws_id.as_deref() == Some(ws.id.as_str());
+                    json!({
+                        "id": ws.id,
+                        "displayName": ws.display_name,
+                        "folderPath": folder_path,
+                        "pinned": ws.pinned,
+                        "available": ws.available,
+                        "isCurrent": is_current,
+                    })
+                })
+                .collect();
+            let total = list.len();
+            agent_ok_envelope(json!({
+                "schema": "kite.thread-workspaces/v1",
+                "currentWorkspaceId": caller_ws_id,
+                "currentWorkingDirectory": caller_dir,
+                "workspaces": list,
+                "total": total,
+            }))
+        }
+        cli::AgentCommand::ThreadSetWorkspace {
+            thread_id,
+            workspace_id,
+        } => {
+            let target_tid = thread_id
+                .as_deref()
+                .map(|s| s.trim().strip_prefix("thread:").unwrap_or(s.trim()))
+                .filter(|s| !s.is_empty())
+                .or_else(|| request_thread_id(request));
+            let Some(clean_tid) = target_tid.map(str::to_string) else {
+                return agent_error_envelope(
+                    id,
+                    "thread set-workspace requires `--thread-id` or an active caller thread context.",
+                );
+            };
+            crate::persist::hydrate_thread(&clean_tid);
+            let existing = crate::persist::threads()
+                .lock()
+                .ok()
+                .and_then(|list| {
+                    list.iter()
+                        .find(|t| t.get("id").and_then(Value::as_str) == Some(clean_tid.as_str()))
+                        .map(|t| {
+                            let prev_ws = t
+                                .get("workspaceId")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            let prev_wd = t
+                                .get("workingDirectory")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            let is_wt = t
+                                .get("worktreePath")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .is_some_and(|s| !s.is_empty());
+                            (prev_ws, prev_wd, is_wt)
+                        })
+                });
+            let Some((prev_ws, prev_wd, is_worktree)) = existing else {
+                return agent_error_envelope(id, format!("Thread '{clean_tid}' not found."));
+            };
+
+            let raw_ws = workspace_id.trim();
+            let clear_requested =
+                raw_ws.eq_ignore_ascii_case("none") || raw_ws.eq_ignore_ascii_case("clear");
+            let (next_ws, next_wd_override, effective_dir, workspace_registered) =
+                if clear_requested {
+                    (None, None, None, false)
+                } else {
+                    let resolved = resolve_launch_workspace_detail(Some(raw_ws), request);
+                    if resolved.explicit_unmatched {
+                        let entries = registered_workspaces_with_paths();
+                        return agent_error_envelope(
+                            id,
+                            format!(
+                                "Workspace '{raw_ws}' did not match any registered Kite project or existing local directory. Call `kite_thread(action='workspaces')` to list registered projects, or pass a valid directory path. Registered projects: {}",
+                                format_registered_workspaces_hint(&entries)
+                            ),
+                        );
+                    }
+                    let dir_str = resolved
+                        .dir
+                        .as_ref()
+                        .map(|d| d.to_string_lossy().to_string());
+                    let wd_override = if resolved.workspace_id.is_none() || resolved.is_strict_subdir
+                    {
+                        dir_str.clone()
+                    } else {
+                        None
+                    };
+                    let registered = resolved.workspace_id.is_some();
+                    (resolved.workspace_id, wd_override, dir_str, registered)
+                };
+
+            let ws_changed = prev_ws != next_ws;
+            let wd_changed = !is_worktree && prev_wd != next_wd_override;
+            let session_reset = ws_changed || wd_changed;
+
+            let _ = crate::chat::configure_thread(
+                &clean_tid,
+                &json!({
+                    "workspaceId": next_ws,
+                    "preserveGlobalDefaults": true,
+                }),
+            );
+
+            if wd_changed {
+                let mut mutated_thread: Option<Value> = None;
+                if let Ok(mut list) = crate::persist::threads().lock() {
+                    if let Some(thread) = list
+                        .iter_mut()
+                        .find(|t| t.get("id").and_then(Value::as_str) == Some(clean_tid.as_str()))
+                    {
+                        thread["workingDirectory"] = next_wd_override
+                            .as_deref()
+                            .map(|s| json!(s))
+                            .unwrap_or(Value::Null);
+                        thread["providerSessionId"] = Value::Null;
+                        crate::chat::threads::touch(thread);
+                        mutated_thread = Some(thread.clone());
+                    }
+                }
+                if let Ok(mut mgr) = crate::chat::runtime::session_manager().lock() {
+                    mgr.invalidate_session(&clean_tid);
+                }
+                if let Some(ref t) = mutated_thread {
+                    crate::chat::thread_index::index_thread(t);
+                    crate::persist::persist();
+                }
+            }
+
+            emit_thread_updated_event(
+                &clean_tid,
+                next_ws.as_deref(),
+                next_wd_override.as_deref().or(effective_dir.as_deref()),
+            );
+
+            let mut res = json!({
+                "schema": "kite.thread-workspace-updated/v1",
+                "threadId": clean_tid,
+                "workspaceId": next_ws,
+                "workingDirectory": effective_dir,
+                "workspaceRegistered": workspace_registered,
+                "sessionReset": session_reset,
+            });
+            if !workspace_registered && effective_dir.is_some() {
+                if let Some(obj) = res.as_object_mut() {
+                    obj.insert(
+                        "workspaceHint".to_string(),
+                        json!(UNREGISTERED_WORKSPACE_HINT),
+                    );
+                }
+            }
+            agent_ok_envelope(res)
         }
         cli::AgentCommand::MemoryRead { target, agent_id } => {
             let Some(aid) = agent_id.as_deref().or(perms.agent_id.as_deref()) else {
@@ -2848,11 +3269,8 @@ fn execute_agent_command_inner(
             let (kind, target_id, default_title) = if let Some(sid) = trimmed.strip_prefix("session:") {
                 let clean = sid.trim();
                 ("terminal", clean.to_string(), format!("Terminal {clean}"))
-            } else if trimmed.starts_with("subagent:") {
-                return agent_error_envelope(
-                    id,
-                    "Subagents are tracked natively via kite_subagent_wait / kite_subagent_read and are not background tasks.",
-                );
+            } else if trimmed.starts_with("subagent:") || trimmed.starts_with("remote:") {
+                return agent_error_envelope(id, crate::background_tasks::SUBAGENT_WATCH_REJECT_MSG);
             } else if let Some(agent_ref) = trimmed.strip_prefix("agent:") {
                 let clean = agent_ref.trim();
                 let Some(profile) = resolve_teammate_profile(clean) else {
@@ -2864,6 +3282,12 @@ fn execute_agent_command_inner(
                 ("teammate", tid, profile.name)
             } else {
                 let clean_tid = trimmed.strip_prefix("thread:").unwrap_or(trimmed).trim();
+                if crate::background_tasks::is_subagent_watch_target(trimmed) {
+                    return agent_error_envelope(
+                        id,
+                        crate::background_tasks::SUBAGENT_WATCH_REJECT_MSG,
+                    );
+                }
                 if let Some(title) = resolve_thread_title_for_watch(clean_tid) {
                     if let Ok(mut svc) = super::protocol::service().lock() {
                         let _ = svc.attach(Family::Thread, clean_tid, None, None, true);
@@ -2959,7 +3383,9 @@ fn build_correlation_query_from_argv(
                 | cli::AgentCommand::ThreadTransfer { .. }
                 | cli::AgentCommand::ThreadPullBack { .. }
                 | cli::AgentCommand::ThreadWatch { .. }
-                | cli::AgentCommand::ThreadUnwatch { .. } => {
+                | cli::AgentCommand::ThreadUnwatch { .. }
+                | cli::AgentCommand::ThreadWorkspaces
+                | cli::AgentCommand::ThreadSetWorkspace { .. } => {
                     query.expected_tools.push("kite_thread".to_string());
                 }
                 cli::AgentCommand::BgTaskRun { .. }
@@ -3509,6 +3935,192 @@ fn extract_remote_thread_text(thread_val: &Value) -> String {
     String::new()
 }
 
+fn resolve_remote_host_display_name(node_id: &str) -> Option<String> {
+    crate::remote::client::default_store()
+        .list_nodes()
+        .into_iter()
+        .find(|n| n.id == node_id)
+        .map(|n| n.name)
+        .filter(|name| !name.trim().is_empty())
+}
+
+fn extract_usage_from_remote_receipt(receipt: Option<&Value>) -> Option<Value> {
+    let rcpt = receipt?;
+    let input = rcpt.get("inputTokens").and_then(Value::as_u64).unwrap_or(0);
+    let output = rcpt.get("outputTokens").and_then(Value::as_u64).unwrap_or(0);
+    let cost = rcpt.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0);
+    if input == 0 && output == 0 && cost <= 0.0 {
+        return None;
+    }
+    Some(json!({
+        "inputTokens": input,
+        "outputTokens": output,
+        "costUsd": cost,
+    }))
+}
+
+fn sync_remote_subagent_from_rpc_payload(
+    parent_tid: Option<&str>,
+    node_id: &str,
+    node_name: Option<&str>,
+    remote_addr: &str,
+    role: Option<&str>,
+    prompt: Option<&str>,
+    workspace_mode: Option<&str>,
+    payload: &Value,
+    default_status: &str,
+    settled: bool,
+    allow_reopen: bool,
+) {
+    let Some(parent_tid) = parent_tid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let telemetry = payload.get("telemetry");
+    let receipt = payload.get("receipt");
+    let provider = telemetry
+        .and_then(|t| t.get("provider"))
+        .or_else(|| receipt.and_then(|r| r.get("provider")))
+        .or_else(|| payload.get("provider"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let model = telemetry
+        .and_then(|t| t.get("model"))
+        .or_else(|| receipt.and_then(|r| r.get("model")))
+        .or_else(|| payload.get("model"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let step_count = telemetry
+        .and_then(|t| t.get("stepCount"))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let recent_steps = telemetry
+        .and_then(|t| t.get("recentSteps"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let latest_activity = telemetry
+        .and_then(|t| t.get("latestActivity"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let state = payload
+        .get("state")
+        .or_else(|| telemetry.and_then(|t| t.get("status")))
+        .and_then(Value::as_str)
+        .unwrap_or(default_status)
+        .to_string();
+    let final_text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let wall_ms = receipt.and_then(|r| r.get("wallMs")).and_then(Value::as_u64);
+    let usage = extract_usage_from_remote_receipt(receipt);
+
+    crate::chat::subagents::sync_remote_subagent_to_parent(
+        crate::chat::subagents::RemoteSubagentSyncPatch {
+            parent_thread_id: parent_tid.to_string(),
+            remote_address: remote_addr.to_string(),
+            remote_host: node_id.to_string(),
+            remote_host_name: node_name.map(str::to_string),
+            role: role.map(str::to_string),
+            prompt: prompt.map(str::to_string),
+            workspace_mode: workspace_mode.map(str::to_string),
+            status: state,
+            provider,
+            model,
+            step_count,
+            recent_steps,
+            latest_activity,
+            usage,
+            items: Vec::new(),
+            final_text,
+            wall_ms,
+            settled,
+            allow_reopen,
+        },
+    );
+}
+
+fn sync_remote_subagent_from_loaded_thread(
+    parent_tid: Option<&str>,
+    node_id: &str,
+    node_name: Option<&str>,
+    remote_addr: &str,
+    thread_val: &Value,
+) {
+    let Some(parent_tid) = parent_tid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let thread_obj = thread_val.get("thread").unwrap_or(thread_val);
+    let raw_items = thread_obj
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let (step_count, latest_activity) = crate::chat::subagents::summarize_run_progress(&raw_items);
+    let recent_steps = crate::chat::subagents::summarize_recent_steps(&raw_items, 5);
+    let raw_status = thread_obj
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("idle");
+    let is_active = matches!(
+        raw_status.trim().to_ascii_lowercase().as_str(),
+        "running" | "working" | "waiting" | "pending" | "pendingapproval"
+    );
+    let final_text = {
+        let extracted = extract_remote_thread_text(thread_val);
+        (!extracted.trim().is_empty()).then_some(extracted)
+    };
+    let settled = !is_active && (final_text.is_some() || step_count > 0 || matches!(raw_status, "error" | "failed" | "canceled" | "cancelled" | "done" | "completed"));
+    let provider = thread_obj
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let model = thread_obj
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let usage = thread_obj.get("usage").cloned().filter(|v| v.is_object());
+    let wall_ms = match (
+        thread_obj.get("createdAtUnixMs").and_then(Value::as_i64),
+        thread_obj.get("updatedAtUnixMs").and_then(Value::as_i64),
+    ) {
+        (Some(c), Some(u)) if u >= c => Some((u - c) as u64),
+        _ => None,
+    };
+
+    crate::chat::subagents::sync_remote_subagent_to_parent(
+        crate::chat::subagents::RemoteSubagentSyncPatch {
+            parent_thread_id: parent_tid.to_string(),
+            remote_address: remote_addr.to_string(),
+            remote_host: node_id.to_string(),
+            remote_host_name: node_name.map(str::to_string),
+            role: thread_obj
+                .get("subagentRole")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            prompt: None,
+            workspace_mode: thread_obj
+                .get("workspaceMode")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            status: raw_status.to_string(),
+            provider,
+            model,
+            step_count: Some(step_count),
+            recent_steps,
+            latest_activity,
+            usage,
+            items: raw_items,
+            final_text,
+            wall_ms,
+            settled,
+            allow_reopen: false,
+        },
+    );
+}
+
 fn try_execute_remote_host_command(
     request: &Value,
     command: &cli::Command,
@@ -3565,6 +4177,15 @@ fn try_execute_remote_host_command(
                     return Some(r);
                 }
             };
+            let node_name = summaries
+                .iter()
+                .find(|n| n.id == node_id)
+                .map(|n| n.name.clone())
+                .filter(|s| !s.trim().is_empty());
+            let caller_parent_tid = request_thread_id(request).map(str::to_string);
+            let sync_role = role.clone();
+            let sync_prompt = task.clone().or_else(|| tasks.first().cloned());
+            let sync_workspace_mode = workspace.clone();
 
             let local_ws_dir = cwd
                 .as_deref()
@@ -3706,7 +4327,13 @@ fn try_execute_remote_host_command(
                     );
                     let id_lines = remote_addrs
                         .iter()
-                        .map(|a| format!("[subagent_id: {a}] [host: {node_id}]"))
+                        .map(|a| {
+                            if settled {
+                                format!("[subagent_id: {a}] [host: {node_id}]")
+                            } else {
+                                format!("started {a}\n[subagent_id: {a}] [host: {node_id}]")
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join("\n");
                     receipt.text = Some(if reply_text.is_empty() {
@@ -3714,7 +4341,7 @@ fn try_execute_remote_host_command(
                     } else {
                         format!("{reply_text}\n\n{id_lines}")
                     });
-                    return Ok(receipt);
+                    return Ok((receipt, node_id, remote_addrs, Some(waited), settled));
                 }
 
                 let mut receipt = Receipt::new(
@@ -3729,15 +4356,46 @@ fn try_execute_remote_host_command(
                 receipt.text = Some(
                     remote_addrs
                         .iter()
-                        .map(|a| format!("[subagent_id: {a}] [host: {node_id}]"))
+                        .map(|a| format!("started {a}\n[subagent_id: {a}] [host: {node_id}]"))
                         .collect::<Vec<_>>()
                         .join("\n"),
                 );
-                Ok(receipt)
+                Ok((receipt, node_id, remote_addrs, Some(started), false))
             });
 
             Some(match outcome {
-                Ok(receipt) => receipt,
+                Ok((receipt, sync_node_id, sync_addrs, sync_payload, sync_settled)) => {
+                    if let Some(payload) = sync_payload.as_ref() {
+                        let results_arr = payload.get("results").and_then(Value::as_array);
+                        for (idx, addr) in sync_addrs.iter().enumerate() {
+                            let item_payload = results_arr
+                                .and_then(|arr| arr.get(idx))
+                                .unwrap_or(payload);
+                            let item_settled = item_payload
+                                .get("settled")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(sync_settled);
+                            let task_prompt = tasks
+                                .get(idx)
+                                .cloned()
+                                .or_else(|| sync_prompt.clone());
+                            sync_remote_subagent_from_rpc_payload(
+                                caller_parent_tid.as_deref(),
+                                &sync_node_id,
+                                node_name.as_deref(),
+                                addr,
+                                sync_role.as_deref(),
+                                task_prompt.as_deref(),
+                                sync_workspace_mode.as_deref(),
+                                item_payload,
+                                if item_settled { "completed" } else { "running" },
+                                item_settled,
+                                false,
+                            );
+                        }
+                    }
+                    receipt
+                }
                 Err((code, msg)) => {
                     let mut r = Receipt::new(
                         id,
@@ -3759,6 +4417,8 @@ fn try_execute_remote_host_command(
             ..
         } => {
             let (node_id, tid) = parse_remote_thread_address(addr)?;
+            let node_name = resolve_remote_host_display_name(&node_id);
+            let caller_parent_tid = request_thread_id(request);
             let transport = std::sync::Arc::new(LiveRemoteTransport);
             let host = RemoteNodeHost::new(node_id.clone(), String::new(), transport);
             let res = run_async_bounded(host.wait_subagent(&[tid.clone()], *timeout_ms));
@@ -3767,6 +4427,19 @@ fn try_execute_remote_host_command(
                     let settled = val.get("settled").and_then(Value::as_bool).unwrap_or(false);
                     let state = val.get("state").and_then(Value::as_str).unwrap_or("done");
                     let text = val.get("text").and_then(Value::as_str).unwrap_or("");
+                    sync_remote_subagent_from_rpc_payload(
+                        caller_parent_tid,
+                        &node_id,
+                        node_name.as_deref(),
+                        addr,
+                        None,
+                        None,
+                        None,
+                        &val,
+                        if settled { state } else { "running" },
+                        settled,
+                        false,
+                    );
                     let (status, error) = if settled {
                         (crate::dispatch::ReceiptStatus::Settled, None)
                     } else {
@@ -3810,6 +4483,8 @@ fn try_execute_remote_host_command(
             ..
         } => {
             let (node_id, tid) = parse_remote_thread_address(address)?;
+            let node_name = resolve_remote_host_display_name(&node_id);
+            let caller_parent_tid = request_thread_id(request);
             let message = body.as_deref().unwrap_or("").trim().to_string();
             let transport = std::sync::Arc::new(LiveRemoteTransport);
             let host = RemoteNodeHost::new(node_id.clone(), String::new(), transport);
@@ -3826,6 +4501,19 @@ fn try_execute_remote_host_command(
             Some(match res {
                 Ok(val) => {
                     let settled = val.get("settled").and_then(Value::as_bool).unwrap_or(false);
+                    sync_remote_subagent_from_rpc_payload(
+                        caller_parent_tid,
+                        &node_id,
+                        node_name.as_deref(),
+                        address,
+                        None,
+                        None,
+                        None,
+                        &val,
+                        if should_wait && settled { "completed" } else { "running" },
+                        should_wait && settled,
+                        true,
+                    );
                     let (status, error) = if should_wait && settled {
                         (crate::dispatch::ReceiptStatus::Settled, None)
                     } else if should_wait {
@@ -3867,11 +4555,20 @@ fn try_execute_remote_host_command(
         }
         cli::Command::Read { address, .. } => {
             let (node_id, tid) = parse_remote_thread_address(address)?;
+            let node_name = resolve_remote_host_display_name(&node_id);
+            let caller_parent_tid = request_thread_id(request);
             let transport = std::sync::Arc::new(LiveRemoteTransport);
-            let host = RemoteNodeHost::new(node_id, String::new(), transport);
+            let host = RemoteNodeHost::new(node_id.clone(), String::new(), transport);
             let res = run_async_bounded(host.read_subagent(&tid));
             Some(match res {
                 Ok(val) => {
+                    sync_remote_subagent_from_loaded_thread(
+                        caller_parent_tid,
+                        &node_id,
+                        node_name.as_deref(),
+                        address,
+                        &val,
+                    );
                     let mut r = Receipt::new(
                         id,
                         "read",
@@ -3901,19 +4598,34 @@ fn try_execute_remote_host_command(
         }
         cli::Command::Kill { address } | cli::Command::Interrupt { address } => {
             let (node_id, tid) = parse_remote_thread_address(address)?;
+            let node_name = resolve_remote_host_display_name(&node_id);
+            let caller_parent_tid = request_thread_id(request);
             let transport = std::sync::Arc::new(LiveRemoteTransport);
-            let host = RemoteNodeHost::new(node_id, String::new(), transport);
+            let host = RemoteNodeHost::new(node_id.clone(), String::new(), transport);
             let res = run_async_bounded(host.stop_subagent(&tid));
             Some(match res {
-                Ok(_) => Receipt::new(
-                    id,
-                    "stop",
-                    crate::dispatch::ReceiptStatus::Settled,
-                    address,
-                    true,
-                    Some("canceled".into()),
-                    None,
-                ),
+                Ok(_) => {
+                    crate::chat::subagents::sync_remote_subagent_to_parent(
+                        crate::chat::subagents::RemoteSubagentSyncPatch {
+                            parent_thread_id: caller_parent_tid.unwrap_or_default().to_string(),
+                            remote_address: address.to_string(),
+                            remote_host: node_id,
+                            remote_host_name: node_name,
+                            status: "killed".to_string(),
+                            settled: true,
+                            ..Default::default()
+                        },
+                    );
+                    Receipt::new(
+                        id,
+                        "stop",
+                        crate::dispatch::ReceiptStatus::Settled,
+                        address,
+                        true,
+                        Some("canceled".into()),
+                        None,
+                    )
+                }
                 Err(msg) => {
                     let mut r = Receipt::new(
                         id,

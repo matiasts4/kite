@@ -114,6 +114,24 @@ pub enum DispatchCliCommand {
     Swarm(Vec<String>),
 }
 
+fn is_help_invocation(tokens: &[ShellToken]) -> bool {
+    for (idx, tok) in tokens.iter().enumerate() {
+        if !tok.quoted {
+            let t = tok.text.as_str();
+            if matches!(t, "|" | "||" | "&&" | ";" | "&" | "--") {
+                break;
+            }
+            if t.eq_ignore_ascii_case("--help") || t == "-h" {
+                return true;
+            }
+            if idx == 0 && t.eq_ignore_ascii_case("help") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn match_dispatch_cli(tokens: &[ShellToken]) -> Option<DispatchCliCommand> {
     for idx in 0..tokens.len() {
         let bin = Path::new(&tokens[idx].text)
@@ -123,19 +141,27 @@ pub fn match_dispatch_cli(tokens: &[ShellToken]) -> Option<DispatchCliCommand> {
             .to_ascii_lowercase();
         if bin == "kite" && tokens.get(idx + 1).is_some_and(|w| w.text.eq_ignore_ascii_case("dispatch")) {
             let sub = tokens.get(idx + 2).map(|s| s.text.to_ascii_lowercase());
+            let rest = &tokens[(idx + 3).min(tokens.len())..];
+            if is_help_invocation(rest) {
+                return None;
+            }
             if sub.as_deref() == Some("run") {
-                return Some(DispatchCliCommand::Run(sanitize_cli_args(&tokens[idx + 3..])));
+                return Some(DispatchCliCommand::Run(sanitize_cli_args(rest)));
             }
             if sub.as_deref() == Some("swarm") {
-                return Some(DispatchCliCommand::Swarm(sanitize_cli_args(&tokens[idx + 3..])));
+                return Some(DispatchCliCommand::Swarm(sanitize_cli_args(rest)));
             }
         } else if bin == "kite-dispatch" {
             let sub = tokens.get(idx + 1).map(|s| s.text.to_ascii_lowercase());
+            let rest = &tokens[(idx + 2).min(tokens.len())..];
+            if is_help_invocation(rest) {
+                return None;
+            }
             if sub.as_deref() == Some("run") {
-                return Some(DispatchCliCommand::Run(sanitize_cli_args(&tokens[idx + 2..])));
+                return Some(DispatchCliCommand::Run(sanitize_cli_args(rest)));
             }
             if sub.as_deref() == Some("swarm") {
-                return Some(DispatchCliCommand::Swarm(sanitize_cli_args(&tokens[idx + 2..])));
+                return Some(DispatchCliCommand::Swarm(sanitize_cli_args(rest)));
             }
         }
     }

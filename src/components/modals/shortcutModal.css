@@ -12,8 +12,8 @@
 
 .shortcut-modal-card {
   width: 100%;
-  max-width: min(460px, calc(100vw - 64px));
-  max-height: min(480px, calc(100vh - 140px));
+  max-width: var(--modal-width-compact, min(540px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
   background: var(--glass-modal-bg, var(--glass-overlay-bg, var(--menu-plate, #1e1e1e)));
   -webkit-backdrop-filter: var(--glass-overlay-blur);
   backdrop-filter: var(--glass-overlay-blur);

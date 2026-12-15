@@ -11,6 +11,7 @@ import {
 import { useAccountVault } from '../../../lib/accounts/useAccountVault';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { AccountSwitcherModal } from '../../quota/AccountSwitcherModal';
+import { useSettingsNavigation } from './settingsNavigation';
 import { MULTI_ACCOUNT_PROVIDERS } from './AccountVault';
 import { CheckIcon, XIcon } from './icons';
 import { PrivacyPolicyCard } from './PrivacyPolicyCard';
@@ -58,7 +59,17 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     readCachedDetectedAccounts()
   );
   const [loadingDetected, setLoadingDetected] = useState(false);
-  const [switcherProvider, setSwitcherProvider] = useState<{ id: string; label: string } | null>(null);
+  const settingsNav = useSettingsNavigation();
+  const [localSwitcherProvider, setLocalSwitcherProvider] = useState<{ id: string; label: string } | null>(null);
+  const switcherProvider: { id: string; label: string } | null = settingsNav.isInSettings
+    ? settingsNav.activeSubviewKey?.startsWith('account-switcher:')
+      ? (() => {
+          const id = settingsNav.activeSubviewKey.slice('account-switcher:'.length);
+          const match = MULTI_ACCOUNT_PROVIDERS.find((p) => p.id === id);
+          return { id, label: match?.label || id };
+        })()
+      : null
+    : localSwitcherProvider;
   const antigravityVault = useAccountVault('antigravity', { autoLoad: false });
   const avatarLetter = (accountName || 'K').trim().charAt(0).toUpperCase();
 
@@ -245,7 +256,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   {MULTI_ACCOUNT_PROVIDERS.some((p) => p.id === acc.provider) && (
                     <button
                       className="secondary-button"
-                      onClick={() => setSwitcherProvider({ id: acc.provider, label: acc.displayName })}
+                      onClick={() => {
+                        if (settingsNav.isInSettings) {
+                          settingsNav.pushSubview(`account-switcher:${acc.provider}`, acc.displayName);
+                        } else {
+                          setLocalSwitcherProvider({ id: acc.provider, label: acc.displayName });
+                        }
+                      }}
                       type="button"
                       style={{ height: '28px', padding: '0 10px', fontSize: '12px' }}
                       title={t('accountSwitchManageTitle', { provider: acc.displayName })}
@@ -276,7 +293,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           provider={switcherProvider.id}
           providerLabel={switcherProvider.label}
           isOpen={!!switcherProvider}
-          onClose={() => setSwitcherProvider(null)}
+          presentation={settingsNav.isInSettings ? 'inline' : 'modal'}
+          onClose={() => {
+            if (settingsNav.isInSettings) {
+              settingsNav.exitSubview();
+            } else {
+              setLocalSwitcherProvider(null);
+            }
+          }}
           onAccountSwitched={() => {
             void loadDetectedAccounts();
           }}

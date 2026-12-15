@@ -73,7 +73,7 @@ export const ConnectMcpModal: React.FC<ConnectMcpModalProps> = ({
       open={true}
       onCancel={onClose}
       title={t('ticketsMcpTitle')}
-      width={560}
+      size="standard"
       className="ticket-sheet ticket-mcp"
     >
       <div

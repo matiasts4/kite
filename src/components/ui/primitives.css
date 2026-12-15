@@ -427,11 +427,11 @@
 .kite-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1100;
+  z-index: 10150;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 24px;
   background: var(--glass-modal-scrim, rgba(0, 0, 0, 0.72));
   backdrop-filter: blur(6px);
 }
@@ -440,27 +440,34 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-height: calc(100vh - 32px);
-  background: var(--vl-surface-overlay, rgb(28, 33, 40));
-  border: 1px solid var(--vl-stroke-strong, rgba(255, 255, 255, 0.22));
+  max-width: var(--modal-max-width, min(1140px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
+  background: var(--glass-modal-bg, var(--vl-surface-overlay, rgb(28, 33, 40)));
+  -webkit-backdrop-filter: var(--glass-overlay-blur, none);
+  backdrop-filter: var(--glass-overlay-blur, none);
+  border: 1px solid var(--glass-border, var(--vl-stroke-strong, rgba(255, 255, 255, 0.22)));
   border-radius: var(--dialog-radius, var(--vl-radius-xl, 14px));
   box-shadow:
     var(--vl-inset, inset 0 1px 0 rgba(255, 255, 255, 0.06)),
-    var(--vl-shadow-lg, var(--vl-shadow-overlay, 0 18px 40px -24px rgba(0, 0, 0, 0.8)));
+    var(--glass-shadow, var(--vl-shadow-lg, var(--vl-shadow-overlay, 0 18px 40px -24px rgba(0, 0, 0, 0.8))));
   color: var(--text-primary, rgb(240, 246, 252));
   overflow: hidden;
 }
 
 .kite-modal--sm {
-  max-width: 380px;
+  max-width: var(--modal-width-compact, min(540px, calc(100vw - 48px)));
 }
 
 .kite-modal--md {
-  max-width: 520px;
+  max-width: var(--modal-width-standard, min(760px, calc(100vw - 48px)));
 }
 
 .kite-modal--lg {
-  max-width: 680px;
+  max-width: var(--modal-width-wide, min(960px, calc(100vw - 48px)));
+}
+
+.kite-modal--xl {
+  max-width: var(--modal-width-shell, min(1140px, calc(100vw - 48px)));
 }
 
 .kite-modal__header {

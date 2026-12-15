@@ -152,6 +152,24 @@ export const ChevronLeftIcon: React.FC<IconProps> = ({ size = 12, strokeWidth = 
   </svg>
 );
 
+export const ChevronRightIcon: React.FC<IconProps> = ({ size = 12, strokeWidth = 2.2, className = '', style }) => (
+  <svg
+    aria-hidden="true"
+    className={className}
+    fill="none"
+    height={size}
+    stroke="currentColor"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    strokeWidth={strokeWidth}
+    style={style}
+    viewBox="0 0 24 24"
+    width={size}
+  >
+    <path d="m9 18 6-6-6-6" />
+  </svg>
+);
+
 export const SunIcon: React.FC<IconProps> = ({ size = 12, strokeWidth = 2, className = '', style }) => (
   <svg
     aria-hidden="true"

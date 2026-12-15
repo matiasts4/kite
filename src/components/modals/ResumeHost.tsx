@@ -107,9 +107,9 @@ export const ResumeHost: React.FC = () => {
         aria-modal="true"
         aria-label={title}
         style={{
-          width: '520px',
-          maxWidth: '92vw',
-          maxHeight: '85vh',
+          width: 'var(--modal-width-compact, min(540px, calc(100vw - 48px)))',
+          maxWidth: 'var(--modal-max-width, min(1140px, calc(100vw - 48px)))',
+          maxHeight: 'var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh))',
           display: 'flex',
           flexDirection: 'column',
           background: 'var(--glass-modal-bg, var(--glass-overlay-bg, var(--menu-plate, #1e1e1e)))',

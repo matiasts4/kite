@@ -67,7 +67,7 @@ export const LaunchPresetModal: React.FC<LaunchPresetModalProps> = ({
     <Sheet
       open={open}
       onCancel={onClose}
-      width={580}
+      size="standard"
       title={t('launchModalTitle')}
       description={t('launchModalDescription')}
       primary={{

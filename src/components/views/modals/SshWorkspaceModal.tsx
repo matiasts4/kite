@@ -267,7 +267,7 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
         disabled: isConnecting,
       }}
       title={t('sshTitle')}
-      width={440}
+      size="standard"
     >
       <fieldset className="ssh-workspace-dialog__fields" disabled={isConnecting}>
         <label htmlFor={`${baseId}-host`}>{t('sshMachineLabel')}</label>

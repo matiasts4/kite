@@ -101,6 +101,21 @@ component at a time.
 - Agent tile: radius 12, 30 px avatar, status dot with a soft ring.
 - Panel/overlay: radius 14, overlay surface, two-layer shadow, 10–14 px padding.
 
+## Modals & Settings Navigation
+
+Every modal in Kite Code shares one landscape ceiling anchored to the Settings modal shell (`--modal-max-width` / `--modal-max-height`) instead of ad-hoc widths or narrow vertical skyscrapers:
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--modal-max-width` | `min(1140px, calc(100vw - 48px))` | Global modal width ceiling |
+| `--modal-max-height` | `min(800px, calc(100vh - 56px), 88vh)` | Global modal height ceiling |
+| `--modal-width-compact` | `min(540px, calc(100vw - 48px))` | Confirmations, rename, shortcut capture, resume, compact pickers |
+| `--modal-width-standard` | `min(760px, calc(100vw - 48px))` | Forms, editors, ticket sheets, install dialogs, add-provider, campaign/agent modals |
+| `--modal-width-wide` | `min(960px, calc(100vw - 48px))` | Multi-column configs, routine editor/history, usage dashboard, proposal details |
+| `--modal-width-shell` | `var(--modal-max-width)` | Full shell modals (`SettingsModal`, `GalleryQuickPreviewModal`) |
+
+- **No modal-in-modal inside Settings**: detail/configuration flows opened inside `SettingsModal` (Plugins, Providers/Accounts, Voice Picker, Legal Notices) reuse the Settings modal container inline via `SettingsNavigationContext` (`←` / `→` history controls + breadcrumb in `.application-settings__heading` and `Escape` popping back one level).
+
 ## Migration order
 
 1. Checkbox/radio/switch (the most visible generic pieces).

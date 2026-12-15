@@ -92,7 +92,7 @@ export const UsageAgentsTab: React.FC<UsageAgentsTabProps> = ({ agents, onOpenAg
                         id={entry.agentId}
                         name={displayName}
                         avatar={entry.avatar ?? undefined}
-                        size={28}
+                        size={32}
                       />
                     ) : (
                       <span className="usage-dash__direct-avatar" aria-hidden="true">

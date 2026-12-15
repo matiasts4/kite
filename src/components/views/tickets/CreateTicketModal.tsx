@@ -138,7 +138,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
     <Sheet
       open={true}
       title={t('ticketsNewTask')}
-      width={560}
+      size="standard"
       className="ticket-sheet ticket-new"
       onCancel={() => {
         if (!busy) onClose();

@@ -13,10 +13,13 @@ export interface SheetButtonProps {
   variant?: 'primary' | 'secondary' | 'danger';
 }
 
+export type SheetSize = 'compact' | 'standard' | 'wide' | 'shell';
+
 export interface SheetProps {
   open: boolean;
   title: React.ReactNode;
   description?: React.ReactNode;
+  size?: SheetSize;
   width?: number;
   height?: number;
   onCancel: () => void;
@@ -41,7 +44,8 @@ export const Sheet: React.FC<SheetProps> = ({
   open,
   title,
   description,
-  width = 440,
+  size,
+  width,
   height,
   onCancel,
   primary,
@@ -127,8 +131,21 @@ export const Sheet: React.FC<SheetProps> = ({
     }
   };
 
+  const resolvedWidth =
+    size === 'compact'
+      ? 'var(--modal-width-compact, min(540px, calc(100vw - 48px)))'
+      : size === 'standard'
+        ? 'var(--modal-width-standard, min(760px, calc(100vw - 48px)))'
+        : size === 'wide'
+          ? 'var(--modal-width-wide, min(960px, calc(100vw - 48px)))'
+          : size === 'shell'
+            ? 'var(--modal-width-shell, min(1140px, calc(100vw - 48px)))'
+            : width !== undefined
+              ? `${width}px`
+              : 'var(--modal-width-compact, min(540px, calc(100vw - 48px)))';
+
   const style: React.CSSProperties = {
-    '--sheet-width': `${width}px`,
+    '--sheet-width': resolvedWidth,
     '--sheet-scale': String(scale),
     // Motion owns the entrance and exit; the legacy `ui-sheet-in` keyframes
     // would otherwise fight the animated transform.

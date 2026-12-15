@@ -115,9 +115,9 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
         role="dialog"
         aria-label={t('historyDialogAria', { name: routine.name })}
         style={{
-          width: '680px',
-          maxWidth: '100%',
-          maxHeight: '85vh',
+          width: 'var(--modal-width-wide, min(960px, calc(100vw - 48px)))',
+          maxWidth: 'var(--modal-max-width, min(1140px, calc(100vw - 48px)))',
+          maxHeight: 'var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh))',
           background: 'var(--glass-modal-bg, var(--menu-plate, #16171d))',
           borderRadius: 'var(--dialog-radius, 14px)',
           border: '1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.12)))',

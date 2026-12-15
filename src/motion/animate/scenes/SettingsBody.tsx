@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { ZedHeroCard } from '../../../components/views/settings/zed/ZedHeroCard';
+import { ArgosHeroCard } from '../../../components/views/settings/argos/ArgosHeroCard';
 import {
   DEFAULT_ZED_PERSONA,
   type OperatorConfig,
@@ -173,8 +173,8 @@ export function SettingsBody({
 
   return (
     <div className="cmp-settings__rows" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* REAL ZedHeroCard with 64px ZedOrb, BorderBeam, and MetalFx latency probe */}
-      <ZedHeroCard
+      {/* REAL ArgosHeroCard with 64px ZedOrb, BorderBeam, and MetalFx latency probe */}
+      <ArgosHeroCard
         persona={operatorConfig.persona ?? DEFAULT_ZED_PERSONA}
         config={operatorConfig}
         savedToast={savedToast}

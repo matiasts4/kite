@@ -33,6 +33,7 @@ import { springs, tweens } from '../../motion/standard/tokens';
 import { BrandLogo } from '../ui/BrandLogo';
 import { Icon } from '../ui/Icon';
 import { XIcon } from '../views/settings/icons';
+import { SettingsInlineSubview } from '../views/settings/settingsNavigation';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
@@ -42,6 +43,7 @@ export interface AccountSwitcherModalProps {
   providerLabel: string;
   isOpen: boolean;
   onClose: () => void;
+  presentation?: 'modal' | 'inline';
   onAccountSwitched?: (profile: SavedAccountProfile) => void;
 }
 
@@ -50,12 +52,13 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
   providerLabel,
   isOpen,
   onClose,
+  presentation = 'modal',
   onAccountSwitched,
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
   const [newLabel, setNewLabel] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
-  useBrowserOverlayOcclusion(isOpen, 'account-switcher');
+  useBrowserOverlayOcclusion(isOpen && presentation === 'modal', 'account-switcher');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingLabel, setEditingLabel] = useState('');
   const [refreshingQuota, setRefreshingQuota] = useState(false);
@@ -162,7 +165,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen || hasSubDialogOpen) return;
+    if (!isOpen || hasSubDialogOpen || presentation === 'inline') return;
     const handleWindowKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -173,7 +176,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
     };
     window.addEventListener('keydown', handleWindowKey, true);
     return () => window.removeEventListener('keydown', handleWindowKey, true);
-  }, [isOpen, hasSubDialogOpen, onClose]);
+  }, [isOpen, hasSubDialogOpen, onClose, presentation]);
 
   if (!isOpen) return null;
 
@@ -183,58 +186,10 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
   const splitBrain = canon === 'antigravity' && isSplitBrainActive(vault.authTelemetry);
   const splitBrainDetail = splitBrain ? formatSplitBrainDetail(vault.authTelemetry) : null;
 
-  const content = (
-    <motion.div
-      key="account-switcher-scrim"
-      {...surfaceMotion('scrim')}
-      transition={tweens.overlay}
-      className="qt-modal-scrim"
-      onClick={(e) => {
-        e.stopPropagation();
-        onClose();
-      }}
-      onKeyDown={handleKeyDown}
-      tabIndex={-1}
-    >
-      <motion.div
-        key="account-switcher-dialog"
-        {...surfaceMotion('dialog')}
-        transition={springs.dialog}
-        className="qt-modal-container qt-modal-container--compact"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        style={{ borderRadius: 'var(--dialog-radius, 14px)' }}
-      >
-        {/* Header */}
-        <header className="qt-modal-header">
-          <div className="qt-modal-header__brand">
-            <span className="qt-modal-icon-badge" aria-hidden="true">
-              <BrandLogo engine={provider} size={22} />
-            </span>
-            <div>
-              <h2 id={titleId} className="qt-modal-title">
-                {t('providerAccountsTitle', { provider: providerLabel })}
-              </h2>
-              <p id={descId} className="qt-modal-desc">
-                {t('accountSwitcherDesc')}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="qt-modal-close"
-            onClick={onClose}
-            aria-label={t('close')}
-          >
-            <XIcon size={14} />
-          </button>
-        </header>
-
-        {/* Content Body */}
-        <div className="qt-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+  const innerBody = (
+    <>
+      {/* Content Body */}
+      <div className="qt-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           {vault.error ? (
             <div
               className="qt-banner"
@@ -665,6 +620,108 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
             </button>
           </div>
         </footer>
+    </>
+  );
+
+  const confirmDialogsNode = (
+    <AccountConfirmDialogs
+      busyConfirm={vault.busyConfirm}
+      deleteConfirmProfile={vault.deleteConfirmProfile}
+      overwritePrompt={vault.overwritePrompt}
+      saving={vault.saving}
+      deletingId={vault.deletingId}
+      switchingId={vault.switchingId}
+      onConfirmBusy={async () => {
+        const res = await vault.confirmBusySwitch();
+        if (res?.success && res.profile) {
+          onAccountSwitched?.(res.profile);
+        }
+      }}
+      onCancelBusy={vault.cancelBusySwitch}
+      onConfirmDelete={vault.confirmDeleteProfile}
+      onCancelDelete={vault.cancelDeleteProfile}
+      onConfirmOverwriteUpdate={async () => {
+        const res = await vault.confirmOverwriteUpdate();
+        if (res.success) {
+          setNewLabel('');
+          setShowAddForm(false);
+        }
+      }}
+      onConfirmOverwriteRename={async () => {
+        const res = await vault.confirmOverwriteRename();
+        if (res.success) {
+          setNewLabel('');
+          setShowAddForm(false);
+        }
+      }}
+      onCancelOverwrite={vault.cancelOverwritePrompt}
+    />
+  );
+
+  if (presentation === 'inline') {
+    return (
+      <>
+        <SettingsInlineSubview
+          title={t('providerAccountsTitle', { provider: providerLabel })}
+          subtitle={t('accountSwitcherDesc')}
+          testId="account-switcher-inline-view"
+        >
+          <div className="qt-inline-panel">{innerBody}</div>
+        </SettingsInlineSubview>
+        {confirmDialogsNode}
+      </>
+    );
+  }
+
+  const content = (
+    <motion.div
+      key="account-switcher-scrim"
+      {...surfaceMotion('scrim')}
+      transition={tweens.overlay}
+      className="qt-modal-scrim"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+      onKeyDown={handleKeyDown}
+      tabIndex={-1}
+    >
+      <motion.div
+        key="account-switcher-dialog"
+        {...surfaceMotion('dialog')}
+        transition={springs.dialog}
+        className="qt-modal-container qt-modal-container--compact"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
+      >
+        {/* Header */}
+        <header className="qt-modal-header">
+          <div className="qt-modal-header__brand">
+            <span className="qt-modal-icon-badge" aria-hidden="true">
+              <BrandLogo engine={provider} size={22} />
+            </span>
+            <div>
+              <h2 id={titleId} className="qt-modal-title">
+                {t('providerAccountsTitle', { provider: providerLabel })}
+              </h2>
+              <p id={descId} className="qt-modal-desc">
+                {t('accountSwitcherDesc')}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="qt-modal-close"
+            onClick={onClose}
+            aria-label={t('close')}
+          >
+            <XIcon size={14} />
+          </button>
+        </header>
+        {innerBody}
       </motion.div>
     </motion.div>
   );
@@ -678,38 +735,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
         <AnimatePresence>{isOpen ? content : null}</AnimatePresence>,
         portalTarget
       )}
-      <AccountConfirmDialogs
-        busyConfirm={vault.busyConfirm}
-        deleteConfirmProfile={vault.deleteConfirmProfile}
-        overwritePrompt={vault.overwritePrompt}
-        saving={vault.saving}
-        deletingId={vault.deletingId}
-        switchingId={vault.switchingId}
-        onConfirmBusy={async () => {
-          const res = await vault.confirmBusySwitch();
-          if (res?.success && res.profile) {
-            onAccountSwitched?.(res.profile);
-          }
-        }}
-        onCancelBusy={vault.cancelBusySwitch}
-        onConfirmDelete={vault.confirmDeleteProfile}
-        onCancelDelete={vault.cancelDeleteProfile}
-        onConfirmOverwriteUpdate={async () => {
-          const res = await vault.confirmOverwriteUpdate();
-          if (res.success) {
-            setNewLabel('');
-            setShowAddForm(false);
-          }
-        }}
-        onConfirmOverwriteRename={async () => {
-          const res = await vault.confirmOverwriteRename();
-          if (res.success) {
-            setNewLabel('');
-            setShowAddForm(false);
-          }
-        }}
-        onCancelOverwrite={vault.cancelOverwritePrompt}
-      />
+      {confirmDialogsNode}
     </>
   );
 };

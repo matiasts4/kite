@@ -46,6 +46,24 @@ fn grok_money(v: Option<&Value>) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
 }
 
+fn extract_grok_billing_plan(config: &Value, root: &Value) -> Option<String> {
+    let raw = config
+        .get("subscriptionTierDisplay")
+        .or_else(|| config.get("subscription_tier_display"))
+        .or_else(|| config.get("planName"))
+        .or_else(|| config.get("plan_name"))
+        .or_else(|| config.get("tier"))
+        .or_else(|| config.get("plan"))
+        .or_else(|| root.get("subscriptionTierDisplay"))
+        .or_else(|| root.get("subscription_tier_display"))
+        .or_else(|| root.get("planName"))
+        .or_else(|| root.get("tier"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(raw.to_string())
+}
+
 /// Maps a Grok billing config onto a quota window. Returns true when a real
 /// usage figure was found (weekly percent first, then monthly limit/used).
 fn grok_apply_billing_config(status: &mut ProviderQuotaStatus, config: &Value, tier: &str) -> bool {
@@ -214,6 +232,7 @@ pub fn fetch_grok_quota() -> ProviderQuotaStatus {
 
     if let Some(ref tier) = detected_tier {
         status.metadata.insert("tier".to_string(), json!(tier));
+        status.metadata.insert("planType".to_string(), json!(tier));
     }
 
     // Check expiration
@@ -285,54 +304,66 @@ pub fn fetch_grok_quota() -> ProviderQuotaStatus {
 
         if !refreshed_ok {
             status.is_auth = false;
-            status.error = Some("Sesión de Grok expirada. Ejecuta 'grok login' en la terminal para renovarla.".to_string());
+            status.error = Some("Grok session expired. Run 'grok login' in the terminal to renew it.".to_string());
             return status;
         }
     }
 
     // Billing endpoint of the Grok CLI proxy (the same one the CLI itself uses).
-    // Never fabricate numbers: if the endpoint gives no usage, report why.
-    let tier_name = detected_tier.clone().unwrap_or_else(|| "SuperGrok".to_string());
-    status.metadata.insert("tier".to_string(), json!(tier_name));
+    // Never fabricate numbers or subscription tiers: prefer live billing plan
+    // metadata, then settings_cache.json, and omit planType if unknown.
+    let mut active_tier = detected_tier.clone();
     let credits_url = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
     let default_url = "https://cli-chat-proxy.grok.com/v1/billing";
     match grok_billing_request(credits_url, &token, user_id.as_deref()) {
         Some((code, body)) if (200..300).contains(&code) => {
             let data: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             let config = data.get("config").unwrap_or(&data).clone();
-            let mut mapped = grok_apply_billing_config(&mut status, &config, &tier_name);
+            if let Some(live_tier) = extract_grok_billing_plan(&config, &data) {
+                active_tier = Some(live_tier);
+            }
+            let window_prefix = active_tier.as_deref().unwrap_or("Grok");
+            let mut mapped = grok_apply_billing_config(&mut status, &config, window_prefix);
             if !mapped {
                 if let Some((c2, b2)) = grok_billing_request(default_url, &token, user_id.as_deref()) {
                     if (200..300).contains(&c2) {
                         let d2: Value = serde_json::from_str(&b2).unwrap_or(Value::Null);
                         let cfg2 = d2.get("config").unwrap_or(&d2).clone();
-                        mapped = grok_apply_billing_config(&mut status, &cfg2, &tier_name);
+                        if let Some(live_tier) = extract_grok_billing_plan(&cfg2, &d2) {
+                            active_tier = Some(live_tier);
+                        }
+                        let prefix2 = active_tier.as_deref().unwrap_or("Grok");
+                        mapped = grok_apply_billing_config(&mut status, &cfg2, prefix2);
                     }
                 }
+            }
+            if let Some(ref tier) = active_tier {
+                status.metadata.insert("tier".to_string(), json!(tier));
+                status.metadata.insert("planType".to_string(), json!(tier));
             }
             if !mapped {
                 status.metadata.insert(
                     "note".to_string(),
-                    json!("Grok no informó un porcentaje de uso para esta cuenta"),
+                    json!("Grok did not report a usage percentage for this account"),
                 );
             }
         }
         Some((code, body)) => {
             if body.contains("privacy-mode:legacy") {
                 status.metadata.insert("failureKind".to_string(), json!("privacy_mode"));
-                status.error = Some("xAI no entrega los créditos porque la cuenta está en Privacy Mode 'Legacy'. Activa Privacy Mode en la configuración de Grok para ver el uso.".to_string());
+                status.error = Some("xAI did not return credit balance because this account is in 'Legacy' Privacy Mode. Enable Privacy Mode in Grok settings to view usage.".to_string());
             } else if code == 401 {
                 status.is_auth = false;
                 status.metadata.insert("failureKind".to_string(), json!("unauthorized"));
-                status.error = Some("Sesión de Grok no autorizada (HTTP 401). Ejecuta 'grok login'.".to_string());
+                status.error = Some("Grok session unauthorized (HTTP 401). Run 'grok login'.".to_string());
             } else {
                 status.metadata.insert("failureKind".to_string(), json!("http"));
-                status.error = Some(format!("La consulta de uso de Grok falló (HTTP {})", code));
+                status.error = Some(format!("Grok usage check failed (HTTP {})", code));
             }
         }
         None => {
             status.metadata.insert("failureKind".to_string(), json!("network"));
-            status.error = Some("No se pudo contactar el servicio de facturación de Grok".to_string());
+            status.error = Some("Could not reach Grok billing service".to_string());
         }
     }
     if let Some(ref ea) = expires_at {

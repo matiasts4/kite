@@ -1,0 +1,30 @@
+{
+  "name": "vidiq",
+  "displayName": "vidIQ",
+  "version": "1.0.0",
+  "description": "Research video keywords, channel analytics, and topic scores via vidIQ MCP.",
+  "author": "Kite Code",
+  "homepage": "https://vidiq.com",
+  "license": "Apache-2.0",
+  "category": "creative",
+  "keywords": ["vidiq", "video", "youtube", "seo", "analytics", "mcp"],
+  "configSchema": [
+    {
+      "key": "VIDIQ_API_KEY",
+      "label": "vidIQ API Key",
+      "description": "API key from your vidIQ workspace settings.",
+      "placeholder": "Paste your vidIQ API key",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "VIDIQ_ENDPOINT",
+      "label": "vidIQ MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for vidIQ.",
+      "placeholder": "https://mcp.vidiq.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.vidiq.com/mcp"
+    }
+  ]
+}

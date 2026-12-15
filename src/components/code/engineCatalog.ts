@@ -36,6 +36,25 @@ const LOGO_BY_ENGINE: Record<string, string> = {
   aider: '/assets/logos/agent-aider-onDark.png',
 };
 
-export function engineLogo(wireId: string): string | null {
-  return LOGO_BY_ENGINE[wireId] ?? null;
+/**
+ * Swaps `-onDark.png` / `-onLight.png` logo asset variants for the given theme mode.
+ * Defaults to `'dark'` so existing callers stay backwards compatible.
+ */
+export function resolveLogoAssetForTheme(
+  assetPath: string,
+  mode: 'dark' | 'light' = 'dark',
+): string {
+  if (!assetPath) return assetPath;
+  if (mode === 'light') {
+    return assetPath.replace(/-onDark\.png$/i, '-onLight.png');
+  }
+  return assetPath.replace(/-onLight\.png$/i, '-onDark.png');
+}
+
+export function engineLogo(
+  wireId: string,
+  mode: 'dark' | 'light' = 'dark',
+): string | null {
+  const asset = LOGO_BY_ENGINE[wireId] ?? null;
+  return asset ? resolveLogoAssetForTheme(asset, mode) : null;
 }

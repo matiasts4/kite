@@ -13,9 +13,12 @@ fn test_fetch_antigravity_quota() {
     let q = fetch_antigravity_quota();
     println!("ANTIGRAVITY RESULT: is_available={}, is_auth={}, remaining={}%", q.is_available, q.is_auth, q.primary_remaining_percent);
     println!("ANTIGRAVITY EMAIL: {:?}", q.metadata.get("email"));
+    println!("ANTIGRAVITY PLAN: {:?} (source: {:?})", q.metadata.get("planType"), q.metadata.get("planSource"));
     assert!(q.is_available);
     assert!(q.is_auth);
     assert!(q.metadata.get("email").is_some(), "Expected authenticated user email to be present");
+    assert_eq!(q.metadata.get("planSchema"), Some(&serde_json::json!(2)));
+    assert!(q.metadata.get("planType").is_some(), "Expected live Antigravity planType to be detected");
 }
 
 #[test]

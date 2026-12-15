@@ -1,0 +1,30 @@
+{
+  "name": "supabase",
+  "displayName": "Supabase",
+  "version": "1.0.0",
+  "description": "Inspect Postgres schemas, run SQL queries, and manage edge functions via Supabase MCP.",
+  "author": "Kite Code",
+  "homepage": "https://supabase.com",
+  "license": "Apache-2.0",
+  "category": "developer",
+  "keywords": ["supabase", "postgres", "database", "sql", "mcp"],
+  "configSchema": [
+    {
+      "key": "SUPABASE_ACCESS_TOKEN",
+      "label": "Supabase Access Token",
+      "description": "Personal access token from your Supabase account settings.",
+      "placeholder": "sbp_...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "SUPABASE_ENDPOINT",
+      "label": "Supabase MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Supabase.",
+      "placeholder": "https://mcp.supabase.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.supabase.com/mcp"
+    }
+  ]
+}

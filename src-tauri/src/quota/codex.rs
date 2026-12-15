@@ -59,10 +59,10 @@ pub fn fetch_codex_quota() -> ProviderQuotaStatus {
         None => {
             if is_installed {
                 status.is_auth = false;
-                status.error = Some("Sesión OAuth de Codex no iniciada. Ejecuta 'codex login' en la terminal para conectar tu cuenta.".to_string());
+                status.error = Some("Codex OAuth session not started. Run 'codex login' in the terminal to connect your account.".to_string());
                 status.metadata.insert("loginCommand".to_string(), json!("codex login"));
             } else {
-                status.error = Some("Codex no encontrado (~/.codex)".to_string());
+                status.error = Some("Codex not found (~/.codex)".to_string());
             }
             return status;
         }
@@ -106,13 +106,34 @@ pub fn fetch_codex_quota() -> ProviderQuotaStatus {
         }
     }
 
-    status.error = Some("No se pudo obtener datos de uso de OpenAI Codex".to_string());
+    status.error = Some("Could not fetch OpenAI Codex usage data".to_string());
     status
 }
 
+pub(crate) fn format_codex_plan_type(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "free" => "ChatGPT Free".to_string(),
+        "plus" => "ChatGPT Plus".to_string(),
+        "pro" => "ChatGPT Pro".to_string(),
+        "team" => "ChatGPT Team".to_string(),
+        "enterprise" => "ChatGPT Enterprise".to_string(),
+        "edu" => "ChatGPT Edu".to_string(),
+        _ if trimmed.to_ascii_lowercase().starts_with("chatgpt") => trimmed.to_string(),
+        _ => format!("ChatGPT {trimmed}"),
+    }
+}
+
 fn apply_codex_usage_payload(mut status: ProviderQuotaStatus, data: &Value) -> ProviderQuotaStatus {
-    if let Some(plan) = data.get("plan_type").and_then(|v| v.as_str()) {
-        status.metadata.insert("planType".to_string(), json!(plan));
+    if let Some(plan) = data
+        .get("plan_type")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        status
+            .metadata
+            .insert("planType".to_string(), json!(format_codex_plan_type(plan)));
     }
 
     let mut max_used = 0.0f64;

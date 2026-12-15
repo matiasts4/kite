@@ -1,0 +1,30 @@
+{
+  "name": "posthog",
+  "displayName": "PostHog",
+  "version": "1.0.0",
+  "description": "Inspect product analytics, feature flags, and session insights via PostHog MCP.",
+  "author": "Kite Code",
+  "homepage": "https://posthog.com",
+  "license": "Apache-2.0",
+  "category": "developer",
+  "keywords": ["posthog", "analytics", "feature-flags", "telemetry", "mcp"],
+  "configSchema": [
+    {
+      "key": "POSTHOG_API_KEY",
+      "label": "PostHog Personal API Key",
+      "description": "Personal API key from PostHog Account Settings.",
+      "placeholder": "phx_...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "POSTHOG_ENDPOINT",
+      "label": "PostHog MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for PostHog.",
+      "placeholder": "https://mcp.posthog.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.posthog.com/mcp"
+    }
+  ]
+}

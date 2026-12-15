@@ -4,6 +4,8 @@ import {
   PLUGIN_CONNECTIONS_POLL_MS,
   usePluginConnections,
   areConnectionsEqual,
+  getDefaultConnections,
+  getFallbackConnections,
 } from './usePluginConnections';
 import { invoke } from '@tauri-apps/api/core';
 import type { PluginConnection } from './types';
@@ -24,6 +26,12 @@ describe('usePluginConnections', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('returns empty connections on fresh install with zero pre-seeded stubs', () => {
+    localStorage.clear();
+    expect(getDefaultConnections()).toEqual([]);
+    expect(getFallbackConnections()).toEqual([]);
   });
 
   it('queries plugin_connections on mount and marks ready', async () => {

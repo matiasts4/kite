@@ -3,7 +3,6 @@ import { invokeCommand } from '../../../../lib/ipc';
 import { useMessages } from '../../../../lib/i18n';
 import { agentConfigSkillsMessages } from '../../../../lib/i18n/messages/agentConfigSkills';
 import { usePluginConnections } from '../../plugins/usePluginConnections';
-import { OFFICIAL_PLUGINS } from '../../plugins/catalog';
 import { getEngineDisplayName } from '../engineMetadata';
 import { engineToChatProvider } from '../../chat/types';
 import { PuzzleIcon } from '../agentIcons';
@@ -199,7 +198,6 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
       if (s.pluginId) existingPluginIds.add(s.pluginId.trim().toLowerCase());
     }
 
-    const pluginMap = new Map(OFFICIAL_PLUGINS.map((p) => [p.id, p]));
     const uniquePluginServers: McpServerItem[] = [];
 
     for (const c of pluginConnections) {
@@ -237,19 +235,18 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
         continue;
       }
 
-      const meta = pluginMap.get(c.id);
       uniquePluginServers.push({
         id: c.id,
-        name: meta?.name || c.id,
+        name: c.id,
         provider: 'kite',
         providerLabel: t('mcpKitePluginLabel'),
         description: c.account
-          ? `${meta?.summary ?? t('mcpPluginFallback')} (${c.account})`
-          : meta?.summary ?? t('mcpConnectedPlugin'),
+          ? `${t('mcpConnectedPlugin')} (${c.account})`
+          : t('mcpConnectedPlugin'),
         builtin: false,
         pluginId: c.id,
-        toolCount: meta?.permissions?.length ?? 0,
-        tools: meta?.permissions ?? [],
+        toolCount: 0,
+        tools: [],
         providers: ['kite'],
       });
     }

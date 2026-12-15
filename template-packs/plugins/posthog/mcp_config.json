@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "posthog": {
+      "url": "${PLUGIN_CONFIG.POSTHOG_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.POSTHOG_API_KEY}"
+      }
+    }
+  }
+}

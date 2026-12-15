@@ -95,6 +95,25 @@ fn cursor_pct(pool: &Value, pct_field: &str) -> Option<f64> {
     pool.get(pct_field).and_then(|v| v.as_f64())
 }
 
+pub(crate) fn format_cursor_plan(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let formatted = match trimmed.to_ascii_lowercase().as_str() {
+        "free" => "Cursor Free".to_string(),
+        "free_trial" | "trial" => "Cursor Trial".to_string(),
+        "pro" => "Cursor Pro".to_string(),
+        "pro_plus" | "pro+" => "Cursor Pro+".to_string(),
+        "ultra" => "Cursor Ultra".to_string(),
+        "business" | "team" => "Cursor Business".to_string(),
+        "enterprise" => "Cursor Enterprise".to_string(),
+        _ if trimmed.to_ascii_lowercase().starts_with("cursor") => trimmed.to_string(),
+        _ => format!("Cursor {trimmed}"),
+    };
+    Some(formatted)
+}
+
 pub fn fetch_cursor_quota() -> ProviderQuotaStatus {
     let mut status = ProviderQuotaStatus {
         provider_id: "cursor".to_string(),
@@ -114,7 +133,7 @@ pub fn fetch_cursor_quota() -> ProviderQuotaStatus {
     let (token, email, membership) = match read_cursor_session() {
         Some(s) => s,
         None => {
-            status.error = Some("No hay sesión de Cursor en este equipo. Inicia sesión en Cursor IDE o con 'cursor-agent login'.".to_string());
+            status.error = Some("No Cursor session found on this machine. Sign in to Cursor IDE or run 'cursor-agent login'.".to_string());
             return status;
         }
     };
@@ -129,14 +148,14 @@ pub fn fetch_cursor_quota() -> ProviderQuotaStatus {
         Some(c) => c,
         None => {
             status.is_auth = false;
-            status.error = Some("El token de Cursor no es válido. Vuelve a iniciar sesión.".to_string());
+            status.error = Some("Cursor token is invalid. Please sign in again.".to_string());
             return status;
         }
     };
     if let Some(exp) = exp {
         if exp * 1000 <= now_ms() {
             status.is_auth = false;
-            status.error = Some("La sesión de Cursor expiró. Abre Cursor o ejecuta 'cursor-agent login'.".to_string());
+            status.error = Some("Cursor session expired. Open Cursor or run 'cursor-agent login'.".to_string());
             return status;
         }
     }
@@ -145,17 +164,17 @@ pub fn fetch_cursor_quota() -> ProviderQuotaStatus {
     let (code, data) = match cursor_json("https://cursor.com/api/usage-summary", &cookie) {
         Some(r) => r,
         None => {
-            status.error = Some("No se pudo contactar cursor.com".to_string());
+            status.error = Some("Could not reach cursor.com".to_string());
             return status;
         }
     };
     if code == 401 || code == 403 {
         status.is_auth = false;
-        status.error = Some(format!("Cursor rechazó la sesión (HTTP {}). Vuelve a iniciar sesión.", code));
+        status.error = Some(format!("Cursor rejected the session (HTTP {}). Please sign in again.", code));
         return status;
     }
     if !(200..300).contains(&code) {
-        status.error = Some(format!("La consulta de uso de Cursor falló (HTTP {})", code));
+        status.error = Some(format!("Cursor usage check failed (HTTP {})", code));
         return status;
     }
 
@@ -163,7 +182,8 @@ pub fn fetch_cursor_quota() -> ProviderQuotaStatus {
         .get("membershipType")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .or(membership);
+        .or(membership)
+        .and_then(|raw| format_cursor_plan(&raw));
     if let Some(ref p) = plan_type {
         status.metadata.insert("planType".to_string(), json!(p));
     }

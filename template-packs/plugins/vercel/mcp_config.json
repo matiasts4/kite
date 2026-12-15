@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "vercel": {
+      "url": "${PLUGIN_CONFIG.VERCEL_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.VERCEL_API_KEY}"
+      }
+    }
+  }
+}

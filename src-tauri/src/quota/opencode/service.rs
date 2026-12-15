@@ -277,7 +277,14 @@ pub fn fetch_opencode_quota() -> ProviderQuotaStatus {
     }
 
     match outcome.windows {
-        Some(windows) => apply_windows(&mut status, windows),
+        Some(windows) => {
+            apply_windows(&mut status, windows);
+            let plan = match cred.kind {
+                CredentialKind::ApiKey => "OpenCode Go",
+                CredentialKind::Console => "OpenCode Console",
+            };
+            status.metadata.insert("planType".to_string(), json!(plan));
+        }
         None => {
             if outcome.unauthorized {
                 status.is_auth = false;

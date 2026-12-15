@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
+import { setAppLocale, resetAppLocaleForTests } from '../i18n';
 import {
   matchEngineToProvider,
   resolveProviderDetectedSession,
@@ -9,6 +10,10 @@ import type { DetectedCliAccount } from '../ipc';
 import type { ActiveAgentTerminal } from '../terminalRegistry';
 
 describe('sessionDetection', () => {
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('correctly matches engine names to provider ids without gemini-antigravity conflation', () => {
     expect(matchEngineToProvider('antigravity', 'antigravity')).toBe(true);
     expect(matchEngineToProvider('agy', 'antigravity')).toBe(true);
@@ -48,7 +53,7 @@ describe('sessionDetection', () => {
     const session = resolveProviderDetectedSession('antigravity', cliAccounts, terminals, undefined);
     expect(session.hasSession).toBe(true);
     expect(session.sessionType).toBe('terminal_agent');
-    expect(session.statusLabel).toBe('● Agente en terminal');
+    expect(session.statusLabel).toBe('● Terminal agent');
     expect(session.statusTone).toBe('ok');
     expect(session.terminalTitle).toBe('Google Antigravity');
     expect(session.email).toBe('active-user@example.com');
@@ -87,7 +92,7 @@ describe('sessionDetection', () => {
     const session = resolveProviderDetectedSession('codex', cliAccounts, [], undefined);
     expect(session.hasSession).toBe(true);
     expect(session.sessionType).toBe('cli_authenticated');
-    expect(session.statusLabel).toBe('● Sesión CLI detectada');
+    expect(session.statusLabel).toBe('● CLI session detected');
     expect(session.statusTone).toBe('ok');
     expect(session.email).toBe('developer@example.com');
     expect(session.planName).toBe('ChatGPT Plus');
@@ -106,7 +111,7 @@ describe('sessionDetection', () => {
     const session = resolveProviderDetectedSession('grok', cliAccounts, [], undefined);
     expect(session.hasSession).toBe(false);
     expect(session.sessionType).toBe('cli_installed');
-    expect(session.statusLabel).toBe('○ CLI instalada');
+    expect(session.statusLabel).toBe('○ CLI installed');
     expect(session.statusTone).toBe('warn');
   });
 
@@ -136,7 +141,7 @@ describe('sessionDetection', () => {
     const session = resolveProviderDetectedSession('deepseek', [], [], undefined, credentials);
     expect(session.hasSession).toBe(true);
     expect(session.sessionType).toBe('api_key_vault');
-    expect(session.statusLabel).toBe('● Clave en bóveda');
+    expect(session.statusLabel).toBe('● Vault API key');
     expect(session.statusTone).toBe('ok');
     expect(session.email).toContain('sk-deep...99a1');
   });
@@ -154,7 +159,7 @@ describe('sessionDetection', () => {
     const session = resolveProviderDetectedSession('claude', [], [], undefined, credentials);
     expect(session.hasSession).toBe(true);
     expect(session.sessionType).toBe('api_key_env');
-    expect(session.statusLabel).toBe('● Clave en entorno');
+    expect(session.statusLabel).toBe('● Environment API key');
     expect(session.statusTone).toBe('ok');
   });
 
@@ -162,8 +167,21 @@ describe('sessionDetection', () => {
     const session = resolveProviderDetectedSession('deepseek', [], [], undefined);
     expect(session.hasSession).toBe(false);
     expect(session.sessionType).toBe('none');
-    expect(session.statusLabel).toBe('No instalado');
+    expect(session.statusLabel).toBe('Not installed');
     expect(session.statusTone).toBe('idle');
+  });
+
+  it('localizes status labels when Spanish locale is active', () => {
+    setAppLocale('es');
+    const missing = resolveProviderDetectedSession('deepseek', [], [], undefined);
+    expect(missing.statusLabel).toBe('No instalado');
+    const cli = resolveProviderDetectedSession(
+      'codex',
+      [{ provider: 'codex', displayName: 'Codex', authState: 'authenticated' }],
+      [],
+      undefined
+    );
+    expect(cli.statusLabel).toBe('● Sesión CLI detectada');
   });
 
   it('detectAllProviderSessions and getAutoEnableSuggestedProviders return active sessions', () => {
@@ -190,5 +208,30 @@ describe('sessionDetection', () => {
     expect(suggested).toContain('antigravity');
     expect(suggested).toContain('cursor');
     expect(suggested).not.toContain('kimi');
+  });
+
+  it('prefers live quota planType over stale CLI cached planName when plans change', () => {
+    const cliAccounts: DetectedCliAccount[] = [
+      {
+        provider: 'antigravity',
+        displayName: 'Antigravity',
+        authState: 'authenticated',
+        email: 'user@example.com',
+        planName: 'Google AI Pro',
+      },
+    ];
+    const liveQuota: any = {
+      providerId: 'antigravity',
+      isAvailable: true,
+      isAuth: true,
+      metadata: {
+        email: 'user@example.com',
+        planType: 'Google AI Ultra',
+        planSchema: 2,
+      },
+    };
+
+    const session = resolveProviderDetectedSession('antigravity', cliAccounts, [], liveQuota);
+    expect(session.planName).toBe('Google AI Ultra');
   });
 });

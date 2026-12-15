@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "github": {
+      "url": "${PLUGIN_CONFIG.GITHUB_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.GITHUB_TOKEN}"
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "higgsfield": {
+      "url": "${PLUGIN_CONFIG.HIGGSFIELD_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.HIGGSFIELD_API_KEY}"
+      }
+    }
+  }
+}

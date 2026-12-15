@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "apollo": {
+      "url": "${PLUGIN_CONFIG.APOLLO_ENDPOINT}",
+      "headers": {
+        "X-Api-Key": "${PLUGIN_CONFIG.APOLLO_API_KEY}"
+      }
+    }
+  }
+}

@@ -154,7 +154,12 @@ impl PluginMcpBridge {
                         raw.to_string()
                     }
                 };
-                if server_name.is_empty() || id.is_empty() || !seen_catalog_ids.insert(id.clone()) {
+                if server_name.is_empty()
+                    || id.is_empty()
+                    || plugin.capabilities.reserved_builtin_mcp
+                    || srv.reserved_builtin
+                    || !seen_catalog_ids.insert(id.clone())
+                {
                     continue;
                 }
 
@@ -187,13 +192,6 @@ impl PluginMcpBridge {
                         desired_catalog.push(SyncedCatalogEntry::Stdio(entry));
                     }
                     PluginMcpTransport::Http { url, headers } => {
-                        if plugin_id.eq_ignore_ascii_case("kite-dispatch")
-                            || server_name.eq_ignore_ascii_case("kite-dispatch")
-                            || id.eq_ignore_ascii_case("kite-dispatch_kite-dispatch")
-                        {
-                            seen_catalog_ids.remove(&id);
-                            continue;
-                        }
                         let clean_url = url.trim();
                         if clean_url.is_empty() {
                             seen_catalog_ids.remove(&id);
@@ -417,16 +415,8 @@ fn is_kite_binary_stem(stem: &str) -> bool {
     matches!(stem, "kite" | "kite-code")
 }
 
-fn is_self_referential_command(server_name: &str, command: &str, args: &[String]) -> bool {
-    let lower_name = server_name.trim().to_ascii_lowercase();
-    if matches!(lower_name.as_str(), "kite-dispatch" | "kite_dispatch") {
-        return true;
-    }
-
+fn is_self_referential_command(command: &str, args: &[String]) -> bool {
     let cmd_stem = command_stem_lower(command);
-    if matches!(cmd_stem.as_str(), "kite-dispatch" | "kite_dispatch") {
-        return true;
-    }
 
     let lower_args: Vec<String> = args
         .iter()
@@ -450,8 +440,7 @@ fn is_self_referential_command(server_name: &str, command: &str, args: &[String]
         "cmd" | "powershell" | "pwsh" | "sh" | "bash" | "zsh"
     ) {
         let joined = lower_args.join(" ");
-        if joined.contains("kite-dispatch")
-            || joined.contains("kite mcp-serve")
+        if joined.contains("kite mcp-serve")
             || joined.contains("kite.exe mcp-serve")
             || joined.contains("kite dispatch mcp")
             || joined.contains("kite.exe dispatch mcp")
@@ -509,16 +498,11 @@ pub(crate) fn unwrap_kite_mcp_proxy_command(
 /// recursing into `kite mcp-proxy`. Returns `None` if the entry is self-referential
 /// and cannot be unwrapped cleanly.
 fn unwrap_or_filter_external_stdio_command(
-    server_name: &str,
     command: &str,
     args: &[String],
 ) -> Option<(String, Vec<String>)> {
-    let lower_name = server_name.trim().to_ascii_lowercase();
-    if matches!(lower_name.as_str(), "kite-dispatch" | "kite_dispatch") {
-        return None;
-    }
     let (resolved_cmd, resolved_args) = unwrap_kite_mcp_proxy_command(command, args)?;
-    if is_self_referential_command(server_name, &resolved_cmd, &resolved_args) {
+    if is_self_referential_command(&resolved_cmd, &resolved_args) {
         return None;
     }
     Some((resolved_cmd, resolved_args))
@@ -555,6 +539,11 @@ fn parse_external_stdio_entries_with_unwrap(raw: &str) -> Vec<DiscoveredExternal
         };
         if obj.get("disabled").and_then(Value::as_bool) == Some(true)
             || obj.get("enabled").and_then(Value::as_bool) == Some(false)
+            || obj
+                .get("reservedBuiltin")
+                .or_else(|| obj.get("reserved_builtin"))
+                .and_then(Value::as_bool)
+                == Some(true)
         {
             continue;
         }
@@ -602,7 +591,7 @@ fn parse_external_stdio_entries_with_unwrap(raw: &str) -> Vec<DiscoveredExternal
             .unwrap_or_default();
 
         let Some((effective_cmd, effective_args)) =
-            unwrap_or_filter_external_stdio_command(name, command, &args)
+            unwrap_or_filter_external_stdio_command(command, &args)
         else {
             continue;
         };
@@ -777,6 +766,7 @@ mod tests {
             agents: Vec::new(),
             config_schema: Vec::new(),
             missing_required_config: Vec::new(),
+            capabilities: crate::plugin_runtime::types::PluginCapabilities::default(),
         }
     }
 
@@ -791,6 +781,7 @@ mod tests {
                 env: BTreeMap::from([("TOKEN".to_string(), "abc".to_string())]),
             },
             needs_config: false,
+            reserved_builtin: false,
         }
     }
 
@@ -804,6 +795,7 @@ mod tests {
                 headers: BTreeMap::from([("Authorization".to_string(), "Bearer tok".to_string())]),
             },
             needs_config: false,
+            reserved_builtin: false,
         }
     }
 
@@ -1246,6 +1238,7 @@ mod tests {
                         env: BTreeMap::new(),
                     },
                     needs_config: false,
+                    reserved_builtin: false,
                 },
                 PluginMcpServer {
                     id: "gentle-ai-engram_bad".to_string(),
@@ -1261,6 +1254,7 @@ mod tests {
                         env: BTreeMap::new(),
                     },
                     needs_config: false,
+                    reserved_builtin: false,
                 },
             ],
         );
@@ -1292,17 +1286,31 @@ mod tests {
     #[test]
     fn skips_self_referential_kite_dispatch_http_plugin_and_disables_by_canonical_prefix() {
         let bridge = PluginMcpBridge::new();
-        let plugins = vec![
-            make_plugin(
-                "kite-dispatch",
-                "kite-dispatch",
-                true,
-                vec![http_server(
-                    "kite-dispatch",
-                    "kite-dispatch",
+        let mut reserved_plugin = make_plugin(
+            "custom-builtin",
+            "Custom Builtin",
+            true,
+            vec![
+                http_server(
+                    "custom-builtin",
+                    "builtin-http",
                     "http://127.0.0.1:45210/mcp",
-                )],
-            ),
+                ),
+                stdio_server("custom-builtin", "builtin-stdio", "some-bin"),
+            ],
+        );
+        reserved_plugin.capabilities.reserved_builtin_mcp = true;
+
+        let mut server_reserved = http_server(
+            "mixed-plugin",
+            "reserved-srv",
+            "http://127.0.0.1:45211/mcp",
+        );
+        server_reserved.reserved_builtin = true;
+
+        let plugins = vec![
+            reserved_plugin,
+            make_plugin("mixed-plugin", "Mixed", true, vec![server_reserved]),
             make_plugin(
                 "gentle-ai-engram",
                 "gentle-ai-engram",
@@ -1324,6 +1332,28 @@ mod tests {
         assert!(bridge
             .list_active_servers(&["mcp:antigravity:engram".to_string()])
             .is_empty());
+    }
+
+    #[test]
+    fn plugin_without_reserved_builtin_is_not_blocked_by_hardcoded_name() {
+        let bridge = PluginMcpBridge::new();
+        let plugins = vec![make_plugin(
+            "kite-dispatch",
+            "kite-dispatch",
+            true,
+            vec![http_server(
+                "kite-dispatch",
+                "kite-dispatch",
+                "http://127.0.0.1:45210/mcp",
+            )],
+        )];
+
+        bridge.sync_with_ops(&plugins, |_, _, _, _| {}, |_| {});
+
+        let active = bridge.list_active_servers(&[]);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["id"], "kite-dispatch_kite-dispatch");
+        assert_eq!(bridge.http_servers_for(&[]).len(), 1);
     }
 
     #[test]

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "ryze": {
+      "url": "${PLUGIN_CONFIG.RYZE_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.RYZE_API_KEY}"
+      }
+    }
+  }
+}

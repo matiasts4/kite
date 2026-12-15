@@ -1,0 +1,30 @@
+{
+  "name": "sentry",
+  "displayName": "Sentry",
+  "version": "1.0.0",
+  "description": "Query stack traces, error groups, and release regressions via Sentry MCP.",
+  "author": "Kite Code",
+  "homepage": "https://sentry.io",
+  "license": "Apache-2.0",
+  "category": "developer",
+  "keywords": ["sentry", "errors", "observability", "stacktrace", "mcp"],
+  "configSchema": [
+    {
+      "key": "SENTRY_AUTH_TOKEN",
+      "label": "Sentry Auth Token",
+      "description": "User or organization auth token with issue and project read scopes.",
+      "placeholder": "sntrys_...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "SENTRY_ENDPOINT",
+      "label": "Sentry MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Sentry.",
+      "placeholder": "https://mcp.sentry.dev/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.sentry.dev/mcp"
+    }
+  ]
+}

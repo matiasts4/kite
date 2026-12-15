@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "notion": {
+      "url": "${PLUGIN_CONFIG.NOTION_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.NOTION_API_KEY}"
+      }
+    }
+  }
+}

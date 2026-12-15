@@ -1,6 +1,6 @@
 use super::credentials::{
-    antigravity_api_key_present, enrich_google_identity, google_identity_is_antigravity_owned,
-    read_google_identity,
+    antigravity_api_key_present, enrich_google_identity, extract_antigravity_token_material,
+    google_identity_is_antigravity_owned, read_antigravity_raw_credential, read_google_identity,
 };
 use super::process::{
     detect_antigravity_process, discover_listening_ports, probe_antigravity_rpc,
@@ -12,10 +12,173 @@ use crate::connections::{
 };
 use crate::logger::log_trace;
 use crate::quota::types::{ProviderQuotaStatus, QuotaWindow};
-use crate::quota::utils::{chrono_parse_rfc3339, now_ms};
+use crate::quota::utils::{chrono_parse_rfc3339, now_ms, user_home_dir};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
+
+const ANTIGRAVITY_LOAD_CODE_ASSIST_URLS: [&str; 2] = [
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+    "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+];
+
+fn normalize_google_ai_tier(id: Option<&str>, name: Option<&str>) -> Option<String> {
+    let trimmed_name = name.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed_id = id.map(str::trim).filter(|s| !s.is_empty());
+
+    // Map well-known tier IDs first when the display name is generic (e.g. "Antigravity" for free-tier).
+    if let Some(tier_id) = trimmed_id {
+        match tier_id.to_ascii_lowercase().as_str() {
+            "g1-ultra-tier" => {
+                return Some(
+                    trimmed_name
+                        .filter(|n| !n.eq_ignore_ascii_case("antigravity"))
+                        .unwrap_or("Google AI Ultra")
+                        .to_string(),
+                );
+            }
+            "g1-pro-tier" => {
+                return Some(
+                    trimmed_name
+                        .filter(|n| !n.eq_ignore_ascii_case("antigravity"))
+                        .unwrap_or("Google AI Pro")
+                        .to_string(),
+                );
+            }
+            "free-tier" | "legacy-tier" => {
+                return Some("Free".to_string());
+            }
+            "standard-tier" => {
+                return Some(
+                    trimmed_name
+                        .filter(|n| !n.eq_ignore_ascii_case("antigravity"))
+                        .unwrap_or("Standard")
+                        .to_string(),
+                );
+            }
+            "enterprise-tier" => {
+                return Some(
+                    trimmed_name
+                        .filter(|n| !n.eq_ignore_ascii_case("antigravity"))
+                        .unwrap_or("Enterprise")
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(display) = trimmed_name {
+        if !display.eq_ignore_ascii_case("antigravity") {
+            return Some(display.to_string());
+        }
+    }
+
+    trimmed_id.map(str::to_string)
+}
+
+/// Extracts the live Google AI subscription tier from a Cloud Code Assist
+/// `v1internal:loadCodeAssist` JSON payload. Prefers `paidTier` over `currentTier`
+/// because consumer Google One AI plans (Pro / Ultra) appear under `paidTier`
+/// while `currentTier` remains `free-tier`.
+pub fn parse_load_code_assist_plan(payload: &Value) -> Option<String> {
+    if let Some(paid) = payload.get("paidTier").filter(|v| v.is_object()) {
+        let id = paid.get("id").and_then(|v| v.as_str());
+        let name = paid.get("name").and_then(|v| v.as_str());
+        if let Some(plan) = normalize_google_ai_tier(id, name) {
+            return Some(plan);
+        }
+    }
+
+    if let Some(current) = payload.get("currentTier").filter(|v| v.is_object()) {
+        let id = current.get("id").and_then(|v| v.as_str());
+        let name = current.get("name").and_then(|v| v.as_str());
+        if let Some(plan) = normalize_google_ai_tier(id, name) {
+            return Some(plan);
+        }
+    }
+
+    None
+}
+
+fn read_antigravity_cached_project_id() -> Option<String> {
+    let path = user_home_dir()
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("cache")
+        .join("default_project_id.txt");
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn fetch_antigravity_live_plan() -> Option<String> {
+    let raw = read_antigravity_raw_credential()?;
+    let (_refresh, access_token) = extract_antigravity_token_material(&raw);
+    let token = access_token?;
+    let project_id = read_antigravity_cached_project_id();
+    let body = match project_id {
+        Some(proj) => json!({
+            "cloudaicompanionProject": proj,
+            "metadata": {
+                "ideType": "ANTIGRAVITY",
+                "platform": "PLATFORM_UNSPECIFIED",
+                "pluginType": "GEMINI"
+            }
+        }),
+        None => json!({
+            "metadata": {
+                "ideType": "ANTIGRAVITY",
+                "platform": "PLATFORM_UNSPECIFIED",
+                "pluginType": "GEMINI"
+            }
+        }),
+    };
+    let body_str = body.to_string();
+    let auth_header = format!("Authorization: Bearer {token}");
+
+    #[cfg(windows)]
+    let curl_bin = "curl.exe";
+    #[cfg(not(windows))]
+    let curl_bin = "curl";
+
+    for url in ANTIGRAVITY_LOAD_CODE_ASSIST_URLS {
+        let out = crate::hidden_exec::hidden_command(curl_bin)
+            .args([
+                "-s",
+                "-X",
+                "POST",
+                url,
+                "-H",
+                &auth_header,
+                "-H",
+                "Content-Type: application/json",
+                "-H",
+                "User-Agent: antigravity",
+                "--data-raw",
+                &body_str,
+                "--max-time",
+                "5",
+            ])
+            .output()
+            .ok();
+        if let Some(output) = out {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Ok(json_val) = serde_json::from_str::<Value>(&text) {
+                    if let Some(plan) = parse_load_code_assist_plan(&json_val) {
+                        return Some(plan);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 
 pub fn fetch_antigravity_quota() -> ProviderQuotaStatus {
     let mut status = ProviderQuotaStatus {
@@ -188,6 +351,13 @@ pub fn fetch_antigravity_quota() -> ProviderQuotaStatus {
                         }
 
                         status.metadata.insert("source".to_string(), json!("agy CLI"));
+                        status.metadata.insert("planSchema".to_string(), json!(2));
+                        if let Some(live_plan) = fetch_antigravity_live_plan() {
+                            status.metadata.insert("planType".to_string(), json!(live_plan));
+                            status
+                                .metadata
+                                .insert("planSource".to_string(), json!("loadCodeAssist"));
+                        }
                         enrich_google_identity(&mut status);
                         let cli_identity = google_connection_identity.clone().unwrap_or_default();
                         // A successful CLI quota probe also proves Antigravity is
@@ -288,11 +458,18 @@ pub fn fetch_antigravity_quota() -> ProviderQuotaStatus {
         record_local_rpc_probe(registry, &rpc_identity)
     });
 
-    let plan_name = user_status
+    let rpc_plan_name = user_status
         .pointer("/planStatus/planInfo/planName")
+        .or_else(|| user_status.pointer("/userTier/name"))
         .and_then(|v| v.as_str())
-        .unwrap_or("Pro");
-    status.metadata.insert("planType".to_string(), json!(plan_name));
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(fetch_antigravity_live_plan);
+    status.metadata.insert("planSchema".to_string(), json!(2));
+    if let Some(plan_name) = rpc_plan_name {
+        status.metadata.insert("planType".to_string(), json!(plan_name));
+    }
 
     let configs = user_status
         .pointer("/cascadeModelConfigData/clientModelConfigs")

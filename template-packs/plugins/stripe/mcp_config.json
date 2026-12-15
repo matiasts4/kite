@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "stripe": {
+      "url": "${PLUGIN_CONFIG.STRIPE_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.STRIPE_API_KEY}"
+      }
+    }
+  }
+}

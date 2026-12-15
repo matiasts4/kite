@@ -419,4 +419,48 @@ describe('PluginCatalogTab', () => {
     expect(screen.getByText('Catalog Feeds')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Install' })).toBeInTheDocument();
   });
+
+  it('filters catalog entries by dynamic category pills and displays configSchema badge', async () => {
+    const user = userEvent.setup();
+    vi.mocked(pluginRuntime.pluginCatalogFetch).mockResolvedValueOnce({
+      sources: [makeSource()],
+      entries: [
+        makeEntry({
+          id: 'dev-kit',
+          displayName: 'Dev Kit',
+          category: 'developer',
+          configSchema: [
+            { key: 'API_KEY', label: 'API Key', secret: true, required: true },
+            { key: 'ENDPOINT', label: 'Endpoint', secret: false, required: false },
+          ],
+        }),
+        makeEntry({
+          id: 'art-studio',
+          displayName: 'Art Studio',
+          category: 'creative',
+        }),
+      ],
+      errors: [],
+    });
+
+    render(<PluginCatalogTab />);
+    expect(await screen.findByText('Dev Kit')).toBeInTheDocument();
+    expect(screen.getByText('Art Studio')).toBeInTheDocument();
+
+    // configSchema badge on Dev Kit
+    const devCard = screen.getByRole('article', { name: 'Dev Kit catalog entry' });
+    expect(within(devCard).getByText('2 settings')).toBeInTheDocument();
+
+    // Sources collapsed by default when catalog loaded cleanly with entries
+    expect(screen.getByRole('button', { name: 'Manage feeds' })).toHaveAttribute('aria-expanded', 'false');
+
+    // Category filter pills
+    await user.click(screen.getByRole('button', { name: 'Creative' }));
+    expect(screen.getByText('Art Studio')).toBeInTheDocument();
+    expect(screen.queryByText('Dev Kit')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('Dev Kit')).toBeInTheDocument();
+    expect(screen.getByText('Art Studio')).toBeInTheDocument();
+  });
 });

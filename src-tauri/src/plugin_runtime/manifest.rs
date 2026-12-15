@@ -3,9 +3,9 @@
 use crate::agent_mind::skills::parse_skill_frontmatter;
 use crate::dispatch::role::{normalize_agent_slug, parse_role};
 use crate::plugin_runtime::types::{
-    DiscoveredPlugin, PluginAgentProfileInfo, PluginConfigFieldSchema, PluginManifestFormat,
-    PluginMcpServer, PluginMcpTransport, PluginRuleInfo, PluginSkillInfo, PluginSourceKind,
-    SidecarRestartPolicy, SidecarSpec, SidecarUiView,
+    DiscoveredPlugin, PluginAgentProfileInfo, PluginCapabilities, PluginConfigFieldSchema,
+    PluginManifestFormat, PluginMcpServer, PluginMcpTransport, PluginRuleInfo, PluginSkillInfo,
+    PluginSourceKind, SidecarRestartPolicy, SidecarSpec, SidecarUiView,
 };
 use base64::Engine as _;
 use serde_json::Value;
@@ -543,6 +543,59 @@ fn parse_sidecar_views(val: &Value, default_title: &str) -> Vec<SidecarUiView> {
     views
 }
 
+fn parse_bool_map(val: Option<&Value>) -> BTreeMap<String, bool> {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut map = BTreeMap::new();
+    for (k, v) in obj {
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(b) = v.as_bool() {
+            map.insert(key.to_string(), b);
+        }
+    }
+    map
+}
+
+fn parse_plugin_capabilities(manifest_val: &Value) -> PluginCapabilities {
+    let cap_obj = manifest_val.get("capabilities").and_then(Value::as_object);
+    let top_reserved = manifest_val
+        .get("reservedBuiltin")
+        .or_else(|| manifest_val.get("reserved_builtin"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cap_reserved = cap_obj
+        .and_then(|c| {
+            c.get("reservedBuiltinMcp")
+                .or_else(|| c.get("reserved_builtin_mcp"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false);
+    let sidecar_flags = cap_obj
+        .map(|c| {
+            parse_bool_map(
+                c.get("sidecarFlags")
+                    .or_else(|| c.get("sidecar_flags")),
+            )
+        })
+        .unwrap_or_default();
+    let host_app_data_env = cap_obj
+        .and_then(|c| {
+            c.get("hostAppDataEnv")
+                .or_else(|| c.get("host_app_data_env"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false);
+    PluginCapabilities {
+        reserved_builtin_mcp: top_reserved || cap_reserved,
+        sidecar_flags,
+        host_app_data_env,
+    }
+}
+
 fn parse_single_sidecar(
     sidecar_json_path: &Path,
     working_dir: PathBuf,
@@ -552,6 +605,7 @@ fn parse_single_sidecar(
     plugin_root: &Path,
     plugin_data: &Path,
     config: &BTreeMap<String, String>,
+    plugin_capabilities: &PluginCapabilities,
 ) -> Option<SidecarSpec> {
     if !is_safe_single_segment(sidecar_id) {
         return None;
@@ -607,6 +661,20 @@ fn parse_single_sidecar(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let mut feature_flags = plugin_capabilities.sidecar_flags.clone();
+    let sidecar_flags = parse_bool_map(
+        obj.get("featureFlags")
+            .or_else(|| obj.get("feature_flags")),
+    );
+    feature_flags.extend(sidecar_flags);
+
+    let inject_host_app_data_dir = plugin_capabilities.host_app_data_env
+        || obj
+            .get("injectHostAppDataDir")
+            .or_else(|| obj.get("inject_host_app_data_dir"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
     Some(SidecarSpec {
         id: sidecar_id.to_string(),
         namespaced_id: format!("{dir_id}/{sidecar_id}"),
@@ -625,6 +693,8 @@ fn parse_single_sidecar(
         plugin_root: plugin_root.to_path_buf(),
         plugin_data: plugin_data.to_path_buf(),
         allows_user_interactions,
+        feature_flags,
+        inject_host_app_data_dir,
     })
 }
 
@@ -635,6 +705,7 @@ fn parse_sidecars(
     plugin_name: &str,
     plugin_data: &Path,
     config: &BTreeMap<String, String>,
+    plugin_capabilities: &PluginCapabilities,
 ) -> Vec<SidecarSpec> {
     let mut specs = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -676,6 +747,7 @@ fn parse_sidecars(
                     plugin_root,
                     plugin_data,
                     config,
+                    plugin_capabilities,
                 ) {
                     if seen_ids.insert(sidecar_id.to_ascii_lowercase())
                         && seen_canonical_files.insert(canonical_json)
@@ -780,6 +852,7 @@ fn parse_sidecars(
                         plugin_root,
                         plugin_data,
                         config,
+                        plugin_capabilities,
                     ) {
                         seen_ids.insert(resolved_id.to_ascii_lowercase());
                         seen_canonical_files.insert(canonical_json);
@@ -825,6 +898,7 @@ fn append_mcp_servers_from_map(
     plugin_root: &Path,
     plugin_data: &Path,
     config: &BTreeMap<String, String>,
+    plugin_reserved_builtin: bool,
     seen_names: &mut HashSet<String>,
     out: &mut Vec<PluginMcpServer>,
 ) {
@@ -890,12 +964,20 @@ fn append_mcp_servers_from_map(
             continue;
         };
 
+        let reserved_builtin = plugin_reserved_builtin
+            || obj
+                .get("reservedBuiltin")
+                .or_else(|| obj.get("reserved_builtin"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
         out.push(PluginMcpServer {
             id: format!("{dir_id}_{name}"),
             server_name: name.to_string(),
             plugin_id: dir_id.to_string(),
             config: transport,
             needs_config,
+            reserved_builtin,
         });
     }
 }
@@ -907,6 +989,7 @@ fn parse_mcp_servers(
     dir_id: &str,
     plugin_data: &Path,
     config: &BTreeMap<String, String>,
+    plugin_reserved_builtin: bool,
 ) -> Vec<PluginMcpServer> {
     let mut out = Vec::new();
     let mut seen_names = HashSet::new();
@@ -923,6 +1006,7 @@ fn parse_mcp_servers(
                             plugin_root,
                             plugin_data,
                             config,
+                            plugin_reserved_builtin,
                             &mut seen_names,
                             &mut out,
                         );
@@ -939,6 +1023,7 @@ fn parse_mcp_servers(
             plugin_root,
             plugin_data,
             config,
+            plugin_reserved_builtin,
             &mut seen_names,
             &mut out,
         );
@@ -1464,6 +1549,7 @@ pub fn parse_plugin_bundle_with_dir_id_and_config(
     let logo_data_uri = load_logo_data_uri(plugin_root, &canonical_root, logo_raw);
 
     let data_path = data_root.join(dir_id);
+    let capabilities = parse_plugin_capabilities(&manifest_val);
     let config_schema = parse_config_schema(&manifest_val);
     let (effective_config, missing_required_config) =
         compute_effective_config_and_missing(&config_schema, config_values);
@@ -1474,6 +1560,7 @@ pub fn parse_plugin_bundle_with_dir_id_and_config(
         &name,
         &data_path,
         &effective_config,
+        &capabilities,
     );
     let mcp_servers = parse_mcp_servers(
         plugin_root,
@@ -1482,6 +1569,7 @@ pub fn parse_plugin_bundle_with_dir_id_and_config(
         dir_id,
         &data_path,
         &effective_config,
+        capabilities.reserved_builtin_mcp,
     );
     let skills = scan_skills(plugin_root, &canonical_root, dir_id);
     let rules = scan_rules(plugin_root, &canonical_root, format, &manifest_val);
@@ -1517,6 +1605,7 @@ pub fn parse_plugin_bundle_with_dir_id_and_config(
         agents,
         config_schema,
         missing_required_config,
+        capabilities,
     })
 }
 

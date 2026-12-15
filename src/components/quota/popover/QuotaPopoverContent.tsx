@@ -219,8 +219,14 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
     </div>
   );
 
+  const resolvedPlanLabel = (() => {
+    const meta = currentQuota?.metadata;
+    const raw = meta?.planType ?? meta?.planName ?? meta?.plan ?? meta?.tier;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+  })();
+
   const showHeroMeta = Boolean(
-    currentQuota?.metadata?.planType ||
+    resolvedPlanLabel ||
       currentQuota?.metadata?.email ||
       resolvedActiveEmail !== activeNativeSessionLabel
   );
@@ -300,9 +306,9 @@ export const QuotaPopoverContent: React.FC<QuotaPopoverContentProps> = ({
 
                 {showHeroMeta && (
                   <div className="qt-hero-meta">
-                    {currentQuota.metadata?.planType && (
+                    {resolvedPlanLabel && (
                       <span className="tp-pill tp-pill--chip tp-pill--accent">
-                        {t('planLabel', { plan: currentQuota.metadata.planType })}
+                        {t('planLabel', { plan: resolvedPlanLabel })}
                       </span>
                     )}
                     {(currentQuota.metadata?.email || resolvedActiveEmail !== activeNativeSessionLabel) && (

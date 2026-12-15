@@ -448,6 +448,7 @@
 .installed-drawer__config-label { font-size: var(--text-row, 12px); font-weight: var(--weight-semibold, 600); color: var(--text-primary); }
 .installed-drawer__config-desc { margin: 0; font-size: var(--text-caption, 11px); color: var(--text-secondary); line-height: 1.4; }
 .installed-drawer__config-input-row { display: flex; align-items: center; gap: 8px; }
+.installed-drawer__config-input-row .installed-drawer__action-btn { height: var(--vl-control-md, 32px); padding: 0 12px; font-size: var(--text-row, 12px); }
 .installed-drawer__config-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
 .installed-drawer__config-save-btn { height: var(--vl-control-md, 32px); padding: 0 12px; border-radius: var(--control-radius, 8px); font-size: var(--text-row, 12px); cursor: pointer; }
 .installed-drawer__config-saved { font-size: var(--text-caption, 11px); color: var(--running-text, var(--status-running)); }
@@ -482,3 +483,469 @@
 }
 .install-plugin-modal__input:focus { border-color: var(--accent); }
 .install-plugin-modal__hint { margin: 0; font-size: var(--text-caption, 11px); line-height: 1.4; color: var(--text-faint); }
+
+/* Wide 2-column & Inline Settings Subview Layouts for Plugins */
+.installed-drawer__inline-bar {
+  padding: 10px 14px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-card-border, var(--block-stroke));
+  background-color: var(--glass-elevated-bg, var(--block-fill));
+}
+
+.installed-drawer__inline-bar .installed-drawer__header-meta {
+  margin-top: 0;
+}
+
+.installed-drawer__columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: var(--space-5, 16px);
+  align-items: start;
+}
+
+.installed-drawer__col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 14px);
+  min-width: 0;
+}
+
+.installed-drawer__inline-back-btn {
+  margin-left: auto;
+  height: var(--vl-control-md, 32px);
+  padding: 0 14px;
+  border-radius: var(--control-radius, 8px);
+  font-size: var(--text-row, 12px);
+  cursor: pointer;
+}
+
+/* Connector Details (wide & inline) */
+.plugin-details__header-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.plugin-details__header-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.plugin-details__tile {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--vl-radius-sm, 6px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.plugin-details__category-chip {
+  font-size: var(--text-badge, 10px);
+  font-weight: var(--weight-semibold, 600);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background-color: var(--accent-tint);
+  color: var(--accent);
+}
+
+.plugin-details__vendor-meta {
+  font-size: var(--text-meta, 11.5px);
+  color: var(--text-secondary);
+}
+
+.plugin-details__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 14px);
+  min-width: 0;
+}
+
+.plugin-details__tabs {
+  display: flex;
+  gap: 4px;
+  background-color: var(--block-fill);
+  padding: 3px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--block-stroke);
+}
+
+.plugin-details__tab {
+  flex: 1;
+  height: var(--vl-control-md, 32px);
+  padding: 0 10px;
+  font-size: var(--text-row, 12.5px);
+  border-radius: var(--control-radius, 8px);
+  border: 0;
+  cursor: pointer;
+  background: transparent;
+  color: var(--text-secondary);
+  font-weight: var(--weight-regular, 400);
+  transition: background-color var(--duration-ink, 150ms) var(--ease-ink, ease), color var(--duration-ink, 150ms) var(--ease-ink, ease);
+}
+
+.plugin-details__tab.segmented-control__button--selected {
+  background-color: var(--selected-fill);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.plugin-details__success {
+  padding: 8px 12px;
+  border-radius: var(--control-radius, 8px);
+  background-color: var(--running-tint);
+  color: var(--running-text, var(--status-running));
+  font-size: var(--text-meta, 11.5px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-details__config-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-5, 16px);
+  align-items: start;
+}
+
+.plugin-details__col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 14px);
+  min-width: 0;
+}
+
+.plugin-details__label-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-details__accent-icon {
+  color: var(--accent);
+}
+
+.plugin-details__ok-icon {
+  color: var(--running-text, var(--status-running));
+  flex-shrink: 0;
+}
+
+.plugin-details__perm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background-color: var(--block-fill);
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--block-stroke);
+}
+
+.plugin-details__perm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-row, 12.5px);
+  color: var(--text-primary);
+}
+
+.plugin-details__input--mono {
+  font-family: var(--font-mono);
+}
+
+.plugin-details__port-input {
+  width: 140px;
+}
+
+.plugin-details__readonly-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--control-radius, 8px);
+  background-color: var(--vl-surface-canvas, var(--pane));
+  border: 1px solid var(--block-stroke);
+}
+
+.plugin-details__readonly-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plugin-details__readonly-title {
+  font-size: var(--text-row, 12.5px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-details__actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plugin-details__docs-link {
+  margin-left: auto;
+}
+
+.plugin-details__entity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+  gap: 10px;
+}
+
+.plugin-details__entity-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plugin-details__empty-box {
+  padding: 24px;
+  border-radius: var(--card-radius, 12px);
+  background-color: var(--block-fill);
+  border: 1px solid var(--block-stroke);
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: var(--text-row, 12.5px);
+}
+
+.plugin-details__inline-footer {
+  justify-content: flex-end;
+}
+
+/* Inline Install Extension Card */
+.install-plugin-inline-card {
+  padding: 18px 20px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-card-border, var(--block-stroke));
+  background-color: var(--glass-elevated-bg, var(--block-fill));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 14px);
+}
+
+.install-plugin-inline-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--separator);
+}
+
+/* Modular 2-Tab Plugins View: Kite Core, Installed Plugins, Opt-in Roots, Legacy Connectors */
+.plugin-installed-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.plugin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-section__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plugin-section__title {
+  margin: 0;
+  font-size: var(--text-body, 13px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.plugin-section__count {
+  padding: 1px 7px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+  background-color: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-badge, 10px);
+  font-weight: var(--weight-medium, 500);
+}
+
+.plugin-core-badge {
+  padding: 1px 8px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+  background-color: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-badge, 10px);
+  font-weight: var(--weight-semibold, 600);
+  white-space: nowrap;
+}
+
+.plugin-core-badge--active {
+  color: var(--running-text, var(--status-running));
+  background-color: var(--running-tint);
+  border-color: color-mix(in srgb, var(--status-running) 32%, transparent);
+}
+
+.plugin-core-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 10px;
+}
+
+.plugin-core-card {
+  padding: 12px 14px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  background: var(--vl-surface-raised, var(--block-fill));
+  box-shadow: var(--vl-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-core-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.plugin-core-card__name {
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.plugin-core-card__category {
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs, 4px);
+  background-color: var(--chip-fill);
+  color: var(--text-faint);
+  font-size: var(--text-badge, 10px);
+  text-transform: capitalize;
+  margin-right: auto;
+}
+
+.plugin-core-card__desc {
+  margin: 0;
+  font-size: var(--text-caption, 11px);
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.plugin-empty-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.plugin-roots-card,
+.plugin-legacy-card {
+  padding: 12px 14px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  background: var(--vl-surface-raised, var(--block-fill));
+  box-shadow: var(--vl-inset);
+}
+
+.plugin-roots-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.plugin-roots-card__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.plugin-roots-card__title {
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.plugin-roots-card__desc,
+.plugin-legacy-card__desc {
+  margin: 0;
+  font-size: var(--text-caption, 11px);
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.plugin-legacy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-legacy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-legacy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+  background-color: var(--glass-field-bg, var(--block-fill));
+}
+
+.plugin-legacy-row__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plugin-legacy-row__id {
+  font-size: var(--text-row, 12px);
+  color: var(--text-primary);
+}
+
+.plugin-legacy-row__account {
+  font-size: var(--text-caption, 11px);
+  color: var(--text-secondary);
+}
+
+@container settings (max-width: 720px) {
+  .installed-drawer__columns,
+  .plugin-details__config-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 820px) {
+  .installed-drawer__columns,
+  .plugin-details__config-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

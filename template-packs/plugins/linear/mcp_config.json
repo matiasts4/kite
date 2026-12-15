@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "linear": {
+      "url": "${PLUGIN_CONFIG.LINEAR_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.LINEAR_API_KEY}"
+      }
+    }
+  }
+}

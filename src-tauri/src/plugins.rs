@@ -11,44 +11,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::Manager;
 
-pub const CANONICAL_PLUGIN_IDS: [&str; 29] = [
-    "x",
-    "apollo",
-    "vidiq",
-    "higgsfield",
-    "fal",
-    "youtube",
-    "github",
-    "linear",
-    "stripe",
-    "revenuecat",
-    "cloudflare",
-    "gmail",
-    "supabase",
-    "vercel",
-    "shopify",
-    "slack",
-    "notion",
-    "sentry",
-    "resend",
-    "metaads",
-    "googleads",
-    "ryze",
-    "blender",
-    "unreal",
-    "unity",
-    "quickbooks",
-    "posthog",
-    "zernio",
-    "paddle",
-];
+/// Validates a plugin slug/identifier: non-empty, <= 64 chars, ASCII lowercase,
+/// digits, `-`, or `_` only (no path traversal or whitespace).
+pub fn is_safe_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
 
-pub fn default_state_for(id: &str) -> &'static str {
-    match id {
-        "x" | "posthog" | "zernio" | "paddle" => "preview",
-        "youtube" | "gmail" | "metaads" | "quickbooks" => "unavailable",
-        _ => "disconnected",
-    }
+pub fn is_active_state(state: &str) -> bool {
+    matches!(
+        state,
+        "connected" | "needsReauth" | "connecting" | "disconnectPending"
+    )
 }
 
 pub fn is_valid_state(state: &str) -> bool {
@@ -88,28 +65,6 @@ pub struct PluginConfig {
     pub custom_port: Option<u16>,
     #[serde(default)]
     pub enabled_providers: Option<Vec<String>>,
-}
-
-pub fn requires_api_key(id: &str) -> bool {
-    matches!(
-        id,
-        "vidiq"
-            | "fal"
-            | "github"
-            | "stripe"
-            | "revenuecat"
-            | "cloudflare"
-            | "shopify"
-            | "slack"
-            | "resend"
-            | "sentry"
-            | "apollo"
-            | "ryze"
-    )
-}
-
-pub fn requires_local_port(id: &str) -> bool {
-    matches!(id, "blender" | "unreal" | "unity")
 }
 
 fn default_schema_version() -> u32 {
@@ -159,61 +114,14 @@ impl<'de> Deserialize<'de> for PluginActionRequest {
     }
 }
 
-pub fn default_account_for(id: &str) -> String {
-    match id {
-        "x" => "@kite_agent".to_string(),
-        "apollo" => "team@apollo.io".to_string(),
-        "vidiq" => "channel@vidiq.com".to_string(),
-        "higgsfield" => "creator@higgsfield.ai".to_string(),
-        "fal" => "workspace@fal.ai".to_string(),
-        "youtube" => "channel@youtube.com".to_string(),
-        "github" => "octocat@github.com".to_string(),
-        "linear" => "workspace@linear.app".to_string(),
-        "stripe" => "acct_kite_live@stripe.com".to_string(),
-        "revenuecat" => "app@revenuecat.com".to_string(),
-        "cloudflare" => "admin@cloudflare.com".to_string(),
-        "gmail" => "user@gmail.com".to_string(),
-        "supabase" => "project@supabase.co".to_string(),
-        "vercel" => "team@vercel.com".to_string(),
-        "shopify" => "store@myshopify.com".to_string(),
-        "slack" => "workspace@slack.com".to_string(),
-        "notion" => "workspace@mcp.notion.so".to_string(),
-        "sentry" => "project@sentry.io".to_string(),
-        "resend" => "delivery@resend.dev".to_string(),
-        "metaads" => "act_100294819@meta.com".to_string(),
-        "googleads" => "ads-984-123@google.com".to_string(),
-        "ryze" => "team@ryze.ai".to_string(),
-        "blender" => "localhost:9224".to_string(),
-        "unreal" => "localhost:30010".to_string(),
-        "unity" => "localhost:8080".to_string(),
-        "quickbooks" => "company@quickbooks.com".to_string(),
-        "posthog" => "project@posthog.com".to_string(),
-        "zernio" => "org@zernio.com".to_string(),
-        "paddle" => "seller@paddle.com".to_string(),
-        _ => format!("account@{}.service", id),
-    }
-}
-
-pub fn initial_connections() -> Vec<PluginConnection> {
-    CANONICAL_PLUGIN_IDS
-        .iter()
-        .map(|&id| PluginConnection {
-            id: id.to_string(),
-            state: default_state_for(id).to_string(),
-            account: None,
-            message: None,
-        })
-        .collect()
-}
-
 pub fn load_connections_from_disk(path: &Path) -> Result<Vec<PluginConnection>, String> {
     if !path.exists() {
-        return Ok(initial_connections());
+        return Ok(Vec::new());
     }
 
     let contents = fs::read_to_string(path).map_err(|e| format!("Failed to read plugins state: {e}"))?;
     if contents.trim().is_empty() {
-        return Ok(initial_connections());
+        return Ok(Vec::new());
     }
 
     #[derive(Deserialize)]
@@ -223,35 +131,15 @@ pub fn load_connections_from_disk(path: &Path) -> Result<Vec<PluginConnection>, 
         Map(HashMap<String, PluginConnection>),
     }
 
-    let loaded_map: HashMap<String, PluginConnection> = match serde_json::from_str::<PersistedData>(&contents) {
-        Ok(PersistedData::List(list)) => list.into_iter().map(|item| (item.id.clone(), item)).collect(),
-        Ok(PersistedData::Map(map)) => map,
-        Err(_) => return Ok(initial_connections()),
+    let loaded_list: Vec<PluginConnection> = match serde_json::from_str::<PersistedData>(&contents) {
+        Ok(PersistedData::List(list)) => list,
+        Ok(PersistedData::Map(map)) => map.into_values().collect(),
+        Err(_) => return Ok(Vec::new()),
     };
 
-    let connections = CANONICAL_PLUGIN_IDS
-        .iter()
-        .map(|&id| {
-            if let Some(existing) = loaded_map.get(id) {
-                PluginConnection {
-                    id: id.to_string(),
-                    state: if is_valid_state(&existing.state) {
-                        existing.state.clone()
-                    } else {
-                        default_state_for(id).to_string()
-                    },
-                    account: existing.account.clone(),
-                    message: existing.message.clone(),
-                }
-            } else {
-                PluginConnection {
-                    id: id.to_string(),
-                    state: default_state_for(id).to_string(),
-                    account: None,
-                    message: None,
-                }
-            }
-        })
+    let connections = loaded_list
+        .into_iter()
+        .filter(|item| is_safe_plugin_id(&item.id) && is_active_state(&item.state))
         .collect();
 
     Ok(connections)
@@ -324,11 +212,7 @@ static STATE_LOCK: Mutex<()> = Mutex::new(());
 pub fn plugin_connections_direct(app: tauri::AppHandle) -> Result<Vec<PluginConnection>, String> {
     let _guard = STATE_LOCK.lock().map_err(|e| format!("State lock poisoned: {e}"))?;
     let path = plugins_state_path(&app);
-    let connections = load_connections_from_disk(&path)?;
-    if !path.exists() {
-        let _ = save_connections_to_disk(&path, &connections);
-    }
-    Ok(connections)
+    load_connections_from_disk(&path)
 }
 
 #[tauri::command]
@@ -342,68 +226,54 @@ pub fn plugin_connection_action_direct(
     app: tauri::AppHandle,
     request: PluginActionRequest,
 ) -> Result<(), String> {
+    if !is_safe_plugin_id(&request.id) {
+        return Err(format!("Invalid plugin id: '{}'", request.id));
+    }
+
     let _guard = STATE_LOCK.lock().map_err(|e| format!("State lock poisoned: {e}"))?;
     let path = plugins_state_path(&app);
     let mut connections = load_connections_from_disk(&path)?;
-
-    if !CANONICAL_PLUGIN_IDS.contains(&request.id.as_str()) {
-        return Err(format!("Unknown plugin id: '{}'", request.id));
-    }
-
-    let conn = match connections.iter_mut().find(|c| c.id == request.id) {
-        Some(c) => c,
-        None => return Err(format!("Plugin '{}' not found in connections", request.id)),
-    };
 
     match request.action.as_str() {
         "connect" | "reconnect" => {
             let config_path = plugins_config_path(&app);
             let configs = load_configs_from_disk(&config_path).unwrap_or_default();
             let saved_cfg = configs.get(&request.id);
-            let has_key = saved_cfg
-                .and_then(|c| c.api_key.as_deref())
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false);
-            let has_port = saved_cfg
-                .and_then(|c| c.custom_port)
-                .map(|p| p > 0)
-                .unwrap_or(false);
+            let saved_account = saved_cfg
+                .and_then(|c| c.account.as_deref())
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(str::to_string);
 
-            if requires_api_key(&request.id) && !has_key {
-                return Err(format!(
-                    "El plugin '{}' requiere una API Key configurada para conectarse.",
-                    request.id
-                ));
+            if let Some(conn) = connections.iter_mut().find(|c| c.id == request.id) {
+                conn.state = "connected".to_string();
+                if conn.account.as_deref().unwrap_or("").trim().is_empty() {
+                    conn.account = saved_account;
+                }
+                conn.message = None;
+            } else {
+                connections.push(PluginConnection {
+                    id: request.id.clone(),
+                    state: "connected".to_string(),
+                    account: saved_account,
+                    message: None,
+                });
             }
-            if requires_local_port(&request.id) && !has_port {
-                return Err(format!(
-                    "El plugin '{}' requiere configurar un puerto local válido para conectarse.",
-                    request.id
-                ));
-            }
-
-            conn.state = "connected".to_string();
-            if conn.account.as_deref().unwrap_or("").trim().is_empty() {
-                conn.account = saved_cfg
-                    .and_then(|c| c.account.clone())
-                    .filter(|a| !a.trim().is_empty())
-                    .or_else(|| Some(default_account_for(&request.id)));
-            }
-            conn.message = None;
         }
         "cancel" | "disconnect" => {
-            conn.state = "disconnected".to_string();
-            conn.account = None;
-            conn.message = None;
+            connections.retain(|c| c.id != request.id);
         }
-        "connecting" => {
-            conn.state = "connecting".to_string();
-        }
-        "needsReauth" => {
-            conn.state = "needsReauth".to_string();
-        }
-        "disconnectPending" => {
-            conn.state = "disconnectPending".to_string();
+        "connecting" | "needsReauth" | "disconnectPending" => {
+            if let Some(conn) = connections.iter_mut().find(|c| c.id == request.id) {
+                conn.state = request.action.clone();
+            } else {
+                connections.push(PluginConnection {
+                    id: request.id.clone(),
+                    state: request.action.clone(),
+                    account: None,
+                    message: None,
+                });
+            }
         }
         other => {
             return Err(format!("Unknown plugin action: '{other}'"));
@@ -522,8 +392,8 @@ pub fn save_plugin_config_paths(
     pid: &str,
     cfg: PluginConfig,
 ) -> Result<(), String> {
-    if !CANONICAL_PLUGIN_IDS.contains(&pid) {
-        return Err(format!("Unknown plugin id: '{pid}'"));
+    if !is_safe_plugin_id(pid) {
+        return Err(format!("Invalid plugin id: '{pid}'"));
     }
 
     let mut configs = load_configs_from_disk(config_path)?;
@@ -532,30 +402,115 @@ pub fn save_plugin_config_paths(
 
     let has_key = cfg.api_key.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     let has_port = cfg.custom_port.map(|p| p > 0).unwrap_or(false);
+    let account = cfg
+        .account
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_string);
 
     let mut connections = load_connections_from_disk(state_path)?;
-    if let Some(conn) = connections.iter_mut().find(|c| c.id == pid) {
-        if (requires_api_key(pid) && has_key) || (requires_local_port(pid) && has_port) {
+    if has_key || has_port {
+        if let Some(conn) = connections.iter_mut().find(|c| c.id == pid) {
             conn.state = "connected".to_string();
             if conn.account.as_deref().unwrap_or("").trim().is_empty() {
-                conn.account = cfg
-                    .account
-                    .filter(|a| !a.trim().is_empty())
-                    .or_else(|| Some(default_account_for(pid)));
+                conn.account = account;
             }
             conn.message = None;
-            save_connections_to_disk(state_path, &connections)?;
-        } else if (requires_api_key(pid) && !has_key) || (requires_local_port(pid) && !has_port) {
-            if conn.state == "connected" {
-                conn.state = "disconnected".to_string();
-                conn.account = None;
-                conn.message = None;
-                save_connections_to_disk(state_path, &connections)?;
-            }
+        } else {
+            connections.push(PluginConnection {
+                id: pid.to_string(),
+                state: "connected".to_string(),
+                account,
+                message: None,
+            });
         }
+        save_connections_to_disk(state_path, &connections)?;
     }
 
     Ok(())
+}
+
+/// Migrates legacy credentials stored in `<app_dir>/plugins_config.json` for `dir_id`
+/// into `<app_dir>/plugin_data/<dir_id>/.config.json` for any matching `schema` keys
+/// not already present in the runtime config. Never deletes the legacy file.
+pub fn migrate_legacy_plugin_config_to_runtime(
+    app_dir: &Path,
+    dir_id: &str,
+    schema: &[crate::plugin_runtime::types::PluginConfigFieldSchema],
+) -> usize {
+    if schema.is_empty() || !is_safe_plugin_id(dir_id) {
+        return 0;
+    }
+
+    let legacy_path = app_dir.join("plugins_config.json");
+    let Ok(configs) = load_configs_from_disk(&legacy_path) else {
+        return 0;
+    };
+    let Some(legacy) = configs
+        .get(dir_id)
+        .or_else(|| configs.iter().find(|(k, _)| k.eq_ignore_ascii_case(dir_id)).map(|(_, v)| v))
+    else {
+        return 0;
+    };
+
+    let plugin_data = app_dir.join("plugin_data").join(dir_id);
+    let existing = crate::plugin_runtime::registry::load_plugin_config_values(&plugin_data);
+    let mut updates = std::collections::BTreeMap::new();
+
+    for field in schema {
+        let key = field.key.trim();
+        if key.is_empty() || existing.contains_key(key) {
+            continue;
+        }
+        let upper = key.to_ascii_uppercase();
+        let mapped = if upper == "API_KEY" || upper.ends_with("_API_KEY") || upper.ends_with("_TOKEN") {
+            legacy
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else if upper == "ENDPOINT" || upper.ends_with("_ENDPOINT") {
+            legacy
+                .endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else if upper == "LOCAL_PORT" || upper == "PORT" || upper.ends_with("_PORT") {
+            legacy
+                .custom_port
+                .filter(|&p| p > 0)
+                .map(|p| p.to_string())
+        } else if upper == "ACCOUNT" || upper.ends_with("_ACCOUNT") {
+            legacy
+                .account
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else if upper == "READ_ONLY" {
+            legacy
+                .read_only
+                .map(|b| if b { "true" } else { "false" }.to_string())
+        } else {
+            None
+        };
+
+        if let Some(val) = mapped {
+            updates.insert(key.to_string(), val);
+        }
+    }
+
+    if updates.is_empty() {
+        return 0;
+    }
+
+    match crate::plugin_runtime::registry::save_plugin_config_values(&plugin_data, &updates, &[]) {
+        Ok(_) => updates.len(),
+        Err(_) => 0,
+    }
 }
 
 #[allow(non_snake_case)]
@@ -661,23 +616,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_canonical_29_plugins_count() {
-        assert_eq!(CANONICAL_PLUGIN_IDS.len(), 29);
+    fn test_fresh_install_returns_zero_connections() {
+        let temp_dir = std::env::temp_dir().join(format!("kite_fresh_plugins_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let state_path = temp_dir.join("plugins_state.json");
+
+        let conns = load_connections_from_disk(&state_path).unwrap();
+        assert!(conns.is_empty(), "fresh install must not auto-seed 29 stubs");
+        assert!(!state_path.exists(), "loading missing state must not write stubs to disk");
     }
 
     #[test]
-    fn test_initial_states() {
-        let conns = initial_connections();
-        assert_eq!(conns.len(), 29);
+    fn test_legacy_state_drops_stubs_and_keeps_only_active_connections() {
+        let temp_dir = std::env::temp_dir().join(format!("kite_legacy_state_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let state_path = temp_dir.join("plugins_state.json");
 
-        let preview_ids: Vec<&str> = conns.iter().filter(|c| c.state == "preview").map(|c| c.id.as_str()).collect();
-        assert_eq!(preview_ids, vec!["x", "posthog", "zernio", "paddle"]);
+        let mut legacy = Vec::new();
+        for i in 0..24 {
+            legacy.push(PluginConnection {
+                id: format!("stub-{i}"),
+                state: "disconnected".to_string(),
+                account: None,
+                message: None,
+            });
+        }
+        for i in 0..2 {
+            legacy.push(PluginConnection {
+                id: format!("prev-{i}"),
+                state: "preview".to_string(),
+                account: None,
+                message: None,
+            });
+            legacy.push(PluginConnection {
+                id: format!("unavail-{i}"),
+                state: "unavailable".to_string(),
+                account: None,
+                message: None,
+            });
+        }
+        legacy.push(PluginConnection {
+            id: "github".to_string(),
+            state: "connected".to_string(),
+            account: Some("my-org".to_string()),
+            message: None,
+        });
 
-        let unavailable_ids: Vec<&str> = conns.iter().filter(|c| c.state == "unavailable").map(|c| c.id.as_str()).collect();
-        assert_eq!(unavailable_ids, vec!["youtube", "gmail", "metaads", "quickbooks"]);
+        save_connections_to_disk(&state_path, &legacy).unwrap();
 
-        let disconnected_count = conns.iter().filter(|c| c.state == "disconnected").count();
-        assert_eq!(disconnected_count, 21);
+        let loaded = load_connections_from_disk(&state_path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "github");
+        assert_eq!(loaded[0].state, "connected");
+        assert_eq!(loaded[0].account.as_deref(), Some("my-org"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_is_safe_plugin_id_validation() {
+        assert!(is_safe_plugin_id("github"));
+        assert!(is_safe_plugin_id("google-stitch"));
+        assert!(is_safe_plugin_id("my_plugin_2"));
+        assert!(!is_safe_plugin_id(""));
+        assert!(!is_safe_plugin_id("../etc/passwd"));
+        assert!(!is_safe_plugin_id("foo/bar"));
+        assert!(!is_safe_plugin_id("FooBar"));
+        assert!(!is_safe_plugin_id(&"a".repeat(65)));
     }
 
     #[test]
@@ -685,13 +690,13 @@ mod tests {
         let conn = PluginConnection {
             id: "github".to_string(),
             state: "connected".to_string(),
-            account: Some("octocat@github.com".to_string()),
+            account: Some("my-org".to_string()),
             message: None,
         };
         let val = serde_json::to_value(&conn).unwrap();
         assert_eq!(val["id"], "github");
         assert_eq!(val["state"], "connected");
-        assert_eq!(val["account"], "octocat@github.com");
+        assert_eq!(val["account"], "my-org");
         assert!(val["message"].is_null());
     }
 
@@ -752,28 +757,6 @@ mod tests {
     }
 
     #[test]
-    fn test_file_persistence_roundtrip() {
-        let temp_dir = std::env::temp_dir().join(format!("kite_test_{}", std::process::id()));
-        let file_path = temp_dir.join("plugins_state.json");
-
-        let mut conns = initial_connections();
-        // Modify github to connected
-        let github = conns.iter_mut().find(|c| c.id == "github").unwrap();
-        github.state = "connected".to_string();
-        github.account = Some("octocat@github.com".to_string());
-
-        save_connections_to_disk(&file_path, &conns).unwrap();
-
-        let loaded = load_connections_from_disk(&file_path).unwrap();
-        assert_eq!(loaded.len(), 29);
-        let loaded_github = loaded.iter().find(|c| c.id == "github").unwrap();
-        assert_eq!(loaded_github.state, "connected");
-        assert_eq!(loaded_github.account, Some("octocat@github.com".to_string()));
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
     fn test_config_persistence_roundtrip() {
         let temp_dir = std::env::temp_dir().join(format!("kite_config_test_{}", std::process::id()));
         let config_path = temp_dir.join("plugins_config.json");
@@ -785,7 +768,7 @@ mod tests {
                 api_key: Some("ghp_secrettoken".to_string()),
                 endpoint: None,
                 read_only: Some(false),
-                account: Some("octocat".to_string()),
+                account: Some("my-user".to_string()),
                 custom_port: None,
                 enabled_providers: None,
             },
@@ -813,16 +796,12 @@ mod tests {
     }
 
     #[test]
-    fn test_save_plugin_config_auto_connect() {
+    fn test_save_plugin_config_upserts_connection_without_fake_accounts() {
         let temp_dir = std::env::temp_dir().join(format!("kite_autoconnect_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
         let config_path = temp_dir.join("plugins_config.json");
         let state_path = temp_dir.join("plugins_state.json");
 
-        // Seed initial connections
-        let conns = initial_connections();
-        save_connections_to_disk(&state_path, &conns).unwrap();
-
-        // Save config with api_key for fal
         let cfg = PluginConfig {
             api_key: Some("fal-key-999".to_string()),
             endpoint: None,
@@ -834,46 +813,129 @@ mod tests {
 
         save_plugin_config_paths(&config_path, &state_path, "fal", cfg).unwrap();
 
-        // Verify state transitioned to connected
         let updated_conns = load_connections_from_disk(&state_path).unwrap();
         let fal_conn = updated_conns.iter().find(|c| c.id == "fal").unwrap();
         assert_eq!(fal_conn.state, "connected");
-        assert_eq!(fal_conn.account, Some("workspace@fal.ai".to_string()));
-        assert_eq!(fal_conn.message, None);
+        assert_eq!(fal_conn.account, None, "must never fabricate fake accounts");
 
-        // Verify config was persisted
         let loaded_cfg = get_plugin_config_from_path(&config_path, "fal").unwrap().unwrap();
         assert_eq!(loaded_cfg.api_key, Some("fal-key-999".to_string()));
 
-        // Test with custom port for unity
-        let unity_cfg = PluginConfig {
-            api_key: None,
-            endpoint: None,
-            read_only: None,
-            account: Some("custom-unity-editor".to_string()),
-            custom_port: Some(8081),
-            enabled_providers: None,
-        };
-        save_plugin_config_paths(&config_path, &state_path, "unity", unity_cfg).unwrap();
+        // Reject unsafe plugin IDs
+        assert!(save_plugin_config_paths(
+            &config_path,
+            &state_path,
+            "../bad",
+            PluginConfig {
+                api_key: None,
+                endpoint: None,
+                read_only: None,
+                account: None,
+                custom_port: None,
+                enabled_providers: None,
+            },
+        )
+        .is_err());
 
-        let updated_conns2 = load_connections_from_disk(&state_path).unwrap();
-        let unity_conn = updated_conns2.iter().find(|c| c.id == "unity").unwrap();
-        assert_eq!(unity_conn.state, "connected");
-        assert_eq!(unity_conn.account, Some("custom-unity-editor".to_string()));
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 
-        // Now test removing key reverts state to disconnected
-        let empty_fal_cfg = PluginConfig {
-            api_key: Some("".to_string()),
-            endpoint: None,
-            read_only: None,
-            account: None,
-            custom_port: None,
-            enabled_providers: None,
-        };
-        save_plugin_config_paths(&config_path, &state_path, "fal", empty_fal_cfg).unwrap();
-        let updated_conns3 = load_connections_from_disk(&state_path).unwrap();
-        let fal_conn_rev = updated_conns3.iter().find(|c| c.id == "fal").unwrap();
-        assert_eq!(fal_conn_rev.state, "disconnected");
+    #[test]
+    fn test_migrate_legacy_plugin_config_to_runtime_is_idempotent() {
+        use crate::plugin_runtime::registry::{load_plugin_config_values, save_plugin_config_values};
+        use crate::plugin_runtime::types::PluginConfigFieldSchema;
+        use std::collections::BTreeMap;
+
+        let temp_dir = std::env::temp_dir().join(format!("kite_migrate_cfg_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let legacy_path = temp_dir.join("plugins_config.json");
+        let mut legacy_map = HashMap::new();
+        legacy_map.insert(
+            "github".to_string(),
+            PluginConfig {
+                api_key: Some("ghp_legacy_123".to_string()),
+                endpoint: Some("https://api.github.example/mcp".to_string()),
+                read_only: Some(true),
+                account: Some("acme-org".to_string()),
+                custom_port: Some(8443),
+                enabled_providers: None,
+            },
+        );
+        save_configs_to_disk(&legacy_path, &legacy_map).unwrap();
+
+        let schema = vec![
+            PluginConfigFieldSchema {
+                key: "GITHUB_TOKEN".to_string(),
+                label: "GitHub Token".to_string(),
+                description: None,
+                placeholder: None,
+                secret: true,
+                required: true,
+                default_value: None,
+            },
+            PluginConfigFieldSchema {
+                key: "GITHUB_ENDPOINT".to_string(),
+                label: "Endpoint".to_string(),
+                description: None,
+                placeholder: None,
+                secret: false,
+                required: false,
+                default_value: None,
+            },
+            PluginConfigFieldSchema {
+                key: "LOCAL_PORT".to_string(),
+                label: "Local Port".to_string(),
+                description: None,
+                placeholder: None,
+                secret: false,
+                required: false,
+                default_value: None,
+            },
+            PluginConfigFieldSchema {
+                key: "ACCOUNT".to_string(),
+                label: "Account".to_string(),
+                description: None,
+                placeholder: None,
+                secret: false,
+                required: false,
+                default_value: None,
+            },
+            PluginConfigFieldSchema {
+                key: "READ_ONLY".to_string(),
+                label: "Read Only".to_string(),
+                description: None,
+                placeholder: None,
+                secret: false,
+                required: false,
+                default_value: None,
+            },
+        ];
+
+        // Pre-populate ACCOUNT in runtime .config.json so we verify existing keys are not overwritten.
+        let plugin_data = temp_dir.join("plugin_data").join("github");
+        let mut initial = BTreeMap::new();
+        initial.insert("ACCOUNT".to_string(), "runtime-override".to_string());
+        save_plugin_config_values(&plugin_data, &initial, &[]).unwrap();
+
+        let migrated = migrate_legacy_plugin_config_to_runtime(&temp_dir, "github", &schema);
+        assert_eq!(migrated, 4);
+        assert!(legacy_path.exists(), "legacy plugins_config.json must not be deleted");
+
+        let runtime_vals = load_plugin_config_values(&plugin_data);
+        assert_eq!(runtime_vals.get("GITHUB_TOKEN").map(String::as_str), Some("ghp_legacy_123"));
+        assert_eq!(
+            runtime_vals.get("GITHUB_ENDPOINT").map(String::as_str),
+            Some("https://api.github.example/mcp")
+        );
+        assert_eq!(runtime_vals.get("LOCAL_PORT").map(String::as_str), Some("8443"));
+        assert_eq!(runtime_vals.get("ACCOUNT").map(String::as_str), Some("runtime-override"));
+        assert_eq!(runtime_vals.get("READ_ONLY").map(String::as_str), Some("true"));
+
+        // Second run must be idempotent (0 new keys written).
+        let migrated_again = migrate_legacy_plugin_config_to_runtime(&temp_dir, "github", &schema);
+        assert_eq!(migrated_again, 0);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

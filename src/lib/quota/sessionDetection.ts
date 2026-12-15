@@ -1,6 +1,12 @@
 import { type DetectedCliAccount, type CredentialStatusItem } from '../ipc';
+import { translate } from '../i18n';
+import { settingsRuntimeMessages } from '../i18n/messages/settingsRuntime';
+import {
+  getSettingsConfigurableProviderIds,
+  matchesProviderAlias,
+} from '../providers/providerRegistry';
 import { normalizeTerminalEngine, type ActiveAgentTerminal } from '../terminalRegistry';
-import { ALL_SUPPORTED_PROVIDERS, type ProviderQuotaStatus } from './types';
+import { type ProviderQuotaStatus } from './types';
 import { getProviderConnectionMeta } from './connectionMethods';
 
 export interface ProviderDetectedSession {
@@ -27,15 +33,16 @@ export interface ProviderDetectedSession {
 
 export function matchEngineToProvider(engine: string, providerId: string): boolean {
   if (!engine || !providerId) return false;
-  const norm = normalizeTerminalEngine(engine).toLowerCase();
-  const prov = providerId.toLowerCase();
-  if (norm === prov) return true;
-  if (prov === 'claude' && (norm === 'claude-code' || norm === 'claude')) return true;
-  if (prov === 'opencode' && (norm === 'open-code' || norm === 'opencode')) return true;
-  if (prov === 'gemini' && norm === 'gemini') return true;
-  if (prov === 'antigravity' && (norm === 'antigravity' || norm === 'agy')) return true;
-  if (prov === 'cursor' && (norm === 'cursor' || norm === 'cursor-agent')) return true;
-  return false;
+  return matchesProviderAlias(normalizeTerminalEngine(engine), providerId);
+}
+
+function extractQuotaPlanName(quota?: ProviderQuotaStatus): string | undefined {
+  const meta = quota?.metadata;
+  if (!meta) return undefined;
+  const candidate = meta.planType ?? meta.planName ?? meta.plan ?? meta.tier;
+  if (typeof candidate !== 'string') return undefined;
+  const trimmed = candidate.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 export function resolveProviderDetectedSession(
@@ -47,6 +54,7 @@ export function resolveProviderDetectedSession(
 ): ProviderDetectedSession {
   // Find matching CLI account strictly for this provider (no cross-contamination)
   const cli = cliAccounts.find((a) => a.provider === providerId);
+  const liveQuotaPlan = extractQuotaPlanName(quota);
 
   // 1. Terminal Agent: Active live process running in terminal pane
   const activeTerm = terminals.find(
@@ -55,8 +63,7 @@ export function resolveProviderDetectedSession(
   if (activeTerm) {
     const fallbackEmail =
       cli?.email || (quota?.metadata?.email ? String(quota.metadata.email) : undefined);
-    const fallbackPlan =
-      cli?.planName || (quota?.metadata?.planType ? String(quota.metadata.planType) : undefined);
+    const fallbackPlan = liveQuotaPlan || cli?.planName;
     const fallbackAccountLabel =
       cli?.accountLabel || (quota?.metadata?.userName ? String(quota.metadata.userName) : undefined);
 
@@ -64,13 +71,15 @@ export function resolveProviderDetectedSession(
       providerId,
       hasSession: true,
       sessionType: 'terminal_agent',
-      statusLabel: '● Agente en terminal',
+      statusLabel: translate(settingsRuntimeMessages, 'sessionStatusTerminalAgent'),
       statusTone: 'ok',
       email: fallbackEmail,
       accountLabel: fallbackAccountLabel,
       planName: fallbackPlan,
       terminalTitle: activeTerm.who || activeTerm.title,
-      details: `Terminal activa: ${activeTerm.title}`,
+      details: translate(settingsRuntimeMessages, 'sessionDetailTerminalActive', {
+        title: activeTerm.title,
+      }),
     };
   }
 
@@ -80,14 +89,14 @@ export function resolveProviderDetectedSession(
       providerId,
       hasSession: true,
       sessionType: 'cli_authenticated',
-      statusLabel: '● Sesión CLI detectada',
+      statusLabel: translate(settingsRuntimeMessages, 'sessionStatusCliDetected'),
       statusTone: 'ok',
       email: cli.email,
       accountLabel: cli.accountLabel,
-      planName: cli.planName,
+      planName: liveQuotaPlan || cli.planName,
       binaryPath: cli.binaryPath,
       configPath: cli.configPath,
-      details: cli.details || 'Credenciales CLI locales activas',
+      details: cli.details || translate(settingsRuntimeMessages, 'sessionDetailCliLocalActive'),
     };
   }
 
@@ -102,14 +111,21 @@ export function resolveProviderDetectedSession(
       providerId,
       hasSession: true,
       sessionType: cred.source === 'vault' ? 'api_key_vault' : 'api_key_env',
-      statusLabel: cred.source === 'vault' ? '● Clave en bóveda' : '● Clave en entorno',
+      statusLabel: translate(
+        settingsRuntimeMessages,
+        cred.source === 'vault' ? 'sessionStatusVaultKey' : 'sessionStatusEnvKey'
+      ),
       statusTone: 'ok',
-      email: cred.preview ? `API Key (${cred.preview})` : 'Clave de API configurada',
-      planName: 'API Directa / Bóveda',
+      email: cred.preview
+        ? `API Key (${cred.preview})`
+        : translate(settingsRuntimeMessages, 'sessionApiKeyConfigured'),
+      planName: translate(settingsRuntimeMessages, 'sessionPlanDirectVault'),
       details:
         cred.source === 'vault'
-          ? 'Clave de API guardada y cifrada en la base de datos de Kite'
-          : `Detectada en variable de entorno del sistema (${meta?.envVars?.[0] || 'ENV'})`,
+          ? translate(settingsRuntimeMessages, 'sessionDetailVaultSaved')
+          : translate(settingsRuntimeMessages, 'sessionDetailEnvDetected', {
+              envVar: meta?.envVars?.[0] || 'ENV',
+            }),
     };
   }
 
@@ -119,10 +135,11 @@ export function resolveProviderDetectedSession(
       providerId,
       hasSession: true,
       sessionType: 'quota_active',
-      statusLabel: '● Conexión activa',
+      statusLabel: translate(settingsRuntimeMessages, 'sessionStatusQuotaActive'),
       statusTone: 'ok',
       email: quota.metadata?.email ? String(quota.metadata.email) : undefined,
-      details: 'Sesión activa verificada',
+      planName: liveQuotaPlan,
+      details: translate(settingsRuntimeMessages, 'sessionDetailQuotaVerified'),
     };
   }
 
@@ -132,11 +149,11 @@ export function resolveProviderDetectedSession(
       providerId,
       hasSession: false,
       sessionType: 'cli_installed',
-      statusLabel: '○ CLI instalada',
+      statusLabel: translate(settingsRuntimeMessages, 'sessionStatusCliInstalled'),
       statusTone: 'warn',
       binaryPath: cli.binaryPath,
       configPath: cli.configPath,
-      details: cli.details || 'Instalado localmente, requiere iniciar sesión',
+      details: cli.details || translate(settingsRuntimeMessages, 'sessionDetailCliNeedsLogin'),
     };
   }
 
@@ -145,9 +162,9 @@ export function resolveProviderDetectedSession(
     providerId,
     hasSession: false,
     sessionType: 'none',
-    statusLabel: 'No instalado',
+    statusLabel: translate(settingsRuntimeMessages, 'sessionStatusNotInstalled'),
     statusTone: 'idle',
-    details: 'Sin sesión ni CLI detectada en este equipo',
+    details: translate(settingsRuntimeMessages, 'sessionDetailNoneDetected'),
   };
 }
 
@@ -158,7 +175,7 @@ export function detectAllProviderSessions(
   credentials: CredentialStatusItem[] = []
 ): Record<string, ProviderDetectedSession> {
   const result: Record<string, ProviderDetectedSession> = {};
-  for (const id of ALL_SUPPORTED_PROVIDERS) {
+  for (const id of getSettingsConfigurableProviderIds()) {
     result[id] = resolveProviderDetectedSession(
       id,
       cliAccounts,

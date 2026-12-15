@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { ArrowUp } from 'lucide-react';
 import {
   getProviderConnectionMeta,
@@ -7,9 +7,14 @@ import {
   removeVaultApiKey,
 } from '../../lib/quota/connectionMethods';
 import { openExternalLink } from '../../lib/terminalLinkNav';
-import { getToolJobForEngine, useAgentUpdates } from '../../lib/agentUpdates';
+import {
+  getToolJobForEngine,
+  isUpdateSupportedEngine,
+  useAgentUpdates,
+} from '../../lib/agentUpdates';
 import { type ProviderDetectedSession } from '../../lib/quota/sessionDetection';
 import { type CredentialStatusItem } from '../../lib/ipc';
+import { useProviderRegistry } from '../../lib/providers/providerRegistry';
 import { Icon } from '../ui/Icon';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
@@ -39,13 +44,24 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
   onCredentialChanged,
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
-  const meta = getProviderConnectionMeta(providerId);
+  const { descriptors } = useProviderRegistry();
+  const meta = useMemo(
+    () => getProviderConnectionMeta(providerId),
+    [providerId, descriptors],
+  );
   const [activeTab, setActiveTab] = useState<'cli' | 'apikey' | 'portal'>('cli');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
-  const { summary: updatesSummary, activeJobs, triggerJob, refresh: refreshUpdates } = useAgentUpdates();
+  const {
+    summary: updatesSummary,
+    activeJobs = {},
+    triggerJob,
+    refresh: refreshUpdates,
+    isEngineUpdateDetectionEnabled,
+    setEngineUpdateTracking,
+  } = useAgentUpdates();
   const [isUpdating, setIsUpdating] = useState(false);
   const [jobStartError, setJobStartError] = useState<string | null>(null);
 
@@ -207,9 +223,18 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
         <div className="qt-conn-panel__body">
           <div className="qt-spec-card">
             {/* Version & Update Lifecycle Section */}
-            {updatesSummary?.advisories[providerId] && (() => {
-              const adv = updatesSummary.advisories[providerId];
-              const job = getToolJobForEngine(activeJobs, providerId);
+            {(() => {
+              const supportsUpdateChecks =
+                typeof isUpdateSupportedEngine === 'function' && isUpdateSupportedEngine(providerId);
+              const adv = updatesSummary?.advisories?.[providerId];
+              if (!adv && !supportsUpdateChecks) return null;
+              const isTrackingUpdates = isEngineUpdateDetectionEnabled
+                ? isEngineUpdateDetectionEnabled(providerId)
+                : true;
+              const job =
+                typeof getToolJobForEngine === 'function'
+                  ? getToolJobForEngine(activeJobs, providerId)
+                  : undefined;
               const isRunning = isUpdating || job?.status === 'running';
               const isSucceeded = !isRunning && job?.status === 'succeeded';
               const isFailed = !isRunning && (job?.status === 'failed' || Boolean(jobStartError));
@@ -245,17 +270,22 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                       {t('cliAgentStatus')}
                     </span>
 
-                    {adv.state === 'outdated' ? (
+                    {!isTrackingUpdates && adv?.state !== 'not_installed' ? (
+                      <span className="qt-chip" data-tone="idle">
+                        <span className="qt-status-dot" data-tone="idle" />
+                        {t('updatesDetectionOff')}
+                      </span>
+                    ) : adv?.state === 'outdated' ? (
                       <span className="qt-chip" data-tone="warn">
                         <span className="qt-status-dot" data-tone="warn" />
                         {t('updateAvailable')}
                       </span>
-                    ) : adv.state === 'up_to_date' ? (
+                    ) : adv?.state === 'up_to_date' ? (
                       <span className="qt-chip" data-tone="ok">
                         <span className="qt-status-dot" data-tone="ok" />
                         {t('upToDate')}
                       </span>
-                    ) : adv.state === 'not_installed' ? (
+                    ) : adv?.state === 'not_installed' ? (
                       <span className="qt-chip" data-tone="idle">
                         <span className="qt-status-dot" data-tone="idle" />
                         {t('notInstalled')}
@@ -263,7 +293,7 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                     ) : null}
                   </div>
 
-                  {adv.state === 'outdated' && (
+                  {adv?.state === 'outdated' && isTrackingUpdates && (
                     <div className="qt-lifecycle__body">
                       <p className="qt-lifecycle__desc">
                         {t('newVersionAvailableFor')} <strong>{meta.name}</strong>.
@@ -338,22 +368,24 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                     </div>
                   )}
 
-                  {adv.state === 'up_to_date' && (
+                  {adv && adv.state !== 'not_installed' && (!isTrackingUpdates || adv.state === 'up_to_date') && (
                     <div className="qt-lifecycle__uptodate">
                       <span className="qt-lifecycle__uptodate-ver">
                         {t('installedVersionColon')} <strong>v{adv.currentVersion || t('detectedFallback')}</strong>
                       </span>
-                      <button
-                        type="button"
-                        className="qt-button qt-button--ghost qt-lifecycle__check-btn"
-                        onClick={() => refreshUpdates(true)}
-                      >
-                        {t('checkForUpdates')}
-                      </button>
+                      {isTrackingUpdates && (
+                        <button
+                          type="button"
+                          className="qt-button qt-button--ghost qt-lifecycle__check-btn"
+                          onClick={() => refreshUpdates(true)}
+                        >
+                          {t('checkForUpdates')}
+                        </button>
+                      )}
                     </div>
                   )}
 
-                  {adv.state === 'not_installed' && (
+                  {adv?.state === 'not_installed' && (
                     <div className="qt-lifecycle__body">
                       <p className="qt-lifecycle__install-copy">
                         {t('binaryNotDetectedBefore')} <strong>{meta.name}</strong> {t('binaryNotDetectedAfter')}
@@ -386,6 +418,26 @@ export const ProviderConnectionPanel: React.FC<ProviderConnectionPanelProps> = (
                           <span>{failureMessage}</span>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {supportsUpdateChecks && (
+                    <div className="qt-lifecycle__tracking">
+                      <div className="qt-lifecycle__tracking-copy">
+                        <span className="qt-lifecycle__tracking-title">{t('detectUpdatesTitle')}</span>
+                        <span className="qt-lifecycle__tracking-desc">{t('detectUpdatesDesc')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        className="ui-switch"
+                        aria-checked={isTrackingUpdates}
+                        aria-label={t('detectUpdatesAria', { name: meta.name })}
+                        data-testid={`provider-update-tracking-${providerId}`}
+                        onClick={() => setEngineUpdateTracking?.(providerId, !isTrackingUpdates)}
+                      >
+                        <span aria-hidden="true" className="ui-switch__knob" />
+                      </button>
                     </div>
                   )}
                 </div>

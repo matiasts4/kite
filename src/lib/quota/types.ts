@@ -1,3 +1,9 @@
+import {
+  getProviderDescriptors,
+  getSettingsConfigurableProviderIds,
+  subscribeProviderRegistry,
+} from '../providers/providerRegistry';
+
 export interface QuotaWindow {
   name: string;
   usagePercent: number;
@@ -35,54 +41,38 @@ export const PROVIDERS = {
   COPILOT: 'copilot',
   DEEPSEEK: 'deepseek',
   KIMI: 'kimi',
+  VERCEL: 'vercel',
+  CLOUDFLARE: 'cloudflare',
 } as const;
 
 export type ProviderId = (typeof PROVIDERS)[keyof typeof PROVIDERS];
 
-export const PROVIDER_LABELS: Record<string, string> = {
-  [PROVIDERS.ANTIGRAVITY]: 'Antigravity',
-  [PROVIDERS.QODER]: 'Qoder',
-  [PROVIDERS.CLAUDE]: 'Claude Code',
-  [PROVIDERS.CODEX]: 'Codex',
-  [PROVIDERS.OPENCODE]: 'OpenCode',
-  [PROVIDERS.GROK]: 'Grok Build',
-  [PROVIDERS.GEMINI]: 'Gemini CLI',
-  [PROVIDERS.CURSOR]: 'Cursor',
-  [PROVIDERS.DROID]: 'Droid',
-  [PROVIDERS.COPILOT]: 'GitHub Copilot',
-  [PROVIDERS.DEEPSEEK]: 'DeepSeek',
-  [PROVIDERS.KIMI]: 'Kimi Code',
-};
+export const PROVIDER_LABELS: Record<string, string> = {};
+export const SHORT_PROVIDER_LABELS: Record<string, string> = {};
+export const PROVIDER_ICONS: Record<string, string> = {};
+export const ALL_SUPPORTED_PROVIDERS: string[] = [];
 
-export const SHORT_PROVIDER_LABELS: Record<string, string> = {
-  [PROVIDERS.ANTIGRAVITY]: 'Antigravity',
-  [PROVIDERS.QODER]: 'Qoder',
-  [PROVIDERS.CLAUDE]: 'Claude',
-  [PROVIDERS.CODEX]: 'Codex',
-  [PROVIDERS.OPENCODE]: 'OpenCode',
-  [PROVIDERS.GROK]: 'Grok',
-  [PROVIDERS.GEMINI]: 'Gemini',
-  [PROVIDERS.CURSOR]: 'Cursor',
-  [PROVIDERS.DROID]: 'Droid',
-  [PROVIDERS.COPILOT]: 'Copilot',
-  [PROVIDERS.DEEPSEEK]: 'DeepSeek',
-  [PROVIDERS.KIMI]: 'Kimi',
-};
+function syncProviderMapsFromRegistry(): void {
+  const descriptors = getProviderDescriptors();
+  const configurableIds = getSettingsConfigurableProviderIds();
 
-export const PROVIDER_ICONS: Record<string, string> = {
-  [PROVIDERS.ANTIGRAVITY]: '/assets/logos/agent-antigravity.png',
-  [PROVIDERS.QODER]: '/assets/logos/agent-qoder.png',
-  [PROVIDERS.CLAUDE]: '/assets/logos/agent-claude.png',
-  [PROVIDERS.CODEX]: '/assets/logos/agent-codex-onDark.png',
-  [PROVIDERS.OPENCODE]: '/assets/logos/agent-opencode-onDark.png',
-  [PROVIDERS.GROK]: '/assets/logos/agent-grok-onDark.png',
-  [PROVIDERS.GEMINI]: '/assets/logos/agent-gemini-onDark.png',
-  [PROVIDERS.CURSOR]: '/assets/logos/agent-cursor-onDark.png',
-  [PROVIDERS.DROID]: '/assets/logos/agent-droid-onDark.png',
-  [PROVIDERS.COPILOT]: '/assets/logos/agent-copilot-onDark.png',
-  [PROVIDERS.DEEPSEEK]: '/assets/logos/agent-deepseek.png',
-  [PROVIDERS.KIMI]: '/assets/logos/agent-kimi-onDark.png',
-};
+  for (const key of Object.keys(PROVIDER_LABELS)) delete PROVIDER_LABELS[key];
+  for (const key of Object.keys(SHORT_PROVIDER_LABELS)) delete SHORT_PROVIDER_LABELS[key];
+  for (const key of Object.keys(PROVIDER_ICONS)) delete PROVIDER_ICONS[key];
+
+  for (const desc of descriptors) {
+    PROVIDER_LABELS[desc.id] = desc.displayName;
+    SHORT_PROVIDER_LABELS[desc.id] = desc.shortLabel;
+    if (desc.logoAsset) {
+      PROVIDER_ICONS[desc.id] = desc.logoAsset;
+    }
+  }
+
+  ALL_SUPPORTED_PROVIDERS.splice(0, ALL_SUPPORTED_PROVIDERS.length, ...configurableIds);
+}
+
+syncProviderMapsFromRegistry();
+subscribeProviderRegistry(syncProviderMapsFromRegistry);
 
 export interface QuotaPreferences {
   enabled: boolean;
@@ -100,20 +90,6 @@ export interface QuotaPreferences {
 
 export const QUOTA_SETUP_VERSION = 2;
 
-export const ALL_SUPPORTED_PROVIDERS: string[] = [
-  PROVIDERS.ANTIGRAVITY,
-  PROVIDERS.QODER,
-  PROVIDERS.CLAUDE,
-  PROVIDERS.CODEX,
-  PROVIDERS.OPENCODE,
-  PROVIDERS.GROK,
-  PROVIDERS.CURSOR,
-  PROVIDERS.DROID,
-  PROVIDERS.COPILOT,
-  PROVIDERS.DEEPSEEK,
-  PROVIDERS.KIMI,
-];
-
 export const DEFAULT_QUOTA_PREFERENCES: QuotaPreferences = {
   enabled: true,
   pinnedProvider: null,
@@ -127,10 +103,11 @@ export const DEFAULT_QUOTA_PREFERENCES: QuotaPreferences = {
 /** Keeps only supported provider ids, preserving the given order. */
 export function normalizeProviderIds(ids: unknown): string[] {
   if (!Array.isArray(ids)) return [];
+  const supported = getSettingsConfigurableProviderIds();
   const seen = new Set<string>();
   const result: string[] = [];
   for (const id of ids) {
-    if (typeof id !== 'string' || !ALL_SUPPORTED_PROVIDERS.includes(id) || seen.has(id)) continue;
+    if (typeof id !== 'string' || !supported.includes(id) || seen.has(id)) continue;
     seen.add(id);
     result.push(id);
   }
@@ -139,8 +116,9 @@ export function normalizeProviderIds(ids: unknown): string[] {
 
 /** Full catalog order: stored order first, then any provider missing from it. */
 export function normalizeProviderOrder(order: unknown): string[] {
+  const supported = getSettingsConfigurableProviderIds();
   const known = normalizeProviderIds(order);
-  const missing = ALL_SUPPORTED_PROVIDERS.filter((id) => !known.includes(id));
+  const missing = supported.filter((id) => !known.includes(id));
   return [...known, ...missing];
 }
 

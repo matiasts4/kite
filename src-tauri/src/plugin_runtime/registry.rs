@@ -1585,7 +1585,7 @@ mod tests {
         let before_manifest = fs::read_to_string(shared_plugin.join("plugin.json")).unwrap();
 
         let defaults = load_runtime_settings_at(&app_dir);
-        assert!(defaults.enable_shared_system_roots);
+        assert!(!defaults.enable_shared_system_roots);
         assert!(!defaults.auto_start_ui_sidecars);
         assert!(defaults.extra_plugin_dirs.is_empty());
 
@@ -1602,7 +1602,10 @@ mod tests {
 
         // Re-enable shared roots and disable `shared-one` via external state file only.
         set_plugin_enabled_at(&app_dir, "shared-one", false).unwrap();
-        let enabled_settings = PluginRuntimeSettings::default();
+        let enabled_settings = PluginRuntimeSettings {
+            enable_shared_system_roots: true,
+            ..PluginRuntimeSettings::default()
+        };
         let found = discover_plugins_at(&app_dir, Some(&home_dir), None, &enabled_settings);
         assert_eq!(found.len(), 1);
         assert!(!found[0].enabled);
@@ -1612,6 +1615,39 @@ mod tests {
         // Shared root file on disk must remain byte-for-byte untouched.
         let after_manifest = fs::read_to_string(shared_plugin.join("plugin.json")).unwrap();
         assert_eq!(before_manifest, after_manifest);
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn fresh_install_defaults_shared_roots_false_while_existing_opt_in_json_preserves_true() {
+        let temp = make_temp_dir("shared-roots-opt-in");
+        let app_dir = temp.join("app");
+        let home_dir = temp.join("home");
+        fs::create_dir_all(&app_dir).unwrap();
+        let shared_plugin = home_dir
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("shared-one");
+        write_test_plugin(&shared_plugin, "shared-one", "Shared bundle");
+
+        // (a) Fresh install defaults to enable_shared_system_roots == false and discovers 0 shared-root bundles.
+        let fresh_settings = load_runtime_settings_at(&app_dir);
+        assert!(!fresh_settings.enable_shared_system_roots);
+        assert!(discover_plugins_at(&app_dir, Some(&home_dir), None, &fresh_settings).is_empty());
+
+        // (b) Existing plugin_runtime_settings.json with {"enableSharedSystemRoots": true} preserves true.
+        fs::write(
+            app_dir.join("plugin_runtime_settings.json"),
+            r#"{"enableSharedSystemRoots": true}"#,
+        )
+        .unwrap();
+        let opted_in_settings = load_runtime_settings_at(&app_dir);
+        assert!(opted_in_settings.enable_shared_system_roots);
+        let found = discover_plugins_at(&app_dir, Some(&home_dir), None, &opted_in_settings);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].dir_id, "shared-one");
 
         let _ = fs::remove_dir_all(&temp);
     }
@@ -1758,7 +1794,10 @@ mod tests {
             .join("plugins")
             .join("readonly-shared");
         write_test_plugin(&shared, "readonly-shared", "Shared");
-        let settings = PluginRuntimeSettings::default();
+        let settings = PluginRuntimeSettings {
+            enable_shared_system_roots: true,
+            ..PluginRuntimeSettings::default()
+        };
         let err =
             uninstall_plugin_at(&app_dir, Some(&home_dir), None, &settings, "readonly-shared")
                 .unwrap_err();
@@ -1904,7 +1943,10 @@ mod tests {
         )
         .unwrap();
 
-        let enabled_settings = PluginRuntimeSettings::default();
+        let enabled_settings = PluginRuntimeSettings {
+            enable_shared_system_roots: true,
+            ..PluginRuntimeSettings::default()
+        };
         let discovered = discover_plugins_at(&app_dir, Some(&home_dir), None, &enabled_settings);
         let swarm = discovered
             .iter()

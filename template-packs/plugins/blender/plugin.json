@@ -1,0 +1,22 @@
+{
+  "name": "blender",
+  "displayName": "Blender",
+  "version": "1.0.0",
+  "description": "Inspect scenes, meshes, materials, and render pipelines in a running local Blender instance.",
+  "author": "Kite Code",
+  "homepage": "https://www.blender.org",
+  "license": "Apache-2.0",
+  "category": "creative",
+  "keywords": ["blender", "3d", "modeling", "rendering", "mcp"],
+  "configSchema": [
+    {
+      "key": "LOCAL_PORT",
+      "label": "Blender Bridge Port",
+      "description": "Localhost port exposed by the Blender MCP bridge add-on.",
+      "placeholder": "9224",
+      "secret": false,
+      "required": true,
+      "defaultValue": "9224"
+    }
+  ]
+}

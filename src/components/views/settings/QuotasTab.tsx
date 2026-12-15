@@ -5,8 +5,15 @@ import { AccountVault, MULTI_ACCOUNT_PROVIDERS } from './AccountVault';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { AddProviderModal } from '../../quota/AddProviderModal';
 import { AccountSwitcherModal } from '../../quota/AccountSwitcherModal';
+import { useSettingsNavigation } from './settingsNavigation';
 import { ProviderConnectionPanel } from '../../quota/ProviderConnectionPanel';
-import { ENGINE_METADATA } from '../agents/engineMetadata';
+import { type ProviderCategory } from '../../../lib/ipc/providers';
+import {
+  getProviderDescriptor,
+  getProvidersByCategory,
+  getQuotaProviderIds,
+  useProviderRegistry,
+} from '../../../lib/providers/providerRegistry';
 import {
   ALL_SUPPORTED_PROVIDERS,
   PROVIDER_LABELS,
@@ -23,12 +30,9 @@ import {
   subscriptionQuotaManager,
 } from '../../../lib/quota/quotaManager';
 import { diagnoseProvider, getQuotaRefreshNotice } from '../../../lib/quota/providerState';
-import { PROVIDER_CONFIGS_ES } from '../../../config/quotaProviderMetadata';
 import { useAccountVault } from '../../../lib/accounts/useAccountVault';
 import { resolveLiveAccountEmail } from '../../../lib/accounts/accountVaultStore';
 import {
-  clearOpenCodeApiKey,
-  saveOpenCodeApiKey,
   listDetectedCliAccounts,
   type ConnectionSummary,
   type DetectedCliAccount,
@@ -127,6 +131,7 @@ function patchQuotasTabSwrCache(patch: Partial<QuotasTabSwrCache>): void {
 
 export const QuotasTab: React.FC = () => {
   const { locale, t } = useMessages(settingsRuntimeMessages);
+  const { descriptors } = useProviderRegistry();
   const [swrInitial] = useState<QuotasTabSwrCache>(() => readQuotasTabSwrCache());
   const displayModes = useMemo<{ id: QuotaPreferences['displayMode']; label: string }[]>(
     () => [
@@ -137,7 +142,7 @@ export const QuotasTab: React.FC = () => {
     [t]
   );
   const [prefs, setPrefs] = useState<QuotaPreferences>(() => readQuotaPreferences());
-  const { summary: updatesSummary } = useAgentUpdates();
+  const { summary: updatesSummary, isEngineTracked } = useAgentUpdates();
   const [quotas, setQuotas] = useState<Record<string, ProviderQuotaStatus>>(() =>
     typeof subscriptionQuotaManager?.getAllQuotas === 'function'
       ? subscriptionQuotaManager.getAllQuotas()
@@ -155,11 +160,22 @@ export const QuotasTab: React.FC = () => {
   });
   const [expandedWindows, setExpandedWindows] = useState<Record<string, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
-  const [apiKey, setApiKey] = useState('');
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [openCodeStatus, setOpenCodeStatus] = useState<string | null>(null);
-  const [addProviderOpen, setAddProviderOpen] = useState(false);
-  const [switcherProvider, setSwitcherProvider] = useState<{ id: string; label: string } | null>(null);
+  const settingsNav = useSettingsNavigation();
+  const [localAddProviderOpen, setLocalAddProviderOpen] = useState(false);
+  const [localSwitcherProvider, setLocalSwitcherProvider] = useState<{ id: string; label: string } | null>(null);
+
+  const addProviderOpen = settingsNav.isInSettings
+    ? settingsNav.activeSubviewKey === 'add-provider'
+    : localAddProviderOpen;
+
+  const switcherProvider: { id: string; label: string } | null = settingsNav.isInSettings
+    ? settingsNav.activeSubviewKey?.startsWith('account-switcher:')
+      ? (() => {
+          const id = settingsNav.activeSubviewKey.slice('account-switcher:'.length);
+          return { id, label: PROVIDER_LABELS[id] || id };
+        })()
+      : null
+    : localSwitcherProvider;
   const [verifiedConnections, setVerifiedConnections] = useState<ConnectionSummary[]>(
     () => swrInitial.verifiedConnections ?? []
   );
@@ -276,6 +292,18 @@ export const QuotasTab: React.FC = () => {
   }, [detectedSessions, prefs.enabledProviders]);
 
   const enabledIds = useMemo(() => resolveEnabledProviderIds(prefs), [prefs]);
+  const quotaCapableSet = useMemo(() => new Set(getQuotaProviderIds()), [descriptors]);
+  const quotaEnabledIds = useMemo(
+    () => enabledIds.filter((id) => quotaCapableSet.has(id)),
+    [enabledIds, quotaCapableSet],
+  );
+  const sidebarCategoryGroups = useMemo(() => {
+    const grouped = getProvidersByCategory(enabledIds);
+    const order: ProviderCategory[] = ['cli_agent', 'api_inference', 'infra', 'speech_media'];
+    return order
+      .map((category) => ({ category, ids: grouped[category].map((d) => d.id) }))
+      .filter((g) => g.ids.length > 0);
+  }, [enabledIds, descriptors]);
 
   const prewarmTargetIds = useMemo(() => {
     const targets = new Set<string>(enabledIds);
@@ -342,6 +370,7 @@ export const QuotasTab: React.FC = () => {
     setRefreshing(true);
     try {
       await subscriptionQuotaManager.fetchAll(true);
+      await refreshCliAccounts();
     } finally {
       setRefreshing(false);
     }
@@ -374,7 +403,19 @@ export const QuotasTab: React.FC = () => {
   };
 
   const openAddProvider = () => {
-    setAddProviderOpen(true);
+    if (settingsNav.isInSettings) {
+      settingsNav.pushSubview('add-provider', t('quotasAddProvider'));
+    } else {
+      setLocalAddProviderOpen(true);
+    }
+  };
+
+  const openSwitcherProvider = (id: string, label: string) => {
+    if (settingsNav.isInSettings) {
+      settingsNav.pushSubview(`account-switcher:${id}`, label);
+    } else {
+      setLocalSwitcherProvider({ id, label });
+    }
   };
 
   const handleConfirmAddProviders = (ids: string[]) => {
@@ -387,33 +428,6 @@ export const QuotasTab: React.FC = () => {
     if (ids[0]) {
       handleSelectProvider(ids[0]);
     }
-  };
-
-  const saveApiKey = async () => {
-    if (!apiKey.trim()) return;
-    setOpenCodeStatus(t('commonSaving'));
-    try {
-      const ok = await saveOpenCodeApiKey(apiKey.trim());
-      setOpenCodeStatus(ok ? t('quotasApiKeySaved') : t('quotasApiKeySaveFailed'));
-      if (ok) {
-        setApiKey('');
-        await subscriptionQuotaManager.fetchAll(true);
-      }
-    } catch (err: any) {
-      setOpenCodeStatus(err?.message || t('quotasApiKeySaveError'));
-    }
-    setTimeout(() => setOpenCodeStatus(null), 3500);
-  };
-
-  const clearApiKey = async () => {
-    try {
-      await clearOpenCodeApiKey();
-      setOpenCodeStatus(t('quotasApiKeyCleared'));
-      await subscriptionQuotaManager.fetchAll(true);
-    } catch (err: any) {
-      setOpenCodeStatus(err?.message || t('quotasApiKeyClearError'));
-    }
-    setTimeout(() => setOpenCodeStatus(null), 3000);
   };
 
   const activeProvider = selectedProviderId ? selectedProviderId : null;
@@ -429,8 +443,7 @@ export const QuotasTab: React.FC = () => {
   const activeQuota = activeProvider ? quotas[activeProvider] : undefined;
   const activeSession = activeProvider ? detectedSessions[activeProvider] : undefined;
   const activeDiag = diagnoseProvider(activeQuota);
-  const activeCfg = activeProvider ? PROVIDER_CONFIGS_ES[activeProvider] : undefined;
-  const activeMeta = activeProvider ? ENGINE_METADATA[activeProvider] : undefined;
+  const activeDescriptor = activeProvider ? getProviderDescriptor(activeProvider) : undefined;
   const activeIndex = activeProvider ? enabledIds.indexOf(activeProvider) : -1;
   const activePinned = activeProvider ? prefs.pinnedProvider === activeProvider : false;
   const activePct =
@@ -508,75 +521,94 @@ export const QuotasTab: React.FC = () => {
             sidebar={
               <>
               <div className="qt-providers-sidebar__scroll">
-                {enabledIds.map((id) => {
-                  const q = quotas[id];
-                  const s = detectedSessions[id];
-                  const diag = diagnoseProvider(q);
-                  const isSelected = selectedProviderId === id;
-                  const isPinned = prefs.pinnedProvider === id;
-                  const pct = diag.state === 'ok' && q ? Math.round(q.primaryRemainingPercent ?? 0) : null;
+                {sidebarCategoryGroups.map((group) => {
+                  const categoryLabel =
+                    group.category === 'cli_agent'
+                      ? t('quotasCategoryCliAgent')
+                      : group.category === 'api_inference'
+                        ? t('quotasCategoryApiInference')
+                        : group.category === 'infra'
+                          ? t('quotasCategoryInfra')
+                          : t('quotasCategorySpeechMedia');
 
                   return (
-                    <button
-                      key={id}
-                      type="button"
-                      className="qt-providers-sidebar__item"
-                      data-selected={isSelected ? '' : undefined}
-                      onClick={() => handleSelectProvider(id)}
-                    >
-                      <BrandLogo engine={id} size={18} />
-                      <span className="qt-providers-sidebar__name">
-                        {PROVIDER_LABELS[id] || id}
-                      </span>
-                      {isPinned ? (
-                        <span
-                          title={t('quotasPinnedTopBarTitle')}
-                          style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center' }}
-                        >
-                          <StarIcon size={12} filled />
-                        </span>
+                    <React.Fragment key={group.category}>
+                      {sidebarCategoryGroups.length > 1 ? (
+                        <div className="qt-providers-sidebar__category">{categoryLabel}</div>
                       ) : null}
-                      {updatesSummary?.advisories[id]?.state === 'outdated' ? (
-                        <span
-                          className="qt-chip"
-                          data-tone="warn"
-                          title={t('quotasVersionAvailableTitle', {
-                            version: updatesSummary.advisories[id].latestVersion ?? '',
-                          })}
-                          style={{ padding: '0 4px', fontSize: '9px', height: '15px' }}
-                        >
-                          {t('quotasUpdateChip')}
-                        </span>
-                      ) : null}
-                      {pct !== null ? (
-                        <span className="qt-provider__pct" data-tone={toneFor(pct)}>
-                          {pct}%
-                        </span>
-                      ) : (
-                        <span
-                          className="qt-chip"
-                          data-tone={
-                            s?.statusTone ??
-                            (diag.state === 'ok' || diag.state === 'detected'
-                              ? 'ok'
-                              : diag.state === 'not_installed'
-                              ? 'idle'
-                              : 'warn')
-                          }
-                          style={{ padding: '0 5px', fontSize: '9.5px', height: '16px' }}
-                        >
-                          {s?.sessionType === 'terminal_agent'
-                            ? 'Term'
-                            : s?.sessionType === 'cli_authenticated'
-                            ? 'CLI'
-                            : diag.state === 'ok' || diag.state === 'detected'
-                            ? 'OK'
-                            : diag.state === 'not_installed'
-                            ? 'Login'
-                            : '!'}
-                        </span>
-                      )}
-                    </button>
+                      {group.ids.map((id) => {
+                        const q = quotas[id];
+                        const s = detectedSessions[id];
+                        const diag = diagnoseProvider(q);
+                        const isSelected = selectedProviderId === id;
+                        const isPinned = prefs.pinnedProvider === id;
+                        const pct = diag.state === 'ok' && q ? Math.round(q.primaryRemainingPercent ?? 0) : null;
+
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            className="qt-providers-sidebar__item"
+                            data-selected={isSelected ? '' : undefined}
+                            onClick={() => handleSelectProvider(id)}
+                          >
+                            <BrandLogo engine={id} size={18} />
+                            <span className="qt-providers-sidebar__name">
+                              {PROVIDER_LABELS[id] || id}
+                            </span>
+                            {isPinned ? (
+                              <span
+                                title={t('quotasPinnedTopBarTitle')}
+                                style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center' }}
+                              >
+                                <StarIcon size={12} filled />
+                              </span>
+                            ) : null}
+                            {(isEngineTracked ? isEngineTracked(id) : true) &&
+                            updatesSummary?.advisories[id]?.state === 'outdated' ? (
+                              <span
+                                className="qt-chip"
+                                data-tone="warn"
+                                title={t('quotasVersionAvailableTitle', {
+                                  version: updatesSummary.advisories[id].latestVersion ?? '',
+                                })}
+                                style={{ padding: '0 4px', fontSize: '9px', height: '15px' }}
+                              >
+                                {t('quotasUpdateChip')}
+                              </span>
+                            ) : null}
+                            {pct !== null ? (
+                              <span className="qt-provider__pct" data-tone={toneFor(pct)}>
+                                {pct}%
+                              </span>
+                            ) : (
+                              <span
+                                className="qt-chip"
+                                data-tone={
+                                  s?.statusTone ??
+                                  (diag.state === 'ok' || diag.state === 'detected'
+                                    ? 'ok'
+                                    : diag.state === 'not_installed'
+                                    ? 'idle'
+                                    : 'warn')
+                                }
+                                style={{ padding: '0 5px', fontSize: '9.5px', height: '16px' }}
+                              >
+                                {s?.sessionType === 'terminal_agent'
+                                  ? 'Term'
+                                  : s?.sessionType === 'cli_authenticated'
+                                  ? 'CLI'
+                                  : diag.state === 'ok' || diag.state === 'detected'
+                                  ? 'OK'
+                                  : diag.state === 'not_installed'
+                                  ? 'Login'
+                                  : '!'}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -604,7 +636,18 @@ export const QuotasTab: React.FC = () => {
                       </div>
                       <div className="qt-providers-detail__title-col">
                         <h3>
-                          <span>{PROVIDER_LABELS[activeProvider] || activeProvider}</span>
+                          <span>{activeDescriptor?.displayName || PROVIDER_LABELS[activeProvider] || activeProvider}</span>
+                          {activeDescriptor ? (
+                            <span className="qt-chip" data-tone="idle">
+                              {activeDescriptor.category === 'cli_agent'
+                                ? t('quotasCategoryCliAgent')
+                                : activeDescriptor.category === 'api_inference'
+                                  ? t('quotasCategoryApiInference')
+                                  : activeDescriptor.category === 'infra'
+                                    ? t('quotasCategoryInfra')
+                                    : t('quotasCategorySpeechMedia')}
+                            </span>
+                          ) : null}
                           {activePinned ? (
                             <span className="qt-chip" data-tone="ok">{t('quotasInTopBarChip')}</span>
                           ) : null}
@@ -615,8 +658,8 @@ export const QuotasTab: React.FC = () => {
                           ) : null}
                         </h3>
                         <div className="qt-providers-detail__vendor">
-                          {activeMeta?.vendor ? `${activeMeta.vendor} · ` : ''}
-                          {activeCfg?.title || t('quotasProviderFallbackTitle')}
+                          {activeDescriptor?.vendor ? `${activeDescriptor.vendor} · ` : ''}
+                          {activeDescriptor?.defaultSourceHint || t('quotasProviderFallbackTitle')}
                         </div>
                       </div>
                     </div>
@@ -663,10 +706,10 @@ export const QuotasTab: React.FC = () => {
                           type="button"
                           className="qt-button"
                           onClick={() =>
-                            setSwitcherProvider({
-                              id: activeProvider,
-                              label: PROVIDER_LABELS[activeProvider] || activeProvider,
-                            })
+                            openSwitcherProvider(
+                              activeProvider,
+                              PROVIDER_LABELS[activeProvider] || activeProvider
+                            )
                           }
                           title={t('quotasVaultAccountsTitle')}
                         >
@@ -738,7 +781,7 @@ export const QuotasTab: React.FC = () => {
                     <div className="qt-spec-card">
                       <span className="qt-spec-card__label">{t('quotasDataSourceLabel')}</span>
                       <span className="qt-spec-card__value">
-                        <code>{activeSession?.details || activeCfg?.source || t('quotasLocalCliFallback')}</code>
+                        <code>{activeSession?.details || activeDescriptor?.defaultSourceHint || t('quotasLocalCliFallback')}</code>
                       </span>
                     </div>
 
@@ -749,12 +792,12 @@ export const QuotasTab: React.FC = () => {
                           ? t('quotasSessionTerminalAgent')
                           : activeSession?.sessionType === 'cli_authenticated'
                           ? activeSession.planName || t('quotasSessionCliAuthenticated')
-                          : activeCfg?.connectionType === 'cli_oauth'
-                          ? t('quotasSessionLegacyOauth')
-                          : activeCfg?.connectionType === 'local_rpc'
+                          : activeSession?.sessionType === 'api_key_vault' || activeSession?.sessionType === 'api_key_env'
+                          ? activeSession.planName || t('quotasSessionSystemConfig')
+                          : activeDescriptor?.authModes.includes('local_rpc')
                           ? t('quotasSessionLocalRpc')
-                          : activeCfg?.connectionType === 'opencode_form'
-                          ? t('quotasSessionOpenCodeForm')
+                          : activeDescriptor?.authModes.includes('cli_oauth')
+                          ? t('quotasSessionLegacyOauth')
                           : t('quotasSessionSystemConfig')}
                       </span>
                     </div>
@@ -771,67 +814,6 @@ export const QuotasTab: React.FC = () => {
                     }
                     onCredentialChanged={handleCredentialChanged}
                   />
-
-                  {/* OpenCode custom form */}
-                  {activeCfg?.connectionType === 'opencode_form' ? (
-                    <div className="qt-spec-card">
-                      <span className="qt-spec-card__label">{t('quotasOpenCodeKeyTitle')}</span>
-                      <div className="qt-form" style={{ marginTop: '8px' }}>
-                        <div className="qt-hint">
-                          {t('quotasOpenCodeDetection', {
-                            source: String(
-                              quotas['opencode']?.metadata?.authSource ||
-                                t('quotasOpenCodeNoCreds')
-                            ),
-                            status: String(quotas['opencode']?.metadata?.httpStatus ?? '—'),
-                          })}
-                        </div>
-                        {quotas['opencode']?.metadata?.legacyNote ? (
-                          <div className="qt-hint">
-                            {String(quotas['opencode'].metadata.legacyNote)}
-                          </div>
-                        ) : null}
-                        <div className="settings-row settings-row--stacked">
-                          <div className="settings-row__control">
-                            <div className="settings-credential">
-                              <input
-                                className="ui-field"
-                                type={showApiKey ? 'text' : 'password'}
-                                autoComplete="off"
-                                spellCheck={false}
-                                placeholder={t('quotasOpenCodeKeyPlaceholder')}
-                                aria-label={t('quotasOpenCodeKeyAria')}
-                                value={apiKey}
-                                onChange={(e) => setApiKey(e.target.value)}
-                              />
-                              <button
-                                type="button"
-                                className="settings-control ui-button"
-                                onClick={() => setShowApiKey((current) => !current)}
-                              >
-                                {showApiKey ? t('commonHide') : t('commonShow')}
-                              </button>
-                              <button
-                                type="button"
-                                className="settings-control ui-button ui-button--primary"
-                                onClick={saveApiKey}
-                              >
-                                {t('commonSave')}
-                              </button>
-                              <button
-                                type="button"
-                                className="settings-control ui-button"
-                                onClick={clearApiKey}
-                              >
-                                {t('quotasOpenCodeRemoveKey')}
-                              </button>
-                            </div>
-                            {openCodeStatus ? <span className="qt-hint">{openCodeStatus}</span> : null}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : null}
                 </>
               ) : (
                 <div className="qt-empty" style={{ margin: 'auto' }}>
@@ -855,11 +837,11 @@ export const QuotasTab: React.FC = () => {
           </div>
         </div>
 
-        {enabledIds.length === 0 ? (
+        {quotaEnabledIds.length === 0 ? (
           <p className="qt-hint">{t('quotasLimitsEmpty')}</p>
         ) : (
           <div className="qt-usage-grid" style={{ marginTop: '12px' }}>
-            {enabledIds.map((id) => {
+            {quotaEnabledIds.map((id) => {
               const q = quotas[id];
               const s = detectedSessions[id];
               const diag = diagnoseProvider(q);
@@ -1097,10 +1079,17 @@ export const QuotasTab: React.FC = () => {
         <AccountVault quotas={quotas} />
       </section>
 
-      {/* ── Cohesive Modals ──────────────────────────────────────────────── */}
+      {/* ── Cohesive Modals / Inline Settings Subviews ─────────────────── */}
       <AddProviderModal
         isOpen={addProviderOpen}
-        onClose={() => setAddProviderOpen(false)}
+        presentation={settingsNav.isInSettings ? 'inline' : 'modal'}
+        onClose={() => {
+          if (settingsNav.isInSettings) {
+            settingsNav.exitSubview();
+          } else {
+            setLocalAddProviderOpen(false);
+          }
+        }}
         availableProviders={availableProviders}
         quotas={quotas}
         detectedSessions={detectedSessions}
@@ -1112,7 +1101,14 @@ export const QuotasTab: React.FC = () => {
           provider={switcherProvider.id}
           providerLabel={switcherProvider.label}
           isOpen={!!switcherProvider}
-          onClose={() => setSwitcherProvider(null)}
+          presentation={settingsNav.isInSettings ? 'inline' : 'modal'}
+          onClose={() => {
+            if (settingsNav.isInSettings) {
+              settingsNav.exitSubview();
+            } else {
+              setLocalSwitcherProvider(null);
+            }
+          }}
         />
       )}
     </>

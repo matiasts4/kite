@@ -9,11 +9,15 @@ import {
   type ProviderQuotaStatus,
 } from '../../lib/quota/types';
 import { diagnoseProvider } from '../../lib/quota/providerState';
-import { ENGINE_METADATA } from '../views/agents/engineMetadata';
-import { PROVIDER_CONFIGS_ES } from '../../config/quotaProviderMetadata';
+import { type ProviderCategory } from '../../lib/ipc/providers';
+import {
+  getProviderDescriptor,
+  useProviderRegistry,
+} from '../../lib/providers/providerRegistry';
 import { type ProviderDetectedSession } from '../../lib/quota/sessionDetection';
 import { getProviderConnectionMeta } from '../../lib/quota/connectionMethods';
 import { XIcon } from '../views/settings/icons';
+import { SettingsInlineSubview } from '../views/settings/settingsNavigation';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import { translate, useMessages, type AppLocale } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
@@ -21,6 +25,7 @@ import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome
 export interface AddProviderModalProps {
   isOpen: boolean;
   onClose: () => void;
+  presentation?: 'modal' | 'inline';
   availableProviders: string[];
   quotas: Record<string, ProviderQuotaStatus>;
   detectedSessions?: Record<string, ProviderDetectedSession>;
@@ -32,24 +37,43 @@ function resolveProviderDesc(id: string, locale: AppLocale): string {
   if (key in rightDockChromeMessages.en) {
     return translate(rightDockChromeMessages, key, undefined, locale);
   }
+  const desc = getProviderDescriptor(id);
   return (
-    PROVIDER_CONFIGS_ES[id]?.desc ||
+    desc?.defaultSourceHint ||
     translate(rightDockChromeMessages, 'defaultProviderDesc', undefined, locale)
   );
+}
+
+const CATEGORY_FILTER_ORDER: ProviderCategory[] = ['cli_agent', 'api_inference', 'infra'];
+
+function getCategoryLabel(category: ProviderCategory, locale: AppLocale): string {
+  switch (category) {
+    case 'cli_agent':
+      return translate(rightDockChromeMessages, 'providerCategory_cli_agent', undefined, locale);
+    case 'api_inference':
+      return translate(rightDockChromeMessages, 'providerCategory_api_inference', undefined, locale);
+    case 'infra':
+      return translate(rightDockChromeMessages, 'providerCategory_infra', undefined, locale);
+    case 'speech_media':
+      return translate(rightDockChromeMessages, 'providerCategory_speech_media', undefined, locale);
+  }
 }
 
 export const AddProviderModal: React.FC<AddProviderModalProps> = ({
   isOpen,
   onClose,
+  presentation = 'modal',
   availableProviders,
   quotas,
   detectedSessions = {},
   onAdd,
 }) => {
   const { locale, t } = useMessages(rightDockChromeMessages);
+  useProviderRegistry();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  useBrowserOverlayOcclusion(isOpen, 'add-provider');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | ProviderCategory>('all');
+  useBrowserOverlayOcclusion(isOpen && presentation === 'modal', 'add-provider');
   const titleId = useId();
   const descId = useId();
 
@@ -57,21 +81,34 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
     if (isOpen) {
       setSelectedIds([]);
       setSearchQuery('');
+      setCategoryFilter('all');
     }
   }, [isOpen]);
+
+  const availableCategories = useMemo(() => {
+    const present = new Set<ProviderCategory>();
+    for (const id of availableProviders) {
+      const cat = getProviderDescriptor(id)?.category;
+      if (cat) present.add(cat);
+    }
+    return CATEGORY_FILTER_ORDER.filter((cat) => present.has(cat));
+  }, [availableProviders]);
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const filteredProviders = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
-    if (!q) return availableProviders;
     return availableProviders.filter((id) => {
-      const label = (PROVIDER_LABELS[id] || id).toLowerCase();
-      const meta = ENGINE_METADATA[id];
-      const vendor = (meta?.vendor || '').toLowerCase();
+      const descObj = getProviderDescriptor(id);
+      if (categoryFilter !== 'all' && descObj?.category !== categoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const label = (descObj?.displayName || PROVIDER_LABELS[id] || id).toLowerCase();
+      const vendor = (descObj?.vendor || '').toLowerCase();
       const desc = resolveProviderDesc(id, locale).toLowerCase();
       return id.toLowerCase().includes(q) || label.includes(q) || vendor.includes(q) || desc.includes(q);
     });
-  }, [availableProviders, deferredSearchQuery, locale]);
+  }, [availableProviders, categoryFilter, deferredSearchQuery, locale]);
 
   const detectedCount = useMemo(() => {
     return filteredProviders.filter((id) => {
@@ -121,7 +158,7 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || presentation === 'inline') return;
     const handleWindowKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -132,64 +169,14 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
     };
     window.addEventListener('keydown', handleWindowKey, true);
     return () => window.removeEventListener('keydown', handleWindowKey, true);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, presentation]);
 
   if (!isOpen) return null;
 
-  const content = (
-    <motion.div
-      key="add-provider-scrim"
-      {...surfaceMotion('scrim')}
-      transition={tweens.overlay}
-      className="qt-modal-scrim"
-      onClick={(e) => {
-        e.stopPropagation();
-        onClose();
-      }}
-      onKeyDown={handleKeyDown}
-      tabIndex={-1}
-    >
-      <motion.div
-        key="add-provider-dialog"
-        {...surfaceMotion('dialog')}
-        transition={springs.dialog}
-        className="qt-modal-container"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-      >
-        {/* Header */}
-        <header className="qt-modal-header">
-          <div className="qt-modal-header__brand">
-            <span className="qt-modal-icon-badge" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            </span>
-            <div>
-              <h2 id={titleId} className="qt-modal-title">
-                {t('addAiProvidersTitle')}
-              </h2>
-              <p id={descId} className="qt-modal-desc">
-                {t('addAiProvidersDesc')}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="qt-modal-close"
-            onClick={onClose}
-            aria-label={t('close')}
-          >
-            <XIcon size={14} />
-          </button>
-        </header>
-
-        {/* Toolbar & Search */}
-        <div className="qt-modal-toolbar">
+  const innerBody = (
+    <>
+      {/* Toolbar & Search */}
+      <div className="qt-modal-toolbar">
           <div className="qt-modal-search-wrapper">
             <svg className="qt-modal-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="8" />
@@ -216,6 +203,29 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
           </div>
 
           <div className="qt-modal-quick-actions">
+            {availableCategories.length > 1 ? (
+              <div className="qt-category-pills" role="group" aria-label={t('providerCategoriesAria')}>
+                <button
+                  type="button"
+                  className="qt-category-pill"
+                  data-active={categoryFilter === 'all' ? '' : undefined}
+                  onClick={() => setCategoryFilter('all')}
+                >
+                  {t('providerCategoryAll')}
+                </button>
+                {availableCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className="qt-category-pill"
+                    data-active={categoryFilter === cat ? '' : undefined}
+                    onClick={() => setCategoryFilter(cat)}
+                  >
+                    {getCategoryLabel(cat, locale)}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <button
               type="button"
               className="qt-button qt-button--ghost"
@@ -267,10 +277,10 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
                 const isSelected = selectedIds.includes(id);
                 const s = detectedSessions[id];
                 const diag = diagnoseProvider(quotas[id]);
-                const meta = ENGINE_METADATA[id];
+                const descriptor = getProviderDescriptor(id);
                 const metaMethod = getProviderConnectionMeta(id);
-                const label = PROVIDER_LABELS[id] || id;
-                const vendor = meta?.vendor || t('vendorAiFallback');
+                const label = descriptor?.displayName || PROVIDER_LABELS[id] || id;
+                const vendor = descriptor?.vendor || t('vendorAiFallback');
 
                 const tone = s
                   ? s.statusTone
@@ -379,6 +389,73 @@ export const AddProviderModal: React.FC<AddProviderModalProps> = ({
             </button>
           </div>
         </footer>
+    </>
+  );
+
+  if (presentation === 'inline') {
+    return (
+      <SettingsInlineSubview
+        title={t('addAiProvidersTitle')}
+        subtitle={t('addAiProvidersDesc')}
+        testId="add-provider-inline-view"
+      >
+        <div className="qt-inline-panel">{innerBody}</div>
+      </SettingsInlineSubview>
+    );
+  }
+
+  const content = (
+    <motion.div
+      key="add-provider-scrim"
+      {...surfaceMotion('scrim')}
+      transition={tweens.overlay}
+      className="qt-modal-scrim"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+      onKeyDown={handleKeyDown}
+      tabIndex={-1}
+    >
+      <motion.div
+        key="add-provider-dialog"
+        {...surfaceMotion('dialog')}
+        transition={springs.dialog}
+        className="qt-modal-container"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
+      >
+        {/* Header */}
+        <header className="qt-modal-header">
+          <div className="qt-modal-header__brand">
+            <span className="qt-modal-icon-badge" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            </span>
+            <div>
+              <h2 id={titleId} className="qt-modal-title">
+                {t('addAiProvidersTitle')}
+              </h2>
+              <p id={descId} className="qt-modal-desc">
+                {t('addAiProvidersDesc')}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="qt-modal-close"
+            onClick={onClose}
+            aria-label={t('close')}
+          >
+            <XIcon size={14} />
+          </button>
+        </header>
+        {innerBody}
       </motion.div>
     </motion.div>
   );

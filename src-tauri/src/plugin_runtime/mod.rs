@@ -1097,12 +1097,12 @@ setInterval(() => {}, 1000);
     #[test]
     fn default_settings_do_not_auto_start_ui_sidecars() {
         let defaults = PluginRuntimeSettings::default();
-        assert!(defaults.enable_shared_system_roots);
+        assert!(!defaults.enable_shared_system_roots);
         assert!(!defaults.auto_start_ui_sidecars);
 
         let parsed: PluginRuntimeSettings =
             serde_json::from_str("{}").expect("empty JSON deserializes with defaults");
-        assert!(parsed.enable_shared_system_roots);
+        assert!(!parsed.enable_shared_system_roots);
         assert!(!parsed.auto_start_ui_sidecars);
     }
 

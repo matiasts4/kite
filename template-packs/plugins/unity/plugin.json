@@ -1,0 +1,22 @@
+{
+  "name": "unity",
+  "displayName": "Unity",
+  "version": "1.0.0",
+  "description": "Inspect scenes, GameObjects, and editor logs in a running Unity Editor instance.",
+  "author": "Kite Code",
+  "homepage": "https://unity.com",
+  "license": "Apache-2.0",
+  "category": "creative",
+  "keywords": ["unity", "gamedev", "csharp", "3d", "mcp"],
+  "configSchema": [
+    {
+      "key": "LOCAL_PORT",
+      "label": "Unity Bridge Port",
+      "description": "Localhost port exposed by the Unity Editor MCP bridge.",
+      "placeholder": "8080",
+      "secret": false,
+      "required": true,
+      "defaultValue": "8080"
+    }
+  ]
+}

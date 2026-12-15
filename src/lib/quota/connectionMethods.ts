@@ -6,7 +6,10 @@ import {
   type CredentialStatusItem,
 } from '../ipc';
 import { saveOperatorConfig } from '../operator/operatorConfig';
-import { PROVIDERS } from './types';
+import { getProviderDescriptor } from '../providers/providerRegistry';
+import { getAppLocale, translate } from '../i18n/core';
+import { rightDockChromeMessages } from '../i18n/messages/rightDockChrome';
+import type { rightDockChromeEn } from '../i18n/messages/rightDockChrome.en';
 
 export interface ProviderConnectionMethodMeta {
   providerId: string;
@@ -25,183 +28,45 @@ export interface ProviderConnectionMethodMeta {
   supportsApiKey: boolean;
 }
 
-export const PROVIDER_CONNECTION_METHODS: Record<string, ProviderConnectionMethodMeta> = {
-  [PROVIDERS.ANTIGRAVITY]: {
-    providerId: PROVIDERS.ANTIGRAVITY,
-    name: 'Antigravity',
-    vendor: 'Google',
-    cliCommand: 'agy',
-    cliInstallCommand: 'irm https://antigravity.google/cli/install.ps1 | iex',
-    cliDocUrl: 'https://antigravity.google/docs/cli',
-    apiKeyProviderKey: 'gemini',
-    apiKeyPlaceholder: 'AIzaSy...',
-    apiKeyHelp: 'Clave de Google Gemini API o Google AI Studio para acceder a modelos Gemini Pro/Flash.',
-    envVars: ['GEMINI_API_KEY'],
-    portalUrl: 'https://aistudio.google.com/app/apikey',
-    portalLabel: 'Google AI Studio',
-    supportsCli: true,
-    supportsApiKey: true,
-  },
-  [PROVIDERS.CLAUDE]: {
-    providerId: PROVIDERS.CLAUDE,
-    name: 'Claude Code',
-    vendor: 'Anthropic',
-    cliCommand: 'claude login',
-    cliInstallCommand: 'irm https://claude.ai/install.ps1 | iex',
-    cliDocUrl: 'https://docs.anthropic.com/en/docs/agents-and-tools/claude-code/overview',
-    apiKeyProviderKey: 'claude',
-    apiKeyPlaceholder: 'sk-ant-api03-...',
-    apiKeyHelp: 'Clave de Anthropic API o token de Claude Code.',
-    envVars: ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_TOKEN', 'ANTHROPIC_OAUTH_TOKEN'],
-    portalUrl: 'https://console.anthropic.com/settings/keys',
-    portalLabel: 'Anthropic Console',
-    supportsCli: true,
-    supportsApiKey: true,
-  },
-  [PROVIDERS.CODEX]: {
-    providerId: PROVIDERS.CODEX,
-    name: 'Codex',
-    vendor: 'OpenAI',
-    cliCommand: 'codex login',
-    cliInstallCommand: 'irm https://chatgpt.com/codex/install.ps1 | iex',
-    cliDocUrl: 'https://platform.openai.com/docs/guides/codex',
-    apiKeyProviderKey: 'codex',
-    apiKeyPlaceholder: 'sk-proj-...',
-    apiKeyHelp: 'Clave de OpenAI API o token de sesión de ChatGPT Codex.',
-    envVars: ['OPENAI_API_KEY', 'CODEX_ACCESS_TOKEN'],
-    portalUrl: 'https://platform.openai.com/api-keys',
-    portalLabel: 'OpenAI Platform',
-    supportsCli: true,
-    supportsApiKey: true,
-  },
-  [PROVIDERS.GROK]: {
-    providerId: PROVIDERS.GROK,
-    name: 'Grok Build',
-    vendor: 'xAI',
-    cliCommand: 'grok login',
-    cliInstallCommand: 'irm https://x.ai/cli/install.ps1 | iex',
-    cliDocUrl: 'https://x.ai/api',
-    apiKeyProviderKey: 'grok',
-    apiKeyPlaceholder: 'xai-...',
-    apiKeyHelp: 'Clave de API de xAI Grok (o SuperGrok CLI).',
-    envVars: ['XAI_API_KEY', 'GROK_API_KEY'],
-    portalUrl: 'https://console.x.ai/',
-    portalLabel: 'xAI Console',
-    supportsCli: true,
-    supportsApiKey: true,
-  },
-  [PROVIDERS.OPENCODE]: {
-    providerId: PROVIDERS.OPENCODE,
-    name: 'OpenCode',
-    vendor: 'OpenCode',
-    cliCommand: 'opencode auth login opencode-go',
-    cliInstallCommand: 'npm install -g opencode-ai',
-    cliDocUrl: 'https://opencode.ai/docs',
-    apiKeyProviderKey: 'opencode',
-    apiKeyPlaceholder: 'opencode_go_...',
-    apiKeyHelp: 'API Key de OpenCode Go para monitoreo oficial de cuotas.',
-    envVars: ['OPENCODE_API_KEY'],
-    portalUrl: 'https://opencode.ai/auth',
-    portalLabel: 'OpenCode Platform',
-    supportsCli: true,
-    supportsApiKey: true,
-  },
-  [PROVIDERS.CURSOR]: {
-    providerId: PROVIDERS.CURSOR,
-    name: 'Cursor',
-    vendor: 'Cursor',
-    cliCommand: 'cursor-agent login',
-    cliInstallCommand: 'irm https://cursor.com/install?win32=true | iex',
-    cliDocUrl: 'https://cursor.com/docs',
-    apiKeyProviderKey: 'cursor',
-    apiKeyPlaceholder: 'cur_...',
-    apiKeyHelp: 'Sesión local de Cursor IDE o credenciales de cursor-agent.',
-    envVars: [],
-    portalUrl: 'https://cursor.com/settings',
-    portalLabel: 'Cursor Dashboard',
-    supportsCli: true,
-    supportsApiKey: false,
-  },
-  [PROVIDERS.DEEPSEEK]: {
-    providerId: PROVIDERS.DEEPSEEK,
-    name: 'DeepSeek',
-    vendor: 'DeepSeek',
-    apiKeyProviderKey: 'deepseek',
-    apiKeyPlaceholder: 'sk-...',
-    apiKeyHelp: 'Clave de DeepSeek API para modelos V3 y R1.',
-    envVars: ['DEEPSEEK_API_KEY'],
-    portalUrl: 'https://platform.deepseek.com/api_keys',
-    portalLabel: 'DeepSeek Platform',
-    supportsCli: false,
-    supportsApiKey: true,
-  },
-  [PROVIDERS.KIMI]: {
-    providerId: PROVIDERS.KIMI,
-    name: 'Kimi Code',
-    vendor: 'Moonshot AI',
-    cliCommand: 'kimi login',
-    cliInstallCommand: 'irm https://code.kimi.com/kimi-code/install.ps1 | iex',
-    cliDocUrl: 'https://platform.moonshot.cn/docs',
-    apiKeyProviderKey: 'kimi',
-    apiKeyPlaceholder: 'sk-...',
-    apiKeyHelp: 'Clave de Moonshot AI o Kimi Code.',
-    envVars: ['KIMI_API_KEY', 'MOONSHOT_API_KEY'],
-    portalUrl: 'https://platform.moonshot.cn/console/api-keys',
-    portalLabel: 'Moonshot Open Platform',
-    supportsCli: true,
-    supportsApiKey: true,
-  },
-  [PROVIDERS.COPILOT]: {
-    providerId: PROVIDERS.COPILOT,
-    name: 'GitHub Copilot',
-    vendor: 'GitHub',
-    cliCommand: 'gh copilot auth',
-    cliInstallCommand: 'winget install --id GitHub.Copilot --exact --accept-source-agreements --accept-package-agreements',
-    cliDocUrl: 'https://docs.github.com/copilot',
-    apiKeyProviderKey: 'copilot',
-    apiKeyPlaceholder: 'ghp_...',
-    apiKeyHelp: 'Autenticación mediante GitHub CLI (gh copilot auth) o token de acceso personal.',
-    envVars: ['GITHUB_TOKEN', 'GH_TOKEN'],
-    portalUrl: 'https://github.com/settings/copilot',
-    portalLabel: 'GitHub Copilot',
-    supportsCli: true,
-    supportsApiKey: false,
-  },
-  [PROVIDERS.DROID]: {
-    providerId: PROVIDERS.DROID,
-    name: 'Factory Droid',
-    vendor: 'Factory',
-    cliCommand: 'factory login',
-    cliInstallCommand: 'irm https://app.factory.ai/cli/windows | iex',
-    cliDocUrl: 'https://docs.factory.ai',
-    apiKeyProviderKey: 'droid',
-    apiKeyPlaceholder: 'fac_...',
-    apiKeyHelp: 'Credenciales del entorno de Factory Droid en ~/.factory.',
-    envVars: [],
-    portalUrl: 'https://app.factory.ai',
-    portalLabel: 'Factory Droid',
-    supportsCli: true,
-    supportsApiKey: false,
-  },
-  [PROVIDERS.QODER]: {
-    providerId: PROVIDERS.QODER,
-    name: 'Qoder',
-    vendor: 'Qoder',
-    cliCommand: 'qodercli',
-    cliDocUrl: 'https://qoder.ai/docs',
-    apiKeyProviderKey: 'qoder',
-    apiKeyPlaceholder: 'qod_...',
-    apiKeyHelp: 'Registros locales de ejecución de Qoder CLI.',
-    envVars: [],
-    portalUrl: 'https://qoder.ai',
-    portalLabel: 'Qoder Platform',
-    supportsCli: true,
-    supportsApiKey: false,
-  },
-};
+type RightDockChromeKey = keyof typeof rightDockChromeEn;
+
+function resolveLocalizedApiKeyHelp(providerId: string, fallback: string): string {
+  const key = `providerApiKeyHelp_${providerId}` as RightDockChromeKey;
+  const dict = rightDockChromeMessages[getAppLocale()] ?? rightDockChromeMessages.en;
+  if (key in dict) {
+    return translate(rightDockChromeMessages, key);
+  }
+  return fallback;
+}
 
 export function getProviderConnectionMeta(providerId: string): ProviderConnectionMethodMeta | null {
-  return PROVIDER_CONNECTION_METHODS[providerId] ?? null;
+  const desc = getProviderDescriptor(providerId);
+  if (!desc) return null;
+  const supportsCli =
+    desc.authModes.includes('cli_oauth') ||
+    desc.authModes.includes('local_rpc') ||
+    Boolean(desc.cliLoginCmd);
+  const supportsApiKey = desc.authModes.includes('api_key');
+  const fallbackHelp = desc.defaultSourceHint
+    ? `${desc.displayName} (${desc.defaultSourceHint})`
+    : desc.displayName;
+
+  return {
+    providerId: desc.id,
+    name: desc.displayName,
+    vendor: desc.vendor,
+    cliCommand: desc.cliLoginCmd ?? undefined,
+    cliInstallCommand: desc.cliInstallCmd ?? undefined,
+    cliDocUrl: desc.cliDocUrl ?? undefined,
+    apiKeyProviderKey: desc.credentialKey || desc.id,
+    apiKeyPlaceholder: desc.apiKeyPlaceholder ?? 'sk-...',
+    apiKeyHelp: resolveLocalizedApiKeyHelp(desc.id, fallbackHelp),
+    envVars: desc.envVars,
+    portalUrl: desc.portalUrl ?? '',
+    portalLabel: desc.portalLabel ?? desc.vendor,
+    supportsCli,
+    supportsApiKey,
+  };
 }
 
 export function openProviderPortal(providerId: string): boolean {
@@ -224,12 +89,17 @@ export function spawnProviderLoginTerminal(providerId: string): boolean {
 export async function saveVaultApiKey(providerId: string, apiKey: string): Promise<boolean> {
   const meta = getProviderConnectionMeta(providerId);
   const targetKey = meta?.apiKeyProviderKey ?? providerId;
-  const res = await saveProviderCredential(targetKey, apiKey.trim());
+  const trimmed = apiKey.trim();
+  const res = await saveProviderCredential(targetKey, trimmed);
   if (res.success && typeof window !== 'undefined') {
     if (targetKey === 'grok') {
-      saveOperatorConfig({ grokApiKey: apiKey.trim() });
+      saveOperatorConfig({ grokApiKey: trimmed });
     } else if (targetKey === 'opencode') {
-      saveOperatorConfig({ opencodeApiKey: apiKey.trim() });
+      saveOperatorConfig({ opencodeApiKey: trimmed });
+    } else if (targetKey === 'vercel') {
+      saveOperatorConfig({ vercelApiKey: trimmed });
+    } else if (targetKey === 'cloudflare') {
+      saveOperatorConfig({ cloudflareApiToken: trimmed });
     }
   }
   return res.success;
@@ -244,6 +114,10 @@ export async function removeVaultApiKey(providerId: string): Promise<boolean> {
       saveOperatorConfig({ grokApiKey: '' });
     } else if (targetKey === 'opencode') {
       saveOperatorConfig({ opencodeApiKey: '' });
+    } else if (targetKey === 'vercel') {
+      saveOperatorConfig({ vercelApiKey: '' });
+    } else if (targetKey === 'cloudflare') {
+      saveOperatorConfig({ cloudflareApiToken: '' });
     }
   }
   return res.success;

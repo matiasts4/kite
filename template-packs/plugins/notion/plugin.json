@@ -1,0 +1,30 @@
+{
+  "name": "notion",
+  "displayName": "Notion",
+  "version": "1.0.0",
+  "description": "Search pages, query databases, and update documentation via Notion MCP.",
+  "author": "Kite Code",
+  "homepage": "https://notion.so",
+  "license": "Apache-2.0",
+  "category": "productivity",
+  "keywords": ["notion", "docs", "wiki", "databases", "mcp"],
+  "configSchema": [
+    {
+      "key": "NOTION_API_KEY",
+      "label": "Notion Integration Token",
+      "description": "Internal integration secret from Notion My Integrations.",
+      "placeholder": "ntn_...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "NOTION_ENDPOINT",
+      "label": "Notion MCP Endpoint",
+      "description": "Remote Streamable HTTP MCP endpoint for Notion.",
+      "placeholder": "https://mcp.notion.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.notion.com/mcp"
+    }
+  ]
+}

@@ -19,6 +19,42 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.136',
+    tag: 'v0.1.136',
+    date: 'Dec 14, 2026',
+    title: 'Argos Voice Fluency, Cross-Project Access, Lazy Sidebar Chats, Campaigns v11 and Character Auras',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add conversational Voice Mode early acknowledgements, preamble TTS streaming for async plans, and automatic cross-project workspace delegation for Argos without folder-switch prompts',
+      },
+      {
+        kind: 'added',
+        description: 'Add selective Voice Mode to Argos persistence (ephemeral quick UI actions vs persisted substantive sessions) and lazy-loaded sidebar agent conversations (top 3 immediate plus strictly on-demand paginated Show more)',
+      },
+      {
+        kind: 'added',
+        description: 'Upgrade agent contracts to v11 with cross-agent semantic suggestion deduplication, 2-layer suggestion schema, dirty-checkout campaign slice auto-merge to kite/integration, parallel blind debate judges, auto-starting queued campaigns, and an Evolution workspace selector',
+      },
+      {
+        kind: 'added',
+        description: 'Ship Character Packs v1.2.0 with 336 on-demand phase aura strips, circular Orb aura clipping, and 34px optically framed sidebar agent avatars',
+      },
+      {
+        kind: 'added',
+        description: 'Add agent thread workspace placement with subdirectory resolution, kite_thread workspace controls, and 1-click Add as project confirmation for unregistered folders',
+      },
+      {
+        kind: 'fixed',
+        description: 'Stop hourly precheck-less look_around routine spam and duplicate bell notifications in favor of Argos single-voice routing, and isolate campaign stage threads from the sidebar agent rail',
+      },
+      {
+        kind: 'fixed',
+        description: 'Fix native WebView2 border overshoot when expanding the browser pane, restore live quota plan detection with official provider icons, and align all six Director boundAgentId guards',
+      },
+    ],
+  },
+  {
     version: '0.1.135',
     tag: 'v0.1.135',
     date: 'Dec 14, 2026',

@@ -46,6 +46,55 @@ export interface ContextEconomySummary {
   fallbackPricedSessions: number;
 }
 
+export type FoldMode = 'off' | 'auto';
+
+export interface CacheLedgerSummaryView {
+  requests: number;
+  inputTokens: number;
+  cachedTokens: number;
+  cacheHitPct: number;
+  newContentTokens: number;
+  compRepayTokens: number;
+  ttlRepayTokens: number;
+  residual: number;
+  foldCount: number;
+  foldsPaidBack: number;
+  foldPaybackRatio: number;
+  topAttributionCause: string | null;
+}
+
+export interface CtxEconomyConfigView {
+  enabled: boolean;
+  shadow: boolean;
+  loop_guard: 'off' | 'on';
+  loop_guard_level: 'conservative' | 'default' | 'aggressive';
+  loop_guard_nudges: number;
+  env_facts: 'off' | 'envfacts' | 'on';
+  env_facts_propose_every: number;
+  env_facts_max_facts: number;
+  env_facts_max_tokens: number;
+  tool_prune: 'off' | 'propose' | 'auto';
+  tool_prune_evidence: number;
+  tool_prune_min_sessions: number;
+  tool_prune_sessions: number;
+  tool_prune_quiet_minutes: number;
+  history_import: boolean;
+  fold_mode?: FoldMode;
+  foldMode?: FoldMode;
+  output_steering?: boolean;
+  outputSteering?: boolean;
+  verbosity_level?: number;
+  verbosityLevel?: number;
+  effort_routing?: boolean;
+  effortRouting?: boolean;
+  reasoning_drop?: boolean;
+  reasoningDrop?: boolean;
+  image_rescale?: boolean;
+  imageRescale?: boolean;
+  image_rescale_max_dim?: number;
+  imageRescaleMaxDim?: number;
+}
+
 export interface ContextAgentRow {
   agent: string;
   requests: number;
@@ -165,6 +214,7 @@ export interface ContextMonitorView {
   toolCacheEntries: number;
   quotaPreservation: QuotaPreservationView;
   economy?: ContextEconomySummary;
+  cacheLedger?: CacheLedgerSummaryView;
   browserCost?: BrowserCostSummaryView;
   androidCost?: BrowserCostSummaryView;
 }
@@ -660,6 +710,32 @@ export function parseContextMonitorEnvelope(payload: unknown): ContextMonitorSta
           loopNudges: num(econRaw?.loopNudges ?? econRaw?.loop_nudges),
           loopAborts: num(econRaw?.loopAborts ?? econRaw?.loop_aborts),
           fallbackPricedSessions: fallbackPriced,
+        };
+      })(),
+      cacheLedger: (() => {
+        const ledgerRaw = asRecord(root.cacheLedger ?? root.cache_ledger);
+        if (!ledgerRaw) return undefined;
+        return {
+          requests: num(ledgerRaw.requests ?? ledgerRaw.total_samples),
+          inputTokens: num(ledgerRaw.inputTokens ?? ledgerRaw.input_tokens ?? ledgerRaw.total_input_tokens),
+          cachedTokens: num(ledgerRaw.cachedTokens ?? ledgerRaw.cached_tokens ?? ledgerRaw.total_cached_tokens),
+          cacheHitPct: num(ledgerRaw.cacheHitPct ?? ledgerRaw.cache_hit_pct),
+          newContentTokens: num(
+            ledgerRaw.newContentTokens ?? ledgerRaw.new_content_tokens ?? ledgerRaw.total_new_content
+          ),
+          compRepayTokens: num(
+            ledgerRaw.compRepayTokens ?? ledgerRaw.comp_repay_tokens ?? ledgerRaw.total_comp_repay
+          ),
+          ttlRepayTokens: num(
+            ledgerRaw.ttlRepayTokens ?? ledgerRaw.ttl_repay_tokens ?? ledgerRaw.total_ttl_repay
+          ),
+          residual: num(ledgerRaw.residual),
+          foldCount: num(ledgerRaw.foldCount ?? ledgerRaw.fold_count ?? ledgerRaw.total_folds),
+          foldsPaidBack: num(ledgerRaw.foldsPaidBack ?? ledgerRaw.folds_paid_back),
+          foldPaybackRatio: num(ledgerRaw.foldPaybackRatio ?? ledgerRaw.fold_payback_ratio),
+          topAttributionCause: text(
+            ledgerRaw.topAttributionCause ?? ledgerRaw.top_attribution_cause
+          ),
         };
       })(),
       browserCost: parseBrowserCostSummary(root.browser_cost ?? root.browserCost),

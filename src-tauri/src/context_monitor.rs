@@ -229,6 +229,94 @@ fn build_economy_summary(store: &kite_ctx::ContextStore, fallback_priced_session
     summary
 }
 
+fn build_cache_ledger_payload(engine: &ContextEngine) -> Option<Value> {
+    let summary = engine.cache_ledger().build_global_summary().ok()?;
+    let accounted = summary
+        .total_cached_tokens
+        .saturating_add(summary.total_new_content)
+        .saturating_add(summary.total_comp_repay)
+        .saturating_add(summary.total_ttl_repay);
+    let residual = summary.total_input_tokens.saturating_sub(accounted);
+
+    let (folds_paid_back, top_cause): (usize, Option<String>) = engine
+        .store()
+        .with_conn(|conn| {
+            let profile = kite_ctx::cache_ledger::PriceProfile::default();
+            let mut paid_back = 0usize;
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT fold_seq, block_id, removed_tokens, summary_tokens, repay_tokens,
+                        requests_after, turns_to_next_fold
+                 FROM cache_ledger_folds",
+            ) {
+                if let Ok(mut rows) = stmt.query([]) {
+                    while let Ok(Some(row)) = rows.next() {
+                        let fold_seq = row.get::<_, i64>(0).unwrap_or(0).max(0) as u64;
+                        let block_id: String = row.get(1).unwrap_or_default();
+                        let removed_tokens = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+                        let summary_tokens = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+                        let repay_tokens = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
+                        let requests_after = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
+                        let turns_to_next_fold = row
+                            .get::<_, Option<i64>>(6)
+                            .ok()
+                            .flatten()
+                            .map(|v| v.max(0) as u64);
+                        let econ = kite_ctx::cache_ledger::compute_fold_economics(
+                            removed_tokens,
+                            summary_tokens,
+                            repay_tokens,
+                            requests_after,
+                            turns_to_next_fold,
+                            &profile,
+                            fold_seq,
+                            &block_id,
+                        );
+                        if econ.paid_back == Some(true) {
+                            paid_back += 1;
+                        }
+                    }
+                }
+            }
+
+            let cause: Option<String> = conn
+                .query_row(
+                    "SELECT primary_cause
+                     FROM cache_ledger_lines
+                     WHERE primary_cause IS NOT NULL AND primary_cause != ''
+                     GROUP BY primary_cause
+                     ORDER BY COUNT(*) DESC, primary_cause ASC
+                     LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+
+            Ok((paid_back, cause))
+        })
+        .unwrap_or((0, None));
+
+    let fold_payback_ratio = if summary.total_folds == 0 {
+        0.0
+    } else {
+        folds_paid_back as f64 / summary.total_folds as f64
+    };
+
+    Some(json!({
+        "requests": summary.total_samples,
+        "inputTokens": summary.total_input_tokens,
+        "cachedTokens": summary.total_cached_tokens,
+        "cacheHitPct": summary.cache_hit_pct,
+        "newContentTokens": summary.total_new_content,
+        "compRepayTokens": summary.total_comp_repay,
+        "ttlRepayTokens": summary.total_ttl_repay,
+        "residual": residual,
+        "foldCount": summary.total_folds,
+        "foldsPaidBack": folds_paid_back,
+        "foldPaybackRatio": fold_payback_ratio,
+        "topAttributionCause": top_cause,
+    }))
+}
+
 fn build_context_monitor_payload(force_refresh: bool) -> Value {
     let engine = match shared_context_engine() {
         Ok(e) => e,
@@ -256,6 +344,7 @@ fn build_context_monitor_payload(force_refresh: bool) -> Value {
                 )
                 .ok();
             let economy_summary = build_economy_summary(engine.store(), fallback_priced_sessions);
+            let cache_ledger_summary = build_cache_ledger_payload(&engine);
             match serde_json::to_value(snapshot) {
                 Ok(mut val) => {
                     if let Some(obj) = val.as_object_mut() {
@@ -265,6 +354,9 @@ fn build_context_monitor_payload(force_refresh: bool) -> Value {
                             }
                         }
                         obj.insert("economy".to_string(), economy_summary);
+                        if let Some(ledger_val) = cache_ledger_summary {
+                            obj.insert("cacheLedger".to_string(), ledger_val);
+                        }
                     }
                     val
                 }
@@ -554,12 +646,26 @@ fn build_economy_config_payload(
             envelope: None,
         });
 
+    let mut config_val = serde_json::to_value(&cfg).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = config_val.as_object_mut() {
+        obj.insert("foldMode".to_string(), json!(cfg.fold_mode));
+        obj.insert("outputSteering".to_string(), json!(cfg.output_steering));
+        obj.insert("verbosityLevel".to_string(), json!(cfg.verbosity_level));
+        obj.insert("effortRouting".to_string(), json!(cfg.effort_routing));
+        obj.insert("reasoningDrop".to_string(), json!(cfg.reasoning_drop));
+        obj.insert("imageRescale".to_string(), json!(cfg.image_rescale));
+        obj.insert(
+            "imageRescaleMaxDim".to_string(),
+            json!(cfg.image_rescale_max_dim),
+        );
+    }
+
     json!({
         "ok": true,
         "repoKey": repo_key,
         "host": host,
         "role": role,
-        "config": cfg,
+        "config": config_val,
         "globalOverrides": global_overrides,
         "repoOverrides": repo_overrides,
         "facts": facts,
@@ -669,6 +775,20 @@ fn set_ctx_economy_config_sync(request: Option<Value>) -> Value {
         ("toolPruneQuietMinutes", "tool_prune_quiet_minutes"),
         ("history_import", "history_import"),
         ("historyImport", "history_import"),
+        ("fold_mode", "fold_mode"),
+        ("foldMode", "fold_mode"),
+        ("output_steering", "output_steering"),
+        ("outputSteering", "output_steering"),
+        ("verbosity_level", "verbosity_level"),
+        ("verbosityLevel", "verbosity_level"),
+        ("effort_routing", "effort_routing"),
+        ("effortRouting", "effort_routing"),
+        ("reasoning_drop", "reasoning_drop"),
+        ("reasoningDrop", "reasoning_drop"),
+        ("image_rescale", "image_rescale"),
+        ("imageRescale", "image_rescale"),
+        ("image_rescale_max_dim", "image_rescale_max_dim"),
+        ("imageRescaleMaxDim", "image_rescale_max_dim"),
     ];
 
     let updates_obj = req
@@ -1052,6 +1172,85 @@ mod tests {
         assert!(monitor["economy"].is_object());
         assert_eq!(monitor["economy"]["activeEnvFacts"], 0);
         assert_eq!(monitor["economy"]["loopNudges"], 0);
+
+        if let Some(val) = prev {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, val);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+    }
+
+    #[test]
+    fn economy_config_v8_roundtrip_and_cache_ledger_in_monitor() {
+        let _guard = env_lock().lock().unwrap();
+        let dir = TestDir::new("ctx_economy_v8_ipc");
+        let db = dir.path().join("economy_v8_ipc.db");
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let engine = ContextEngine::open_default().unwrap();
+        let fold = kite_ctx::cache_ledger::FoldEventSample {
+            fold_seq: 1,
+            block_id: "blk-1".to_string(),
+            at_ms: 1000,
+            removed_tokens: 5000,
+            summary_tokens: 500,
+            divergence_start_tokens: 2000,
+            view_before: 7000,
+            view_after: 2500,
+        };
+        engine.cache_ledger().record_fold("s-v8", &fold).unwrap();
+        engine
+            .cache_ledger()
+            .record_sample(
+                "s-v8",
+                &kite_ctx::cache_ledger::CacheSample {
+                    at_ms: 1100,
+                    input_tokens: 3000,
+                    cached_tokens: 2000,
+                    output_tokens: 150,
+                },
+                &kite_ctx::cache_ledger::SampleMeta::default(),
+            )
+            .unwrap();
+
+        let updated = tauri::async_runtime::block_on(set_ctx_economy_config(Some(json!({
+            "cwd": dir.path().to_string_lossy().to_string(),
+            "scope": "repo",
+            "updates": {
+                "foldMode": "off",
+                "outputSteering": false,
+                "verbosityLevel": 3,
+                "effortRouting": false,
+                "reasoningDrop": false,
+                "imageRescale": false,
+                "imageRescaleMaxDim": 1024
+            }
+        }))));
+        assert_eq!(updated["ok"], true);
+        assert_eq!(updated["config"]["fold_mode"], "off");
+        assert_eq!(updated["config"]["foldMode"], "off");
+        assert_eq!(updated["config"]["output_steering"], false);
+        assert_eq!(updated["config"]["outputSteering"], false);
+        assert_eq!(updated["config"]["verbosity_level"], 3);
+        assert_eq!(updated["config"]["verbosityLevel"], 3);
+        assert_eq!(updated["config"]["effort_routing"], false);
+        assert_eq!(updated["config"]["effortRouting"], false);
+        assert_eq!(updated["config"]["reasoning_drop"], false);
+        assert_eq!(updated["config"]["reasoningDrop"], false);
+        assert_eq!(updated["config"]["image_rescale"], false);
+        assert_eq!(updated["config"]["imageRescale"], false);
+        assert_eq!(updated["config"]["image_rescale_max_dim"], 1024);
+        assert_eq!(updated["config"]["imageRescaleMaxDim"], 1024);
+
+        let monitor = tauri::async_runtime::block_on(fetch_context_monitor());
+        assert_eq!(monitor["ok"], true);
+        assert!(monitor["cacheLedger"].is_object());
+        assert_eq!(monitor["cacheLedger"]["requests"], 1);
+        assert_eq!(monitor["cacheLedger"]["inputTokens"], 3000);
+        assert_eq!(monitor["cacheLedger"]["cachedTokens"], 2000);
+        assert_eq!(monitor["cacheLedger"]["residual"], 0);
+        assert_eq!(monitor["cacheLedger"]["foldCount"], 1);
 
         if let Some(val) = prev {
             std::env::set_var(kite_ctx::ENV_DB_PATH, val);

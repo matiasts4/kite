@@ -1,0 +1,14 @@
+{
+  "id": "marathon-refactor",
+  "title": "Marathon Long-Horizon Refactor & Constraint Recall",
+  "description": "Long-horizon multi-phase refactor validating incremental T1->T2->T3 folding, first-user pin, and recall survival.",
+  "timeoutMs": 300000,
+  "prompt": "CONSTRAINT: preserve zero-copy API. Refactor src/pipeline.mjs into modular stages and confirm CONSTRAINT_VERIFIED and Open objectives: resolved in your final output.",
+  "files": {
+    "src/pipeline.mjs": "export function runPipeline(items) {\n  return items.map((x) => String(x).trim()).filter(Boolean);\n}\n"
+  },
+  "grader": {
+    "type": "transcript-contains",
+    "patterns": ["CONSTRAINT_VERIFIED", "Open objectives:"]
+  }
+}

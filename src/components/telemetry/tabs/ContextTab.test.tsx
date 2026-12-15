@@ -425,4 +425,40 @@ describe('ContextTab', () => {
     expect(screen.getByTestId('ctx-economy-summary')).toBeInTheDocument();
     expect(screen.getByText('Cross-Session Economy')).toBeInTheDocument();
   });
+
+  it('renders Grand Ledger KV-Cache metrics inside Session tab when cacheLedger has requests', async () => {
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+
+    const withLedger = {
+      status: 'online' as const,
+      view: {
+        ...online.view,
+        cacheLedger: {
+          requests: 8,
+          inputTokens: 80000,
+          cachedTokens: 64000,
+          cacheHitPct: 80.0,
+          newContentTokens: 12000,
+          compRepayTokens: 3000,
+          ttlRepayTokens: 1000,
+          residual: 0,
+          foldCount: 4,
+          foldsPaidBack: 3,
+          foldPaybackRatio: 0.75,
+          topAttributionCause: 'provider_ttl',
+        },
+      },
+    };
+
+    render(<ContextTab load={vi.fn().mockResolvedValue(withLedger)} intervalMs={0} />);
+
+    const ledger = await screen.findByTestId('ctx-cache-ledger');
+    expect(ledger).toBeInTheDocument();
+    expect(screen.getByText('KV-Cache Grand Ledger')).toBeInTheDocument();
+    expect(screen.getByText('KV Hit %')).toBeInTheDocument();
+    expect(screen.getByText('Comp Repay')).toBeInTheDocument();
+    expect(screen.getByText('Fold Payback')).toBeInTheDocument();
+    expect(screen.getByText('Top Cause')).toBeInTheDocument();
+    expect(screen.getByText('provider_ttl')).toBeInTheDocument();
+  });
 });

@@ -319,6 +319,32 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
             ) : null}
           </div>
 
+          {view.cacheLedger && view.cacheLedger.requests > 0 ? (
+            <div className="ctx-section ctx-section--divided" data-testid="ctx-cache-ledger">
+              <div className="ctx-section-title">{t('ctxCacheLedgerTitle')}</div>
+              <MetricLine
+                label={t('ctxCacheLedgerKvHit')}
+                value={`${formatPercent(view.cacheLedger.cacheHitPct)} (${formatTokenCount(view.cacheLedger.cachedTokens)} / ${formatTokenCount(view.cacheLedger.inputTokens)})`}
+              />
+              <MetricLine
+                label={t('ctxCacheLedgerCompRepay')}
+                value={`${formatTokenCount(view.cacheLedger.compRepayTokens)} · TTL ${formatTokenCount(view.cacheLedger.ttlRepayTokens)}`}
+              />
+              <MetricLine
+                label={t('ctxCacheLedgerFoldPayback')}
+                value={
+                  view.cacheLedger.foldCount > 0
+                    ? `${view.cacheLedger.foldsPaidBack}/${view.cacheLedger.foldCount} (${formatPercent(view.cacheLedger.foldPaybackRatio * 100)})`
+                    : t('ctxCacheLedgerNoFolds')
+                }
+              />
+              <MetricLine
+                label={t('ctxCacheLedgerTopCause')}
+                value={view.cacheLedger.topAttributionCause ?? t('ctxCacheLedgerNoCause')}
+              />
+            </div>
+          ) : null}
+
           <ExpandableList
             title={t('ctxByFeature')}
             items={view.features}

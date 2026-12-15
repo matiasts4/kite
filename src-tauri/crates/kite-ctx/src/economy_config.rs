@@ -153,6 +153,82 @@ impl FromStr for ToolPruneMode {
     }
 }
 
+/// Supported incremental fold operating mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FoldMode {
+    Off,
+    #[default]
+    Auto,
+}
+
+impl FoldMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+impl FromStr for FoldMode {
+    type Err = CtxError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "false" | "0" => Ok(Self::Off),
+            "auto" | "on" | "true" | "1" => Ok(Self::Auto),
+            other => Err(CtxError::InvalidInput(format!(
+                "invalid fold_mode '{other}' (expected off|auto)"
+            ))),
+        }
+    }
+}
+
+/// Supported binary toggle mode (`off | on`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ToggleMode {
+    Off,
+    #[default]
+    On,
+}
+
+impl ToggleMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    pub fn as_bool(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    pub fn from_bool(value: bool) -> Self {
+        if value {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+}
+
+impl FromStr for ToggleMode {
+    type Err = CtxError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "false" | "0" | "no" => Ok(Self::Off),
+            "on" | "true" | "1" | "yes" => Ok(Self::On),
+            other => Err(CtxError::InvalidInput(format!(
+                "invalid toggle mode '{other}' (expected off|on)"
+            ))),
+        }
+    }
+}
+
 /// Scope selector for `ctx_economy_config`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigScope {
@@ -188,6 +264,13 @@ pub struct EconomyConfig {
     pub tool_prune_sessions: usize,
     pub tool_prune_quiet_minutes: u64,
     pub history_import: bool,
+    pub fold_mode: FoldMode,
+    pub output_steering: bool,
+    pub verbosity_level: u8,
+    pub effort_routing: bool,
+    pub reasoning_drop: bool,
+    pub image_rescale: bool,
+    pub image_rescale_max_dim: u32,
 }
 
 impl Default for EconomyConfig {
@@ -208,6 +291,13 @@ impl Default for EconomyConfig {
             tool_prune_sessions: 5,
             tool_prune_quiet_minutes: 60,
             history_import: false,
+            fold_mode: FoldMode::Auto,
+            output_steering: true,
+            verbosity_level: 2,
+            effort_routing: true,
+            reasoning_drop: true,
+            image_rescale: true,
+            image_rescale_max_dim: 1280,
         }
     }
 }
@@ -229,6 +319,13 @@ pub const KNOWN_CONFIG_KEYS: &[&str] = &[
     "tool_prune_sessions",
     "tool_prune_quiet_minutes",
     "history_import",
+    "fold_mode",
+    "output_steering",
+    "verbosity_level",
+    "effort_routing",
+    "reasoning_drop",
+    "image_rescale",
+    "image_rescale_max_dim",
 ];
 
 /// SQLite-backed hierarchical store for `ctx_economy_config`.
@@ -372,7 +469,39 @@ fn strip_json_string_if_any(raw: &str) -> String {
 fn parse_typed_config_value(key: &str, raw: &str) -> Result<Value> {
     let unquoted = strip_json_string_if_any(raw);
     match key {
-        "enabled" | "shadow" | "history_import" => Ok(Value::Bool(parse_bool_str(&unquoted)?)),
+        "enabled"
+        | "shadow"
+        | "history_import"
+        | "output_steering"
+        | "effort_routing"
+        | "reasoning_drop"
+        | "image_rescale" => Ok(Value::Bool(parse_bool_str(&unquoted)?)),
+        "fold_mode" => {
+            let mode = FoldMode::from_str(&unquoted)?;
+            Ok(Value::String(mode.as_str().to_string()))
+        }
+        "verbosity_level" => {
+            let level: u8 = unquoted.trim().parse().map_err(|_| {
+                CtxError::InvalidInput(format!("invalid integer for '{key}': '{unquoted}'"))
+            })?;
+            if level > 4 {
+                return Err(CtxError::InvalidInput(format!(
+                    "invalid verbosity_level '{level}' (expected 0..=4)"
+                )));
+            }
+            Ok(Value::Number(u64::from(level).into()))
+        }
+        "image_rescale_max_dim" => {
+            let dim: u32 = unquoted.trim().parse().map_err(|_| {
+                CtxError::InvalidInput(format!("invalid integer for '{key}': '{unquoted}'"))
+            })?;
+            if dim < 128 {
+                return Err(CtxError::InvalidInput(format!(
+                    "invalid image_rescale_max_dim '{dim}' (expected >= 128)"
+                )));
+            }
+            Ok(Value::Number(u64::from(dim).into()))
+        }
         "loop_guard" => {
             let mode = LoopGuardMode::from_str(&unquoted)?;
             Ok(Value::String(mode.as_str().to_string()))
@@ -452,6 +581,49 @@ fn apply_json_kv(cfg: &mut EconomyConfig, key: &str, val: &Value) -> Result<()> 
                 _ => parse_bool_str(&as_str()?)?,
             };
         }
+        "fold_mode" => cfg.fold_mode = FoldMode::from_str(&as_str()?)?,
+        "output_steering" => {
+            cfg.output_steering = match val {
+                Value::Bool(b) => *b,
+                _ => parse_bool_str(&as_str()?)?,
+            };
+        }
+        "verbosity_level" => {
+            let v = as_usize()?;
+            if v > 4 {
+                return Err(CtxError::InvalidInput(format!(
+                    "invalid verbosity_level '{v}' (expected 0..=4)"
+                )));
+            }
+            cfg.verbosity_level = v as u8;
+        }
+        "effort_routing" => {
+            cfg.effort_routing = match val {
+                Value::Bool(b) => *b,
+                _ => parse_bool_str(&as_str()?)?,
+            };
+        }
+        "reasoning_drop" => {
+            cfg.reasoning_drop = match val {
+                Value::Bool(b) => *b,
+                _ => parse_bool_str(&as_str()?)?,
+            };
+        }
+        "image_rescale" => {
+            cfg.image_rescale = match val {
+                Value::Bool(b) => *b,
+                _ => parse_bool_str(&as_str()?)?,
+            };
+        }
+        "image_rescale_max_dim" => {
+            let dim = as_usize()?;
+            if dim < 128 || dim > u32::MAX as usize {
+                return Err(CtxError::InvalidInput(format!(
+                    "invalid image_rescale_max_dim '{dim}' (expected >= 128)"
+                )));
+            }
+            cfg.image_rescale_max_dim = dim as u32;
+        }
         "loop_guard" => cfg.loop_guard = LoopGuardMode::from_str(&as_str()?)?,
         "loop_guard_level" => cfg.loop_guard_level = LoopGuardLevel::from_str(&as_str()?)?,
         "loop_guard_nudges" => cfg.loop_guard_nudges = as_usize()?,
@@ -529,6 +701,43 @@ fn apply_env_overrides(
     }
     if let Some(v) = read_env(env_override, "KITE_CTX_HISTORY_IMPORT") {
         cfg.history_import = parse_bool_str(&v)?;
+    }
+    if let Some(v) = read_env(env_override, "KITE_CTX_FOLD") {
+        cfg.fold_mode = FoldMode::from_str(&v)?;
+    }
+    if let Some(v) = read_env(env_override, "KITE_CTX_OUTPUT_STEERING") {
+        cfg.output_steering = parse_bool_str(&v)?;
+    }
+    if let Some(v) = read_env(env_override, "KITE_CTX_VERBOSITY") {
+        let level: u8 = v.parse().map_err(|_| {
+            CtxError::InvalidInput(format!("invalid KITE_CTX_VERBOSITY '{v}'"))
+        })?;
+        if level > 4 {
+            return Err(CtxError::InvalidInput(format!(
+                "invalid KITE_CTX_VERBOSITY '{level}' (expected 0..=4)"
+            )));
+        }
+        cfg.verbosity_level = level;
+    }
+    if let Some(v) = read_env(env_override, "KITE_CTX_EFFORT_ROUTING") {
+        cfg.effort_routing = parse_bool_str(&v)?;
+    }
+    if let Some(v) = read_env(env_override, "KITE_CTX_REASONING_DROP") {
+        cfg.reasoning_drop = parse_bool_str(&v)?;
+    }
+    if let Some(v) = read_env(env_override, "KITE_CTX_IMAGE_RESCALE") {
+        cfg.image_rescale = parse_bool_str(&v)?;
+    }
+    if let Some(v) = read_env(env_override, "KITE_CTX_IMAGE_MAX_DIM") {
+        let dim: u32 = v.parse().map_err(|_| {
+            CtxError::InvalidInput(format!("invalid KITE_CTX_IMAGE_MAX_DIM '{v}'"))
+        })?;
+        if dim < 128 {
+            return Err(CtxError::InvalidInput(format!(
+                "invalid KITE_CTX_IMAGE_MAX_DIM '{dim}' (expected >= 128)"
+            )));
+        }
+        cfg.image_rescale_max_dim = dim;
     }
     Ok(())
 }
@@ -886,5 +1095,102 @@ mod tests {
             last_repo_activity(&store, "kite", "kite-dispatch").unwrap(),
             Some(1_500)
         );
+    }
+
+    #[test]
+    fn resolves_v8_fold_steering_and_image_knobs_with_validation() {
+        let store = ContextStore::open_in_memory().unwrap();
+        let cfg_store = EconomyConfigStore::new(store);
+
+        // 1. Defaults
+        let defaults = cfg_store.resolve(Some("repo-x"), Some(&BTreeMap::new())).unwrap();
+        assert_eq!(defaults.fold_mode, FoldMode::Auto);
+        assert!(defaults.output_steering);
+        assert_eq!(defaults.verbosity_level, 2);
+        assert!(defaults.effort_routing);
+        assert!(defaults.reasoning_drop);
+        assert!(defaults.image_rescale);
+        assert_eq!(defaults.image_rescale_max_dim, 1280);
+
+        // 2. Global + Repo precedence
+        cfg_store
+            .set_key(&ConfigScope::Global, "verbosity_level", "4")
+            .unwrap();
+        cfg_store
+            .set_key(&ConfigScope::Global, "fold_mode", "off")
+            .unwrap();
+        cfg_store
+            .set_key(&ConfigScope::Repo("repo-x".to_string()), "verbosity_level", "1")
+            .unwrap();
+        cfg_store
+            .set_key(
+                &ConfigScope::Repo("repo-x".to_string()),
+                "image_rescale_max_dim",
+                "1024",
+            )
+            .unwrap();
+        cfg_store
+            .set_key(
+                &ConfigScope::Repo("repo-x".to_string()),
+                "output_steering",
+                "off",
+            )
+            .unwrap();
+
+        let repo_x = cfg_store.resolve(Some("repo-x"), Some(&BTreeMap::new())).unwrap();
+        assert_eq!(repo_x.fold_mode, FoldMode::Off);
+        assert!(!repo_x.output_steering);
+        assert_eq!(repo_x.verbosity_level, 1);
+        assert_eq!(repo_x.image_rescale_max_dim, 1024);
+
+        let repo_y = cfg_store.resolve(Some("repo-y"), Some(&BTreeMap::new())).unwrap();
+        assert_eq!(repo_y.fold_mode, FoldMode::Off);
+        assert!(repo_y.output_steering);
+        assert_eq!(repo_y.verbosity_level, 4);
+        assert_eq!(repo_y.image_rescale_max_dim, 1280);
+
+        // 3. Env overrides all
+        let mut env = BTreeMap::new();
+        env.insert("KITE_CTX_FOLD".to_string(), "auto".to_string());
+        env.insert("KITE_CTX_OUTPUT_STEERING".to_string(), "on".to_string());
+        env.insert("KITE_CTX_VERBOSITY".to_string(), "3".to_string());
+        env.insert("KITE_CTX_EFFORT_ROUTING".to_string(), "off".to_string());
+        env.insert("KITE_CTX_REASONING_DROP".to_string(), "0".to_string());
+        env.insert("KITE_CTX_IMAGE_RESCALE".to_string(), "false".to_string());
+        env.insert("KITE_CTX_IMAGE_MAX_DIM".to_string(), "768".to_string());
+
+        let with_env = cfg_store.resolve(Some("repo-x"), Some(&env)).unwrap();
+        assert_eq!(with_env.fold_mode, FoldMode::Auto);
+        assert!(with_env.output_steering);
+        assert_eq!(with_env.verbosity_level, 3);
+        assert!(!with_env.effort_routing);
+        assert!(!with_env.reasoning_drop);
+        assert!(!with_env.image_rescale);
+        assert_eq!(with_env.image_rescale_max_dim, 768);
+
+        // 4. Validation rejections (CLI/IPC & env)
+        let scope = ConfigScope::Repo("repo-x".to_string());
+        assert!(cfg_store.set_key(&scope, "verbosity_level", "5").is_err());
+        assert!(cfg_store.set_key(&scope, "verbosity_level", "-1").is_err());
+        assert!(cfg_store.set_key(&scope, "image_rescale_max_dim", "127").is_err());
+        assert!(cfg_store.set_key(&scope, "image_rescale_max_dim", "0").is_err());
+        assert!(cfg_store.set_key(&scope, "fold_mode", "invalid").is_err());
+        assert!(cfg_store.set_key(&scope, "output_steering", "maybe").is_err());
+
+        let mut bad_env = BTreeMap::new();
+        bad_env.insert("KITE_CTX_VERBOSITY".to_string(), "9".to_string());
+        assert!(cfg_store.resolve(Some("repo-x"), Some(&bad_env)).is_err());
+
+        let mut bad_dim_env = BTreeMap::new();
+        bad_dim_env.insert("KITE_CTX_IMAGE_MAX_DIM".to_string(), "64".to_string());
+        assert!(cfg_store.resolve(Some("repo-x"), Some(&bad_dim_env)).is_err());
+
+        // 5. Backwards-compatible serde deserialization of legacy JSON missing new fields
+        let legacy_json = r#"{"enabled":true,"shadow":false}"#;
+        let parsed: EconomyConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.fold_mode, FoldMode::Auto);
+        assert!(parsed.output_steering);
+        assert_eq!(parsed.verbosity_level, 2);
+        assert_eq!(parsed.image_rescale_max_dim, 1280);
     }
 }

@@ -38,6 +38,33 @@ pub struct CacheMissBreakdown {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionBenchmarkRow {
+    pub session_id: String,
+    pub host: String,
+    pub turns: usize,
+    pub context_input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_hit_rate: f64,
+    pub effective_tokens: f64,
+    pub estimated_usd: f64,
+    pub new_content_tokens: u64,
+    pub comp_repay_tokens: u64,
+    pub ttl_repay_tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PerSessionDistribution {
+    pub median_effective_tokens: f64,
+    pub p90_effective_tokens: f64,
+    pub min_effective_tokens: f64,
+    pub max_effective_tokens: f64,
+    pub total_effective_tokens: f64,
+    pub median_usd: f64,
+    pub total_usd: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct BenchmarkSummary {
     pub sessions: usize,
     pub llm_turns: usize,
@@ -70,6 +97,18 @@ pub struct BenchmarkSummary {
     pub fallback_priced_sessions: usize,
     #[serde(default)]
     pub host_breakdown: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub grand_ledger_new_content: u64,
+    #[serde(default)]
+    pub grand_ledger_comp_repay: u64,
+    #[serde(default)]
+    pub grand_ledger_ttl_repay: u64,
+    #[serde(default)]
+    pub grand_ledger_residual: i64,
+    #[serde(default)]
+    pub per_session: PerSessionDistribution,
+    #[serde(default)]
+    pub session_rows: Vec<SessionBenchmarkRow>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -81,6 +120,12 @@ pub struct BenchmarkComparison {
     pub cache_hit_delta_pp: f64,
     pub effective_tps_delta_pct: f64,
     pub multimodal_180k_delta_pct: f64,
+    #[serde(default)]
+    pub effective_tokens_delta_pct: f64,
+    #[serde(default)]
+    pub total_usd_saved: f64,
+    #[serde(default)]
+    pub median_session_usd_delta_pct: f64,
 }
 
 #[derive(Default)]
@@ -113,6 +158,11 @@ struct AggregateStats {
     fallback_priced_sessions: usize,
     host_breakdown: BTreeMap<String, usize>,
     use_effective_quota: bool,
+    grand_ledger_missed: u64,
+    grand_ledger_new_content: u64,
+    grand_ledger_comp_repay: u64,
+    grand_ledger_ttl_repay: u64,
+    session_rows: Vec<SessionBenchmarkRow>,
 }
 
 /// Discover local Antigravity `transcript.jsonl` files under `.gemini/antigravity-cli/brain`
@@ -289,7 +339,8 @@ pub fn analyze_multi_host_transcripts(home: &Path, opts: &BenchmarkOptions) -> B
             if priced_by == crate::pricing::PricedBy::Fallback {
                 agg.fallback_priced_sessions += 1;
             }
-            agg.effective_tokens += crate::pricing::effective_tokens(usage, &weights);
+            let session_eff = crate::pricing::effective_tokens(usage, &weights);
+            agg.effective_tokens += session_eff;
 
             let uncached = usage
                 .input_tokens
@@ -306,6 +357,42 @@ pub fn analyze_multi_host_transcripts(home: &Path, opts: &BenchmarkOptions) -> B
             if ctx >= 150_000 {
                 agg.turns_ge_150k += 1;
             }
+
+            let sample = crate::cache_ledger::CacheSample {
+                at_ms: 0,
+                input_tokens: ctx,
+                cached_tokens: cached,
+                output_tokens: usage.output_tokens,
+            };
+            let decomp = crate::cache_ledger::decompose_sample(None, &sample, &[]);
+            agg.grand_ledger_missed = agg.grand_ledger_missed.saturating_add(decomp.missed);
+            agg.grand_ledger_new_content =
+                agg.grand_ledger_new_content.saturating_add(decomp.new_content);
+            agg.grand_ledger_comp_repay =
+                agg.grand_ledger_comp_repay.saturating_add(decomp.comp_repay);
+            agg.grand_ledger_ttl_repay =
+                agg.grand_ledger_ttl_repay.saturating_add(decomp.ttl_repay);
+
+            let session_usd = estimate_usage_usd(usage, model_ref);
+            let hit_rate = if ctx > 0 {
+                round2((cached as f64 / ctx as f64) * 100.0)
+            } else {
+                0.0
+            };
+            agg.session_rows.push(SessionBenchmarkRow {
+                session_id: trace.session_id.clone(),
+                host: trace.host.as_str().to_string(),
+                turns,
+                context_input_tokens: ctx,
+                cached_tokens: cached,
+                output_tokens: usage.output_tokens,
+                cache_hit_rate: hit_rate,
+                effective_tokens: round2(session_eff),
+                estimated_usd: round4(session_usd),
+                new_content_tokens: decomp.new_content,
+                comp_repay_tokens: decomp.comp_repay,
+                ttl_repay_tokens: decomp.ttl_repay,
+            });
         } else {
             agg.fallback_priced_sessions += 1;
         }
@@ -319,6 +406,16 @@ pub fn compare_benchmarks(
     before: &BenchmarkSummary,
     after: &BenchmarkSummary,
 ) -> BenchmarkComparison {
+    let before_eff = if before.per_session.total_effective_tokens > 0.0 {
+        before.per_session.total_effective_tokens
+    } else {
+        before.effective_tokens
+    };
+    let after_eff = if after.per_session.total_effective_tokens > 0.0 {
+        after.per_session.total_effective_tokens
+    } else {
+        after.effective_tokens
+    };
     BenchmarkComparison {
         before: before.clone(),
         after: after.clone(),
@@ -336,12 +433,19 @@ pub fn compare_benchmarks(
             before.multimodal_180k_turns as f64,
             after.multimodal_180k_turns as f64,
         ),
+        effective_tokens_delta_pct: pct_delta(before_eff, after_eff),
+        total_usd_saved: round4(before.per_session.total_usd - after.per_session.total_usd),
+        median_session_usd_delta_pct: pct_delta(
+            before.per_session.median_usd,
+            after.per_session.median_usd,
+        ),
     }
 }
 
 /// Render a human-readable Markdown report for a single [`BenchmarkSummary`].
 pub fn format_benchmark_markdown(summary: &BenchmarkSummary) -> String {
     let m = &summary.cache_misses;
+    let p = &summary.per_session;
     let mut md = format!(
         "## Kite Context Benchmark\n\
          \n\
@@ -366,6 +470,9 @@ pub fn format_benchmark_markdown(summary: &BenchmarkSummary) -> String {
          | Weighted Billable Quota / Op | {:.1} |\n\
          | Effective Tokens | {:.1} |\n\
          | Fallback-Priced Sessions | {} |\n\
+         | Per-Session Effective Tokens (Median / P90 / Min–Max / Total) | {:.1} / {:.1} / {:.1}–{:.1} / {:.1} |\n\
+         | Per-Session USD (Median / Total) | ${:.4} / ${:.4} |\n\
+         | Grand Ledger (New / Comp Repay / TTL Repay / Residual) | {} / {} / {} / {} |\n\
          \n\
          ### Cache Miss Attribution\n\
          - model_switch: {}\n\
@@ -404,6 +511,17 @@ pub fn format_benchmark_markdown(summary: &BenchmarkSummary) -> String {
         summary.weighted_billable_quota_per_op,
         summary.effective_tokens,
         summary.fallback_priced_sessions,
+        p.median_effective_tokens,
+        p.p90_effective_tokens,
+        p.min_effective_tokens,
+        p.max_effective_tokens,
+        p.total_effective_tokens,
+        p.median_usd,
+        p.total_usd,
+        summary.grand_ledger_new_content,
+        summary.grand_ledger_comp_repay,
+        summary.grand_ledger_ttl_repay,
+        summary.grand_ledger_residual,
         m.model_switch,
         m.plan_mode_switch,
         m.error_retry,
@@ -432,7 +550,13 @@ pub fn format_comparison_markdown(cmp: &BenchmarkComparison) -> String {
          | Weighted Billable Quota / Op | {:.1} | {:.1} | {:+.1}% |\n\
          | Avg Cache Hit Rate | {:.1}% | {:.1}% | {:+.1} pp |\n\
          | Effective TPS | {:.1} | {:.1} | {:+.1}% |\n\
-         | Multimodal >= 180k Turns | {} | {} | {:+.1}% |\n",
+         | Multimodal >= 180k Turns | {} | {} | {:+.1}% |\n\
+         | Total Effective Tokens | {:.1} | {:.1} | {:+.1}% |\n\
+         | Median Session Effective Tokens | {:.1} | {:.1} | {:+.1}% |\n\
+         | P90 Session Effective Tokens | {:.1} | {:.1} | {:+.1}% |\n\
+         | Total Estimated USD | ${:.4} | ${:.4} | saved ${:.4} |\n\
+         | Median Session USD | ${:.4} | ${:.4} | {:+.1}% |\n\
+         | Grand Ledger Residual | {} | {} | 0 |\n",
         cmp.before.turns_per_10_logical_ops,
         cmp.after.turns_per_10_logical_ops,
         cmp.turns_per_10_ops_delta_pct,
@@ -448,6 +572,29 @@ pub fn format_comparison_markdown(cmp: &BenchmarkComparison) -> String {
         cmp.before.multimodal_180k_turns,
         cmp.after.multimodal_180k_turns,
         cmp.multimodal_180k_delta_pct,
+        cmp.before.per_session.total_effective_tokens,
+        cmp.after.per_session.total_effective_tokens,
+        cmp.effective_tokens_delta_pct,
+        cmp.before.per_session.median_effective_tokens,
+        cmp.after.per_session.median_effective_tokens,
+        pct_delta(
+            cmp.before.per_session.median_effective_tokens,
+            cmp.after.per_session.median_effective_tokens,
+        ),
+        cmp.before.per_session.p90_effective_tokens,
+        cmp.after.per_session.p90_effective_tokens,
+        pct_delta(
+            cmp.before.per_session.p90_effective_tokens,
+            cmp.after.per_session.p90_effective_tokens,
+        ),
+        cmp.before.per_session.total_usd,
+        cmp.after.per_session.total_usd,
+        cmp.total_usd_saved,
+        cmp.before.per_session.median_usd,
+        cmp.after.per_session.median_usd,
+        cmp.median_session_usd_delta_pct,
+        cmp.before.grand_ledger_residual,
+        cmp.after.grand_ledger_residual,
     )
 }
 
@@ -502,6 +649,13 @@ fn analyze_single_transcript(path: &Path, since_ms: Option<i64>, agg: &mut Aggre
     }
 
     let mut session_turns = 0usize;
+    let mut session_uncached_in: u64 = 0;
+    let mut session_cached_in: u64 = 0;
+    let mut session_output_tok: u64 = 0;
+    let mut session_new_content: u64 = 0;
+    let mut session_comp_repay: u64 = 0;
+    let mut session_ttl_repay: u64 = 0;
+    let mut prev_cache_sample: Option<crate::cache_ledger::CacheSample> = None;
     let mut prev_model: Option<String> = None;
     let mut prev_plan_mode: Option<bool> = None;
     let mut current_plan_mode: Option<bool> = None;
@@ -632,6 +786,30 @@ fn analyze_single_transcript(path: &Path, since_ms: Option<i64>, agg: &mut Aggre
             agg.total_cached_input += usage.cached_in as u64;
             agg.total_output_tokens += usage.output as u64;
             agg.total_context_tokens += total_ctx as u64;
+
+            session_uncached_in = session_uncached_in.saturating_add(usage.uncached_in as u64);
+            session_cached_in = session_cached_in.saturating_add(usage.cached_in as u64);
+            session_output_tok = session_output_tok.saturating_add(usage.output as u64);
+
+            let cur_sample = crate::cache_ledger::CacheSample {
+                at_ms: ts_ms.unwrap_or(0),
+                input_tokens: total_ctx as u64,
+                cached_tokens: usage.cached_in as u64,
+                output_tokens: usage.output as u64,
+            };
+            let decomp =
+                crate::cache_ledger::decompose_sample(prev_cache_sample.as_ref(), &cur_sample, &[]);
+            session_new_content = session_new_content.saturating_add(decomp.new_content);
+            session_comp_repay = session_comp_repay.saturating_add(decomp.comp_repay);
+            session_ttl_repay = session_ttl_repay.saturating_add(decomp.ttl_repay);
+            agg.grand_ledger_missed = agg.grand_ledger_missed.saturating_add(decomp.missed);
+            agg.grand_ledger_new_content =
+                agg.grand_ledger_new_content.saturating_add(decomp.new_content);
+            agg.grand_ledger_comp_repay =
+                agg.grand_ledger_comp_repay.saturating_add(decomp.comp_repay);
+            agg.grand_ledger_ttl_repay =
+                agg.grand_ledger_ttl_repay.saturating_add(decomp.ttl_repay);
+            prev_cache_sample = Some(cur_sample);
 
             if session_turns == 1 && total_ctx > 0 {
                 agg.turn1_tokens.push(total_ctx);
@@ -801,6 +979,39 @@ fn analyze_single_transcript(path: &Path, since_ms: Option<i64>, agg: &mut Aggre
 
     if session_turns > 0 {
         agg.sessions += 1;
+        let session_ctx = session_uncached_in.saturating_add(session_cached_in);
+        let usage_breakdown = crate::trace::TokenUsageBreakdown {
+            input_tokens: session_uncached_in,
+            cache_read_input_tokens: session_cached_in,
+            cache_creation_5m_input_tokens: 0,
+            cache_creation_1h_input_tokens: 0,
+            output_tokens: session_output_tok,
+            requests: session_turns,
+            model: prev_model.clone(),
+        };
+        let (weights, _) = crate::pricing::resolve_effective_weights(prev_model.as_deref());
+        let session_eff = crate::pricing::effective_tokens(&usage_breakdown, &weights);
+        let session_usd = estimate_usage_usd(&usage_breakdown, prev_model.as_deref());
+        agg.effective_tokens += session_eff;
+        let hit_rate = if session_ctx > 0 {
+            round2((session_cached_in as f64 / session_ctx as f64) * 100.0)
+        } else {
+            0.0
+        };
+        agg.session_rows.push(SessionBenchmarkRow {
+            session_id: extract_session_id_from_path(path),
+            host: "antigravity".to_string(),
+            turns: session_turns,
+            context_input_tokens: session_ctx,
+            cached_tokens: session_cached_in,
+            output_tokens: session_output_tok,
+            cache_hit_rate: hit_rate,
+            effective_tokens: round2(session_eff),
+            estimated_usd: round4(session_usd),
+            new_content_tokens: session_new_content,
+            comp_repay_tokens: session_comp_repay,
+            ttl_repay_tokens: session_ttl_repay,
+        });
     }
 }
 
@@ -1251,6 +1462,13 @@ fn finalize_summary(mut agg: AggregateStats) -> BenchmarkSummary {
         0.0
     };
 
+    let grand_ledger_residual = (agg.grand_ledger_missed as i64)
+        - ((agg.grand_ledger_new_content + agg.grand_ledger_comp_repay + agg.grand_ledger_ttl_repay)
+            as i64);
+    let per_session = compute_per_session_distribution(&agg.session_rows);
+    let mut session_rows = agg.session_rows;
+    session_rows.truncate(50);
+
     BenchmarkSummary {
         sessions: agg.sessions,
         llm_turns: agg.llm_turns,
@@ -1280,6 +1498,93 @@ fn finalize_summary(mut agg: AggregateStats) -> BenchmarkSummary {
         effective_tokens: round2(agg.effective_tokens),
         fallback_priced_sessions: agg.fallback_priced_sessions,
         host_breakdown: agg.host_breakdown,
+        grand_ledger_new_content: agg.grand_ledger_new_content,
+        grand_ledger_comp_repay: agg.grand_ledger_comp_repay,
+        grand_ledger_ttl_repay: agg.grand_ledger_ttl_repay,
+        grand_ledger_residual,
+        per_session,
+        session_rows,
+    }
+}
+
+fn estimate_usage_usd(usage: &crate::trace::TokenUsageBreakdown, model: Option<&str>) -> f64 {
+    let profiles = crate::pricing::default_pricing_profiles();
+    let row = crate::pricing::resolve_pricing_from_rows(&profiles, model.unwrap_or("default"));
+    let w5m = if row.cache_write_5m_usd_per_1m > 0.0 {
+        row.cache_write_5m_usd_per_1m
+    } else {
+        row.input_usd_per_1m
+    };
+    let w1h = if row.cache_write_1h_usd_per_1m > 0.0 {
+        row.cache_write_1h_usd_per_1m
+    } else {
+        w5m
+    };
+    ((usage.input_tokens as f64) * row.input_usd_per_1m
+        + (usage.cache_read_input_tokens as f64) * row.cached_input_usd_per_1m
+        + (usage.cache_creation_5m_input_tokens as f64) * w5m
+        + (usage.cache_creation_1h_input_tokens as f64) * w1h
+        + (usage.output_tokens as f64) * row.output_usd_per_1m)
+        / 1_000_000.0
+}
+
+fn extract_session_id_from_path(path: &Path) -> String {
+    if let Some(logs_dir) = path.parent() {
+        if logs_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "logs")
+        {
+            if let Some(sys_gen) = logs_dir.parent() {
+                if let Some(sess_dir) = sys_gen.parent() {
+                    if let Some(name) = sess_dir.file_name().and_then(|n| n.to_str()) {
+                        return name.to_string();
+                    }
+                }
+            }
+        }
+    }
+    path.file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+fn compute_per_session_distribution(rows: &[SessionBenchmarkRow]) -> PerSessionDistribution {
+    if rows.is_empty() {
+        return PerSessionDistribution::default();
+    }
+    let mut effs: Vec<f64> = rows.iter().map(|r| r.effective_tokens).collect();
+    effs.sort_by(|a, b| a.total_cmp(b));
+    let mut usds: Vec<f64> = rows.iter().map(|r| r.estimated_usd).collect();
+    usds.sort_by(|a, b| a.total_cmp(b));
+
+    let total_effective_tokens: f64 = effs.iter().sum();
+    let total_usd: f64 = usds.iter().sum();
+    let n = effs.len();
+    let p90_idx = ((n as f64 * 0.9).ceil() as usize)
+        .saturating_sub(1)
+        .min(n - 1);
+
+    PerSessionDistribution {
+        median_effective_tokens: round2(median_f64(&effs)),
+        p90_effective_tokens: round2(effs[p90_idx]),
+        min_effective_tokens: round2(effs[0]),
+        max_effective_tokens: round2(effs[n - 1]),
+        total_effective_tokens: round2(total_effective_tokens),
+        median_usd: round4(median_f64(&usds)),
+        total_usd: round4(total_usd),
+    }
+}
+
+fn median_f64(sorted: &[f64]) -> f64 {
+    let n = sorted.len();
+    if n == 0 {
+        0.0
+    } else if n % 2 == 1 {
+        sorted[n / 2]
+    } else {
+        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
     }
 }
 
@@ -1684,5 +1989,61 @@ mod tests {
         assert!(md.contains("Effective Tokens"));
         assert!(md.contains("Fallback-Priced Sessions"));
         assert!(md.contains("Host Breakdown"));
+        assert!(md.contains("Grand Ledger"));
+    }
+
+    #[test]
+    fn grand_ledger_additive_closure_per_session_distribution_and_usd_savings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let brain = tmp.path().join(".gemini").join("antigravity-cli").join("brain");
+
+        let p_s1 = write_session(
+            &brain,
+            "s-dist-1",
+            &[
+                r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-03T10:00:00Z","content":"A"}"#,
+                r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-03T10:00:02Z","model":"default","input_tokens":10000,"cache_read_tokens":0,"output_tokens":500,"tool_calls":[]}"#,
+                r#"{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-03T10:00:04Z","model":"default","input_tokens":2000,"cache_read_tokens":10000,"output_tokens":500,"tool_calls":[]}"#,
+            ],
+        );
+        let p_s2 = write_session(
+            &brain,
+            "s-dist-2",
+            &[
+                r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-03T10:05:00Z","content":"B"}"#,
+                r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-03T10:05:02Z","model":"default","input_tokens":30000,"cache_read_tokens":0,"output_tokens":1000,"tool_calls":[]}"#,
+            ],
+        );
+        let p_s3 = write_session(
+            &brain,
+            "s-dist-3",
+            &[
+                r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-03T10:10:00Z","content":"C"}"#,
+                r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-03T10:10:02Z","model":"default","input_tokens":50000,"cache_read_tokens":0,"output_tokens":2000,"tool_calls":[]}"#,
+            ],
+        );
+
+        let before = analyze_transcript_files(&[p_s1.clone(), p_s2, p_s3], &BenchmarkOptions::default());
+        assert_eq!(before.sessions, 3);
+        assert_eq!(before.session_rows.len(), 3);
+        assert_eq!(before.grand_ledger_residual, 0);
+        assert_eq!(
+            before.grand_ledger_new_content + before.grand_ledger_comp_repay + before.grand_ledger_ttl_repay,
+            10000 + 2000 + 30000 + 50000
+        );
+        assert!(before.per_session.min_effective_tokens < before.per_session.median_effective_tokens);
+        assert!(before.per_session.median_effective_tokens <= before.per_session.p90_effective_tokens);
+        assert!(before.per_session.p90_effective_tokens <= before.per_session.max_effective_tokens);
+        assert!(before.per_session.total_usd > 0.0);
+
+        let after = analyze_transcript_files(&[p_s1], &BenchmarkOptions::default());
+        let cmp = compare_benchmarks(&before, &after);
+        assert!(cmp.effective_tokens_delta_pct < 0.0);
+        assert!(cmp.total_usd_saved > 0.0);
+        assert!((cmp.total_usd_saved - (before.per_session.total_usd - after.per_session.total_usd)).abs() < 1e-4);
+
+        let cmp_md = format_comparison_markdown(&cmp);
+        assert!(cmp_md.contains("Total Estimated USD"));
+        assert!(cmp_md.contains("Grand Ledger Residual"));
     }
 }

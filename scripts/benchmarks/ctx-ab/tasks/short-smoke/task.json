@@ -1,0 +1,16 @@
+{
+  "id": "short-smoke",
+  "title": "Short Fit-in-Window Smoke Task",
+  "description": "8-turn fit-in-window coding check verifying zero compression overhead on small contexts.",
+  "timeoutMs": 60000,
+  "prompt": "Read src/math.mjs and fix the off-by-one bug in sumRange(start, end), then run node --test.",
+  "files": {
+    "src/math.mjs": "export function sumRange(start, end) {\n  let total = 0;\n  for (let i = start; i < end; i += 1) total += i;\n  return total;\n}\n",
+    "src/math.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { sumRange } from './math.mjs';\ntest('inclusive sumRange', () => { assert.equal(sumRange(1, 4), 10); });\n"
+  },
+  "grader": {
+    "type": "command",
+    "command": "node",
+    "args": ["--test", "src/math.test.mjs"]
+  }
+}

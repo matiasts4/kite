@@ -44,7 +44,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAutonomyConfig {
     #[serde(default)]
@@ -63,10 +63,30 @@ pub struct AgentAutonomyConfig {
     pub memory_write_approval: Option<bool>,
     #[serde(default)]
     pub continuous_evolution_enabled: Option<bool>,
+    #[serde(default = "default_true")]
+    pub git_steward_thread_handoff: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_ladder: Option<crate::autonomy_guard::TrustLadderState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_policy: Option<crate::autonomy_guard::HardBudgetPolicy>,
+}
+
+impl Default for AgentAutonomyConfig {
+    fn default() -> Self {
+        Self {
+            tool_policies: BTreeMap::new(),
+            max_turns_per_run: None,
+            max_duration_secs: None,
+            failover_engines: Vec::new(),
+            knowledge_packs: Vec::new(),
+            sensitive_path_rules: Vec::new(),
+            memory_write_approval: None,
+            continuous_evolution_enabled: None,
+            git_steward_thread_handoff: true,
+            trust_ladder: None,
+            budget_policy: None,
+        }
+    }
 }
 
 pub fn is_continuous_evolution_enabled(
@@ -169,8 +189,12 @@ pub fn save_agent_autonomy_config(agent_id: &str, cfg: &AgentAutonomyConfig) -> 
     if agent_id.trim().is_empty() {
         return Err("agent_id is required".to_string());
     }
-    let conn = db_connection().lock().map_err(|e| e.to_string())?;
-    save_agent_autonomy_config_to_conn(&conn, agent_id, cfg)
+    {
+        let conn = db_connection().lock().map_err(|e| e.to_string())?;
+        save_agent_autonomy_config_to_conn(&conn, agent_id, cfg)?;
+    }
+    crate::remote::schedule_context_mirror_sync_debounced();
+    Ok(())
 }
 
 pub fn set_agent_tool_policy_allow(agent_id: &str, family: &str) -> Result<(), String> {
@@ -303,6 +327,13 @@ pub(crate) fn sanitize_autonomy_config_patch(req: &Value, cfg: &mut AgentAutonom
         if let Ok(parsed) = serde_json::from_value::<crate::autonomy_guard::HardBudgetPolicy>(bp_val.clone()) {
             cfg.budget_policy = Some(parsed);
         }
+    }
+    if let Some(enabled) = req
+        .get("gitStewardThreadHandoff")
+        .or_else(|| req.get("git_steward_thread_handoff"))
+        .and_then(parse_optional_bool)
+    {
+        cfg.git_steward_thread_handoff = enabled;
     }
 }
 
@@ -450,6 +481,10 @@ fn merge_autonomy_into_json(mut val: Value, agent_id: &str) -> Value {
         obj.insert("linkedSkillRefs".to_string(), json!(linked_skill_refs));
         obj.insert("sensitivePathRules".to_string(), json!(cfg.sensitive_path_rules));
         obj.insert("memoryWriteApproval".to_string(), json!(cfg.memory_write_approval));
+        obj.insert(
+            "gitStewardThreadHandoff".to_string(),
+            json!(cfg.git_steward_thread_handoff),
+        );
         let provenance = crate::persist::get_agent_provenance(agent_id);
         let evolution_enabled = is_continuous_evolution_enabled(
             agent_id,
@@ -685,23 +720,36 @@ pub fn resolve_agent_authorized_roots(
     if let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
         let home = crate::agent_mind::get_agent_home_dir(aid);
         push_root(home);
-        let place_names = agents()
+        let place_names: Vec<String> = agents()
             .lock()
             .ok()
             .and_then(|list| list.iter().find(|a| a.id == aid).map(|a| a.place_display_names.clone()))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         if !place_names.is_empty() {
             let workspaces = crate::persist::workspaces()
                 .lock()
                 .map(|w| w.clone())
                 .unwrap_or_default();
-            for raw in place_names {
-                let place = raw.trim();
-                if place.is_empty() {
-                    continue;
-                }
-                if let Some(resolved) = resolve_place_entry_path(&workspaces, place) {
+            for place in place_names {
+                if let Some(resolved) = resolve_place_entry_path(&workspaces, &place) {
                     push_root(resolved);
+                }
+            }
+        } else if is_argos_primary_agent_id(aid) {
+            let workspaces = crate::persist::workspaces()
+                .lock()
+                .map(|w| w.clone())
+                .unwrap_or_default();
+            for ws in workspaces {
+                if let Some(ws_path) = crate::persist::workspace_path(&ws.id) {
+                    let p = PathBuf::from(ws_path.trim());
+                    if p.is_dir() {
+                        push_root(p);
+                    }
                 }
             }
         }
@@ -1304,7 +1352,9 @@ fn push_agent_with_options(
             || patch.get("sensitivePathRules").is_some()
             || patch.get("sensitive_path_rules").is_some()
             || patch.get("memoryWriteApproval").is_some()
-            || patch.get("memory_write_approval").is_some();
+            || patch.get("memory_write_approval").is_some()
+            || patch.get("gitStewardThreadHandoff").is_some()
+            || patch.get("git_steward_thread_handoff").is_some();
         if has_autonomy_fields {
             let mut cfg = AgentAutonomyConfig::default();
             sanitize_autonomy_config_patch(patch, &mut cfg);
@@ -1348,6 +1398,7 @@ fn push_agent_with_options(
             json!(profile.effective_proactive_posture()),
         );
     }
+    crate::remote::schedule_context_mirror_sync_debounced();
     merge_autonomy_into_json(base, &agent_id)
 }
 
@@ -1861,6 +1912,7 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
                 json!(cloned.effective_proactive_posture()),
             );
         }
+        crate::remote::schedule_context_mirror_sync_debounced();
         return merge_autonomy_into_json(base, agent_id);
     }
     drop(items);
@@ -2097,12 +2149,92 @@ pub fn delete_agent_profile(request: Option<Value>) -> Value {
         state.retain(|a| a.id != agent_id);
     }
     persist();
+    crate::remote::schedule_context_mirror_sync_debounced();
     json!({
         "schemaVersion": 1,
         "agentId": agent_id,
         "deleted": true,
         "cleanupPending": false
     })
+}
+
+pub fn get_agent_calibration_at(
+    root: &Path,
+    agent_id: Option<&str>,
+) -> crate::agent_mind::calibration::AgentCalibrationBundle {
+    crate::agent_mind::calibration::read_calibration_bundle_at(root, agent_id)
+}
+
+pub fn save_agent_calibration_at(
+    root: &Path,
+    scope: &str,
+    agent_id: Option<&str>,
+    content: &str,
+) -> Result<crate::agent_mind::calibration::AgentCalibrationBundle, String> {
+    match scope.trim().to_ascii_lowercase().as_str() {
+        "global" => {
+            crate::agent_mind::calibration::save_global_calibration_at(root, content)
+                .map_err(|e| e.message)?;
+        }
+        "agent" => {
+            let aid = agent_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "agent_id is required when scope is 'agent'.".to_string())?;
+            crate::agent_mind::calibration::save_agent_calibration_at(root, aid, content)
+                .map_err(|e| e.message)?;
+        }
+        other => {
+            return Err(format!(
+                "Unsupported calibration scope '{other}'. Expected 'global' or 'agent'."
+            ));
+        }
+    }
+    Ok(crate::agent_mind::calibration::read_calibration_bundle_at(
+        root, agent_id,
+    ))
+}
+
+#[tauri::command]
+pub fn get_agent_calibration(
+    agent_id: Option<String>,
+) -> Result<crate::agent_mind::calibration::AgentCalibrationBundle, String> {
+    Ok(get_agent_calibration_at(
+        &crate::agent_mind::utils::agents_root(),
+        agent_id.as_deref(),
+    ))
+}
+
+#[tauri::command]
+pub fn save_agent_calibration(
+    scope: String,
+    agent_id: Option<String>,
+    content: String,
+) -> Result<crate::agent_mind::calibration::AgentCalibrationBundle, String> {
+    match scope.trim().to_ascii_lowercase().as_str() {
+        "global" => {
+            crate::agent_mind::calibration::save_global_calibration(&content)
+                .map_err(|e| e.message)?;
+        }
+        "agent" => {
+            let aid = agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "agent_id is required when scope is 'agent'.".to_string())?;
+            crate::agent_mind::calibration::save_agent_calibration(aid, &content)
+                .map_err(|e| e.message)?;
+        }
+        other => {
+            return Err(format!(
+                "Unsupported calibration scope '{other}'. Expected 'global' or 'agent'."
+            ));
+        }
+    }
+    Ok(crate::agent_mind::calibration::read_calibration_bundle_at(
+        &crate::agent_mind::utils::agents_root(),
+        agent_id.as_deref(),
+    ))
 }
 
 fn drafts_path() -> PathBuf {
@@ -2564,6 +2696,8 @@ pub fn retry_agent_draft_cleanup(_request: Option<Value>) -> Value {
     Value::Null
 }
 
+pub const DEFAULT_RAIL_CONVERSATIONS_LIMIT: usize = 3;
+
 #[tauri::command]
 pub async fn list_agent_rail_activity(request: Option<Value>) -> Result<Vec<Value>, String> {
     tokio::task::spawn_blocking(move || list_agent_rail_activity_sync(request))
@@ -2571,7 +2705,12 @@ pub async fn list_agent_rail_activity(request: Option<Value>) -> Result<Vec<Valu
         .map_err(|e| e.to_string())
 }
 
-pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
+pub fn list_agent_rail_activity_sync(request: Option<Value>) -> Vec<Value> {
+    let conversations_limit = request_body(&request)
+        .and_then(|req| req.get("conversationsLimit").or_else(|| req.get("limit")))
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 64))
+        .unwrap_or(DEFAULT_RAIL_CONVERSATIONS_LIMIT);
     let agent_rows = agents().lock().unwrap().clone();
     let thread_rows = threads().lock().unwrap().clone();
     let running = {
@@ -2613,6 +2752,7 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
             let mut running_sources: Vec<&'static str> = Vec::new();
             let mut child_run_candidates: Vec<(u8, i64, String, Value)> = Vec::new();
             let mut unread_count: usize = 0;
+            let mut total_conversation_count: usize = 0;
 
             for thread in &mine {
                 let tid = thread.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -2621,6 +2761,14 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                     || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
                     || thread
                         .get("parentThreadId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || thread
+                        .get("campaignId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || thread
+                        .get("campaignStage")
                         .and_then(Value::as_str)
                         .is_some_and(|s| !s.trim().is_empty());
                 let live_run = running.iter().find(|(id, _, _)| id == tid);
@@ -2641,6 +2789,7 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                     && !is_waiting
                     && t_status != "error"
                     && thread.get("unread").and_then(Value::as_bool) == Some(true);
+                let is_pinned = thread.get("pinned").and_then(Value::as_bool) == Some(true);
 
                 if let Some((_, run_line, started)) = live_run {
                     running_count += 1;
@@ -2674,7 +2823,8 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                 if is_unread {
                     unread_count += 1;
                 }
-                if !is_child && (is_waiting || is_running || is_unread) {
+                if !is_child {
+                    total_conversation_count += 1;
                     let (tier, status_str, attention_str) = if is_waiting {
                         let att = if has_pending_approval {
                             "approval"
@@ -2686,8 +2836,16 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                         (0u8, "waiting", att)
                     } else if is_running {
                         (1u8, "running", "running")
-                    } else {
+                    } else if is_pinned && is_unread {
                         (2u8, "unread", "unread")
+                    } else if is_pinned {
+                        (3u8, "pinned", "pinned")
+                    } else if is_unread {
+                        (4u8, "unread", "unread")
+                    } else if t_status == "error" {
+                        (5u8, "error", "error")
+                    } else {
+                        (5u8, "idle", "idle")
                     };
                     let title = thread
                         .get("title")
@@ -2697,10 +2855,14 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                         .unwrap_or("Active thread");
                     let created_at = thread.get("createdAtUnixMs").and_then(Value::as_i64);
                     let updated_at = thread.get("updatedAtUnixMs").and_then(Value::as_i64);
-                    let sort_ts = created_at
-                        .or_else(|| live_run.map(|(_, _, started)| *started))
-                        .or(updated_at)
-                        .unwrap_or(i64::MAX);
+                    let sort_ts = if tier == 5 {
+                        updated_at.or(created_at).unwrap_or(i64::MIN)
+                    } else {
+                        created_at
+                            .or_else(|| live_run.map(|(_, _, started)| *started))
+                            .or(updated_at)
+                            .unwrap_or(i64::MAX)
+                    };
                     let provider = thread.get("provider").and_then(Value::as_str);
                     let routine_id = thread
                         .get("routineId")
@@ -2719,6 +2881,7 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                             "attention": attention_str,
                             "threadId": tid,
                             "unread": thread.get("unread").and_then(Value::as_bool).unwrap_or(false),
+                            "pinned": is_pinned,
                             "pendingApproval": has_pending_approval,
                             "pendingUserInput": has_pending_user_input,
                             "routineId": routine_id,
@@ -2775,10 +2938,18 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                         .map(|s| s.chars().take(160).collect());
                 }
             }
-            child_run_candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            child_run_candidates.sort_by(|a, b| {
+                a.0.cmp(&b.0).then_with(|| {
+                    if a.0 == 5 {
+                        b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2))
+                    } else {
+                        a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2))
+                    }
+                })
+            });
             let child_runs: Vec<Value> = child_run_candidates
                 .into_iter()
-                .take(64)
+                .take(conversations_limit)
                 .map(|(_, _, _, value)| value)
                 .collect();
             json!({
@@ -2794,6 +2965,7 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                 "usageLimited": usage_limited,
                 "usageLimitReason": usage_limit_reason,
                 "childRuns": child_runs,
+                "totalConversationCount": total_conversation_count,
                 "runningCount": running_count,
                 "unreadCount": unread_count,
                 "runningSources": running_sources
@@ -4872,17 +5044,29 @@ mod tests {
                 "archivedAtUnixMs": 1_700_000_000_000i64,
                 "items": []
             }));
+            list.push(json!({
+                "id": format!("{aid}-campaign-stage"),
+                "profileId": aid,
+                "title": "Campaign Scout",
+                "campaignId": "camp-rail-1",
+                "campaignStage": "scout",
+                "status": "running",
+                "unread": true,
+                "createdAtUnixMs": 11,
+                "items": []
+            }));
         }
 
-        let rows = list_agent_rail_activity_sync(None);
+        let rows = list_agent_rail_activity_sync(Some(json!({ "conversationsLimit": 10 })));
         let row = rows
             .iter()
             .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
             .expect("agent rail row should exist");
 
         assert_eq!(row["needsYou"], json!(true));
+        assert_eq!(row["totalConversationCount"], json!(7));
         let child_runs = row["childRuns"].as_array().expect("childRuns array");
-        assert_eq!(child_runs.len(), 6, "should return all 6 active/waiting/unread conversations without 4-item cap: {child_runs:?}");
+        assert_eq!(child_runs.len(), 7, "should return all 7 non-child conversations when limit=10: {child_runs:?}");
 
         let ids: Vec<&str> = child_runs
             .iter()
@@ -4897,6 +5081,7 @@ mod tests {
                 t_run_2.as_str(),
                 t_unread_1.as_str(),
                 t_unread_2.as_str(),
+                t_idle_read.as_str(),
             ]
         );
         assert_eq!(child_runs[0]["attention"], json!("approval"));
@@ -4904,6 +5089,160 @@ mod tests {
         assert_eq!(child_runs[2]["status"], json!("running"));
         assert_eq!(child_runs[4]["status"], json!("unread"));
         assert_eq!(child_runs[4]["routineId"], json!("rt-1"));
+        assert_eq!(row["unreadCount"], json!(2));
+        assert_eq!(child_runs[6]["status"], json!("idle"));
+        assert_eq!(child_runs[6]["attention"], json!("idle"));
+
+        threads().lock().unwrap().retain(|t| {
+            t.get("profileId").and_then(Value::as_str) != Some(aid.as_str())
+        });
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn list_agent_rail_activity_retains_pinned_conversations_after_read_without_inflating_counts() {
+        crate::persist::initial_state();
+        let created = create_agent(Some(json!({
+            "name": "Pinned Conversations Tester",
+            "engine": "antigravity",
+            "brief": "Tests pinned conversation persistence in childRuns"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        let t_wait = format!("t-pin-wait-{}", Uuid::new_v4().simple());
+        let t_run = format!("t-pin-run-{}", Uuid::new_v4().simple());
+        let t_pinned_unread = format!("t-pin-unr-{}", Uuid::new_v4().simple());
+        let t_pinned_read = format!("t-pin-read-{}", Uuid::new_v4().simple());
+        let t_unpinned_unread = format!("t-unpin-unr-{}", Uuid::new_v4().simple());
+        let t_unpinned_read = format!("t-unpin-read-{}", Uuid::new_v4().simple());
+        let t_pinned_child = format!("t-pin-child-{}", Uuid::new_v4().simple());
+
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": t_unpinned_unread,
+                "profileId": aid,
+                "title": "Unpinned Unread",
+                "status": "idle",
+                "unread": true,
+                "pinned": false,
+                "createdAtUnixMs": 100,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_pinned_read,
+                "profileId": aid,
+                "title": "Pinned Settled Read",
+                "status": "idle",
+                "unread": false,
+                "pinned": true,
+                "createdAtUnixMs": 200,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_pinned_unread,
+                "profileId": aid,
+                "title": "Pinned Unread",
+                "status": "idle",
+                "unread": true,
+                "pinned": true,
+                "createdAtUnixMs": 300,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_run,
+                "profileId": aid,
+                "title": "Running Chat",
+                "status": "running",
+                "pinned": false,
+                "createdAtUnixMs": 400,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_wait,
+                "profileId": aid,
+                "title": "Waiting Chat",
+                "status": "waiting",
+                "pinned": false,
+                "createdAtUnixMs": 500,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_unpinned_read,
+                "profileId": aid,
+                "title": "Unpinned Read",
+                "status": "idle",
+                "unread": false,
+                "pinned": false,
+                "createdAtUnixMs": 50,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_pinned_child,
+                "profileId": aid,
+                "parentThreadId": t_run,
+                "startedByAgent": true,
+                "title": "Pinned Subagent Child",
+                "status": "idle",
+                "unread": false,
+                "pinned": true,
+                "createdAtUnixMs": 25,
+                "items": []
+            }));
+        }
+
+        let rows = list_agent_rail_activity_sync(Some(json!({ "conversationsLimit": 10 })));
+        let row = rows
+            .iter()
+            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
+            .expect("agent rail row should exist");
+
+        assert_eq!(row["runningCount"], json!(1));
+        assert_eq!(row["unreadCount"], json!(2));
+        assert_eq!(row["needsYou"], json!(true));
+        assert_eq!(row["totalConversationCount"], json!(6));
+
+        let child_runs = row["childRuns"].as_array().expect("childRuns array");
+        let ids: Vec<&str> = child_runs
+            .iter()
+            .filter_map(|c| c.get("threadId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                t_wait.as_str(),
+                t_run.as_str(),
+                t_pinned_unread.as_str(),
+                t_pinned_read.as_str(),
+                t_unpinned_unread.as_str(),
+                t_unpinned_read.as_str(),
+            ]
+        );
+        assert_eq!(child_runs[0]["pinned"], json!(false));
+        assert_eq!(child_runs[2]["status"], json!("unread"));
+        assert_eq!(child_runs[2]["pinned"], json!(true));
+        assert_eq!(child_runs[3]["status"], json!("pinned"));
+        assert_eq!(child_runs[3]["attention"], json!("pinned"));
+        assert_eq!(child_runs[3]["pinned"], json!(true));
+        assert_eq!(child_runs[3]["unread"], json!(false));
+        assert_eq!(child_runs[5]["status"], json!("idle"));
+
+        // Unpinning the settled read conversation drops it to tier 5 idle and pushes it out of the default top 3.
+        let unpinned = crate::chat::threads::set_pinned(&t_pinned_read, false);
+        assert_eq!(unpinned["pinned"], json!(false));
+        let rows_after_unpin = list_agent_rail_activity_sync(None);
+        let row_after_unpin = rows_after_unpin
+            .iter()
+            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
+            .expect("agent rail row should exist");
+        let ids_after_unpin: Vec<&str> = row_after_unpin["childRuns"]
+            .as_array()
+            .expect("childRuns array")
+            .iter()
+            .filter_map(|c| c.get("threadId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ids_after_unpin.len(), DEFAULT_RAIL_CONVERSATIONS_LIMIT);
+        assert!(!ids_after_unpin.contains(&t_pinned_read.as_str()));
 
         threads().lock().unwrap().retain(|t| {
             t.get("profileId").and_then(Value::as_str) != Some(aid.as_str())
@@ -5548,5 +5887,293 @@ mod tests {
         assert_eq!(demoted_state.level, crate::autonomy_guard::TrustLevel::Audit);
 
         let _ = std::fs::remove_dir_all(&temp_mind);
+    }
+
+    #[test]
+    fn resolve_agent_authorized_roots_broadens_argos_without_places_and_restricts_specialists() {
+        crate::persist::initial_state();
+        let suffix = Uuid::new_v4().simple().to_string();
+        let ws1_id = format!("ws-argos-1-{suffix}");
+        let ws2_id = format!("ws-argos-2-{suffix}");
+        let ws1_dir = std::env::temp_dir().join(format!("kite-argos-ws1-{suffix}"));
+        let ws2_dir = std::env::temp_dir().join(format!("kite-argos-ws2-{suffix}"));
+        std::fs::create_dir_all(&ws1_dir).unwrap();
+        std::fs::create_dir_all(&ws2_dir).unwrap();
+
+        {
+            let mut wss = crate::persist::workspaces().lock().unwrap();
+            for (id, name, dir) in [
+                (&ws1_id, format!("Argos Repo 1 {suffix}"), &ws1_dir),
+                (&ws2_id, format!("Argos Repo 2 {suffix}"), &ws2_dir),
+            ] {
+                wss.push(crate::persist::Workspace {
+                    id: id.clone(),
+                    display_name: name,
+                    created_at_unix_ms: 1,
+                    last_opened_at_unix_ms: 1,
+                    pinned: false,
+                    available: true,
+                });
+                crate::persist::paths()
+                    .lock()
+                    .unwrap()
+                    .insert(id.clone(), plain_display_path(dir));
+            }
+        }
+
+        // Ensure Argos primary agent exists and save/restore its original place_display_names.
+        let _ = crate::persist::list_agents_snapshot();
+        let orig_places = agents()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|a| a.id == ARGOS_PRIMARY_AGENT_ID)
+            .map(|a| a.place_display_names.clone())
+            .unwrap_or_default();
+
+        {
+            let mut list = agents().lock().unwrap();
+            if let Some(argos) = list.iter_mut().find(|a| a.id == ARGOS_PRIMARY_AGENT_ID) {
+                argos.place_display_names.clear();
+            }
+        }
+
+        let ws1_canon = normalize_lexical_path(&ws1_dir.canonicalize().unwrap_or(ws1_dir.clone()));
+        let ws2_canon = normalize_lexical_path(&ws2_dir.canonicalize().unwrap_or(ws2_dir.clone()));
+
+        let argos_roots = resolve_agent_authorized_roots(Some(ARGOS_PRIMARY_AGENT_ID), None);
+        assert!(
+            argos_roots.contains(&ws1_canon),
+            "Argos without places must authorize ws1: {argos_roots:?}"
+        );
+        assert!(
+            argos_roots.contains(&ws2_canon),
+            "Argos without places must authorize ws2: {argos_roots:?}"
+        );
+
+        // Explicit places on Argos must still be respected.
+        {
+            let mut list = agents().lock().unwrap();
+            if let Some(argos) = list.iter_mut().find(|a| a.id == ARGOS_PRIMARY_AGENT_ID) {
+                argos.place_display_names = vec![plain_display_path(&ws1_dir)];
+            }
+        }
+        let argos_restricted_roots =
+            resolve_agent_authorized_roots(Some(ARGOS_PRIMARY_AGENT_ID), None);
+        assert!(argos_restricted_roots.contains(&ws1_canon));
+        assert!(!argos_restricted_roots.contains(&ws2_canon));
+
+        // Non-Argos specialist agent with empty places remains strictly restricted.
+        let spec = create_agent(Some(json!({
+            "name": "Restricted Specialist",
+            "engine": "claude-code",
+            "brief": "Stays scoped",
+            "placeDisplayNames": []
+        })));
+        let spec_id = spec["id"].as_str().unwrap().to_string();
+        let spec_roots = resolve_agent_authorized_roots(Some(&spec_id), None);
+        assert!(!spec_roots.contains(&ws1_canon));
+        assert!(!spec_roots.contains(&ws2_canon));
+
+        // Cleanup
+        {
+            let mut list = agents().lock().unwrap();
+            if let Some(argos) = list.iter_mut().find(|a| a.id == ARGOS_PRIMARY_AGENT_ID) {
+                argos.place_display_names = orig_places;
+            }
+            list.retain(|a| a.id != spec_id);
+        }
+        crate::persist::workspaces()
+            .lock()
+            .unwrap()
+            .retain(|w| w.id != ws1_id && w.id != ws2_id);
+        {
+            let mut p = crate::persist::paths().lock().unwrap();
+            p.remove(&ws1_id);
+            p.remove(&ws2_id);
+        }
+        let _ = std::fs::remove_dir_all(&ws1_dir);
+        let _ = std::fs::remove_dir_all(&ws2_dir);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&spec_id));
+    }
+
+    #[test]
+    fn list_agent_rail_activity_defaults_to_top_3_including_idle_newest_first_and_tracks_total_count() {
+        crate::persist::initial_state();
+        let created = create_agent(Some(json!({
+            "name": "Top3 Idle Projection Tester",
+            "engine": "antigravity",
+            "brief": "Tests default top-3 projection including idle conversations"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        let t_wait = format!("t-top3-wait-{}", Uuid::new_v4().simple());
+        let t_run = format!("t-top3-run-{}", Uuid::new_v4().simple());
+        let t_idle_old = format!("t-top3-idle-old-{}", Uuid::new_v4().simple());
+        let t_idle_mid = format!("t-top3-idle-mid-{}", Uuid::new_v4().simple());
+        let t_idle_new = format!("t-top3-idle-new-{}", Uuid::new_v4().simple());
+        let t_arch = format!("t-top3-arch-{}", Uuid::new_v4().simple());
+        let t_child = format!("t-top3-child-{}", Uuid::new_v4().simple());
+
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": t_idle_old,
+                "profileId": aid,
+                "title": "Idle Old",
+                "status": "idle",
+                "unread": false,
+                "createdAtUnixMs": 100,
+                "updatedAtUnixMs": 100,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_idle_new,
+                "profileId": aid,
+                "title": "Idle Newest",
+                "status": "idle",
+                "unread": false,
+                "createdAtUnixMs": 150,
+                "updatedAtUnixMs": 300,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_idle_mid,
+                "profileId": aid,
+                "title": "Idle Mid",
+                "status": "idle",
+                "unread": false,
+                "createdAtUnixMs": 120,
+                "updatedAtUnixMs": 200,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_wait,
+                "profileId": aid,
+                "title": "Waiting Chat",
+                "status": "waiting",
+                "unread": false,
+                "createdAtUnixMs": 50,
+                "updatedAtUnixMs": 50,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_run,
+                "profileId": aid,
+                "title": "Running Chat",
+                "status": "running",
+                "unread": false,
+                "createdAtUnixMs": 60,
+                "updatedAtUnixMs": 60,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_arch,
+                "profileId": aid,
+                "title": "Archived Chat",
+                "status": "idle",
+                "unread": false,
+                "archivedAtUnixMs": 1_700_000_000_000i64,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_child,
+                "profileId": aid,
+                "parentThreadId": t_run,
+                "startedByAgent": true,
+                "title": "Child Chat",
+                "status": "idle",
+                "unread": false,
+                "items": []
+            }));
+        }
+
+        let default_rows = list_agent_rail_activity_sync(None);
+        let default_row = default_rows
+            .iter()
+            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
+            .expect("agent rail row should exist");
+
+        assert_eq!(default_row["totalConversationCount"], json!(5));
+        assert_eq!(default_row["runningCount"], json!(1));
+        assert_eq!(default_row["unreadCount"], json!(0));
+        assert_eq!(default_row["needsYou"], json!(true));
+
+        let top3 = default_row["childRuns"].as_array().expect("childRuns array");
+        let top3_ids: Vec<&str> = top3
+            .iter()
+            .filter_map(|c| c.get("threadId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(top3_ids, vec![t_wait.as_str(), t_run.as_str(), t_idle_new.as_str()]);
+        assert_eq!(top3[2]["status"], json!("idle"));
+        assert_eq!(top3[2]["attention"], json!("idle"));
+
+        let expanded_rows = list_agent_rail_activity_sync(Some(json!({ "conversationsLimit": 10 })));
+        let expanded_row = expanded_rows
+            .iter()
+            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
+            .expect("agent rail row should exist");
+        let all_ids: Vec<&str> = expanded_row["childRuns"]
+            .as_array()
+            .expect("childRuns array")
+            .iter()
+            .filter_map(|c| c.get("threadId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            all_ids,
+            vec![
+                t_wait.as_str(),
+                t_run.as_str(),
+                t_idle_new.as_str(),
+                t_idle_mid.as_str(),
+                t_idle_old.as_str(),
+            ]
+        );
+
+        threads().lock().unwrap().retain(|t| {
+            t.get("profileId").and_then(Value::as_str) != Some(aid.as_str())
+        });
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn autonomy_config_defaults_git_steward_handoff_true_and_patches_cleanly() {
+        let default_cfg = AgentAutonomyConfig::default();
+        assert!(default_cfg.git_steward_thread_handoff);
+
+        let legacy: AgentAutonomyConfig =
+            serde_json::from_str(r#"{"toolPolicies":{"shell":"ask"}}"#).expect("legacy json");
+        assert!(legacy.git_steward_thread_handoff);
+
+        let mut patched = legacy;
+        sanitize_autonomy_config_patch(&json!({ "gitStewardThreadHandoff": false }), &mut patched);
+        assert!(!patched.git_steward_thread_handoff);
+    }
+
+    #[test]
+    fn agent_calibration_helpers_round_trip_global_and_agent_layers() {
+        let tmp = std::env::temp_dir().join(format!("kite-agent-cal-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let global_saved =
+            save_agent_calibration_at(&tmp, "global", Some("argos"), "Prefer macro upgrades.")
+                .expect("global calibration save");
+        assert_eq!(global_saved.global_markdown, "Prefer macro upgrades.");
+        assert!(global_saved.agent_markdown.is_empty());
+
+        let agent_saved =
+            save_agent_calibration_at(&tmp, "agent", Some("argos"), "Keep briefs concise.")
+                .expect("agent calibration save");
+        assert_eq!(agent_saved.agent_markdown, "Keep briefs concise.");
+        assert!(agent_saved.effective_markdown.contains("Prefer macro upgrades."));
+        assert!(agent_saved.effective_markdown.contains("Keep briefs concise."));
+
+        let err = save_agent_calibration_at(&tmp, "agent", None, "Missing id").unwrap_err();
+        assert!(err.contains("agent_id is required"));
+
+        let fetched = get_agent_calibration_at(&tmp, Some("argos"));
+        assert_eq!(fetched, agent_saved);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

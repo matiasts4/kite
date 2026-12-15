@@ -1,4 +1,4 @@
-use crate::persist::{agents, body, db_connection, notifications, persist, routines};
+use crate::persist::{agents, body, db_connection, persist, routines};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{hash_map::DefaultHasher, HashMap, HashSet};
@@ -3548,7 +3548,7 @@ fn maybe_extract_routine_suggestions_at(
 ) -> usize {
     if !matches!(
         effective_routine_mode(routine),
-        "look_around" | "standard" | "watch_pr" | "safe_background"
+        "look_around" | "watch_pr" | "safe_background"
     ) {
         return 0;
     }
@@ -5519,65 +5519,35 @@ pub fn dispatch_output_actions(
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| routine_name.to_string());
-                let workspace_id = routine
-                    .get("workspaceId")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| {
-                        let tid = thread_id.map(str::trim).filter(|s| !s.is_empty())?;
-                        crate::notifications::resolve_notification_context(
-                            Some(tid),
-                            Some(agent_id),
-                            None,
-                        )
-                        .workspace_id
-                    });
                 let clean_thread_id = thread_id.map(str::trim).filter(|s| !s.is_empty());
                 let target_id = clean_thread_id.unwrap_or(routine_id);
-                let outcome = if failed { "failed" } else { "completed" };
                 let title = if failed {
                     format!("Routine failed: {routine_name}")
                 } else {
                     format!("Routine: {routine_name}")
                 };
-                let profile_val = if agent_id.trim().is_empty() {
-                    Value::Null
-                } else {
-                    json!(agent_id)
-                };
                 let clean_body = sanitize_routine_notification_summary(summary, routine_name, 160);
-                let notice = json!({
-                    "id": Uuid::new_v4().to_string(),
-                    "runId": Value::Null,
-                    "target": { "source": "agentChat", "id": target_id },
-                    "profileId": profile_val,
-                    "routineId": routine_id,
-                    "actorName": agent_name,
-                    "threadTitle": routine_name,
-                    "workspaceId": workspace_id,
-                    "module": "agent",
-                    "kind": { "kind": "settled", "outcome": outcome },
-                    "title": title,
-                    "body": clean_body,
-                    "resolution": "runSettled",
-                    "createdAtUnixMs": now_ms(),
-                    "isRead": false,
-                    "isWaitingForInput": false,
-                });
-                if let Ok(mut list) = notifications().lock() {
-                    list.retain(|item| {
-                        !(item.get("routineId").and_then(Value::as_str) == Some(routine_id)
-                            && item.pointer("/target/id").and_then(Value::as_str) == Some(target_id))
-                    });
-                    list.insert(0, notice);
-                    if list.len() > 100 {
-                        list.truncate(100);
-                    }
-                }
-                persist();
-                crate::notifications::emit_notifications_updated();
+                let dedup_key = format!("routine_{routine_id}_{target_id}");
+                let event_kind = if failed {
+                    "routineFailed"
+                } else {
+                    "routineDigest"
+                };
+                let requested_tier = if failed {
+                    crate::notifications::NotificationTier::Now
+                } else {
+                    crate::notifications::NotificationTier::Digest
+                };
+                let _ = crate::notifications::upsert_agent_proactive_notification_with_tier(
+                    &dedup_key,
+                    agent_id,
+                    &agent_name,
+                    event_kind,
+                    &title,
+                    &clean_body,
+                    false,
+                    requested_tier,
+                );
             }
             "announce_via_argos" => {
                 if let Some(app) = crate::get_app_handle() {
@@ -7196,6 +7166,26 @@ pub fn ensure_starter_routine_for_posture(
         return;
     }
     let clean_posture = posture.trim();
+    if matches!(clean_posture, "proactive" | "autonomous") {
+        let matched_template = crate::persist::get_agent_provenance(aid)
+            .template_id
+            .as_deref()
+            .and_then(crate::agent_templates::find_agent_template)
+            .or_else(|| {
+                let clean_name = agent_name.trim();
+                crate::agent_templates::AGENT_TEMPLATES.iter().find(|tpl| {
+                    tpl.id == aid
+                        || (!clean_name.is_empty() && tpl.name.eq_ignore_ascii_case(clean_name))
+                })
+            });
+        if matched_template.is_some_and(|tpl| {
+            !tpl.suggested_routines
+                .iter()
+                .any(|sr| sr.routine_mode == "look_around")
+        }) {
+            return;
+        }
+    }
     let resolved_ws: Value = workspace_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -8968,10 +8958,10 @@ mod tests {
             assert_eq!(starters[0]["enabled"], json!(true));
         }
 
-        // Multi-mode suggestion extraction works across look_around, standard, watch_pr, and safe_background
+        // Multi-mode suggestion extraction works across look_around, watch_pr, and safe_background (but not standard)
         let mind_root = std::env::temp_dir().join(format!("kite-routine-sugg-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&mind_root).unwrap();
-        for mode in ["look_around", "standard", "watch_pr", "safe_background"] {
+        for mode in ["look_around", "watch_pr", "safe_background"] {
             let rec = json!({ "routineMode": mode, "workspaceId": ws_id });
             let out = format!(
                 ":::suggestion\n{{\"title\": \"Suggestion from {mode}\", \"why\": \"Evidence\", \"ask\": \"Do {mode}\"}}\n:::"
@@ -8985,8 +8975,21 @@ mod tests {
             );
             assert_eq!(added, 1, "mode={mode} should extract suggestion");
         }
+        let standard_rec = json!({ "routineMode": "standard", "workspaceId": ws_id });
+        let standard_out = ":::suggestion\n{\"title\": \"Suggestion from standard\", \"why\": \"Evidence\", \"ask\": \"Do standard\"}\n:::";
+        let standard_added = maybe_extract_routine_suggestions_at(
+            &mind_root,
+            &aid,
+            Some("r-multi"),
+            &standard_rec,
+            standard_out,
+        );
+        assert_eq!(
+            standard_added, 0,
+            "mode=standard must not passively extract suggestions"
+        );
         let store = crate::agent_suggestions::load_suggestions_store_at(&mind_root, &aid);
-        assert_eq!(store.suggestions.len(), 4);
+        assert_eq!(store.suggestions.len(), 3);
 
         // Cleanup
         routines().lock().unwrap().retain(|r| !owned_by(r, &aid));
@@ -10893,5 +10896,70 @@ mod tests {
             let mut roster = agents().lock().unwrap();
             roster.retain(|a| a.id != aid);
         }
+    }
+
+    #[test]
+    fn ensure_starter_routine_skips_templates_without_look_around() {
+        crate::persist::initial_state();
+        let gs_id = format!("test-gs-{}", Uuid::new_v4().simple());
+        let ea_id = format!("test-ea-{}", Uuid::new_v4().simple());
+
+        ensure_starter_routine_for_posture(&gs_id, "Git Steward", "proactive", None);
+        ensure_starter_routine_for_posture(&ea_id, "Evolution Architect", "autonomous", None);
+
+        let list = routines().lock().unwrap();
+        assert!(
+            !list.iter().any(|r| {
+                (owned_by(r, &gs_id) || owned_by(r, &ea_id))
+                    && r.get("starterPosture").and_then(Value::as_bool) == Some(true)
+            }),
+            "templates without a look_around suggested routine must not get a starterPosture look_around routine"
+        );
+    }
+
+    #[test]
+    fn non_argos_notify_desktop_routes_through_tier_ledger() {
+        crate::persist::initial_state();
+        let aid = format!("agent-notify-test-{}", Uuid::new_v4().simple());
+        let rid = format!("routine-notify-test-{}", Uuid::new_v4().simple());
+        let tid = format!("thread-notify-test-{}", Uuid::new_v4().simple());
+        let record_id = format!("agent_proactive_routineDigest_routine_{rid}_{tid}");
+
+        let routine = json!({
+            "id": rid,
+            "agentId": aid,
+            "name": "Repo Sweep",
+            "outputActions": ["notify_desktop"],
+        });
+
+        dispatch_output_actions(
+            &aid,
+            &rid,
+            &routine,
+            Some(&tid),
+            "Completed sweep cleanly.",
+            false,
+            0,
+        );
+
+        assert!(
+            !crate::persist::notifications()
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| n.get("id").and_then(Value::as_str) == Some(record_id.as_str())),
+            "non-Argos notify_desktop Digest output must not bypass into notifications()"
+        );
+        assert!(
+            crate::notifications::list_notification_tier_ledger(25)
+                .iter()
+                .any(|entry| {
+                    entry.get("id").and_then(Value::as_str) == Some(record_id.as_str())
+                        && entry.get("eventKind").and_then(Value::as_str) == Some("routineDigest")
+                        && entry.get("effectiveTier").and_then(Value::as_str) == Some("digest")
+                        && entry.get("routedToArgos").and_then(Value::as_bool) == Some(true)
+                }),
+            "non-Argos notify_desktop must record in notification tier ledger"
+        );
     }
 }

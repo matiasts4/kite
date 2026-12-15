@@ -353,7 +353,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
                   id={member.id}
                   name={member.name}
                   avatar={member.avatar}
-                  size={24}
+                  size={30}
                   label={member.name}
                 />
               </span>
@@ -422,7 +422,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
                     id={msg.senderId}
                     name={msg.senderName}
                     avatar={senderAgent?.avatar}
-                    size={24}
+                    size={30}
                     label={msg.senderName}
                   />
                 ) : (

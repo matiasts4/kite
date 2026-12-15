@@ -42,6 +42,8 @@ pub struct PromptFootprint {
     pub mandates_chars: usize,
     #[serde(default)]
     pub reminders_chars: usize,
+    #[serde(default)]
+    pub calibration_chars: usize,
     pub skill_count: usize,
     pub inlined_skill_count: usize,
     pub volatile_findings: usize,

@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const AGENT_CONTRACT_VERSION: u32 = 10;
+pub const AGENT_CONTRACT_VERSION: u32 = 13;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -1152,6 +1152,28 @@ pub fn reconcile_agents_at(
         &mut report,
     )?;
 
+    // Seed global CALIBRATION.md non-destructively when absent (Contract v12).
+    if target_agent_id.is_none()
+        && !crate::agent_mind::calibration::global_calibration_path(mind_root).exists()
+    {
+        report.actions.push(ReconcileActionItem {
+            agent_id: "_global".to_string(),
+            agent_name: "Global Calibration".to_string(),
+            lane: "auto_applied".to_string(),
+            target_kind: "calibration".to_string(),
+            target_id: "CALIBRATION.md".to_string(),
+            summary: "Seeded default global CALIBRATION.md".to_string(),
+        });
+        report.auto_applied_count += 1;
+        if !opts.dry_run {
+            ensure_pre_reconcile_backup(app_data_dir, mind_root, &opts, &mut report.backup_path)?;
+            let _ = crate::agent_mind::calibration::save_global_calibration_at(
+                mind_root,
+                crate::agent_mind::calibration::default_global_calibration_markdown(),
+            );
+        }
+    }
+
     let agents_snapshot: Vec<AgentProfile> = {
         let guard = crate::persist::agents()
             .lock()
@@ -1729,6 +1751,7 @@ pub fn reconcile_agents_at(
 
             let mut routine_policy_backfills: Vec<(String, &'static str, Option<&'static str>)> =
                 Vec::new();
+            let mut routine_mode_alignments: Vec<(String, &'static str, u32)> = Vec::new();
             for r in &agent_routines {
                 let is_template_author = r.get("author").and_then(Value::as_str) == Some("template")
                     || r.get("templateRoutineId")
@@ -1802,7 +1825,21 @@ pub fn reconcile_agents_at(
                 let mode_differs = existing_mode != spec.routine_mode;
                 let cadence_differs = !cadence_matches_spec(existing_cadence, spec);
 
-                if prompt_differs || mode_differs || cadence_differs {
+                if mode_differs && !prompt_differs && !cadence_differs {
+                    routine_mode_alignments.push((rid.clone(), spec.routine_mode, tpl.version));
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: agent.id.clone(),
+                        agent_name: agent.name.clone(),
+                        lane: "auto_applied".to_string(),
+                        target_kind: "routine".to_string(),
+                        target_id: rid.clone(),
+                        summary: format!(
+                            "Auto-aligned routine `{}` mode `{existing_mode}` -> `{}` (`{}` v{})",
+                            spec.name, spec.routine_mode, tpl.id, tpl.version
+                        ),
+                    });
+                    report.auto_applied_count += 1;
+                } else if prompt_differs || mode_differs || cadence_differs {
                     let expected_cadence = routine_spec_to_cadence(spec);
                     let mut patch_map = serde_json::Map::new();
                     patch_map.insert("prompt".to_string(), json!(spec.prompt));
@@ -1870,7 +1907,9 @@ pub fn reconcile_agents_at(
                 }
             }
 
-            if !routine_policy_backfills.is_empty() && !opts.dry_run {
+            if (!routine_policy_backfills.is_empty() || !routine_mode_alignments.is_empty())
+                && !opts.dry_run
+            {
                 ensure_pre_reconcile_backup(
                     app_data_dir,
                     mind_root,
@@ -1890,6 +1929,16 @@ pub fn reconcile_agents_at(
                                 if let Some(trid) = backfill_tpl_rid {
                                     obj.insert("templateRoutineId".to_string(), json!(trid));
                                 }
+                            }
+                        }
+                    }
+                    for (rid, mode, tpl_ver) in routine_mode_alignments {
+                        if let Some(rec) = guard.iter_mut().find(|item| {
+                            item.get("id").and_then(Value::as_str) == Some(rid.as_str())
+                        }) {
+                            if let Some(obj) = rec.as_object_mut() {
+                                obj.insert("routineMode".to_string(), json!(mode));
+                                obj.insert("templateRoutineVersion".to_string(), json!(tpl_ver));
                             }
                         }
                     }
@@ -1935,6 +1984,152 @@ pub fn reconcile_agents_at(
                     )?;
                     save_agent_autonomy_config(&agent.id, &cfg)?;
                     agent_mutated_on_disk = true;
+                }
+            }
+
+            // 6) Template-specific Reflection & Memory Write Approval Migration (Contract v11)
+            if tpl.id == "evolution-architect"
+                && (prior_template_version < 6 || prior_contract_version < AGENT_CONTRACT_VERSION)
+            {
+                let needs_reflection_align = agent
+                    .reflection_mode
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case("ask"));
+                if needs_reflection_align {
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: agent.id.clone(),
+                        agent_name: agent.name.clone(),
+                        lane: "auto_applied".to_string(),
+                        target_kind: "config".to_string(),
+                        target_id: "reflectionMode".to_string(),
+                        summary: "Auto-aligned reflectionMode to `auto` for evolution-architect v6"
+                            .to_string(),
+                    });
+                    report.auto_applied_count += 1;
+                    agent.reflection_mode = Some("auto".to_string());
+                    if !opts.dry_run {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        {
+                            let mut list = crate::persist::agents()
+                                .lock()
+                                .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                            if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                                rec.reflection_mode = Some("auto".to_string());
+                            }
+                        }
+                        crate::persist::persist();
+                        agent_mutated_on_disk = true;
+                    }
+                }
+
+                let needs_mwa_align = cfg.memory_write_approval.is_none_or(|v| v);
+                if needs_mwa_align {
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: agent.id.clone(),
+                        agent_name: agent.name.clone(),
+                        lane: "auto_applied".to_string(),
+                        target_kind: "config".to_string(),
+                        target_id: "memoryWriteApproval".to_string(),
+                        summary:
+                            "Auto-aligned memoryWriteApproval to `false` for evolution-architect v6"
+                                .to_string(),
+                    });
+                    report.auto_applied_count += 1;
+                    cfg.memory_write_approval = Some(false);
+                    if !opts.dry_run {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        save_agent_autonomy_config(&agent.id, &cfg)?;
+                        agent_mutated_on_disk = true;
+                    }
+                }
+            }
+
+            // 7) Template-specific Proactive Posture Alignment (Contract v12)
+            if matches!(tpl.id, "spec-keeper" | "product-owner" | "git-steward")
+                && prior_contract_version < 12
+                && agent.effective_proactive_posture() != "on_demand"
+            {
+                report.actions.push(ReconcileActionItem {
+                    agent_id: agent.id.clone(),
+                    agent_name: agent.name.clone(),
+                    lane: "auto_applied".to_string(),
+                    target_kind: "config".to_string(),
+                    target_id: "proactivePosture".to_string(),
+                    summary: format!(
+                        "Auto-aligned proactivePosture to `on_demand` for `{}` (Contract v12)",
+                        tpl.id
+                    ),
+                });
+                report.auto_applied_count += 1;
+                agent.proactive_posture = Some("on_demand".to_string());
+                if !opts.dry_run {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &mut report.backup_path,
+                    )?;
+                    {
+                        let mut list = crate::persist::agents()
+                            .lock()
+                            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                        if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                            rec.proactive_posture = Some("on_demand".to_string());
+                        }
+                    }
+                    crate::persist::persist();
+                    agent_mutated_on_disk = true;
+                }
+            }
+
+            // 8) Seed per-agent CALIBRATION.md non-destructively when absent (Contract v12)
+            if agent_is_uuid {
+                if let Some(default_cal) =
+                    crate::agent_mind::calibration::default_agent_calibration_for_template(tpl.id)
+                {
+                    if let Ok(cal_path) =
+                        crate::agent_mind::calibration::agent_calibration_path(mind_root, &agent.id)
+                    {
+                        if !cal_path.exists() {
+                            report.actions.push(ReconcileActionItem {
+                                agent_id: agent.id.clone(),
+                                agent_name: agent.name.clone(),
+                                lane: "auto_applied".to_string(),
+                                target_kind: "calibration".to_string(),
+                                target_id: "CALIBRATION.md".to_string(),
+                                summary: format!(
+                                    "Seeded default CALIBRATION.md for `{}`",
+                                    tpl.id
+                                ),
+                            });
+                            report.auto_applied_count += 1;
+                            if !opts.dry_run {
+                                ensure_pre_reconcile_backup(
+                                    app_data_dir,
+                                    mind_root,
+                                    &opts,
+                                    &mut report.backup_path,
+                                )?;
+                                let _ = crate::agent_mind::calibration::save_agent_calibration_at(
+                                    mind_root,
+                                    &agent.id,
+                                    default_cal,
+                                );
+                                agent_mutated_on_disk = true;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2663,6 +2858,273 @@ pub fn reconcile_agents_at(
                 });
             }
         }
+
+        // 7) noisy_starter_look_around_routine (Contract v11)
+        if let Some(tpl) = resolved_tpl {
+            let tpl_has_look_around = tpl
+                .suggested_routines
+                .iter()
+                .any(|spec| spec.routine_mode == "look_around");
+            if !tpl_has_look_around {
+                let mut noisy_starter_routines: Vec<(String, String)> = Vec::new();
+                for r in &post_routines {
+                    let is_enabled = r.get("enabled").and_then(Value::as_bool) == Some(true);
+                    let is_starter = r.get("starterPosture").and_then(Value::as_bool) == Some(true);
+                    let is_look_around = r
+                        .get("routineMode")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        == Some("look_around");
+                    let missing_precheck = r
+                        .get("precheckCommand")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_none_or(str::is_empty);
+                    if is_enabled && is_starter && is_look_around && missing_precheck {
+                        let r_id = r
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if r_id.is_empty() {
+                            continue;
+                        }
+                        let r_name = r
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Unnamed routine")
+                            .to_string();
+                        noisy_starter_routines.push((r_id, r_name));
+                    }
+                }
+                for (r_id, r_name) in &noisy_starter_routines {
+                    report.doctor_findings.push(DoctorFinding {
+                        severity: "warning".to_string(),
+                        code: "noisy_starter_look_around_routine".to_string(),
+                        agent_id: Some(agent.id.clone()),
+                        agent_name: Some(agent.name.clone()),
+                        message: format!(
+                            "Starter routine `{r_name}` ({r_id}) is an enabled precheck-less `look_around` routine on `{}`.",
+                            tpl.id
+                        ),
+                        auto_fixable: true,
+                    });
+                }
+                if !noisy_starter_routines.is_empty() && !opts.dry_run && opts.fix_doctor_issues {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &mut report.backup_path,
+                    )?;
+                    let ids: HashSet<String> = noisy_starter_routines
+                        .iter()
+                        .map(|(rid, _)| rid.clone())
+                        .collect();
+                    {
+                        let mut guard = crate::persist::routines()
+                            .lock()
+                            .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                        for r in guard.iter_mut() {
+                            if r.get("id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| ids.contains(id))
+                            {
+                                r["enabled"] = json!(false);
+                                r["nextRunAtUnixMs"] = Value::Null;
+                                r["disabledReason"] = json!("starter_look_around_noise_cleanup");
+                            }
+                        }
+                    }
+                    crate::persist::persist();
+                    for (r_id, r_name) in noisy_starter_routines {
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "routine".to_string(),
+                            target_id: r_id,
+                            summary: format!(
+                                "Disabled noisy precheck-less starter look_around routine `{r_name}`"
+                            ),
+                        });
+                        report.auto_applied_count += 1;
+                    }
+                }
+            }
+        }
+
+        // 8) noisy_calibrated_routine_v12 (Contract v12)
+        if prior_contract_version < 12 {
+            const CALIBRATED_NOISY_ROUTINE_IDS_V12: &[&str] = &[
+                "argos-heartbeat",
+                "ship-guard-commit-safety",
+                "git-steward-commit-audit",
+                "odd-drift-audit",
+                "spec-keeper-concordance-check",
+            ];
+            let mut calibrated_noisy: Vec<(String, String)> = Vec::new();
+            for r in &post_routines {
+                if r.get("enabled").and_then(Value::as_bool) != Some(true) {
+                    continue;
+                }
+                if r.get("userCustomized").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let tpl_rid = r
+                    .get("templateRoutineId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !CALIBRATED_NOISY_ROUTINE_IDS_V12
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(tpl_rid))
+                {
+                    continue;
+                }
+                let is_unmodified = if let Some(tpl) = resolved_tpl {
+                    if let Some(spec) = tpl
+                        .suggested_routines
+                        .iter()
+                        .find(|s| s.id.eq_ignore_ascii_case(tpl_rid))
+                    {
+                        let existing_prompt = r
+                            .get("prompt")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        existing_prompt == spec.prompt.trim()
+                    } else {
+                        r.get("author").and_then(Value::as_str) == Some("template")
+                            || !tpl_rid.is_empty()
+                    }
+                } else {
+                    r.get("author").and_then(Value::as_str) == Some("template")
+                };
+                if !is_unmodified {
+                    continue;
+                }
+                let r_id = r
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if r_id.is_empty() {
+                    continue;
+                }
+                let r_name = r
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unnamed routine")
+                    .to_string();
+                calibrated_noisy.push((r_id, r_name));
+            }
+            for (r_id, r_name) in &calibrated_noisy {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "noisy_calibrated_routine_v12".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: format!(
+                        "Legacy noisy routine `{r_name}` ({r_id}) is enabled on `{}` and scheduled for Contract v12 noise cleanup.",
+                        agent.name
+                    ),
+                    auto_fixable: true,
+                });
+            }
+            if !calibrated_noisy.is_empty() && !opts.dry_run && opts.fix_doctor_issues {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    &opts,
+                    &mut report.backup_path,
+                )?;
+                let ids: HashSet<String> =
+                    calibrated_noisy.iter().map(|(rid, _)| rid.clone()).collect();
+                {
+                    let mut guard = crate::persist::routines()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                    for r in guard.iter_mut() {
+                        if r.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| ids.contains(id))
+                        {
+                            r["enabled"] = json!(false);
+                            r["nextRunAtUnixMs"] = Value::Null;
+                            r["disabledReason"] = json!("calibration_v12_noise_cleanup");
+                        }
+                    }
+                }
+                crate::persist::persist();
+                for (r_id, r_name) in calibrated_noisy {
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: agent.id.clone(),
+                        agent_name: agent.name.clone(),
+                        lane: "auto_applied".to_string(),
+                        target_kind: "routine".to_string(),
+                        target_id: r_id,
+                        summary: format!(
+                            "Disabled unmodified legacy noisy routine `{r_name}` (Contract v12)"
+                        ),
+                    });
+                    report.auto_applied_count += 1;
+                }
+            }
+        }
+
+        // 9) noisy_agent_memory_or_learnings (Contract v12)
+        if agent_is_uuid {
+            let noisy_count = count_noisy_learnings_and_memory_at(mind_root, &agent.id);
+            if noisy_count > 0 {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "noisy_agent_memory_or_learnings".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: format!(
+                        "Agent `{}` has {noisy_count} noisy prompt-echo or ephemeral entries in learned.json / MEMORY.md.",
+                        agent.name
+                    ),
+                    auto_fixable: true,
+                });
+                if !opts.dry_run && opts.fix_doctor_issues {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &mut report.backup_path,
+                    )?;
+                    if let Ok(purge_report) =
+                        crate::agent_mind::learning::purge_noisy_learnings_and_memory_at(
+                            mind_root,
+                            &agent.id,
+                            None,
+                        )
+                    {
+                        let total_purged =
+                            purge_report.removed_learned + purge_report.removed_memory_lines;
+                        if total_purged > 0 {
+                            report.actions.push(ReconcileActionItem {
+                                agent_id: agent.id.clone(),
+                                agent_name: agent.name.clone(),
+                                lane: "auto_applied".to_string(),
+                                target_kind: "memory".to_string(),
+                                target_id: "learned.json/MEMORY.md".to_string(),
+                                summary: format!(
+                                    "Purged {} learned and {} memory noisy entries (Contract v12)",
+                                    purge_report.removed_learned,
+                                    purge_report.removed_memory_lines
+                                ),
+                            });
+                            report.auto_applied_count += 1;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Global Orphan & Stale Cache Checks (only during full/global reconcile)
@@ -3078,13 +3540,65 @@ pub fn reconcile_agents_at(
             }
         }
     }
-    if !doctor_ws_roots.is_empty() {
+    if target_agent_id.is_none() {
         if let Ok(ctx_store) = kite_ctx::ContextStore::open_default() {
-            reconcile_tool_prune_doctor(&doctor_ws_roots, &ctx_store, &opts, &mut report)?;
+            if !doctor_ws_roots.is_empty() {
+                reconcile_tool_prune_doctor(&doctor_ws_roots, &ctx_store, &opts, &mut report)?;
+            }
+            reconcile_ctx_v13_doctor(&ctx_store, &opts, &mut report)?;
         }
     }
 
+    if !opts.dry_run && (report.auto_applied_count > 0 || report.staged_count > 0) {
+        crate::remote::schedule_context_mirror_sync_debounced();
+    }
+
     Ok(report)
+}
+
+fn count_noisy_learnings_and_memory_at(root: &Path, agent_id: &str) -> usize {
+    let mut noisy = 0usize;
+    if let Ok((entries, _summary)) =
+        crate::agent_mind::learning::list_agent_learnings_at(root, agent_id)
+    {
+        noisy += entries
+            .iter()
+            .filter(|entry| {
+                crate::agent_mind::learning::is_prompt_echo_or_injected_context(&entry.text)
+                    || crate::agent_mind::learning::is_ephemeral_conversational_clause(&entry.text)
+            })
+            .count();
+    }
+    let md_path = crate::agent_mind::home::memory_markdown_path(root, agent_id);
+    let txt_path = root.join(agent_id).join("memory.txt");
+    let raw_opt = if md_path.is_file() {
+        fs::read_to_string(&md_path).ok()
+    } else if txt_path.is_file() {
+        fs::read_to_string(&txt_path).ok()
+    } else {
+        None
+    };
+    if let Some(raw) = raw_opt {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let body = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+                .unwrap_or(trimmed)
+                .trim();
+            if crate::agent_mind::learning::is_prompt_echo_or_injected_context(trimmed)
+                || crate::agent_mind::learning::is_prompt_echo_or_injected_context(body)
+                || crate::agent_mind::learning::is_ephemeral_conversational_clause(body)
+                || crate::agent_mind::memory::is_routine_boilerplate_text(body)
+            {
+                noisy += 1;
+            }
+        }
+    }
+    noisy
 }
 
 fn normalize_remote_node_ref(raw: Option<&str>) -> Option<&str> {
@@ -3364,6 +3878,136 @@ pub fn reconcile_tool_prune_doctor(
                     }
                 }
             }
+        }
+    }
+
+    Ok(())
+}
+
+fn is_valid_verbosity_level_json(raw: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    match val {
+        Value::Number(n) => n.as_u64().is_some_and(|v| v <= 4),
+        Value::String(s) => s.trim().parse::<u64>().is_ok_and(|v| v <= 4),
+        _ => false,
+    }
+}
+
+/// Runs Agent Doctor diagnostics and optional auto-fixes for `kite-ctx` v13 contracts:
+/// `ctx_output_steering_invalid_level` and `ctx_fold_orphaned_state`.
+pub fn reconcile_ctx_v13_doctor(
+    store: &kite_ctx::ContextStore,
+    opts: &ReconcileOptions,
+    report: &mut ReconcileReport,
+) -> Result<(), String> {
+    // 1. ctx_output_steering_invalid_level
+    let verbosity_rows: Vec<(String, String)> = store
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT scope_key, value_json
+                 FROM ctx_economy_config
+                 WHERE key = 'verbosity_level'
+                 ORDER BY scope_key ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+            }
+            Ok(out)
+        })
+        .map_err(|e| format!("Failed querying ctx_economy_config verbosity_level: {e}"))?;
+
+    let cfg_store = kite_ctx::economy_config::EconomyConfigStore::new(store.clone());
+    for (scope_key, value_json) in verbosity_rows {
+        if is_valid_verbosity_level_json(&value_json) {
+            continue;
+        }
+        report.doctor_findings.push(DoctorFinding {
+            severity: "warning".to_string(),
+            code: "ctx_output_steering_invalid_level".to_string(),
+            agent_id: None,
+            agent_name: None,
+            message: format!(
+                "Invalid `verbosity_level` ({}) in ctx_economy_config scope `{}`; expected 0..=4.",
+                value_json, scope_key
+            ),
+            auto_fixable: true,
+        });
+        if !opts.dry_run && opts.fix_doctor_issues {
+            let scope = if scope_key == kite_ctx::economy_config::GLOBAL_SCOPE_KEY {
+                kite_ctx::economy_config::ConfigScope::Global
+            } else {
+                kite_ctx::economy_config::ConfigScope::Repo(scope_key.clone())
+            };
+            cfg_store
+                .set_key(&scope, "verbosity_level", "2")
+                .map_err(|e| format!("Failed resetting invalid verbosity_level: {e}"))?;
+            report.actions.push(ReconcileActionItem {
+                agent_id: "kite_ctx".to_string(),
+                agent_name: "Context Doctor".to_string(),
+                lane: "auto_applied".to_string(),
+                target_kind: "economy_config".to_string(),
+                target_id: scope_key,
+                summary: "Reset invalid `verbosity_level` to default `2`".to_string(),
+            });
+            report.auto_applied_count += 1;
+        }
+    }
+
+    // 2. ctx_fold_orphaned_state
+    let fold_rows: Vec<(String, String)> = store
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT session_id, state_json
+                 FROM fold_sessions
+                 ORDER BY session_id ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+            }
+            Ok(out)
+        })
+        .map_err(|e| format!("Failed querying fold_sessions: {e}"))?;
+
+    for (session_id, state_json) in fold_rows {
+        if serde_json::from_str::<kite_ctx::fold_engine::FoldState>(&state_json).is_ok() {
+            continue;
+        }
+        report.doctor_findings.push(DoctorFinding {
+            severity: "warning".to_string(),
+            code: "ctx_fold_orphaned_state".to_string(),
+            agent_id: None,
+            agent_name: None,
+            message: format!(
+                "Corrupt or unparseable `fold_sessions` state_json for session `{}`.",
+                session_id
+            ),
+            auto_fixable: true,
+        });
+        if !opts.dry_run && opts.fix_doctor_issues {
+            store
+                .with_conn(|conn| {
+                    conn.execute(
+                        "DELETE FROM fold_sessions WHERE session_id = ?1",
+                        [session_id.as_str()],
+                    )?;
+                    Ok(())
+                })
+                .map_err(|e| format!("Failed pruning corrupt fold_sessions row: {e}"))?;
+            report.actions.push(ReconcileActionItem {
+                agent_id: "kite_ctx".to_string(),
+                agent_name: "Context Doctor".to_string(),
+                lane: "auto_applied".to_string(),
+                target_kind: "fold_session".to_string(),
+                target_id: session_id.clone(),
+                summary: format!("Pruned corrupt `fold_sessions` row `{session_id}`"),
+            });
+            report.auto_applied_count += 1;
         }
     }
 
@@ -3951,7 +4595,7 @@ mod tests {
         assert!(compiled_agents.contains("kite_skill"));
         let updated_prov = get_agent_provenance(&po_id);
         assert_eq!(updated_prov.template_id.as_deref(), Some("product-owner"));
-        assert_eq!(updated_prov.template_version, Some(6));
+        assert_eq!(updated_prov.template_version, Some(7));
         assert_eq!(updated_prov.reconciled_contract_version, Some(AGENT_CONTRACT_VERSION));
 
         // 8) Overlapping PO routine disabled (not deleted), active Chief of Staff routine backfilled
@@ -4514,7 +5158,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 10);
+        assert_eq!(AGENT_CONTRACT_VERSION, 13);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -4659,7 +5303,7 @@ mod tests {
 
     #[test]
     fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 10);
+        assert_eq!(AGENT_CONTRACT_VERSION, 13);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -5137,7 +5781,7 @@ mod tests {
     fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 10);
+        assert_eq!(AGENT_CONTRACT_VERSION, 13);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));
@@ -5579,7 +6223,7 @@ mod tests {
     fn doctor_v9_checks_shared_user_model_and_trust_budget_drift() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 10);
+        assert_eq!(AGENT_CONTRACT_VERSION, 13);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v9-{suffix}"));
@@ -5677,7 +6321,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(applied.contract_version, 10);
+        assert_eq!(applied.contract_version, AGENT_CONTRACT_VERSION);
 
         let user_md = fs::read_to_string(mind_root.join("USER.md")).unwrap();
         assert!(user_md.contains("Builder prefers Spanish."));
@@ -5704,7 +6348,7 @@ mod tests {
 
     #[test]
     fn doctor_flags_orphaned_remote_node_id_on_agent_routine_and_campaign() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 10);
+        assert_eq!(AGENT_CONTRACT_VERSION, 13);
         let known: HashSet<String> = ["node-paired-1".to_string()].into_iter().collect();
 
         let make_agent = |id: &str, name: &str, default_node_id: Option<&str>| AgentProfile {
@@ -5763,5 +6407,855 @@ mod tests {
         assert!(findings.iter().any(|f| f.agent_id.as_deref() == Some("a-orphan") && f.message.contains("node-missing-a")));
         assert!(findings.iter().any(|f| f.message.contains("Orphan Routine") && f.message.contains("node-missing-r")));
         assert!(findings.iter().any(|f| f.message.contains("Orphan Campaign") && f.message.contains("node-missing-c")));
+    }
+
+    #[test]
+    fn reconcile_v11_disables_noisy_starter_look_around_routines_non_destructively() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v11-a-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+
+        let aid = Uuid::new_v4().to_string();
+        let tpl = find_agent_template("evolution-architect").unwrap();
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: aid.clone(),
+                name: format!("Evo Test {suffix}"),
+                engine: "antigravity".to_string(),
+                purpose: tpl.brief.to_string(),
+                brief: tpl.brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 100,
+                pinned: false,
+                order: 91,
+                memory_budget: Some(3600),
+                reflection_mode: Some("auto".to_string()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
+            });
+        }
+        set_agent_provenance(
+            &aid,
+            &crate::persist::AgentProvenance {
+                template_id: Some("evolution-architect".to_string()),
+                template_version: Some(6),
+                reconciled_contract_version: Some(AGENT_CONTRACT_VERSION),
+            },
+        )
+        .unwrap();
+
+        let noisy_rid = format!("rt-starter-noise-{suffix}");
+        let user_rid = format!("rt-user-look-{suffix}");
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": noisy_rid,
+                "agentId": aid,
+                "name": "Noisy Starter Look Around",
+                "prompt": "Look around",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "enabled": true,
+                "starterPosture": true,
+                "routineMode": "look_around",
+                "precheckCommand": null,
+                "nextRunAtUnixMs": 9999999999_i64
+            }));
+            rlist.push(json!({
+                "id": user_rid,
+                "agentId": aid,
+                "name": "User Authored Look Around",
+                "prompt": "User custom",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "enabled": true,
+                "starterPosture": false,
+                "routineMode": "look_around",
+                "precheckCommand": "",
+                "nextRunAtUnixMs": 9999999999_i64
+            }));
+        }
+
+        // Dry run detects finding without mutating
+        let dry = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(dry
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "noisy_starter_look_around_routine"
+                && f.auto_fixable
+                && f.message.contains(&noisy_rid)));
+        assert!(!dry
+            .doctor_findings
+            .iter()
+            .any(|f| f.message.contains(&user_rid)));
+
+        // Apply disables starter routine non-destructively and leaves user routine untouched
+        let apply = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .unwrap();
+        assert!(apply.actions.iter().any(|a| a.lane == "auto_applied"
+            && a.target_kind == "routine"
+            && a.target_id == noisy_rid));
+
+        {
+            let rlist = routines().lock().unwrap();
+            let noisy = rlist
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(noisy_rid.as_str()))
+                .expect("noisy routine preserved, not deleted");
+            assert_eq!(noisy["enabled"], false);
+            assert_eq!(noisy["nextRunAtUnixMs"], Value::Null);
+            assert_eq!(noisy["disabledReason"], "starter_look_around_noise_cleanup");
+
+            let user_rt = rlist
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(user_rid.as_str()))
+                .unwrap();
+            assert_eq!(user_rt["enabled"], true);
+        }
+
+        // Second run is idempotent
+        let second = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(!second
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "noisy_starter_look_around_routine"));
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
+        let _ = set_agent_provenance(&aid, &crate::persist::AgentProvenance::default());
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn reconcile_v11_auto_aligns_unmodified_argos_heartbeat_mode_and_stages_customized() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v11-b-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+
+        let aid = Uuid::new_v4().to_string();
+        let tpl = find_agent_template("argos").unwrap();
+        let hb_spec = tpl
+            .suggested_routines
+            .iter()
+            .find(|r| r.id == "argos-heartbeat")
+            .unwrap();
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: aid.clone(),
+                name: format!("Argos Test {suffix}"),
+                engine: "antigravity".to_string(),
+                purpose: tpl.brief.to_string(),
+                brief: tpl.brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 100,
+                pinned: false,
+                order: 92,
+                memory_budget: Some(2800),
+                reflection_mode: Some("auto".to_string()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
+            });
+        }
+        set_agent_provenance(
+            &aid,
+            &crate::persist::AgentProvenance {
+                template_id: Some("argos".to_string()),
+                template_version: Some(4),
+                reconciled_contract_version: Some(10),
+            },
+        )
+        .unwrap();
+
+        let unmod_rid = format!("rt-argos-hb-unmod-{suffix}");
+        let custom_rid = format!("rt-argos-hb-custom-{suffix}");
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": unmod_rid,
+                "agentId": aid,
+                "name": hb_spec.name,
+                "templateRoutineId": "argos-heartbeat",
+                "author": "template",
+                "prompt": hb_spec.prompt,
+                "cadence": routine_spec_to_cadence(hb_spec),
+                "routineMode": "look_around",
+                "missedRunPolicy": hb_spec.missed_run_policy,
+                "enabled": true
+            }));
+            rlist.push(json!({
+                "id": custom_rid,
+                "agentId": aid,
+                "name": "Custom HB",
+                "templateRoutineId": "argos-heartbeat",
+                "author": "template",
+                "prompt": "User customized heartbeat prompt",
+                "cadence": routine_spec_to_cadence(hb_spec),
+                "routineMode": "look_around",
+                "missedRunPolicy": hb_spec.missed_run_policy,
+                "enabled": true
+            }));
+        }
+
+        let apply = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .unwrap();
+
+        assert!(apply.actions.iter().any(|a| a.lane == "auto_applied"
+            && a.target_kind == "routine"
+            && a.target_id == unmod_rid));
+        assert!(apply
+            .actions
+            .iter()
+            .any(|a| a.lane == "staged" && a.target_kind == "routine" && a.target_id == custom_rid));
+
+        {
+            let rlist = routines().lock().unwrap();
+            let unmod = rlist
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(unmod_rid.as_str()))
+                .unwrap();
+            assert_eq!(unmod["routineMode"], "standard");
+            assert_eq!(unmod["templateRoutineVersion"], 6);
+
+            let custom = rlist
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(custom_rid.as_str()))
+                .unwrap();
+            assert_eq!(custom["routineMode"], "look_around");
+        }
+
+        // Second run does not auto-apply unmod_rid again
+        let second = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(!second
+            .actions
+            .iter()
+            .any(|a| a.lane == "auto_applied" && a.target_id == unmod_rid));
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
+        let _ = set_agent_provenance(&aid, &crate::persist::AgentProvenance::default());
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn reconcile_v11_migrates_evolution_architect_reflection_and_mwa_preserving_post_upgrade_overrides() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v11-c-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let aid = Uuid::new_v4().to_string();
+        let tpl = find_agent_template("evolution-architect").unwrap();
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: aid.clone(),
+                name: format!("Evo Migrate {suffix}"),
+                engine: "antigravity".to_string(),
+                purpose: tpl.brief.to_string(),
+                brief: tpl.brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 100,
+                pinned: false,
+                order: 93,
+                memory_budget: Some(3600),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: Some("gemini-4-neon".to_string()),
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
+            });
+        }
+        set_agent_provenance(
+            &aid,
+            &crate::persist::AgentProvenance {
+                template_id: Some("evolution-architect".to_string()),
+                template_version: Some(5),
+                reconciled_contract_version: Some(10),
+            },
+        )
+        .unwrap();
+        let mut init_cfg = AgentAutonomyConfig::default();
+        init_cfg.memory_write_approval = Some(true);
+        save_agent_autonomy_config(&aid, &init_cfg).unwrap();
+
+        // Dry run detects both alignments
+        let dry = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(dry.actions.iter().any(|a| a.target_id == "reflectionMode"));
+        assert!(dry
+            .actions
+            .iter()
+            .any(|a| a.target_id == "memoryWriteApproval"));
+
+        // Apply migrates to auto + false and bumps provenance to v6 / c11
+        let apply = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .unwrap();
+        assert!(apply.actions.iter().any(|a| a.target_id == "reflectionMode"));
+        assert!(apply
+            .actions
+            .iter()
+            .any(|a| a.target_id == "memoryWriteApproval"));
+        {
+            let alist = agents().lock().unwrap();
+            let rec = alist.iter().find(|a| a.id == aid).unwrap();
+            assert_eq!(rec.reflection_mode.as_deref(), Some("auto"));
+        }
+        assert_eq!(
+            load_agent_autonomy_config(&aid).memory_write_approval,
+            Some(false)
+        );
+        let prov = get_agent_provenance(&aid);
+        assert_eq!(prov.template_version, Some(7));
+        assert_eq!(prov.reconciled_contract_version, Some(AGENT_CONTRACT_VERSION));
+
+        // User explicitly overrides back to "ask" + true after upgrade; reconcile must preserve!
+        {
+            let mut alist = agents().lock().unwrap();
+            if let Some(rec) = alist.iter_mut().find(|a| a.id == aid) {
+                rec.reflection_mode = Some("ask".to_string());
+            }
+        }
+        let mut override_cfg = load_agent_autonomy_config(&aid);
+        override_cfg.memory_write_approval = Some(true);
+        save_agent_autonomy_config(&aid, &override_cfg).unwrap();
+
+        let post = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(!post.actions.iter().any(|a| a.target_id == "reflectionMode"));
+        assert!(!post
+            .actions
+            .iter()
+            .any(|a| a.target_id == "memoryWriteApproval"));
+        {
+            let alist = agents().lock().unwrap();
+            let rec = alist.iter().find(|a| a.id == aid).unwrap();
+            assert_eq!(rec.reflection_mode.as_deref(), Some("ask"));
+        }
+        assert_eq!(
+            load_agent_autonomy_config(&aid).memory_write_approval,
+            Some(true)
+        );
+
+        *agents().lock().unwrap() = prev_agents;
+        let _ = set_agent_provenance(&aid, &crate::persist::AgentProvenance::default());
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn reconcile_v12_disables_unmodified_noisy_routines_aligns_posture_purges_noise_and_seeds_calibration()
+    {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v12-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+
+        let keeper_id = Uuid::new_v4().to_string();
+        let steward_id = Uuid::new_v4().to_string();
+        let keeper_tpl = find_agent_template("spec-keeper").unwrap();
+        let steward_tpl = find_agent_template("git-steward").unwrap();
+
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: keeper_id.clone(),
+                name: format!("Spec Keeper {suffix}"),
+                engine: "antigravity".to_string(),
+                purpose: keeper_tpl.brief.to_string(),
+                brief: keeper_tpl.brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 100,
+                pinned: false,
+                order: 93,
+                memory_budget: Some(2200),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("supervised".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
+            });
+            alist.push(AgentProfile {
+                id: steward_id.clone(),
+                name: format!("Git Steward {suffix}"),
+                engine: "antigravity".to_string(),
+                purpose: steward_tpl.brief.to_string(),
+                brief: steward_tpl.brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 101,
+                pinned: false,
+                order: 94,
+                memory_budget: Some(2200),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("supervised".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
+            });
+        }
+        set_agent_provenance(
+            &keeper_id,
+            &crate::persist::AgentProvenance {
+                template_id: Some("spec-keeper".to_string()),
+                template_version: Some(4),
+                reconciled_contract_version: Some(11),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &steward_id,
+            &crate::persist::AgentProvenance {
+                template_id: Some("git-steward".to_string()),
+                template_version: Some(4),
+                reconciled_contract_version: Some(11),
+            },
+        )
+        .unwrap();
+
+        // Seed existing per-agent CALIBRATION.md for git-steward to verify non-destructive seeding.
+        crate::agent_mind::calibration::save_agent_calibration_at(
+            &mind_root,
+            &steward_id,
+            "- Custom builder calibration that must not be overwritten.",
+        )
+        .unwrap();
+
+        // Seed noisy learning + memory entry on spec-keeper.
+        fs::create_dir_all(mind_root.join(&keeper_id)).unwrap();
+        fs::write(
+            mind_root.join(&keeper_id).join("memory.txt"),
+            "## Facts\n- Please remember that we ship clean commits.\n- Valid operational fact.\n",
+        )
+        .unwrap();
+
+        let noisy_rid = format!("rt-odd-drift-{suffix}");
+        let custom_rid = format!("rt-steward-custom-{suffix}");
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": noisy_rid,
+                "agentId": keeper_id,
+                "name": "ODD Drift Audit",
+                "templateRoutineId": "odd-drift-audit",
+                "author": "template",
+                "prompt": "Audit ODD drift.",
+                "enabled": true
+            }));
+            rlist.push(json!({
+                "id": custom_rid,
+                "agentId": steward_id,
+                "name": "Custom Commit Audit",
+                "templateRoutineId": "git-steward-commit-audit",
+                "author": "template",
+                "userCustomized": true,
+                "prompt": "Custom user commit audit prompt.",
+                "enabled": true
+            }));
+        }
+
+        // Dry-run should report both Doctor findings without mutating disk.
+        let dry_keeper = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(keeper_id.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(dry_keeper
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "noisy_calibrated_routine_v12" && f.auto_fixable));
+        assert!(dry_keeper
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "noisy_agent_memory_or_learnings" && f.auto_fixable));
+
+        // Apply on both agents + global calibration check.
+        let apply = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(apply.contract_version, 13);
+
+        // 1) Noisy unmodified routine disabled, customized routine preserved.
+        {
+            let rlist = routines().lock().unwrap();
+            let noisy = rlist
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(noisy_rid.as_str()))
+                .unwrap();
+            assert_eq!(noisy["enabled"], json!(false));
+            assert_eq!(noisy["disabledReason"], json!("calibration_v12_noise_cleanup"));
+
+            let custom = rlist
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(custom_rid.as_str()))
+                .unwrap();
+            assert_eq!(custom["enabled"], json!(true));
+        }
+
+        // 2) Proactive posture aligned to on_demand for spec-keeper & git-steward.
+        {
+            let alist = agents().lock().unwrap();
+            let k = alist.iter().find(|a| a.id == keeper_id).unwrap();
+            assert_eq!(k.effective_proactive_posture(), "on_demand");
+            let s = alist.iter().find(|a| a.id == steward_id).unwrap();
+            assert_eq!(s.effective_proactive_posture(), "on_demand");
+        }
+
+        // 3) Noisy memory line purged while valid line kept.
+        let cleaned_mem = fs::read_to_string(mind_root.join(&keeper_id).join("memory.txt")).unwrap();
+        assert!(!cleaned_mem.contains("Please remember"));
+        assert!(cleaned_mem.contains("Valid operational fact."));
+
+        // 4) Global and per-agent CALIBRATION.md seeded non-destructively.
+        assert!(crate::agent_mind::calibration::global_calibration_path(&mind_root).is_file());
+        assert!(
+            crate::agent_mind::calibration::agent_calibration_path(&mind_root, &keeper_id)
+                .unwrap()
+                .is_file()
+        );
+        let steward_cal =
+            crate::agent_mind::calibration::read_agent_calibration_at(&mind_root, &steward_id);
+        assert!(steward_cal.contains("Custom builder calibration that must not be overwritten."));
+
+        // 5) Re-enabling routine & setting proactive post-v12 must be preserved on subsequent reconcile.
+        {
+            let mut alist = agents().lock().unwrap();
+            if let Some(rec) = alist.iter_mut().find(|a| a.id == keeper_id) {
+                rec.proactive_posture = Some("proactive".to_string());
+            }
+        }
+        {
+            let mut rlist = routines().lock().unwrap();
+            if let Some(r) = rlist
+                .iter_mut()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(noisy_rid.as_str()))
+            {
+                r["enabled"] = json!(true);
+            }
+        }
+        let post = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(keeper_id.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(!post
+            .actions
+            .iter()
+            .any(|a| a.target_id == "proactivePosture"));
+        {
+            let alist = agents().lock().unwrap();
+            let k = alist.iter().find(|a| a.id == keeper_id).unwrap();
+            assert_eq!(k.effective_proactive_posture(), "proactive");
+        }
+        {
+            let rlist = routines().lock().unwrap();
+            let noisy = rlist
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(noisy_rid.as_str()))
+                .unwrap();
+            assert_eq!(noisy["enabled"], json!(true));
+        }
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
+        let _ = set_agent_provenance(&keeper_id, &crate::persist::AgentProvenance::default());
+        let _ = set_agent_provenance(&steward_id, &crate::persist::AgentProvenance::default());
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn agent_contract_v13_ctx_doctor_detects_and_fixes_invalid_steering_and_orphaned_fold_state() {
+        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+
+        let temp_root = std::env::temp_dir().join(format!("kite-doctor-v13-{}", Uuid::new_v4()));
+        let store = kite_ctx::ContextStore::open(temp_root.join("ctx.db")).unwrap();
+
+        let valid_fold_json =
+            serde_json::to_string(&kite_ctx::fold_engine::FoldState::default()).unwrap();
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO ctx_economy_config (scope_key, key, value_json, updated_at)
+                     VALUES (?1, 'verbosity_level', '5', 100)",
+                    [kite_ctx::economy_config::GLOBAL_SCOPE_KEY],
+                )?;
+                conn.execute(
+                    "INSERT INTO ctx_economy_config (scope_key, key, value_json, updated_at)
+                     VALUES ('repo-alpha', 'verbosity_level', '-1', 100)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO ctx_economy_config (scope_key, key, value_json, updated_at)
+                     VALUES ('repo-valid', 'verbosity_level', '3', 100)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO fold_sessions (session_id, state_json, parent_session_id, updated_at)
+                     VALUES ('sess-valid', ?1, NULL, 100)",
+                    [valid_fold_json.as_str()],
+                )?;
+                conn.execute(
+                    "INSERT INTO fold_sessions (session_id, state_json, parent_session_id, updated_at)
+                     VALUES ('sess-corrupt', '{not valid json', NULL, 100)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let make_report = |dry_run: bool| ReconcileReport {
+            contract_version: AGENT_CONTRACT_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            dry_run,
+            backup_path: None,
+            agents_checked: 0,
+            auto_applied_count: 0,
+            staged_count: 0,
+            odd_entries_purged: 0,
+            orphans_found: 0,
+            orphans_cleaned: 0,
+            actions: Vec::new(),
+            doctor_findings: Vec::new(),
+        };
+
+        // 1. Dry-run detects both findings without mutating SQLite.
+        let mut dry_report = make_report(true);
+        let dry_opts = ReconcileOptions {
+            dry_run: true,
+            fix_doctor_issues: true,
+            ..ReconcileOptions::default()
+        };
+        reconcile_ctx_v13_doctor(&store, &dry_opts, &mut dry_report).unwrap();
+        assert_eq!(
+            dry_report
+                .doctor_findings
+                .iter()
+                .filter(|f| f.code == "ctx_output_steering_invalid_level" && f.auto_fixable)
+                .count(),
+            2
+        );
+        assert_eq!(
+            dry_report
+                .doctor_findings
+                .iter()
+                .filter(|f| f.code == "ctx_fold_orphaned_state" && f.auto_fixable)
+                .count(),
+            1
+        );
+        assert_eq!(dry_report.auto_applied_count, 0);
+
+        // 2. Apply mode resets invalid verbosity_level rows to 2 and prunes corrupt fold_sessions row.
+        let mut apply_report = make_report(false);
+        let apply_opts = ReconcileOptions {
+            dry_run: false,
+            fix_doctor_issues: true,
+            ..ReconcileOptions::default()
+        };
+        reconcile_ctx_v13_doctor(&store, &apply_opts, &mut apply_report).unwrap();
+        assert_eq!(apply_report.auto_applied_count, 3);
+
+        let cfg_store = kite_ctx::economy_config::EconomyConfigStore::new(store.clone());
+        assert_eq!(cfg_store.resolve(None, None).unwrap().verbosity_level, 2);
+        assert_eq!(
+            cfg_store
+                .resolve(Some("repo-alpha"), None)
+                .unwrap()
+                .verbosity_level,
+            2
+        );
+        assert_eq!(
+            cfg_store
+                .resolve(Some("repo-valid"), None)
+                .unwrap()
+                .verbosity_level,
+            3
+        );
+
+        let remaining_sessions: Vec<String> = store
+            .with_conn(|conn| {
+                let mut stmt =
+                    conn.prepare("SELECT session_id FROM fold_sessions ORDER BY session_id ASC")?;
+                let mut rows = stmt.query([])?;
+                let mut out = Vec::new();
+                while let Some(r) = rows.next()? {
+                    out.push(r.get::<_, String>(0)?);
+                }
+                Ok(out)
+            })
+            .unwrap();
+        assert_eq!(remaining_sessions, vec!["sess-valid".to_string()]);
+
+        // 3. Re-running doctor after apply yields zero findings.
+        let mut post_report = make_report(true);
+        reconcile_ctx_v13_doctor(&store, &dry_opts, &mut post_report).unwrap();
+        assert!(post_report.doctor_findings.is_empty());
+
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }

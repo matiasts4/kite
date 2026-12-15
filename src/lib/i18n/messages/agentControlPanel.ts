@@ -116,6 +116,8 @@ export const agentControlPanelMessages = defineMessages({
     evolutionGoalPlaceholder:
       'What should this agent refine and verify? (e.g. Polish thread composer & tests)',
     evolutionPassesLabel: 'Refinement passes',
+    evolutionWorkspaceLabel: 'Target project',
+    evolutionWorkspaceSelectAria: 'Select target project',
     evolutionPassCount: '{count}x',
     evolutionLaunchCycleBtn: 'Launch cycle',
     evolutionLaunchingCycleBtn: 'Launching…',
@@ -557,6 +559,8 @@ export const agentControlPanelMessages = defineMessages({
     evolutionGoalPlaceholder:
       '¿Qué debe refinar y verificar este agente? (ej. Pulir compositor de hilos y pruebas)',
     evolutionPassesLabel: 'Pasadas de refinamiento',
+    evolutionWorkspaceLabel: 'Proyecto objetivo',
+    evolutionWorkspaceSelectAria: 'Seleccionar proyecto objetivo',
     evolutionPassCount: '{count}x',
     evolutionLaunchCycleBtn: 'Lanzar ciclo',
     evolutionLaunchingCycleBtn: 'Lanzando…',

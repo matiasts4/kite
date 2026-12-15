@@ -635,6 +635,27 @@ export async function run(ctx) {
   const xhighRadio = effortSection.getByRole('radio', { name: 'Very High' });
   await assertVisibleAndClickableRect(xhighRadio, 'Gemini 4 Neon Very High thinking tier');
   await xhighRadio.click();
+  await page.waitForTimeout(140);
+
+  // Verify real pointer-drag scrubbing on the rounded thinking rail (Very High -> Low -> Very High).
+  const effortRail = effortSection.locator('.kite-thinking-rail');
+  const railBox = await assertVisibleAndClickableRect(effortRail, 'Gemini 4 Neon rounded thinking rail');
+  const railCenterY = railBox.y + railBox.height / 2;
+  await page.mouse.move(railBox.x + railBox.width - 18, railCenterY);
+  await page.mouse.down();
+  await page.mouse.move(railBox.x + 18, railCenterY, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(140);
+  const draggedLowText = await effortSection.innerText();
+  if (!draggedLowText.includes('Quick responses with focused reasoning')) {
+    throw new Error(`Expected dragging thinking rail left to select Low, got: ${draggedLowText}`);
+  }
+  await page.mouse.move(railBox.x + 18, railCenterY);
+  await page.mouse.down();
+  await page.mouse.move(railBox.x + railBox.width - 18, railCenterY, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(140);
+
   const hoverRow = modelDialog.locator('[role="option"]', { hasText: 'Gemini 4 Carbon' }).first();
   if (await hoverRow.isVisible().catch(() => false)) {
     await hoverRow.hover();

@@ -18,9 +18,111 @@ fn strip_thread_prefix(raw: &str) -> String {
         .to_string()
 }
 
+/// Parses a canonical cross-host subagent address `remote:<node_id>:thread:<thread_id>`
+/// into `(canonical_address, node_id, thread_id)`.
+pub fn parse_remote_subagent_address(raw: &str) -> Option<(String, String, String)> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("remote:")?;
+    let (node_id, thread_id) = rest.split_once(":thread:")?;
+    let node_id = node_id.trim();
+    let thread_id = thread_id.trim();
+    if node_id.is_empty()
+        || thread_id.is_empty()
+        || node_id.contains(':')
+        || thread_id.contains(':')
+        || node_id.chars().any(|c| c.is_whitespace() || c.is_control())
+        || thread_id
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some((
+        format!("remote:{node_id}:thread:{thread_id}"),
+        node_id.to_string(),
+        thread_id.to_string(),
+    ))
+}
+
+/// Extracts the first `remote:<node_id>:thread:<thread_id>` subagent address from receipt text.
+pub fn extract_remote_subagent_address_from_text(text: &str) -> Option<(String, String, String)> {
+    for marker in [
+        "started remote:",
+        "[subagent_id: remote:",
+        "\"address\":\"remote:",
+        "\"address\": \"remote:",
+        "\"target\":\"remote:",
+        "\"target\": \"remote:",
+    ] {
+        if let Some(pos) = text.find(marker) {
+            let start = pos + marker.len() - "remote:".len();
+            let token: String = text[start..]
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(*c, ']' | '"' | '\'' | '}' | ',' | ')'))
+                .collect();
+            if let Some(parsed) = parse_remote_subagent_address(&token) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts `[host: <node_id>]` metadata tag when present in dispatch receipts.
+pub fn extract_host_tag_from_text(text: &str) -> Option<String> {
+    let pos = text.find("[host:")?;
+    let rest = &text[pos + "[host:".len()..];
+    let end = rest.find(']')?;
+    let host = rest[..end].trim();
+    if host.is_empty() || host.eq_ignore_ascii_case("local") {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+/// True when `text` is an async (`wait=false`) remote subagent submission receipt rather than
+/// a settled final reply. Recognizes both the canonical `started remote:<node>:thread:<tid>`
+/// prefix and legacy tag-only `[subagent_id: remote:...] [host: ...]` launch receipts.
+pub fn is_async_remote_subagent_launch_receipt(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("started remote:") {
+        return true;
+    }
+    if !trimmed.contains("[subagent_id: remote:") {
+        return false;
+    }
+    // Tag-only launch receipt has no substantive reply lines outside `[subagent_id: ...] [host: ...]`.
+    trimmed.lines().all(|line| {
+        let mut rest = line.trim();
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix("[subagent_id:") {
+                let Some(end) = after.find(']') else {
+                    return false;
+                };
+                rest = after[end + 1..].trim_start();
+            } else if let Some(after) = rest.strip_prefix("[host:") {
+                let Some(end) = after.find(']') else {
+                    return false;
+                };
+                rest = after[end + 1..].trim_start();
+            } else {
+                return false;
+            }
+        }
+        true
+    })
+}
+
 fn first_target_from_value(container: &Value, keys: &[&str]) -> Option<String> {
     let val = lookup_value(container, keys)?;
     if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if s.starts_with("remote:") {
+            return None;
+        }
         let cleaned = strip_thread_prefix(s);
         if !cleaned.is_empty() {
             return Some(cleaned);
@@ -29,6 +131,9 @@ fn first_target_from_value(container: &Value, keys: &[&str]) -> Option<String> {
     if let Some(arr) = val.as_array() {
         for item in arr {
             if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if s.starts_with("remote:") {
+                    continue;
+                }
                 let cleaned = strip_thread_prefix(s);
                 if !cleaned.is_empty() {
                     return Some(cleaned);
@@ -133,6 +238,11 @@ pub fn extract_subagent_meta(
         &["Workspace", "workspace", "workspaceMode", "workspace_mode"],
     )
     .and_then(|w| normalize_meta_workspace_mode(&w));
+    let mut remote_host = lookup_text(
+        params,
+        &["host", "Host", "remoteHost", "remote_host", "nodeId", "node_id"],
+    )
+    .filter(|h| !h.eq_ignore_ascii_case("local"));
     let mut prompt = lookup_text(
         params,
         &["Prompt", "prompt", "Message", "message", "brief", "Brief", "task", "Task", "instruction"],
@@ -151,6 +261,9 @@ pub fn extract_subagent_meta(
         workspace_mode = workspace_mode.or_else(|| {
             take_cli_flag(&args, &["--workspace"]).and_then(|w| normalize_meta_workspace_mode(&w))
         });
+        remote_host = remote_host.or_else(|| {
+            take_cli_flag(&args, &["--host"]).filter(|h| !h.eq_ignore_ascii_case("local"))
+        });
         if prompt.is_none() {
             prompt = take_cli_flag(&args, &["--task"]).or_else(|| {
                 let pos = collect_cli_positionals(&args);
@@ -159,29 +272,44 @@ pub fn extract_subagent_meta(
         }
     }
 
-    let extracted_thread_target = parsed_out
+    let extracted_remote_target = parsed_out
         .as_ref()
-        .and_then(|o| lookup_text(o, &["target"]))
-        .and_then(|t| t.strip_prefix("thread:").map(str::to_string))
-        .or_else(|| {
-            output.and_then(|raw| {
-                if let Some(pos) = raw.find("[subagent_id: thread:") {
-                    let rest = &raw[pos + "[subagent_id: thread:".len()..];
-                    rest.find(']')
-                        .map(|end| rest[..end].trim().to_string())
-                        .filter(|s| !s.is_empty())
-                } else if let Some(pos) = raw.find("started thread:") {
-                    let rest = &raw[pos + "started thread:".len()..];
-                    let token: String = rest
-                        .chars()
-                        .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '}' && *c != ']')
-                        .collect();
-                    (!token.is_empty()).then_some(token)
-                } else {
-                    None
-                }
+        .and_then(|o| lookup_text(o, &["address", "target"]))
+        .and_then(|t| parse_remote_subagent_address(&t))
+        .or_else(|| output.and_then(extract_remote_subagent_address_from_text));
+    if let Some((_, ref node_id, _)) = extracted_remote_target {
+        remote_host = Some(node_id.clone());
+    } else if remote_host.is_none() {
+        remote_host = output.and_then(extract_host_tag_from_text);
+    }
+
+    let extracted_thread_target = if extracted_remote_target.is_some() {
+        None
+    } else {
+        parsed_out
+            .as_ref()
+            .and_then(|o| lookup_text(o, &["target"]))
+            .and_then(|t| t.strip_prefix("thread:").map(str::to_string))
+            .or_else(|| {
+                output.and_then(|raw| {
+                    if let Some(pos) = raw.find("[subagent_id: thread:") {
+                        let rest = &raw[pos + "[subagent_id: thread:".len()..];
+                        rest.find(']')
+                            .map(|end| rest[..end].trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    } else if let Some(pos) = raw.find("started thread:") {
+                        let rest = &raw[pos + "started thread:".len()..];
+                        let token: String = rest
+                            .chars()
+                            .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '}' && *c != ']')
+                            .collect();
+                        (!token.is_empty()).then_some(token)
+                    } else {
+                        None
+                    }
+                })
             })
-        });
+    };
 
     let param_child_thread_id = first_target_from_value(
         params,
@@ -203,28 +331,39 @@ pub fn extract_subagent_meta(
             .filter(|s| !s.is_empty())
     });
 
-    let out_sub_id = parsed_out
-        .as_ref()
-        .and_then(|o| {
-            lookup_text(
-                o,
-                &[
-                    "conversationId",
-                    "conversation_id",
-                    "subagentId",
-                    "subagent_id",
-                    "childThreadId",
-                    "child_thread_id",
-                    "threadId",
-                    "thread_id",
-                    "session_id",
-                    "sessionId",
-                ],
-            )
-            .map(|s| strip_thread_prefix(&s))
-            .filter(|s| !s.is_empty())
-        })
-        .or_else(|| extracted_thread_target.clone());
+    let is_multi_subagent_batch = count_distinct_started_threads(output) >= 2;
+
+    let out_sub_id = if !is_multi_subagent_batch {
+        extracted_remote_target
+            .as_ref()
+            .map(|(addr, _, _)| addr.clone())
+    } else {
+        None
+    }
+    .or_else(|| {
+        parsed_out
+            .as_ref()
+            .and_then(|o| {
+                lookup_text(
+                    o,
+                    &[
+                        "conversationId",
+                        "conversation_id",
+                        "subagentId",
+                        "subagent_id",
+                        "childThreadId",
+                        "child_thread_id",
+                        "threadId",
+                        "thread_id",
+                        "session_id",
+                        "sessionId",
+                    ],
+                )
+                .map(|s| strip_thread_prefix(&s))
+                .filter(|s| !s.is_empty())
+            })
+            .or_else(|| extracted_thread_target.clone())
+    });
     let param_sub_id = lookup_text(
         params,
         &[
@@ -258,9 +397,7 @@ pub fn extract_subagent_meta(
             }
         });
 
-    let is_multi_subagent_batch = count_distinct_started_threads(output) >= 2;
-
-    let child_thread_id = if is_multi_subagent_batch {
+    let child_thread_id = if is_multi_subagent_batch || extracted_remote_target.is_some() {
         None
     } else {
         parsed_out
@@ -344,6 +481,7 @@ pub fn extract_subagent_meta(
             .filter(|s| !s.is_empty())
     });
     let mut status = normalize_subagent_status(raw_status, action.as_deref());
+    let is_async_remote_launch = output.is_some_and(is_async_remote_subagent_launch_receipt);
     if is_wait_timeout {
         if status == "failed" || status == "completed" {
             status = "running".to_string();
@@ -352,6 +490,8 @@ pub fn extract_subagent_meta(
         && response_indicates_failure(raw_status, Some(params), parsed_out.as_ref(), output)
     {
         status = "failed".to_string();
+    } else if is_async_remote_launch && status == "completed" {
+        status = "running".to_string();
     }
     if status == "failed" && latest_activity.is_none() {
         latest_activity = parsed_out
@@ -372,6 +512,7 @@ pub fn extract_subagent_meta(
         status,
         transcript_uri,
         child_thread_id,
+        remote_host,
         latest_activity,
         step_count,
     })
@@ -656,6 +797,9 @@ pub fn merge_subagent_meta(existing: Option<&SubagentMeta>, mut incoming: Subage
         }
         if incoming.child_thread_id.is_none() {
             incoming.child_thread_id = prev.child_thread_id.clone();
+        }
+        if incoming.remote_host.is_none() {
+            incoming.remote_host = prev.remote_host.clone();
         }
         if incoming.latest_activity.is_none() {
             incoming.latest_activity = prev.latest_activity.clone();

@@ -317,6 +317,10 @@ export function normalizeContextMirrorStatus(
       typeof raw.pendingRemoteProposalsCount === 'number'
         ? raw.pendingRemoteProposalsCount
         : (prev?.pendingRemoteProposalsCount ?? 0),
+    syncedAgentCount:
+      typeof raw.syncedAgentCount === 'number'
+        ? raw.syncedAgentCount
+        : (prev?.syncedAgentCount ?? 0),
     skippedNoOp: typeof raw.skippedNoOp === 'boolean' ? raw.skippedNoOp : false,
     drainedProposalsCount:
       typeof raw.drainedProposalsCount === 'number'

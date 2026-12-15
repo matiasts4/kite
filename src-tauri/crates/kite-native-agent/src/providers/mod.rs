@@ -2,8 +2,12 @@ pub mod anthropic;
 pub mod gemini;
 pub mod openai_compat;
 
-use super::types::{DirectEligibility, GatewayKind, NativeStreamChunk, NativeTurnRequest};
+use super::types::{
+    DirectEligibility, GatewayKind, NativeMessage, NativeRole, NativeSteeringOptions,
+    NativeStreamChunk, NativeTurnRequest,
+};
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Executes one streaming Fast Lane turn against an eligible official HTTPS/SSE
 /// provider adapter, normalizing output into `NativeStreamChunk` callbacks.
@@ -27,6 +31,191 @@ pub async fn execute_turn(
         }
         other => Err(format!("Unsupported Fast Lane provider '{}'", other)),
     }
+}
+
+pub(crate) fn is_tool_error_content(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    trimmed.starts_with("Error:")
+        || trimmed.starts_with("error:")
+        || trimmed.starts_with("[error")
+        || trimmed.starts_with("[ERROR")
+}
+
+pub(crate) fn build_structural_messages(
+    messages: &[NativeMessage],
+) -> Vec<kite_ctx::StructuralMessage> {
+    let mut out: Vec<kite_ctx::StructuralMessage> = Vec::new();
+    for msg in messages {
+        match msg.role {
+            NativeRole::System => {}
+            NativeRole::User => {
+                out.push(kite_ctx::StructuralMessage {
+                    role: "user".to_string(),
+                    text: Some(msg.content.clone()),
+                    blocks: vec![kite_ctx::StructuralBlock::Text],
+                });
+            }
+            NativeRole::Assistant => {
+                out.push(kite_ctx::StructuralMessage {
+                    role: "assistant".to_string(),
+                    text: (!msg.content.is_empty()).then(|| msg.content.clone()),
+                    blocks: Vec::new(),
+                });
+            }
+            NativeRole::Tool => {
+                let block = kite_ctx::StructuralBlock::ToolResult {
+                    is_error: is_tool_error_content(&msg.content),
+                };
+                if let Some(last) = out.last_mut() {
+                    if last.role == "user" && last.text.is_none() {
+                        last.blocks.push(block);
+                        continue;
+                    }
+                }
+                out.push(kite_ctx::StructuralMessage {
+                    role: "user".to_string(),
+                    text: None,
+                    blocks: vec![block],
+                });
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn resolve_system_and_effort(
+    req: &NativeTurnRequest,
+    base_system: &str,
+) -> (String, Option<String>) {
+    if !req.steering.enabled {
+        return (base_system.to_string(), req.steering.effort.clone());
+    }
+
+    let structural = build_structural_messages(&req.messages);
+    let cfg = kite_ctx::OutputSteeringConfig {
+        enabled: true,
+        verbosity_level: req.steering.verbosity_level,
+        effort_routing: req.steering.effort_routing,
+        effort_floor: "low".to_string(),
+    };
+    let decision = kite_ctx::decide_output_steering(&structural, &cfg);
+
+    let effective_system = if decision.verbosity_level > 0 {
+        if let Some(block) = kite_ctx::render_steering_block(
+            decision.verbosity_level,
+            kite_ctx::DEFAULT_STEERING_SENTINEL,
+        ) {
+            kite_ctx::apply_steering_to_prompt(
+                base_system,
+                &block,
+                kite_ctx::DEFAULT_STEERING_SENTINEL,
+            )
+            .0
+        } else {
+            base_system.to_string()
+        }
+    } else {
+        base_system.to_string()
+    };
+
+    let effective_effort = if decision.lower_effort {
+        kite_ctx::clamp_effort_to_floor(req.steering.effort.as_deref(), decision.effort_floor)
+            .map(str::to_string)
+            .or_else(|| req.steering.effort.clone())
+    } else {
+        req.steering.effort.clone()
+    };
+
+    (effective_system, effective_effort)
+}
+
+pub(crate) fn dropped_reasoning_indices(
+    messages: &[NativeMessage],
+    steering: &NativeSteeringOptions,
+) -> HashSet<usize> {
+    if !steering.reasoning_drop || steering.strict_echo || messages.is_empty() {
+        return HashSet::new();
+    }
+
+    let mut views = Vec::with_capacity(messages.len() * 2);
+    for (idx, msg) in messages.iter().enumerate() {
+        match msg.role {
+            NativeRole::System => {}
+            NativeRole::User => {
+                views.push(kite_ctx::ReasoningMessageView {
+                    id: format!("u_{idx}"),
+                    role: "user".to_string(),
+                    is_reasoning: false,
+                    is_tool_call: false,
+                    is_tool_result: false,
+                    tool_call_id: None,
+                    text_len: msg.content.chars().count(),
+                });
+            }
+            NativeRole::Assistant => {
+                if let Some(ref reasoning) = msg.reasoning {
+                    if !reasoning.is_empty() {
+                        views.push(kite_ctx::ReasoningMessageView {
+                            id: format!("r_{idx}"),
+                            role: "assistant".to_string(),
+                            is_reasoning: true,
+                            is_tool_call: false,
+                            is_tool_result: false,
+                            tool_call_id: None,
+                            text_len: reasoning.chars().count(),
+                        });
+                    }
+                }
+                if !msg.content.is_empty() || msg.tool_calls.is_empty() {
+                    views.push(kite_ctx::ReasoningMessageView {
+                        id: format!("a_{idx}"),
+                        role: "assistant".to_string(),
+                        is_reasoning: false,
+                        is_tool_call: false,
+                        is_tool_result: false,
+                        tool_call_id: None,
+                        text_len: msg.content.chars().count(),
+                    });
+                }
+                for (tc_idx, tc) in msg.tool_calls.iter().enumerate() {
+                    views.push(kite_ctx::ReasoningMessageView {
+                        id: format!("tc_{idx}_{tc_idx}"),
+                        role: "assistant".to_string(),
+                        is_reasoning: false,
+                        is_tool_call: true,
+                        is_tool_result: false,
+                        tool_call_id: Some(tc.id.clone()),
+                        text_len: tc.arguments.chars().count(),
+                    });
+                }
+            }
+            NativeRole::Tool => {
+                views.push(kite_ctx::ReasoningMessageView {
+                    id: format!("tr_{idx}"),
+                    role: "tool".to_string(),
+                    is_reasoning: false,
+                    is_tool_call: false,
+                    is_tool_result: true,
+                    tool_call_id: msg.tool_call_id.clone(),
+                    text_len: msg.content.chars().count(),
+                });
+            }
+        }
+    }
+
+    let cfg = kite_ctx::ReasoningDropConfig {
+        enabled: true,
+        strict_echo: steering.strict_echo,
+        ..kite_ctx::ReasoningDropConfig::default()
+    };
+    let drops = kite_ctx::plan_closed_round_reasoning_drops(&views, &cfg);
+    let mut indices = HashSet::new();
+    for idx in 0..messages.len() {
+        if drops.contains(&format!("r_{idx}")) {
+            indices.insert(idx);
+        }
+    }
+    indices
 }
 
 /// Drains complete leading UTF-8 codepoints from `pending`, retaining any
@@ -303,9 +492,11 @@ mod tests {
                         content: "hi".to_string(),
                         tool_call_id: None,
                         tool_calls: vec![],
+                        reasoning: None,
                     }],
                     tools: vec![],
                     max_tokens: None,
+                    steering: Default::default(),
                 };
                 let mut chunks = Vec::new();
                 execute_turn(&req, &mut |c| chunks.push(c)).await.unwrap();
@@ -346,9 +537,11 @@ mod tests {
                     content: "hi".to_string(),
                     tool_call_id: None,
                     tool_calls: vec![],
+                    reasoning: None,
                 }],
                 tools: vec![],
                 max_tokens: None,
+                steering: Default::default(),
             };
             let mut chunks = Vec::new();
             let res = execute_turn(&req, &mut |c| chunks.push(c)).await;

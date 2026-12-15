@@ -75,6 +75,32 @@ pub struct NativeMessage {
     pub content: String,
     pub tool_call_id: Option<String>,
     pub tool_calls: Vec<NativeToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+}
+
+/// Optional output-steering, effort-clamping, and reasoning-drop knobs for a native turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeSteeringOptions {
+    pub enabled: bool,
+    pub verbosity_level: u8,
+    pub effort_routing: bool,
+    pub effort: Option<String>,
+    pub reasoning_drop: bool,
+    pub strict_echo: bool,
+}
+
+impl Default for NativeSteeringOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            verbosity_level: 2,
+            effort_routing: true,
+            effort: None,
+            reasoning_drop: true,
+            strict_echo: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,6 +139,14 @@ pub struct NativeTurnRequest {
     pub messages: Vec<NativeMessage>,
     pub tools: Vec<NativeToolDef>,
     pub max_tokens: Option<u32>,
+    pub steering: NativeSteeringOptions,
+}
+
+impl NativeTurnRequest {
+    pub fn with_steering(mut self, steering: NativeSteeringOptions) -> Self {
+        self.steering = steering;
+        self
+    }
 }
 
 /// Shared connection-pooled reqwest client for all Fast Lane HTTPS/SSE turns.

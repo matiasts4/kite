@@ -2405,11 +2405,14 @@ async fn handle_context_mirror_rpc(
                     RpcError::invalid_params(format!("Invalid context mirror payload: {e}"))
                 })?;
             if payload.schema_version
-                != crate::remote::context_mirror::CONTEXT_MIRROR_SCHEMA_VERSION
+                < crate::remote::context_mirror::CONTEXT_MIRROR_MIN_SCHEMA_VERSION
+                || payload.schema_version
+                    > crate::remote::context_mirror::CONTEXT_MIRROR_SCHEMA_VERSION
             {
                 return Err(RpcError::invalid_params(format!(
-                    "Unsupported context mirror schemaVersion '{}'. Expected {}.",
+                    "Unsupported context mirror schemaVersion '{}'. Expected {}..={}.",
                     payload.schema_version,
+                    crate::remote::context_mirror::CONTEXT_MIRROR_MIN_SCHEMA_VERSION,
                     crate::remote::context_mirror::CONTEXT_MIRROR_SCHEMA_VERSION
                 )));
             }

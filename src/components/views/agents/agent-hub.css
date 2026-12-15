@@ -1957,8 +1957,9 @@
 .agent-proposal-modal {
   display: flex;
   flex-direction: column;
-  width: min(820px, 100%);
-  max-height: min(86vh, 780px);
+  width: var(--modal-width-wide, min(960px, calc(100vw - 48px)));
+  max-width: var(--modal-max-width, min(1140px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
   border-radius: var(--dialog-radius);
   border: 1px solid var(--glass-border, var(--block-stroke));
   background: var(--glass-modal-bg, var(--pane));

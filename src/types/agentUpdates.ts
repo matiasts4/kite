@@ -33,3 +33,10 @@ export interface ToolJobProgress {
   startedAtUnixMs: number;
   finishedAtUnixMs?: number | null;
 }
+
+export interface AgentUpdatePreferences {
+  /** Automatically install available updates for tracked CLIs in the background. */
+  autoUpdate: boolean;
+  /** Canonical engine IDs explicitly disabled from update detection in Accounts & Providers. */
+  disabledEngines: string[];
+}

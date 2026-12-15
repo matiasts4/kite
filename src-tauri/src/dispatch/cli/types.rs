@@ -231,6 +231,11 @@ pub enum AgentCommand {
     ThreadUnwatch {
         target: String,
     },
+    ThreadWorkspaces,
+    ThreadSetWorkspace {
+        thread_id: Option<String>,
+        workspace_id: String,
+    },
     MemoryRead {
         target: String,
         agent_id: Option<String>,

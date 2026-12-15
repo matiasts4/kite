@@ -53,6 +53,8 @@ import {
   type ThreadContentSearchMatch,
 } from '../../lib/ipc/chat';
 import { readCachedSavedGrid } from '../views/chat/hooks/useChatGridPersistence';
+import { addWorkspaceByPath } from '../../lib/ipc/core';
+import { unregisteredWorkingDirectoryOf } from '../../lib/workspacePathLabel';
 import {
   PlusIcon,
   PinIcon,
@@ -1230,6 +1232,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     if (!openMenu) return;
 
     const isPinned = thread.isPinned ?? thread.pinned ?? false;
+    const unregisteredDir = unregisteredWorkingDirectoryOf(thread);
 
     const sections: MenuItem[][] = [
       [
@@ -1258,6 +1261,26 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           },
         },
       ],
+      ...(unregisteredDir
+        ? [
+            [
+              {
+                id: 'add-folder-as-project',
+                title: t('addFolderAsProject', { name: unregisteredDir.name }),
+                detail: unregisteredDir.path,
+                icon: <FolderPlus size={12} />,
+                action: () => {
+                  void addWorkspaceByPath(unregisteredDir.path).then((created) => {
+                    if (created) {
+                      window.dispatchEvent(new CustomEvent('kite:workspaces-changed'));
+                      window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+                    }
+                  });
+                },
+              },
+            ],
+          ]
+        : []),
       [
         {
           id: 'rename',
@@ -1390,8 +1413,12 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           : thread.hasContent === false
             ? t('statusDraft')
             : '');
-    const workspaceMetaLabel =
-      !nested && thread.workspaceId ? workspaceNameById.get(thread.workspaceId) : undefined;
+    const unregisteredDir = !nested ? unregisteredWorkingDirectoryOf(thread) : null;
+    const workspaceMetaLabel = !nested
+      ? thread.workspaceId
+        ? workspaceNameById.get(thread.workspaceId)
+        : unregisteredDir?.name
+      : undefined;
     const engineLabel = thread.provider
       ? engineDisplayNames[thread.provider] || thread.provider
       : '';
@@ -1494,7 +1521,13 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             }
           }}
           onContextMenu={(e) => handleOpenThreadMenu(thread, e)}
-          title={folderName ? `${thread.title} · ${folderName}` : thread.title}
+          title={
+            folderName
+              ? `${thread.title} · ${folderName}`
+              : unregisteredDir
+                ? `${thread.title} · ${unregisteredDir.path}`
+                : thread.title
+          }
         >
           <span className="chat-thread-row__lead" aria-hidden="true">
             {effectiveStatus === 'running' ? (
@@ -1534,7 +1567,16 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                   </span>
                 ) : null}
                 {workspaceMetaLabel ? (
-                  <span className="chat-thread-row__workspace-tag">{workspaceMetaLabel}</span>
+                  <span
+                    className="chat-thread-row__workspace-tag"
+                    title={
+                      unregisteredDir
+                        ? t('unregisteredFolderTooltip', { path: unregisteredDir.path })
+                        : undefined
+                    }
+                  >
+                    {workspaceMetaLabel}
+                  </span>
                 ) : null}
                 {engineLabel ? (
                   <span className="chat-thread-row__engine">{engineLabel}</span>

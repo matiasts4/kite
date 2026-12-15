@@ -1573,7 +1573,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
             <AgentAvatar
               id={selectedAgent.id}
               choice={selectedAgent.avatar}
-              size={28}
+              size={32}
               state={currentRunningCount > 0 ? 'running' : 'idle'}
             />
 
@@ -1810,6 +1810,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
               profile={profile}
               mind={mind}
               workspaces={workspaces}
+              activeWorkspaceId={effectiveAgentWorkspaceId}
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}
               needsYouCount={needsYouCount}

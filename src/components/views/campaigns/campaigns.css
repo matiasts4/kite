@@ -489,8 +489,9 @@
 }
 
 .campaigns-modal {
-  width: min(680px, 100%);
-  max-height: min(calc(100vh - 72px), 760px);
+  width: var(--modal-width-standard, min(760px, calc(100vw - 48px)));
+  max-width: var(--modal-max-width, min(1140px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
   overflow-y: auto;
   border-radius: var(--dialog-radius, 14px);
   background: var(--glass-overlay-bg, var(--menu-plate));
@@ -507,6 +508,15 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.campaigns-advanced-body .campaigns-modal__header {
+  align-items: flex-end;
+}
+
+.campaigns-advanced-body .campaigns-modal__header .campaigns-action-btn,
+.campaigns-modal .campaigns-hero-card__actions .campaigns-action-btn {
+  height: var(--vl-control-md, 32px);
 }
 
 .campaigns-modal > .campaigns-modal__header {

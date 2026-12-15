@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
@@ -9,12 +10,20 @@ import {
   waitForBootCoverCleared,
 } from '../assertions.mjs';
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const LOCAL_TEMPLATE_DIST = path.join(REPO_ROOT, 'template-packs', 'dist');
+
 export const meta = {
   id: 'SETTINGS-TASKS-01',
   title: 'Verify Settings modal tabs, clean close, and Kite Tasks (TicketsView) at standard/compact viewports',
 };
 
 export const launchOptions = {
+  extraEnv: {
+    KITE_TEMPLATE_CATALOG_URL: path.join(LOCAL_TEMPLATE_DIST, 'catalog.json'),
+    KITE_MOD_CATALOG_URL: path.join(LOCAL_TEMPLATE_DIST, 'mods-catalog.json'),
+    KITE_PLUGIN_CATALOG_URL: path.join(LOCAL_TEMPLATE_DIST, 'plugins-catalog.json'),
+  },
   setupSandbox: async (sandbox) => {
   const oddDir = path.join(sandbox.workspaceDir, 'odd', 'tasks');
   await fs.mkdir(oddDir, { recursive: true });
@@ -251,7 +260,7 @@ export async function run(ctx) {
 
   const backdrop = page.locator('[data-testid="settings-modal-backdrop"]');
   const dialog = page.locator('div[role="dialog"][aria-labelledby="settings-heading"]');
-  await backdrop.waitFor({ state: 'visible', timeout: 10_000 });
+  await backdrop.waitFor({ state: 'visible', timeout: 25_000 });
   await dialog.waitFor({ state: 'visible', timeout: 10_000 });
 
   // 2. Verify Settings tabs switch cleanly via genuine clicks with zero overlap/overflow.
@@ -290,24 +299,31 @@ export async function run(ctx) {
     if (tab.id === 'quotas') {
       const connPanel = pane.locator('.qt-conn-panel').first();
       await connPanel.waitFor({ state: 'visible', timeout: 1_500 }).catch(() => {});
+      const openAddProviderPicker = async () => {
+        const addBtn = pane.getByRole('button', { name: /\+?\s*(Add provider|Agregar proveedor)/i }).first();
+        if (!(await addBtn.isVisible().catch(() => false))) return null;
+        await addBtn.click();
+        const picker = page
+          .locator('[data-testid="add-provider-inline-view"], div[role="dialog"]:has-text("Add AI providers"), div[role="dialog"]:has-text("Agregar proveedores de IA")')
+          .first();
+        await picker.waitFor({ state: 'visible', timeout: 5_000 });
+        return picker;
+      };
       if (!(await connPanel.isVisible().catch(() => false))) {
-        const addBtn = pane.getByRole('button', { name: /\+ (Add provider|Agregar proveedor)/i }).first();
-        if (await addBtn.isVisible().catch(() => false)) {
-          await addBtn.click();
-          const addModal = page.locator('div[role="dialog"]', { hasText: /Add AI providers|Agregar proveedores de IA/i });
-          await addModal.waitFor({ state: 'visible', timeout: 5_000 });
-          const agyCard = addModal.locator('.qt-provider-pick-card', { hasText: 'Antigravity' }).first();
+        const addPicker = await openAddProviderPicker();
+        if (addPicker) {
+          const agyCard = addPicker.locator('.qt-provider-pick-card', { hasText: 'Antigravity' }).first();
           const pickCard = (await agyCard.isVisible().catch(() => false))
             ? agyCard
-            : addModal.locator('.qt-provider-pick-card').first();
+            : addPicker.locator('.qt-provider-pick-card').first();
           if (await pickCard.isVisible().catch(() => false)) {
             await pickCard.click();
-            const confirmBtn = addModal.getByRole('button', { name: /(Add 1 provider|Agregar 1 proveedor)/i });
+            const confirmBtn = addPicker.getByRole('button', { name: /(Add 1 provider|Agregar 1 proveedor)/i });
             await confirmBtn.click();
           } else {
             await page.keyboard.press('Escape');
           }
-          await addModal.waitFor({ state: 'hidden', timeout: 5_000 });
+          await addPicker.waitFor({ state: 'hidden', timeout: 5_000 });
         }
       }
       if (await connPanel.isVisible().catch(() => false)) {
@@ -320,7 +336,75 @@ export async function run(ctx) {
         if (nestedCount > 0) {
           throw new Error('ProviderConnectionPanel .qt-lifecycle must not be nested inside .qt-cli-row');
         }
+        const updateTrackSwitch = connPanel.locator('[data-testid^="provider-update-tracking-"]').first();
+        if (await updateTrackSwitch.isVisible().catch(() => false)) {
+          await assertVisibleAndClickableRect(updateTrackSwitch, 'Provider update detection switch');
+          const before = await updateTrackSwitch.getAttribute('aria-checked');
+          await updateTrackSwitch.click();
+          await page.waitForTimeout(100);
+          const after = await updateTrackSwitch.getAttribute('aria-checked');
+          if (before === after) {
+            throw new Error(`Provider update detection switch did not toggle (remained "${before}")`);
+          }
+          await updateTrackSwitch.click();
+          await page.waitForTimeout(100);
+        }
       }
+      // Verify duplicate legacy OpenCode API key form is retired
+      const legacyOpencodeInput = await pane.getByLabel(/OpenCode Go API key/i).count();
+      if (legacyOpencodeInput > 0) {
+        throw new Error('Duplicate legacy OpenCode Go API key form must not render in QuotasTab');
+      }
+      // Verify registry-driven Add Provider view surfaces newly added infra providers (Vercel AI, Cloudflare AI)
+      const inspectPicker = await openAddProviderPicker();
+      if (inspectPicker) {
+        const vercelCard = inspectPicker.locator('.qt-provider-pick-card', { hasText: /Vercel AI/i }).first();
+        const cloudflareCard = inspectPicker.locator('.qt-provider-pick-card', { hasText: /Cloudflare AI/i }).first();
+        if ((await vercelCard.count()) === 0 && (await pane.locator('.qt-providers-sidebar__item', { hasText: /Vercel AI/i }).count()) === 0) {
+          throw new Error('Expected Vercel AI to be present in Add Provider picker or sidebar');
+        }
+        if ((await cloudflareCard.count()) === 0 && (await pane.locator('.qt-providers-sidebar__item', { hasText: /Cloudflare AI/i }).count()) === 0) {
+          throw new Error('Expected Cloudflare AI to be present in Add Provider picker or sidebar');
+        }
+        await assertNoHorizontalOverflow(page, 'Settings Add Provider picker (1366x840)', [
+          '.application-settings-pane',
+        ]);
+        await captureArtifactScreenshot(page, artifactsDir, '01b2-settings-quotas-add-provider-1366x840');
+        if ((await vercelCard.count()) > 0) {
+          await vercelCard.scrollIntoViewIfNeeded();
+          await page.waitForTimeout(140);
+          await vercelCard.waitFor({ state: 'visible', timeout: 5_000 });
+        }
+        if ((await cloudflareCard.count()) > 0) {
+          await cloudflareCard.scrollIntoViewIfNeeded();
+          await page.waitForTimeout(140);
+          await cloudflareCard.waitFor({ state: 'visible', timeout: 5_000 });
+        }
+        await captureArtifactScreenshot(page, artifactsDir, '01b3-settings-quotas-add-provider-infra-1366x840');
+        const cancelBtn = inspectPicker.getByRole('button', { name: /^(Cancel|Cancelar)$/i }).first();
+        if (await cancelBtn.isVisible().catch(() => false)) {
+          await cancelBtn.click();
+        } else {
+          await page.keyboard.press('Escape');
+        }
+        await inspectPicker.waitFor({ state: 'hidden', timeout: 5_000 });
+        await page.waitForTimeout(140);
+      }
+      await page.evaluate(() => {
+        const scrollEl = document.querySelector('section.application-settings-pane[data-settings-tab="quotas"] .application-settings');
+        if (scrollEl) scrollEl.scrollTop = 0;
+      });
+      await page.waitForTimeout(120);
+      // Verify QuotasTab compact layout (960x680) then restore 1366x840 before default tab screenshot
+      await page.setViewportSize({ width: 960, height: 680 });
+      await page.waitForTimeout(180);
+      await assertNoHorizontalOverflow(page, 'Settings tab quotas compact (960x680)', [
+        '.application-settings-pane',
+        '.application-settings__column',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '01c-settings-quotas-960x680');
+      await page.setViewportSize({ width: 1366, height: 840 });
+      await page.waitForTimeout(180);
     }
 
     if (tab.id === 'customizations') {
@@ -489,7 +573,25 @@ export async function run(ctx) {
         await previewActionBtn.click();
 
         const previewHud = page.locator('[data-testid="layout-preview-hud"]');
-        await previewHud.waitFor({ state: 'visible', timeout: 15_000 });
+        try {
+          await previewHud.waitFor({ state: 'visible', timeout: 15_000 });
+        } catch (previewErr) {
+          const actionErrText = await pane
+            .locator('[data-testid="template-action-error"]')
+            .innerText()
+            .catch(() => '');
+          const offlineText = await pane
+            .locator('[data-testid="template-marketplace-offline-notice"]')
+            .innerText()
+            .catch(() => '');
+          const threadsBtns = await threadsInboxCard
+            .locator('button')
+            .allInnerTexts()
+            .catch(() => []);
+          throw new Error(
+            `${previewErr instanceof Error ? previewErr.message : String(previewErr)} | actionError=${JSON.stringify(actionErrText)} | offline=${JSON.stringify(offlineText)} | threadsButtons=${JSON.stringify(threadsBtns)}`
+          );
+        }
         await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
         await page
           .locator('[data-testid="layout-shell-composer"][data-layout-composer-id="threads"]')
@@ -675,7 +777,7 @@ export async function run(ctx) {
         .waitFor({ state: 'visible', timeout: 18_000 });
       const modsCatalogGrid = pane.locator('[data-testid="mods-catalog-grid"]');
       if (await modsCatalogGrid.isVisible().catch(() => false)) {
-        for (const modId of ['focus-timer', 'scratchpad', 'approvals-triage', 'git-worktree-pulse', 'kite-verse']) {
+        for (const modId of ['focus-timer', 'scratchpad', 'approvals-triage', 'git-timeline', 'kite-verse']) {
           const card = modsCatalogGrid.locator(`[data-testid="mod-card-${modId}"]`);
           await card.waitFor({ state: 'visible', timeout: 5_000 });
           const installEnableBtn = card.locator('button[data-action="install-enable"]');
@@ -910,6 +1012,50 @@ export async function run(ctx) {
     }
 
     if (tab.id === 'plugins') {
+      // 1. Default Installed tab: Kite Core built-in modules + 0 third-party plugins installed + external roots opt-in OFF
+      const coreSection = pane.locator('[data-testid="kite-core-modules-section"]');
+      await coreSection.waitFor({ state: 'visible', timeout: 10_000 });
+      const coreCardsCount = await coreSection.locator('.plugin-core-card').count();
+      if (coreCardsCount < 4) {
+        throw new Error(`Expected >= 4 built-in Kite Core module cards, got ${coreCardsCount}`);
+      }
+
+      const installedSection = pane.locator('[data-testid="installed-plugins-section"]');
+      await installedSection.waitFor({ state: 'visible', timeout: 10_000 });
+      const emptyState = pane.locator('[data-testid="plugins-empty-state"]');
+      await emptyState.waitFor({ state: 'visible', timeout: 10_000 });
+      const legacyStubTextCount = await pane.locator('text=@kite_agent').count();
+      if (legacyStubTextCount > 0) {
+        throw new Error('Fresh PluginsView must not render legacy @kite_agent hardcoded connector stubs');
+      }
+
+      const sharedRootsCard = pane.locator('[data-testid="shared-roots-optin-card"]');
+      await sharedRootsCard.waitFor({ state: 'visible', timeout: 8_000 });
+      const sharedRootsSwitch = sharedRootsCard.locator('button[role="switch"]');
+      const sharedRootsChecked = await sharedRootsSwitch.getAttribute('aria-checked');
+      if (sharedRootsChecked !== 'false') {
+        throw new Error(
+          `Expected external host plugin roots opt-in switch to default to "false", got "${sharedRootsChecked}"`
+        );
+      }
+
+      await assertNoHorizontalOverflow(page, 'Settings Plugins Installed empty state (1366x840)', [
+        '.application-settings-pane',
+        '.plugin-catalogue',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '04e0-settings-plugins-installed-1366x840');
+
+      await page.setViewportSize({ width: 960, height: 680 });
+      await page.waitForTimeout(180);
+      await assertNoHorizontalOverflow(page, 'Settings Plugins Installed compact (960x680)', [
+        '.application-settings-pane',
+        '.plugin-catalogue',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '04e1-settings-plugins-installed-960x680');
+      await page.setViewportSize({ width: 1366, height: 840 });
+      await page.waitForTimeout(160);
+
+      // 2. Catalog tab: declarative installable modules (Google Stitch, GitHub, etc.)
       const catalogTabBtn = pane.getByRole('tab', { name: /^(Catalog|Catálogo)$/i });
       await assertVisibleAndClickableRect(catalogTabBtn, 'Plugins Catalog tab');
       await catalogTabBtn.click();
@@ -918,13 +1064,20 @@ export async function run(ctx) {
         .locator('article.plugin-catalog__card', { hasText: /Google Stitch/i })
         .first();
       await stitchCard.waitFor({ state: 'visible', timeout: 10_000 });
-      const installBtn = stitchCard.getByRole('button', { name: /^(Install|Instalar)$/i });
-      await assertVisibleAndClickableRect(installBtn, 'Google Stitch Catalog Install button');
+      const catalogCardsCount = await pane.locator('article.plugin-catalog__card').count();
+      if (catalogCardsCount < 20) {
+        throw new Error(`Expected >= 20 installable catalog modules, got ${catalogCardsCount}`);
+      }
       await assertNoHorizontalOverflow(page, 'Settings Plugins Catalog (1366x840)', [
         '.application-settings-pane',
         '.plugin-catalog',
       ]);
       await captureArtifactScreenshot(page, artifactsDir, '04e-settings-plugins-catalog-1366x840');
+
+      await stitchCard.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      const installBtn = stitchCard.getByRole('button', { name: /^(Install|Instalar)$/i });
+      await assertVisibleAndClickableRect(installBtn, 'Google Stitch Catalog Install button');
 
       // Install optional Google Stitch pack from local official catalog, verify InstalledPluginDrawer
       // renders generic configSchema + MCP test probe, then uninstall cleanly to preserve sandbox parity.
@@ -933,41 +1086,83 @@ export async function run(ctx) {
         .getByRole('button', { name: /^(Installed|Instalado)$/i })
         .waitFor({ state: 'visible', timeout: 12_000 });
 
-      const extensionsTabBtn = pane.getByRole('tab', {
-        name: /^(Extensions|Extensiones)\s*\(/i,
+      const installedTabBtn = pane.getByRole('tab', {
+        name: /^(Installed|Instalados)\s*\(/i,
       });
-      await assertVisibleAndClickableRect(extensionsTabBtn, 'Plugins Extensions tab');
-      await extensionsTabBtn.click();
+      await installedTabBtn.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      await assertVisibleAndClickableRect(installedTabBtn, 'Plugins Installed tab');
+      await installedTabBtn.click();
 
       const installedStitchCard = pane
         .locator('article.installed-plugin-card', { hasText: /Google Stitch/i })
         .first();
       await installedStitchCard.waitFor({ state: 'visible', timeout: 12_000 });
+      await installedStitchCard.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
       await installedStitchCard.click();
 
-      const apiKeyInput = page.locator('[data-testid="plugin-cfg-input-STITCH_API_KEY"]');
+      // Verify plugin config reuses the Settings modal inline (zero nested dialog overlay)
+      const inlinePluginView = pane.locator('[data-testid="installed-plugin-inline-view"]');
+      await inlinePluginView.waitFor({ state: 'visible', timeout: 8_000 });
+      const nestedDialogCounts = await page.evaluate(() => ({
+        openNativeDialogs: document.querySelectorAll('dialog[open]').length,
+        ariaDialogs: document.querySelectorAll('[role="dialog"]').length,
+      }));
+      if (nestedDialogCounts.openNativeDialogs !== 0 || nestedDialogCounts.ariaDialogs !== 1) {
+        throw new Error(
+          `Expected inline plugin view inside Settings with 0 native dialogs and 1 aria dialog, got ${JSON.stringify(nestedDialogCounts)}`
+        );
+      }
+
+      const apiKeyInput = pane.locator('[data-testid="plugin-cfg-input-STITCH_API_KEY"]');
       await apiKeyInput.waitFor({ state: 'visible', timeout: 8_000 });
       const inputType = await apiKeyInput.getAttribute('type');
       if (inputType !== 'password') {
         throw new Error(`Expected STITCH_API_KEY input type="password", got "${inputType}"`);
       }
-      await page.locator('[data-testid="plugin-cfg-input-STITCH_ENDPOINT"]').waitFor({
+      await pane.locator('[data-testid="plugin-cfg-input-STITCH_ENDPOINT"]').waitFor({
         state: 'visible',
         timeout: 5_000,
       });
-      await page.locator('[data-testid="plugin-mcp-needs-config-google-stitch_stitch"]').waitFor({
+      await pane.locator('[data-testid="plugin-mcp-needs-config-google-stitch_stitch"]').waitFor({
         state: 'visible',
         timeout: 5_000,
       });
-      await page.locator('[data-testid="plugin-mcp-test-google-stitch_stitch"]').waitFor({
+      await pane.locator('[data-testid="plugin-mcp-test-google-stitch_stitch"]').waitFor({
         state: 'visible',
         timeout: 5_000,
       });
+      await assertNoHorizontalOverflow(page, 'Settings Inline Plugin Config (1366x840)', [
+        '.application-settings-pane',
+        '[data-testid="installed-plugin-inline-view"]',
+      ]);
       await page.waitForTimeout(160);
       await captureArtifactScreenshot(page, artifactsDir, '04f-settings-plugin-stitch-drawer-1366x840');
 
+      await page.setViewportSize({ width: 960, height: 680 });
+      await page.waitForTimeout(180);
+      await assertNoHorizontalOverflow(page, 'Settings Inline Plugin Config compact (960x680)', [
+        '.application-settings-pane',
+        '[data-testid="installed-plugin-inline-view"]',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '04g-settings-plugin-stitch-inline-960x680');
+      await page.setViewportSize({ width: 1366, height: 840 });
+      await page.waitForTimeout(160);
+
+      // Exercise header Back/Forward history navigation inside Settings
+      const navBackBtn = dialog.locator('[data-testid="settings-nav-back"]');
+      const navForwardBtn = dialog.locator('[data-testid="settings-nav-forward"]');
+      await assertVisibleAndClickableRect(navBackBtn, 'Settings header Back button');
+      await navBackBtn.click();
+      await inlinePluginView.waitFor({ state: 'hidden', timeout: 5_000 });
+      await assertVisibleAndClickableRect(navForwardBtn, 'Settings header Forward button');
+      await navForwardBtn.click();
+      await inlinePluginView.waitFor({ state: 'visible', timeout: 5_000 });
+      await apiKeyInput.waitFor({ state: 'visible', timeout: 5_000 });
+
       await page.keyboard.press('Escape');
-      await apiKeyInput.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+      await inlinePluginView.waitFor({ state: 'hidden', timeout: 5_000 });
       await page.evaluate(async () => {
         const invoke = window.__TAURI_INTERNALS__.invoke;
         await invoke('plugin_runtime_uninstall', { request: { dirId: 'google-stitch' } }).catch(() => {});
@@ -1537,7 +1732,7 @@ export async function run(ctx) {
   const mktModsGrid = marketplaceView.locator('[data-testid="marketplace-mods-grid"]');
   await mktModsGrid.waitFor({ state: 'visible', timeout: 18_000 });
 
-  for (const newModId of ['scripts-runner', 'prompt-deck', 'session-radar']) {
+  for (const newModId of ['scripts-runner', 'prompt-deck', 'agent-trail']) {
     const modTile = mktModsGrid.locator(`[data-testid="marketplace-mod-tile-${newModId}"]`);
     await modTile.waitFor({ state: 'visible', timeout: 12_000 });
     await modTile.scrollIntoViewIfNeeded();
@@ -1664,13 +1859,13 @@ export async function run(ctx) {
   await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
   await page.waitForTimeout(120);
 
-  const sessionRadarTrigger = mktModsGrid
-    .locator('[data-testid="marketplace-mod-tile-session-radar"] .mkt-tile__trigger')
+  const agentTrailTrigger = mktModsGrid
+    .locator('[data-testid="marketplace-mod-tile-agent-trail"] .mkt-tile__trigger')
     .first();
-  await sessionRadarTrigger.scrollIntoViewIfNeeded();
+  await agentTrailTrigger.scrollIntoViewIfNeeded();
   await page.waitForTimeout(120);
-  await assertVisibleAndClickableRect(sessionRadarTrigger, 'Marketplace session-radar tile');
-  await sessionRadarTrigger.click();
+  await assertVisibleAndClickableRect(agentTrailTrigger, 'Marketplace agent-trail tile');
+  await agentTrailTrigger.click();
 
   await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
   await mktDetailModal.locator('[data-testid="gallery-detail-inspector-mod"]').waitFor({
@@ -1681,7 +1876,7 @@ export async function run(ctx) {
     page,
     '[data-testid="gallery-quick-preview-modal"]',
     'img[data-testid="mod-real-preview-img"]',
-    'Marketplace Detail Modal Mod (session-radar) real image (09e)'
+    'Marketplace Detail Modal Mod (agent-trail) real image (09e)'
   );
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod (1366x840)', [

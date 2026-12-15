@@ -187,6 +187,7 @@ export interface SubagentMeta {
   status: 'running' | 'completed' | 'failed' | 'cancelled' | string;
   transcriptUri?: string | null;
   childThreadId?: string | null;
+  remoteHost?: string | null;
   swarmMemberName?: string | null;
   latestActivity?: string | null;
   stepCount: number;
@@ -269,6 +270,8 @@ export interface SubagentRun {
   status: string;
   transcriptUri?: string | null;
   childThreadId?: string | null;
+  remoteHost?: string | null;
+  remoteHostName?: string | null;
   swarmMemberName?: string | null;
   latestActivity?: string | null;
   stepCount: number;
@@ -432,6 +435,8 @@ export interface ChatThread {
     durationSeconds?: number;
   };
   workspaceId: string | null;
+  workingDirectory?: string | null;
+  worktreePath?: string | null;
   pinned: boolean;
   parentThreadId?: string | null;
   parentToolCallId?: string | null;
@@ -441,6 +446,8 @@ export interface ChatThread {
   workspaceMode?: 'inherit' | 'share' | 'branch' | string | null;
   swarmId?: string | null;
   swarmMemberName?: string | null;
+  campaignId?: string | null;
+  campaignStage?: string | null;
   subagentRuns?: SubagentRun[];
   activeSubagents?: ActiveSubagentSummary[];
   swarmState?: SwarmState | null;

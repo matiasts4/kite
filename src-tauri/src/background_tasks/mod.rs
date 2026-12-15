@@ -238,16 +238,122 @@ fn normalize_thread_id(raw: &str) -> String {
         .to_string()
 }
 
+pub const SUBAGENT_WATCH_REJECT_MSG: &str =
+    "Subagents are tracked natively via kite_subagent_wait / kite_subagent_read and are not background tasks.";
+
+/// Returns `true` when `target_id` refers to a delegated subagent child thread
+/// (carrying `parentThreadId`, `subagentRole`, `sideChat + startedByAgent`, or referenced
+/// inside any parent's `subagentRuns`) or a cross-host `remote:<node>:thread:<tid>` address.
+pub fn is_subagent_watch_target(target_id: &str) -> bool {
+    let raw = target_id.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    if raw.starts_with("subagent:") || raw.starts_with("remote:") {
+        return true;
+    }
+    let clean = raw.strip_prefix("thread:").unwrap_or(raw).trim();
+    if clean.is_empty() {
+        return false;
+    }
+    let Ok(all) = crate::persist::threads().lock() else {
+        return false;
+    };
+    if let Some(t) = all
+        .iter()
+        .find(|t| t.get("id").and_then(Value::as_str) == Some(clean))
+    {
+        let has_parent = t
+            .get("parentThreadId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_role = t
+            .get("subagentRole")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let is_agent_side = t.get("sideChat").and_then(Value::as_bool) == Some(true)
+            && t.get("startedByAgent").and_then(Value::as_bool) == Some(true);
+        if has_parent || has_role || is_agent_side {
+            return true;
+        }
+    }
+    all.iter().any(|parent| {
+        parent
+            .get("subagentRuns")
+            .and_then(Value::as_array)
+            .is_some_and(|runs| {
+                runs.iter().any(|r| {
+                    r.get("childThreadId").and_then(Value::as_str) == Some(clean)
+                        || r.get("subagentId").and_then(Value::as_str) == Some(clean)
+                })
+            })
+    })
+}
+
+fn collect_known_subagent_thread_ids(extra_runs: Option<&[Value]>) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    if let Some(runs) = extra_runs {
+        for r in runs {
+            for key in ["childThreadId", "subagentId"] {
+                if let Some(id) = r
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.insert(id.to_string());
+                }
+            }
+        }
+    }
+    if let Ok(all) = crate::persist::threads().lock() {
+        for t in all.iter() {
+            if let Some(tid) = t
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let has_parent = t
+                    .get("parentThreadId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                let has_role = t
+                    .get("subagentRole")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                let is_agent_side = t.get("sideChat").and_then(Value::as_bool) == Some(true)
+                    && t.get("startedByAgent").and_then(Value::as_bool) == Some(true);
+                if has_parent || has_role || is_agent_side {
+                    ids.insert(tid.to_string());
+                }
+            }
+            if let Some(runs) = t.get("subagentRuns").and_then(Value::as_array) {
+                for r in runs {
+                    for key in ["childThreadId", "subagentId"] {
+                        if let Some(id) = r
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            ids.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
 fn normalize_target_kind(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "thread" => Ok("thread"),
         "teammate" => Ok("teammate"),
         "process" => Ok("process"),
         "terminal" => Ok("terminal"),
-        "subagent" => Err(
-            "Subagents are tracked natively via kite_subagent_wait / kite_subagent_read and are not background tasks."
-                .to_string(),
-        ),
+        "subagent" => Err(SUBAGENT_WATCH_REJECT_MSG.to_string()),
         other => Err(format!("Unsupported background task target_kind: {other}")),
     }
 }
@@ -595,6 +701,9 @@ pub(crate) fn register_watch_with_presence_at(
     let clean_target = normalize_target_id(kind, target_id);
     if clean_target.is_empty() {
         return Err("target_id is required".to_string());
+    }
+    if kind == "thread" && is_subagent_watch_target(target_id) {
+        return Err(SUBAGENT_WATCH_REJECT_MSG.to_string());
     }
     let clean_wake = normalize_wake_policy(wake_policy);
     let clean_batch = normalize_batch_group(batch_group);
@@ -1002,7 +1111,7 @@ pub fn list_tasks_for_owner_at(
 pub(crate) fn list_tasks_for_owner_with_runs_at(
     db_path: &Path,
     owner_thread_id: &str,
-    _subagent_runs: Option<&[Value]>,
+    subagent_runs: Option<&[Value]>,
 ) -> Value {
     let clean_owner = normalize_thread_id(owner_thread_id);
     if clean_owner.is_empty() {
@@ -1032,11 +1141,22 @@ pub(crate) fn list_tasks_for_owner_with_runs_at(
         }
     }
 
+    let known_subagent_ids = if all_db_rows.iter().any(|r| r.target_kind == "thread") {
+        collect_known_subagent_thread_ids(subagent_runs)
+    } else {
+        HashSet::new()
+    };
+
     let live_reconcile = can_inspect_live_threads();
     let mut stale_thread_updates: Vec<(String, &'static str, Option<String>)> = Vec::new();
     let mut stale_process_ids: Vec<String> = Vec::new();
     let mut visible: Vec<BackgroundTaskRecord> = Vec::new();
     for mut rec in all_db_rows {
+        if rec.target_kind == "thread"
+            && (rec.target_id.starts_with("remote:") || known_subagent_ids.contains(&rec.target_id))
+        {
+            continue;
+        }
         if rec.target_kind == "process" && rec.status == "running" {
             let alive = enrich_live_process_fields(&mut rec);
             // Allow a short grace period right after DB insert before managed_processes registers the child.
@@ -1132,14 +1252,28 @@ pub fn list_all_tasks_at(db_path: &Path, limit: usize) -> Value {
                   updated_at_unix_ms DESC
          LIMIT ?1"
     );
-    let mut rows = Vec::new();
+    let mut raw_rows = Vec::new();
     if let Ok(mut stmt) = conn.prepare(&sql) {
         if let Ok(mapped) = stmt.query_map(params![effective_limit as i64], map_row) {
-            for mut rec in mapped.flatten() {
-                let _ = enrich_live_process_fields(&mut rec);
-                rows.push(rec);
+            for rec in mapped.flatten() {
+                raw_rows.push(rec);
             }
         }
+    }
+    let known_subagent_ids = if raw_rows.iter().any(|r| r.target_kind == "thread") {
+        collect_known_subagent_thread_ids(None)
+    } else {
+        HashSet::new()
+    };
+    let mut rows = Vec::with_capacity(raw_rows.len());
+    for mut rec in raw_rows {
+        if rec.target_kind == "thread"
+            && (rec.target_id.starts_with("remote:") || known_subagent_ids.contains(&rec.target_id))
+        {
+            continue;
+        }
+        let _ = enrich_live_process_fields(&mut rec);
+        rows.push(rec);
     }
     summarize_task_list(rows)
 }
@@ -1213,7 +1347,10 @@ pub fn read_task_detail_at(
     let conn = open_db_at(db_path)?;
 
     let mut rec = find_task_in_conn(&conn, task_id_or_target, owner_thread_id)
-        .filter(|r| r.target_kind != "subagent")
+        .filter(|r| {
+            r.target_kind != "subagent"
+                && !(r.target_kind == "thread" && is_subagent_watch_target(&r.target_id))
+        })
         .ok_or_else(|| format!("Background task '{task_id_or_target}' not found"))?;
 
     let _ = enrich_live_process_fields(&mut rec);

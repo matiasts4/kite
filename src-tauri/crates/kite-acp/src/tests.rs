@@ -680,3 +680,131 @@ fn parse_acp_stream_line_accepts_usage_update_and_tool_call_content_chunk() {
         Some(AcpStreamEvent::Raw { .. })
     ));
 }
+
+#[test]
+fn dispatch_cli_help_flags_do_not_classify_as_subagent_or_swarm() {
+    for cmd in [
+        "kite dispatch run --help",
+        "kite dispatch run -h",
+        "kite dispatch run help",
+        "kite dispatch swarm --help",
+        "kite-dispatch run --help",
+        "kite-dispatch swarm -h",
+    ] {
+        let params = serde_json::json!({ "CommandLine": cmd });
+        let (kind, ..) = classify_tool_metadata("run_command", &params);
+        assert_eq!(
+            kind, "commandExecution",
+            "CLI help invocation '{cmd}' must classify as commandExecution, not subagent/swarm"
+        );
+        assert!(
+            extract_subagent_meta("run_command", "call_help", &params, None, "completed").is_none(),
+            "CLI help invocation '{cmd}' must not produce SubagentMeta"
+        );
+    }
+
+    // Quoted prompt mentioning `--help` must STILL classify as a real subagent spawn.
+    let quoted_params = serde_json::json!({
+        "CommandLine": "kite dispatch run --role hunter \"Fix --help output formatting\""
+    });
+    let (kind, ..) = classify_tool_metadata("run_command", &quoted_params);
+    assert_eq!(kind, "subagent");
+    let meta = extract_subagent_meta("run_command", "call_quoted", &quoted_params, None, "running")
+        .expect("quoted prompt with --help must still produce SubagentMeta");
+    assert_eq!(meta.role, "hunter");
+}
+
+#[test]
+fn remote_subagent_address_and_wait_timeout_extract_canonical_id_without_local_child_thread() {
+    let async_params = serde_json::json!({
+        "role": "architect",
+        "host": "cdc2bad3-9364-44f4-bd8d-62a99d022104",
+        "task": "Audit remote gateway",
+        "wait": false
+    });
+    let legacy_async_out = "[subagent_id: remote:cdc2bad3-9364-44f4-bd8d-62a99d022104:thread:c92af7f4-0bb0-47b0-b83f-d822a748abe3] [host: cdc2bad3-9364-44f4-bd8d-62a99d022104]";
+    let meta = extract_subagent_meta(
+        "kite_subagent_run",
+        "call_remote_1",
+        &async_params,
+        Some(legacy_async_out),
+        "completed",
+    )
+    .expect("remote subagent meta");
+    assert_eq!(
+        meta.subagent_id,
+        "remote:cdc2bad3-9364-44f4-bd8d-62a99d022104:thread:c92af7f4-0bb0-47b0-b83f-d822a748abe3"
+    );
+    assert_eq!(
+        meta.remote_host.as_deref(),
+        Some("cdc2bad3-9364-44f4-bd8d-62a99d022104")
+    );
+    assert!(
+        meta.child_thread_id.is_none(),
+        "remote subagent must not populate local childThreadId: {meta:?}"
+    );
+    assert_eq!(
+        meta.status, "running",
+        "async tag-only remote launch receipt must remain running, not completed"
+    );
+
+    let started_async_out = "started remote:vps-1:thread:t-remote-2\n[subagent_id: remote:vps-1:thread:t-remote-2] [host: vps-1]";
+    let meta_started = extract_subagent_meta(
+        "kite_subagent_run",
+        "call_remote_2",
+        &serde_json::json!({ "role": "tracker", "host": "vps-1", "task": "Check status" }),
+        Some(started_async_out),
+        "completed",
+    )
+    .expect("started remote meta");
+    assert_eq!(meta_started.subagent_id, "remote:vps-1:thread:t-remote-2");
+    assert_eq!(meta_started.remote_host.as_deref(), Some("vps-1"));
+    assert!(meta_started.child_thread_id.is_none());
+    assert_eq!(meta_started.status, "running");
+
+    // Settled sync wait=true remote reply must keep completed status and extract canonical remote id.
+    let settled_out = "Linux vmi3836975\ne65be3b\n/home/kite/kite\n\n[subagent_id: remote:vps-1:thread:t-remote-3] [host: vps-1]";
+    let meta_settled = extract_subagent_meta(
+        "kite_subagent_run",
+        "call_remote_3",
+        &serde_json::json!({ "role": "tracker", "host": "vps-1", "task": "Smoke test", "wait": true }),
+        Some(settled_out),
+        "completed",
+    )
+    .expect("settled remote meta");
+    assert_eq!(meta_settled.subagent_id, "remote:vps-1:thread:t-remote-3");
+    assert_eq!(meta_settled.remote_host.as_deref(), Some("vps-1"));
+    assert!(meta_settled.child_thread_id.is_none());
+    assert_eq!(meta_settled.status, "completed");
+
+    // Merging an update without remote_host must preserve remote_host and canonical remote id.
+    let merged = merge_subagent_meta(
+        Some(&meta_started),
+        SubagentMeta {
+            subagent_id: "call_remote_2".to_string(),
+            role: "Subagent".to_string(),
+            type_name: None,
+            provider: Some("antigravity".to_string()),
+            model: Some("gemini-4-hydrogen".to_string()),
+            workspace_mode: None,
+            prompt: None,
+            status: "completed".to_string(),
+            transcript_uri: None,
+            child_thread_id: None,
+            remote_host: None,
+            latest_activity: Some("Done".to_string()),
+            step_count: 5,
+        },
+    );
+    assert_eq!(merged.subagent_id, "remote:vps-1:thread:t-remote-2");
+    assert_eq!(merged.remote_host.as_deref(), Some("vps-1"));
+    assert_eq!(merged.role, "tracker");
+    assert_eq!(merged.model.as_deref(), Some("gemini-4-hydrogen"));
+
+    // Remote wait-slice timeout JSON receipt must be recognized as non-error wait timeout.
+    let timeout_json = r#"{"op":"run","status":"failed","error":"timeout","address":"remote:vps-1:thread:t-remote-4"}"#;
+    assert!(
+        is_wait_timeout_receipt(Some(timeout_json)),
+        "remote address timeout receipt must be recognized by is_wait_timeout_receipt"
+    );
+}

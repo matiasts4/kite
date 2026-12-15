@@ -20,6 +20,8 @@ export interface ChatThreadSummary {
   title: string;
   titleOrigin?: string | null;
   workspaceId?: string | null;
+  workingDirectory?: string | null;
+  worktreePath?: string | null;
   createdAtUnixMs?: number;
   updatedAtUnixMs?: number;
   lastTurnAtUnixMs?: number | null;
@@ -174,8 +176,9 @@ export interface AgentRailChildRun {
   title: string;
   status: string;
   threadId?: string | null;
-  attention?: 'approval' | 'input' | 'running' | 'waiting' | 'unread' | string | null;
+  attention?: 'approval' | 'input' | 'running' | 'waiting' | 'pinned' | 'unread' | 'idle' | 'error' | string | null;
   unread?: boolean;
+  pinned?: boolean;
   pendingApproval?: boolean;
   pendingUserInput?: boolean;
   routineId?: string | null;
@@ -197,6 +200,7 @@ export interface AgentRailActivity {
   activeItemCount?: number;
   pendingSuggestionsCount?: number;
   childRuns?: AgentRailChildRun[];
+  totalConversationCount?: number;
   atUnixMs?: number;
   line?: string;
   runningSources?: string[];

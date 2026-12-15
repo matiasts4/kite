@@ -162,6 +162,76 @@ function buildSeededSwitcherState(workspaceDir) {
           },
         ],
       },
+      {
+        schemaVersion: 1,
+        revision: 'rev-e2e-cache',
+        id: 'e2e-orion-cache',
+        profileId: ORION_ID,
+        routineId: null,
+        title: 'Cache Invalidation Notes',
+        provider: 'antigravity',
+        mode: 'fullAccess',
+        plan: false,
+        status: 'idle',
+        unread: false,
+        isSettled: true,
+        hasContent: true,
+        createdAtUnixMs: nowMs - 45 * 60_000,
+        updatedAtUnixMs: nowMs - 45 * 60_000,
+        providerOptions: [],
+        subagentRuns: [],
+        availableCommands: [],
+        plans: [],
+        items: [
+          {
+            id: 'e2e-cache-u',
+            kind: 'user',
+            text: 'Review cache invalidation rules',
+            createdAtUnixMs: nowMs - 45 * 60_000,
+          },
+          {
+            id: 'e2e-cache-a',
+            kind: 'assistant',
+            text: 'Cache invalidation rules documented.',
+            createdAtUnixMs: nowMs - 45 * 60_000 + 5_000,
+          },
+        ],
+      },
+      {
+        schemaVersion: 1,
+        revision: 'rev-e2e-telemetry',
+        id: 'e2e-orion-telemetry',
+        profileId: ORION_ID,
+        routineId: null,
+        title: 'Telemetry Budget Audit',
+        provider: 'antigravity',
+        mode: 'fullAccess',
+        plan: false,
+        status: 'idle',
+        unread: false,
+        isSettled: true,
+        hasContent: true,
+        createdAtUnixMs: nowMs - 90 * 60_000,
+        updatedAtUnixMs: nowMs - 90 * 60_000,
+        providerOptions: [],
+        subagentRuns: [],
+        availableCommands: [],
+        plans: [],
+        items: [
+          {
+            id: 'e2e-tel-u',
+            kind: 'user',
+            text: 'Audit telemetry token budget',
+            createdAtUnixMs: nowMs - 90 * 60_000,
+          },
+          {
+            id: 'e2e-tel-a',
+            kind: 'assistant',
+            text: 'Telemetry token budget within limits.',
+            createdAtUnixMs: nowMs - 90 * 60_000 + 5_000,
+          },
+        ],
+      },
     ],
   };
 }
@@ -220,6 +290,65 @@ export async function run(ctx) {
   await assertNativeTauriShell(page);
   await waitForBootCoverCleared(page);
 
+  // Instrument Tauri v2 IPC (window.fetch ipc.localhost + window.ipc.postMessage) to verify
+  // strict zero-preload of list_agent_chat_summaries prior to clicking "Show more".
+  await page.evaluate((orionId) => {
+    if (window.__kiteE2eSummarySpyInstalled) return;
+    window.__kiteE2eSummaryCalls = [];
+    const recordSummaryCall = (cmd, payload) => {
+      if (cmd !== 'list_agent_chat_summaries') return;
+      const req = payload?.request ?? payload ?? {};
+      const targetAgentId = req?.agentId ?? null;
+      if (targetAgentId === orionId) {
+        window.__kiteE2eSummaryCalls.push({
+          cmd,
+          agentId: targetAgentId,
+          offset: req?.offset ?? null,
+          limit: req?.limit ?? null,
+        });
+      }
+    };
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      try {
+        const rawUrl =
+          typeof input === 'string'
+            ? input
+            : input instanceof Request
+              ? input.url
+              : String(input || '');
+        const parsed = new URL(rawUrl, window.location.href);
+        if (parsed.hostname === 'ipc.localhost' || parsed.protocol === 'ipc:') {
+          const cmd = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+          if (cmd === 'list_agent_chat_summaries') {
+            let bodyObj = {};
+            try {
+              if (typeof init?.body === 'string') bodyObj = JSON.parse(init.body);
+            } catch {}
+            recordSummaryCall(cmd, bodyObj);
+          }
+        }
+      } catch {}
+      return origFetch(input, init);
+    };
+    try {
+      const ipcObj = window.ipc;
+      if (ipcObj && typeof ipcObj.postMessage === 'function') {
+        const origPost = ipcObj.postMessage.bind(ipcObj);
+        ipcObj.postMessage = (raw) => {
+          try {
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (parsed?.cmd === 'list_agent_chat_summaries') {
+              recordSummaryCall(parsed.cmd, parsed.payload || {});
+            }
+          } catch {}
+          return origPost(raw);
+        };
+      }
+    } catch {}
+    window.__kiteE2eSummarySpyInstalled = true;
+  }, ORION_ID);
+
   await page.setViewportSize({ width: 1366, height: 840 });
 
   // 1. Confirm top TitleBar shows 2 modes (Code | Thread) with Agent removed, then switch to Thread mode.
@@ -257,32 +386,120 @@ export async function run(ctx) {
   }
 
   const initialAgentNames = await agentsBand.locator('.sidebar-agent-row__name').allTextContents();
-  const orionExpandBtn = agentsBand.getByRole('button', { name: 'Expand conversations for Orion' });
+  const orionExpandBtn = agentsBand.getByRole('button', {
+    name: /Expand conversations for Orion|Expandir conversaciones de Orion/i,
+  });
   await orionExpandBtn.waitFor({ state: 'visible', timeout: 10_000 });
   if ((await orionExpandBtn.getAttribute('aria-expanded')) !== 'false') {
     throw new Error('Expected Orion conversations toggle to start collapsed');
   }
+  const orionBadgeCount = (await orionExpandBtn.locator('.sidebar-agent-row__children-count').textContent())?.trim();
+  if (orionBadgeCount !== '5') {
+    throw new Error(`Expected Orion conversations toggle badge to show 5, got ${JSON.stringify(orionBadgeCount)}`);
+  }
   await assertVisibleAndClickableRect(orionExpandBtn, 'Orion sidebar conversations toggle');
   await orionExpandBtn.click();
 
-  const orionChildrenGroup = agentsBand.getByRole('group', { name: 'Active conversations for Orion' });
+  const orionChildrenGroup = agentsBand.getByRole('group', {
+    name: /Active conversations for Orion|Conversaciones activas de Orion/i,
+  });
   await orionChildrenGroup.waitFor({ state: 'visible', timeout: 5_000 });
+  // S4: Top 3 conversations render immediately (including settled idle ones) with zero bulk preload.
   await orionChildrenGroup.getByText('Security Audit Findings').waitFor({ state: 'visible', timeout: 5_000 });
-  if ((await orionChildrenGroup.getByText('Memory Schema Review').count()) !== 0) {
-    throw new Error('Did not expect settled read conversation Memory Schema Review in active/unread dropdown');
+  await orionChildrenGroup.getByText('Routine: Daily Health Check').waitFor({ state: 'visible', timeout: 5_000 });
+  await orionChildrenGroup.getByText('Cache Invalidation Notes').waitFor({ state: 'visible', timeout: 5_000 });
+  if ((await orionChildrenGroup.getByText('Telemetry Budget Audit').count()) !== 0) {
+    throw new Error('Did not expect 4th conversation Telemetry Budget Audit before clicking Show more');
   }
-  await assertNoHorizontalOverflow(page, 'Sidebar Orion expanded conversations (1366x840)', [
+  if ((await orionChildrenGroup.getByText('Memory Schema Review').count()) !== 0) {
+    throw new Error('Did not expect 5th conversation Memory Schema Review before clicking Show more');
+  }
+
+  // Verify zero unread-dot inflation on settled idle conversations.
+  const idleRowCheck = await page.evaluate(() => {
+    const group = document.querySelector('[data-testid="sidebar-agents-band"] .sidebar-agent-children');
+    if (!group) return { ok: false, reason: 'missing-group' };
+    const rows = Array.from(group.querySelectorAll('.sidebar-agent-child-row'));
+    const cacheRow = rows.find((r) => (r.textContent || '').includes('Cache Invalidation Notes'));
+    const hasIdleClass = Boolean(cacheRow?.classList.contains('sidebar-agent-child-row--idle'));
+    const hasUnreadDot = Boolean(cacheRow?.querySelector('.sidebar-agent-child-row__dot--unread'));
+    return {
+      ok: rows.length === 3 && hasIdleClass && !hasUnreadDot,
+      rowCount: rows.length,
+      hasIdleClass,
+      hasUnreadDot,
+      preloadCount: (window.__kiteE2eSummaryCalls || []).length,
+    };
+  });
+  if (!idleRowCheck.ok || idleRowCheck.preloadCount !== 0) {
+    throw new Error(`S4 top-3 / zero-preload check failed: ${JSON.stringify(idleRowCheck)}`);
+  }
+
+  const showMoreBtn = orionChildrenGroup.getByRole('button', {
+    name: /^(Show more \(2\)|Mostrar más \(2\))$/,
+  });
+  await assertVisibleAndClickableRect(showMoreBtn, 'Orion Show more (2) button');
+  await showMoreBtn.click();
+
+  // Verify list_agent_chat_summaries was invoked strictly on demand and all 5 conversations appear.
+  await page.waitForFunction(
+    () => (window.__kiteE2eSummaryCalls || []).length >= 1,
+    null,
+    { timeout: 10_000 },
+  );
+  await orionChildrenGroup.getByText('Telemetry Budget Audit').waitFor({ state: 'visible', timeout: 5_000 });
+  await orionChildrenGroup.getByText('Memory Schema Review').waitFor({ state: 'visible', timeout: 5_000 });
+  const showLessBtn = orionChildrenGroup.getByRole('button', { name: /^(Show less|Mostrar menos)$/ });
+  await assertVisibleAndClickableRect(showLessBtn, 'Orion Show less button');
+
+  await assertNoHorizontalOverflow(page, 'Sidebar Orion expanded lazy conversations (1366x840)', [
     '[data-testid="sidebar-agents-band"]',
     '.sidebar-agent-children',
   ]);
-  const orionCollapseBtn = agentsBand.getByRole('button', { name: 'Collapse conversations for Orion' });
+  await captureArtifactScreenshot(page, artifactsDir, '01a-sidebar-orion-lazy-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'Sidebar Orion expanded lazy conversations (960x680)', [
+    '[data-testid="sidebar-agents-band"]',
+    '.sidebar-agent-children',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '01b-sidebar-orion-lazy-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(140);
+
+  // Collapse extra rows via Show less -> back to top 3.
+  await showLessBtn.click();
+  await orionChildrenGroup.getByText('Memory Schema Review').waitFor({ state: 'hidden', timeout: 5_000 });
+  await showMoreBtn.waitFor({ state: 'visible', timeout: 5_000 });
+
+  // Re-expand on demand and click a lazily loaded conversation to verify it opens in the switcher.
+  await showMoreBtn.click();
+  const telemetryRow = orionChildrenGroup.getByRole('button', { name: /^Telemetry Budget Audit,/i });
+  await telemetryRow.waitFor({ state: 'visible', timeout: 5_000 });
+  await telemetryRow.click();
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="agent-chat-switcher-trigger"]');
+      return Boolean(el && (el.textContent || '').includes('Telemetry Budget Audit'));
+    },
+    null,
+    { timeout: 10_000 },
+  );
+
+  const orionCollapseBtn = agentsBand.getByRole('button', {
+    name: /Collapse conversations for Orion|Contraer conversaciones de Orion/i,
+  });
   await orionCollapseBtn.click();
   await orionChildrenGroup.waitFor({ state: 'hidden', timeout: 5_000 });
 
-  const firstAgentRow = agentsBand.locator('.sidebar-agent-row__select').first();
-  if (await firstAgentRow.isVisible().catch(() => false)) {
-    await assertVisibleAndClickableRect(firstAgentRow, 'First agent row in unified Thread sidebar');
-    await firstAgentRow.click();
+  const orionAgentRow = agentsBand.locator('.sidebar-agent-row__select').filter({ hasText: 'Orion' }).first();
+  const targetAgentRow = (await orionAgentRow.isVisible().catch(() => false))
+    ? orionAgentRow
+    : agentsBand.locator('.sidebar-agent-row__select').first();
+  if (await targetAgentRow.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(targetAgentRow, 'Orion agent row in unified Thread sidebar');
+    await targetAgentRow.click();
   } else {
     const newAgentBtn = agentsBand.locator('button[aria-label="New agent"]');
     await assertVisibleAndClickableRect(newAgentBtn, 'New agent button in unified Thread sidebar');
@@ -405,13 +622,20 @@ export async function run(ctx) {
       { timeout: 15_000 },
     );
 
-    // Click unread conversation directly from the collapsible Orion tree and verify switch + unread clear.
+    // Pin an unread conversation in the collapsible Orion tree, read it, and verify it stays pinned.
     const expandAgainBtn = agentsBand.getByRole('button', { name: 'Expand conversations for Orion' });
     await expandAgainBtn.click();
-    const unreadChildRow = agentsBand
-      .getByRole('group', { name: 'Active conversations for Orion' })
-      .getByRole('button', { name: /Security Audit Findings/i });
+    const orionGroup = agentsBand.getByRole('group', { name: 'Active conversations for Orion' });
+    const unreadChildRow = orionGroup.getByRole('button', { name: /^Security Audit Findings,/i });
     await unreadChildRow.waitFor({ state: 'visible', timeout: 5_000 });
+
+    const pinAuditBtn = orionGroup.getByRole('button', { name: 'Pin Security Audit Findings' });
+    await unreadChildRow.hover();
+    await assertVisibleAndClickableRect(pinAuditBtn, 'Orion sidebar Pin Security Audit Findings button');
+    await pinAuditBtn.click();
+    const unpinAuditBtn = orionGroup.getByRole('button', { name: 'Unpin Security Audit Findings' });
+    await unpinAuditBtn.waitFor({ state: 'visible', timeout: 5_000 });
+
     await unreadChildRow.click();
     await page.waitForFunction(
       () => {
@@ -421,16 +645,71 @@ export async function run(ctx) {
       null,
       { timeout: 10_000 },
     );
+
+    // Wait for mark_chat_thread_read + rail activity refresh: pinned conversation stays in top 3 with "Pinned" status.
+    const pinnedAuditRow = orionGroup.getByRole('button', {
+      name: /Security Audit Findings, (Pinned|Fijada)/i,
+    });
+    await pinnedAuditRow.waitFor({ state: 'visible', timeout: 10_000 });
+    await assertNoHorizontalOverflow(page, 'Sidebar Orion pinned conversation after read (1366x840)', [
+      '[data-testid="sidebar-agents-band"]',
+      '.sidebar-agent-children',
+    ]);
+
+    // Also pin an older settled conversation from AgentChatSwitcher and verify Pin promotes it into Orion's top 3.
+    await switcherTrigger.click();
+    const pinPopover = page.locator('[data-testid="agent-chat-switcher-popover"]');
+    await pinPopover.waitFor({ state: 'visible', timeout: 5_000 });
+    const memoryRowText = pinPopover.getByText('Memory Schema Review');
+    await memoryRowText.hover();
+    const pinMemoryBtn = pinPopover.getByRole('button', {
+      name: /Pin Memory Schema Review|Fijar Memory Schema Review/i,
+    });
+    await assertVisibleAndClickableRect(pinMemoryBtn, 'Switcher Pin Memory Schema Review button');
+    await pinMemoryBtn.click();
+    await pinPopover
+      .getByRole('button', { name: /Unpin Memory Schema Review|Desfijar Memory Schema Review/i })
+      .waitFor({ state: 'visible', timeout: 5_000 });
+    await captureArtifactScreenshot(page, artifactsDir, '01-unified-agent-pinned-conversations-1366x840');
+    await page.keyboard.press('Escape');
+    await pinPopover.waitFor({ state: 'hidden', timeout: 5_000 });
+
+    const pinnedMemoryRow = orionGroup.getByRole('button', {
+      name: /Memory Schema Review, (Pinned|Fijada)/i,
+    });
+    await pinnedMemoryRow.waitFor({ state: 'visible', timeout: 10_000 });
+
+    // S4 + S7: Unpinning demotes both settled read conversations back to idle (no longer "Pinned" status).
+    await unpinAuditBtn.click();
+    await pinnedAuditRow.waitFor({ state: 'hidden', timeout: 10_000 });
+    const unpinMemoryBtn = orionGroup.getByRole('button', {
+      name: /Unpin Memory Schema Review|Desfijar Memory Schema Review/i,
+    });
+    await unpinMemoryBtn.click();
+    await pinnedMemoryRow.waitFor({ state: 'hidden', timeout: 10_000 });
+    await page.waitForFunction(
+      () => {
+        const rows = Array.from(
+          document.querySelectorAll('[data-testid="sidebar-agents-band"] .sidebar-agent-child-row'),
+        );
+        const memRow = rows.find((r) => (r.textContent || '').includes('Memory Schema Review'));
+        return !memRow || memRow.classList.contains('sidebar-agent-child-row--idle');
+      },
+      null,
+      { timeout: 10_000 },
+    );
   }
 
   // 2a. Seed real populated approvals (Needs You work item + live thread approval mirror) in the isolated E2E profile
   // to verify layout, zero overflow, and visual polish across lateral AgentControlPanel & AgentProactiveBriefing.
-  const seeded = await page.evaluate(async () => {
+  const seeded = await page.evaluate(async (orionId) => {
     const internals = window.__TAURI_INTERNALS__;
     if (!internals?.invoke) return null;
     try {
       const profiles = await internals.invoke('list_agent_profiles', {});
-      const first = Array.isArray(profiles) ? profiles[0] : null;
+      const first = Array.isArray(profiles)
+        ? profiles.find((p) => p?.id === orionId) ?? profiles[0]
+        : null;
       if (!first?.id) return null;
       const created = await internals.invoke('create_agent_work_item', {
         request: {
@@ -506,7 +785,7 @@ export async function run(ctx) {
     } catch {
       return null;
     }
-  });
+  }, ORION_ID);
 
   if (seeded?.itemId) {
     try {
@@ -1122,6 +1401,7 @@ export async function run(ctx) {
   // Toggle seeded routine switch off and back on cleanly without error alerts.
   const seededSwitch = routinePane.getByRole('switch', { name: /Daily Project Health Check/i });
   await seededSwitch.waitFor({ state: 'visible', timeout: 10_000 });
+  await seededSwitch.scrollIntoViewIfNeeded();
   await assertVisibleAndClickableRect(seededSwitch, 'Seeded routine toggle switch');
   const initialChecked = await seededSwitch.getAttribute('aria-checked');
   await seededSwitch.click();

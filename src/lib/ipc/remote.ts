@@ -586,6 +586,7 @@ export interface ContextMirrorSyncStatus {
   repoCount: number;
   projectMemoryCount: number;
   pendingRemoteProposalsCount: number;
+  syncedAgentCount?: number;
   skippedNoOp: boolean;
   drainedProposalsCount: number;
 }

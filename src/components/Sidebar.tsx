@@ -628,6 +628,7 @@ const SidebarInner: React.FC<
               threadId?: string | null;
               attention?: string | null;
               unread?: boolean;
+              pinned?: boolean;
               pendingApproval?: boolean;
               pendingUserInput?: boolean;
               routineId?: string | null;
@@ -637,6 +638,7 @@ const SidebarInner: React.FC<
               latestActivity?: string | null;
               worktree?: string | null;
             }>;
+            totalConversationCount?: number;
             atUnixMs?: number | null;
             line?: string | null;
           }>
@@ -660,6 +662,7 @@ const SidebarInner: React.FC<
             usageLimited: row.usageLimited,
             usageLimitReason: row.usageLimitReason ?? undefined,
             childRuns: row.childRuns,
+            totalConversationCount: row.totalConversationCount,
             atUnixMs: row.atUnixMs ?? undefined,
             line: row.line ?? undefined,
           };

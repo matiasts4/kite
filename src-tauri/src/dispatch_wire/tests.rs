@@ -3996,4 +3996,180 @@ fn routine_create_and_run_reject_disabled_remote_node_and_on_demand_kill_switch_
     );
 }
 
+#[test]
+fn thread_launch_and_set_workspace_handle_subdirs_unregistered_dirs_and_never_auto_register() {
+    use crate::persist::{paths, threads, workspaces, Workspace};
+
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let root_tmp = std::env::temp_dir().join(format!("kite-ws-placement-{unique}"));
+    let kite_dir = root_tmp.join("kite");
+    let kite_subdir = kite_dir.join("src-tauri");
+    let mobile_dir = root_tmp.join("kite-mobile");
+    std::fs::create_dir_all(&kite_subdir).unwrap();
+    std::fs::create_dir_all(&mobile_dir).unwrap();
+
+    let ws_id = format!("ws-kite-{unique}");
+    {
+        workspaces().lock().unwrap().push(Workspace {
+            id: ws_id.clone(),
+            display_name: format!("Kite-{unique}"),
+            created_at_unix_ms: 1_000,
+            last_opened_at_unix_ms: 1_000,
+            pinned: false,
+            available: true,
+        });
+        paths()
+            .lock()
+            .unwrap()
+            .insert(ws_id.clone(), kite_dir.to_string_lossy().to_string());
+    }
+    let ws_count_before = workspaces().lock().unwrap().len();
+    let mut created_tids: Vec<String> = Vec::new();
+
+    // 1. Subdirectory inside registered workspace resolves to registered workspaceId + preserves subdir workingDirectory.
+    let sub_res = execute_argv_envelope(&json!({
+        "id": format!("ws-sub-{unique}"),
+        "argv": [
+            "kite", "agent", "thread", "launch",
+            "--title", "Subdir Launch",
+            "--workspace-id", kite_subdir.to_string_lossy().to_string(),
+            "--prompt", "Inspect backend crate."
+        ]
+    }));
+    assert_eq!(sub_res["exit"], json!(0), "subdir launch failed: {sub_res:?}");
+    assert_eq!(sub_res["result"]["workspaceId"], json!(ws_id));
+    assert_eq!(sub_res["result"]["workspaceRegistered"], json!(true));
+    let sub_tid = sub_res["result"]["threadId"].as_str().unwrap().to_string();
+    created_tids.push(sub_tid.clone());
+    {
+        let list = threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == sub_tid).unwrap();
+        assert_eq!(t["workspaceId"], json!(ws_id));
+        assert_eq!(
+            t["workingDirectory"],
+            json!(kite_subdir.to_string_lossy().to_string())
+        );
+    }
+
+    // 2. Sibling unregistered directory ("kite-mobile" vs "kite" prefix) MUST NOT false-match "kite"
+    // and MUST NOT auto-register a new project without user confirmation.
+    let mobile_res = execute_argv_envelope(&json!({
+        "id": format!("ws-mobile-{unique}"),
+        "argv": [
+            "kite", "agent", "thread", "launch",
+            "--title", "Mobile Bugfix",
+            "--workspace-id", mobile_dir.to_string_lossy().to_string(),
+            "--prompt", "Fix mobile issues."
+        ]
+    }));
+    assert_eq!(mobile_res["exit"], json!(0), "mobile launch failed: {mobile_res:?}");
+    assert!(mobile_res["result"]["workspaceId"].is_null());
+    assert_eq!(mobile_res["result"]["workspaceRegistered"], json!(false));
+    assert_eq!(
+        mobile_res["result"]["workingDirectory"],
+        json!(mobile_dir.to_string_lossy().to_string())
+    );
+    assert!(mobile_res["result"]["workspaceHint"]
+        .as_str()
+        .is_some_and(|h| h.contains("not registered")));
+    assert_eq!(
+        workspaces().lock().unwrap().len(),
+        ws_count_before,
+        "launching in unregistered dir must never auto-register a project"
+    );
+    let mobile_tid = mobile_res["result"]["threadId"].as_str().unwrap().to_string();
+    created_tids.push(mobile_tid.clone());
+
+    // 3. Unknown nonexistent workspace fails clearly instead of creating a silent orphan thread.
+    let bad_res = execute_argv_envelope(&json!({
+        "id": format!("ws-missing-{unique}"),
+        "argv": [
+            "kite", "agent", "thread", "launch",
+            "--workspace-id", format!("nonexistent-project-{unique}"),
+            "--prompt", "Should fail."
+        ]
+    }));
+    assert_eq!(bad_res["exit"], json!(1));
+    assert!(bad_res["textOut"]
+        .as_str()
+        .unwrap_or("")
+        .contains("did not match any registered Kite project"));
+
+    // 4. `thread workspaces` lists registered projects and caller's current workspace.
+    let list_ws = execute_argv_envelope(&json!({
+        "id": format!("ws-list-{unique}"),
+        "from": format!("thread:{sub_tid}"),
+        "argv": ["kite", "agent", "thread", "workspaces"]
+    }));
+    assert_eq!(list_ws["exit"], json!(0), "thread workspaces failed: {list_ws:?}");
+    assert_eq!(list_ws["result"]["schema"], json!("kite.thread-workspaces/v1"));
+    assert_eq!(list_ws["result"]["currentWorkspaceId"], json!(ws_id));
+    let found_ws = list_ws["result"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == ws_id)
+        .expect("registered workspace must appear in thread workspaces list");
+    assert_eq!(found_ws["isCurrent"], json!(true));
+    assert_eq!(
+        found_ws["folderPath"],
+        json!(kite_dir.to_string_lossy().to_string())
+    );
+
+    // 5. `thread set-workspace` switches mobile_tid -> registered kite -> subdir -> unregistered mobile_dir -> none.
+    let move_to_kite = execute_argv_envelope(&json!({
+        "id": format!("ws-set-1-{unique}"),
+        "argv": [
+            "kite", "agent", "thread", "set-workspace",
+            "--thread-id", mobile_tid.as_str(),
+            "--workspace-id", ws_id.as_str()
+        ]
+    }));
+    assert_eq!(move_to_kite["exit"], json!(0), "set-workspace kite failed: {move_to_kite:?}");
+    assert_eq!(move_to_kite["result"]["workspaceId"], json!(ws_id));
+    assert_eq!(move_to_kite["result"]["workspaceRegistered"], json!(true));
+    assert_eq!(move_to_kite["result"]["sessionReset"], json!(true));
+
+    let move_back_mobile = execute_argv_envelope(&json!({
+        "id": format!("ws-set-2-{unique}"),
+        "from": format!("thread:{mobile_tid}"),
+        "argv": [
+            "kite", "agent", "thread", "set-workspace",
+            "--workspace-id", mobile_dir.to_string_lossy().to_string()
+        ]
+    }));
+    assert_eq!(move_back_mobile["exit"], json!(0), "set-workspace mobile failed: {move_back_mobile:?}");
+    assert!(move_back_mobile["result"]["workspaceId"].is_null());
+    assert_eq!(move_back_mobile["result"]["workspaceRegistered"], json!(false));
+    assert_eq!(
+        move_back_mobile["result"]["workingDirectory"],
+        json!(mobile_dir.to_string_lossy().to_string())
+    );
+    assert_eq!(
+        workspaces().lock().unwrap().len(),
+        ws_count_before,
+        "set-workspace must never auto-register a project"
+    );
+
+    let clear_ws = execute_argv_envelope(&json!({
+        "id": format!("ws-set-3-{unique}"),
+        "argv": [
+            "kite", "agent", "thread", "set-workspace",
+            "--thread-id", mobile_tid.as_str(),
+            "--workspace-id", "none"
+        ]
+    }));
+    assert_eq!(clear_ws["exit"], json!(0), "set-workspace none failed: {clear_ws:?}");
+    assert!(clear_ws["result"]["workspaceId"].is_null());
+    assert!(clear_ws["result"]["workingDirectory"].is_null());
+
+    // Cleanup
+    for tid in created_tids {
+        crate::chat::threads::remove_thread(&tid);
+    }
+    workspaces().lock().unwrap().retain(|w| w.id != ws_id);
+    paths().lock().unwrap().remove(&ws_id);
+    let _ = std::fs::remove_dir_all(&root_tmp);
+}
+
 

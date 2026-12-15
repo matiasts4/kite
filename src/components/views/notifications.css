@@ -719,8 +719,8 @@ html[data-theme='light'] .notification-center {
   border: 1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.14)));
   border-radius: var(--dialog-radius, 14px);
   width: 100%;
-  max-width: 580px;
-  max-height: 90vh;
+  max-width: var(--modal-width-standard, min(760px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
   overflow-y: auto;
   box-shadow: var(--glass-shadow, 0 20px 50px rgba(0, 0, 0, 0.6));
   display: flex;

@@ -23,8 +23,8 @@ use super::compaction;
 use super::mcp_client::NativeMcpClient;
 use super::tools::{NativeToolRegistry, ToolOutput};
 use super::types::{
-    FastLaneEndpoint, NativeMessage, NativeRole, NativeStreamChunk, NativeToolCall, NativeToolDef,
-    NativeTurnRequest, NativeUsage,
+    FastLaneEndpoint, NativeMessage, NativeRole, NativeSteeringOptions, NativeStreamChunk,
+    NativeToolCall, NativeToolDef, NativeTurnRequest, NativeUsage,
 };
 
 pub const DEFAULT_MAX_STEPS: usize = 16;
@@ -528,8 +528,33 @@ fn push_injected_steps(history: &mut Vec<NativeMessage>, steps: &[String]) {
             content: step_text.clone(),
             tool_call_id: None,
             tool_calls: Vec::new(),
+            reasoning: None,
         });
     }
+}
+
+fn run_loop_compaction(
+    history: &mut Vec<NativeMessage>,
+    token_budget: usize,
+    fold_mode: kite_ctx::economy_config::FoldMode,
+    ctx_engine: Option<&kite_ctx::ContextEngine>,
+    compaction_state: &mut compaction::CompactionSessionState,
+    ledger_session_id: &str,
+) -> bool {
+    if fold_mode == kite_ctx::economy_config::FoldMode::Off {
+        return false;
+    }
+    let ccr = ctx_engine.map(|e| e.ccr());
+    let outcome = compaction::compact_messages_with_engine(
+        history,
+        token_budget,
+        ccr,
+        compaction_state,
+    );
+    if let (Some(eng), Some(fold_ev)) = (ctx_engine, outcome.fold_event.as_ref()) {
+        let _ = eng.cache_ledger().record_fold(ledger_session_id, fold_ev);
+    }
+    outcome.changed
 }
 
 fn merge_shallow_overwrite(args: Value, overwrite: &Map<String, Value>) -> (Value, bool) {
@@ -618,12 +643,36 @@ pub fn run_react_loop(
             content: prompt_text.clone(),
             tool_call_id: None,
             tool_calls: Vec::new(),
+            reasoning: None,
         });
     } else if history.is_empty() {
         let err = "a turn needs a message".to_string();
         on_event(TransportEvent::TurnFailed(err.clone()));
         return Err(err);
     }
+
+    let ctx_engine = crate::context_monitor::shared_context_engine().ok();
+    let economy_cfg = ctx_engine
+        .as_deref()
+        .map(|eng| {
+            let repo_key =
+                kite_ctx::economy_config::derive_canonical_repo_key(&config.workspace_root);
+            kite_ctx::economy_config::EconomyConfigStore::new(eng.store().clone())
+                .resolve(Some(&repo_key), None)
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let ledger_session_id = config
+        .endpoint
+        .session_header
+        .clone()
+        .unwrap_or_else(|| {
+            format!(
+                "native:{}",
+                kite_ctx::tokens::short_hash(&config.workspace_root.to_string_lossy())
+            )
+        });
+    let mut compaction_state = compaction::CompactionSessionState::default();
 
     let mut all_tools = registry.definitions();
     for extra in &config.extra_tools {
@@ -685,7 +734,14 @@ pub fn run_react_loop(
             return Err("turn cancelled".to_string());
         }
 
-        if compaction::compact_messages(history, config.token_budget) {
+        if run_loop_compaction(
+            history,
+            config.token_budget,
+            economy_cfg.fold_mode,
+            ctx_engine.as_deref(),
+            &mut compaction_state,
+            &ledger_session_id,
+        ) {
             compactions += 1;
         }
 
@@ -733,7 +789,14 @@ pub fn run_react_loop(
                 }
             }
             if !outcome.inject_steps.is_empty()
-                && compaction::compact_messages(history, config.token_budget)
+                && run_loop_compaction(
+                    history,
+                    config.token_budget,
+                    economy_cfg.fold_mode,
+                    ctx_engine.as_deref(),
+                    &mut compaction_state,
+                    &ledger_session_id,
+                )
             {
                 compactions += 1;
             }
@@ -745,9 +808,18 @@ pub fn run_react_loop(
             messages: history.clone(),
             tools: all_tools.clone(),
             max_tokens: config.max_tokens,
+            steering: NativeSteeringOptions {
+                enabled: economy_cfg.output_steering,
+                verbosity_level: economy_cfg.verbosity_level,
+                effort_routing: economy_cfg.effort_routing,
+                effort: None,
+                reasoning_drop: economy_cfg.reasoning_drop,
+                strict_echo: false,
+            },
         };
 
         let mut step_text = String::new();
+        let mut step_reasoning = String::new();
         let mut pending_calls: Vec<NativeToolCall> = Vec::new();
         let mut call_index_by_id: HashMap<String, usize> = HashMap::new();
         let mut step_usage = NativeUsage::default();
@@ -755,26 +827,46 @@ pub fn run_react_loop(
 
         for retry_attempt in 0..=MAX_RATE_LIMIT_RETRIES {
             step_text.clear();
+            step_reasoning.clear();
             pending_calls.clear();
             call_index_by_id.clear();
             step_usage = NativeUsage::default();
             stream_error = None;
             let mut rate_limit: Option<(Option<u64>, String)> = None;
+            let mut runaway_guard = kite_ctx::loop_guard::StreamRunawayGuard::default();
+            let mut runaway_abort: Option<String> = None;
 
             let call_res = {
                 let mut chunk_handler = |chunk: NativeStreamChunk| {
-                    if cancel.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Acquire) || runaway_abort.is_some() {
                         return;
                     }
                     match chunk {
                         NativeStreamChunk::TextDelta(text) => {
                             if !text.is_empty() {
+                                let verdict = runaway_guard.feed_text_delta(&text);
+                                if verdict.tripped {
+                                    runaway_abort = Some(format!(
+                                        "Stream runaway guard tripped ({:?}, max_run={})",
+                                        verdict.reason, verdict.max_text_run
+                                    ));
+                                    return;
+                                }
                                 step_text.push_str(&text);
                                 on_event(TransportEvent::Text(text));
                             }
                         }
                         NativeStreamChunk::ReasoningDelta(text) => {
                             if !text.is_empty() {
+                                let verdict = runaway_guard.feed_text_delta(&text);
+                                if verdict.tripped {
+                                    runaway_abort = Some(format!(
+                                        "Stream runaway guard tripped in reasoning ({:?}, max_run={})",
+                                        verdict.reason, verdict.max_text_run
+                                    ));
+                                    return;
+                                }
+                                step_reasoning.push_str(&text);
                                 on_event(TransportEvent::Activity(
                                     json!({
                                         "type": "thinking",
@@ -875,6 +967,18 @@ pub fn run_react_loop(
                 return Err(reason);
             }
 
+            if let Some(abort_msg) = runaway_abort {
+                on_event(TransportEvent::Activity(
+                    json!({
+                        "type": "stream_runaway_abort",
+                        "reason": abort_msg,
+                    })
+                    .to_string(),
+                ));
+                on_event(TransportEvent::TurnFailed(abort_msg.clone()));
+                return Err(abort_msg);
+            }
+
             if let Some(err) = stream_error {
                 on_event(TransportEvent::TurnFailed(err.clone()));
                 return Err(err);
@@ -912,11 +1016,57 @@ pub fn run_react_loop(
             .cached_tokens
             .saturating_add(step_usage.cached_tokens);
 
+        if let Some(ref eng) = ctx_engine {
+            if step_usage.input_tokens > 0
+                || step_usage.output_tokens > 0
+                || step_usage.cached_tokens > 0
+            {
+                let normalized_input_tokens =
+                    if config.endpoint.provider.eq_ignore_ascii_case("anthropic") {
+                        kite_ctx::normalize_anthropic_input(
+                            step_usage.input_tokens,
+                            0,
+                            step_usage.cached_tokens,
+                        )
+                    } else {
+                        step_usage.input_tokens.max(step_usage.cached_tokens)
+                    };
+                let sample = kite_ctx::CacheSample {
+                    at_ms: kite_ctx::now_unix_secs() * 1000,
+                    input_tokens: normalized_input_tokens,
+                    cached_tokens: step_usage.cached_tokens,
+                    output_tokens: step_usage.output_tokens,
+                };
+                let sys_fp = config
+                    .system_prompt
+                    .as_deref()
+                    .map(kite_ctx::text_fingerprint);
+                let meta = kite_ctx::SampleMeta {
+                    model: Some(config.endpoint.model.clone()),
+                    provider: Some(config.endpoint.provider.clone()),
+                    cred_fp: Some(kite_ctx::credential_fingerprint(&config.endpoint.api_key)),
+                    effort_fp: req
+                        .steering
+                        .effort
+                        .as_deref()
+                        .map(kite_ctx::text_fingerprint),
+                    sys_fp: sys_fp.clone(),
+                    canon_sys_fp: sys_fp,
+                    message_count: Some(history.len()),
+                    ..Default::default()
+                };
+                let _ = eng
+                    .cache_ledger()
+                    .record_sample(&ledger_session_id, &sample, &meta);
+            }
+        }
+
         history.push(NativeMessage {
             role: NativeRole::Assistant,
             content: step_text.clone(),
             tool_call_id: None,
             tool_calls: pending_calls.clone(),
+            reasoning: (!step_reasoning.is_empty()).then_some(step_reasoning.clone()),
         });
 
         let mut deferred_post_invocation_steps: Vec<String> = Vec::new();
@@ -1030,6 +1180,7 @@ pub fn run_react_loop(
                                     content: fallback,
                                     tool_call_id: None,
                                     tool_calls: Vec::new(),
+                                    reasoning: None,
                                 });
                             }
                             on_event(TransportEvent::Activity(
@@ -1041,13 +1192,45 @@ pub fn run_react_loop(
                                 })
                                 .to_string(),
                             ));
-                            if compaction::compact_messages(history, config.token_budget) {
+                            if run_loop_compaction(
+                                history,
+                                config.token_budget,
+                                economy_cfg.fold_mode,
+                                ctx_engine.as_deref(),
+                                &mut compaction_state,
+                                &ledger_session_id,
+                            ) {
                                 compactions += 1;
                             }
                             continue;
                         }
                     }
                 }
+            }
+
+            let last_user_text = history
+                .iter()
+                .rev()
+                .find(|m| m.role == NativeRole::User)
+                .map(|m| m.content.as_str());
+            let terminal_outcome = kite_ctx::loop_guard::TerminalTurnOutcome {
+                finish_reason: Some("end_turn"),
+                visible_text: &step_text,
+                tool_calls: 0,
+                saw_reasoning: !step_reasoning.is_empty(),
+                last_user_text,
+            };
+            if let Some(verdict) =
+                kite_ctx::loop_guard::evaluate_terminal_turn(&terminal_outcome)
+            {
+                on_event(TransportEvent::Activity(
+                    json!({
+                        "type": "degenerate_turn_notice",
+                        "kind": format!("{:?}", verdict.kind),
+                        "message": verdict.message,
+                    })
+                    .to_string(),
+                ));
             }
 
             on_event(TransportEvent::TurnEnded);
@@ -1157,6 +1340,7 @@ pub fn run_react_loop(
                         content: reason,
                         tool_call_id: Some(call.id.clone()),
                         tool_calls: Vec::new(),
+                        reasoning: None,
                     });
                     for remaining in &pending_calls[call_idx + 1..] {
                         history.push(NativeMessage {
@@ -1164,6 +1348,7 @@ pub fn run_react_loop(
                             content: "[skipped: turn stopped by lifecycle hook]".to_string(),
                             tool_call_id: Some(remaining.id.clone()),
                             tool_calls: Vec::new(),
+                            reasoning: None,
                         });
                     }
                     push_injected_steps(history, &post_loop_inject_steps);
@@ -1271,6 +1456,7 @@ pub fn run_react_loop(
                 content: output.content.clone(),
                 tool_call_id: Some(call.id.clone()),
                 tool_calls: Vec::new(),
+                reasoning: None,
             });
 
             if let Some(outcome) = invoke_hook(
@@ -1309,6 +1495,7 @@ pub fn run_react_loop(
                             content: "[skipped: turn terminated by lifecycle hook]".to_string(),
                             tool_call_id: Some(remaining.id.clone()),
                             tool_calls: Vec::new(),
+                            reasoning: None,
                         });
                     }
                     terminate_after_tools = Some((HookEventKind::PostToolUse, ctrl));
@@ -1339,7 +1526,14 @@ pub fn run_react_loop(
             }
         }
 
-        if compaction::compact_messages(history, config.token_budget) {
+        if run_loop_compaction(
+            history,
+            config.token_budget,
+            economy_cfg.fold_mode,
+            ctx_engine.as_deref(),
+            &mut compaction_state,
+            &ledger_session_id,
+        ) {
             compactions += 1;
         }
     }
@@ -1821,9 +2015,11 @@ mod tests {
                 content: "say hi".into(),
                 tool_call_id: None,
                 tool_calls: Vec::new(),
+                reasoning: None,
             }],
             tools: Vec::new(),
             max_tokens: Some(64),
+            steering: Default::default(),
         };
 
         let mut chunks = Vec::new();
@@ -2315,6 +2511,111 @@ mod tests {
             pre_contexts,
             vec![(false, 0), (true, 1), (true, 2), (true, 3)]
         );
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn stream_runaway_guard_aborts_repeated_prose_but_allows_long_tool_args() {
+        let ws = std::env::temp_dir().join(format!(
+            "kite-native-runaway-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let provider = ScriptedProvider::new(vec![vec![
+            NativeStreamChunk::TextDelta("x".repeat(210)),
+            NativeStreamChunk::Done,
+        ]]);
+        let registry = NativeToolRegistry::new();
+        let config = ReactLoopConfig::new(test_endpoint(None), ws.clone());
+        let mut history = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let mut session_approved = false;
+        let mut events = Vec::new();
+
+        let err = run_react_loop(
+            &provider,
+            &registry,
+            &config,
+            &mut history,
+            "Test runaway",
+            &cancel,
+            None,
+            &mut session_approved,
+            &mut |ev| events.push(ev),
+        )
+        .unwrap_err();
+        assert!(err.contains("Stream runaway guard tripped"));
+        assert!(events.iter().any(|ev| matches!(ev, TransportEvent::Activity(a) if a.contains("stream_runaway_abort"))));
+
+        // Repeated characters inside tool-call arguments must NOT trip the prose runaway guard.
+        let tool_provider = ScriptedProvider::new(vec![
+            vec![
+                NativeStreamChunk::ToolCallStart {
+                    id: "c1".to_string(),
+                    name: "read_file".to_string(),
+                },
+                NativeStreamChunk::ToolCallDelta {
+                    id: "c1".to_string(),
+                    arguments_delta: format!(r#"{{"path":"{}"}}"#, "a".repeat(250)),
+                },
+                NativeStreamChunk::Done,
+            ],
+            vec![
+                NativeStreamChunk::TextDelta("Completed cleanly.".to_string()),
+                NativeStreamChunk::Done,
+            ],
+        ]);
+        let mut history2 = Vec::new();
+        let mut events2 = Vec::new();
+        let ok = run_react_loop(
+            &tool_provider,
+            &registry,
+            &config,
+            &mut history2,
+            "Read long path",
+            &cancel,
+            None,
+            &mut session_approved,
+            &mut |ev| events2.push(ev),
+        )
+        .unwrap();
+        assert_eq!(ok.final_text, "Completed cleanly.");
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn degenerate_terminal_turn_emits_activity_notice() {
+        let ws = std::env::temp_dir().join(format!(
+            "kite-native-degenerate-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let provider = ScriptedProvider::new(vec![vec![NativeStreamChunk::Done]]);
+        let registry = NativeToolRegistry::new();
+        let config = ReactLoopConfig::new(test_endpoint(None), ws.clone());
+        let mut history = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let mut session_approved = false;
+        let mut events = Vec::new();
+
+        let outcome = run_react_loop(
+            &provider,
+            &registry,
+            &config,
+            &mut history,
+            "Fix bug",
+            &cancel,
+            None,
+            &mut session_approved,
+            &mut |ev| events.push(ev),
+        )
+        .unwrap();
+        assert_eq!(outcome.final_text, "");
+        assert!(events.iter().any(|ev| matches!(ev, TransportEvent::Activity(a) if a.contains("degenerate_turn_notice") && a.contains("EmptyTerminalTurn"))));
 
         let _ = std::fs::remove_dir_all(&ws);
     }

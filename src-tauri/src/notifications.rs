@@ -1504,6 +1504,14 @@ pub fn upsert_agent_proactive_notification_with_resolved_tier(
         return (None, outcome);
     }
 
+    if !is_argos
+        && route_to_argos
+        && outcome.routed_to_argos
+        && outcome.effective_tier == NotificationTier::Digest
+    {
+        return (None, outcome);
+    }
+
     {
         let mut items = notifications().lock().unwrap();
         if let Some(existing) = items
@@ -2410,8 +2418,9 @@ mod tests {
             "osNotificationsEnabled": false
         })));
 
-        let agent_id = format!("agent-proactive-test-{}", uuid::Uuid::new_v4().simple());
-        let record_id = format!("agent_proactive_agentSuggestion_{agent_id}");
+        let dedup_key = format!("argos-proactive-test-{}", uuid::Uuid::new_v4().simple());
+        let agent_id = crate::persist::ARGOS_PRIMARY_AGENT_ID;
+        let record_id = format!("agent_proactive_agentSuggestion_{dedup_key}");
 
         struct Cleanup {
             record_id: String,
@@ -2441,20 +2450,20 @@ mod tests {
         };
 
         upsert_agent_proactive_notification(
-            &agent_id,
-            &agent_id,
-            "Orion",
+            &dedup_key,
+            agent_id,
+            "Argos",
             "agentSuggestion",
-            "Orion: New proposal",
+            "Argos: New proposal",
             "First proposal",
             false,
         );
         upsert_agent_proactive_notification(
-            &agent_id,
-            &agent_id,
-            "Orion",
+            &dedup_key,
+            agent_id,
+            "Argos",
             "agentSuggestion",
-            "Orion: 2 new proposals",
+            "Argos: 2 new proposals",
             "Second proposal (+1 more)",
             false,
         );
@@ -2469,7 +2478,7 @@ mod tests {
             assert_eq!(matching[0]["target"]["source"], "agentChat");
             assert_eq!(matching[0]["target"]["id"], agent_id);
             assert_eq!(matching[0]["profileId"], agent_id);
-            assert_eq!(matching[0]["title"], "Orion: 2 new proposals");
+            assert_eq!(matching[0]["title"], "Argos: 2 new proposals");
             assert_eq!(matching[0]["isWaitingForInput"], false);
 
             for i in 0..105 {
@@ -2612,5 +2621,123 @@ mod tests {
         notifications_set_preferences_direct(Some(json!({
             "osNotificationsEnabled": prev_os
         })));
+    }
+
+    #[test]
+    fn test_non_argos_digest_routes_to_ledger_without_bell_duplication() {
+        let _guard = center_test_lock().lock().unwrap();
+        let prev_os = center()
+            .lock()
+            .unwrap()
+            .preferences
+            .get("osNotificationsEnabled")
+            .cloned()
+            .unwrap_or(json!(false));
+        notifications_set_preferences_direct(Some(json!({
+            "osNotificationsEnabled": false
+        })));
+
+        let non_argos_id = format!("orion-digest-{}", uuid::Uuid::new_v4().simple());
+        let digest_key = format!("digest-key-{}", uuid::Uuid::new_v4().simple());
+        let digest_record_id = format!("agent_proactive_agentSuggestion_{digest_key}");
+        let argos_key = format!("argos-digest-key-{}", uuid::Uuid::new_v4().simple());
+        let argos_record_id = format!("agent_proactive_agentSuggestion_{argos_key}");
+        let now_key = format!("now-waiting-key-{}", uuid::Uuid::new_v4().simple());
+        let now_record_id = format!("agent_proactive_needsInput_{now_key}");
+        clear_now_push_count_for_test(crate::persist::ARGOS_PRIMARY_AGENT_ID, now_ms());
+
+        struct Cleanup {
+            ids: Vec<String>,
+            prev_os: Value,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                {
+                    let mut items = notifications().lock().unwrap();
+                    items.retain(|n| {
+                        n.get("id")
+                            .and_then(Value::as_str)
+                            .is_none_or(|id| !self.ids.iter().any(|target| target == id))
+                    });
+                }
+                notifications_set_preferences_direct(Some(json!({
+                    "osNotificationsEnabled": self.prev_os
+                })));
+                persist();
+            }
+        }
+        let _cleanup = Cleanup {
+            ids: vec![
+                digest_record_id.clone(),
+                argos_record_id.clone(),
+                now_record_id.clone(),
+            ],
+            prev_os,
+        };
+
+        // 1. Non-Argos Digest-tier notification with route_to_argos=true records in ledger and skips bell insertion.
+        let (digest_snap, digest_outcome) = upsert_agent_proactive_notification_with_tier(
+            &digest_key,
+            &non_argos_id,
+            "Orion",
+            "agentSuggestion",
+            "Orion: New proposal",
+            "Proposal details",
+            false,
+            NotificationTier::Digest,
+        );
+        assert!(digest_snap.is_none());
+        assert_eq!(digest_outcome.effective_tier, NotificationTier::Digest);
+        assert!(digest_outcome.routed_to_argos);
+        assert!(
+            !notifications()
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| n.get("id").and_then(Value::as_str) == Some(digest_record_id.as_str())),
+            "non-Argos Digest item routed to Argos must not insert a duplicate bell card"
+        );
+        assert!(
+            list_notification_tier_ledger(25).iter().any(|entry| {
+                entry.get("id").and_then(Value::as_str) == Some(digest_record_id.as_str())
+                    && entry.get("routedToArgos").and_then(Value::as_bool) == Some(true)
+            }),
+            "non-Argos Digest item must be recorded in the tier ledger with routedToArgos=true"
+        );
+
+        // 2. Argos-originated and Now-tier waiting notifications still insert into notifications().
+        let (argos_snap, argos_outcome) = upsert_agent_proactive_notification_with_tier(
+            &argos_key,
+            crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            "Argos",
+            "agentSuggestion",
+            "Argos: Digest brief",
+            "Consolidated brief",
+            false,
+            NotificationTier::Digest,
+        );
+        assert!(argos_snap.is_some());
+        assert!(!argos_outcome.routed_to_argos);
+
+        let (now_snap, now_outcome) = upsert_agent_proactive_notification_with_tier(
+            &now_key,
+            crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            "Argos",
+            "needsInput",
+            "Argos needs input",
+            "Please confirm",
+            true,
+            NotificationTier::Now,
+        );
+        assert!(now_snap.is_some());
+        assert_eq!(now_outcome.effective_tier, NotificationTier::Now);
+
+        let items = notifications().lock().unwrap();
+        assert!(items
+            .iter()
+            .any(|n| n.get("id").and_then(Value::as_str) == Some(argos_record_id.as_str())));
+        assert!(items
+            .iter()
+            .any(|n| n.get("id").and_then(Value::as_str) == Some(now_record_id.as_str())));
     }
 }

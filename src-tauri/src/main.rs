@@ -863,6 +863,8 @@ fn main() {
             draft_agent_with_ai,
             ensure_files_resource,
             get_agent_availability,
+            agents::get_agent_calibration,
+            agents::save_agent_calibration,
             get_chat_session_status,
             get_subscription_quotas,
             get_thread_subagent_detail,

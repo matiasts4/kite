@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronRight, Pencil, Plus, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Pencil, Pin, Plus, Search } from 'lucide-react';
 import { ArchiveIcon, CalendarIcon, CheckIcon, CloseIcon } from '../chat/ChatIcons';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
@@ -11,6 +11,7 @@ export interface AgentChatTab {
   title: string;
   status?: string;
   unread?: boolean;
+  pinned?: boolean;
   running?: boolean;
   routineId?: string | null;
   placeCount?: number;
@@ -25,6 +26,7 @@ export interface AgentChatSwitcherProps {
   onNew: () => void | Promise<string | null | void>;
   onRename: (id: string, title: string) => void;
   onArchive: (id: string) => void;
+  onTogglePin?: (id: string, pinned: boolean) => void;
   onOpenArchived: () => void;
 }
 
@@ -68,6 +70,7 @@ interface AgentChatSwitcherPopoverProps {
   onNew: () => void | Promise<string | null | void>;
   onRename: (id: string, title: string) => void;
   onArchive: (id: string) => void;
+  onTogglePin?: (id: string, pinned: boolean) => void;
   onOpenArchived: () => void;
   onClose: () => void;
 }
@@ -84,6 +87,7 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
   onNew,
   onRename,
   onArchive,
+  onTogglePin,
   onOpenArchived,
   onClose,
 }) => {
@@ -256,6 +260,35 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
     return formatSwitcherRelativeTime(tab.updatedAtUnixMs, locale);
   };
 
+  const renderPinButton = (tab: AgentChatTab, title: string) => {
+    if (!onTogglePin) return null;
+    const isPinned = Boolean(tab.pinned);
+    return (
+      <button
+        type="button"
+        className="agent-chat-switcher__row-icon-btn agent-chat-switcher__row-pin-btn"
+        aria-pressed={isPinned}
+        data-pinned={isPinned ? 'true' : undefined}
+        aria-label={
+          isPinned
+            ? t('unpinConversationAria', { title })
+            : t('pinConversationAria', { title })
+        }
+        title={isPinned ? t('unpinConversationTitle') : t('pinConversationTitle')}
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePin(tab.id, !isPinned);
+        }}
+      >
+        <Pin
+          size={11}
+          aria-hidden="true"
+          fill={isPinned ? 'currentColor' : 'none'}
+        />
+      </button>
+    );
+  };
+
   const showSearch = tabs.length > 4;
 
   return createPortal(
@@ -300,11 +333,12 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
               {filteredManualTabs.map((tab) => {
                 const selected = tab.id === selectedId;
                 const isEditing = editingId === tab.id;
+                const isPinned = Boolean(tab.pinned);
                 const title = tab.title || t('newChatTitle');
                 return (
                   <li
                     key={tab.id}
-                    className={`agent-chat-switcher__row${selected ? ' agent-chat-switcher__row--selected' : ''}`}
+                    className={`agent-chat-switcher__row${selected ? ' agent-chat-switcher__row--selected' : ''}${isPinned ? ' agent-chat-switcher__row--pinned' : ''}`}
                   >
                     {isEditing ? (
                       <form
@@ -363,6 +397,7 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
                           </span>
                         </button>
                         <div className="agent-chat-switcher__row-actions">
+                          {renderPinButton(tab, title)}
                           <button
                             type="button"
                             className="agent-chat-switcher__row-icon-btn"
@@ -421,11 +456,12 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
                 <ul className="agent-chat-switcher__list">
                   {filteredRoutineTabs.map((tab) => {
                     const selected = tab.id === selectedId;
+                    const isPinned = Boolean(tab.pinned);
                     const title = tab.title || t('newChatTitle');
                     return (
                       <li
                         key={tab.id}
-                        className={`agent-chat-switcher__row${selected ? ' agent-chat-switcher__row--selected' : ''}`}
+                        className={`agent-chat-switcher__row${selected ? ' agent-chat-switcher__row--selected' : ''}${isPinned ? ' agent-chat-switcher__row--pinned' : ''}`}
                       >
                         <button
                           type="button"
@@ -446,6 +482,7 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
                           </span>
                         </button>
                         <div className="agent-chat-switcher__row-actions">
+                          {renderPinButton(tab, title)}
                           <button
                             type="button"
                             className="agent-chat-switcher__row-icon-btn"
@@ -508,6 +545,7 @@ export const AgentChatSwitcher: React.FC<AgentChatSwitcherProps> = ({
   onNew,
   onRename,
   onArchive,
+  onTogglePin,
   onOpenArchived,
 }) => {
   const { t } = useMessages(agentShellHubMessages);
@@ -607,6 +645,7 @@ export const AgentChatSwitcher: React.FC<AgentChatSwitcherProps> = ({
           onNew={onNew}
           onRename={onRename}
           onArchive={onArchive}
+          onTogglePin={onTogglePin}
           onOpenArchived={onOpenArchived}
           onClose={() => setOpen(false)}
         />

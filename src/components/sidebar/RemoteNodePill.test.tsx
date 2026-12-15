@@ -225,7 +225,7 @@ describe('RemoteNodePill', () => {
 
       await user.click(screen.getByRole('button', { name: 'Open workspace for Prod VPS' }));
       expect(openEvents).toHaveLength(1);
-      expect(openEvents[0].detail).toEqual({ nodeId: 'node-vps-open' });
+      expect(openEvents[0].detail).toEqual({ nodeId: 'node-vps-open', mode: 'node-ops' });
       expect(screen.queryByTestId('remote-node-popover')).not.toBeInTheDocument();
     } finally {
       window.removeEventListener(OPEN_REMOTE_WORKSPACE_EVENT, onOpenWorkspace);
@@ -319,12 +319,12 @@ describe('RemoteNodePill', () => {
 
       await user.click(screen.getByTestId('remote-node-pill'));
       await user.click(screen.getByRole('button', { name: 'Open overview for Prod VPS' }));
-      expect(openEvents[0].detail).toEqual({ nodeId: 'node-quick', tab: 'overview' });
+      expect(openEvents[0].detail).toEqual({ nodeId: 'node-quick', tab: 'overview', mode: 'node-ops' });
       expect(screen.queryByTestId('remote-node-popover')).not.toBeInTheDocument();
 
       await user.click(screen.getByTestId('remote-node-pill'));
       await user.click(screen.getByRole('button', { name: 'Review pending approvals for Prod VPS' }));
-      expect(openEvents[1].detail).toEqual({ nodeId: 'node-quick', tab: 'approvals' });
+      expect(openEvents[1].detail).toEqual({ nodeId: 'node-quick', tab: 'approvals', mode: 'node-ops' });
       expect(screen.queryByTestId('remote-node-popover')).not.toBeInTheDocument();
     } finally {
       window.removeEventListener(OPEN_REMOTE_WORKSPACE_EVENT, onOpenWorkspace);

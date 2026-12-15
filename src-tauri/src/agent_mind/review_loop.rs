@@ -13,8 +13,49 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SKILL_REVIEW_TOOL_ITER_THRESHOLD: u32 = 8;
 pub const MEMORY_REVIEW_TURN_THRESHOLD: u32 = 5;
+pub const REVIEW_MIN_COOLDOWN_MS: i64 = 30 * 60 * 1000;
 const REVIEW_TURN_TIMEOUT_SECS: u64 = 180;
 const REVIEW_FINISHED_EVENT: &str = "kite:agent-learning-review-finished";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReviewEligibilityContext {
+    pub is_routine: bool,
+    pub is_campaign: bool,
+    pub is_subagent: bool,
+    pub is_side_chat: bool,
+    pub proactive_posture: Option<String>,
+    pub reflection_mode: Option<String>,
+}
+
+/// Returns `true` only when a thread is an interactive user-facing conversation eligible for
+/// automatic background learning review.
+pub fn is_thread_eligible_for_auto_review(ctx: &ReviewEligibilityContext) -> bool {
+    if ctx.is_routine || ctx.is_campaign || ctx.is_subagent || ctx.is_side_chat {
+        return false;
+    }
+    if ctx
+        .reflection_mode
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|m| m.eq_ignore_ascii_case("off"))
+    {
+        return false;
+    }
+    let on_demand = ctx
+        .proactive_posture
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|p| p.eq_ignore_ascii_case("on_demand"));
+    let reflection_auto = ctx
+        .reflection_mode
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|m| m.eq_ignore_ascii_case("auto"));
+    if on_demand && !reflection_auto {
+        return false;
+    }
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +250,27 @@ pub fn evaluate_review_signals(
     }
 }
 
+pub fn is_within_review_cooldown(state: &ReviewCounterState, now_ms: i64) -> bool {
+    state.last_review_at_ms > 0
+        && now_ms >= state.last_review_at_ms
+        && now_ms.saturating_sub(state.last_review_at_ms) < REVIEW_MIN_COOLDOWN_MS
+}
+
+pub fn evaluate_review_signals_at_time(
+    state: &ReviewCounterState,
+    signals: &ReviewSignals,
+    now_ms: i64,
+) -> ReviewTriggerDecision {
+    if is_within_review_cooldown(state, now_ms) && !signals.user_correction_detected {
+        return ReviewTriggerDecision {
+            run_skill_review: false,
+            run_memory_review: false,
+            reason: None,
+        };
+    }
+    evaluate_review_signals(state, signals)
+}
+
 fn merge_reason_tags(existing: Option<&str>, incoming: Option<&str>) -> Option<String> {
     let mut tags: Vec<String> = Vec::new();
     for raw in [existing, incoming].into_iter().flatten() {
@@ -335,22 +397,73 @@ impl Drop for RunningSlotGuard {
 }
 
 fn is_learning_curator_thread(thread: &Value) -> bool {
-    let role_curator = thread
+    let has_subagent_role = thread
         .get("subagentRole")
         .and_then(Value::as_str)
         .map(str::trim)
-        .is_some_and(|r| {
-            r.eq_ignore_ascii_case("learning-curator") || r.eq_ignore_ascii_case("learning_curator")
-        });
+        .is_some_and(|r| !r.is_empty());
     let has_campaign_id = thread
         .get("campaignId")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
-    role_curator
+    let has_campaign_stage = thread
+        .get("campaignStage")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_routine_id = thread
+        .get("routineId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    has_subagent_role
         || has_campaign_id
+        || has_campaign_stage
+        || has_routine_id
         || thread.get("ephemeral").and_then(Value::as_bool) == Some(true)
         || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
         || thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+}
+
+fn derive_eligibility_from_thread_and_agent(
+    thread: &Value,
+    agent_id: &str,
+    settled_is_subagent: bool,
+) -> ReviewEligibilityContext {
+    let is_routine = thread
+        .get("routineId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let is_campaign = thread
+        .get("campaignId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || thread
+            .get("campaignStage")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    let is_subagent = settled_is_subagent
+        || thread
+            .get("subagentRole")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    let is_side_chat = thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+        || thread.get("ephemeral").and_then(Value::as_bool) == Some(true)
+        || thread.get("startedByAgent").and_then(Value::as_bool) == Some(true);
+
+    let (proactive_posture, reflection_mode) = crate::persist::agents()
+        .lock()
+        .ok()
+        .and_then(|list| list.iter().find(|a| a.id == agent_id).cloned())
+        .map(|a| (a.proactive_posture, a.reflection_mode))
+        .unwrap_or((None, None));
+
+    ReviewEligibilityContext {
+        is_routine,
+        is_campaign,
+        is_subagent,
+        is_side_chat,
+        proactive_posture,
+        reflection_mode,
+    }
 }
 
 fn item_indicates_error(item: &Value) -> bool {
@@ -938,7 +1051,7 @@ fn spawn_review_worker(root: PathBuf, initial_job: PendingReviewJob) {
     });
 }
 
-pub fn maybe_enqueue_post_turn_review_at(
+pub fn maybe_enqueue_post_turn_review_with_eligibility_at(
     root: &Path,
     agent_id: &str,
     thread_id: &str,
@@ -946,6 +1059,7 @@ pub fn maybe_enqueue_post_turn_review_at(
     stopped: bool,
     settled_is_subagent: bool,
     waiting_for_permission: bool,
+    eligibility: Option<ReviewEligibilityContext>,
 ) {
     let clean_agent_id = agent_id.trim();
     let clean_thread_id = thread_id.trim();
@@ -958,6 +1072,11 @@ pub fn maybe_enqueue_post_turn_review_at(
         || crate::estop::is_estop_active()
     {
         return;
+    }
+    if let Some(ref ctx) = eligibility {
+        if !is_thread_eligible_for_auto_review(ctx) {
+            return;
+        }
     }
     if !is_safe_agent_dir_id(clean_agent_id) {
         return;
@@ -974,6 +1093,12 @@ pub fn maybe_enqueue_post_turn_review_at(
             return;
         };
         if is_learning_curator_thread(thread) {
+            return;
+        }
+        let derived = eligibility.unwrap_or_else(|| {
+            derive_eligibility_from_thread_and_agent(thread, clean_agent_id, settled_is_subagent)
+        });
+        if !is_thread_eligible_for_auto_review(&derived) {
             return;
         }
         let workspace_id = thread
@@ -995,10 +1120,11 @@ pub fn maybe_enqueue_post_turn_review_at(
     let (turns, signals, episode_viewed_skills) =
         extract_episode_and_signals(&thread_items, taken_viewed);
 
+    let now_ms = now_unix_ms();
     let decision = {
         let _guard = review_state_lock().lock().unwrap_or_else(|e| e.into_inner());
         let mut state = load_review_counter_state_unlocked(root, clean_agent_id);
-        let decision = evaluate_review_signals(&state, &signals);
+        let decision = evaluate_review_signals_at_time(&state, &signals, now_ms);
         state.tool_iters_since_skill_review = state
             .tool_iters_since_skill_review
             .saturating_add(signals.tool_iterations);
@@ -1049,6 +1175,48 @@ pub fn maybe_enqueue_post_turn_review_at(
     if let Some(initial_job) = to_spawn {
         spawn_review_worker(root.to_path_buf(), initial_job);
     }
+}
+
+pub fn maybe_enqueue_post_turn_review_at(
+    root: &Path,
+    agent_id: &str,
+    thread_id: &str,
+    ok: bool,
+    stopped: bool,
+    settled_is_subagent: bool,
+    waiting_for_permission: bool,
+) {
+    maybe_enqueue_post_turn_review_with_eligibility_at(
+        root,
+        agent_id,
+        thread_id,
+        ok,
+        stopped,
+        settled_is_subagent,
+        waiting_for_permission,
+        None,
+    );
+}
+
+pub fn maybe_enqueue_post_turn_review_with_eligibility(
+    agent_id: &str,
+    thread_id: &str,
+    ok: bool,
+    stopped: bool,
+    settled_is_subagent: bool,
+    waiting_for_permission: bool,
+    eligibility: ReviewEligibilityContext,
+) {
+    maybe_enqueue_post_turn_review_with_eligibility_at(
+        &agents_root(),
+        agent_id,
+        thread_id,
+        ok,
+        stopped,
+        settled_is_subagent,
+        waiting_for_permission,
+        Some(eligibility),
+    );
 }
 
 pub fn maybe_enqueue_post_turn_review(
@@ -1533,5 +1701,109 @@ mod tests {
             "title": "Regular user chat"
         });
         assert!(!is_learning_curator_thread(&regular_thread));
+
+        let routine_thread = json!({
+            "id": "t-routine-1",
+            "routineId": "argos-heartbeat",
+            "title": "Routine: Heartbeat"
+        });
+        assert!(is_learning_curator_thread(&routine_thread));
+    }
+
+    #[test]
+    fn thread_eligibility_suppresses_automated_threads_and_on_demand_agents() {
+        assert!(is_thread_eligible_for_auto_review(
+            &ReviewEligibilityContext::default()
+        ));
+        assert!(!is_thread_eligible_for_auto_review(
+            &ReviewEligibilityContext {
+                is_routine: true,
+                ..Default::default()
+            }
+        ));
+        assert!(!is_thread_eligible_for_auto_review(
+            &ReviewEligibilityContext {
+                is_campaign: true,
+                ..Default::default()
+            }
+        ));
+        assert!(!is_thread_eligible_for_auto_review(
+            &ReviewEligibilityContext {
+                is_subagent: true,
+                ..Default::default()
+            }
+        ));
+        assert!(!is_thread_eligible_for_auto_review(
+            &ReviewEligibilityContext {
+                is_side_chat: true,
+                ..Default::default()
+            }
+        ));
+        assert!(!is_thread_eligible_for_auto_review(
+            &ReviewEligibilityContext {
+                reflection_mode: Some("off".to_string()),
+                ..Default::default()
+            }
+        ));
+        assert!(!is_thread_eligible_for_auto_review(
+            &ReviewEligibilityContext {
+                proactive_posture: Some("on_demand".to_string()),
+                reflection_mode: Some("ask".to_string()),
+                ..Default::default()
+            }
+        ));
+        assert!(is_thread_eligible_for_auto_review(
+            &ReviewEligibilityContext {
+                proactive_posture: Some("on_demand".to_string()),
+                reflection_mode: Some("auto".to_string()),
+                ..Default::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn review_cooldown_blocks_back_to_back_threshold_triggers_for_30_minutes() {
+        let last_review = 1_765_500_000_000_i64;
+        let state = ReviewCounterState {
+            tool_iters_since_skill_review: SKILL_REVIEW_TOOL_ITER_THRESHOLD,
+            turns_since_memory_review: MEMORY_REVIEW_TURN_THRESHOLD,
+            last_review_at_ms: last_review,
+        };
+        let normal_signals = ReviewSignals {
+            tool_iterations: 4,
+            ..Default::default()
+        };
+
+        // 10 minutes after last review -> suppressed by 30-min cooldown.
+        let within_cooldown = evaluate_review_signals_at_time(
+            &state,
+            &normal_signals,
+            last_review + 10 * 60 * 1000,
+        );
+        assert!(!within_cooldown.run_skill_review);
+        assert!(!within_cooldown.run_memory_review);
+        assert_eq!(within_cooldown.reason, None);
+
+        // Explicit user correction bypasses cooldown.
+        let correction_signals = ReviewSignals {
+            user_correction_detected: true,
+            ..Default::default()
+        };
+        let correction_decision = evaluate_review_signals_at_time(
+            &state,
+            &correction_signals,
+            last_review + 10 * 60 * 1000,
+        );
+        assert!(correction_decision.run_skill_review);
+        assert!(correction_decision.run_memory_review);
+
+        // At >= 30 minutes -> normal threshold trigger resumes.
+        let after_cooldown = evaluate_review_signals_at_time(
+            &state,
+            &normal_signals,
+            last_review + REVIEW_MIN_COOLDOWN_MS,
+        );
+        assert!(after_cooldown.run_skill_review);
+        assert!(after_cooldown.run_memory_review);
     }
 }

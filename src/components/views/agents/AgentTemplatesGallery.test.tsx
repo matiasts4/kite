@@ -103,10 +103,10 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
 
     await user.click(screen.getByRole('option', { name: /Git Steward/i }));
     expect(
-      screen.getByText(/Selected starter routines will be activated immediately on install/i)
+      screen.getByText(/Starter routines are created disabled \(Off\) by default/i)
     ).toBeInTheDocument();
 
-    // Uncheck one bundled skill and keep starter routine checked
+    // Uncheck one bundled skill and opt-in to the disabled starter routine
     const sanitizerBox = screen.getByRole('checkbox', {
       name: /Include skill Clean-Room Sanitizer Gate/i,
     });
@@ -114,13 +114,20 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     await user.click(sanitizerBox);
     expect(sanitizerBox).not.toBeChecked();
 
+    const routineBox = screen.getByRole('checkbox', {
+      name: /Include starter routine On-Commit Repo Hygiene Audit/i,
+    });
+    expect(routineBox).not.toBeChecked();
+    await user.click(routineBox);
+    expect(routineBox).toBeChecked();
+
     await user.click(screen.getByRole('button', { name: /Create from Template/i }));
     expect(onInstall).toHaveBeenCalledWith(
       expect.objectContaining({
         template: expect.objectContaining({ id: 'git-steward' }),
         enabledSkillIds: ['conventional-slice-commit', 'release-notes-synthesis'],
         enabledRoutineIds: ['git-steward-commit-audit'],
-        activateRoutinesOnInstall: true,
+        activateRoutinesOnInstall: false,
       })
     );
   });
@@ -567,25 +574,21 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     const approvalIds = new Set([
       'autonomous-delivery-watchdog',
       'security-policy-auditor',
-      'evolution-architect',
     ]);
     const neonModelIds = new Set(['evolution-architect', 'verifier']);
 
-    const v6TemplateIds = new Set(['product-owner']);
-    const v5TemplateIds = new Set(['workspace-chief-of-staff', 'evolution-architect']);
-    const v4TemplateIds = new Set(['git-steward', 'spec-keeper']);
-    const v3TemplateIds = new Set(['argos']);
+    const v7TemplateIds = new Set(['product-owner', 'evolution-architect']);
+    const v6TemplateIds = new Set(['argos']);
+    const v5TemplateIds = new Set(['workspace-chief-of-staff', 'git-steward', 'spec-keeper']);
 
     for (const tpl of FALLBACK_AGENT_TEMPLATES) {
-      const expectedVersion = v6TemplateIds.has(tpl.id)
-        ? 6
-        : v5TemplateIds.has(tpl.id)
-          ? 5
-          : v4TemplateIds.has(tpl.id)
-            ? 4
-            : v3TemplateIds.has(tpl.id)
-              ? 3
-              : 2;
+      const expectedVersion = v7TemplateIds.has(tpl.id)
+        ? 7
+        : v6TemplateIds.has(tpl.id)
+          ? 6
+          : v5TemplateIds.has(tpl.id)
+            ? 5
+            : 2;
       expect(tpl.version).toBe(expectedVersion);
       expect(['on_demand', 'proactive', 'autonomous']).toContain(tpl.proactivePosture);
       expect(tpl.brief).not.toContain('## Autonomy');
@@ -628,6 +631,13 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     expect(byId.get('product-owner')?.knowledgePackGlobs).toEqual(
       expect.arrayContaining(['ROADMAP.md'])
     );
+    const argosHb = byId
+      .get('argos')
+      ?.suggestedRoutines.find((r) => r.id === 'argos-heartbeat');
+    expect(argosHb?.routineMode).toBe('standard');
+    const evo = byId.get('evolution-architect');
+    expect(evo?.reflectionMode).toBe('auto');
+    expect(evo?.memoryWriteApproval).toBe(false);
     expect(byId.get('git-steward')?.suggestedRoutines[0]?.cadence).toEqual({
       kind: 'event',
       eventKind: 'on_git_commit',

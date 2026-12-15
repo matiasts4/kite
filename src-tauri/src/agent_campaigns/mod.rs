@@ -372,6 +372,8 @@ pub struct EvidenceBundle {
     #[serde(default)]
     pub branch_name: Option<String>,
     #[serde(default)]
+    pub merged_branch: Option<String>,
+    #[serde(default)]
     pub commit_sha: Option<String>,
     #[serde(default)]
     pub diff_stat: Option<String>,
@@ -1174,6 +1176,15 @@ pub fn accept_slice_with_repo(
     slice_id: &str,
     repo_root: Option<&Path>,
 ) -> Result<CampaignSlice, String> {
+    accept_slice_with_repo_target(conn, slice_id, repo_root, "auto")
+}
+
+pub fn accept_slice_with_repo_target(
+    conn: &Connection,
+    slice_id: &str,
+    repo_root: Option<&Path>,
+    merge_target: &str,
+) -> Result<CampaignSlice, String> {
     let mut slice = get_slice_in_conn(conn, slice_id)?
         .ok_or_else(|| "Campaign slice not found.".to_string())?;
     let branch = slice
@@ -1187,7 +1198,48 @@ pub fn accept_slice_with_repo(
     let root = repo_root.ok_or_else(|| {
         "Workspace repository root not found for slice merge.".to_string()
     })?;
-    let merge_sha = crate::chat::subagents::merge_campaign_branch_into_current(root, &branch)?;
+
+    let target = match merge_target.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => "auto",
+        "current" => "current",
+        "integration" => "integration",
+        other => {
+            return Err(format!(
+                "Unsupported mergeTarget '{other}'. Expected 'auto', 'current', or 'integration'."
+            ))
+        }
+    };
+
+    let use_integration = match target {
+        "current" => false,
+        "integration" => true,
+        _ => crate::chat::subagents::is_working_tree_dirty(root)?,
+    };
+
+    let (merge_sha, merged_branch, auto_note) = if use_integration {
+        let res = crate::chat::subagents::merge_campaign_branch_into_integration(
+            root,
+            &slice.id,
+            &branch,
+        )?;
+        if !res.merged {
+            return Err(res.message);
+        }
+        let sha = res.merge_commit_sha.unwrap_or_default();
+        let short_sha = if sha.len() > 8 { &sha[..8] } else { sha.as_str() };
+        let note = if target == "auto" {
+            Some(format!(
+                "Merged into kite/integration ({short_sha}) because main checkout had uncommitted changes."
+            ))
+        } else {
+            Some(format!("Merged into kite/integration ({short_sha})."))
+        };
+        (sha, Some(res.integration_branch), note)
+    } else {
+        let sha = crate::chat::subagents::merge_campaign_branch_into_current(root, &branch)?;
+        (sha, None, None)
+    };
+
     if let Some(wt_str) = slice.worktree_path.as_deref() {
         let wt_path = Path::new(wt_str);
         if wt_path.exists() {
@@ -1196,7 +1248,15 @@ pub fn accept_slice_with_repo(
     }
     let _ = crate::chat::subagents::delete_campaign_branch(root, &branch);
     if let Some(ev) = slice.evidence.as_mut() {
-        ev.commit_sha = Some(merge_sha);
+        if !merge_sha.is_empty() {
+            ev.commit_sha = Some(merge_sha);
+        }
+        if let Some(mb) = merged_branch {
+            ev.merged_branch = Some(mb);
+        }
+    }
+    if let Some(note) = auto_note {
+        slice.review_note = Some(note);
     }
 
     slice.worktree_path = None;
@@ -1598,6 +1658,8 @@ pub fn accept_campaign_slice(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let slice_id = req_str(&req, "sliceId", "slice_id")
         .ok_or_else(|| "sliceId is required.".to_string())?;
+    let merge_target = req_str(&req, "mergeTarget", "merge_target")
+        .unwrap_or_else(|| "auto".to_string());
 
     let ws_id = {
         let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
@@ -1613,7 +1675,7 @@ pub fn accept_campaign_slice(request: Option<Value>) -> Result<Value, String> {
 
     let slice = {
         let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
-        accept_slice_with_repo(&conn, &slice_id, repo_root.as_deref())?
+        accept_slice_with_repo_target(&conn, &slice_id, repo_root.as_deref(), &merge_target)?
     };
     emit_campaigns_changed(&slice.campaign_id);
     Ok(json!({ "slice": slice }))
@@ -1984,11 +2046,20 @@ pub fn accept_all_ready_slices_with_repo(
     campaign_id: Option<&str>,
     repo_root: Option<&Path>,
 ) -> Result<Value, String> {
+    accept_all_ready_slices_with_repo_target(conn, campaign_id, repo_root, "auto")
+}
+
+pub fn accept_all_ready_slices_with_repo_target(
+    conn: &Connection,
+    campaign_id: Option<&str>,
+    repo_root: Option<&Path>,
+    merge_target: &str,
+) -> Result<Value, String> {
     let ready = list_slices_in_conn(conn, campaign_id, Some("ready_for_review"))?;
     let mut accepted = Vec::new();
     let mut failed = Vec::new();
     for slice in ready {
-        match accept_slice_with_repo(conn, &slice.id, repo_root) {
+        match accept_slice_with_repo_target(conn, &slice.id, repo_root, merge_target) {
             Ok(updated) => accepted.push(updated),
             Err(err) => failed.push(json!({
                 "sliceId": slice.id,
@@ -2109,6 +2180,8 @@ pub fn request_campaign_launch(request: Option<Value>) -> Result<Value, String> 
 pub fn accept_all_ready_campaign_slices(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let cid = req_str(&req, "campaignId", "campaign_id");
+    let merge_target = req_str(&req, "mergeTarget", "merge_target")
+        .unwrap_or_else(|| "auto".to_string());
 
     let ready_targets: Vec<(String, String, Option<String>)> = {
         let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
@@ -2148,7 +2221,7 @@ pub fn accept_all_ready_campaign_slices(request: Option<Value>) -> Result<Value,
             let repo_root = ws_opt
                 .as_deref()
                 .and_then(|ws| repo_cache.get(ws).and_then(|r| r.as_deref()));
-            match accept_slice_with_repo(&conn, &slice_id, repo_root) {
+            match accept_slice_with_repo_target(&conn, &slice_id, repo_root, &merge_target) {
                 Ok(updated) => accepted.push(updated),
                 Err(err) => failed.push(json!({
                     "sliceId": slice_id,

@@ -83,6 +83,7 @@ export function mergeAgentRailActivity(
         pendingSuggestionsCount > 0 ? pendingSuggestionsCount : undefined,
       unreadCount: unreadCount > 0 ? unreadCount : undefined,
       childRuns: rail.childRuns?.length ? rail.childRuns : prev.childRuns,
+      totalConversationCount: rail.totalConversationCount ?? prev.totalConversationCount,
       atUnixMs,
       line: rail.line ?? prev.line,
       runningSources: rail.runningSources?.length ? rail.runningSources : prev.runningSources,

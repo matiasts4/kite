@@ -23,6 +23,8 @@ export interface AgentUpdatesPopoverProps {
   summary: AgentUpdatesSummary;
   activeJobs: Record<string, ToolJobProgress>;
   isChecking?: boolean;
+  autoUpdate?: boolean;
+  onToggleAutoUpdate?: (enabled: boolean) => void;
   onRefresh: () => void;
   onClose: () => void;
   anchorRect?: DOMRect | null;
@@ -32,6 +34,8 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
   summary,
   activeJobs,
   isChecking = false,
+  autoUpdate = false,
+  onToggleAutoUpdate,
   onRefresh,
   onClose,
   anchorRect,
@@ -78,7 +82,11 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
     };
   }, [onClose]);
 
-  const outdatedList = Object.values(summary.advisories).filter((a) => a.state === 'outdated');
+  const outdatedList = Object.values(summary.advisories).filter((a) => {
+    if (a.state === 'outdated') return true;
+    const job = activeJobs[a.engine];
+    return job?.action === 'update' && (job.status === 'running' || job.status === 'failed');
+  });
 
   const handleUpdate = async (engine: string) => {
     setStartErrors((prev) => {
@@ -167,6 +175,25 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
             <Icon icon={X} size={14} />
           </button>
         </div>
+      </div>
+
+      {/* Auto-update toggle */}
+      <div className="au-autoupdate-bar">
+        <div className="au-autoupdate-bar__copy">
+          <span className="au-autoupdate-bar__title">{t('autoUpdateTitle')}</span>
+          <span className="au-autoupdate-bar__desc">{t('autoUpdateDesc')}</span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          className="ui-switch"
+          aria-checked={autoUpdate}
+          aria-label={t('autoUpdateToggleAria')}
+          data-testid="agent-updates-auto-switch"
+          onClick={() => onToggleAutoUpdate?.(!autoUpdate)}
+        >
+          <span aria-hidden="true" className="ui-switch__knob" />
+        </button>
       </div>
 
       {/* Outdated list */}

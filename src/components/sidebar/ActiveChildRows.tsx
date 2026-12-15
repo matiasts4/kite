@@ -157,7 +157,7 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
               typeName={child.typeName}
               role={label}
               status={attention === 'running' ? 'running' : 'waiting'}
-              size={12}
+              size={16}
             />
             <BrandLogo
               engine={child.provider || 'antigravity'}

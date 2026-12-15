@@ -542,6 +542,23 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                           </span>
                         </>
                       )}
+                      {Array.from(
+                        new Set(
+                          campaignSlices
+                            .filter((s) => s.status === 'accepted' && s.evidence?.mergedBranch)
+                            .map((s) => s.evidence!.mergedBranch as string),
+                        ),
+                      ).map((branch) => (
+                        <React.Fragment key={branch}>
+                          {' '}
+                          <span
+                            className="campaigns-pill campaigns-pill--running"
+                            data-testid="campaign-accepted-merged-branch"
+                          >
+                            {locale === 'es' ? `Fusionada en ${branch}` : `Merged to ${branch}`}
+                          </span>
+                        </React.Fragment>
+                      ))}
                     </span>
                   </div>
 

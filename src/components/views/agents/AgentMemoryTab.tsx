@@ -6,6 +6,7 @@ import { AgentLearningPanel } from './AgentLearningPanel';
 import { PromptFootprintMeter } from './sections/PromptFootprintMeter';
 import { AgentMemoryGraphView } from './sections/AgentMemoryGraphView';
 import { PendingWritesQueuePanel } from './sections/PendingWritesQueuePanel';
+import { AgentCalibrationSection } from './sections/AgentCalibrationSection';
 import { translate, useMessages } from '../../../lib/i18n';
 import { agentMemoryAutopilotMessages } from '../../../lib/i18n/messages/agentMemoryAutopilot';
 import './agent-home.css';
@@ -272,7 +273,7 @@ export interface AgentMemoryTabProps {
   successMessage?: string | null;
   onWrite?: (args: WriteAgentMemoryArgs) => Promise<boolean | void>;
   onMindUpdated?: (mind: AgentMindSnapshot) => void;
-  initialView?: 'notes' | 'soul' | 'topics' | 'packs' | 'learned' | 'graph';
+  initialView?: 'notes' | 'soul' | 'calibration' | 'topics' | 'packs' | 'learned' | 'graph';
   onOpenThread?: (threadId: string) => void;
 }
 
@@ -306,7 +307,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
   const { t } = useMessages(agentMemoryAutopilotMessages);
   const [internalTarget, setInternalTarget] = useState<MemoryTarget>('memory');
   const [memoryRoomView, setMemoryRoomView] = useState<
-    'notes' | 'soul' | 'topics' | 'packs' | 'learned' | 'graph'
+    'notes' | 'soul' | 'calibration' | 'topics' | 'packs' | 'learned' | 'graph'
   >(initialView ?? 'notes');
   const [newNoteText, setNewNoteText] = useState<string>('');
   const [duplicateAcknowledged, setDuplicateAcknowledged] = useState<boolean>(false);
@@ -1277,6 +1278,7 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
   const tabCoreLabel = t('tabCoreMemory');
   const tabAboutYouLabel = t('tabAboutYou');
   const tabSoulLabel = t('tabSoul');
+  const tabCalibrationLabel = t('tabCalibration');
   const tabTopicsLabel = t('tabTopics');
   const tabPacksLabel = t('tabKnowledgePacks');
   const tabLearnedLabel = t('tabLearned');
@@ -1333,6 +1335,19 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
             >
               <span className="ui-tab__label" data-label={tabSoulLabel}>
                 {tabSoulLabel}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              tabIndex={memoryRoomView === 'calibration' ? 0 : -1}
+              aria-selected={memoryRoomView === 'calibration'}
+              className={memoryRoomView === 'calibration' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
+              onClick={() => setMemoryRoomView('calibration')}
+            >
+              <span className="ui-tab__label" data-label={tabCalibrationLabel}>
+                {tabCalibrationLabel}
               </span>
             </button>
 
@@ -1452,6 +1467,14 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
           ) : null}
         </div>
       </div>
+
+      {memoryRoomView === 'calibration' ? (
+        <AgentCalibrationSection
+          agentId={effectiveAgentId}
+          agentName={effectiveAgentName}
+          readOnly={readOnlyProp}
+        />
+      ) : null}
 
       {memoryRoomView === 'soul' ? (
         <div className="agent-memory__room" id="agent-soul-room" role="tabpanel">

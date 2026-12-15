@@ -1,6 +1,9 @@
+use crate::agent_mind::calibration::{read_agent_calibration_at, read_global_calibration_at};
+use crate::agent_mind::home::list_agent_memory_topics_at;
 use crate::agent_mind::learning::LearnedStoreFile;
 use crate::persist::{
-    all_workspace_paths, list_threads_direct_summaries, list_workspaces_snapshot,
+    all_workspace_paths, get_agent_linked_skill_refs, is_argos_primary_agent_id,
+    list_agents_snapshot, list_threads_direct_summaries, list_workspaces_snapshot, AgentProfile,
     ARGOS_PRIMARY_AGENT_ID,
 };
 use kite_ctx::{
@@ -18,9 +21,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CONTEXT_MIRROR_SCHEMA_VERSION: u32 = 1;
-pub const MAX_CONTEXT_MIRROR_PAYLOAD_BYTES: usize = 256 * 1024;
+pub const CONTEXT_MIRROR_SCHEMA_VERSION: u32 = 2;
+pub const CONTEXT_MIRROR_MIN_SCHEMA_VERSION: u32 = 1;
+pub const MAX_CONTEXT_MIRROR_PAYLOAD_BYTES: usize = 512 * 1024;
 pub const MAX_SHARED_USER_MD_BYTES: usize = 4 * 1024;
+pub const MAX_SHARED_CALIBRATION_MD_BYTES: usize = 4 * 1024;
 pub const MAX_ARGOS_MEMORY_MD_BYTES: usize = 8 * 1024;
 pub const MAX_ARGOS_LEARNED_BYTES: usize = 24 * 1024;
 pub const MAX_PROJECT_MEMORY_DIGEST_ENTRIES: usize = 60;
@@ -29,11 +34,20 @@ pub const MAX_ACTIVE_WORKSTREAMS: usize = 15;
 pub const MAX_WORKSTREAM_SUMMARY_CHARS: usize = 240;
 pub const MAX_REMOTE_PROPOSALS: usize = 50;
 pub const MAX_ARGOS_PRIMARY_CONTEXT_CHARS: usize = 4_500;
+pub const MAX_AGENT_PRIMARY_CONTEXT_CHARS: usize = 3_800;
 pub const MAX_PROJECT_PRIMARY_CONTEXT_CHARS: usize = 1_600;
 pub const MAX_REMOTE_ACTIVITY_DIGEST_CHARS: usize = 1_200;
+pub const MAX_MIRRORED_AGENT_SOUL_BYTES: usize = 4 * 1024;
+pub const MAX_MIRRORED_AGENT_CALIBRATION_BYTES: usize = 2 * 1024;
+pub const MAX_MIRRORED_AGENT_MEMORY_BYTES: usize = 6 * 1024;
+pub const MAX_MIRRORED_AGENT_TOPICS_COUNT: usize = 12;
+pub const MAX_MIRRORED_AGENT_TOPIC_BYTES: usize = 3 * 1024;
+pub const MAX_MIRRORED_AGENT_LEARNED_BYTES: usize = 8 * 1024;
+pub const MAX_MIRRORED_AGENT_DISMISSED_TITLES: usize = 100;
 
 const MIRROR_FILE_NAME: &str = "primary-context-mirror.json";
 const MIRROR_OVERLAY_DIR: &str = "context-mirror";
+const MIRROR_MANAGED_AGENTS_FILE: &str = "mirror-managed-agents.json";
 const PROPOSALS_FILE_NAME: &str = "remote-context-proposals.json";
 const INBOX_FILE_NAME: &str = "remote-context-inbox.json";
 const WORKSPACE_LEARNING_DIR: &str = "_workspace_learning";
@@ -101,6 +115,32 @@ pub struct PrimaryRepoStateEntry {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
+pub struct MirroredAgentTopic {
+    pub slug: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MirroredAgentContext {
+    pub agent_id: String,
+    pub name: String,
+    pub purpose: String,
+    pub engine: String,
+    pub model: Option<String>,
+    pub proactive_posture: String,
+    pub reflection_mode: String,
+    pub enabled_skill_ids: Vec<String>,
+    pub soul_md: String,
+    pub calibration_md: String,
+    pub memory_md: String,
+    pub topics: Vec<MirroredAgentTopic>,
+    pub learned: Vec<MirroredLearningEntry>,
+    pub dismissed_titles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ArgosContextMirrorPayload {
     pub schema_version: u32,
     pub exported_at_unix_ms: i64,
@@ -108,8 +148,10 @@ pub struct ArgosContextMirrorPayload {
     pub source_os: String,
     pub checksum: String,
     pub shared_user_md: String,
+    pub shared_calibration_md: String,
     pub argos_memory_md: String,
     pub argos_learned: Vec<MirroredLearningEntry>,
+    pub agent_snapshots: Vec<MirroredAgentContext>,
     pub project_memory_digest: Vec<MirroredProjectMemoryEntry>,
     pub active_workstreams: Vec<MirroredWorkstreamEntry>,
     pub repo_states: Vec<PrimaryRepoStateEntry>,
@@ -134,6 +176,8 @@ pub struct ContextMirrorStatusSnapshot {
     pub repo_count: usize,
     pub project_memory_count: usize,
     pub pending_remote_proposals_count: usize,
+    #[serde(default)]
+    pub synced_agent_count: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -149,6 +193,8 @@ pub struct ContextMirrorSyncStatus {
     pub repo_count: usize,
     pub project_memory_count: usize,
     pub pending_remote_proposals_count: usize,
+    #[serde(default)]
+    pub synced_agent_count: usize,
     pub skipped_no_op: bool,
     pub drained_proposals_count: usize,
 }
@@ -416,17 +462,202 @@ fn collect_active_workstreams(threads: &[Value], workspaces: &[(String, PathBuf)
     }).collect()
 }
 
-fn enforce_payload_byte_cap(payload: &mut ArgosContextMirrorPayload) {
-    let fits = |p: &ArgosContextMirrorPayload| serde_json::to_vec(p).map(|b| b.len()).unwrap_or(usize::MAX) <= MAX_CONTEXT_MIRROR_PAYLOAD_BYTES;
-    while !fits(payload) && !payload.project_memory_digest.is_empty() { payload.project_memory_digest.pop(); }
-    while !fits(payload) && !payload.argos_learned.is_empty() { payload.argos_learned.pop(); }
-    while !fits(payload) && !payload.active_workstreams.is_empty() { payload.active_workstreams.pop(); }
-    if !fits(payload) { payload.argos_memory_md = truncate_utf8_bytes(&payload.argos_memory_md, payload.argos_memory_md.len() / 2); }
-    if !fits(payload) { payload.shared_user_md = truncate_utf8_bytes(&payload.shared_user_md, payload.shared_user_md.len() / 2); }
+fn is_safe_mirror_slug(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains("..")
+        && !trimmed.contains(':')
+        && !trimmed.chars().any(|ch| ch.is_control())
 }
 
-pub fn export_argos_context_mirror_at(
+fn load_dismissed_titles_from(path: &Path) -> Vec<String> {
+    let Some(raw) = read_regular_text(path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.get("dismissedTitles").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            let clean = sanitize_mirror_text(s.trim());
+            let norm = clean.to_ascii_lowercase();
+            if !clean.is_empty() && seen.insert(norm) {
+                out.push(truncate_chars(&clean, 180));
+                if out.len() >= MAX_MIRRORED_AGENT_DISMISSED_TITLES {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn export_single_agent_snapshot(
     agents_root: &Path,
+    agent: &AgentProfile,
+    linked_skill_ids: Vec<String>,
+) -> Option<MirroredAgentContext> {
+    if !is_safe_mirror_slug(&agent.id) {
+        return None;
+    }
+    let agent_dir = agents_root.join(&agent.id);
+    let soul_md = read_regular_text(&agent_dir.join("SOUL.md"))
+        .map(|s| truncate_utf8_bytes(&sanitize_mirror_text(&s), MAX_MIRRORED_AGENT_SOUL_BYTES))
+        .unwrap_or_default();
+    let calibration_md = truncate_utf8_bytes(
+        &sanitize_mirror_text(&read_agent_calibration_at(agents_root, &agent.id)),
+        MAX_MIRRORED_AGENT_CALIBRATION_BYTES,
+    );
+    let memory_raw = read_regular_text(&agent_dir.join("MEMORY.md"))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| read_regular_text(&agent_dir.join("memory.txt")))
+        .unwrap_or_default();
+    let memory_md = truncate_utf8_bytes(
+        &sanitize_mirror_text(&memory_raw),
+        MAX_MIRRORED_AGENT_MEMORY_BYTES,
+    );
+
+    let mut topics = Vec::new();
+    if let Ok(topic_list) = list_agent_memory_topics_at(agents_root, &agent.id) {
+        let topics_dir = agent_dir.join("memory");
+        for topic in topic_list.into_iter().take(MAX_MIRRORED_AGENT_TOPICS_COUNT) {
+            if !is_safe_mirror_slug(&topic.slug) {
+                continue;
+            }
+            if let Some(content) = read_regular_text(&topics_dir.join(format!("{}.md", topic.slug)))
+            {
+                let clean = truncate_utf8_bytes(
+                    &sanitize_mirror_text(&content),
+                    MAX_MIRRORED_AGENT_TOPIC_BYTES,
+                );
+                if !clean.trim().is_empty() {
+                    topics.push(MirroredAgentTopic {
+                        slug: topic.slug,
+                        content: clean,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut learned = load_learned_entries_from(&agent_dir.join("learned.json"));
+    learned.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.last_seen_at_unix_ms.cmp(&a.last_seen_at_unix_ms))
+    });
+    while serde_json::to_vec(&learned).map(|v| v.len()).unwrap_or(0)
+        > MAX_MIRRORED_AGENT_LEARNED_BYTES
+        && !learned.is_empty()
+    {
+        learned.pop();
+    }
+
+    let dismissed_titles = load_dismissed_titles_from(&agent_dir.join("suggestions.json"));
+
+    Some(MirroredAgentContext {
+        agent_id: agent.id.clone(),
+        name: truncate_chars(&sanitize_mirror_text(&agent.name), 120),
+        purpose: truncate_chars(&sanitize_mirror_text(&agent.purpose), 600),
+        engine: sanitize_mirror_text(&agent.engine),
+        model: agent
+            .default_model
+            .as_deref()
+            .map(sanitize_mirror_text)
+            .filter(|s| !s.trim().is_empty()),
+        proactive_posture: agent.effective_proactive_posture().to_string(),
+        reflection_mode: agent
+            .reflection_mode
+            .as_deref()
+            .map(sanitize_mirror_text)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "auto".to_string()),
+        enabled_skill_ids: linked_skill_ids
+            .into_iter()
+            .map(|s| sanitize_mirror_text(&s))
+            .filter(|s| !s.trim().is_empty())
+            .collect(),
+        soul_md,
+        calibration_md,
+        memory_md,
+        topics,
+        learned,
+        dismissed_titles,
+    })
+}
+
+fn enforce_payload_byte_cap(payload: &mut ArgosContextMirrorPayload) {
+    let fits = |p: &ArgosContextMirrorPayload| {
+        serde_json::to_vec(p).map(|b| b.len()).unwrap_or(usize::MAX)
+            <= MAX_CONTEXT_MIRROR_PAYLOAD_BYTES
+    };
+    while !fits(payload) && !payload.project_memory_digest.is_empty() {
+        payload.project_memory_digest.pop();
+    }
+    while !fits(payload) && !payload.argos_learned.is_empty() {
+        payload.argos_learned.pop();
+    }
+    while !fits(payload) && !payload.active_workstreams.is_empty() {
+        payload.active_workstreams.pop();
+    }
+    // Trim per-agent topics and learned entries progressively if many agents push over 512 KiB.
+    if !fits(payload) {
+        for idx in 0..payload.agent_snapshots.len() {
+            payload.agent_snapshots[idx].topics.clear();
+            if fits(payload) {
+                break;
+            }
+        }
+    }
+    if !fits(payload) {
+        for idx in 0..payload.agent_snapshots.len() {
+            payload.agent_snapshots[idx].learned.truncate(4);
+            if fits(payload) {
+                break;
+            }
+        }
+    }
+    if !fits(payload) {
+        for idx in 0..payload.agent_snapshots.len() {
+            let mem_half = payload.agent_snapshots[idx].memory_md.len() / 2;
+            let soul_half = payload.agent_snapshots[idx].soul_md.len() / 2;
+            payload.agent_snapshots[idx].memory_md =
+                truncate_utf8_bytes(&payload.agent_snapshots[idx].memory_md, mem_half);
+            payload.agent_snapshots[idx].soul_md =
+                truncate_utf8_bytes(&payload.agent_snapshots[idx].soul_md, soul_half);
+            if fits(payload) {
+                break;
+            }
+        }
+    }
+    if !fits(payload) {
+        payload.argos_memory_md =
+            truncate_utf8_bytes(&payload.argos_memory_md, payload.argos_memory_md.len() / 2);
+    }
+    if !fits(payload) {
+        payload.shared_user_md =
+            truncate_utf8_bytes(&payload.shared_user_md, payload.shared_user_md.len() / 2);
+    }
+    if !fits(payload) {
+        payload.shared_calibration_md = truncate_utf8_bytes(
+            &payload.shared_calibration_md,
+            payload.shared_calibration_md.len() / 2,
+        );
+    }
+}
+
+pub fn export_argos_context_mirror_with_agents_at(
+    agents_root: &Path,
+    agents: &[AgentProfile],
     workspaces: &[(String, PathBuf)],
     threads: &[Value],
     ctx_engine: Option<&ContextEngine>,
@@ -435,19 +666,47 @@ pub fn export_argos_context_mirror_at(
     let shared_user_md = read_regular_text(&agents_root.join("USER.md"))
         .map(|s| truncate_utf8_bytes(&sanitize_mirror_text(&s), MAX_SHARED_USER_MD_BYTES))
         .unwrap_or_default();
+    let shared_calibration_md = truncate_utf8_bytes(
+        &sanitize_mirror_text(&read_global_calibration_at(agents_root)),
+        MAX_SHARED_CALIBRATION_MD_BYTES,
+    );
     let argos_dir = agents_root.join(ARGOS_PRIMARY_AGENT_ID);
-    let argos_memory_raw = read_regular_text(&argos_dir.join("MEMORY.md")).filter(|s| !s.trim().is_empty())
-        .or_else(|| read_regular_text(&argos_dir.join("memory.txt"))).unwrap_or_default();
-    let argos_memory_md = truncate_utf8_bytes(&sanitize_mirror_text(&argos_memory_raw), MAX_ARGOS_MEMORY_MD_BYTES);
+    let argos_memory_raw = read_regular_text(&argos_dir.join("MEMORY.md"))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| read_regular_text(&argos_dir.join("memory.txt")))
+        .unwrap_or_default();
+    let argos_memory_md = truncate_utf8_bytes(
+        &sanitize_mirror_text(&argos_memory_raw),
+        MAX_ARGOS_MEMORY_MD_BYTES,
+    );
 
     let mut argos_learned = load_learned_entries_from(&argos_dir.join("learned.json"));
-    argos_learned.extend(load_learned_entries_from(&agents_root.join(WORKSPACE_LEARNING_DIR).join("learned.json")));
-    argos_learned.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.last_seen_at_unix_ms.cmp(&a.last_seen_at_unix_ms)));
-    while serde_json::to_vec(&argos_learned).map(|v| v.len()).unwrap_or(0) > MAX_ARGOS_LEARNED_BYTES && !argos_learned.is_empty() {
+    argos_learned.extend(load_learned_entries_from(
+        &agents_root.join(WORKSPACE_LEARNING_DIR).join("learned.json"),
+    ));
+    argos_learned.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.last_seen_at_unix_ms.cmp(&a.last_seen_at_unix_ms))
+    });
+    while serde_json::to_vec(&argos_learned).map(|v| v.len()).unwrap_or(0) > MAX_ARGOS_LEARNED_BYTES
+        && !argos_learned.is_empty()
+    {
         argos_learned.pop();
     }
 
-    let repo_states: Vec<PrimaryRepoStateEntry> = workspaces.iter().filter_map(|(n, p)| collect_repo_state(n, p, now_ms)).collect();
+    let agent_snapshots: Vec<MirroredAgentContext> = agents
+        .iter()
+        .filter_map(|agent| {
+            let skills = get_agent_linked_skill_refs(&agent.id);
+            export_single_agent_snapshot(agents_root, agent, skills)
+        })
+        .collect();
+
+    let repo_states: Vec<PrimaryRepoStateEntry> = workspaces
+        .iter()
+        .filter_map(|(n, p)| collect_repo_state(n, p, now_ms))
+        .collect();
     let project_memory_digest = collect_project_memory_digest(workspaces, ctx_engine);
     let active_workstreams = collect_active_workstreams(threads, workspaces, &repo_states);
 
@@ -457,20 +716,44 @@ pub fn export_argos_context_mirror_at(
         source_host_name: crate::remote::auth::host_name(),
         source_os: crate::remote::host_profile::normalize_os_name(std::env::consts::OS).to_string(),
         checksum: String::new(),
-        shared_user_md, argos_memory_md, argos_learned, project_memory_digest, active_workstreams, repo_states,
+        shared_user_md,
+        shared_calibration_md,
+        argos_memory_md,
+        argos_learned,
+        agent_snapshots,
+        project_memory_digest,
+        active_workstreams,
+        repo_states,
     };
     enforce_payload_byte_cap(&mut payload);
     payload.checksum = compute_mirror_canonical_checksum(&payload);
     Ok(payload)
 }
 
+pub fn export_argos_context_mirror_at(
+    agents_root: &Path,
+    workspaces: &[(String, PathBuf)],
+    threads: &[Value],
+    ctx_engine: Option<&ContextEngine>,
+) -> Result<ArgosContextMirrorPayload, String> {
+    let agents = list_agents_snapshot();
+    export_argos_context_mirror_with_agents_at(agents_root, &agents, workspaces, threads, ctx_engine)
+}
+
 pub fn export_argos_context_mirror() -> Result<ArgosContextMirrorPayload, String> {
     let path_map = all_workspace_paths();
-    let workspaces: Vec<(String, PathBuf)> = list_workspaces_snapshot().into_iter()
+    let workspaces: Vec<(String, PathBuf)> = list_workspaces_snapshot()
+        .into_iter()
         .filter_map(|ws| path_map.get(&ws.id).map(|p| (ws.display_name, PathBuf::from(p))))
         .collect();
     let engine = crate::context_monitor::shared_context_engine().ok();
-    export_argos_context_mirror_at(&crate::agent_mind::agents_root(), &workspaces, &list_threads_direct_summaries(), engine.as_deref())
+    export_argos_context_mirror_with_agents_at(
+        &crate::agent_mind::agents_root(),
+        &list_agents_snapshot(),
+        &workspaces,
+        &list_threads_direct_summaries(),
+        engine.as_deref(),
+    )
 }
 
 pub fn primary_context_mirror_exists(roaming_dir: &Path) -> bool { roaming_dir.join(MIRROR_FILE_NAME).is_file() }
@@ -492,6 +775,7 @@ pub fn get_context_mirror_status_at(roaming_dir: &Path) -> ContextMirrorStatusSn
             repo_count: stored.payload.repo_states.len(),
             project_memory_count: stored.payload.project_memory_digest.len(),
             pending_remote_proposals_count: pending,
+            synced_agent_count: stored.payload.agent_snapshots.len(),
         },
         None => ContextMirrorStatusSnapshot { pending_remote_proposals_count: pending, ..Default::default() },
     }
@@ -499,11 +783,46 @@ pub fn get_context_mirror_status_at(roaming_dir: &Path) -> ContextMirrorStatusSn
 
 fn resanitize_payload(payload: &mut ArgosContextMirrorPayload) {
     payload.shared_user_md = truncate_utf8_bytes(&sanitize_mirror_text(&payload.shared_user_md), MAX_SHARED_USER_MD_BYTES);
+    payload.shared_calibration_md = truncate_utf8_bytes(&sanitize_mirror_text(&payload.shared_calibration_md), MAX_SHARED_CALIBRATION_MD_BYTES);
     payload.argos_memory_md = truncate_utf8_bytes(&sanitize_mirror_text(&payload.argos_memory_md), MAX_ARGOS_MEMORY_MD_BYTES);
     for e in &mut payload.argos_learned {
         e.text = sanitize_mirror_text(&e.text);
         e.summary = sanitize_mirror_text(&e.summary);
         e.source_ref = sanitize_mirror_text(&e.source_ref);
+    }
+    payload.agent_snapshots.retain(|snap| is_safe_mirror_slug(&snap.agent_id));
+    for snap in &mut payload.agent_snapshots {
+        snap.name = truncate_chars(&sanitize_mirror_text(&snap.name), 120);
+        snap.purpose = truncate_chars(&sanitize_mirror_text(&snap.purpose), 600);
+        snap.engine = sanitize_mirror_text(&snap.engine);
+        snap.model = snap.model.as_deref().map(sanitize_mirror_text).filter(|s| !s.trim().is_empty());
+        snap.proactive_posture = sanitize_mirror_text(&snap.proactive_posture);
+        snap.reflection_mode = sanitize_mirror_text(&snap.reflection_mode);
+        snap.enabled_skill_ids = snap
+            .enabled_skill_ids
+            .iter()
+            .map(|s| sanitize_mirror_text(s))
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        snap.soul_md = truncate_utf8_bytes(&sanitize_mirror_text(&snap.soul_md), MAX_MIRRORED_AGENT_SOUL_BYTES);
+        snap.calibration_md = truncate_utf8_bytes(&sanitize_mirror_text(&snap.calibration_md), MAX_MIRRORED_AGENT_CALIBRATION_BYTES);
+        snap.memory_md = truncate_utf8_bytes(&sanitize_mirror_text(&snap.memory_md), MAX_MIRRORED_AGENT_MEMORY_BYTES);
+        snap.topics.retain(|t| is_safe_mirror_slug(&t.slug));
+        for topic in &mut snap.topics {
+            topic.content = truncate_utf8_bytes(&sanitize_mirror_text(&topic.content), MAX_MIRRORED_AGENT_TOPIC_BYTES);
+        }
+        for e in &mut snap.learned {
+            e.text = sanitize_mirror_text(&e.text);
+            e.summary = sanitize_mirror_text(&e.summary);
+            e.source_ref = sanitize_mirror_text(&e.source_ref);
+        }
+        snap.dismissed_titles = snap
+            .dismissed_titles
+            .iter()
+            .map(|t| truncate_chars(&sanitize_mirror_text(t), 180))
+            .filter(|t| !t.trim().is_empty())
+            .take(MAX_MIRRORED_AGENT_DISMISSED_TITLES)
+            .collect();
     }
     for e in &mut payload.project_memory_digest {
         e.title = sanitize_mirror_text(&e.title);
@@ -525,12 +844,180 @@ fn resanitize_payload(payload: &mut ArgosContextMirrorPayload) {
     }
 }
 
+fn merge_mirrored_dismissed_titles(agent_dir: &Path, incoming: &[String]) -> Result<(), String> {
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    let path = agent_dir.join("suggestions.json");
+    let mut store: Value = read_regular_text(&path)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .filter(|v: &Value| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({ "suggestions": [], "dismissedTitles": [] }));
+    let mut existing: Vec<String> = store
+        .get("dismissedTitles")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut seen: HashSet<String> = existing.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let mut changed = false;
+    for title in incoming {
+        let trimmed = title.trim();
+        let norm = trimmed.to_ascii_lowercase();
+        if !trimmed.is_empty() && seen.insert(norm) {
+            existing.push(trimmed.to_string());
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    if existing.len() > 250 {
+        let drain = existing.len() - 250;
+        existing.drain(..drain);
+    }
+    if let Some(obj) = store.as_object_mut() {
+        obj.insert(
+            "dismissedTitles".to_string(),
+            Value::Array(existing.into_iter().map(Value::String).collect()),
+        );
+    }
+    write_atomic_bytes(&path, &serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?)
+}
+
+pub fn reconcile_mirrored_agent_profiles_with(
+    roaming_dir: &Path,
+    snapshots: &[MirroredAgentContext],
+    profiles: &mut Vec<AgentProfile>,
+) -> Result<(), String> {
+    if snapshots.is_empty() {
+        return Ok(());
+    }
+    let managed_path = roaming_dir.join(MIRROR_OVERLAY_DIR).join(MIRROR_MANAGED_AGENTS_FILE);
+    let prev_managed: Vec<String> = read_regular_text(&managed_path)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let prev_set: HashSet<String> = prev_managed.into_iter().collect();
+    let incoming_ids: HashSet<&str> = snapshots.iter().map(|s| s.agent_id.as_str()).collect();
+
+    // Prune stale mirror-managed agents removed locally, never deleting Argos or VPS-local custom agents.
+    profiles.retain(|p| {
+        if is_argos_primary_agent_id(&p.id) {
+            return true;
+        }
+        !prev_set.contains(&p.id) || incoming_ids.contains(p.id.as_str())
+    });
+
+    let now_ms = now_unix_ms();
+    for (idx, snap) in snapshots.iter().enumerate() {
+        if let Some(existing) = profiles.iter_mut().find(|p| p.id == snap.agent_id) {
+            if !snap.name.trim().is_empty() {
+                existing.name = snap.name.clone();
+            }
+            existing.purpose = snap.purpose.clone();
+            if !snap.engine.trim().is_empty() {
+                existing.engine = snap.engine.clone();
+            }
+            existing.default_model = snap.model.clone();
+            existing.proactive_posture = Some(snap.proactive_posture.clone());
+            existing.reflection_mode = Some(snap.reflection_mode.clone());
+            if crate::remote::is_automations_disabled() {
+                existing.allow_agent_scheduling = Some(false);
+            }
+        } else {
+            profiles.push(AgentProfile {
+                id: snap.agent_id.clone(),
+                name: if snap.name.trim().is_empty() {
+                    snap.agent_id.clone()
+                } else {
+                    snap.name.clone()
+                },
+                engine: if snap.engine.trim().is_empty() {
+                    "claude-code".to_string()
+                } else {
+                    snap.engine.clone()
+                },
+                purpose: snap.purpose.clone(),
+                brief: snap.purpose.clone(),
+                avatar: None,
+                created_at_unix_ms: now_ms,
+                pinned: is_argos_primary_agent_id(&snap.agent_id),
+                order: idx as i32,
+                memory_budget: None,
+                reflection_mode: Some(snap.reflection_mode.clone()),
+                allow_agent_scheduling: Some(false),
+                allow_agent_messaging: Some(true),
+                default_mode: None,
+                default_plan: None,
+                default_model: snap.model.clone(),
+                default_provider_options: Vec::new(),
+                place_display_names: Vec::new(),
+                disabled_plugin_ids: Vec::new(),
+                proactive_posture: Some(snap.proactive_posture.clone()),
+                default_node_id: None,
+            });
+        }
+    }
+
+    let next_managed: Vec<String> = snapshots
+        .iter()
+        .filter(|s| !is_argos_primary_agent_id(&s.agent_id))
+        .map(|s| s.agent_id.clone())
+        .collect();
+    write_atomic_bytes(
+        &managed_path,
+        &serde_json::to_vec_pretty(&next_managed).map_err(|e| e.to_string())?,
+    )
+}
+
+#[cfg(not(test))]
+fn reconcile_live_mirrored_profiles(roaming_dir: &Path, snapshots: &[MirroredAgentContext]) {
+    if snapshots.is_empty() {
+        return;
+    }
+    if crate::persist::is_daemon_process() {
+        let mut profiles = crate::persist::load_agents_direct();
+        if reconcile_mirrored_agent_profiles_with(roaming_dir, snapshots, &mut profiles).is_ok() {
+            let conn = crate::persist::db_connection().lock().unwrap();
+            for snap in snapshots {
+                if !snap.enabled_skill_ids.is_empty() {
+                    let _ = crate::persist::set_agent_linked_skill_refs_in_conn(
+                        &conn,
+                        &snap.agent_id,
+                        &snap.enabled_skill_ids,
+                    );
+                }
+            }
+        }
+    } else if let Ok(mut guard) = crate::persist::agents().lock() {
+        if reconcile_mirrored_agent_profiles_with(roaming_dir, snapshots, &mut guard).is_ok() {
+            drop(guard);
+            for snap in snapshots {
+                if !snap.enabled_skill_ids.is_empty() {
+                    let _ = crate::persist::set_agent_linked_skill_refs(
+                        &snap.agent_id,
+                        &snap.enabled_skill_ids,
+                    );
+                }
+            }
+            crate::persist::persist();
+        }
+    }
+}
+
 pub fn apply_incoming_context_mirror_at(
     roaming_dir: &Path,
     ctx_engine: Option<&ContextEngine>,
     mut payload: ArgosContextMirrorPayload,
 ) -> Result<ApplyMirrorOutcome, String> {
-    if payload.schema_version != CONTEXT_MIRROR_SCHEMA_VERSION {
+    if payload.schema_version < CONTEXT_MIRROR_MIN_SCHEMA_VERSION
+        || payload.schema_version > CONTEXT_MIRROR_SCHEMA_VERSION
+    {
         return Err(format!("Unsupported context mirror schemaVersion {}.", payload.schema_version));
     }
     let encoded_len = serde_json::to_vec(&payload).map_err(|e| e.to_string())?.len();
@@ -551,8 +1038,45 @@ pub fn apply_incoming_context_mirror_at(
     write_atomic_bytes(&roaming_dir.join(MIRROR_FILE_NAME), &serde_json::to_vec_pretty(&stored).map_err(|e| e.to_string())?)?;
     let overlay_dir = roaming_dir.join(MIRROR_OVERLAY_DIR);
     write_atomic_bytes(&overlay_dir.join("mirror-user.md"), payload.shared_user_md.as_bytes())?;
+    write_atomic_bytes(&overlay_dir.join("mirror-calibration.md"), payload.shared_calibration_md.as_bytes())?;
     write_atomic_bytes(&overlay_dir.join("mirror-memory.md"), payload.argos_memory_md.as_bytes())?;
     write_atomic_bytes(&overlay_dir.join("mirror-learned.json"), &serde_json::to_vec_pretty(&payload.argos_learned).map_err(|e| e.to_string())?)?;
+
+    if !payload.agent_snapshots.is_empty() {
+        let roster: Vec<Value> = payload
+            .agent_snapshots
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "agentId": s.agent_id,
+                    "name": s.name,
+                    "purpose": s.purpose,
+                    "engine": s.engine,
+                    "model": s.model,
+                    "proactivePosture": s.proactive_posture,
+                    "reflectionMode": s.reflection_mode,
+                    "enabledSkillIds": s.enabled_skill_ids,
+                })
+            })
+            .collect();
+        write_atomic_bytes(&overlay_dir.join("mirror-roster.json"), &serde_json::to_vec_pretty(&roster).map_err(|e| e.to_string())?)?;
+
+        let agents_root = roaming_dir.join("agents");
+        for snap in &payload.agent_snapshots {
+            let agent_dir = agents_root.join(&snap.agent_id);
+            write_atomic_bytes(&agent_dir.join("mirror-soul.md"), snap.soul_md.as_bytes())?;
+            write_atomic_bytes(&agent_dir.join("mirror-calibration.md"), snap.calibration_md.as_bytes())?;
+            write_atomic_bytes(&agent_dir.join("mirror-memory.md"), snap.memory_md.as_bytes())?;
+            write_atomic_bytes(&agent_dir.join("mirror-learned.json"), &serde_json::to_vec_pretty(&snap.learned).map_err(|e| e.to_string())?)?;
+            let topics_dir = agent_dir.join("mirror-topics");
+            for topic in &snap.topics {
+                write_atomic_bytes(&topics_dir.join(format!("{}.md", topic.slug)), topic.content.as_bytes())?;
+            }
+            let _ = merge_mirrored_dismissed_titles(&agent_dir, &snap.dismissed_titles);
+        }
+        #[cfg(not(test))]
+        reconcile_live_mirrored_profiles(roaming_dir, &payload.agent_snapshots);
+    }
 
     if let Some(engine) = ctx_engine {
         let pm = engine.project_memory();
@@ -656,27 +1180,98 @@ fn finalize_primary_context_block(mut out: String, max_chars: usize) -> String {
     out
 }
 
-pub fn format_argos_primary_context_block_at(roaming_dir: &Path, workspace_dirs: &[PathBuf]) -> Option<String> {
+pub fn format_agent_primary_context_block_at(
+    roaming_dir: &Path,
+    agent_id: &str,
+    workspace_dirs: &[PathBuf],
+) -> Option<String> {
     let stored = load_stored_context_mirror_at(roaming_dir)?;
     let p = &stored.payload;
-    let mut out = format!("<primary_host_context>\nPrimary Host: {} ({}) | Synced: {}\n", p.source_host_name, p.source_os, stored.synced_at_unix_ms);
+    if is_argos_primary_agent_id(agent_id) {
+        let mut out = format!(
+            "<primary_host_context>\nPrimary Host: {} ({}) | Synced: {}\n",
+            p.source_host_name, p.source_os, stored.synced_at_unix_ms
+        );
+        if !p.shared_user_md.trim().is_empty() {
+            out.push_str(&format!("## User Profile\n{}\n", truncate_chars(p.shared_user_md.trim(), 900)));
+        }
+        if !p.shared_calibration_md.trim().is_empty() {
+            out.push_str(&format!(
+                "## Shared Builder Calibration\n{}\n",
+                truncate_chars(p.shared_calibration_md.trim(), 700)
+            ));
+        }
+        if let Some(argos_snap) = p
+            .agent_snapshots
+            .iter()
+            .find(|s| is_argos_primary_agent_id(&s.agent_id))
+        {
+            if !argos_snap.calibration_md.trim().is_empty() {
+                out.push_str(&format!(
+                    "## Argos Calibration\n{}\n",
+                    truncate_chars(argos_snap.calibration_md.trim(), 600)
+                ));
+            }
+        }
+        if !p.argos_memory_md.trim().is_empty() {
+            out.push_str(&format!("## Argos Memory\n{}\n", truncate_chars(p.argos_memory_md.trim(), 1_100)));
+        }
+        if !p.argos_learned.is_empty() {
+            out.push_str("## Active Guardrails\n");
+            for item in p.argos_learned.iter().take(6) {
+                let text = if item.summary.trim().is_empty() { item.text.trim() } else { item.summary.trim() };
+                out.push_str(&format!("- [{}] {}\n", item.category, truncate_chars(text, 140)));
+            }
+        }
+        if !p.active_workstreams.is_empty() {
+            out.push_str("## Active Primary Workstreams\n");
+            for ws in p.active_workstreams.iter().take(6) {
+                out.push_str(&format!("- {} ({} / {}): {}\n", ws.title, ws.workspace_name, ws.branch.as_deref().unwrap_or("-"), truncate_chars(&ws.last_summary, 100)));
+            }
+        }
+        if !p.repo_states.is_empty() {
+            out.push_str("## Primary Repo States\n");
+            let dir_names: Vec<String> = workspace_dirs.iter().filter_map(|d| d.file_name().and_then(|n| n.to_str()).map(|s| s.to_ascii_lowercase())).collect();
+            let mut repos: Vec<&PrimaryRepoStateEntry> = p.repo_states.iter().collect();
+            repos.sort_by_key(|r| !dir_names.contains(&r.workspace_name.to_ascii_lowercase()));
+            for r in repos.into_iter().take(6) {
+                out.push_str(&format!("- {}: {}@{} (dirty:{}, +{}, -{})\n", r.workspace_name, r.branch, r.head_sha_short, r.dirty_file_count, r.ahead_count, r.behind_count));
+            }
+        }
+        return Some(finalize_primary_context_block(out, MAX_ARGOS_PRIMARY_CONTEXT_CHARS));
+    }
+
+    let snap = p.agent_snapshots.iter().find(|s| s.agent_id == agent_id)?;
+    let mut out = format!(
+        "<primary_host_context>\nPrimary Host: {} ({}) | Agent: {} | Synced: {}\n",
+        p.source_host_name, p.source_os, snap.name, stored.synced_at_unix_ms
+    );
     if !p.shared_user_md.trim().is_empty() {
-        out.push_str(&format!("## User Profile\n{}\n", truncate_chars(p.shared_user_md.trim(), 900)));
+        out.push_str(&format!("## User Profile\n{}\n", truncate_chars(p.shared_user_md.trim(), 700)));
     }
-    if !p.argos_memory_md.trim().is_empty() {
-        out.push_str(&format!("## Argos Memory\n{}\n", truncate_chars(p.argos_memory_md.trim(), 1_100)));
+    if !p.shared_calibration_md.trim().is_empty() {
+        out.push_str(&format!(
+            "## Shared Builder Calibration\n{}\n",
+            truncate_chars(p.shared_calibration_md.trim(), 700)
+        ));
     }
-    if !p.argos_learned.is_empty() {
+    if !snap.calibration_md.trim().is_empty() {
+        out.push_str(&format!(
+            "## Agent Calibration\n{}\n",
+            truncate_chars(snap.calibration_md.trim(), 700)
+        ));
+    }
+    if !snap.memory_md.trim().is_empty() {
+        out.push_str(&format!(
+            "## Mirrored Agent Memory\n{}\n",
+            truncate_chars(snap.memory_md.trim(), 1_000)
+        ));
+    }
+    if !snap.learned.is_empty() {
         out.push_str("## Active Guardrails\n");
-        for item in p.argos_learned.iter().take(6) {
+        for item in snap.learned.iter().take(6) {
             let text = if item.summary.trim().is_empty() { item.text.trim() } else { item.summary.trim() };
             out.push_str(&format!("- [{}] {}\n", item.category, truncate_chars(text, 140)));
-        }
-    }
-    if !p.active_workstreams.is_empty() {
-        out.push_str("## Active Primary Workstreams\n");
-        for ws in p.active_workstreams.iter().take(6) {
-            out.push_str(&format!("- {} ({} / {}): {}\n", ws.title, ws.workspace_name, ws.branch.as_deref().unwrap_or("-"), truncate_chars(&ws.last_summary, 100)));
         }
     }
     if !p.repo_states.is_empty() {
@@ -684,11 +1279,15 @@ pub fn format_argos_primary_context_block_at(roaming_dir: &Path, workspace_dirs:
         let dir_names: Vec<String> = workspace_dirs.iter().filter_map(|d| d.file_name().and_then(|n| n.to_str()).map(|s| s.to_ascii_lowercase())).collect();
         let mut repos: Vec<&PrimaryRepoStateEntry> = p.repo_states.iter().collect();
         repos.sort_by_key(|r| !dir_names.contains(&r.workspace_name.to_ascii_lowercase()));
-        for r in repos.into_iter().take(6) {
+        for r in repos.into_iter().take(4) {
             out.push_str(&format!("- {}: {}@{} (dirty:{}, +{}, -{})\n", r.workspace_name, r.branch, r.head_sha_short, r.dirty_file_count, r.ahead_count, r.behind_count));
         }
     }
-    Some(finalize_primary_context_block(out, MAX_ARGOS_PRIMARY_CONTEXT_CHARS))
+    Some(finalize_primary_context_block(out, MAX_AGENT_PRIMARY_CONTEXT_CHARS))
+}
+
+pub fn format_argos_primary_context_block_at(roaming_dir: &Path, workspace_dirs: &[PathBuf]) -> Option<String> {
+    format_agent_primary_context_block_at(roaming_dir, ARGOS_PRIMARY_AGENT_ID, workspace_dirs)
 }
 
 fn match_repo_for_thread<'a>(repos: &'a [PrimaryRepoStateEntry], thread: &Value) -> Option<&'a PrimaryRepoStateEntry> {
@@ -950,5 +1549,170 @@ mod tests {
         let dirty = compute_remote_repo_freshness("n1", "w1", "kite", None, "main", "def5678", 2, 0, 1, &payload.repo_states);
         assert_eq!(dirty.status, "dirty");
         assert!(!dirty.can_fast_forward);
+    }
+
+    fn make_test_agent(id: &str, name: &str) -> AgentProfile {
+        AgentProfile {
+            id: id.into(),
+            name: name.into(),
+            engine: "claude-code".into(),
+            purpose: format!("Purpose for {name}"),
+            brief: String::new(),
+            avatar: None,
+            created_at_unix_ms: 1_000,
+            pinned: is_argos_primary_agent_id(id),
+            order: 0,
+            memory_budget: None,
+            reflection_mode: Some("auto".into()),
+            allow_agent_scheduling: Some(true),
+            allow_agent_messaging: Some(true),
+            default_mode: None,
+            default_plan: None,
+            default_model: Some("sonnet".into()),
+            default_provider_options: Vec::new(),
+            place_display_names: Vec::new(),
+            disabled_plugin_ids: Vec::new(),
+            proactive_posture: Some("on_demand".into()),
+            default_node_id: None,
+        }
+    }
+
+    #[test]
+    fn dynamic_n_agent_export_and_apply_scales_for_1_5_and_8_agents() {
+        for count in [1usize, 5, 8] {
+            let src_dir = TempDir::new().unwrap();
+            let dst_dir = TempDir::new().unwrap();
+            let agents_root = src_dir.path().join("agents");
+            fs::create_dir_all(&agents_root).unwrap();
+            fs::write(
+                agents_root.join("CALIBRATION.md"),
+                "Macro consolidated waves only. Path C:\\Users\\alice\\secret sk-1234567890abcdef",
+            )
+            .unwrap();
+
+            let mut profiles = Vec::with_capacity(count);
+            for i in 0..count {
+                let id = if i == 0 {
+                    ARGOS_PRIMARY_AGENT_ID.to_string()
+                } else {
+                    format!("specialist-{i}")
+                };
+                let agent_dir = agents_root.join(&id);
+                fs::create_dir_all(agent_dir.join("memory")).unwrap();
+                fs::write(agent_dir.join("SOUL.md"), format!("Soul for {id}")).unwrap();
+                fs::write(agent_dir.join("CALIBRATION.md"), format!("Calibration for {id}")).unwrap();
+                fs::write(agent_dir.join("MEMORY.md"), format!("Memory for {id} /home/bob/key")).unwrap();
+                fs::write(agent_dir.join("memory").join("architecture.md"), format!("Topic for {id}")).unwrap();
+                fs::write(
+                    agent_dir.join("suggestions.json"),
+                    json!({ "suggestions": [], "dismissedTitles": [format!("Dismissed {id}")] }).to_string(),
+                )
+                .unwrap();
+                fs::write(agent_dir.join("items.json"), r#"[{"secret":"DO_NOT_LEAK"}]"#).unwrap();
+                profiles.push(make_test_agent(&id, &format!("Agent {i}")));
+            }
+
+            let payload = export_argos_context_mirror_with_agents_at(
+                &agents_root,
+                &profiles,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap();
+            assert_eq!(payload.schema_version, 2);
+            assert_eq!(payload.agent_snapshots.len(), count);
+            let encoded = serde_json::to_string(&payload).unwrap();
+            assert!(encoded.len() <= MAX_CONTEXT_MIRROR_PAYLOAD_BYTES);
+            assert!(!encoded.contains("DO_NOT_LEAK"));
+            assert!(!encoded.contains("sk-1234567890abcdef"));
+            assert!(!encoded.contains("alice"));
+            assert!(!encoded.contains("bob"));
+
+            let outcome = apply_incoming_context_mirror_at(dst_dir.path(), None, payload.clone()).unwrap();
+            assert!(outcome.updated);
+            assert_eq!(outcome.status.synced_agent_count, count);
+            assert!(dst_dir.path().join(MIRROR_OVERLAY_DIR).join("mirror-calibration.md").is_file());
+            assert!(dst_dir.path().join(MIRROR_OVERLAY_DIR).join("mirror-roster.json").is_file());
+
+            if count > 1 {
+                let target_id = "specialist-1";
+                let dst_agent_dir = dst_dir.path().join("agents").join(target_id);
+                assert!(dst_agent_dir.join("mirror-soul.md").is_file());
+                assert!(dst_agent_dir.join("mirror-calibration.md").is_file());
+                assert!(dst_agent_dir.join("mirror-memory.md").is_file());
+                assert!(dst_agent_dir.join("mirror-topics").join("architecture.md").is_file());
+                assert!(dst_agent_dir.join("suggestions.json").is_file());
+
+                let ctx_block = format_agent_primary_context_block_at(dst_dir.path(), target_id, &[]).unwrap();
+                assert!(ctx_block.contains("Shared Builder Calibration"));
+                assert!(ctx_block.contains("Calibration for specialist-1"));
+                assert!(ctx_block.contains("Memory for specialist-1"));
+                assert!(ctx_block.ends_with("</primary_host_context>"));
+            }
+        }
+    }
+
+    #[test]
+    fn schema_v1_payload_remains_backward_compatible() {
+        let dir = TempDir::new().unwrap();
+        let v1_json = json!({
+            "schemaVersion": 1,
+            "exportedAtUnixMs": 100,
+            "sourceHostName": "legacy-desk",
+            "sourceOs": "windows",
+            "checksum": "v1-check",
+            "sharedUserMd": "User",
+            "argosMemoryMd": "Memory",
+            "argosLearned": [],
+            "projectMemoryDigest": [],
+            "activeWorkstreams": [],
+            "repoStates": []
+        });
+        let payload: ArgosContextMirrorPayload = serde_json::from_value(v1_json).unwrap();
+        let outcome = apply_incoming_context_mirror_at(dir.path(), None, payload).unwrap();
+        assert!(outcome.updated);
+        assert_eq!(outcome.status.synced_agent_count, 0);
+        assert!(format_argos_primary_context_block_at(dir.path(), &[]).is_some());
+        assert!(format_agent_primary_context_block_at(dir.path(), "non-existent", &[]).is_none());
+    }
+
+    #[test]
+    fn reconcile_mirrored_profiles_preserves_no_automations_and_local_custom_agents() {
+        let dir = TempDir::new().unwrap();
+        let mut profiles = vec![
+            make_test_agent(ARGOS_PRIMARY_AGENT_ID, "Argos"),
+            make_test_agent("vps-local-custom", "VPS Local Custom"),
+        ];
+        let snapshots_v1 = vec![
+            MirroredAgentContext {
+                agent_id: ARGOS_PRIMARY_AGENT_ID.into(),
+                name: "Argos".into(),
+                purpose: "Chief".into(),
+                engine: "claude-code".into(),
+                proactive_posture: "proactive".into(),
+                reflection_mode: "auto".into(),
+                ..Default::default()
+            },
+            MirroredAgentContext {
+                agent_id: "evolution-architect".into(),
+                name: "Evolution Architect".into(),
+                purpose: "Macro upgrades".into(),
+                engine: "codex".into(),
+                proactive_posture: "proactive".into(),
+                reflection_mode: "auto".into(),
+                ..Default::default()
+            },
+        ];
+        reconcile_mirrored_agent_profiles_with(dir.path(), &snapshots_v1, &mut profiles).unwrap();
+        let evo = profiles.iter().find(|p| p.id == "evolution-architect").unwrap();
+        assert_eq!(evo.allow_agent_scheduling, Some(false));
+        assert!(profiles.iter().any(|p| p.id == "vps-local-custom"));
+
+        // Now remove evolution-architect locally and re-reconcile: mirror-managed agent is pruned, custom stays.
+        let snapshots_v2 = vec![snapshots_v1[0].clone()];
+        reconcile_mirrored_agent_profiles_with(dir.path(), &snapshots_v2, &mut profiles).unwrap();
+        assert!(!profiles.iter().any(|p| p.id == "evolution-architect"));
+        assert!(profiles.iter().any(|p| p.id == "vps-local-custom"));
     }
 }

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -16,7 +16,18 @@ import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRegion, ModWidgetAction } from '../../../lib/mods/modTypes';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
+import { useCharacterPackRegistryVersion } from '../../../lib/pack/characterPackRegistry';
+import { mapKiteArchetypeToPixel } from '../../../lib/pack/packPixelPack';
+import { resolvePackCharacter } from '../../../lib/packCharacters';
+import { toPixelFxSpriteBudgetMode, usePixelFxBudget } from '../../../lib/pixelfx/pixelFxPrefs';
 import type { ModRuntimeDataContext } from '../DeclarativeModRenderer';
+import type { KiteCharacterV2State } from '../../../lib/pixelfx/kiteCharactersManifest.generated';
+import {
+  PixelCharacterV2Sprite,
+  isBakedPixelCharacterPreset,
+  type BakedCharacterPreset,
+} from '../../pixelfx/PixelFxCharacterStage';
+import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import { PanelCard, PanelHeader, PanelShell } from '../../ui/PanelPrimitives';
 import './kite-verse-mod.css';
 
@@ -38,6 +49,7 @@ interface StudioPod {
   detail: string;
   agentId?: string;
   threadId?: string | null;
+  agentStatus?: string;
 }
 
 interface StudioZoneModel {
@@ -70,17 +82,38 @@ function buildFallbackPods(
   return { pods, overflow: Math.max(0, safeCount - visible) };
 }
 
-const AgentPodGlyph: React.FC<{ tone: PodTone }> = ({ tone }) => (
-  <svg className={`kv-pod__svg kv-pod__svg--${tone}`} viewBox="0 0 28 28" aria-hidden="true">
-    <ellipse cx="14" cy="23.5" rx="9" ry="2.5" className="kv-pod-svg__shadow" />
-    <rect x="6" y="7" width="16" height="14" rx="5" className="kv-pod-svg__chassis" />
-    <rect x="8.5" y="10" width="11" height="6" rx="2.5" className="kv-pod-svg__visor" />
-    <circle cx="11.5" cy="13" r="1.1" className="kv-pod-svg__eye" />
-    <circle cx="16.5" cy="13" r="1.1" className="kv-pod-svg__eye" />
-    <line x1="14" y1="4" x2="14" y2="7" className="kv-pod-svg__mast" />
-    <circle cx="14" cy="3.5" r="1.6" className="kv-pod-svg__beacon" />
-  </svg>
-);
+function mapPodToPixelState(pod: StudioPod): KiteCharacterV2State {
+  if (pod.agentStatus === 'error') return 'issue';
+  if (pod.tone === 'running' || pod.tone === 'command') return 'working';
+  if (pod.tone === 'attention') return 'needs_you';
+  return 'waiting';
+}
+
+const StudioCharacterSprite: React.FC<{
+  pod: StudioPod;
+  preset: BakedCharacterPreset;
+  budgetMode: ReturnType<typeof toPixelFxSpriteBudgetMode>;
+  casting?: boolean;
+  castKey?: number;
+}> = ({ pod, preset, budgetMode, casting = false, castKey = 0 }) => {
+  const isCoordinator = pod.tone === 'command';
+  const meta = resolvePackCharacter({ name: pod.label, isCoordinator });
+  const archetype = mapKiteArchetypeToPixel(meta.id, isCoordinator);
+  const pixelState = mapPodToPixelState(pod);
+  return (
+    <span className={`kv-pod__pad kv-pod__pad--${pod.tone}`} aria-hidden="true">
+      <PixelCharacterV2Sprite
+        archetype={archetype}
+        state={pixelState}
+        preset={preset}
+        size={40}
+        budgetMode={budgetMode}
+        casting={casting}
+        castKey={castKey}
+      />
+    </span>
+  );
+};
 
 const StudioBlueprintBackdrop: React.FC = () => (
   <svg className="kv-observatory__backdrop" viewBox="0 0 360 220" preserveAspectRatio="none" aria-hidden="true">
@@ -135,8 +168,37 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
   const liveAgents = useModHostSlice('agents');
   const liveAsks = useModHostSlice('asks');
   const liveThreads = useModHostSlice('threads');
+  const [storedPreset] = usePackPixelPreset();
+  useCharacterPackRegistryVersion();
+  const [budget] = usePixelFxBudget();
+  const budgetMode = toPixelFxSpriteBudgetMode(budget);
+  const activePreset: BakedCharacterPreset = isBakedPixelCharacterPreset(storedPreset)
+    ? storedPreset
+    : 'pack';
   const [selectedZoneId, setSelectedZoneId] = useState<StudioZoneId>('lab');
   const [selectedPodId, setSelectedPodId] = useState<string | null>(null);
+  const [castingPodId, setCastingPodId] = useState<string | null>(null);
+  const [castSeq, setCastSeq] = useState<number>(0);
+  const castTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (castTimerRef.current !== null) {
+        window.clearTimeout(castTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerPodCast = (podId: string) => {
+    setCastingPodId(podId);
+    setCastSeq((seq) => seq + 1);
+    if (castTimerRef.current !== null) {
+      window.clearTimeout(castTimerRef.current);
+    }
+    castTimerRef.current = window.setTimeout(() => {
+      setCastingPodId((current) => (current === podId ? null : current));
+    }, 1000);
+  };
 
   const hasLiveRecords = liveAgents.length > 0 || liveAsks.length > 0;
   const workspaceLabel = data.workspaceName || t('workspaceFallback');
@@ -180,6 +242,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             detail: agent.tool || agent.model || t('kvNeedsAttention'),
             agentId: agent.id,
             threadId: agent.threadId ?? null,
+            agentStatus: agent.status,
           })),
       ];
 
@@ -449,17 +512,25 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                           <button
                             key={pod.id}
                             type="button"
-                            className={`kv-pod ${selectedPodId === pod.id ? 'kv-pod--selected' : ''}`}
+                            className={`kv-pod ${selectedPodId === pod.id ? 'kv-pod--selected' : ''} ${castingPodId === pod.id ? 'kv-pod--casting' : ''}`}
                             data-testid={`kv-pod-${pod.id}`}
+                            data-casting={castingPodId === pod.id ? 'true' : 'false'}
                             title={`${pod.label}: ${pod.detail}`}
                             aria-label={t('kvPodInZoneAria', { label: pod.label, zone: zone.title })}
                             onClick={() => {
                               setSelectedZoneId(zone.id);
                               setSelectedPodId(pod.id);
+                              triggerPodCast(pod.id);
                               focusPodTarget(pod);
                             }}
                           >
-                            <AgentPodGlyph tone={pod.tone} />
+                            <StudioCharacterSprite
+                              pod={pod}
+                              preset={activePreset}
+                              budgetMode={budgetMode}
+                              casting={castingPodId === pod.id}
+                              castKey={castSeq}
+                            />
                           </button>
                         ))}
                         {zone.overflow > 0 && (

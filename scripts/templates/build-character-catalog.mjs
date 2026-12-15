@@ -29,6 +29,12 @@ const CANONICAL_ARCHETYPES = [
   'watcher',
 ];
 const CANONICAL_STATES = ['working', 'waiting', 'needs_you', 'done', 'issue', 'retired'];
+const OPTIONAL_STATES = ['special'];
+const CANONICAL_AURA_PHASES = ['idle', 'active', 'surge', 'alert'];
+const CANONICAL_ARCHETYPE_SET = new Set(CANONICAL_ARCHETYPES);
+const CANONICAL_AURA_PHASE_SET = new Set(CANONICAL_AURA_PHASES);
+const AURA_PATH_RE = /^auras\/[a-z0-9][a-z0-9_-]{0,63}\.png$/;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function parseArgs(argv) {
@@ -177,6 +183,21 @@ function validateAndCollectPack(packDir, dirName) {
 
   const zipFiles = [{ name: 'character-pack.json', data: rawManifestBytes }];
 
+  const collectSprite = (arch, st, rel) => {
+    if (typeof rel !== 'string' || !/^sprites\/[a-z0-9_-]+\.png$/.test(rel)) {
+      throw new Error(
+        `Character pack '${dirName}' has invalid sprite path '${rel}' for ${arch}/${st}.`,
+      );
+    }
+    const abs = path.join(packDir, rel);
+    if (!fs.existsSync(abs)) {
+      throw new Error(`Character pack '${dirName}' is missing sprite file '${rel}'.`);
+    }
+    const pngBytes = fs.readFileSync(abs);
+    assertPng(pngBytes, `${dirName}/${rel}`);
+    zipFiles.push({ name: rel, data: pngBytes });
+  };
+
   for (const arch of CANONICAL_ARCHETYPES) {
     if (!manifest.archetypes?.[arch]?.label || !manifest.archetypes?.[arch]?.subtitle) {
       throw new Error(`Character pack '${dirName}' is missing archetype metadata for '${arch}'.`);
@@ -186,19 +207,88 @@ function validateAndCollectPack(packDir, dirName) {
       throw new Error(`Character pack '${dirName}' is missing sprites map for '${arch}'.`);
     }
     for (const st of CANONICAL_STATES) {
-      const rel = statesObj[st];
-      if (typeof rel !== 'string' || !/^sprites\/[a-z0-9_-]+\.png$/.test(rel)) {
+      collectSprite(arch, st, statesObj[st]);
+    }
+    for (const st of OPTIONAL_STATES) {
+      if (statesObj[st] !== undefined) {
+        collectSprite(arch, st, statesObj[st]);
+      }
+    }
+  }
+
+  const assertOptionalIntRange = (field, value, min, max) => {
+    if (value === undefined) return;
+    if (!Number.isInteger(value) || value < min || value > max) {
+      throw new Error(
+        `Character pack '${dirName}' has invalid ${field} (${value}); expected integer in ${min}..=${max}.`,
+      );
+    }
+  };
+  assertOptionalIntRange('auraWidth', manifest.auraWidth, 48, 128);
+  assertOptionalIntRange('auraHeight', manifest.auraHeight, 48, 128);
+  assertOptionalIntRange('auraFrames', manifest.auraFrames, 1, 16);
+  assertOptionalIntRange('auraFps', manifest.auraFps, 1, 24);
+
+  if (manifest.auras !== undefined) {
+    if (!manifest.auras || typeof manifest.auras !== 'object' || Array.isArray(manifest.auras)) {
+      throw new Error(`Character pack '${dirName}' has invalid auras map (expected object).`);
+    }
+    const seenAuraPaths = new Set();
+    for (const [arch, phasesObj] of Object.entries(manifest.auras)) {
+      if (!CANONICAL_ARCHETYPE_SET.has(arch)) {
         throw new Error(
-          `Character pack '${dirName}' has invalid sprite path '${rel}' for ${arch}/${st}.`,
+          `Character pack '${dirName}' auras contains unknown archetype '${arch}'.`,
         );
       }
-      const abs = path.join(packDir, rel);
-      if (!fs.existsSync(abs)) {
-        throw new Error(`Character pack '${dirName}' is missing sprite file '${rel}'.`);
+      if (!phasesObj || typeof phasesObj !== 'object' || Array.isArray(phasesObj)) {
+        throw new Error(
+          `Character pack '${dirName}' auras.${arch} must be an object of aura phases.`,
+        );
       }
-      const pngBytes = fs.readFileSync(abs);
-      assertPng(pngBytes, `${dirName}/${rel}`);
-      zipFiles.push({ name: rel, data: pngBytes });
+      for (const [phase, layerSpec] of Object.entries(phasesObj)) {
+        if (!CANONICAL_AURA_PHASE_SET.has(phase)) {
+          throw new Error(
+            `Character pack '${dirName}' auras.${arch} contains unknown phase '${phase}'.`,
+          );
+        }
+        if (!layerSpec || typeof layerSpec !== 'object' || Array.isArray(layerSpec)) {
+          throw new Error(
+            `Character pack '${dirName}' auras.${arch}.${phase} must be an object.`,
+          );
+        }
+        if (layerSpec.back === undefined && layerSpec.front === undefined) {
+          throw new Error(
+            `Character pack '${dirName}' auras.${arch}.${phase} must specify at least one of 'back' or 'front'.`,
+          );
+        }
+        if (
+          layerSpec.accent !== undefined &&
+          (typeof layerSpec.accent !== 'string' || !HEX_COLOR_RE.test(layerSpec.accent))
+        ) {
+          throw new Error(
+            `Character pack '${dirName}' auras.${arch}.${phase}.accent ('${layerSpec.accent}') must be a #rrggbb hex color.`,
+          );
+        }
+        for (const layerKey of ['back', 'front']) {
+          const rel = layerSpec[layerKey];
+          if (rel === undefined) continue;
+          if (typeof rel !== 'string' || !AURA_PATH_RE.test(rel)) {
+            throw new Error(
+              `Character pack '${dirName}' has invalid aura path '${rel}' for ${arch}/${phase}.${layerKey}.`,
+            );
+          }
+          const abs = path.join(packDir, rel);
+          if (!fs.existsSync(abs)) {
+            throw new Error(`Character pack '${dirName}' is missing aura file '${rel}'.`);
+          }
+          const pngBytes = fs.readFileSync(abs);
+          assertPng(pngBytes, `${dirName}/${rel}`);
+          if (!seenAuraPaths.has(rel)) {
+            seenAuraPaths.add(rel);
+            zipFiles.push({ name: rel, data: pngBytes });
+          }
+        }
+      }
     }
   }
 
@@ -280,6 +370,8 @@ export function buildCharacterCatalog(options = {}) {
       frameHeight: manifest.frameHeight,
       frames: manifest.frames,
       fps: manifest.fps,
+      ...(manifest.specialFrames != null ? { specialFrames: manifest.specialFrames } : {}),
+      ...(manifest.specialFps != null ? { specialFps: manifest.specialFps } : {}),
       archetypes: manifest.archetypes,
       swatches: manifest.preview?.swatches ?? [],
       downloadUrl: baseUrl ? `${baseUrl}/${relDownload}` : relDownload,

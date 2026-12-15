@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
-import { PixelFxSprite } from './PixelFxSprite';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { PixelFxAuraSprite, PixelFxSprite } from './PixelFxSprite';
 import {
   BAKED_CHARACTER_MANIFESTS,
   PixelFxArgosStage,
   PixelFxPackStage,
+  getBakedCharacterAura,
   isBakedPixelCharacterPreset,
+  mapArgosStateToAuraPhase,
   mapArgosStateToPixelFx,
+  mapPackStateToAuraPhase,
   mapPackStateToPixelFx,
 } from './PixelFxCharacterStage';
 import {
@@ -176,10 +179,124 @@ describe('Kite PixelFX + Built-In Core V4 (48x48 / 64x48) & Dynamic Marketplace 
     expect(isBakedPixelCharacterPreset('anime-legends')).toBe(false);
   });
 
+  it('casts signature special power on click without restarting idle loop', () => {
+    render(<PixelFxArgosStage state="idle" budgetMode="balanced" />);
+    const stage = screen.getByTestId('pixelfx-argos-stage');
+    const spriteBefore = screen.getByTestId('pixelfx-char-v2-coordinator');
+    expect(spriteBefore).toHaveAttribute('data-char-state', 'waiting');
+
+    fireEvent.click(stage);
+
+    expect(stage).toHaveAttribute('data-casting-power', 'true');
+    const spriteCasting = screen.getByTestId('pixelfx-char-v2-coordinator');
+    expect(spriteCasting).toHaveAttribute('data-char-state', 'special');
+    expect(spriteCasting).toHaveAttribute('data-casting-power', 'true');
+    expect(spriteCasting).toHaveAttribute('data-power-name', 'Cobalt Howl');
+    expect(spriteCasting.querySelector('img')?.getAttribute('src')).toBe(
+      '/assets/pixelfx/chars/coordinator-special.png',
+    );
+    expect(screen.getByTestId('pixelfx-power-pill')).toHaveTextContent('Cobalt Howl');
+  });
+
   it('maps every Argos and Pack state cleanly without collapsing retired into active FX', () => {
     expect(mapArgosStateToPixelFx('thinking').fxId).toBe('argos-thinking');
     expect(mapArgosStateToPixelFx('error').fxId).toBe('pack-glitch');
     expect(mapPackStateToPixelFx('done').fxId).toBe('pack-complete');
     expect(mapPackStateToPixelFx('retired').fxId).toBeNull();
+
+    expect(mapArgosStateToAuraPhase('idle')).toBe('idle');
+    expect(mapArgosStateToAuraPhase('listening')).toBe('active');
+    expect(mapArgosStateToAuraPhase('thinking')).toBe('surge');
+    expect(mapArgosStateToAuraPhase('speaking')).toBe('surge');
+    expect(mapArgosStateToAuraPhase('connecting')).toBe('alert');
+    expect(mapArgosStateToAuraPhase('error')).toBe('alert');
+
+    expect(mapPackStateToAuraPhase('waiting')).toBe('idle');
+    expect(mapPackStateToAuraPhase('working')).toBe('active');
+    expect(mapPackStateToAuraPhase('done')).toBe('surge');
+    expect(mapPackStateToAuraPhase('needs_you')).toBe('alert');
+    expect(mapPackStateToAuraPhase('issue')).toBe('alert');
+    expect(mapPackStateToAuraPhase('retired')).toBeNull();
+  });
+
+  it('renders custom character-pack phase auras in PixelFxAuraSprite and stages, honoring eco/reduced budgets and built-in fallback', () => {
+    const sampleAura = {
+      backSrc: 'http://kite-char-pack.localhost/anime-legends/auras/coord-idle-back.png',
+      frontSrc: 'http://kite-char-pack.localhost/anime-legends/auras/coord-idle-front.png',
+      width: 64,
+      height: 64,
+      frames: 12,
+      fps: 12,
+      durationMs: 1000,
+      accent: '#facc15',
+      phase: 'idle' as const,
+    };
+
+    const { container, rerender } = render(
+      <PixelFxAuraSprite aura={sampleAura} layer="back" budgetMode="balanced" />,
+    );
+    expect(container.querySelector('canvas')).toBeNull();
+    const backEl = screen.getByTestId('pixelfx-char-aura-idle-back');
+    expect(backEl).toHaveAttribute('data-pixelfx-source', 'character-pack');
+    expect(backEl).toHaveAttribute('data-pixelfx-aura-phase', 'idle');
+    expect(backEl.className).toContain('kite-pxfx--playing');
+
+    // Eco + idle freezes cleanly
+    rerender(<PixelFxAuraSprite aura={sampleAura} layer="back" budgetMode="eco" />);
+    expect(screen.getByTestId('pixelfx-char-aura-idle-back').className).toContain('kite-pxfx--static');
+
+    // Reduced motion freezes any phase cleanly
+    rerender(
+      <PixelFxAuraSprite
+        aura={{ ...sampleAura, phase: 'active' }}
+        layer="front"
+        budgetMode="reduced"
+      />,
+    );
+    expect(screen.getByTestId('pixelfx-char-aura-active-front').className).toContain('kite-pxfx--static');
+
+    // Built-in presets never return custom auras
+    expect(getBakedCharacterAura('pack', 'coordinator', 'active')).toBeNull();
+    expect(getBakedCharacterAura('prowl', 'coordinator', 'active')).toBeNull();
+
+    // Installed pack WITH auras replaces generic PixelFX in PixelFxArgosStage and PixelFxPackStage
+    const { dto, manifest } = makeMockMarketplacePack('anime-legends', 'Anime Legends');
+    manifest.auras = {
+      coordinator: {
+        active: {
+          back: 'auras/coord-active-back.png',
+          front: 'auras/coord-active-front.png',
+          accent: '#facc15',
+        },
+        surge: {
+          back: 'auras/coord-surge-back.png',
+          front: 'auras/coord-surge-front.png',
+          accent: '#38bdf8',
+        },
+      },
+      tracker: {
+        surge: {
+          back: 'auras/tracker-surge-back.png',
+          front: 'auras/tracker-surge-front.png',
+          accent: '#22d3ee',
+        },
+      },
+    };
+    registerInstalledCharacterPackRuntime(dto, manifest);
+
+    const argosStage = render(
+      <PixelFxArgosStage state="listening" preset="anime-legends" budgetMode="balanced" />,
+    );
+    expect(argosStage.container.querySelector('[data-testid="pixelfx-char-aura-active-back"]')).not.toBeNull();
+    expect(argosStage.container.querySelector('[data-testid="pixelfx-char-aura-active-front"]')).not.toBeNull();
+    expect(argosStage.container.querySelector('[data-testid="pixelfx-argos-listening-back"]')).toBeNull();
+    expect(argosStage.container.querySelector('[data-testid="pixelfx-argos-listening-front"]')).toBeNull();
+
+    const packStage = render(
+      <PixelFxPackStage archetype="tracker" state="done" preset="anime-legends" budgetMode="balanced" />,
+    );
+    expect(packStage.container.querySelector('[data-testid="pixelfx-char-aura-surge-back"]')).not.toBeNull();
+    expect(packStage.container.querySelector('[data-testid="pixelfx-char-aura-surge-front"]')).not.toBeNull();
+    expect(packStage.container.querySelector('[data-testid="pixelfx-pack-complete-back"]')).toBeNull();
   });
 });

@@ -25,6 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bakePackAuras } from './lib/character-auras.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -48,6 +49,8 @@ const W = 48;
 const H = 48;
 const FRAMES = 8;
 const FPS = 8;
+const SPECIAL_FRAMES = 12;
+const SPECIAL_FPS = 12;
 
 const ARCHETYPES = [
   'coordinator',
@@ -62,13 +65,41 @@ const ARCHETYPES = [
 const STATES = ['working', 'waiting', 'needs_you', 'done', 'issue', 'retired'];
 
 const ARCHETYPE_META = {
-  coordinator: { label: 'Kitsune Shrine', subtitle: 'Porcelain Mask · Cobalt Ribbon' },
-  alpha: { label: 'Daruma Fox', subtitle: 'Vermilion Lacquer · Gold Brows' },
-  tracker: { label: 'Leaf Sprite', subtitle: 'Mint Wisp · Lotus Leaf Cap' },
-  hunter: { label: 'Oni Mask Mini', subtitle: 'Obsidian Lacquer · Ivory Horns' },
-  sentinel: { label: 'Moss Golem', subtitle: 'Carved Basalt · Sprout Rune' },
-  arctic: { label: 'Yuki Bunny', subtitle: 'Snow Figurine · Ice-Tipped Ears' },
-  watcher: { label: 'Star Lantern', subtitle: 'Twilight Paper · Gold Finial' },
+  coordinator: {
+    label: 'Kitsune Shrine',
+    subtitle: 'Porcelain Mask · Cobalt Ribbon',
+    power: { name: 'Kitsune Foxfire', accent: '#38bdf8' },
+  },
+  alpha: {
+    label: 'Daruma Fox',
+    subtitle: 'Vermilion Lacquer · Gold Brows',
+    power: { name: 'Daruma Fortune', accent: '#f59e0b' },
+  },
+  tracker: {
+    label: 'Leaf Sprite',
+    subtitle: 'Mint Wisp · Lotus Leaf Cap',
+    power: { name: 'Leaf Gale', accent: '#22c55e' },
+  },
+  hunter: {
+    label: 'Oni Mask Mini',
+    subtitle: 'Obsidian Lacquer · Ivory Horns',
+    power: { name: 'Oni Thunder', accent: '#a855f7' },
+  },
+  sentinel: {
+    label: 'Moss Golem',
+    subtitle: 'Carved Basalt · Sprout Rune',
+    power: { name: 'Jade Tremor', accent: '#10b981' },
+  },
+  arctic: {
+    label: 'Yuki Bunny',
+    subtitle: 'Snow Figurine · Ice-Tipped Ears',
+    power: { name: 'Yuki Flurry', accent: '#60a5fa' },
+  },
+  watcher: {
+    label: 'Star Lantern',
+    subtitle: 'Twilight Paper · Gold Finial',
+    power: { name: 'Star Lantern', accent: '#facc15' },
+  },
 };
 
 const SPIRIT_SPECS = {
@@ -1732,6 +1763,109 @@ function renderSpiritFrame(arch, state, frameIdx) {
   return composite(frame, new Uint8ClampedArray(W * H * 4), null);
 }
 
+function renderSpecialSpiritFrame(arch, frameIdx) {
+  const poseState = frameIdx <= 3 ? 'needs_you' : frameIdx <= 8 ? 'done' : 'working';
+  const grid = createGrid();
+  const pal = buildPaletteMap(arch, poseState);
+  const lights = [];
+
+  RENDERERS[arch](grid, poseState, frameIdx % FRAMES, lights, pal);
+  applySelectiveOutline(grid);
+
+  const frame = createFrame(W, H);
+  clearFrame(frame);
+  const p = painterFor(frame);
+
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const ch = grid[y][x];
+      if (!ch) continue;
+      const col = pal[ch];
+      if (col !== undefined) p.px(x, y, col);
+    }
+  }
+
+  for (const [lx, ly, lr, lcol, lk] of lights) {
+    p.glow(lx, ly, lr, lcol, Math.min(0.32, lk * 1.15));
+  }
+
+  if (frameIdx >= 3 && frameIdx <= 10) {
+    const k = (frameIdx - 3) / 7;
+    if (arch === 'coordinator') {
+      for (let i = 0; i < 6; i += 1) {
+        const ang = (i / 6) * Math.PI * 2 + k * 2.1;
+        const x = Math.round(24 + Math.cos(ang) * (8 + k * 7));
+        const y = Math.round(25 + Math.sin(ang) * (7 + k * 6));
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.disc(x, y, 1.5, hex('#38bdf8'), 0.85 * (1 - k * 0.4));
+          p.px(x, y, hex('#ffffff'));
+        }
+      }
+      p.glow(24, 25, 10, hex('#38bdf8'), 0.28 * (1 - k * 0.5));
+    } else if (arch === 'alpha') {
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i / 8) * Math.PI * 2 + k * 1.5;
+        const x = Math.round(24 + Math.cos(ang) * (8 + k * 8));
+        const y = Math.round(26 + Math.sin(ang) * (7 + k * 7));
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#fde047') : hex('#f59e0b'));
+        }
+      }
+      p.glow(24, 26, 10, hex('#f59e0b'), 0.26 * (1 - k * 0.5));
+    } else if (arch === 'tracker') {
+      for (let i = 0; i < 7; i += 1) {
+        const ang = (i / 7) * Math.PI * 2 + k * 2.4;
+        const x = Math.round(24 + Math.cos(ang) * (7 + k * 9));
+        const y = Math.round(24 + Math.sin(ang) * (6 + k * 7));
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#86efac') : hex('#22c55e'));
+        }
+      }
+      p.glow(24, 24, 9, hex('#22c55e'), 0.25 * (1 - k * 0.5));
+    } else if (arch === 'hunter') {
+      const sx = 24;
+      const sy = 16;
+      p.line(sx - 6, Math.max(4, sy - 6), sx + 2, sy + 2, hex('#e879f9'), 0.9 * (1 - k * 0.4));
+      p.line(sx + 2, sy + 2, sx - 2, sy + 8, hex('#a855f7'), 0.9 * (1 - k * 0.4));
+      p.px(sx + 2, sy + 2, hex('#ffffff'));
+      p.glow(sx, sy + 2, 9, hex('#a855f7'), 0.3 * (1 - k * 0.5));
+    } else if (arch === 'sentinel') {
+      const rx = 8 + k * 10;
+      for (let i = 0; i < 12; i += 1) {
+        const ang = (i / 12) * Math.PI * 2;
+        const x = Math.round(24 + Math.cos(ang) * rx);
+        const y = Math.round(41 + Math.sin(ang) * 2.6);
+        if (x >= 3 && x <= 44 && y >= 36 && y <= 44) {
+          p.dot(x, y, i % 2 === 0 ? hex('#6ee7b7') : hex('#10b981'), 0.9 * (1 - k * 0.4));
+        }
+      }
+      p.glow(24, 34, 10, hex('#10b981'), 0.26 * (1 - k * 0.5));
+    } else if (arch === 'arctic') {
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i / 8) * Math.PI * 2 + k * 1.9;
+        const x = Math.round(24 + Math.cos(ang) * (7 + k * 8));
+        const y = Math.round(25 + Math.sin(ang) * (7 + k * 8));
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#60a5fa'));
+        }
+      }
+      p.glow(24, 25, 9, hex('#60a5fa'), 0.25 * (1 - k * 0.5));
+    } else if (arch === 'watcher') {
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i / 8) * Math.PI * 2 + k * 1.4;
+        const x = Math.round(24 + Math.cos(ang) * (8 + k * 8));
+        const y = Math.round(24 + Math.sin(ang) * (7 + k * 7));
+        if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#facc15'));
+        }
+      }
+      p.glow(24, 24, 10, hex('#facc15'), 0.28 * (1 - k * 0.5));
+    }
+  }
+
+  return composite(frame, new Uint8ClampedArray(W * H * 4), null);
+}
+
 /* ============================================================================
    STRIP PACKER, STUDIO MARKETPLACE BANNER (448x252) & QA SHEETS
    ============================================================================ */
@@ -2022,6 +2156,16 @@ for (const arch of ARCHETYPES) {
     totalBytes += png.length;
     spritesManifest[arch][state] = `sprites/${filename}`;
   }
+
+  const spFrames = [];
+  for (let f = 0; f < SPECIAL_FRAMES; f += 1) {
+    spFrames.push(renderSpecialSpiritFrame(arch, f));
+  }
+  const spPng = packHorizontalStrip(spFrames, W, H);
+  const spFilename = `${arch}-special.png`;
+  fs.writeFileSync(path.join(SPRITES_DIR, spFilename), spPng);
+  totalBytes += spPng.length;
+  spritesManifest[arch].special = `sprites/${spFilename}`;
 }
 
 const bannerPng = buildMarketplaceBanner(renderedMap);
@@ -2031,11 +2175,13 @@ fs.writeFileSync(PREVIEW_DARK, buildPreviewSheet(renderedMap, [11, 15, 24]));
 fs.writeFileSync(PREVIEW_LIGHT, buildPreviewSheet(renderedMap, [238, 242, 247]));
 fs.writeFileSync(PREVIEW_SIZES, buildScalePreview(renderedMap));
 
+const auraResult = bakePackAuras('spirits', PACK_DIR);
+
 const packManifest = {
   schemaVersion: 1,
   id: 'spirits',
   name: 'Cozy Spirits',
-  version: '2.0.0',
+  version: '1.2.0',
   description:
     'Seven handcrafted 48px collectible folklore figurines: porcelain kitsune, lucky daruma fox, lotus leaf sprite, obsidian oni, mossy golem, snow bunny, and twilight lantern.',
   author: 'Kite Studio',
@@ -2046,8 +2192,15 @@ const packManifest = {
   frameHeight: H,
   frames: FRAMES,
   fps: FPS,
+  specialFrames: SPECIAL_FRAMES,
+  specialFps: SPECIAL_FPS,
+  auraWidth: auraResult.auraWidth,
+  auraHeight: auraResult.auraHeight,
+  auraFrames: auraResult.auraFrames,
+  auraFps: auraResult.auraFps,
   archetypes: ARCHETYPE_META,
   sprites: spritesManifest,
+  auras: auraResult.auras,
   preview: {
     previewImage: 'preview.png',
     swatches: ['#f97316', '#2dd4bf', '#a855f7', '#38bdf8'],
@@ -2102,7 +2255,7 @@ const fillStats = ARCHETYPES.map((arch) => {
 });
 
 console.log(
-  `Baked ${ARCHETYPES.length * STATES.length} Cozy Spirits V4 strips (${W}x${H} @ ${FRAMES}f/${FPS}fps): ${(totalBytes / 1024).toFixed(1)} KB total.`,
+  `Baked ${ARCHETYPES.length * STATES.length} Cozy Spirits V4 strips + ${auraResult.fileCount} aura strips: ${(totalBytes / 1024).toFixed(1)} KB sprites + ${(auraResult.totalBytes / 1024).toFixed(1)} KB auras.`,
 );
 console.log(`Banner (${(bannerPng.length / 1024).toFixed(1)} KB) -> ${BANNER_OUT}`);
 console.log(`Manifest -> ${MANIFEST_JSON}`);

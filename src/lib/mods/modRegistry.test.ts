@@ -65,10 +65,12 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
 
     const quotas = getRegisteredModById('quotas');
     expect(quotas?.manifest.schemaVersion).toBe(2);
-    expect(quotas?.manifest.allowedRegions).toEqual(['right-dock', 'sidebar', 'status-bar']);
+    expect(quotas?.manifest.allowedRegions).toEqual(['right-dock', 'sidebar']);
     expect(quotas?.manifest.allowedSlots).toEqual(
-      expect.arrayContaining(['right-dock', 'sidebar.mod-dock', 'sidebar.footer-slot', 'status-bar'])
+      expect.arrayContaining(['right-dock', 'sidebar.mod-dock'])
     );
+    expect(quotas?.manifest.allowedSlots).not.toContain('status-bar');
+    expect(quotas?.manifest.allowedSlots).not.toContain('sidebar.footer-slot');
     expect(quotas?.manifest.dataSlices).toContain('quotas');
     expect(quotas?.manifest.defaultRegion).toBe('right-dock');
     expect(JSON.stringify(quotas?.manifest)).not.toContain('Open Quotas');
@@ -125,7 +127,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(show?.manifest.allowedSlots).toContain('status-bar');
     expect(show?.manifest.dataSlices).toContain('asks');
     expect(getModsForSlot('composer.toolbar').map((m) => m.manifest.id)).toContain('skills');
-    expect(getModsForSlot('sidebar.footer-slot').map((m) => m.manifest.id)).toContain('quotas');
+    expect(getModsForSlot('sidebar.footer-slot').map((m) => m.manifest.id)).not.toContain('quotas');
   });
 
   it('keeps default layout untouched on clean boot (zero enabled mods in any region)', () => {
@@ -183,7 +185,6 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'agent-pulse',
     ]);
     expect(getModsForRegion('status-bar').map((m) => m.manifest.id)).toEqual([
-      'quotas',
       'odd-tracker',
       'project-roadmap',
       'show',
@@ -208,18 +209,18 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     };
     window.addEventListener(REGION_MODS_CHANGED_EVENT, listener);
 
-    enableMod('quotas', 'status-bar');
-    expect(isModEnabled('quotas')).toBe(true);
+    enableMod('odd-tracker', 'status-bar');
+    expect(isModEnabled('odd-tracker')).toBe(true);
     expect(getActiveModsForRegion('status-bar')).toHaveLength(1);
     expect(getActiveModsForRegion('right-dock')).toHaveLength(0);
     expect(localStorage.getItem(REGION_MODS_STORAGE_KEY)).toContain('status-bar');
 
-    setModRegion('quotas', 'right-dock');
+    setModRegion('odd-tracker', 'right-dock');
     expect(getActiveModsForRegion('status-bar')).toHaveLength(0);
     expect(getActiveModsForRegion('right-dock')).toHaveLength(1);
 
-    disableMod('quotas');
-    expect(isModEnabled('quotas')).toBe(false);
+    disableMod('odd-tracker');
+    expect(isModEnabled('odd-tracker')).toBe(false);
     expect(localStorage.getItem(REGION_MODS_STORAGE_KEY)).toBeNull();
     expect(events).toHaveLength(3);
 
@@ -232,7 +233,6 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
 
     expect(statusHook.result.current.enabledMods).toEqual([]);
     expect(statusHook.result.current.availableMods.map((m) => m.manifest.id)).toEqual([
-      'quotas',
       'odd-tracker',
       'project-roadmap',
       'show',
@@ -246,12 +246,12 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     ]);
 
     act(() => {
-      statusHook.result.current.enable('quotas');
+      statusHook.result.current.enable('odd-tracker');
     });
 
     expect(statusHook.result.current.enabledMods).toHaveLength(1);
     expect(statusHook.result.current.enabledMods[0].region).toBe('status-bar');
-    expect(allHook.result.current.isEnabled('quotas')).toBe(true);
+    expect(allHook.result.current.isEnabled('odd-tracker')).toBe(true);
 
     act(() => {
       allHook.result.current.toggle('skills', 'sidebar');
@@ -267,26 +267,26 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
   });
 
   it('setModRegion updates region without force-enabling a disabled mod and preserves enabled state', () => {
-    expect(isModEnabled('quotas')).toBe(false);
-    expect(getModAssignedRegion('quotas')).toBe('right-dock');
+    expect(isModEnabled('odd-tracker')).toBe(false);
+    expect(getModAssignedRegion('odd-tracker')).toBe('right-dock');
 
     // Changing region on a disabled mod must NOT enable it
-    setModRegion('quotas', 'status-bar');
-    expect(isModEnabled('quotas')).toBe(false);
+    setModRegion('odd-tracker', 'status-bar');
+    expect(isModEnabled('odd-tracker')).toBe(false);
     expect(getActiveModsForRegion('status-bar')).toEqual([]);
     expect(getActiveModsForRegion()).toEqual([]);
-    expect(getModAssignedRegion('quotas')).toBe('status-bar');
+    expect(getModAssignedRegion('odd-tracker')).toBe('status-bar');
 
     // Enabling later uses the previously selected region
-    enableMod('quotas');
-    expect(isModEnabled('quotas')).toBe(true);
-    expect(getActiveModsForRegion('status-bar').map((m) => m.manifest.id)).toEqual(['quotas']);
+    enableMod('odd-tracker');
+    expect(isModEnabled('odd-tracker')).toBe(true);
+    expect(getActiveModsForRegion('status-bar').map((m) => m.manifest.id)).toEqual(['odd-tracker']);
 
     // Changing region on an enabled mod preserves enabled=true and moves it
-    setModRegion('quotas', 'right-dock');
-    expect(isModEnabled('quotas')).toBe(true);
+    setModRegion('odd-tracker', 'right-dock');
+    expect(isModEnabled('odd-tracker')).toBe(true);
     expect(getActiveModsForRegion('status-bar')).toEqual([]);
-    expect(getActiveModsForRegion('right-dock').map((m) => m.manifest.id)).toEqual(['quotas']);
+    expect(getActiveModsForRegion('right-dock').map((m) => m.manifest.id)).toEqual(['odd-tracker']);
   });
 
   it('auto-migrates v1 persisted preferences seamlessly into v2 multi-region structure', () => {
@@ -319,16 +319,16 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     const dockHook = renderHook(() => useDockAvailableMods());
     expect(dockHook.result.current).toEqual([]);
 
-    // Enable quotas ONLY in status-bar and skills ONLY in sidebar
+    // Enable odd-tracker ONLY in status-bar and skills ONLY in sidebar
     act(() => {
-      enableMod('quotas', 'status-bar');
+      enableMod('odd-tracker', 'status-bar');
       enableMod('skills', 'sidebar');
     });
 
     // Neither is projected as an active right-dock ambient item, yet BOTH allow right-dock
     expect(getActiveModsForRegion('right-dock')).toEqual([]);
-    expect(getDockAvailableMods().map((m) => m.manifest.id)).toEqual(['quotas', 'skills']);
-    expect(dockHook.result.current.map((m) => m.manifest.id)).toEqual(['quotas', 'skills']);
+    expect(getDockAvailableMods().map((m) => m.manifest.id)).toEqual(['odd-tracker', 'skills']);
+    expect(dockHook.result.current.map((m) => m.manifest.id)).toEqual(['odd-tracker', 'skills']);
   });
 
   it('supports toggleModRegion (without force-enabling), setModRegions, reorderRegionMod, scope, and workspace/global config', () => {
@@ -486,7 +486,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
           quotas: {
             enabled: true,
             region: 'right-dock',
-            regions: ['right-dock', 'sidebar.footer-slot'],
+            regions: ['right-dock', 'sidebar.mod-dock'],
             order: 5,
             scope: 'workspace',
           },
@@ -506,11 +506,11 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       enabled: true,
       order: 5,
       scope: 'workspace',
-      regions: ['right-dock', 'sidebar.footer-slot', 'status-bar'],
+      regions: ['right-dock', 'sidebar.mod-dock'],
     });
   });
 
-  it('validates all 4 retained v2 catalog packs and confirms the 4 retired packs are deleted', async () => {
+  it('validates retained v2 catalog packs and confirms retired packs are deleted', async () => {
     const fsSpecifier = ['node', 'fs'].join(':');
     const pathSpecifier = ['node', 'path'].join(':');
     const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
@@ -521,14 +521,24 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       resolve: (...segs: string[]) => string;
     };
 
-    for (const retiredId of ['bomb-sprint', 'focus-hud', 'review-radar', 'workspace-vitals']) {
+    for (const retiredId of [
+      'bomb-sprint',
+      'focus-hud',
+      'review-radar',
+      'workspace-vitals',
+      'context-cost-meter',
+      'session-radar',
+      'agent-pulse',
+      'git-worktree-pulse',
+      'quality-gate-pulse',
+    ]) {
       expect(
         fs.existsSync(path.resolve('template-packs', 'mods', retiredId, 'mod.json')),
         `${retiredId} mod.json must be deleted`
       ).toBe(false);
     }
 
-    for (const retainedId of ['focus-timer', 'scratchpad', 'kite-verse', 'agent-pulse']) {
+    for (const retainedId of ['focus-timer', 'scratchpad', 'kite-verse', 'git-timeline', 'scripts-runner']) {
       const rawText = fs.readFileSync(
         path.resolve('template-packs', 'mods', retainedId, 'mod.json'),
         'utf8'
@@ -545,14 +555,5 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       fs.readFileSync(path.resolve('template-packs', 'mods', 'kite-verse', 'mod.json'), 'utf8')
     ) as { tags: string[] };
     expect(kiteVerseRaw.tags).toEqual(expect.arrayContaining(['showcase', 'observatorio']));
-
-    const agentPulseRaw = JSON.parse(
-      fs.readFileSync(path.resolve('template-packs', 'mods', 'agent-pulse', 'mod.json'), 'utf8')
-    ) as { widgets: Array<{ showWhen?: { key: string; op: string; value?: unknown } }> };
-    expect(
-      agentPulseRaw.widgets.some(
-        (w) => w.showWhen?.key === 'agents.needsYouCount' && w.showWhen?.op === 'gt' && w.showWhen?.value === 0
-      )
-    ).toBe(true);
   });
 });

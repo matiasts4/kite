@@ -24,7 +24,7 @@
       "bottomBand": "none",
       "workspaceCompanion": "mission-array-right",
       "frameWorkspace": false,
-      "recommendedMods": ["swarm-mini-tree", "session-radar"],
+      "recommendedMods": ["swarm-mini-tree", "approvals-triage"],
       "accent": "#34d399",
       "surface": "#060d0a",
       "ink": "#e6f5ec",
@@ -71,7 +71,7 @@
       "companionRatioPct": 34,
       "frameWorkspace": false
     },
-    "recommendedMods": ["swarm-mini-tree", "session-radar"],
+    "recommendedMods": ["swarm-mini-tree", "approvals-triage"],
     "defaultDockPanels": ["agents", "diffs", "show"]
   },
   "options": [

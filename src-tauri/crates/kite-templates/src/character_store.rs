@@ -3,14 +3,15 @@
 
 use crate::character_schema::{
     is_valid_character_pack_id, parse_and_validate_character_manifest,
-    validate_character_preview_path, validate_character_sprite_path, CharacterArchetypeMeta,
-    CharacterPackCategory, KiteCharacterPackManifest, CANONICAL_ARCHETYPES, CANONICAL_STATES,
-    MAX_CHARACTER_MANIFEST_BYTES,
+    validate_character_aura_path, validate_character_preview_path, validate_character_sprite_path,
+    CharacterArchetypeMeta, CharacterPackCategory, KiteCharacterPackManifest, CANONICAL_ARCHETYPES,
+    CANONICAL_STATES, MAX_CHARACTER_MANIFEST_BYTES, OPTIONAL_STATES,
 };
 use crate::store::{
     atomic_commit_staged_dir, atomic_remove_pack_dir, default_roaming_app_dir,
-    extract_deflated_zip_via_os_for, extract_stored_zip_entries_for, inspect_and_validate_zip_for,
-    read_timestamp_ms, sha256_hex, verify_sha256, TempDirGuard, ZipPlanEntry, MAX_PACK_FILES,
+    extract_deflated_zip_via_os_with_limit, extract_stored_zip_entries_for,
+    inspect_and_validate_zip_with_limit, read_timestamp_ms, sha256_hex, verify_sha256,
+    TempDirGuard, ZipPlanEntry,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 pub const MAX_CHARACTER_ARCHIVE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_CHARACTER_UNPACKED_PACK_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_CHARACTER_PACK_FILES: usize = 160;
 pub const CHARACTER_MANIFEST_FILENAME: &str = "character-pack.json";
 
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -40,6 +42,10 @@ pub struct InstalledCharacterPackDto {
     pub frame_height: u32,
     pub frames: u32,
     pub fps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub special_frames: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub special_fps: Option<u32>,
     pub archetypes: BTreeMap<String, CharacterArchetypeMeta>,
     #[serde(default)]
     pub swatches: Vec<String>,
@@ -91,6 +97,8 @@ fn installed_character_dto_from_manifest(
         frame_height: manifest.frame_height,
         frames: manifest.frames,
         fps: manifest.fps,
+        special_frames: manifest.special_frames,
+        special_fps: manifest.special_fps,
         archetypes: manifest.archetypes,
         swatches: manifest.preview.swatches,
         disk_size_bytes,
@@ -172,11 +180,11 @@ fn validate_character_zip_plan(
         };
 
         if entry.is_dir {
-            if rel_segs.is_empty() || rel_segs == ["sprites"] {
+            if rel_segs.is_empty() || rel_segs == ["sprites"] || rel_segs == ["auras"] {
                 continue;
             }
             return Err(format!(
-                "Disallowed directory inside character pack archive: '{}'. Only 'sprites/' is permitted.",
+                "Disallowed directory inside character pack archive: '{}'. Only 'sprites/' and 'auras/' are permitted.",
                 entry.name
             ));
         }
@@ -188,12 +196,14 @@ fn validate_character_zip_plan(
         {
             continue;
         }
-        validate_character_sprite_path("zipEntry", &rel_path).map_err(|_| {
-            format!(
-                "Disallowed file inside character pack archive: '{}'. Only character-pack.json, preview.png/preview.webp, and sprites/<slug>.png are permitted.",
+        if validate_character_sprite_path("zipEntry", &rel_path).is_err()
+            && validate_character_aura_path("zipEntry", &rel_path).is_err()
+        {
+            return Err(format!(
+                "Disallowed file inside character pack archive: '{}'. Only character-pack.json, preview.png/preview.webp, sprites/<slug>.png, and auras/<slug>.png are permitted.",
                 entry.name
-            )
-        })?;
+            ));
+        }
     }
     Ok(())
 }
@@ -264,64 +274,69 @@ fn inspect_character_pack_tree(
         }
 
         if meta.is_dir() {
-            if name != "sprites" {
+            if name != "sprites" && name != "auras" {
                 return Err(format!(
-                    "Disallowed directory inside character pack: '{name}'. Only 'sprites/' is permitted."
+                    "Disallowed directory inside character pack: '{name}'. Only 'sprites/' and 'auras/' are permitted."
                 ));
             }
-            let sprites_read = fs::read_dir(&canon).map_err(|err| {
+            let is_auras_dir = name == "auras";
+            let subdir_read = fs::read_dir(&canon).map_err(|err| {
                 format!(
-                    "Failed reading character pack sprites directory {}: {err}",
+                    "Failed reading character pack {name} directory {}: {err}",
                     canon.display()
                 )
             })?;
-            let mut sprite_entries: Vec<_> = sprites_read.flatten().collect();
-            sprite_entries.sort_by_key(|e| e.file_name());
+            let mut subdir_entries: Vec<_> = subdir_read.flatten().collect();
+            subdir_entries.sort_by_key(|e| e.file_name());
 
-            for sprite_entry in sprite_entries {
-                let s_path = sprite_entry.path();
+            for sub_entry in subdir_entries {
+                let s_path = sub_entry.path();
                 let s_meta = fs::symlink_metadata(&s_path).map_err(|err| {
                     format!(
-                        "Failed inspecting character pack sprite {}: {err}",
+                        "Failed inspecting character pack {name} asset {}: {err}",
                         s_path.display()
                     )
                 })?;
                 if s_meta.file_type().is_symlink() {
                     return Err(format!(
-                        "Refusing symbolic link inside character pack sprites/: {}",
+                        "Refusing symbolic link inside character pack {name}/: {}",
                         s_path.display()
                     ));
                 }
                 if !s_meta.is_file() {
                     return Err(format!(
-                        "Only regular PNG files are permitted inside sprites/: {}",
+                        "Only regular PNG files are permitted inside {name}/: {}",
                         s_path.display()
                     ));
                 }
                 let s_canon = fs::canonicalize(&s_path).map_err(|err| {
                     format!(
-                        "Failed canonicalizing character pack sprite {}: {err}",
+                        "Failed canonicalizing character pack {name} asset {}: {err}",
                         s_path.display()
                     )
                 })?;
                 if !s_canon.starts_with(&canonical_pack) {
                     return Err(format!(
-                        "Character pack sprite escapes pack directory: {}",
+                        "Character pack {name} asset escapes pack directory: {}",
                         s_path.display()
                     ));
                 }
-                let s_name = sprite_entry
+                let s_name = sub_entry
                     .file_name()
                     .to_str()
-                    .ok_or_else(|| "Non-UTF-8 sprite filename in character pack.".to_string())?
+                    .ok_or_else(|| format!("Non-UTF-8 {name} filename in character pack."))?
                     .to_string();
-                let rel_sprite = format!("sprites/{s_name}");
-                validate_character_sprite_path("sprites", &rel_sprite)?;
+                let rel_asset = format!("{name}/{s_name}");
+                if is_auras_dir {
+                    validate_character_aura_path("auras", &rel_asset)?;
+                } else {
+                    validate_character_sprite_path("sprites", &rel_asset)?;
+                }
 
                 file_count += 1;
-                if file_count > MAX_PACK_FILES {
+                if file_count > MAX_CHARACTER_PACK_FILES {
                     return Err(format!(
-                        "Character pack exceeds maximum file count ({MAX_PACK_FILES})."
+                        "Character pack exceeds maximum file count ({MAX_CHARACTER_PACK_FILES})."
                     ));
                 }
                 let size = s_meta.len();
@@ -331,13 +346,13 @@ fn inspect_character_pack_tree(
                         "Character pack exceeds maximum unpacked size ({MAX_CHARACTER_UNPACKED_PACK_BYTES} bytes)."
                     ));
                 }
-                verify_file_png_magic(&s_canon, &rel_sprite)?;
+                verify_file_png_magic(&s_canon, &rel_asset)?;
             }
         } else if meta.is_file() {
             file_count += 1;
-            if file_count > MAX_PACK_FILES {
+            if file_count > MAX_CHARACTER_PACK_FILES {
                 return Err(format!(
-                    "Character pack exceeds maximum file count ({MAX_PACK_FILES})."
+                    "Character pack exceeds maximum file count ({MAX_CHARACTER_PACK_FILES})."
                 ));
             }
             let size = meta.len();
@@ -377,6 +392,32 @@ fn inspect_character_pack_tree(
     Ok(total_bytes)
 }
 
+fn verify_sprite_file<'a>(
+    canonical_pack: &Path,
+    rel_path: &'a str,
+    checked: &mut BTreeSet<&'a str>,
+) -> Result<(), String> {
+    if !checked.insert(rel_path) {
+        return Ok(());
+    }
+    let sprite_path = canonical_pack.join(rel_path);
+    let meta = fs::symlink_metadata(&sprite_path)
+        .map_err(|_| format!("Character pack is missing referenced sprite '{rel_path}'."))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "Character pack sprite '{rel_path}' must be a regular non-symlink file."
+        ));
+    }
+    let canon = fs::canonicalize(&sprite_path)
+        .map_err(|err| format!("Failed resolving character pack sprite '{rel_path}': {err}"))?;
+    if !canon.starts_with(canonical_pack) {
+        return Err(format!(
+            "Character pack sprite '{rel_path}' escapes pack directory."
+        ));
+    }
+    verify_file_png_magic(&canon, rel_path)
+}
+
 fn verify_manifest_sprites_present(
     canonical_pack: &Path,
     manifest: &KiteCharacterPackManifest,
@@ -392,27 +433,38 @@ fn verify_manifest_sprites_present(
                     "Character pack manifest missing sprite for '{archetype}.{state}'."
                 )
             })?;
-            if !checked.insert(rel_path.as_str()) {
-                continue;
+            verify_sprite_file(canonical_pack, rel_path.as_str(), &mut checked)?;
+        }
+        for &state in OPTIONAL_STATES {
+            if let Some(rel_path) = states.get(state) {
+                verify_sprite_file(canonical_pack, rel_path.as_str(), &mut checked)?;
             }
-            let sprite_path = canonical_pack.join(rel_path);
-            let meta = fs::symlink_metadata(&sprite_path).map_err(|_| {
-                format!("Character pack is missing referenced sprite '{rel_path}'.")
-            })?;
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(format!(
-                    "Character pack sprite '{rel_path}' must be a regular non-symlink file."
-                ));
+        }
+    }
+    if let Some(ref auras) = manifest.auras {
+        let mut verified_auras_dir = false;
+        for phases in auras.values() {
+            for layer in phases.values() {
+                for rel_opt in [&layer.back, &layer.front] {
+                    if let Some(rel_path) = rel_opt {
+                        if !verified_auras_dir {
+                            let auras_dir = canonical_pack.join("auras");
+                            let auras_meta = fs::symlink_metadata(&auras_dir).map_err(|_| {
+                                "Character pack is missing 'auras/' directory for referenced auras."
+                                    .to_string()
+                            })?;
+                            if auras_meta.file_type().is_symlink() || !auras_meta.is_dir() {
+                                return Err(
+                                    "Character pack 'auras/' must be a real non-symlink directory."
+                                        .to_string(),
+                                );
+                            }
+                            verified_auras_dir = true;
+                        }
+                        verify_sprite_file(canonical_pack, rel_path.as_str(), &mut checked)?;
+                    }
+                }
             }
-            let canon = fs::canonicalize(&sprite_path).map_err(|err| {
-                format!("Failed resolving character pack sprite '{rel_path}': {err}")
-            })?;
-            if !canon.starts_with(canonical_pack) {
-                return Err(format!(
-                    "Character pack sprite '{rel_path}' escapes pack directory."
-                ));
-            }
-            verify_file_png_magic(&canon, rel_path)?;
         }
     }
     Ok(())
@@ -440,12 +492,13 @@ pub fn install_character_pack_bytes_at(
 
     verify_sha256(bytes, expected_sha256)?;
 
-    let (plan, wrapper_prefix) = inspect_and_validate_zip_for(
+    let (plan, wrapper_prefix) = inspect_and_validate_zip_with_limit(
         bytes,
         CHARACTER_MANIFEST_FILENAME,
         MAX_CHARACTER_ARCHIVE_BYTES,
         MAX_CHARACTER_UNPACKED_PACK_BYTES,
         "Character pack",
+        MAX_CHARACTER_PACK_FILES,
     )?;
     validate_character_zip_plan(&plan, wrapper_prefix.as_deref())?;
 
@@ -479,7 +532,7 @@ pub fn install_character_pack_bytes_at(
         )?;
     } else {
         let _ = fs::remove_dir_all(&staged_pack);
-        extract_deflated_zip_via_os_for(
+        extract_deflated_zip_via_os_with_limit(
             bytes,
             &staging_guard.path,
             wrapper_prefix.as_deref(),
@@ -488,6 +541,7 @@ pub fn install_character_pack_bytes_at(
             MAX_CHARACTER_MANIFEST_BYTES,
             MAX_CHARACTER_UNPACKED_PACK_BYTES,
             "Character pack",
+            MAX_CHARACTER_PACK_FILES,
         )?;
     }
 
@@ -603,9 +657,23 @@ pub fn sideload_local_character_pack_at(
     let mut sprite_rel_paths = BTreeSet::new();
     for &archetype in CANONICAL_ARCHETYPES {
         if let Some(states) = parsed_manifest.sprites.get(archetype) {
-            for &state in CANONICAL_STATES {
+            for &state in CANONICAL_STATES.iter().chain(OPTIONAL_STATES.iter()) {
                 if let Some(rel) = states.get(state) {
                     sprite_rel_paths.insert(rel.clone());
+                }
+            }
+        }
+    }
+
+    let mut aura_rel_paths = BTreeSet::new();
+    if let Some(ref auras) = parsed_manifest.auras {
+        for phases in auras.values() {
+            for layer in phases.values() {
+                if let Some(ref back) = layer.back {
+                    aura_rel_paths.insert(back.clone());
+                }
+                if let Some(ref front) = layer.front {
+                    aura_rel_paths.insert(front.clone());
                 }
             }
         }
@@ -668,6 +736,17 @@ pub fn sideload_local_character_pack_at(
         let dst_file = staged_pack.join(rel_sprite);
         fs::copy(&src_file, &dst_file)
             .map_err(|err| format!("Failed staging character sprite '{rel_sprite}': {err}"))?;
+    }
+
+    if !aura_rel_paths.is_empty() {
+        fs::create_dir_all(staged_pack.join("auras"))
+            .map_err(|err| format!("Failed creating sideload auras staging dir: {err}"))?;
+        for rel_aura in &aura_rel_paths {
+            let src_file = canonical_source.join(rel_aura);
+            let dst_file = staged_pack.join(rel_aura);
+            fs::copy(&src_file, &dst_file)
+                .map_err(|err| format!("Failed staging character aura '{rel_aura}': {err}"))?;
+        }
     }
 
     if let Some(ref preview_name) = optional_preview_name {
@@ -919,7 +998,7 @@ pub fn uninstall_character_pack(
 }
 
 /// Strict jail validator for the `kite-char-pack` URI scheme protocol.
-/// Only resolves `sprites/<safe>.png`, `preview.png`, or `preview.webp` inside `chars_dir/<id>/`.
+/// Only resolves `sprites/<safe>.png`, `auras/<safe>.png`, `preview.png`, or `preview.webp` inside `chars_dir/<id>/`.
 pub fn resolve_character_pack_sprite_path_at(
     chars_dir: &Path,
     id: &str,
@@ -933,9 +1012,11 @@ pub fn resolve_character_pack_sprite_path_at(
     let trimmed_rel = rel_path.trim();
     let is_preview = validate_character_preview_path("relPath", trimmed_rel).is_ok();
     let is_sprite = !is_preview && validate_character_sprite_path("relPath", trimmed_rel).is_ok();
-    if !is_preview && !is_sprite {
+    let is_aura =
+        !is_preview && !is_sprite && validate_character_aura_path("relPath", trimmed_rel).is_ok();
+    if !is_preview && !is_sprite && !is_aura {
         return Err(format!(
-            "Disallowed character pack relative asset path '{rel_path}' (must be sprites/<slug>.png, preview.png, or preview.webp)."
+            "Disallowed character pack relative asset path '{rel_path}' (must be sprites/<slug>.png, auras/<slug>.png, preview.png, or preview.webp)."
         ));
     }
 
@@ -973,6 +1054,15 @@ pub fn resolve_character_pack_sprite_path_at(
         if sprites_meta.file_type().is_symlink() || !sprites_meta.is_dir() {
             return Err(format!(
                 "Character pack '{trimmed_id}' sprites directory is invalid."
+            ));
+        }
+    } else if is_aura {
+        let auras_dir = canonical_pack_dir.join("auras");
+        let auras_meta = fs::symlink_metadata(&auras_dir)
+            .map_err(|_| format!("Character pack '{trimmed_id}' auras directory not found."))?;
+        if auras_meta.file_type().is_symlink() || !auras_meta.is_dir() {
+            return Err(format!(
+                "Character pack '{trimmed_id}' auras directory is invalid."
             ));
         }
     }

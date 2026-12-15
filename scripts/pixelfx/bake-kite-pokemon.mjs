@@ -1,22 +1,23 @@
 #!/usr/bin/env node
 /**
  * Kite Marketplace Character Pack — "Pocket Monsters" (`pocket-monsters`)
- * Studio-grade 48x48 x 8f @ 8fps iconic elemental pocket monsters crafted with pixelfx.
+ * Studio-grade 48x48 x 8f @ 8fps iconic elemental pocket monsters + 12f @ 12fps signature powers crafted with pixelfx.
  *
  * 7 Iconic Pocket Monsters:
- * - coordinator: Pikachu   (Electric · Volt Spark)
- * - alpha:       Charizard (Fire · Flame Wing)
- * - tracker:     Squirtle  (Water · Shell Dash)
- * - hunter:      Gengar    (Ghost · Shadow Grin)
- * - sentinel:    Bulbasaur (Grass · Vine Guard)
- * - arctic:      Mewtwo    (Psychic · Psystrike)
- * - watcher:     Umbreon   (Dark · Moonlight Rings)
+ * - coordinator: Pikachu   (Electric · Volt Spark · Power: Thunderbolt)
+ * - alpha:       Charizard (Fire · Flame Wing · Power: Flamethrower)
+ * - tracker:     Squirtle  (Water · Shell Dash · Power: Hydro Pump)
+ * - hunter:      Gengar    (Ghost · Shadow Grin · Power: Shadow Ball)
+ * - sentinel:    Bulbasaur (Grass · Vine Guard · Power: Razor Leaf)
+ * - arctic:      Mewtwo    (Psychic · Psystrike · Power: Psystrike)
+ * - watcher:     Umbreon   (Dark · Moonlight Rings · Power: Dark Pulse)
  *
  * Outputs:
  * - template-packs/characters/pocket-monsters/character-pack.json
  * - template-packs/characters/pocket-monsters/preview.png (448x252, 16:9)
  * - template-packs/characters/pocket-monsters/sprites/<arch>-<state>.png (42 strips, 384x48)
- * - .kite/scratch/pixelfx-proto/pokemon-v4-{dark,light,sizes}.png
+ * - template-packs/characters/pocket-monsters/sprites/<arch>-special.png (7 strips, 576x48)
+ * - .kite/scratch/pixelfx-proto/pokemon-v5-{dark,light,powers}.png
  *
  * Usage: node scripts/pixelfx/bake-kite-pokemon.mjs
  */
@@ -24,6 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bakePackAuras } from './lib/character-auras.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -32,9 +34,9 @@ const PACK_DIR = path.join(REPO_ROOT, 'template-packs/characters/pocket-monsters
 const SPRITES_DIR = path.join(PACK_DIR, 'sprites');
 const MANIFEST_JSON_OUT = path.join(PACK_DIR, 'character-pack.json');
 const PREVIEW_BANNER_OUT = path.join(PACK_DIR, 'preview.png');
-const PREVIEW_DARK = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/pokemon-v4-dark.png');
-const PREVIEW_LIGHT = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/pokemon-v4-light.png');
-const PREVIEW_SIZES = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/pokemon-v4-sizes.png');
+const PREVIEW_DARK = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/pokemon-v5-dark.png');
+const PREVIEW_LIGHT = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/pokemon-v5-light.png');
+const PREVIEW_POWERS = path.join(REPO_ROOT, '.kite/scratch/pixelfx-proto/pokemon-v5-powers.png');
 
 const coreUrl = pathToFileURL(path.join(PIXELFX_ROOT, 'src/core/index.js')).href;
 const pngUrl = pathToFileURL(path.join(PIXELFX_ROOT, 'tools/lib/png.mjs')).href;
@@ -45,6 +47,8 @@ const W = 48;
 const H = 48;
 const FRAMES = 8;
 const FPS = 8;
+const SPECIAL_FRAMES = 12;
+const SPECIAL_FPS = 12;
 
 const ARCHETYPES = [
   'coordinator',
@@ -59,13 +63,41 @@ const ARCHETYPES = [
 const STATES = ['working', 'waiting', 'needs_you', 'done', 'issue', 'retired'];
 
 const ARCHETYPE_META = {
-  coordinator: { label: 'Pikachu', subtitle: 'Electric · Volt Spark' },
-  alpha: { label: 'Charizard', subtitle: 'Fire · Flame Wing' },
-  tracker: { label: 'Squirtle', subtitle: 'Water · Shell Dash' },
-  hunter: { label: 'Gengar', subtitle: 'Ghost · Shadow Grin' },
-  sentinel: { label: 'Bulbasaur', subtitle: 'Grass · Vine Guard' },
-  arctic: { label: 'Mewtwo', subtitle: 'Psychic · Psystrike' },
-  watcher: { label: 'Umbreon', subtitle: 'Dark · Moonlight Rings' },
+  coordinator: {
+    label: 'Pikachu',
+    subtitle: 'Electric · Volt Spark',
+    power: { name: 'Thunderbolt', accent: '#facc15' },
+  },
+  alpha: {
+    label: 'Charizard',
+    subtitle: 'Fire · Flame Wing',
+    power: { name: 'Flamethrower', accent: '#f97316' },
+  },
+  tracker: {
+    label: 'Squirtle',
+    subtitle: 'Water · Shell Dash',
+    power: { name: 'Hydro Pump', accent: '#38bdf8' },
+  },
+  hunter: {
+    label: 'Gengar',
+    subtitle: 'Ghost · Shadow Grin',
+    power: { name: 'Shadow Ball', accent: '#a855f7' },
+  },
+  sentinel: {
+    label: 'Bulbasaur',
+    subtitle: 'Grass · Vine Guard',
+    power: { name: 'Razor Leaf', accent: '#22c55e' },
+  },
+  arctic: {
+    label: 'Mewtwo',
+    subtitle: 'Psychic · Psystrike',
+    power: { name: 'Psystrike', accent: '#c084fc' },
+  },
+  watcher: {
+    label: 'Umbreon',
+    subtitle: 'Dark · Moonlight Rings',
+    power: { name: 'Dark Pulse', accent: '#f59e0b' },
+  },
 };
 
 /* ============================================================================
@@ -223,15 +255,15 @@ const MONSTER_SPECS = {
     },
   },
   watcher: {
-    // Umbreon: sleek velvet midnight-black fox, subtle indigo-slate rim highlights, luminous gold rings, crimson-ruby eyes
+    // Umbreon: sleek velvet midnight-black fox, crisp cool indigo-slate rim highlights so it pops on dark & light themes, luminous gold rings, crimson-ruby eyes
     pal: {
-      O: '#05060d',
-      o: '#445280',
-      H: '#5c6b96',
-      L: '#323b59',
-      M: '#1c2133',
-      D: '#111421',
-      X: '#080912',
+      O: '#070913',
+      o: '#5c6ea8', // cool indigo-slate rim outline so dark fur pops on dark themes
+      H: '#7587c2', // crisp moonlight rim highlight
+      L: '#414e7a',
+      M: '#252c47',
+      D: '#15192b',
+      X: '#0b0e1a',
       C: '#ffe84d',
       c: '#f0b000',
       f: '#ad7200',
@@ -239,7 +271,7 @@ const MONSTER_SPECS = {
       e: '#990a22',
       T: '#fffab8',
       t: '#ffd426',
-      G: '#facc15',
+      G: '#f59e0b',
     },
   },
 };
@@ -835,47 +867,77 @@ function renderCharizard(grid, state, frameIdx, lights, pal) {
   const gy = 43 + m.bounceY;
   const wingFlap = m.isIssue ? 3.0 : m.isWaiting ? 1.2 : m.isAlert || m.isDone ? -2.2 + m.sin * 1.8 : m.sin * 1.4;
 
-  // FAR RIGHT DRAGON WING — Sculpted scalloped bat-dragon wing!
-  fillTriangle(
-    grid,
-    gx + 4,
-    gy - 22,
-    gx + 19,
-    gy - 38 + wingFlap * 0.8,
-    gx + 22,
-    gy - 17 + wingFlap * 0.4,
-    (x, y, w0, w1, w2) => {
-      if (w2 < 0.16 || w1 > 0.82) return 'M';
-      return y < gy - 28 + wingFlap * 0.6 ? 'B' : 'b';
-    },
-  );
-  fillTriangle(grid, gx + 4, gy - 17, gx + 22, gy - 17 + wingFlap * 0.4, gx + 12, gy - 13 + wingFlap * 0.3, 'b');
-  // Bat-wing bottom scallops carved cleanly out (smooth continuous arches, zero orphan nubs!)
-  eraseEllipse(grid, gx + 17.0, gy - 13.8 + wingFlap * 0.4, 3.2, 2.2);
-  eraseEllipse(grid, gx + 9.6, gy - 12.2 + wingFlap * 0.3, 3.0, 2.0);
+  // FAR RIGHT DRAGON WING — Curved bat-dragon wing with vibrant teal webbing & top wing claw!
+  {
+    const shX = gx + 3.5;
+    const shY = gy - 21.5;
+    const apX = gx + 14.5;
+    const apY = gy - 36.5 + wingFlap * 0.8;
+    const midX = gx + 9.0;
+    const midY = gy - 32.5 + wingFlap * 0.5;
+    const tipX = gx + 21.5;
+    const tipY = gy - 22.0 + wingFlap * 0.45;
+    const baseX = gx + 4.5;
+    const baseY = gy - 14.5;
 
-  // NEAR LEFT DRAGON WING — Sculpted scalloped bat-dragon wing!
-  fillTriangle(
-    grid,
-    gx - 3,
-    gy - 21,
-    gx - 18,
-    gy - 39 + wingFlap,
-    gx - 21,
-    gy - 18 + wingFlap * 0.5,
-    (x, y, w0, w1, w2) => {
-      if (w2 < 0.17 || w1 > 0.82) return 'L'; // orange top wing arm
-      if (Math.abs(w0 - 0.48) < 0.05) return 'k'; // dark wing rib
-      return y < gy - 27 + wingFlap * 0.7 ? 'B' : 'b';
-    },
-  );
-  fillTriangle(grid, gx - 3, gy - 16, gx - 21, gy - 18 + wingFlap * 0.5, gx - 11, gy - 12 + wingFlap * 0.4, 'b');
-  // Scalloped bat-wing arches along lower edge (zero pinched stray nubs!)
-  eraseEllipse(grid, gx - 16.0, gy - 14.0 + wingFlap * 0.5, 3.1, 2.1);
-  eraseEllipse(grid, gx - 8.8, gy - 11.8 + wingFlap * 0.4, 2.9, 2.0);
-  // Crisp orange wing-top horn spikes
-  px(grid, gx - 18, gy - 40 + wingFlap, 'H');
-  px(grid, gx + 19, gy - 39 + wingFlap * 0.8, 'L');
+    // Curved wing webbing (upper arch + outer fan)
+    fillTriangle(grid, shX, shY, midX, midY, tipX, tipY, (x, y) =>
+      y < gy - 27 + wingFlap * 0.5 ? 'B' : 'b',
+    );
+    fillTriangle(grid, midX, midY, apX, apY, tipX, tipY, (x, y) =>
+      y < gy - 28 + wingFlap * 0.6 ? 'B' : 'b',
+    );
+    fillTriangle(grid, shX, shY, tipX, tipY, baseX, baseY, 'b');
+    // Bat-wing bottom scallops
+    eraseEllipse(grid, gx + 17.5, gy - 16.5 + wingFlap * 0.4, 3.3, 2.5);
+    eraseEllipse(grid, gx + 10.5, gy - 13.8 + wingFlap * 0.3, 3.1, 2.3);
+    // Inner wing finger rib
+    for (let i = 0; i <= 10; i += 1) {
+      const u = i / 10;
+      px(grid, apX + (gx + 13.5 - apX) * u, apY + (gy - 16.5 - apY) * u, 'k');
+    }
+    // Curved orange wing arm & apex wing claw
+    fillQuadBezierTube(grid, [shX, shY], [midX, midY], [apX, apY], 1.7, 1.5, 1.2, 'M');
+    fillQuadBezierTube(grid, [apX, apY], [gx + 18.8, gy - 30.5 + wingFlap * 0.6], [tipX, tipY], 1.1, 0.9, 0.7, 'D');
+    px(grid, apX, apY - 2, 'W');
+    px(grid, apX + 1, apY - 1, 'L');
+  }
+
+  // NEAR LEFT DRAGON WING — Curved bat-dragon wing with vibrant teal webbing & top wing claw!
+  {
+    const shX = gx - 2.5;
+    const shY = gy - 20.5;
+    const apX = gx - 14.5;
+    const apY = gy - 37.5 + wingFlap;
+    const midX = gx - 8.5;
+    const midY = gy - 33.0 + wingFlap * 0.6;
+    const tipX = gx - 20.5;
+    const tipY = gy - 21.5 + wingFlap * 0.5;
+    const baseX = gx - 3.5;
+    const baseY = gy - 13.5;
+
+    fillTriangle(grid, shX, shY, midX, midY, tipX, tipY, (x, y) =>
+      y < gy - 26 + wingFlap * 0.6 ? 'B' : 'b',
+    );
+    fillTriangle(grid, midX, midY, apX, apY, tipX, tipY, (x, y) =>
+      y < gy - 28 + wingFlap * 0.7 ? 'B' : 'b',
+    );
+    fillTriangle(grid, shX, shY, tipX, tipY, baseX, baseY, 'b');
+    // Bat-wing bottom scallops
+    eraseEllipse(grid, gx - 16.5, gy - 16.0 + wingFlap * 0.5, 3.4, 2.6);
+    eraseEllipse(grid, gx - 9.5, gy - 13.0 + wingFlap * 0.4, 3.1, 2.3);
+    // Dark wing finger ribs
+    for (let i = 0; i <= 12; i += 1) {
+      const u = i / 12;
+      px(grid, apX + (gx - 12.5 - apX) * u, apY + (gy - 16.0 - apY) * u, 'k');
+      px(grid, apX + (gx - 6.5 - apX) * u, apY + (gy - 15.0 - apY) * u, 'k');
+    }
+    // Curved orange wing arm & apex wing claw
+    fillQuadBezierTube(grid, [shX, shY], [midX, midY], [apX, apY], 1.9, 1.6, 1.3, 'L');
+    fillQuadBezierTube(grid, [apX, apY], [gx - 18.5, gy - 30.5 + wingFlap * 0.7], [tipX, tipY], 1.2, 1.0, 0.7, 'M');
+    px(grid, apX, apY - 2, 'W');
+    px(grid, apX - 1, apY - 1, 'H');
+  }
 
   // STURDY DRAGON TAIL + LIVELY DANCING TAIL FLAME!
   const flameDance = Math.sin(m.ph * 2) * 1.4;
@@ -915,70 +977,71 @@ function renderCharizard(grid, state, frameIdx, lights, pal) {
     lights.push([tailEndX - 0.5, tailEndY - 4.8, 5.4, pal.f, m.isAlert ? 0.28 : 0.22]);
   }
 
-  // Heroic muscular lower body + proud chest + CREAM-YELLOW BELLY!
-  fillEllipse(grid, gx - 0.5, gy - 11.5, 8.2 + m.breathe * 0.25, 8.6, (x, y, nx, ny) => {
-    if (nx > -0.15 && nx < 0.78 && ny > -0.65 && ny < 0.82) {
-      return nx > 0.52 || ny > 0.55 ? 'r' : 'R';
+  // Heroic muscular lower body + proud chest + FULLER CREAM-YELLOW BELLY!
+  fillEllipse(grid, gx - 0.4, gy - 11.4, 8.6 + m.breathe * 0.25, 8.8, (x, y, nx, ny) => {
+    if (nx > -0.22 && nx < 0.82 && ny > -0.70 && ny < 0.85) {
+      return nx > 0.54 || ny > 0.58 ? 'r' : 'R';
     }
-    return shade(nx, ny, -0.04);
+    return shade(nx, ny, -0.02);
   });
-  fillEllipse(grid, gx + 0.5, gy - 18.8, 5.6 + m.breathe * 0.2, 5.4, (x, y, nx, ny) => {
-    if (nx > -0.05 && nx < 0.75) return nx > 0.45 ? 'r' : 'R';
-    return shade(nx, ny, 0.04);
+  fillEllipse(grid, gx + 0.6, gy - 18.8, 6.0 + m.breathe * 0.2, 5.6, (x, y, nx, ny) => {
+    if (nx > -0.10 && nx < 0.78) return nx > 0.48 ? 'r' : 'R';
+    return shade(nx, ny, 0.06);
   });
 
   // Sturdy dragon legs & clawed feet grounded at y=43
-  fillEllipse(grid, gx - 5.2, gy - 5.5, 3.6, 4.4, (x, y, nx, ny) => shade(nx, ny, -0.1));
-  fillEllipse(grid, gx - 4.5, gy - 1.3, 3.5, 1.6, (x, y, nx, ny) => (ny < 0 ? 'M' : 'D'));
-  px(grid, gx - 1.6, gy - 0.8, 'W');
-  px(grid, gx - 3.2, gy - 0.5, 'W');
+  fillEllipse(grid, gx - 5.2, gy - 5.5, 3.8, 4.5, (x, y, nx, ny) => shade(nx, ny, -0.08));
+  fillEllipse(grid, gx - 4.4, gy - 1.4, 3.8, 1.7, (x, y, nx, ny) => (ny < 0 ? 'M' : 'D'));
+  px(grid, gx - 1.2, gy - 0.8, 'W');
+  px(grid, gx - 2.8, gy - 0.5, 'W');
+  px(grid, gx - 4.4, gy - 0.5, 'W');
 
-  fillEllipse(grid, gx + 5.0, gy - 5.5, 3.3, 4.2, (x, y, nx, ny) => shade(nx, ny, -0.18));
-  fillEllipse(grid, gx + 6.2, gy - 1.3, 3.2, 1.5, (x, y, nx, ny) => (ny < 0 ? 'D' : 'X'));
-  px(grid, gx + 9.2, gy - 0.8, 'W');
-  px(grid, gx + 7.8, gy - 0.5, 'W');
+  fillEllipse(grid, gx + 5.2, gy - 5.5, 3.5, 4.3, (x, y, nx, ny) => shade(nx, ny, -0.16));
+  fillEllipse(grid, gx + 6.4, gy - 1.4, 3.4, 1.6, (x, y, nx, ny) => (ny < 0 ? 'D' : 'X'));
+  px(grid, gx + 9.6, gy - 0.8, 'W');
+  px(grid, gx + 8.0, gy - 0.5, 'W');
 
   // Sculpted dragon arms with clawed hands
   const armPop = m.isAlert || m.isDone ? -2.0 : m.sin * 0.8;
-  fillCapsule(grid, gx + 4.5, gy - 19.5, gx + 9.8, gy - 17.5 + armPop, 1.8, 1.5, 'D');
+  fillCapsule(grid, gx + 4.5, gy - 19.5, gx + 9.8, gy - 17.5 + armPop, 1.9, 1.5, 'D');
   px(grid, gx + 11.2, gy - 17.8 + armPop, 'W');
   px(grid, gx + 10.6, gy - 16.4 + armPop, 'W');
 
-  fillCapsule(grid, gx - 4.8, gy - 18.8, gx - 1.2, gy - 14.5 + armPop, 2.0, 1.6, (x, y, nx, ny) => shade(nx, ny, 0.08));
+  fillCapsule(grid, gx - 4.8, gy - 18.8, gx - 1.2, gy - 14.5 + armPop, 2.1, 1.7, (x, y, nx, ny) => shade(nx, ny, 0.08));
   px(grid, gx + 0.5, gy - 14.2 + armPop, 'W');
   px(grid, gx - 0.2, gy - 13.0 + armPop, 'W');
 
-  // Long sculpted dragon neck curving smoothly up to proud head
+  // Gracefully S-curved muscular dragon neck rising to bold head
   fillQuadBezierTube(
     grid,
-    [gx + 0.5, gy - 21.5],
-    [gx - 0.4, gy - 27.5],
-    [gx + 2.2, gy - 32.0 + m.headDrop],
-    3.6,
-    3.0,
-    3.0,
-    (x, y, nx, ny) => (nx > 0.24 ? 'R' : shade(nx, ny, 0.05)),
+    [gx - 0.4, gy - 20.5],
+    [gx - 2.2, gy - 26.8],
+    [gx + 2.4, gy - 32.0 + m.headDrop],
+    4.1,
+    3.4,
+    3.2,
+    (x, y, nx, ny) => (nx > 0.22 ? 'R' : shade(nx, ny, 0.06)),
   );
 
-  // PROUDER, FULLER SCULPTED CHARIZARD HEAD + THICKER SWEPT-BACK HORNS + SNOUT!
-  const hx = gx + 3.2;
-  const hy = gy - 33.0 + m.headDrop;
+  // PROUDER, BOLDER SCULPTED CHARIZARD HEAD + CRISP TWIN HORNS + FULLER SNOUT!
+  const hx = gx + 3.4;
+  const hy = gy - 33.2 + m.headDrop;
 
-  // Thicker iconic twin swept-back dragon horns!
-  fillTriangle(grid, hx - 0.4, hy - 3.0, hx - 6.0, hy - 9.8, hx + 2.6, hy - 2.6, 'D');
-  fillTriangle(grid, hx - 3.6, hy - 2.0, hx - 10.2, hy - 8.8, hx - 0.4, hy - 3.4, (x, y, w0, w1) =>
+  // Crisp twin swept-back dragon horns!
+  fillTriangle(grid, hx - 0.2, hy - 3.2, hx - 6.5, hy - 10.2, hx + 2.8, hy - 2.8, 'D');
+  fillTriangle(grid, hx - 3.4, hy - 2.2, hx - 10.6, hy - 9.0, hx - 0.2, hy - 3.6, (x, y, w0, w1) =>
     w1 > 0.55 ? 'H' : 'L',
   );
 
-  // Fuller dragon skull & sculpted elongated snout
-  fillEllipse(grid, hx, hy, 5.2, 4.4, (x, y, nx, ny) => shade(nx, ny, 0.1));
-  fillEllipse(grid, hx + 5.6, hy + 0.8, 4.6, 2.8, (x, y, nx, ny) => (ny > 0.45 ? 'D' : shade(nx, ny, 0.06)));
+  // Bolder dragon skull & fuller sculpted snout
+  fillEllipse(grid, hx, hy, 5.7, 4.8, (x, y, nx, ny) => shade(nx, ny, 0.12));
+  fillEllipse(grid, hx + 5.8, hy + 0.9, 5.0, 3.1, (x, y, nx, ny) => (ny > 0.45 ? 'D' : shade(nx, ny, 0.08)));
   // Nostril, fierce smirk & crisp dragon fang!
-  px(grid, hx + 8.6, hy - 0.3, 'O');
-  px(grid, hx + 4.4, hy + 2.7, 'O');
-  px(grid, hx + 5.8, hy + 2.8, 'O');
-  px(grid, hx + 7.2, hy + 2.6, 'W');
-  px(grid, hx + 8.4, hy + 2.3, 'O');
+  px(grid, hx + 9.2, hy - 0.3, 'O');
+  px(grid, hx + 4.4, hy + 2.8, 'O');
+  px(grid, hx + 5.8, hy + 2.9, 'O');
+  px(grid, hx + 7.4, hy + 2.7, 'W');
+  px(grid, hx + 8.8, hy + 2.4, 'O');
 
   // Fierce Charizard Eyes
   const ex = Math.round(hx + 2.2);
@@ -1751,103 +1814,101 @@ function renderUmbreon(grid, state, frameIdx, lights, pal) {
   fillQuadBezierTube(
     grid,
     [gx - 8.0, gy - 11.5],
-    [gx - 16.2 + tailSway * 0.4, gy - 17.5],
-    [gx - 15.2 + tailSway, gy - 30.2],
+    [gx - 16.4 + tailSway * 0.4, gy - 17.5],
+    [gx - 15.2 + tailSway, gy - 30.5],
     2.8,
-    3.8,
-    1.5,
+    3.9,
+    1.6,
     (x, y, nx, ny, d, u) => {
-      if (u > 0.54 && u < 0.72) return ny < 0 ? ringHi : ringMid;
-      return shade(nx, ny, 0.10);
+      if (u > 0.52 && u < 0.72) return ny < 0 ? ringHi : ringMid;
+      return shade(nx, ny, 0.14);
     },
   );
-  if (m.isWorking || m.isAlert) {
-    lights.push([gx - 15.2 + tailSway * 0.7, gy - 24.0, 3.6, pal.C, ringPulse ? 0.22 : 0.14]);
-  }
+  lights.push([gx - 15.2 + tailSway * 0.7, gy - 24.0, 3.8, pal.C, ringPulse ? 0.24 : 0.14]);
 
   // Far legs (graceful athletic feline angle!) grounded cleanly at y=43
   fillCapsule(grid, gx - 5.2, gy - 10.5, gx - 4.2, gy - 1.4, 2.0, 1.4, 'D');
   fillCapsule(grid, gx + 6.4, gy - 14.5, gx + 8.4, gy - 1.4, 1.9, 1.4, 'D');
   fillEllipse(grid, gx + 9.4, gy - 1.0, 2.2, 1.1, 'M');
 
-  // LITHE SINUOUS ARCHED NOCTURNAL FOX BODY (cat-like tucked belly, slender waist — NOT blocky!)
+  // LITHE SINUOUS ARCHED NOCTURNAL FOX BODY with cool indigo-slate top rim!
   fillQuadBezierTube(
     grid,
     [gx - 7.5, gy - 11.5],
-    [gx - 0.5, gy - 15.0],
+    [gx - 0.5, gy - 15.2],
     [gx + 4.8, gy - 16.5],
     4.6,
     4.2,
     4.0,
-    (x, y, nx, ny) => shade(nx, ny, 0.10),
+    (x, y, nx, ny) => shade(nx, ny, 0.14),
   );
   // Proud slender fox neck rising gracefully to head
-  fillCapsule(grid, gx + 4.2, gy - 16.2, gx + 5.2, gy - 23.0, 3.4, 3.0, (x, y, nx, ny) => shade(nx, ny, 0.12));
+  fillCapsule(grid, gx + 4.2, gy - 16.2, gx + 5.2, gy - 23.0, 3.5, 3.1, (x, y, nx, ny) => shade(nx, ny, 0.16));
 
   // Athletic near hind haunch (curved feline thigh -> slender ankle -> dainty paw at y=43)
-  fillEllipse(grid, gx - 7.4, gy - 9.2, 3.8, 4.6, (x, y, nx, ny) => shade(nx, ny, 0.14));
+  fillEllipse(grid, gx - 7.4, gy - 9.2, 3.8, 4.6, (x, y, nx, ny) => shade(nx, ny, 0.18));
   fillCapsule(grid, gx - 9.2, gy - 6.0, gx - 7.4, gy - 1.4, 1.8, 1.3, 'M');
   fillEllipse(grid, gx - 6.4, gy - 1.0, 2.3, 1.1, 'L');
 
   // Slender poised near front leg angled gracefully forward-down to y=43!
-  fillCapsule(grid, gx + 2.6, gy - 15.2, gx + 3.6, gy - 1.4, 2.1, 1.5, (x, y, nx, ny) => shade(nx, ny, 0.16));
+  fillCapsule(grid, gx + 2.6, gy - 15.2, gx + 3.6, gy - 1.4, 2.1, 1.5, (x, y, nx, ny) => shade(nx, ny, 0.18));
   fillEllipse(grid, gx + 4.8, gy - 1.0, 2.3, 1.1, 'L');
 
   // UNMISTAKABLE ORGANIC ROUNDED GOLDEN RINGS ON HAUNCH & UPPER FRONT LEG!
   drawOvalRing(grid, gx - 8.0, gy - 9.8, ringHi, ringMid, 'D');
   drawDiamondRing(grid, gx + 3.2, gy - 9.8, ringHi, ringMid, 'D');
+  lights.push([gx - 8.0, gy - 9.8, 3.2, pal.C, ringPulse ? 0.22 : 0.12]);
+  lights.push([gx + 3.2, gy - 9.8, 2.8, pal.C, ringPulse ? 0.18 : 0.10]);
 
-  // SLEEK NOCTURNAL FOX HEAD + LONG UPRIGHT SWEPT EARS WITH GOLDEN RINGS!
-  const hx = gx + 5.4;
-  const hy = gy - 25.0 + m.headDrop * 0.7;
+  // SLEEK EXPRESSIVE FOX HEAD (slightly larger for crisp silhouette!) + LONG UPRIGHT SWEPT EARS
+  const hx = gx + 5.6;
+  const hy = gy - 25.4 + m.headDrop * 0.7;
   const earTwitch = m.isIssue ? 3.5 : m.isAlert ? -1.4 : m.sin * 0.9;
 
   // Far tall swept fox ear (with glowing golden ring band!)
   fillQuadBezierTube(
     grid,
-    [hx + 2.0, hy - 4.0],
-    [hx + 6.4, hy - 11.2 + earTwitch * 0.5],
-    [hx + 10.6, hy - 16.8 + earTwitch],
-    2.2,
-    2.0,
-    0.9,
+    [hx + 2.2, hy - 4.4],
+    [hx + 6.8, hy - 11.8 + earTwitch * 0.5],
+    [hx + 11.0, hy - 17.6 + earTwitch],
+    2.3,
+    2.1,
+    1.0,
     (x, y, nx, ny, d, u) => {
       if (u > 0.46 && u < 0.68) return ringMid;
-      return shade(nx, ny, 0.06);
+      return shade(nx, ny, 0.10);
     },
   );
 
   // Near tall swept fox ear (with glowing golden ring band!)
   fillQuadBezierTube(
     grid,
-    [hx - 2.6, hy - 3.8],
-    [hx - 8.0, hy - 11.0 - earTwitch * 0.4],
-    [hx - 12.6, hy - 17.0 - earTwitch * 0.6],
-    2.5,
-    2.3,
-    1.0,
+    [hx - 2.8, hy - 4.2],
+    [hx - 8.4, hy - 11.6 - earTwitch * 0.4],
+    [hx - 13.0, hy - 17.8 - earTwitch * 0.6],
+    2.6,
+    2.4,
+    1.1,
     (x, y, nx, ny, d, u) => {
       if (u > 0.46 && u < 0.68) return ny < 0 ? ringHi : ringMid;
-      return shade(nx, ny, 0.18);
+      return shade(nx, ny, 0.22);
     },
   );
 
-  // Sleek tapered fox skull + graceful pointed fox muzzle
-  fillEllipse(grid, hx, hy, 5.8, 5.2, (x, y, nx, ny) => shade(nx, ny, 0.14));
-  fillEllipse(grid, hx + 5.6, hy + 1.2, 3.6, 2.0, (x, y, nx, ny) => shade(nx, ny, 0.12));
-  px(grid, hx + 8.8, hy + 0.5, 'H'); // dainty nose tip highlight
+  // Larger expressive feline/fox skull + sleek pointed muzzle
+  fillEllipse(grid, hx, hy, 6.6, 5.8, (x, y, nx, ny) => shade(nx, ny, 0.18));
+  fillEllipse(grid, hx + 6.0, hy + 1.2, 3.9, 2.2, (x, y, nx, ny) => shade(nx, ny, 0.14));
+  px(grid, hx + 9.4, hy + 0.5, 'H'); // dainty nose tip highlight
 
   // UNMISTAKABLE LUMINOUS ROUNDED GOLDEN RING CENTERED ON FOREHEAD!
-  drawDiamondRing(grid, hx + 1.0, hy - 2.6, ringHi, ringMid, 'M');
-  px(grid, hx + 1.0, hy - 3.6, ringHi);
-  if (m.isWorking || m.isAlert) {
-    lights.push([hx + 1.0, hy - 2.6, 4.0, pal.C, ringPulse ? 0.26 : 0.16]);
-  }
+  drawDiamondRing(grid, hx + 1.0, hy - 3.0, ringHi, ringMid, 'M');
+  px(grid, hx + 1.0, hy - 4.0, ringHi);
+  lights.push([hx + 1.0, hy - 3.0, 4.2, pal.C, ringPulse ? 0.28 : 0.16]);
 
-  // FIERCE GLOWING CRIMSON-RUBY ALMOND EYES!
+  // LARGER EXPRESSIVE GLOWING CRIMSON-RUBY ALMOND EYES!
   const lEx = Math.round(hx + 0.6);
-  const rEx = Math.round(hx + 4.8);
-  const ey = Math.round(hy + 0.4);
+  const rEx = Math.round(hx + 5.2);
+  const ey = Math.round(hy + 0.3);
   if (m.isIssue) {
     drawKnockoutXEye(grid, lEx, ey, frameIdx);
     drawKnockoutXEye(grid, rEx, ey, frameIdx);
@@ -1863,19 +1924,20 @@ function renderUmbreon(grid, state, frameIdx, lights, pal) {
     px(grid, lEx + 1, ey, 'e');
     px(grid, rEx, ey, 'E');
   } else {
-    // Razor-sharp slanted glowing crimson-ruby almond eyes
+    // Razor-sharp slanted glowing crimson-ruby almond eyes with crisp specular glint
     px(grid, lEx - 1, ey - 1, 'O');
     px(grid, lEx, ey - 1, 'W');
     px(grid, lEx + 1, ey - 1, 'E');
     px(grid, lEx - 1, ey, 'E');
     px(grid, lEx, ey, 'E');
     px(grid, lEx + 1, ey, 'e');
+    px(grid, lEx, ey + 1, 'e');
 
     px(grid, rEx - 1, ey - 1, 'W');
     px(grid, rEx, ey - 1, 'E');
     px(grid, rEx - 1, ey, 'E');
     px(grid, rEx, ey, 'e');
-    lights.push([lEx, ey, 2.8, pal.E, 0.20]);
+    lights.push([lEx, ey, 3.2, pal.E, 0.24]);
   }
 
   applySelectiveOutline(grid);
@@ -1925,6 +1987,391 @@ function renderMonsterFrame(arch, state, frameIdx) {
       p.glow(lx, ly, lr, lcol, Math.min(0.28, lk * (mod.glowK / 0.24)));
     }
   }
+
+  return composite(frame, new Uint8ClampedArray(W * H * 4), null);
+}
+
+function getSpecialPoseShift(arch, f) {
+  if (arch === 'coordinator') {
+    if (f <= 2) return [0, 1];
+    if (f <= 5) return [0, -3];
+    if (f <= 8) return [0, -1];
+    return [0, 0];
+  }
+  if (arch === 'alpha') {
+    if (f <= 2) return [-1, 0];
+    if (f <= 8) return [1, -1];
+    return [0, 0];
+  }
+  if (arch === 'tracker') {
+    if (f <= 2) return [-2, 0];
+    if (f <= 8) return [1, 0];
+    return [0, 0];
+  }
+  if (arch === 'hunter') {
+    if (f <= 3) return [0, -1];
+    if (f <= 7) return [1, -2];
+    return [0, 0];
+  }
+  if (arch === 'sentinel') {
+    if (f <= 2) return [0, 1];
+    if (f <= 7) return [1, 0];
+    return [0, 0];
+  }
+  if (arch === 'arctic') {
+    if (f <= 2) return [0, -2];
+    if (f <= 8) return [0, -3];
+    return [0, -1];
+  }
+  // watcher (Umbreon)
+  if (f <= 2) return [0, 1];
+  if (f <= 7) return [0, -1];
+  return [0, 0];
+}
+
+function drawLeafBlade(p, cx, cy, angle, colHi, colMid, colEdge, alpha = 1) {
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+  for (let i = -2; i <= 2; i += 1) {
+    const x = Math.round(cx + ca * i);
+    const y = Math.round(cy + sa * i);
+    p.dot(x, y, i === 2 ? colEdge : i >= 0 ? colHi : colMid, alpha);
+    if (Math.abs(i) <= 1) {
+      p.dot(Math.round(x - sa), Math.round(y + ca), colMid, alpha);
+    }
+  }
+}
+
+function drawRingArc(p, cx, cy, r, thickness, col, alpha = 1, glowCol = null, glowK = 0) {
+  const r0 = Math.max(0.5, r - thickness * 0.5);
+  const r1 = r + thickness * 0.5;
+  const x0 = Math.max(0, Math.floor(cx - r1 - 1));
+  const x1 = Math.min(W - 1, Math.ceil(cx + r1 + 1));
+  const y0 = Math.max(0, Math.floor(cy - r1 - 1));
+  const y1 = Math.min(H - 1, Math.ceil(cy + r1 + 1));
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const d = Math.hypot(x - cx, y - cy);
+      if (d >= r0 && d <= r1) {
+        p.dot(x, y, col, alpha);
+        if (glowCol && glowK > 0) p.light(x, y, glowCol, glowK * alpha);
+      }
+    }
+  }
+}
+
+function renderPowerVFX(arch, f, p, pal, sx, sy) {
+  const WHT = hex('#ffffff');
+  const fadeOut = f >= 8 ? Math.max(0, 1 - (f - 7) / 4.5) : 1;
+
+  if (arch === 'coordinator') {
+    // PIKACHU — THUNDERBOLT (#facc15)
+    const cheekL = [20 + sx, 22 + sy];
+    const cheekR = [31 + sx, 22 + sy];
+    if (f <= 2) {
+      const k = (f + 1) / 3;
+      p.glow(cheekL[0], cheekL[1], 5 + k * 2, pal.T, 0.35 * k);
+      p.glow(cheekR[0], cheekR[1], 5 + k * 2, pal.T, 0.35 * k);
+      p.px(cheekL[0] - 2, cheekL[1] - f, pal.T);
+      p.px(cheekR[0] + 2, cheekR[1] - f, WHT);
+      if (f >= 1) {
+        p.line(cheekR[0], cheekR[1], cheekR[0] + 4, cheekR[1] - 3, pal.T, 0.9);
+        p.line(cheekL[0], cheekL[1], cheekL[0] - 4, cheekL[1] - 2, pal.H, 0.8);
+      }
+    } else if (f <= 7) {
+      // Main thick jagged Thunderbolt striking down-right + horizontal fork!
+      const j = (f % 2 === 0 ? 1 : -1) * 1.5;
+      const pts = [
+        [31 + sx, 20 + sy],
+        [36, 14 + j],
+        [33, 21],
+        [41, 16 - j],
+        [38, 25],
+        [46, 22 + j],
+      ];
+      // Vertical sky-to-ground strike
+      const skyPts = [
+        [39 + (f % 2), 2],
+        [36, 10],
+        [41, 16],
+        [37, 25],
+        [42, 33],
+        [39, 43],
+      ];
+      for (let i = 0; i < pts.length - 1; i += 1) {
+        const [x0, y0] = pts[i];
+        const [x1, y1] = pts[i + 1];
+        p.line(x0, y0 - 1, x1, y1 - 1, pal.M, 0.9);
+        p.line(x0, y0 + 1, x1, y1 + 1, pal.H, 0.9);
+        p.line(x0, y0, x1, y1, WHT, 1);
+      }
+      if (f >= 4) {
+        for (let i = 0; i < skyPts.length - 1; i += 1) {
+          const [x0, y0] = skyPts[i];
+          const [x1, y1] = skyPts[i + 1];
+          p.line(x0 - 1, y0, x1 - 1, y1, pal.M, 0.85);
+          p.line(x0 + 1, y0, x1 + 1, y1, pal.H, 0.85);
+          p.line(x0, y0, x1, y1, WHT, 1);
+        }
+        p.glow(39, 24, 11, pal.T, 0.42);
+      }
+      p.glow(cheekR[0] + 2, cheekR[1], 7, pal.T, 0.35);
+      // Crackling electric sparks
+      p.px(34 + (f % 3), 12, WHT);
+      p.px(44, 13 + (f % 4), pal.T);
+      p.px(43 - (f % 3), 31, pal.H);
+      p.px(33, 35 - (f % 3), pal.T);
+    } else {
+      // Dissipating arcs & sparks
+      p.glow(38, 22, 8 * fadeOut, pal.T, 0.28 * fadeOut);
+      p.dot(35 + f, 15, WHT, fadeOut);
+      p.dot(42, 18 + (f - 8), pal.T, fadeOut);
+      p.dot(37, 29 + (f - 8), pal.H, fadeOut);
+      p.dot(44, 25, pal.M, fadeOut);
+    }
+    return;
+  }
+
+  if (arch === 'alpha') {
+    // CHARIZARD — FLAMETHROWER (#f97316)
+    const mouth = [36 + sx, 13 + sy];
+    if (f <= 2) {
+      const k = (f + 1) / 3;
+      p.disc(mouth[0] - 1, mouth[1], 2.2 + k, pal.F, 0.65 * k);
+      p.glow(mouth[0] - 1, mouth[1], 5 + k * 2, pal.f, 0.35 * k);
+      p.px(mouth[0], mouth[1], WHT);
+    } else if (f <= 8) {
+      const len = Math.min(1, (f - 2) / 3);
+      const endX = Math.min(47, mouth[0] + Math.round(12 * len));
+      const wave = Math.sin(f * 1.7) * 1.8;
+      for (let i = 0; i <= 12; i += 1) {
+        const u = i / 12;
+        if (u > len) break;
+        const fx = mouth[0] + u * 12;
+        const fy = mouth[1] + u * 5 + Math.sin(u * 6 + f) * 1.6 + wave * u;
+        const rad = 1.5 + u * 3.6;
+        p.disc(fx, fy, rad, u < 0.35 ? pal.F : u < 0.72 ? pal.f : pal.C, 0.88);
+        if (u < 0.55) p.dot(fx, fy, WHT, 0.92);
+        if (i % 3 === 0) p.glow(fx, fy, rad + 3, pal.f, 0.25);
+      }
+      // Flying embers
+      p.px(endX - 1, mouth[1] - 2 - (f % 3), pal.F);
+      p.px(endX - 1, mouth[1] + 7 + (f % 2), pal.C);
+      p.px(mouth[0] + 5, mouth[1] - 3, WHT);
+    } else {
+      // Rising embers & smoke wisps
+      p.disc(41, 16 - (f - 8) * 1.5, 3.0, hex('#64748b'), 0.36 * fadeOut);
+      p.disc(44, 19 - (f - 8) * 1.2, 2.4, pal.f, 0.45 * fadeOut);
+      p.dot(39, 13 - (f - 8), pal.F, fadeOut);
+      p.dot(44, 15 - (f - 8) * 2, pal.C, fadeOut);
+      p.glow(42, 17, 6 * fadeOut, pal.f, 0.20 * fadeOut);
+    }
+    return;
+  }
+
+  if (arch === 'tracker') {
+    // SQUIRTLE — HYDRO PUMP (#38bdf8)
+    const mouth = [33 + sx, 18 + sy];
+    if (f <= 2) {
+      const k = (f + 1) / 3;
+      p.disc(mouth[0], mouth[1], 2.2 + k * 0.8, pal.T, 0.75 * k);
+      p.glow(mouth[0], mouth[1], 4.5, pal.t, 0.30 * k);
+      p.px(mouth[0] + 1, mouth[1], WHT);
+    } else if (f <= 8) {
+      const len = Math.min(1, (f - 2) / 2.5);
+      for (let i = 0; i <= 14; i += 1) {
+        const u = i / 14;
+        if (u > len) break;
+        const wx = mouth[0] + u * 14;
+        const wy = mouth[1] + Math.sin(u * 8 - f * 2) * 1.0;
+        const rad = 1.9 + u * 2.3;
+        p.disc(wx, wy, rad, u > 0.75 ? pal.T : pal.M, 0.85);
+        p.line(wx - 1, wy, wx + 1, wy, u < 0.75 ? WHT : pal.T, 0.96);
+        if (i % 4 === 0) p.glow(wx, wy, 5, pal.t, 0.24);
+      }
+      // Foam crown & splashing droplets
+      const splashX = Math.min(46, mouth[0] + Math.round(13 * len));
+      p.disc(splashX, mouth[1], 3.5, pal.T, 0.8);
+      p.px(splashX - 2, mouth[1] - 4 - (f % 3), WHT);
+      p.px(splashX - 1, mouth[1] + 4 + (f % 3), pal.H);
+      p.px(mouth[0] + 5, mouth[1] - 3 - (f % 2), pal.T);
+      p.px(mouth[0] + 8, mouth[1] + 4 + (f % 2), pal.L);
+    } else {
+      // Falling droplets
+      const dy = (f - 8) * 2.2;
+      p.dot(38, mouth[1] + dy, pal.T, fadeOut);
+      p.dot(42, mouth[1] + 2 + dy, WHT, fadeOut);
+      p.dot(45, mouth[1] - 1 + dy, pal.H, fadeOut);
+      p.disc(43, mouth[1] + 1, 2.5, pal.T, 0.35 * fadeOut);
+    }
+    return;
+  }
+
+  if (arch === 'hunter') {
+    // GENGAR — SHADOW BALL (#a855f7)
+    if (f <= 3) {
+      const k = (f + 1) / 4;
+      const bx = 36 + sx;
+      const by = 22 + sy;
+      const r = 1.8 + k * 2.8;
+      p.disc(bx, by, r + 1.4, pal.t, 0.5 * k);
+      p.disc(bx, by, r, hex('#1a0836'), 0.95);
+      drawRingArc(p, bx, by, r, 1.2, pal.C, 0.95, pal.G, 0.35);
+      p.glow(bx, by, r + 4, pal.G, 0.35 * k);
+    } else if (f <= 8) {
+      const prog = (f - 4) / 4;
+      const bx = 37 + prog * 6;
+      const by = 21 - prog * 2;
+      const r = f >= 6 ? 5.2 + (f - 6) * 1.3 : 4.6;
+      const a = f >= 7 ? 0.82 : 1;
+      p.disc(bx, by, r + 1.5, pal.t, 0.45 * a);
+      p.disc(bx, by, r * 0.72, hex('#120526'), 0.95 * a);
+      drawRingArc(p, bx, by, r * 0.85, 1.5, pal.C, a, pal.G, 0.38);
+      if (f >= 6) {
+        drawRingArc(p, bx, by, r + 2.2, 1.2, pal.T, 0.75 * a, pal.T, 0.25);
+        p.px(bx - 5, by - 4, WHT);
+        p.px(bx + 5, by + 4, pal.C);
+      }
+      p.glow(bx, by, r + 5, pal.G, 0.40 * a);
+    } else {
+      // Ghostly wisps fading out
+      p.disc(42, 20 - (f - 8), 3.6, pal.t, 0.4 * fadeOut);
+      p.dot(38, 16 - (f - 8), pal.T, fadeOut);
+      p.dot(45, 23 + (f - 8), pal.C, fadeOut);
+      p.glow(42, 20, 6 * fadeOut, pal.G, 0.22 * fadeOut);
+    }
+    return;
+  }
+
+  if (arch === 'sentinel') {
+    // BULBASAUR — RAZOR LEAF (#22c55e)
+    const bx = 17 + sx;
+    const by = 18 + sy;
+    if (f <= 2) {
+      const k = (f + 1) / 3;
+      p.glow(bx, by - 4, 6 + k * 2, pal.T, 0.38 * k);
+      p.px(bx - 3, by - 9, WHT);
+      p.px(bx + 2, by - 10, pal.T);
+      p.px(bx, by - 11, pal.F);
+    } else if (f <= 8) {
+      const t = (f - 3) / 5;
+      const leaves = [
+        [25 + t * 19, 11 + Math.sin(t * 4) * 3, 0.2 + f * 0.6],
+        [27 + t * 18, 18 - Math.cos(t * 5) * 2, -0.4 + f * 0.7],
+        [24 + t * 20, 26 + Math.sin(t * 3 + 1) * 2, 0.5 + f * 0.5],
+        [29 + t * 16, 14 + Math.cos(t * 4) * 3, -0.2 + f * 0.8],
+        [26 + t * 18, 22 - Math.sin(t * 5) * 2, 0.3 + f * 0.6],
+      ];
+      for (const [lx, ly, ang] of leaves) {
+        if (lx >= 46) continue;
+        // Crisp wind-vine streak behind each leaf
+        p.line(Math.max(20, lx - 6), ly, lx, ly, pal.T, 0.72);
+        drawLeafBlade(p, lx, ly, ang, pal.F, pal.B, WHT, 1);
+        drawLeafBlade(p, lx, ly + 1, ang, pal.B, pal.b, pal.F, 0.85);
+        p.glow(lx, ly, 4.0, pal.t, 0.24);
+      }
+      p.glow(bx, by - 4, 5.5, pal.T, 0.24);
+    } else {
+      p.dot(41, 14, pal.F, fadeOut);
+      p.dot(44, 21, pal.T, fadeOut);
+      p.dot(39, 27, pal.B, fadeOut);
+      p.glow(42, 20, 5 * fadeOut, pal.t, 0.16 * fadeOut);
+    }
+    return;
+  }
+
+  if (arch === 'arctic') {
+    // MEWTWO — PSYSTRIKE (#c084fc)
+    const handX = 37 + sx;
+    const handY = 14 + sy;
+    if (f <= 2) {
+      const k = (f + 1) / 3;
+      p.disc(handX, handY, 2.2 + k * 1.4, pal.C, 0.75 * k);
+      p.px(handX, handY, WHT);
+      p.glow(handX, handY, 6 + k * 2, pal.G, 0.42 * k);
+      // Blazing eyes glow
+      p.glow(29 + sx, 10 + sy, 4, pal.C, 0.32 * k);
+    } else if (f <= 8) {
+      const cx = 34;
+      const cy = 20;
+      const r1 = 3.5 + (f - 3) * 2.5;
+      drawRingArc(p, cx, cy, r1, 1.6, pal.T, 0.95, pal.G, 0.38);
+      if (f >= 5) {
+        const r2 = 2.5 + (f - 5) * 2.3;
+        drawRingArc(p, cx, cy, r2, 1.4, WHT, 0.9, pal.C, 0.35);
+      }
+      p.disc(cx, cy, 2.6, pal.C, 0.65);
+      p.px(cx, cy, WHT);
+      p.glow(cx, cy, Math.min(14, r1 + 4), pal.G, 0.36);
+      // Telekinetic star sparks
+      p.px(cx - 5, cy - 6 + (f % 3), WHT);
+      p.px(cx + 6, cy + 5 - (f % 3), pal.t);
+    } else {
+      const r = 13 + (f - 8) * 1.8;
+      drawRingArc(p, 34, 20, r, 1.2, pal.T, fadeOut * 0.8, pal.G, 0.25 * fadeOut);
+      p.dot(31, 14, WHT, fadeOut);
+      p.dot(39, 25, pal.t, fadeOut);
+    }
+    return;
+  }
+
+  // WATCHER — UMBREON: DARK PULSE (#f59e0b)
+  const cx = 24 + sx;
+  const cy = 24 + sy;
+  if (f <= 2) {
+    const k = (f + 1) / 3;
+    p.glow(29 + sx, 15 + sy, 5.5, pal.C, 0.45 * k);
+    p.glow(15 + sx, 33 + sy, 5.0, pal.C, 0.38 * k);
+    p.glow(8 + sx, 19 + sy, 5.0, pal.C, 0.38 * k);
+  } else if (f <= 8) {
+    const r = 6.5 + (f - 3) * 2.8;
+    // Expanding dark-indigo shadow pulse + luminous golden crescent arcs (broken/pulsing, not plain bullseye!)
+    drawRingArc(p, cx, cy, r + 1.5, 2.2, hex('#1a163d'), 0.72);
+    for (let deg = 0; deg < 360; deg += 4) {
+      const rad = (deg * Math.PI) / 180;
+      // Leave clean gaps for crescent shockwave feel
+      if ((deg > 70 && deg < 110) || (deg > 250 && deg < 290)) continue;
+      const px0 = cx + Math.cos(rad) * r;
+      const py0 = cy + Math.sin(rad) * r;
+      const isHighlight = deg < 55 || (deg > 180 && deg < 235);
+      p.dot(px0, py0, isHighlight ? pal.T : pal.C, 0.92);
+      p.light(px0, py0, pal.C, 0.30);
+    }
+    p.glow(cx, cy, Math.min(16, r + 3), pal.G, 0.24);
+  } else {
+    const r = 19 + (f - 8) * 1.4;
+    drawRingArc(p, cx, cy, r, 1.2, pal.C, fadeOut * 0.7, pal.G, 0.20 * fadeOut);
+    p.dot(11, 15, pal.T, fadeOut);
+    p.dot(38, 30, pal.C, fadeOut);
+  }
+}
+
+function renderMonsterSpecialFrame(arch, frameIdx) {
+  const grid = createGrid();
+  const pal = buildPaletteMap(arch, frameIdx >= 2 && frameIdx <= 7 ? 'needs_you' : 'working');
+  const lights = [];
+
+  RENDERERS[arch](grid, frameIdx >= 2 && frameIdx <= 7 ? 'needs_you' : 'working', frameIdx % FRAMES, lights, pal);
+
+  const [sx, sy] = getSpecialPoseShift(arch, frameIdx);
+  const frame = createFrame(W, H);
+  clearFrame(frame);
+  const p = painterFor(frame);
+
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const ch = grid[y][x];
+      if (!ch) continue;
+      const col = pal[ch];
+      if (col !== undefined) p.px(x + sx, y + sy, col);
+    }
+  }
+
+  for (const [lx, ly, lr, lcol, lk] of lights) {
+    p.glow(lx + sx, ly + sy, lr, lcol, Math.min(0.28, lk));
+  }
+
+  renderPowerVFX(arch, frameIdx, p, pal, sx, sy);
 
   return composite(frame, new Uint8ClampedArray(W * H * 4), null);
 }
@@ -2088,58 +2535,59 @@ function buildPreviewSheet(renderedMap, bgRgb) {
   return encodePNG(sheetW, sheetH, out);
 }
 
-function buildScalePreview(renderedMap) {
-  const colW = 108;
-  const halfH = 172;
-  const sheetW = ARCHETYPES.length * colW + 24;
-  const sheetH = halfH * 2;
+function buildPowersSheet(specialMap) {
+  const cols = SPECIAL_FRAMES;
+  const rows = ARCHETYPES.length;
+  const zoom = 2;
+  const pad = 4;
+  const cellW = W * zoom + pad * 2;
+  const cellH = H * zoom + pad * 2;
+  const sheetW = cols * cellW;
+  const sheetH = rows * cellH;
   const out = new Uint8ClampedArray(sheetW * sheetH * 4);
+  const bg = [11, 15, 24];
 
-  for (let y = 0; y < sheetH; y += 1) {
-    const isLight = y >= halfH;
-    const bg = isLight ? [238, 242, 247] : [13, 17, 27];
-    for (let x = 0; x < sheetW; x += 1) {
-      const o = (y * sheetW + x) * 4;
-      out[o] = bg[0];
-      out[o + 1] = bg[1];
-      out[o + 2] = bg[2];
-      out[o + 3] = 255;
-    }
+  for (let i = 0; i < sheetW * sheetH; i += 1) {
+    const o = i * 4;
+    out[o] = bg[0];
+    out[o + 1] = bg[1];
+    out[o + 2] = bg[2];
+    out[o + 3] = 255;
   }
 
-  const blitScaled = (src, dstX, dstY, dstSize) => {
-    for (let y = 0; y < dstSize; y += 1) {
-      const sy = Math.min(H - 1, Math.floor((y / dstSize) * H));
-      for (let x = 0; x < dstSize; x += 1) {
-        const sx = Math.min(W - 1, Math.floor((x / dstSize) * W));
-        const si = (sy * W + sx) * 4;
+  const blit = (src, col, row) => {
+    const bx = col * cellW + pad;
+    const by = row * cellH + pad;
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const si = (y * W + x) * 4;
         const a = src[si + 3] / 255;
         if (a <= 0) continue;
-        const di = ((dstY + y) * sheetW + (dstX + x)) * 4;
-        out[di] = Math.round(src[si] * a + out[di] * (1 - a));
-        out[di + 1] = Math.round(src[si + 1] * a + out[di + 1] * (1 - a));
-        out[di + 2] = Math.round(src[si + 2] * a + out[di + 2] * (1 - a));
-        out[di + 3] = 255;
+        for (let zy = 0; zy < zoom; zy += 1) {
+          for (let zx = 0; zx < zoom; zx += 1) {
+            const di = ((by + y * zoom + zy) * sheetW + (bx + x * zoom + zx)) * 4;
+            out[di] = Math.round(src[si] * a + out[di] * (1 - a));
+            out[di + 1] = Math.round(src[si + 1] * a + out[di + 1] * (1 - a));
+            out[di + 2] = Math.round(src[si + 2] * a + out[di + 2] * (1 - a));
+            out[di + 3] = 255;
+          }
+        }
       }
     }
   };
 
-  ARCHETYPES.forEach((arch, idx) => {
-    const src = renderedMap[`${arch}:working`][0];
-    const bx = 12 + idx * colW;
-    blitScaled(src, bx, 10, 96);
-    blitScaled(src, bx + 4, 114, 48);
-    blitScaled(src, bx + 62, 126, 24);
-    blitScaled(src, bx, halfH + 10, 96);
-    blitScaled(src, bx + 4, halfH + 114, 48);
-    blitScaled(src, bx + 62, halfH + 126, 24);
+  ARCHETYPES.forEach((arch, rIdx) => {
+    const frames = specialMap[arch];
+    for (let cIdx = 0; cIdx < SPECIAL_FRAMES; cIdx += 1) {
+      blit(frames[cIdx], cIdx, rIdx);
+    }
   });
 
   return encodePNG(sheetW, sheetH, out);
 }
 
 /* ============================================================================
-   BAKE ALL 42 STRIPS + CHARACTER-PACK.JSON + SHOWCASE PREVIEW + SCRATCH SHEETS
+   BAKE ALL 42 BASE STRIPS + 7 SPECIAL STRIPS + CHARACTER-PACK.JSON + PREVIEW
    ============================================================================ */
 
 fs.mkdirSync(SPRITES_DIR, { recursive: true });
@@ -2147,6 +2595,7 @@ fs.mkdirSync(path.dirname(PREVIEW_DARK), { recursive: true });
 
 const spritesManifest = {};
 const renderedMap = {};
+const specialMap = {};
 let totalBytes = 0;
 
 for (const arch of ARCHETYPES) {
@@ -2163,6 +2612,17 @@ for (const arch of ARCHETYPES) {
     totalBytes += png.length;
     spritesManifest[arch][state] = `sprites/${filename}`;
   }
+
+  const specialFrames = [];
+  for (let f = 0; f < SPECIAL_FRAMES; f += 1) {
+    specialFrames.push(renderMonsterSpecialFrame(arch, f));
+  }
+  specialMap[arch] = specialFrames;
+  const specialPng = packHorizontalStrip(specialFrames, W, H);
+  const specialFilename = `${arch}-special.png`;
+  fs.writeFileSync(path.join(SPRITES_DIR, specialFilename), specialPng);
+  totalBytes += specialPng.length;
+  spritesManifest[arch].special = `sprites/${specialFilename}`;
 }
 
 const bannerPng = buildMarketplaceBanner(renderedMap);
@@ -2170,13 +2630,15 @@ fs.writeFileSync(PREVIEW_BANNER_OUT, bannerPng);
 
 fs.writeFileSync(PREVIEW_DARK, buildPreviewSheet(renderedMap, [11, 15, 24]));
 fs.writeFileSync(PREVIEW_LIGHT, buildPreviewSheet(renderedMap, [238, 242, 247]));
-fs.writeFileSync(PREVIEW_SIZES, buildScalePreview(renderedMap));
+fs.writeFileSync(PREVIEW_POWERS, buildPowersSheet(specialMap));
+
+const auraResult = bakePackAuras('pocket-monsters', PACK_DIR);
 
 const characterPackManifest = {
   schemaVersion: 1,
   id: 'pocket-monsters',
   name: 'Pocket Monsters',
-  version: '1.0.0',
+  version: '1.2.0',
   description: '7 iconic elemental pocket monsters sculpted in 48x48 animated PixelFX.',
   author: 'Kite Studio',
   minKiteVersion: '0.1.128',
@@ -2186,8 +2648,15 @@ const characterPackManifest = {
   frameHeight: H,
   frames: FRAMES,
   fps: FPS,
+  specialFrames: SPECIAL_FRAMES,
+  specialFps: SPECIAL_FPS,
+  auraWidth: auraResult.auraWidth,
+  auraHeight: auraResult.auraHeight,
+  auraFrames: auraResult.auraFrames,
+  auraFps: auraResult.auraFps,
   archetypes: ARCHETYPE_META,
   sprites: spritesManifest,
+  auras: auraResult.auras,
   preview: {
     previewImage: 'preview.png',
     swatches: ['#facc15', '#f97316', '#38bdf8', '#a855f7'],
@@ -2197,8 +2666,8 @@ const characterPackManifest = {
 fs.writeFileSync(MANIFEST_JSON_OUT, `${JSON.stringify(characterPackManifest, null, 2)}\n`, 'utf-8');
 
 console.log(
-  `Baked ${ARCHETYPES.length * STATES.length} Pocket Monsters strips (${ARCHETYPES.length} archetypes x ${STATES.length} states, ${W}x${H} @ ${FRAMES}f/${FPS}fps): ${(totalBytes / 1024).toFixed(1)} KB total.`,
+  `Baked ${ARCHETYPES.length * (STATES.length + 1)} Pocket Monsters strips + ${auraResult.fileCount} aura strips: ${(totalBytes / 1024).toFixed(1)} KB sprites + ${(auraResult.totalBytes / 1024).toFixed(1)} KB auras.`,
 );
 console.log(`Banner -> ${PREVIEW_BANNER_OUT} (${(bannerPng.length / 1024).toFixed(1)} KB, 448x252)`);
 console.log(`Manifest -> ${MANIFEST_JSON_OUT}`);
-console.log(`Inspection sheets -> ${PREVIEW_DARK}, ${PREVIEW_LIGHT}, ${PREVIEW_SIZES}`);
+console.log(`Inspection sheets -> ${PREVIEW_DARK}, ${PREVIEW_LIGHT}, ${PREVIEW_POWERS}`);

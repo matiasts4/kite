@@ -6,7 +6,22 @@
 .hum-tone--accent { --hum-tone: var(--accent); }
 .hum-tone--neutral { --hum-tone: var(--text-secondary); }
 
-.hum-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: var(--space-2, 8px); }
+.hum-panel {
+  --hum-identity: var(--accent);
+  display: flex; flex-direction: column; height: 100%; min-height: 0; gap: var(--space-2, 8px);
+  border-top: 2px solid color-mix(in srgb, var(--hum-identity) 52%, transparent);
+}
+.hum-panel--triage { --hum-identity: var(--warning, var(--warning-text)); }
+.hum-panel--ports { --hum-identity: var(--status-running, var(--success)); }
+.hum-panel--swarm { --hum-identity: var(--accent); }
+.hum-panel--git { --hum-identity: var(--info-ink, var(--accent)); }
+.hum-panel--scripts { --hum-identity: var(--status-running, var(--success)); }
+.hum-panel--deck { --hum-identity: var(--accent); }
+.hum-panel--trail { --hum-identity: var(--info-ink, var(--accent)); }
+.hum-panel > :first-child [class*="icon"],
+.hum-panel > :first-child svg:first-child {
+  color: var(--hum-identity);
+}
 .hum-body { display: flex; flex-direction: column; gap: var(--space-2, 8px); flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 
 .hum-summary-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -160,22 +175,38 @@
 .hum-tree-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .hum-tree-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .hum-tree-children {
-  display: flex; flex-direction: column; gap: 4px; margin-left: 12px; padding-left: 8px;
-  border-left: 1px solid var(--vl-stroke); min-width: 0;
+  position: relative;
+  display: flex; flex-direction: column; gap: 4px; margin-left: 14px; padding-left: 10px;
+  border-left: 1.5px solid color-mix(in srgb, var(--accent) 32%, var(--vl-stroke)); min-width: 0;
+}
+.hum-tree-children > .hum-tree-row { position: relative; }
+.hum-tree-children > .hum-tree-row::before {
+  content: ''; position: absolute; left: -10px; top: 50%; width: 8px; height: 1px;
+  background: color-mix(in srgb, var(--accent) 32%, var(--vl-stroke));
 }
 .hum-node-btn {
   display: flex; align-items: center; justify-content: space-between; gap: 6px; flex: 1 1 auto; min-width: 0;
-  min-height: var(--vl-control-sm, 26px); padding: 4px 6px;
-  border-radius: var(--vl-radius-sm, 6px); border: 1px solid transparent;
+  min-height: var(--vl-control-md, 32px); padding: 4px 7px;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px)); border: 1px solid transparent;
   background: color-mix(in srgb, var(--text-primary) 3%, transparent);
   color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
 }
 .hum-node-btn:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); border-color: var(--vl-stroke); }
-.hum-node-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
-.hum-node-main .pack-avatar--xs { flex: 0 0 auto; }
-.hum-node-text { display: flex; flex-direction: column; min-width: 0; }
+.hum-node-main { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
+.hum-node-main .pack-avatar--xs,
+.hum-node-main .pack-avatar--sm { flex: 0 0 auto; }
+.hum-node-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .hum-node-name { font-size: var(--text-meta, 11.5px); font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hum-node-sub { font-size: var(--text-micro, 10px); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hum-node-sub {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--text-micro, 10px); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.hum-tool-pill {
+  display: inline-flex; align-items: center; gap: 3px; padding: 0 5px;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent); font-family: var(--font-mono, monospace); font-weight: 600;
+}
 .hum-node-tail { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 
 .hum-port-row {

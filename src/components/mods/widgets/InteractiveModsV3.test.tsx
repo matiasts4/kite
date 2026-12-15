@@ -12,7 +12,6 @@ import { ScriptsRunnerMod } from './ScriptsRunnerMod';
 import { GitTimelineMod } from './GitTimelineMod';
 import { PromptDeckMod } from './PromptDeckMod';
 import { AgentTrailMod } from './AgentTrailMod';
-import { SessionRadarMod } from './SessionRadarMod';
 
 const workspaceModsIpcMocks = vi.hoisted(() => ({
   listWorkspaceScripts: vi.fn(),
@@ -58,7 +57,6 @@ const NEW_V3_MOD_IDS = [
   'git-timeline',
   'prompt-deck',
   'agent-trail',
-  'session-radar',
 ] as const;
 
 const BASE_DATA: ModRuntimeDataContext = {
@@ -79,7 +77,7 @@ const BASE_DATA: ModRuntimeDataContext = {
   skillsTotalCount: 4,
 };
 
-describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-trail, session-radar)', () => {
+describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-trail)', () => {
   let capturedIntents: ModParameterizedIntent[];
   let intentListener: (event: Event) => void;
 
@@ -223,9 +221,17 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
       });
 
       // Category filtering
-      await user.click(within(dock).getByRole('button', { name: 'Test' }));
+      const filterGroup = within(dock).getByRole('group', { name: 'Filter category' });
+      await user.click(within(filterGroup).getByRole('button', { name: 'Test' }));
       expect(within(dock).getByTestId('scripts-runner-item-test')).toBeInTheDocument();
       expect(within(dock).queryByTestId('scripts-runner-item-dev')).not.toBeInTheDocument();
+
+      // Quality Gate quick-run bar
+      expect(within(dock).getByTestId('scripts-runner-quality-bar')).toBeInTheDocument();
+      await user.click(within(dock).getByTestId('scripts-runner-send-failure-btn'));
+      expect(capturedIntents).toContainEqual(
+        expect.objectContaining({ type: 'prompt.insert', text: expect.stringContaining('quality-gate') })
+      );
 
       // Favorite persistence via writeModState
       await user.click(within(dock).getByRole('button', { name: 'Pin test' }));
@@ -296,7 +302,8 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     await waitFor(() => {
       expect(within(dock).getByText('feat(marketplace): visual-first gallery')).toBeInTheDocument();
       expect(within(dock).getByText('abc1234')).toBeInTheDocument();
-      expect(within(dock).getByText('Active worktrees (2)')).toBeInTheDocument();
+      expect(within(dock).getByTestId('git-timeline-worktrees-dirty')).toBeInTheDocument();
+      expect(within(dock).getByText(/Worktrees \(2\)/)).toBeInTheDocument();
     });
 
     await user.click(within(dock).getByRole('button', { name: 'Diffs' }));
@@ -465,75 +472,12 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     expect(screen.getByTestId('agent-trail-sidebar')).toBeInTheDocument();
   });
 
-  it('SessionRadarMod renders SVG radial gauge + provider quota headroom bars, dispatches /compact & quotas.refresh, and renders status-bar, sidebar.footer-slot, and thread-row.badge', async () => {
-    const user = userEvent.setup();
-    const manifest = await loadValidatedManifest('session-radar');
-
-    const { rerender } = render(
-      <SessionRadarMod
-        data={BASE_DATA}
-        manifest={manifest}
-        onAction={vi.fn()}
-        region="right-dock"
-        slot="right-dock"
-      />
-    );
-
-    const dock = screen.getByTestId('session-radar-dock');
-    expect(within(dock).getByLabelText('Context at 82%')).toBeInTheDocument();
-    expect(dock.querySelector('svg.imv3-ring__svg circle.imv3-ring__fill')).not.toBeNull();
-    expect(within(dock).getByText('Claude')).toBeInTheDocument();
-    expect(within(dock).getByText('68% · 2h')).toBeInTheDocument();
-    expect(within(dock).getByText('Codex')).toBeInTheDocument();
-
-    await user.click(within(dock).getByTestId('session-radar-compact-btn'));
-    expect(capturedIntents).toContainEqual({ type: 'prompt.insert', text: '/compact' });
-
-    await user.click(within(dock).getByRole('button', { name: 'Refresh quotas' }));
-    expect(capturedIntents).toContainEqual({ type: 'command.run', commandId: 'quotas.refresh' });
-
-    // Compact projections: status-bar, sidebar.footer-slot, thread-row.badge
-    rerender(
-      <SessionRadarMod
-        data={BASE_DATA}
-        manifest={manifest}
-        onAction={vi.fn()}
-        region="status-bar"
-        slot="status-bar"
-      />
-    );
-    expect(screen.getByTestId('session-radar-statusbar')).toHaveTextContent('Ctx 82% · Quota 68% · 22m');
-
-    rerender(
-      <SessionRadarMod
-        data={BASE_DATA}
-        manifest={manifest}
-        onAction={vi.fn()}
-        region="sidebar"
-        slot="sidebar.footer-slot"
-      />
-    );
-    expect(screen.getByTestId('session-radar-footer')).toHaveTextContent('68%');
-
-    rerender(
-      <SessionRadarMod
-        data={BASE_DATA}
-        manifest={manifest}
-        onAction={vi.fn()}
-        region="sidebar"
-        slot="thread-row.badge"
-      />
-    );
-    expect(screen.getByTestId('session-radar-thread-badge')).toHaveTextContent('Ctx 82%');
-  });
-
   it('switches v3 interactive widget labels live between en and es', async () => {
-    const [scriptsM, gitM, promptM, trailM, radarM] = await Promise.all([
+    const [scriptsM, gitM, promptM, trailM] = await Promise.all([
       loadValidatedManifest('scripts-runner'),
       loadValidatedManifest('git-timeline'),
       loadValidatedManifest('prompt-deck'),
       loadValidatedManifest('agent-trail'),
-      loadValidatedManifest('session-radar'),
     ]);
 
     render(
@@ -542,7 +486,6 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
         <GitTimelineMod data={BASE_DATA} manifest={gitM} onAction={vi.fn()} region="right-dock" slot="right-dock" workspaceId="ws-kite" />
         <PromptDeckMod data={BASE_DATA} manifest={promptM} onAction={vi.fn()} region="right-dock" slot="right-dock" workspaceId="ws-kite" />
         <AgentTrailMod data={BASE_DATA} manifest={trailM} onAction={vi.fn()} region="right-dock" slot="right-dock" />
-        <SessionRadarMod data={BASE_DATA} manifest={radarM} onAction={vi.fn()} region="right-dock" slot="right-dock" />
       </div>
     );
 
@@ -550,10 +493,9 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     expect(screen.getByText('Git Timeline')).toBeInTheDocument();
     expect(screen.getByText('Prompt Deck')).toBeInTheDocument();
     expect(screen.getByText('Agent Trail')).toBeInTheDocument();
-    expect(screen.getByText('Session Radar')).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByText('Active worktrees (2)')).toBeInTheDocument();
+      expect(screen.getByTestId('git-timeline-worktrees-dirty')).toBeInTheDocument();
     });
 
     act(() => {
@@ -564,7 +506,6 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     expect(screen.getByText('Historial y Ramas Git')).toBeInTheDocument();
     expect(screen.getByText('Biblioteca de Prompts')).toBeInTheDocument();
     expect(screen.getByText('Mapa de Actividad')).toBeInTheDocument();
-    expect(screen.getByText('Radar de Sesión y Cuotas')).toBeInTheDocument();
 
     act(() => {
       setAppLocale('en');

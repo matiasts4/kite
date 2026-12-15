@@ -861,8 +861,15 @@ describe('MarketplaceView', () => {
 
     await user.click(screen.getByTestId('marketplace-pillar-characters'));
     const grid = await screen.findByTestId('marketplace-characters-grid');
-    expect(within(grid).getByTestId('marketplace-character-tile-pack')).toBeInTheDocument();
+    const packTile = within(grid).getByTestId('marketplace-character-tile-pack');
+    expect(packTile).toBeInTheDocument();
     expect(within(grid).getByTestId('marketplace-character-tile-prowl')).toBeInTheDocument();
+
+    // Clicking a character on a live Marketplace stage casts its signature power
+    await user.click(within(packTile).getByTestId('marketplace-char-actor-pack-coordinator'));
+    expect(within(packTile).getByTestId('marketplace-char-power-toast-pack')).toHaveTextContent(
+      'Cobalt Howl'
+    );
 
     const animeTile = await within(grid).findByTestId('marketplace-character-tile-anime-legends');
     expect(animeTile).toHaveTextContent('Goku');

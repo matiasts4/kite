@@ -262,5 +262,97 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     expect(
       monstersFig.querySelector('[data-testid="pixelfx-char-v2-alpha"] img')?.getAttribute('src'),
     ).toContain('pocket-monsters/sprites/alpha-done.png');
+    // Legacy pack without auras falls back cleanly to built-in PixelFX
+    expect(monstersFig.querySelector('[data-testid="pixelfx-pack-complete-back"]')).not.toBeNull();
+    expect(monstersFig.querySelector('[data-testid="pixelfx-pack-complete-front"]')).not.toBeNull();
+  });
+
+  it('renders per-character phase auras in PackPoseFigure when an installed pack defines them', () => {
+    const makeStates = (arch: string) => ({
+      working: `sprites/${arch}-working.png`,
+      waiting: `sprites/${arch}-waiting.png`,
+      needs_you: `sprites/${arch}-needs_you.png`,
+      done: `sprites/${arch}-done.png`,
+      issue: `sprites/${arch}-issue.png`,
+      retired: `sprites/${arch}-retired.png`,
+    });
+    act(() => {
+      registerInstalledCharacterPackRuntime(
+        {
+          id: 'aura-warriors',
+          name: 'Aura Warriors',
+          version: '1.2.0',
+          description: 'Aura pack',
+          author: 'Kite Studio',
+          minKiteVersion: '0.1.135',
+          category: 'anime',
+          tags: ['anime'],
+          frameWidth: 48,
+          frameHeight: 48,
+          frames: 8,
+          fps: 8,
+          archetypes: { ...BUILT_IN_CANINE_ARCHETYPE_META },
+          swatches: ['#facc15'],
+          diskSizeBytes: 110_000,
+          sha256: 'f'.repeat(64),
+          installedAtMs: 1_700_000_000_000,
+        },
+        {
+          schemaVersion: 1,
+          id: 'aura-warriors',
+          name: 'Aura Warriors',
+          version: '1.2.0',
+          description: 'Aura pack',
+          author: 'Kite Studio',
+          minKiteVersion: '0.1.135',
+          category: 'anime',
+          tags: ['anime'],
+          frameWidth: 48,
+          frameHeight: 48,
+          frames: 8,
+          fps: 8,
+          archetypes: { ...BUILT_IN_CANINE_ARCHETYPE_META },
+          sprites: {
+            coordinator: makeStates('coordinator'),
+            alpha: makeStates('alpha'),
+            tracker: makeStates('tracker'),
+            hunter: makeStates('hunter'),
+            sentinel: makeStates('sentinel'),
+            arctic: makeStates('arctic'),
+            watcher: makeStates('watcher'),
+          },
+          auras: {
+            alpha: {
+              active: {
+                back: 'auras/alpha-active-back.png',
+                front: 'auras/alpha-active-front.png',
+                accent: '#facc15',
+              },
+            },
+          },
+          preview: { previewImage: 'preview.png', swatches: ['#facc15'] },
+        },
+      );
+    });
+
+    const { rerender } = render(
+      <PackPoseFigure name="alpha" state="working" animated pixelPreset="aura-warriors" size="stage" />,
+    );
+    const fig = screen.getByTestId('pack-pose-figure');
+    const backAura = fig.querySelector('[data-testid="pixelfx-char-aura-active-back"]');
+    const frontAura = fig.querySelector('[data-testid="pixelfx-char-aura-active-front"]');
+    expect(backAura).not.toBeNull();
+    expect(frontAura).not.toBeNull();
+    expect(backAura).toHaveAttribute('data-pixelfx-source', 'character-pack');
+    expect(fig.querySelector('[data-testid="pixelfx-pack-working-back"]')).toBeNull();
+    expect(fig.querySelector('[data-testid="pixelfx-pack-working-front"]')).toBeNull();
+
+    // Non-animated figure freezes custom aura in reduced mode
+    rerender(
+      <PackPoseFigure name="alpha" state="working" animated={false} pixelPreset="aura-warriors" size="stage" />,
+    );
+    expect(fig.querySelector('[data-testid="pixelfx-char-aura-active-back"]')?.className).toContain(
+      'kite-pxfx--static',
+    );
   });
 });

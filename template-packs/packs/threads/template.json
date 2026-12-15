@@ -25,7 +25,7 @@
       "bottomBand": "none",
       "workspaceCompanion": "none",
       "frameWorkspace": false,
-      "recommendedMods": ["approvals-triage", "git-worktree-pulse"],
+      "recommendedMods": ["approvals-triage", "git-timeline"],
       "accent": "#60a5fa",
       "surface": "#0b0d12",
       "ink": "#f3f4f6",
@@ -74,7 +74,7 @@
       "workspaceCompanion": "none",
       "frameWorkspace": false
     },
-    "recommendedMods": ["approvals-triage", "git-worktree-pulse"],
+    "recommendedMods": ["approvals-triage", "git-timeline"],
     "defaultDockPanels": ["diffs", "files", "agents"]
   },
   "options": [

@@ -43,6 +43,18 @@ const H = 48;
 const GROUND_Y = 43;
 const FRAMES = 8;
 const FPS = 10;
+const SPECIAL_FRAMES = 12;
+const SPECIAL_FPS = 12;
+
+const SPECIAL_META = {
+  coordinator: { name: 'Cobalt Howl', accent: '#38bdf8' },
+  alpha: { name: 'Lunar Surge', accent: '#f59e0b' },
+  tracker: { name: 'Sonic Dash', accent: '#22d3ee' },
+  hunter: { name: 'Shadow Fang', accent: '#a855f7' },
+  sentinel: { name: 'Aegis Roar', accent: '#10b981' },
+  arctic: { name: 'Frost Nova', accent: '#60a5fa' },
+  watcher: { name: 'Starlight Gaze', accent: '#818cf8' },
+};
 
 const ARCHETYPES = [
   'coordinator',
@@ -1649,6 +1661,174 @@ function renderProwlFrame(arch, state, frameIdx) {
   return composite(frame, new Uint8ClampedArray(W * H * 4), null);
 }
 
+function renderSpecialFrame(arch, frameIdx) {
+  const poseState = frameIdx <= 3 ? 'needs_you' : frameIdx <= 8 ? 'done' : 'working';
+  const grid = createGrid();
+  const pal = buildPaletteMap(arch, poseState);
+  const lights = [];
+  const dusts = [];
+
+  renderProwlQuadruped(grid, arch, poseState, frameIdx % FRAMES, lights, dusts, pal);
+
+  const frame = createFrame(W, H);
+  clearFrame(frame);
+  const p = painterFor(frame);
+
+  for (const [dx, dy, dr, da] of dusts) {
+    p.disc(dx, dy, dr, pal.DUST, da * 0.8);
+    p.blend(Math.round(dx), Math.round(dy - 0.5), pal.DUST_HI, da * 0.85);
+  }
+
+  const charge = frameIdx <= 3 ? (frameIdx + 1) / 4 : 0;
+  const burst = frameIdx >= 4 && frameIdx <= 9 ? (frameIdx - 4) / 5 : 0;
+  const fade = frameIdx >= 9 ? 1 - (frameIdx - 9) / 3 : 1;
+
+  // Back-layer VFX (behind quadruped)
+  if (arch === 'coordinator' && frameIdx >= 3 && frameIdx <= 10) {
+    const r = 6 + (frameIdx - 3) * 2.4;
+    const a = Math.max(0.15, (1 - (frameIdx - 3) / 8) * 0.85);
+    for (let i = 0; i < 16; i += 1) {
+      const ang = (i / 16) * Math.PI * 2 + frameIdx * 0.2;
+      const x = Math.round(36 + Math.cos(ang) * r);
+      const y = Math.round(23 + Math.sin(ang) * r * 0.78);
+      if (x >= 3 && x <= 60 && y >= 3 && y <= 44) {
+        p.dot(x, y, i % 3 === 0 ? hex('#ffd166') : hex('#38bdf8'), a);
+      }
+    }
+    p.glow(36, 23, r + 3, hex('#38bdf8'), 0.24 * a);
+  } else if (arch === 'alpha' && frameIdx >= 4 && frameIdx <= 10) {
+    const k = (frameIdx - 4) / 6;
+    const rx = 10 + k * 14;
+    for (let i = 0; i < 16; i += 1) {
+      const ang = (i / 16) * Math.PI * 2;
+      const x = Math.round(33 + Math.cos(ang) * rx);
+      const y = Math.round(42 + Math.sin(ang) * 2.6);
+      if (x >= 3 && x <= 60 && y >= 37 && y <= 45) {
+        p.dot(x, y, i % 2 === 0 ? hex('#fde68a') : hex('#f59e0b'), (1 - k) * 0.9);
+      }
+    }
+    p.glow(33, 38, 12 + k * 6, hex('#f59e0b'), 0.26 * (1 - k * 0.6));
+  } else if (arch === 'tracker' && frameIdx >= 2 && frameIdx <= 9) {
+    for (let s = 0; s < 4; s += 1) {
+      const sy = 18 + s * 5;
+      const sx0 = Math.max(4, 14 - (frameIdx % 4) * 3 - s * 2);
+      const sx1 = Math.min(34, sx0 + 12);
+      p.line(sx0, sy, sx1, sy, s % 2 === 0 ? hex('#22d3ee') : hex('#a5f3fc'), 0.7 * fade);
+    }
+  } else if (arch === 'sentinel' && frameIdx >= 3 && frameIdx <= 10) {
+    const r = 8 + (frameIdx - 3) * 1.8;
+    const a = Math.max(0.15, (1 - (frameIdx - 3) / 8) * 0.85);
+    for (let i = 0; i < 6; i += 1) {
+      const a0 = (i / 6) * Math.PI * 2 + Math.PI / 6;
+      const a1 = ((i + 1) / 6) * Math.PI * 2 + Math.PI / 6;
+      const x0 = Math.max(3, Math.min(60, Math.round(34 + Math.cos(a0) * r)));
+      const y0 = Math.max(3, Math.min(44, Math.round(25 + Math.sin(a0) * r * 0.85)));
+      const x1 = Math.max(3, Math.min(60, Math.round(34 + Math.cos(a1) * r)));
+      const y1 = Math.max(3, Math.min(44, Math.round(25 + Math.sin(a1) * r * 0.85)));
+      p.line(x0, y0, x1, y1, hex('#10b981'), a);
+    }
+    p.glow(34, 25, r + 3, hex('#10b981'), 0.24 * a);
+  }
+
+  // Crisp integer pixel art silhouette
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const ch = grid[y][x];
+      if (!ch) continue;
+      const col = pal[ch];
+      if (col !== undefined) p.px(x, y, col);
+    }
+  }
+
+  for (const [lx, ly, lr, lcol, lk] of lights) {
+    p.glow(lx, ly, lr, lcol, Math.min(0.32, lk * 1.15));
+  }
+
+  // Foreground bespoke power VFX
+  if (arch === 'coordinator') {
+    if (charge > 0) {
+      p.glow(43, 18, 6, hex('#ffd166'), 0.34 * charge);
+      p.px(45, 18, hex('#ffffff'));
+    }
+    if (frameIdx >= 4 && frameIdx <= 9) {
+      const r = 6 + burst * 11;
+      for (let i = 0; i < 10; i += 1) {
+        const ang = -0.8 + (i / 9) * 1.6;
+        const x = Math.round(45 + Math.cos(ang) * r);
+        const y = Math.round(17 + Math.sin(ang) * r * 0.75);
+        if (x >= 3 && x <= 60 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#38bdf8'));
+        }
+      }
+      p.glow(47, 17, 8, hex('#ffd166'), 0.26 * (1 - burst * 0.5));
+    }
+  } else if (arch === 'alpha') {
+    if (frameIdx >= 4 && frameIdx <= 9) {
+      p.disc(44, 41, 2.5 + burst * 2.2, hex('#fde68a'), 0.65 * (1 - burst * 0.6));
+      p.px(44, 41, hex('#ffffff'));
+    }
+  } else if (arch === 'tracker') {
+    if (frameIdx >= 3 && frameIdx <= 9) {
+      const ringX = Math.min(59, 44 + Math.round(burst * 11));
+      for (let dy = -5; dy <= 5; dy += 1) {
+        const x = ringX - Math.round((dy * dy) / 6);
+        if (x >= 4 && x <= 60) {
+          p.dot(x, 22 + dy, Math.abs(dy) < 2 ? hex('#ffffff') : hex('#22d3ee'), 0.85 * fade);
+        }
+      }
+      p.glow(ringX, 22, 6, hex('#22d3ee'), 0.28 * fade);
+    }
+  } else if (arch === 'hunter') {
+    if (charge > 0) {
+      p.glow(45, 19, 5, hex('#a855f7'), 0.32 * charge);
+    }
+    if (frameIdx >= 4 && frameIdx <= 9) {
+      const k = (frameIdx - 4) / 5;
+      const sx = 44 + Math.round(k * 9);
+      const sy = 16 + Math.round(k * 7);
+      p.line(Math.max(4, sx - 6), Math.max(4, sy - 6), Math.min(60, sx + 5), Math.min(44, sy + 5), hex('#e879f9'), 0.9 * (1 - k * 0.4));
+      p.line(Math.max(4, sx - 4), Math.min(44, sy + 5), Math.min(60, sx + 6), Math.max(4, sy - 5), hex('#a855f7'), 0.9 * (1 - k * 0.4));
+      p.px(Math.min(60, sx), Math.min(44, sy), hex('#ffffff'));
+      p.glow(sx, sy, 7, hex('#a855f7'), 0.32 * (1 - k * 0.5));
+    }
+  } else if (arch === 'sentinel') {
+    if (frameIdx >= 4 && frameIdx <= 9) {
+      p.disc(44, 24, 3.0, hex('#6ee7b7'), 0.42 * (1 - burst * 0.6));
+      p.px(44, 24, hex('#ffffff'));
+    }
+  } else if (arch === 'arctic') {
+    if (frameIdx >= 3 && frameIdx <= 10) {
+      const k = (frameIdx - 3) / 7;
+      const r = 7 + k * 12;
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i / 8) * Math.PI * 2 + k * 1.8;
+        const x = Math.round(35 + Math.cos(ang) * r);
+        const y = Math.round(23 + Math.sin(ang) * r * 0.8);
+        if (x >= 3 && x <= 60 && y >= 3 && y <= 44) {
+          p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#bae6fd'));
+        }
+      }
+      p.glow(35, 23, r + 2, hex('#60a5fa'), 0.26 * (1 - k * 0.5));
+    }
+  } else if (arch === 'watcher') {
+    if (frameIdx >= 3 && frameIdx <= 10) {
+      const k = (frameIdx - 3) / 7;
+      for (let i = 0; i < 7; i += 1) {
+        const ang = -0.8 + i * 0.28 + k * 0.35;
+        const r = 10 + k * 8;
+        const x = Math.round(42 + Math.cos(ang) * r);
+        const y = Math.round(17 + Math.sin(ang) * r * 0.65);
+        if (x >= 3 && x <= 60 && y >= 3 && y <= 44) {
+          p.px(x, y, i === 3 ? hex('#fde047') : hex('#e0e7ff'));
+        }
+      }
+      p.glow(44, 17, 8, hex('#818cf8'), 0.26 * (1 - k * 0.5));
+    }
+  }
+
+  return composite(frame, new Uint8ClampedArray(W * H * 4), null);
+}
+
 function packHorizontalStrip(frames, w, h) {
   const totalW = w * frames.length;
   const rgba = new Uint8ClampedArray(totalW * h * 4);
@@ -1778,8 +1958,10 @@ fs.mkdirSync(path.dirname(MANIFEST_OUT), { recursive: true });
 fs.mkdirSync(path.dirname(PREVIEW_DARK), { recursive: true });
 
 const manifest = {};
+const specialsManifest = {};
 const renderedMap = {};
 let totalBytes = 0;
+let specialTotalBytes = 0;
 
 for (const arch of ARCHETYPES) {
   manifest[arch] = {};
@@ -1803,6 +1985,26 @@ for (const arch of ARCHETYPES) {
       bytes: png.length,
     };
   }
+
+  const spFrames = [];
+  for (let f = 0; f < SPECIAL_FRAMES; f += 1) {
+    spFrames.push(renderSpecialFrame(arch, f));
+  }
+  const spPng = packHorizontalStrip(spFrames, W, H);
+  const spFilename = `${arch}-special.png`;
+  fs.writeFileSync(path.join(OUT_DIR, spFilename), spPng);
+  specialTotalBytes += spPng.length;
+  specialsManifest[arch] = {
+    src: `/assets/pixelfx/prowl/${spFilename}`,
+    width: W,
+    height: H,
+    frames: SPECIAL_FRAMES,
+    fps: SPECIAL_FPS,
+    durationMs: Math.round((SPECIAL_FRAMES / SPECIAL_FPS) * 1000),
+    bytes: spPng.length,
+    powerName: SPECIAL_META[arch].name,
+    powerAccent: SPECIAL_META[arch].accent,
+  };
 }
 
 fs.writeFileSync(PREVIEW_DARK, buildPreviewSheet(renderedMap, [11, 15, 24], 'states'));
@@ -1813,6 +2015,7 @@ fs.writeFileSync(PREVIEW_SIZES, buildScalePreview(renderedMap));
 const tsSource = `// Auto-generated by scripts/pixelfx/bake-kite-prowl.mjs — do not edit manually.
 
 import type {
+  KiteCharacterPowerEntry,
   KiteCharacterStripEntry,
   KiteCharacterV2Archetype,
   KiteCharacterV2State,
@@ -1823,11 +2026,17 @@ export const KITE_PROWL_V3_MANIFEST: Record<
   Record<KiteCharacterV2State, KiteCharacterStripEntry>
 > = ${JSON.stringify(manifest, null, 2)} as const;
 
+export const KITE_PROWL_V3_SPECIALS: Record<
+  KiteCharacterV2Archetype,
+  KiteCharacterPowerEntry
+> = ${JSON.stringify(specialsManifest, null, 2)} as const;
+
 export const KITE_PROWL_V3_TOTAL_BYTES = ${totalBytes};
+export const KITE_PROWL_V3_SPECIALS_TOTAL_BYTES = ${specialTotalBytes};
 `;
 
 fs.writeFileSync(MANIFEST_OUT, tsSource, 'utf-8');
 console.log(
-  `Baked ${ARCHETYPES.length * STATES.length} Pack Side Prowl V4 strips (${ARCHETYPES.length} archetypes x ${STATES.length} states, ${W}x${H} @ ${FRAMES}f/${FPS}fps): ${(totalBytes / 1024).toFixed(1)} KB total.`,
+  `Baked ${ARCHETYPES.length * STATES.length} Pack Side Prowl V4 strips + ${ARCHETYPES.length} special strips: ${(totalBytes / 1024).toFixed(1)} KB base + ${(specialTotalBytes / 1024).toFixed(1)} KB specials.`,
 );
 console.log(`Preview sheets -> ${PREVIEW_DARK}, ${PREVIEW_LIGHT}, ${PREVIEW_SIZES}, & ${PREVIEW_STRIDE}`);

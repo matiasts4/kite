@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  FileCode2,
   FileDiff,
   FolderGit2,
   GitBranch,
@@ -13,7 +14,7 @@ import {
   listGitTimelineSnapshot,
   type GitTimelineSnapshotDto,
 } from '../../../lib/ipc/workspaceMods';
-import { useMessages } from '../../../lib/i18n';
+import { pickLocale, useMessages } from '../../../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
@@ -44,9 +45,10 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
   slot,
   config,
   onAction,
+  onOpenFile,
   onOpenInDock,
 }) => {
-  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
+  const { t, locale } = useMessages(modsSecondaryAndArgosUiMessages);
   const git = useModHostSlice('git');
   const workspacePath = useMemo(() => resolveWorkspacePath(git.worktrees), [git.worktrees]);
   const commitLimit = typeof config?.commitLimit === 'number' ? config.commitLimit : 16;
@@ -54,6 +56,7 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
 
   const [snapshot, setSnapshot] = useState<GitTimelineSnapshotDto | null>(null);
   const [loading, setLoading] = useState(false);
+  const [activeWorktreeBranch, setActiveWorktreeBranch] = useState<string | null>(null);
 
   const loadSnapshot = useCallback(async () => {
     if (!workspacePath) {
@@ -89,6 +92,29 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
   } as const;
 
   const handleOpenDiffs = () => dispatchModIntent('panel.open:diffs', intentOpts);
+  const handleOpenFile = (path: string) => {
+    if (onOpenFile) {
+      onOpenFile(path);
+      return;
+    }
+    dispatchModIntent({ type: 'file.open', path }, intentOpts);
+  };
+  const handleAskReviewDirty = () => {
+    const fileList = git.modifiedFiles.slice(0, 6).map((f) => f.path).join(', ');
+    dispatchModIntent(
+      {
+        type: 'prompt.insert',
+        text: pickLocale(
+          {
+            en: `Review the dirty changes on branch ${branch}${fileList ? ` (${fileList})` : ''} and flag any regressions.`,
+            es: `Revisa los cambios pendientes en la rama ${branch}${fileList ? ` (${fileList})` : ''} y detecta posibles regresiones.`,
+          },
+          locale
+        ),
+      },
+      intentOpts
+    );
+  };
   const handleAskCommit = (shortHash: string, subject: string) =>
     dispatchModIntent(
       {
@@ -97,6 +123,36 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
       },
       intentOpts
     );
+
+  if (region === 'status-bar') {
+    const tone = dirtyCount > 0 ? 'warn' : ahead > 0 ? 'accent' : 'ok';
+    return (
+      <button
+        type="button"
+        className={`hum-status-chip hum-tone--${tone}`}
+        data-testid="git-timeline-statusbar"
+        onClick={() =>
+          onOpenInDock
+            ? onOpenInDock()
+            : dispatchModIntent({ type: 'mod.openDock', modId: 'git-timeline' }, intentOpts)
+        }
+        title={t('gitTimelineSubtitle', {
+          branch,
+          count: worktrees.length || git.worktrees.length || 1,
+        })}
+      >
+        <GitBranch aria-hidden="true" size={11} />
+        <span className="hum-mono">{branch}</span>
+        {(ahead > 0 || behind > 0) && (
+          <span className="hum-mono">
+            {ahead > 0 ? `↑${ahead}` : ''}
+            {behind > 0 ? `↓${behind}` : ''}
+          </span>
+        )}
+        {dirtyCount > 0 && <span className="hum-badge hum-tone--warn">{dirtyCount}M</span>}
+      </button>
+    );
+  }
 
   if (slot === 'workspace-row.badge') {
     return (
@@ -141,7 +197,7 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
   }
 
   return (
-    <PanelShell className="hum-panel" data-testid="git-timeline-dock">
+    <PanelShell className="hum-panel hum-panel--git" data-testid="git-timeline-dock">
       <PanelHeader
         actions={
           <div className="imv3-head-actions">
@@ -184,18 +240,74 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
       </div>
 
       <div className="hum-body">
-        {showWorktrees && worktrees.length > 1 && (
-          <div className="imv3-subbox">
-            <span className="imv3-subbox__label">
-              {t('gitTimelineActiveWorktrees', { count: worktrees.length })}
-            </span>
-            <div className="imv3-chip-wrap">
-              {worktrees.map((wt) => (
-                <span key={wt.path} className="hum-badge hum-tone--accent">
-                  {wt.branch || t('gitTimelineDetached')}
-                </span>
-              ))}
+        {((showWorktrees && (worktrees.length > 0 || git.worktrees.length > 0)) || git.modifiedFiles.length > 0) && (
+          <div className="imv3-subbox imv3-subbox--git" data-testid="git-timeline-worktrees-dirty">
+            <div className="imv3-subbox__head">
+              <span className="imv3-subbox__label">
+                {pickLocale(
+                  {
+                    en: `Worktrees (${worktrees.length || git.worktrees.length || 1}) · Dirty (${git.modifiedFiles.length})`,
+                    es: `Worktrees (${worktrees.length || git.worktrees.length || 1}) · Dirty (${git.modifiedFiles.length})`,
+                  },
+                  locale
+                )}
+              </span>
+              {git.modifiedFiles.length > 0 && (
+                <button
+                  className="imv3-inline-action"
+                  data-testid="git-timeline-ask-review-btn"
+                  onClick={handleAskReviewDirty}
+                  type="button"
+                >
+                  <MessageSquarePlus aria-hidden="true" size={11} />
+                  <span>{pickLocale({ en: 'Review dirty', es: 'Revisar dirty' }, locale)}</span>
+                </button>
+              )}
             </div>
+
+            {showWorktrees && (worktrees.length > 0 ? worktrees : git.worktrees).length > 0 && (
+              <div className="imv3-chip-wrap">
+                {(worktrees.length > 0 ? worktrees : git.worktrees).map((wt) => {
+                  const wtBranch = wt.branch || t('gitTimelineDetached');
+                  const isActiveWt = activeWorktreeBranch
+                    ? activeWorktreeBranch === wtBranch
+                    : ('isMain' in wt && Boolean(wt.isMain)) || wtBranch === branch;
+                  return (
+                    <button
+                      key={wt.path}
+                      type="button"
+                      className={`hum-filter-chip${isActiveWt ? ' hum-filter-chip--active' : ''}`}
+                      onClick={() => setActiveWorktreeBranch(wtBranch)}
+                      title={wt.path}
+                    >
+                      <GitBranch aria-hidden="true" size={10} />
+                      <span>{wtBranch}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {git.modifiedFiles.length > 0 && (
+              <div className="imv3-file-chips" data-testid="git-timeline-dirty-files">
+                {git.modifiedFiles.slice(0, 6).map((file) => (
+                  <button
+                    key={file.path}
+                    className="imv3-file-chip"
+                    onClick={() => handleOpenFile(file.path)}
+                    type="button"
+                  >
+                    <FileCode2 aria-hidden="true" size={12} />
+                    <span className="hum-mono imv3-row-label">{file.path}</span>
+                    {(file.insertions || file.deletions) && (
+                      <span className="imv3-diff-delta">
+                        +{file.insertions ?? 0}/-{file.deletions ?? 0}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

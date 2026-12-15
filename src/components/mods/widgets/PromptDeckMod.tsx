@@ -213,7 +213,7 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
   }
 
   return (
-    <PanelShell className="hum-panel" data-testid="prompt-deck-dock">
+    <PanelShell className="hum-panel hum-panel--deck" data-testid="prompt-deck-dock">
       <PanelHeader
         actions={
           <button

@@ -39,19 +39,16 @@ interface CuratedCase {
 
 const CURATED_MOD_CASES: CuratedCase[] = [
   { id: 'approvals-triage', name: 'Cola de Aprobaciones', category: 'workflow', allowedRegions: ['sidebar', 'status-bar', 'right-dock'], allowedSlots: ['sidebar.top-bar', 'status-bar', 'right-dock'], expectedText: /Aprobar|aprobaciones/i },
-  { id: 'git-worktree-pulse', name: 'Pulso Git y Worktrees', category: 'telemetry', allowedRegions: ['sidebar', 'status-bar', 'right-dock'], allowedSlots: ['sidebar.mod-dock', 'workspace-row.badge', 'status-bar', 'right-dock'], expectedText: /feat\/|worktree|\+/i },
   { id: 'swarm-mini-tree', name: 'Árbol de Subagentes', category: 'navigation', allowedRegions: ['sidebar', 'status-bar', 'right-dock'], allowedSlots: ['sidebar.mod-dock', 'agent-row.badge', 'status-bar', 'right-dock'], expectedText: /coord|worker|Swarm/i },
-  { id: 'quality-gate-pulse', name: 'Pulso de Quality Gate', category: 'workflow', allowedRegions: ['sidebar', 'status-bar'], allowedSlots: ['sidebar.mod-dock', 'workspace-row.badge', 'status-bar', 'composer.toolbar'], expectedText: /Gate|PASS|IPC/i },
-  { id: 'context-cost-meter', name: 'Medidor de Contexto', category: 'telemetry', allowedRegions: ['sidebar', 'status-bar'], allowedSlots: ['thread-row.badge', 'sidebar.footer-slot', 'status-bar'], expectedText: /64%|Ctx|compact/i },
   { id: 'local-ports-watcher', name: 'Puertos Locales', category: 'navigation', allowedRegions: ['sidebar', 'right-dock'], allowedSlots: ['sidebar.mod-dock', 'sidebar.footer-slot', 'right-dock'], expectedText: /:5173|Vite|puertos/i },
   { id: 'focus-timer', name: 'Temporizador de Enfoque', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /25:00|Foco|Sprint/i },
   { id: 'scratchpad', name: 'Pinboard del Workspace', category: 'workflow', allowedRegions: ['right-dock', 'sidebar'], expectedText: /App\.tsx|Pin|Nota/i },
   { id: 'odd-tracker', name: 'ODD Tracker', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /ODD|7\/10|T1/i },
   { id: 'project-roadmap', name: 'Project Roadmap', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /Roadmap|WIP|Context/i },
   { id: 'show', name: 'Show Canvas', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /Show|KPI|pregunta/i },
-  { id: 'quotas', name: 'Cuotas y Costo', category: 'telemetry', allowedRegions: ['right-dock', 'status-bar'], expectedText: /78%|Cuota/i },
+  { id: 'quotas', name: 'Cuotas y Costo', category: 'telemetry', allowedRegions: ['right-dock', 'sidebar'], expectedText: /78%|Cuota/i },
   { id: 'skills', name: 'Skills y Acciones', category: 'workflow', allowedRegions: ['right-dock', 'sidebar'], expectedText: /Diff|Gate|Skill/i },
-  { id: 'kite-verse', name: 'KiteVerse', category: 'extension', allowedRegions: ['right-dock', 'sidebar'], expectedText: /pods|Observatorio/i },
+  { id: 'kite-verse', name: 'KiteVerse', category: 'extension', allowedRegions: ['right-dock', 'sidebar'], expectedText: /Sprites|PixelFX/i },
 ];
 
 describe('ModPreviewMini', () => {
@@ -104,30 +101,30 @@ describe('ModPreviewMini', () => {
     expect(preview.querySelector('[data-preview-frame="status-bar"]')).not.toBeNull();
   });
 
-  it('omits unsupported regions from the preview switcher (e.g. context-cost-meter has no Dock)', () => {
+  it('omits unsupported regions from the preview switcher (e.g. quotas has no Status Bar)', () => {
     expect(
-      resolvePreviewRegions(['sidebar', 'status-bar'], ['thread-row.badge', 'sidebar.footer-slot', 'status-bar'])
-    ).toEqual(['sidebar', 'status-bar']);
+      resolvePreviewRegions(['right-dock', 'sidebar'], ['right-dock', 'sidebar.mod-dock'])
+    ).toEqual(['right-dock', 'sidebar']);
 
     render(
       <ModPreviewMini
-        allowedRegions={['sidebar', 'status-bar']}
-        allowedSlots={['thread-row.badge', 'sidebar.footer-slot', 'status-bar']}
+        allowedRegions={['right-dock', 'sidebar']}
+        allowedSlots={['right-dock', 'sidebar.mod-dock']}
         category="telemetry"
-        defaultRegion="sidebar"
-        modId="context-cost-meter"
-        name="Medidor de Contexto"
+        defaultRegion="right-dock"
+        modId="quotas"
+        name="Cuotas y Costo"
         runtimeKind="declarative"
       />
     );
 
-    const preview = screen.getByTestId('mod-preview-mini-context-cost-meter');
-    expect(within(preview).queryByRole('tab', { name: 'Dock' })).toBeNull();
+    const preview = screen.getByTestId('mod-preview-mini-quotas');
+    expect(within(preview).queryByRole('tab', { name: 'Estado' })).toBeNull();
+    expect(within(preview).getByRole('tab', { name: 'Dock' })).toBeInTheDocument();
     expect(within(preview).getByRole('tab', { name: 'Barra lateral' })).toBeInTheDocument();
-    expect(within(preview).getByRole('tab', { name: 'Estado' })).toBeInTheDocument();
   });
 
-  it('renders realistic miniature previews for all 13 curated mods including SVG diorama for kite-verse', () => {
+  it('renders realistic miniature previews for all curated mods including SVG diorama for kite-verse', () => {
     for (const item of CURATED_MOD_CASES) {
       const { unmount } = render(
         <ModPreviewMini
@@ -319,13 +316,12 @@ describe('ModPreviewMini', () => {
     expect(preview).toHaveTextContent(/4 macros/i);
   });
 
-  it('renders curated miniature previews for all 5 v3 interactive mods', () => {
+  it('renders curated miniature previews for all 4 v3 interactive mods', () => {
     const v3Cases: Array<{ id: string; name: string; expected: RegExp }> = [
-      { id: 'scripts-runner', name: 'Ejecutor de Scripts', expected: /verify:gate|4 scripts/i },
-      { id: 'git-timeline', name: 'Línea de Tiempo Git', expected: /16 commits|feat\/agents/i },
+      { id: 'scripts-runner', name: 'Ejecutor de Scripts', expected: /verify:gate|Gate \+ Scripts/i },
+      { id: 'git-timeline', name: 'Línea de Tiempo Git', expected: /Worktrees|feat\/v4/i },
       { id: 'prompt-deck', name: 'Prompt Deck', expected: /4 macros|Auditar diff/i },
       { id: 'agent-trail', name: 'Rastro de Agentes', expected: /3 activos|coordinator/i },
-      { id: 'session-radar', name: 'Radar de Sesión', expected: /Ctx 42%|Cuota Claude/i },
     ];
 
     for (const item of v3Cases) {

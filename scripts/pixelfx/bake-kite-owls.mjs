@@ -24,6 +24,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bakePackAuras } from './lib/character-auras.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -47,6 +48,8 @@ const W = 48;
 const H = 48;
 const FRAMES = 8;
 const FPS = 8;
+const SPECIAL_FRAMES = 12;
+const SPECIAL_FPS = 12;
 
 const ARCHETYPES = [
   'coordinator',
@@ -61,13 +64,41 @@ const ARCHETYPES = [
 const STATES = ['working', 'waiting', 'needs_you', 'done', 'issue', 'retired'];
 
 const ARCHETYPE_META = {
-  coordinator: { label: 'Sovereign Owl', subtitle: 'Sapphire Plumage · Gold Crest' },
-  alpha: { label: 'Great Horned', subtitle: 'Tawny & Umber · Amber Eyes' },
-  tracker: { label: 'Barn Owl', subtitle: 'Heart Facial Disc · Pearl Wings' },
-  hunter: { label: 'Dusk Barred', subtitle: 'Obsidian & Rust · Violet Focus' },
-  sentinel: { label: 'Forest Screech', subtitle: 'Moss & Bark · Emerald Guard' },
-  arctic: { label: 'Snowy Owl', subtitle: 'Glacier White · Dark-Flecks' },
-  watcher: { label: 'Starlight Owl', subtitle: 'Midnight Indigo · Moonlit Gold' },
+  coordinator: {
+    label: 'Sovereign Owl',
+    subtitle: 'Sapphire Plumage · Gold Crest',
+    power: { name: 'Astral Plume', accent: '#38bdf8' },
+  },
+  alpha: {
+    label: 'Great Horned',
+    subtitle: 'Tawny & Umber · Amber Eyes',
+    power: { name: 'Ember Gust', accent: '#f97316' },
+  },
+  tracker: {
+    label: 'Barn Owl',
+    subtitle: 'Heart Facial Disc · Pearl Wings',
+    power: { name: 'Gale Dive', accent: '#22d3ee' },
+  },
+  hunter: {
+    label: 'Dusk Barred',
+    subtitle: 'Obsidian & Rust · Violet Focus',
+    power: { name: 'Phantom Hoot', accent: '#a855f7' },
+  },
+  sentinel: {
+    label: 'Forest Screech',
+    subtitle: 'Moss & Bark · Emerald Guard',
+    power: { name: 'Moss Ward', accent: '#10b981' },
+  },
+  arctic: {
+    label: 'Snowy Owl',
+    subtitle: 'Glacier White · Dark-Flecks',
+    power: { name: 'Blizzard Wing', accent: '#60a5fa' },
+  },
+  watcher: {
+    label: 'Starlight Owl',
+    subtitle: 'Midnight Indigo · Moonlit Gold',
+    power: { name: 'Eclipse Stare', accent: '#818cf8' },
+  },
 };
 
 const OWL_SPECS = {
@@ -1528,6 +1559,122 @@ function renderOwlFrame(arch, state, frameIdx) {
   return composite(frame, new Uint8ClampedArray(W * H * 4), null);
 }
 
+function renderSpecialOwlFrame(arch, frameIdx) {
+  const poseState = frameIdx <= 3 ? 'needs_you' : frameIdx <= 8 ? 'done' : 'working';
+  const grid = createGrid();
+  const pal = buildPaletteMap(arch, poseState);
+  const lights = [];
+
+  renderPerchedOwl(grid, arch, poseState, frameIdx % FRAMES, lights, pal);
+
+  const frame = createFrame(W, H);
+  clearFrame(frame);
+  const p = painterFor(frame);
+
+  const burst = frameIdx >= 4 && frameIdx <= 9 ? (frameIdx - 4) / 5 : 0;
+  const fade = frameIdx >= 9 ? 1 - (frameIdx - 9) / 3 : 1;
+
+  // Back-layer plume/ward rings
+  if (arch === 'coordinator' && frameIdx >= 3 && frameIdx <= 10) {
+    const r = 6 + (frameIdx - 3) * 1.9;
+    const a = Math.max(0.15, (1 - (frameIdx - 3) / 8) * 0.85);
+    for (let i = 0; i < 12; i += 1) {
+      const ang = (i / 12) * Math.PI * 2 + frameIdx * 0.3;
+      const x = Math.round(24 + Math.cos(ang) * r);
+      const y = Math.round(24 + Math.sin(ang) * r);
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.dot(x, y, i % 3 === 0 ? hex('#ffd866') : hex('#38bdf8'), a);
+      }
+    }
+    p.glow(24, 24, r + 2, hex('#38bdf8'), 0.24 * a);
+  } else if (arch === 'sentinel' && frameIdx >= 3 && frameIdx <= 10) {
+    const r = 7 + (frameIdx - 3) * 1.6;
+    const a = Math.max(0.15, (1 - (frameIdx - 3) / 8) * 0.85);
+    for (let i = 0; i < 6; i += 1) {
+      const a0 = (i / 6) * Math.PI * 2 + Math.PI / 6;
+      const a1 = ((i + 1) / 6) * Math.PI * 2 + Math.PI / 6;
+      p.line(
+        Math.max(3, Math.min(44, Math.round(24 + Math.cos(a0) * r))),
+        Math.max(3, Math.min(44, Math.round(26 + Math.sin(a0) * r))),
+        Math.max(3, Math.min(44, Math.round(24 + Math.cos(a1) * r))),
+        Math.max(3, Math.min(44, Math.round(26 + Math.sin(a1) * r))),
+        hex('#10b981'),
+        a,
+      );
+    }
+    p.glow(24, 26, r + 2, hex('#10b981'), 0.24 * a);
+  }
+
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const ch = grid[y][x];
+      if (!ch) continue;
+      const col = pal[ch];
+      if (col !== undefined) p.px(x, y, col);
+    }
+  }
+
+  for (const [lx, ly, lr, lcol, lk] of lights) {
+    p.glow(lx, ly, lr, lcol, Math.min(0.28, lk * 1.15));
+  }
+
+  if (arch === 'alpha' && frameIdx >= 3 && frameIdx <= 10) {
+    const k = (frameIdx - 3) / 7;
+    for (let i = 0; i < 8; i += 1) {
+      const ang = (i / 8) * Math.PI * 2 + k * 1.5;
+      const x = Math.round(24 + Math.cos(ang) * (7 + k * 9));
+      const y = Math.round(26 + Math.sin(ang) * (5 + k * 6));
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.px(x, y, i % 2 === 0 ? hex('#fde68a') : hex('#f97316'));
+      }
+    }
+    p.glow(24, 26, 9, hex('#f97316'), 0.26 * (1 - k * 0.5));
+  } else if (arch === 'tracker' && frameIdx >= 2 && frameIdx <= 9) {
+    for (let dy = -4; dy <= 4; dy += 2) {
+      const x0 = Math.max(4, 15 - (frameIdx % 4) * 2);
+      p.line(x0, 24 + dy, Math.min(44, x0 + 10), 24 + dy, dy === 0 ? hex('#ffffff') : hex('#22d3ee'), 0.8 * fade);
+    }
+    p.glow(24, 24, 7, hex('#22d3ee'), 0.24 * fade);
+  } else if (arch === 'hunter' && frameIdx >= 3 && frameIdx <= 10) {
+    const k = (frameIdx - 3) / 7;
+    const r = 5 + k * 10;
+    for (let i = 0; i < 10; i += 1) {
+      const ang = (i / 10) * Math.PI * 2;
+      const x = Math.round(24 + Math.cos(ang) * r);
+      const y = Math.round(20 + Math.sin(ang) * r * 0.8);
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.dot(x, y, i % 2 === 0 ? hex('#e879f9') : hex('#a855f7'), 0.85 * (1 - k * 0.5));
+      }
+    }
+    p.glow(24, 20, r + 2, hex('#a855f7'), 0.26 * (1 - k * 0.5));
+  } else if (arch === 'arctic' && frameIdx >= 3 && frameIdx <= 10) {
+    const k = (frameIdx - 3) / 7;
+    for (let i = 0; i < 8; i += 1) {
+      const ang = (i / 8) * Math.PI * 2 + k * 2.0;
+      const x = Math.round(24 + Math.cos(ang) * (7 + k * 9));
+      const y = Math.round(25 + Math.sin(ang) * (6 + k * 7));
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#60a5fa'));
+      }
+    }
+    p.glow(24, 25, 9, hex('#60a5fa'), 0.25 * (1 - k * 0.5));
+  } else if (arch === 'watcher' && frameIdx >= 3 && frameIdx <= 10) {
+    const k = (frameIdx - 3) / 7;
+    p.disc(24, 17, 2.5 + burst, hex('#fde047'), 0.35 * (1 - k * 0.5));
+    for (let i = 0; i < 6; i += 1) {
+      const ang = (i / 6) * Math.PI * 2 + k;
+      const x = Math.round(24 + Math.cos(ang) * (8 + k * 7));
+      const y = Math.round(18 + Math.sin(ang) * (6 + k * 5));
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.px(x, y, i % 2 === 0 ? hex('#fde047') : hex('#818cf8'));
+      }
+    }
+    p.glow(24, 18, 9, hex('#818cf8'), 0.26 * (1 - k * 0.5));
+  }
+
+  return composite(frame, new Uint8ClampedArray(W * H * 4), null);
+}
+
 function measureOpaqueBounds(rgba, w, h) {
   let minX = w;
   let maxX = -1;
@@ -1787,6 +1934,17 @@ for (const arch of ARCHETYPES) {
     totalBytes += png.length;
     spritesMap[arch][state] = `sprites/${filename}`;
   }
+
+  const spFrames = [];
+  for (let f = 0; f < SPECIAL_FRAMES; f += 1) {
+    spFrames.push(renderSpecialOwlFrame(arch, f));
+  }
+  const spPng = packHorizontalStrip(spFrames, W, H);
+  const spFilename = `${arch}-special.png`;
+  fs.writeFileSync(path.join(SPRITES_DIR, spFilename), spPng);
+  totalBytes += spPng.length;
+  spritesMap[arch].special = `sprites/${spFilename}`;
+
   const b = measureOpaqueBounds(renderedMap[`${arch}:working`][0], W, H);
   console.log(
     `  ${arch.padEnd(11)} working[0] bounds: x=${b.minX}..${b.maxX} (${b.width}px), y=${b.minY}..${b.maxY} (${b.height}px)`,
@@ -1794,11 +1952,13 @@ for (const arch of ARCHETYPES) {
 }
 console.log(`Edge-clipping audit across all ${ARCHETYPES.length * STATES.length * FRAMES} frames: ${clippedFrames} edge hits.`);
 
+const auraResult = bakePackAuras('owls', PACK_DIR);
+
 const characterPack = {
   schemaVersion: 1,
   id: 'owls',
   name: 'Night Owls',
-  version: '2.0.0',
+  version: '1.2.0',
   description:
     'Seven nocturnal owl species crafted at 48x48 pixel resolution with scalloped plumage, expressive facial discs, and 8-frame wing animations.',
   author: 'Kite Studio',
@@ -1809,8 +1969,15 @@ const characterPack = {
   frameHeight: H,
   frames: FRAMES,
   fps: FPS,
+  specialFrames: SPECIAL_FRAMES,
+  specialFps: SPECIAL_FPS,
+  auraWidth: auraResult.auraWidth,
+  auraHeight: auraResult.auraHeight,
+  auraFrames: auraResult.auraFrames,
+  auraFps: auraResult.auraFps,
   archetypes: ARCHETYPE_META,
   sprites: spritesMap,
+  auras: auraResult.auras,
   preview: {
     previewImage: 'preview.png',
     swatches: ['#2563eb', '#d97706', '#10b981', '#6366f1'],
@@ -1827,7 +1994,7 @@ fs.writeFileSync(PREVIEW_LIGHT, buildPreviewSheet(renderedMap, [238, 242, 247]))
 fs.writeFileSync(PREVIEW_SIZES, buildScalePreview(renderedMap));
 
 console.log(
-  `Baked ${ARCHETYPES.length * STATES.length} Night Owls V4 strips (${W}x${H} x ${FRAMES}f @ ${FPS}fps): ${(totalBytes / 1024).toFixed(1)} KB total.`,
+  `Baked ${ARCHETYPES.length * STATES.length} Night Owls V4 strips + ${auraResult.fileCount} aura strips: ${(totalBytes / 1024).toFixed(1)} KB sprites + ${(auraResult.totalBytes / 1024).toFixed(1)} KB auras.`,
 );
 console.log(
   `Marketplace pack -> ${PACK_JSON_OUT} | preview.png (${(bannerPng.length / 1024).toFixed(1)} KB, 448x252)`,

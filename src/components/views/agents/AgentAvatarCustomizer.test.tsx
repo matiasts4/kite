@@ -27,8 +27,16 @@ import type {
 function registerAnimeLegendsPackForTest(): void {
   const archetypes = {
     ...BUILT_IN_CANINE_ARCHETYPE_META,
-    coordinator: { label: 'Goku', subtitle: 'Super Saiyan · Ki Aura' },
-    alpha: { label: 'Naruto', subtitle: 'Hidden Leaf · Rasengan' },
+    coordinator: {
+      label: 'Goku',
+      subtitle: 'Super Saiyan · Ki Aura',
+      power: { name: 'Kamehameha', accent: '#38bdf8' },
+    },
+    alpha: {
+      label: 'Naruto',
+      subtitle: 'Hidden Leaf · Rasengan',
+      power: { name: 'Rasengan', accent: '#38bdf8' },
+    },
   };
   const makeStates = (arch: string) => ({
     working: `sprites/${arch}-working.png`,
@@ -37,6 +45,7 @@ function registerAnimeLegendsPackForTest(): void {
     done: `sprites/${arch}-done.png`,
     issue: `sprites/${arch}-issue.png`,
     retired: `sprites/${arch}-retired.png`,
+    special: `sprites/${arch}-special.png`,
   });
   const dto: InstalledCharacterPackDto = {
     id: 'anime-legends',
@@ -289,6 +298,10 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
         />
       );
       expect(screen.getByText('Goku · Anime Legends')).toBeInTheDocument();
+      const powerBtn = screen.getByTestId('agent-avatar-cast-power-btn');
+      expect(powerBtn).toHaveTextContent('Kamehameha');
+      fireEvent.click(powerBtn);
+      expect(screen.getByTestId('agent-avatar-power-pill')).toHaveTextContent('Kamehameha');
 
       // Browse Marketplace dispatches characters pillar navigation
       fireEvent.click(screen.getByTestId('agent-avatar-browse-marketplace'));

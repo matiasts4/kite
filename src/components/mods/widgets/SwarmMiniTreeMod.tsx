@@ -182,12 +182,22 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
               name={agent.name}
               role={agentRole}
               state={agent.status}
-              size="xs"
+              size="sm"
             />
             <span className="hum-node-text">
               <span className="hum-node-name">{agent.name}</span>
               {subtitleParts.length > 0 && (
-                <span className="hum-node-sub">{subtitleParts.join(' · ')}</span>
+                <span className="hum-node-sub">
+                  {agent.tool && (
+                    <span className="hum-tool-pill">
+                      <Wrench size={9} aria-hidden="true" />
+                      <span>{agent.tool}</span>
+                    </span>
+                  )}
+                  {agent.threadId && threadTitleById.get(agent.threadId) && (
+                    <span>{threadTitleById.get(agent.threadId)}</span>
+                  )}
+                </span>
               )}
             </span>
           </span>
@@ -282,7 +292,7 @@ export const SwarmMiniTreeMod: React.FC<ModRendererProps> = ({
     <PanelShell
       surface="nested"
       padded
-      className="hum-panel"
+      className="hum-panel hum-panel--swarm"
       data-testid="swarm-mini-tree-dock"
     >
       <PanelHeader

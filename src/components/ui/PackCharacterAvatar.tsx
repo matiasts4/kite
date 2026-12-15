@@ -37,13 +37,20 @@ import {
 } from '../../lib/pixelfx/pixelFxPrefs';
 import {
   PixelCharacterV2Sprite,
+  getBakedCharacterAura,
   getBakedCharacterEntry,
   isBakedPixelCharacterPreset,
+  mapPackStateToAuraPhase,
   mapPackStateToPixelFx,
+  useCharacterPowerCast,
   type BakedCharacterPreset,
 } from '../pixelfx/PixelFxCharacterStage';
 import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
-import { PixelFxSprite, type PixelFxBudgetMode } from '../pixelfx/PixelFxSprite';
+import {
+  PixelFxAuraSprite,
+  PixelFxSprite,
+  type PixelFxBudgetMode,
+} from '../pixelfx/PixelFxSprite';
 import './pack-characters.css';
 
 function subscribePackPixelPreset(onStoreChange: () => void): () => void {
@@ -366,10 +373,19 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   const spriteHeightPx =
     resolvedPreset === 'prowl' ? prowlActorH : spritePx;
   const fxMapping = mapPackStateToPixelFx(pixelState);
-  const showPixelFx = pixelFxBudget !== 'off' && fxMapping.fxId !== null;
+  const customAura = bakedPreset
+    ? getBakedCharacterAura(bakedPreset, pixelArchetype, mapPackStateToAuraPhase(pixelState))
+    : null;
+  const showPixelFx = pixelFxBudget !== 'off' && (customAura !== null || fxMapping.fxId !== null);
   const spriteBudgetMode: PixelFxBudgetMode = !animated
     ? 'reduced'
     : toPixelFxSpriteBudgetMode(pixelFxBudget);
+  const { casting, castKey, powerEntry, castPower } = useCharacterPowerCast(
+    bakedPreset,
+    pixelArchetype,
+    spriteBudgetMode,
+  );
+  const canCastPower = Boolean(bakedPreset && powerEntry && pixelState !== 'retired');
   const isMotionActive =
     animated && (pixelState === 'working' || pixelState === 'needs_you' || pixelState === 'issue');
 
@@ -424,7 +440,7 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
 
   return (
     <span
-      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${useBakedStrip ? ' pack-pose-stage--v2' : ''}${bakedPreset === 'prowl' ? ' pack-pose-stage--prowl' : ''}${className ? ` ${className}` : ''}`}
+      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${useBakedStrip ? ' pack-pose-stage--v2' : ''}${bakedPreset === 'prowl' ? ' pack-pose-stage--prowl' : ''}${canCastPower ? ' pack-pose-stage--interactive' : ''}${casting ? ' pack-pose-stage--casting' : ''}${className ? ` ${className}` : ''}`}
       data-testid="pack-pose-figure"
       data-pack-pose={pose.id}
       data-pack-archetype={meta.id}
@@ -437,7 +453,10 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
       data-pack-engine={engineAttr}
       data-pixelfx-budget={pixelFxBudget}
       data-pack-pixel-state={pixelState}
-      title={`${meta.name} · ${pose.label}`}
+      data-casting-power={casting ? 'true' : undefined}
+      data-power-name={casting && powerEntry ? powerEntry.powerName : undefined}
+      title={canCastPower && powerEntry ? `${meta.name} · ${powerEntry.powerName}` : `${meta.name} · ${pose.label}`}
+      onClick={canCastPower ? () => castPower() : undefined}
     >
       <span
         className="pack-pose-stage__media pack-pose-stage__media--pixel"
@@ -516,14 +535,24 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
           <ellipse cx="32" cy="10.8" rx="13.5" ry="4.4" fill={pedestal.shadow} className="pack-pedestal__shadow" />
         </svg>
 
-        {showPixelFx && fxMapping.fxId && (
-          <PixelFxSprite
-            fxId={fxMapping.fxId}
-            layer="back"
-            size={fxSizePx}
-            budgetMode={spriteBudgetMode}
-          />
-        )}
+        {showPixelFx &&
+          (customAura ? (
+            <PixelFxAuraSprite
+              aura={customAura}
+              layer="back"
+              size={fxSizePx}
+              budgetMode={spriteBudgetMode}
+            />
+          ) : (
+            fxMapping.fxId && (
+              <PixelFxSprite
+                fxId={fxMapping.fxId}
+                layer="back"
+                size={fxSizePx}
+                budgetMode={spriteBudgetMode}
+              />
+            )
+          ))}
 
         <span
           className={`pack-pose-stage__sprite-wrap${motionClass ? ` ${motionClass}` : ''}`}
@@ -541,6 +570,8 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
               width={stageActorW}
               height={stageActorH}
               budgetMode={spriteBudgetMode}
+              casting={casting}
+              castKey={castKey}
             />
           ) : (
             <svg
@@ -653,13 +684,32 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
           )}
         </span>
 
-        {showPixelFx && fxMapping.fxId && (
-          <PixelFxSprite
-            fxId={fxMapping.fxId}
-            layer="front"
-            size={fxSizePx}
-            budgetMode={spriteBudgetMode}
-          />
+        {showPixelFx &&
+          (customAura ? (
+            <PixelFxAuraSprite
+              aura={customAura}
+              layer="front"
+              size={fxSizePx}
+              budgetMode={spriteBudgetMode}
+            />
+          ) : (
+            fxMapping.fxId && (
+              <PixelFxSprite
+                fxId={fxMapping.fxId}
+                layer="front"
+                size={fxSizePx}
+                budgetMode={spriteBudgetMode}
+              />
+            )
+          ))}
+        {casting && powerEntry && (
+          <span
+            className="kite-pxpower-pill"
+            data-testid="pack-pose-power-pill"
+            style={{ '--px-power-accent': powerEntry.powerAccent } as React.CSSProperties}
+          >
+            {powerEntry.powerName}
+          </span>
         )}
       </span>
       {showCaption && <span className="pack-pose-stage__caption">{pose.label}</span>}

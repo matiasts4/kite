@@ -42,18 +42,18 @@ describe('modCatalog IPC + pack validation', () => {
     vi.restoreAllMocks();
   });
 
-  it('validates all ten first-party downloadable v2 Region Mod packs under template-packs/mods/', () => {
+  it('validates all ten curated first-party downloadable v2 Region Mod packs under template-packs/mods/', () => {
     const modsDir = path.resolve('template-packs', 'mods');
     const expectedIds = [
-      'agent-pulse',
+      'agent-trail',
       'approvals-triage',
-      'context-cost-meter',
       'focus-timer',
-      'git-worktree-pulse',
+      'git-timeline',
       'kite-verse',
       'local-ports-watcher',
-      'quality-gate-pulse',
+      'prompt-deck',
       'scratchpad',
+      'scripts-runner',
       'swarm-mini-tree',
     ] as const;
 
@@ -172,8 +172,8 @@ describe('modCatalog IPC + pack validation', () => {
   });
 
   it('invokes the 5 flat Tauri commands and hydrates installed mods into ModRegistry', async () => {
-    const rawAgentPulse = JSON.parse(
-      fs.readFileSync(path.resolve('template-packs', 'mods', 'agent-pulse', 'mod.json'), 'utf8')
+    const rawSwarmTree = JSON.parse(
+      fs.readFileSync(path.resolve('template-packs', 'mods', 'swarm-mini-tree', 'mod.json'), 'utf8')
     );
 
     (window as unknown as { __TAURI_INTERNALS__: { invoke: typeof invokeMock } }).__TAURI_INTERNALS__ = {
@@ -193,15 +193,15 @@ describe('modCatalog IPC + pack validation', () => {
         case 'list_installed_mods':
           return [
             {
-              id: 'agent-pulse',
-              name: 'Agent Activity Monitor',
-              version: '1.0.0',
-              description: 'Live active runs.',
+              id: 'swarm-mini-tree',
+              name: 'Árbol de Subagentes',
+              version: '2.0.0',
+              description: 'Live active hierarchy.',
               category: 'telemetry',
               runtimeKind: 'declarative',
-              iconName: 'activity',
+              iconName: 'layers',
               allowedRegions: ['status-bar', 'right-dock'],
-              defaultRegion: 'status-bar',
+              defaultRegion: 'right-dock',
               dataSources: ['agents'],
               tags: ['agents'],
               diskSizeBytes: 900,
@@ -211,14 +211,14 @@ describe('modCatalog IPC + pack validation', () => {
           ];
         case 'read_installed_mod_manifest':
           return {
-            id: 'agent-pulse',
-            manifest: rawAgentPulse,
+            id: 'swarm-mini-tree',
+            manifest: rawSwarmTree,
             diskSizeBytes: 900,
           };
         case 'install_mod_pack':
-          return { id: 'agent-pulse' };
+          return { id: 'swarm-mini-tree' };
         case 'uninstall_mod_pack':
-          return { id: 'agent-pulse', removed: true };
+          return { id: 'swarm-mini-tree', removed: true };
         default:
           throw new Error(`Unexpected command ${cmd}`);
       }
@@ -233,25 +233,25 @@ describe('modCatalog IPC + pack validation', () => {
       undefined
     );
 
-    await installModPack('agent-pulse');
+    await installModPack('swarm-mini-tree');
     expect(invokeMock).toHaveBeenCalledWith(
       'install_mod_pack',
       {
-        id: 'agent-pulse',
+        id: 'swarm-mini-tree',
         catalogUrl: null,
       },
       undefined
     );
 
-    const manifestDto = await readInstalledModManifest('agent-pulse');
-    expect(manifestDto.id).toBe('agent-pulse');
+    const manifestDto = await readInstalledModManifest('swarm-mini-tree');
+    expect(manifestDto.id).toBe('swarm-mini-tree');
 
     const hydrated = await hydrateInstalledModsIntoRegistry();
-    expect(hydrated.map((m) => m.id)).toEqual(['agent-pulse']);
-    expect(listInstalledModsInRegistry().map((m) => m.manifest.id)).toEqual(['agent-pulse']);
+    expect(hydrated.map((m) => m.id)).toEqual(['swarm-mini-tree']);
+    expect(listInstalledModsInRegistry().map((m) => m.manifest.id)).toEqual(['swarm-mini-tree']);
 
-    const uninstalled = await uninstallModPack('agent-pulse');
-    expect(uninstalled).toEqual({ id: 'agent-pulse', removed: true });
+    const uninstalled = await uninstallModPack('swarm-mini-tree');
+    expect(uninstalled).toEqual({ id: 'swarm-mini-tree', removed: true });
   });
 
   it('invokes v2 mod state, warnings inventory, and local sideload flat IPC commands', async () => {

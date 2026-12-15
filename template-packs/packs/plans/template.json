@@ -24,7 +24,7 @@
       "bottomBand": "none",
       "workspaceCompanion": "plans-split",
       "frameWorkspace": false,
-      "recommendedMods": ["git-worktree-pulse", "quality-gate-pulse"],
+      "recommendedMods": ["git-timeline", "scripts-runner"],
       "accent": "#e07a5f",
       "surface": "#12100e",
       "ink": "#f5efe6",
@@ -70,7 +70,7 @@
       "companionRatioPct": 30,
       "frameWorkspace": false
     },
-    "recommendedMods": ["git-worktree-pulse", "quality-gate-pulse"],
+    "recommendedMods": ["git-timeline", "scripts-runner"],
     "defaultDockPanels": ["files", "diffs", "tasks"]
   },
   "options": [

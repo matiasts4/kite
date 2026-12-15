@@ -31,6 +31,7 @@ import { CompanionPresenceSvg } from './agent-presence/CompanionPresenceSvg';
 import {
   PixelCharacterV2Sprite,
   isBakedPixelCharacterPreset,
+  useCharacterPowerCast,
 } from './pixelfx/PixelFxCharacterStage';
 import { useCharacterPackRegistryVersion } from '../lib/pack/characterPackRegistry';
 import { toPixelFxSpriteBudgetMode, usePixelFxBudget } from '../lib/pixelfx/pixelFxPrefs';
@@ -123,16 +124,43 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
     maxTiltDeg: variant === 'hero' ? 11 : 9.5,
   });
 
+  const activeCharacter =
+    avatar.kind === 'character' &&
+    avatar.character &&
+    isBakedPixelCharacterPreset(avatar.character.packId)
+      ? avatar.character
+      : null;
+
+  const charBudgetMode =
+    !isInteractive && size < 36 && state === 'idle' && !poked
+      ? 'reduced'
+      : toPixelFxSpriteBudgetMode(pixelFxBudget);
+
+  const {
+    casting: charCasting,
+    castKey: charCastKey,
+    powerEntry: charPowerEntry,
+    castPower: castCharPower,
+  } = useCharacterPowerCast(
+    activeCharacter ? activeCharacter.packId : null,
+    activeCharacter ? activeCharacter.archetype : 'coordinator',
+    charBudgetMode,
+  );
+
   const triggerPoke = useCallback(() => {
     setPoked(true);
+    if (activeCharacter) {
+      castCharPower();
+    }
     if (pokeTimerRef.current !== null) {
       window.clearTimeout(pokeTimerRef.current);
     }
+    const holdMs = activeCharacter && charPowerEntry ? charPowerEntry.durationMs : 680;
     pokeTimerRef.current = window.setTimeout(() => {
       setPoked(false);
       pokeTimerRef.current = null;
-    }, 680);
-  }, []);
+    }, holdMs);
+  }, [activeCharacter, castCharPower, charPowerEntry]);
 
   useEffect(() => {
     setPoked(false);
@@ -191,47 +219,57 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         ? 'var(--status-failed, #f85149)'
         : 'var(--warning, #f59e0b)';
 
-  const activeCharacter =
-    avatar.kind === 'character' &&
-    avatar.character &&
-    isBakedPixelCharacterPreset(avatar.character.packId)
-      ? avatar.character
-      : null;
-
   const visual = activeCharacter ? (
     (() => {
-      const pixelState = resolveCharacterPixelState(state, mood, poked);
+      const pixelState = resolveCharacterPixelState(state, mood, poked && !charCasting);
       const isProwl = activeCharacter.packId === 'prowl';
+      const isCompactCharacter = variant === 'avatar' && size <= 38;
       const spriteW = size;
       const spriteH = isProwl ? Math.max(12, Math.round((size * 48) / 64)) : size;
-      const budgetMode =
-        !isInteractive && size < 36 && state === 'idle' && !poked
-          ? 'reduced'
-          : toPixelFxSpriteBudgetMode(pixelFxBudget);
+      const showPowerPill =
+        charCasting && Boolean(charPowerEntry) && (variant === 'card' || variant === 'hero');
 
       return (
         <span
           aria-hidden={label === undefined}
           aria-label={label}
-          className={`agent-avatar agent-avatar--character${stateClass}${extraClass}`}
+          className={`agent-avatar agent-avatar--character${isCompactCharacter ? ' agent-avatar--character-compact' : ''}${charCasting ? ' agent-avatar--casting' : ''}${stateClass}${extraClass}`}
+          data-casting-power={charCasting ? 'true' : undefined}
           data-character-archetype={activeCharacter.archetype}
           data-character-pack={activeCharacter.packId}
+          data-compact-frame={isCompactCharacter ? 'true' : undefined}
           data-kind="character"
           data-mood={mood}
+          data-power-name={charCasting && charPowerEntry ? charPowerEntry.powerName : undefined}
           data-state={state}
           data-variant={variant}
           role={label === undefined ? 'presentation' : 'img'}
-          style={{ width: size, height: size }}
+          style={
+            {
+              width: size,
+              height: size,
+              ...(charPowerEntry?.powerAccent
+                ? { '--px-power-accent': charPowerEntry.powerAccent }
+                : {}),
+            } as React.CSSProperties
+          }
         >
           <PixelCharacterV2Sprite
             archetype={activeCharacter.archetype}
-            budgetMode={budgetMode}
+            budgetMode={charBudgetMode}
+            castKey={charCastKey}
+            casting={charCasting}
             height={spriteH}
             preset={activeCharacter.packId}
             size={spriteH}
             state={pixelState}
             width={spriteW}
           />
+          {showPowerPill && charPowerEntry && (
+            <span className="kite-pxpower-pill" data-testid="agent-avatar-power-pill">
+              {charPowerEntry.powerName}
+            </span>
+          )}
           {hasBadge && (
             <span
               aria-hidden="true"
@@ -311,7 +349,12 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       onPointerMove={handleLocalPointerMove}
       role="button"
       tabIndex={0}
-      title={label ?? t('avatarClickToPoke')}
+      title={
+        label ??
+        (activeCharacter && charPowerEntry
+          ? `${charPowerEntry.powerName} — ${t('avatarClickToPoke')}`
+          : t('avatarClickToPoke'))
+      }
     >
       {visual}
     </span>

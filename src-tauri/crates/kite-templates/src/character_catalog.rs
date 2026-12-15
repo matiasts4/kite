@@ -8,8 +8,8 @@ use crate::catalog::{
 };
 use crate::character_schema::{
     is_valid_character_pack_id, validate_character_archetypes, validate_character_dimensions,
-    validate_character_swatches, CharacterArchetypeMeta, CharacterPackCategory,
-    CHARACTER_PACK_SCHEMA_VERSION, MAX_CHARACTER_TAGS,
+    validate_character_swatches, validate_optional_special_timing, CharacterArchetypeMeta,
+    CharacterPackCategory, CHARACTER_PACK_SCHEMA_VERSION, MAX_CHARACTER_TAGS,
 };
 use crate::character_store::{
     characters_dir_at, install_character_pack_bytes_at, list_installed_character_packs_at,
@@ -46,6 +46,10 @@ pub struct CharacterCatalogEntryDto {
     pub frame_height: u32,
     pub frames: u32,
     pub fps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub special_frames: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub special_fps: Option<u32>,
     pub archetypes: BTreeMap<String, CharacterArchetypeMeta>,
     #[serde(default)]
     pub swatches: Vec<String>,
@@ -95,6 +99,10 @@ struct RawCharacterFeedEntry {
     frame_height: u32,
     frames: u32,
     fps: u32,
+    #[serde(default)]
+    special_frames: Option<u32>,
+    #[serde(default)]
+    special_fps: Option<u32>,
     archetypes: BTreeMap<String, CharacterArchetypeMeta>,
     #[serde(default)]
     swatches: Vec<String>,
@@ -135,6 +143,7 @@ fn validate_and_convert_character_feed_entry(
     }
 
     validate_character_dimensions(raw.frame_width, raw.frame_height, raw.frames, raw.fps)?;
+    validate_optional_special_timing(raw.special_frames, raw.special_fps)?;
     validate_character_archetypes(&raw.archetypes)?;
     validate_character_swatches("characterCatalog.entry.swatches", &raw.swatches)?;
 
@@ -187,6 +196,8 @@ fn validate_and_convert_character_feed_entry(
         frame_height: raw.frame_height,
         frames: raw.frames,
         fps: raw.fps,
+        special_frames: raw.special_frames,
+        special_fps: raw.special_fps,
         archetypes: raw.archetypes,
         swatches: raw.swatches,
         download_url,
@@ -249,6 +260,8 @@ fn offline_installed_character_entries(
             frame_height: pack.frame_height,
             frames: pack.frames,
             fps: pack.fps,
+            special_frames: pack.special_frames,
+            special_fps: pack.special_fps,
             archetypes: pack.archetypes.clone(),
             swatches: pack.swatches.clone(),
             download_url: String::new(),

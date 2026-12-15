@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bakePackAuras } from './lib/character-auras.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -46,6 +47,8 @@ const W = 48;
 const H = 48;
 const FRAMES = 8;
 const FPS = 8;
+const SPECIAL_FRAMES = 12;
+const SPECIAL_FPS = 12;
 
 const ARCHETYPES = [
   'coordinator',
@@ -63,30 +66,37 @@ const ARCHETYPE_META = {
   coordinator: {
     label: 'Tuxedo Monarch',
     subtitle: 'Royal Navy & White · Gold Bell',
+    power: { name: 'Cosmic Pounce', accent: '#38bdf8' },
   },
   alpha: {
     label: 'Ginger Tabby',
     subtitle: 'Warm Marmalade · Tiger Stripes',
+    power: { name: 'Solar Zoomies', accent: '#f59e0b' },
   },
   tracker: {
     label: 'Blue Siamese',
     subtitle: 'Cream & Slate Points · Cyan Gaze',
+    power: { name: 'Frost Whisker', accent: '#22d3ee' },
   },
   hunter: {
     label: 'Tortie Prowler',
     subtitle: 'Obsidian & Copper · Violet Eyes',
+    power: { name: 'Void Claw', accent: '#a855f7' },
   },
   sentinel: {
     label: 'Maine Coon',
     subtitle: 'Fluffy Forest Tabby · Ear Lynx Tufts',
+    power: { name: 'Emerald Purr Shield', accent: '#10b981' },
   },
   arctic: {
     label: 'Cloud Persian',
     subtitle: 'Snow-White Fluff · Sky-Blue Eyes',
+    power: { name: 'Snowball Leap', accent: '#60a5fa' },
   },
   watcher: {
     label: 'Midnight Bombay',
     subtitle: 'Velvet Obsidian · Moonlit Gold Eyes',
+    power: { name: 'Moonbeam Wink', accent: '#818cf8' },
   },
 };
 
@@ -1506,6 +1516,127 @@ function renderKittenFrame(arch, state, frameIdx) {
   return composite(frame, new Uint8ClampedArray(W * H * 4), null);
 }
 
+function renderSpecialKittenFrame(arch, frameIdx) {
+  const poseState = frameIdx <= 3 ? 'needs_you' : frameIdx <= 8 ? 'done' : 'working';
+  const grid = createGrid();
+  const pal = buildPaletteMap(arch, poseState);
+  const lights = [];
+
+  renderActiveKitten(grid, arch, poseState, frameIdx % FRAMES, lights, pal);
+
+  const frame = createFrame(W, H);
+  clearFrame(frame);
+  const p = painterFor(frame);
+
+  const burst = frameIdx >= 4 && frameIdx <= 9 ? (frameIdx - 4) / 5 : 0;
+  const fade = frameIdx >= 9 ? 1 - (frameIdx - 9) / 3 : 1;
+
+  // Back-layer cosmic/shield rings
+  if (arch === 'coordinator' && frameIdx >= 3 && frameIdx <= 10) {
+    const r = 6 + (frameIdx - 3) * 1.9;
+    const a = Math.max(0.15, (1 - (frameIdx - 3) / 8) * 0.85);
+    for (let i = 0; i < 12; i += 1) {
+      const ang = (i / 12) * Math.PI * 2 + frameIdx * 0.35;
+      const x = Math.round(24 + Math.cos(ang) * r);
+      const y = Math.round(24 + Math.sin(ang) * r);
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.dot(x, y, i % 3 === 0 ? hex('#fde047') : hex('#38bdf8'), a);
+      }
+    }
+    p.glow(24, 24, r + 2, hex('#38bdf8'), 0.24 * a);
+  } else if (arch === 'sentinel' && frameIdx >= 3 && frameIdx <= 10) {
+    const r = 7 + (frameIdx - 3) * 1.6;
+    const a = Math.max(0.15, (1 - (frameIdx - 3) / 8) * 0.85);
+    for (let i = 0; i < 6; i += 1) {
+      const a0 = (i / 6) * Math.PI * 2 + Math.PI / 6;
+      const a1 = ((i + 1) / 6) * Math.PI * 2 + Math.PI / 6;
+      p.line(
+        Math.max(3, Math.min(44, Math.round(24 + Math.cos(a0) * r))),
+        Math.max(3, Math.min(44, Math.round(26 + Math.sin(a0) * r))),
+        Math.max(3, Math.min(44, Math.round(24 + Math.cos(a1) * r))),
+        Math.max(3, Math.min(44, Math.round(26 + Math.sin(a1) * r))),
+        hex('#10b981'),
+        a,
+      );
+    }
+    p.glow(24, 26, r + 2, hex('#10b981'), 0.24 * a);
+  }
+
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const ch = grid[y][x];
+      if (!ch) continue;
+      const col = pal[ch];
+      if (col !== undefined) p.px(x, y, col);
+    }
+  }
+
+  for (const [lx, ly, lr, lcol, lk] of lights) {
+    p.glow(lx, ly, lr, lcol, Math.min(0.32, lk * 1.15));
+  }
+
+  // Foreground bespoke power VFX
+  if (arch === 'coordinator' && frameIdx >= 4 && frameIdx <= 9) {
+    p.px(16 + Math.round(burst * 14), 14, hex('#ffffff'));
+    p.px(32 - Math.round(burst * 12), 18, hex('#fde047'));
+    p.glow(24, 22, 7, hex('#38bdf8'), 0.26 * (1 - burst * 0.5));
+  } else if (arch === 'alpha' && frameIdx >= 2 && frameIdx <= 10) {
+    for (let s = 0; s < 3; s += 1) {
+      const sy = 22 + s * 6;
+      const sx0 = Math.max(3, 14 - (frameIdx % 3) * 3);
+      p.line(sx0, sy, Math.min(44, sx0 + 9), sy, s === 1 ? hex('#fde68a') : hex('#f59e0b'), 0.8 * fade);
+    }
+    p.glow(24, 28, 7, hex('#f59e0b'), 0.24 * fade);
+  } else if (arch === 'tracker' && frameIdx >= 3 && frameIdx <= 10) {
+    const k = (frameIdx - 3) / 7;
+    const r = 6 + k * 9;
+    for (let i = 0; i < 8; i += 1) {
+      const ang = (i / 8) * Math.PI * 2 + k * 1.6;
+      const x = Math.round(24 + Math.cos(ang) * r);
+      const y = Math.round(24 + Math.sin(ang) * r);
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#22d3ee'));
+      }
+    }
+    p.glow(24, 24, r + 2, hex('#22d3ee'), 0.25 * (1 - k * 0.5));
+  } else if (arch === 'hunter' && frameIdx >= 4 && frameIdx <= 9) {
+    const k = (frameIdx - 4) / 5;
+    const sx = 24 + Math.round(k * 7);
+    const sy = 20 + Math.round(k * 7);
+    p.line(Math.max(4, sx - 5), Math.max(4, sy - 5), Math.min(44, sx + 5), Math.min(44, sy + 5), hex('#e879f9'), 0.9 * (1 - k * 0.4));
+    p.line(Math.max(4, sx - 4), Math.min(44, sy + 4), Math.min(44, sx + 5), Math.max(4, sy - 4), hex('#a855f7'), 0.9 * (1 - k * 0.4));
+    p.px(Math.min(44, sx), Math.min(44, sy), hex('#ffffff'));
+    p.glow(sx, sy, 6, hex('#a855f7'), 0.3 * (1 - k * 0.5));
+  } else if (arch === 'sentinel' && frameIdx >= 4 && frameIdx <= 9) {
+    p.disc(24, 28, 2.8, hex('#6ee7b7'), 0.38 * (1 - burst * 0.6));
+    p.px(24, 28, hex('#ffffff'));
+  } else if (arch === 'arctic' && frameIdx >= 3 && frameIdx <= 10) {
+    const k = (frameIdx - 3) / 7;
+    for (let i = 0; i < 6; i += 1) {
+      const ang = (i / 6) * Math.PI * 2 + k * 2.0;
+      const x = Math.round(24 + Math.cos(ang) * (7 + k * 8));
+      const y = Math.round(25 + Math.sin(ang) * (7 + k * 8));
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.px(x, y, i % 2 === 0 ? hex('#ffffff') : hex('#60a5fa'));
+      }
+    }
+    p.glow(24, 25, 8, hex('#60a5fa'), 0.25 * (1 - k * 0.5));
+  } else if (arch === 'watcher' && frameIdx >= 3 && frameIdx <= 10) {
+    const k = (frameIdx - 3) / 7;
+    for (let i = 0; i < 6; i += 1) {
+      const ang = -0.9 + i * 0.35 + k * 0.4;
+      const x = Math.round(24 + Math.cos(ang) * (9 + k * 6));
+      const y = Math.round(18 + Math.sin(ang) * (7 + k * 5));
+      if (x >= 3 && x <= 44 && y >= 3 && y <= 44) {
+        p.px(x, y, i === 2 ? hex('#fde047') : hex('#818cf8'));
+      }
+    }
+    p.glow(24, 18, 8, hex('#818cf8'), 0.25 * (1 - k * 0.5));
+  }
+
+  return composite(frame, new Uint8ClampedArray(W * H * 4), null);
+}
+
 /* ============================================================================
    STRIP PACKER & SHOWCASE BANNER / QA SHEET GENERATORS
    ============================================================================ */
@@ -1747,16 +1878,28 @@ for (const arch of ARCHETYPES) {
     totalBytes += png.length;
     spritesManifest[arch][state] = `sprites/${filename}`;
   }
+
+  const spFrames = [];
+  for (let f = 0; f < SPECIAL_FRAMES; f += 1) {
+    spFrames.push(renderSpecialKittenFrame(arch, f));
+  }
+  const spPng = packHorizontalStrip(spFrames, W, H);
+  const spFilename = `${arch}-special.png`;
+  fs.writeFileSync(path.join(SPRITES_DIR, spFilename), spPng);
+  totalBytes += spPng.length;
+  spritesManifest[arch].special = `sprites/${spFilename}`;
 }
 
 const previewBannerPng = buildMarketplacePreviewBanner(renderedMap);
 fs.writeFileSync(PACK_PREVIEW_OUT, previewBannerPng);
 
+const auraResult = bakePackAuras('kittens', PACK_DIR);
+
 const characterPackManifest = {
   schemaVersion: 1,
   id: 'kittens',
   name: 'Kittens',
-  version: '2.0.0',
+  version: '1.2.0',
   description:
     'Seven expressive 48x48 pixel-art cat breeds with glossy eyes, animated tails, Halloween arched-back alerts, and cozy curled-loaf naps.',
   author: 'Kite Studio',
@@ -1767,8 +1910,15 @@ const characterPackManifest = {
   frameHeight: H,
   frames: FRAMES,
   fps: FPS,
+  specialFrames: SPECIAL_FRAMES,
+  specialFps: SPECIAL_FPS,
+  auraWidth: auraResult.auraWidth,
+  auraHeight: auraResult.auraHeight,
+  auraFrames: auraResult.auraFrames,
+  auraFps: auraResult.auraFps,
   archetypes: ARCHETYPE_META,
   sprites: spritesManifest,
+  auras: auraResult.auras,
   preview: {
     previewImage: 'preview.png',
     swatches: ['#3b82f6', '#f97316', '#a855f7', '#10b981'],
@@ -1782,7 +1932,7 @@ fs.writeFileSync(PREVIEW_LIGHT, buildPreviewSheet(renderedMap, [238, 242, 247]))
 fs.writeFileSync(PREVIEW_SIZES, buildScalePreview(renderedMap));
 
 console.log(
-  `Baked ${ARCHETYPES.length * STATES.length} Kittens V4 Marketplace strips (${W}x${H} @ ${FRAMES}f/${FPS}fps): ${(totalBytes / 1024).toFixed(1)} KB total.`,
+  `Baked ${ARCHETYPES.length * STATES.length} Kittens V4 strips + ${auraResult.fileCount} aura strips: ${(totalBytes / 1024).toFixed(1)} KB sprites + ${(auraResult.totalBytes / 1024).toFixed(1)} KB auras.`,
 );
 console.log(`Manifest -> ${PACK_MANIFEST_OUT}`);
 console.log(`Banner   -> ${PACK_PREVIEW_OUT} (${(previewBannerPng.length / 1024).toFixed(1)} KB)`);

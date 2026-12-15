@@ -178,22 +178,29 @@ describe('RegionModHost, WorkspaceStatusBar, and SidebarModStrip (S4)', () => {
 
   it('reacts to enabling, moving regions, and disabling mods live', () => {
     const onAction = vi.fn();
+    registerInstalledMod({
+      ...SIDEBAR_CUSTOM_MOD,
+      id: 'status-pulse',
+      allowedRegions: ['right-dock', 'status-bar'],
+      allowedSlots: ['right-dock', 'status-bar'],
+      defaultRegion: 'right-dock',
+    });
     render(<RegionModHost region="status-bar" data={TEST_DATA} onAction={onAction} />);
     expect(screen.queryByTestId('region-mod-host-status-bar')).toBeNull();
 
     act(() => {
-      enableMod('quotas', 'status-bar');
+      enableMod('status-pulse', 'status-bar');
     });
     expect(screen.getByTestId('region-mod-host-status-bar')).toBeTruthy();
-    expect(screen.getByTestId('declarative-mod-quotas')).toBeTruthy();
+    expect(screen.getByTestId('declarative-mod-status-pulse')).toBeTruthy();
 
     act(() => {
-      setModRegion('quotas', 'right-dock');
+      setModRegion('status-pulse', 'right-dock');
     });
     expect(screen.queryByTestId('region-mod-host-status-bar')).toBeNull();
 
     act(() => {
-      disableMod('quotas');
+      disableMod('status-pulse');
     });
     expect(screen.queryByTestId('region-mod-host-status-bar')).toBeNull();
   });
@@ -231,10 +238,17 @@ describe('RegionModHost, WorkspaceStatusBar, and SidebarModStrip (S4)', () => {
     expect(onAction).toHaveBeenCalledWith('settings.open:customizations');
 
     act(() => {
-      enableMod('quotas', 'status-bar');
+      registerInstalledMod({
+        ...SIDEBAR_CUSTOM_MOD,
+        id: 'status-pulse',
+        allowedRegions: ['right-dock', 'status-bar'],
+        allowedSlots: ['right-dock', 'status-bar'],
+        defaultRegion: 'right-dock',
+      });
+      enableMod('status-pulse', 'status-bar');
     });
     expect(screen.queryByTestId('status-bar-baseline-telemetry')).toBeNull();
-    expect(screen.getByTestId('declarative-mod-quotas')).toBeTruthy();
+    expect(screen.getByTestId('declarative-mod-status-pulse')).toBeTruthy();
   });
 
   it('renders collapsible SidebarModStrip when sidebar mod is enabled', () => {

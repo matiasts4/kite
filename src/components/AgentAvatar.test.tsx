@@ -322,13 +322,16 @@ describe('AgentAvatar (Reactive Living Companion)', () => {
     );
     expect(container.querySelector('[data-avatar-badge="true"]')).toBeInTheDocument();
 
-    // Poke triggers celebratory 'done' sprite state
+    // Clicking triggers signature Click-to-Cast 'special' power instead of generic 'done'
     const wrap = container.querySelector('[data-interactive="true"]') as HTMLElement;
     fireEvent.click(wrap);
     expect(wrap).toHaveAttribute('data-poked', 'true');
-    expect(container.querySelector('[data-testid="pixelfx-char-v2-alpha"]')).toHaveAttribute(
-      'data-char-state',
-      'done'
+    const castingSprite = container.querySelector('[data-testid="pixelfx-char-v2-alpha"]');
+    expect(castingSprite).toHaveAttribute('data-char-state', 'special');
+    expect(castingSprite).toHaveAttribute('data-casting-power', 'true');
+    expect(castingSprite).toHaveAttribute('data-power-name', 'Lunar Surge');
+    expect(container.querySelector('[data-testid="agent-avatar-power-pill"]')).toHaveTextContent(
+      'Lunar Surge'
     );
 
     // 2. Installed Marketplace character pack (Anime Legends -> Goku)
@@ -374,5 +377,41 @@ describe('AgentAvatar (Reactive Living Companion)', () => {
     );
     expect(container.querySelector('.agent-avatar--character')).toBeNull();
     expect(container.querySelector('svg.agent-avatar')).toHaveAttribute('data-kind', 'companion');
+  });
+
+  it('applies compact optical framing attributes only for compact avatar-variant characters (size <= 38)', () => {
+    const characterChoice: AvatarChoice = {
+      form: 'squircle',
+      swatch: 0,
+      eyes: 'oval',
+      kind: 'character',
+      character: { packId: 'pack', archetype: 'alpha' },
+    };
+
+    const { container, rerender } = render(
+      <AgentAvatar id="agent-compact" choice={characterChoice} size={34} variant="avatar" />
+    );
+    const compactEl = container.querySelector('.agent-avatar--character');
+    expect(compactEl).toBeInTheDocument();
+    expect(compactEl).toHaveClass('agent-avatar--character-compact');
+    expect(compactEl).toHaveAttribute('data-compact-frame', 'true');
+
+    // Hero variant must not receive compact framing even at small sizes
+    rerender(
+      <AgentAvatar id="agent-compact" choice={characterChoice} size={34} variant="hero" />
+    );
+    const heroEl = container.querySelector('.agent-avatar--character');
+    expect(heroEl).toBeInTheDocument();
+    expect(heroEl).not.toHaveClass('agent-avatar--character-compact');
+    expect(heroEl).not.toHaveAttribute('data-compact-frame');
+
+    // Larger avatar-variant sizes (> 38) must not receive compact framing
+    rerender(
+      <AgentAvatar id="agent-compact" choice={characterChoice} size={48} variant="avatar" />
+    );
+    const largeEl = container.querySelector('.agent-avatar--character');
+    expect(largeEl).toBeInTheDocument();
+    expect(largeEl).not.toHaveClass('agent-avatar--character-compact');
+    expect(largeEl).not.toHaveAttribute('data-compact-frame');
   });
 });

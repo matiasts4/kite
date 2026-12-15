@@ -152,7 +152,7 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
   }
 
   return (
-    <PanelShell className="hum-panel" data-testid="agent-trail-dock">
+    <PanelShell className="hum-panel hum-panel--trail" data-testid="agent-trail-dock">
       <PanelHeader
         icon={<Activity size={15} />}
         subtitle={t('agentTrailSubtitle', { running: runningCount, files: touchedFiles.length })}

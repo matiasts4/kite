@@ -484,10 +484,10 @@ describe('TemplateMarketplaceSection (Unified Layouts & Mods Gallery)', () => {
     expect(quotasCard.querySelector('[data-action="remove"]')).toBeNull();
     expect(skillsCard).toHaveTextContent(/Oficial/i);
 
-    // Switch quotas region to Barra de estado (P0: changing region keeps disabled mod disabled)
-    await user.click(within(quotasCard).getByRole('button', { name: 'Barra de estado' }));
+    // Switch quotas region to Dock lateral de mods (P0: changing region keeps disabled mod disabled)
+    await user.click(within(quotasCard).getByRole('button', { name: 'Dock lateral de mods' }));
     expect(isModEnabled('quotas')).toBe(false);
-    expect(within(quotasCard).getByRole('button', { name: 'Barra de estado' })).toHaveAttribute(
+    expect(within(quotasCard).getByRole('button', { name: 'Dock lateral de mods' })).toHaveAttribute(
       'aria-pressed',
       'true'
     );

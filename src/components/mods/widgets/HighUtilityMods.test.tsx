@@ -6,7 +6,6 @@ import { MOD_INTENT_EVENT, dispatchModIntent, type ModIntentEventDetail } from '
 import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
 import { validateModManifest } from '../../../lib/mods/modSchema';
 import type { KiteModManifest, ModRuntimeDataContext } from '../../../lib/mods/modTypes';
-import { DeclarativeModRenderer } from '../DeclarativeModRenderer';
 import { registerBuiltInModRenderers } from '../registerBuiltInModRenderers';
 import { ApprovalsTriageMod } from './ApprovalsTriageMod';
 import { LocalPortsWatcherMod } from './LocalPortsWatcherMod';
@@ -30,8 +29,8 @@ async function loadNodeModules(): Promise<{ fs: NodeFsSubset; os: NodeOsSubset; 
 }
 
 const NEW_V2_MOD_IDS = [
-  'approvals-triage', 'git-worktree-pulse', 'swarm-mini-tree',
-  'quality-gate-pulse', 'context-cost-meter', 'local-ports-watcher',
+  'approvals-triage', 'swarm-mini-tree', 'local-ports-watcher',
+  'git-timeline', 'scripts-runner', 'prompt-deck',
 ] as const;
 
 const BASE_DATA: ModRuntimeDataContext = {
@@ -91,7 +90,7 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     expect(approvals.allowedSlots).toEqual(['sidebar.top-bar', 'status-bar', 'right-dock', 'bottom-drawer']);
     expect(approvals.defaultSlots).toEqual(['sidebar.top-bar', 'status-bar']);
     expect(approvals.configSchema?.map((f) => f.key)).toEqual(['showShowQuestions', 'autoJumpOnResolve']);
-    expect((await loadValidatedManifest('git-worktree-pulse')).configSchema?.map((f) => f.key)).toEqual(['maxFiles']);
+    expect((await loadValidatedManifest('git-timeline')).configSchema?.map((f) => f.key)).toEqual(['commitLimit', 'showWorktrees']);
     expect(hasModRenderer('approvals-triage')).toBe(true);
     expect(hasModRenderer('swarm-mini-tree')).toBe(true);
     expect(hasModRenderer('local-ports-watcher')).toBe(true);
@@ -362,85 +361,14 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     expect(screen.getByText('Approvals Triage')).toBeInTheDocument();
   });
 
-  it('renders declarative v2 mods (git-worktree-pulse, quality-gate-pulse, context-cost-meter) with live slices and intents', async () => {
-    const [gitManifest, gateManifest, costManifest] = await Promise.all([
-      loadValidatedManifest('git-worktree-pulse'),
-      loadValidatedManifest('quality-gate-pulse'),
-      loadValidatedManifest('context-cost-meter'),
+  it('validates remaining curated declarative mod manifests (git-timeline, scripts-runner, prompt-deck)', async () => {
+    const [gitManifest, scriptsManifest, promptManifest] = await Promise.all([
+      loadValidatedManifest('git-timeline'),
+      loadValidatedManifest('scripts-runner'),
+      loadValidatedManifest('prompt-deck'),
     ]);
-    act(() => {
-      batchPublishModHostSlices({
-        git: {
-          workspaceId: 'ws-1',
-          workspaceName: 'kite',
-          branch: 'feat/v2',
-          ahead: 2,
-          behind: 0,
-          changedCount: 2,
-          modifiedFiles: [
-            { path: 'src/App.tsx', status: 'modified', insertions: 14, deletions: 3 },
-          ],
-          worktrees: [{ path: '/repo', branch: 'feat/v2', isMain: true }],
-        },
-        tasks: {
-          pendingCount: 2,
-          inProgressCount: 1,
-          completedCount: 5,
-          totalCount: 8,
-          items: [],
-        },
-        quotas: {
-          lowestRemainingPct: 12,
-          summaryPct: 12,
-          statusTone: 'danger',
-          activeLabel: 'Claude 12%',
-          providers: [{ provider: 'claude', label: 'Claude', remainingPct: 12, tone: 'danger' }],
-          updatedAtMs: Date.now(),
-        },
-        threads: [
-          { id: 't1', title: 'Main', status: 'running', isActive: true, contextPct: 88 },
-          { id: 't2', title: 'Worker', status: 'idle', contextPct: 45 },
-        ],
-      });
-    });
-
-    const onAction = vi.fn();
-    const { rerender } = render(
-      <DeclarativeModRenderer
-        manifest={gitManifest}
-        region="sidebar"
-        slot="sidebar.mod-dock"
-        onAction={onAction}
-      />
-    );
-    expect(screen.getByText('feat/v2')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('mod-list-item-git-top-files-0'));
-    expect(capturedIntents.some((e) => e.intent.type === 'panel.open' && e.intent.panelId === 'diffs')).toBe(true);
-
-    rerender(
-      <DeclarativeModRenderer
-        manifest={gateManifest}
-        region="sidebar"
-        slot="sidebar.mod-dock"
-        onAction={onAction}
-      />
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Reejecutar gate' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Enviar fallo al thread' }));
-    expect(capturedIntents.some((e) => e.intent.type === 'command.run' && e.intent.commandId === 'verify.gate')).toBe(true);
-    expect(capturedIntents.some((e) => e.intent.type === 'prompt.insert')).toBe(true);
-
-    rerender(
-      <DeclarativeModRenderer
-        manifest={costManifest}
-        region="sidebar"
-        slot="sidebar.mod-dock"
-        onAction={onAction}
-      />
-    );
-    expect(screen.getByRole('progressbar')).toBeTruthy();
-    expect(screen.getByRole('img', { name: 'Tendencia de contexto' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '/compact' }));
-    expect(capturedIntents.some((e) => e.intent.type === 'prompt.insert' && e.intent.text === '/compact')).toBe(true);
+    expect(gitManifest.allowedRegions).toContain('status-bar');
+    expect(scriptsManifest.allowedRegions).toContain('status-bar');
+    expect(promptManifest.allowedSlots).toContain('composer.toolbar');
   });
 });

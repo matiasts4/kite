@@ -697,6 +697,7 @@
 }
 
 .mkt-char-stage {
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
@@ -711,7 +712,54 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.mkt-char-actor-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms ease, background 140ms ease;
+}
+
+.mkt-char-actor-btn:hover {
+  transform: translateY(-2px) scale(1.08);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.mkt-char-actor-btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.mkt-char-actor-btn--casting {
+  transform: translateY(-2px) scale(1.1);
+  border-color: color-mix(in srgb, var(--px-power-accent, var(--accent)) 56%, transparent);
+  background: color-mix(in srgb, var(--px-power-accent, var(--accent)) 14%, transparent);
+}
+
+.mkt-char-power-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  padding: 2px 10px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid color-mix(in srgb, var(--px-power-accent, var(--accent)) 56%, transparent);
+  background: color-mix(in srgb, var(--pane, var(--background)) 90%, var(--px-power-accent, var(--accent)) 10%);
+  color: var(--text-primary);
+  font-size: var(--text-micro, 10.5px);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  z-index: 4;
+  white-space: nowrap;
 }
 
 .mkt-char-stage--placeholder {

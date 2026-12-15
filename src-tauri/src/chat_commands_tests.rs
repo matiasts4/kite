@@ -1150,15 +1150,21 @@ fn get_agent_voice_context_at_builds_bounded_agent_summary() {
     )
     .expect("create done item");
 
-    // 4 pending suggestions + 1 dismissed -> capped at 3 pending suggestions.
-    for idx in 1..=4 {
+    // 4 distinct pending suggestions + 1 dismissed -> capped at 3 pending suggestions.
+    let suggestion_fixtures = [
+        ("Audit token rotation schedule", "Observed stale auth refresh", "Inspect auth refresh"),
+        ("Optimize sqlite journal checkpoint", "Observed WAL growth", "Inspect WAL checkpoint"),
+        ("Consolidate sidebar badge counters", "Observed badge drift", "Inspect sidebar badges"),
+        ("Stabilize voice reconnect backoff", "Observed socket retries", "Inspect reconnect loop"),
+    ];
+    for (title, why, ask) in suggestion_fixtures {
         crate::agent_suggestions::create_agent_suggestion_at(
             &root,
             &json!({
                 "agentId": agent_id,
-                "title": format!("Proactive idea {idx}"),
-                "why": format!("Observed hotspot {idx}"),
-                "ask": format!("Inspect hotspot {idx}")
+                "title": title,
+                "why": why,
+                "ask": ask
             }),
         )
         .expect("create suggestion");

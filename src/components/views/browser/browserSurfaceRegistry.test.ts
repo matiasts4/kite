@@ -309,6 +309,20 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       invalidateBrowserChromeRectCache();
       const clampedHiddenSidebar = clampToSafeWindowBounds({ x: 0, y: 140, width: 1366, height: 700 });
       expect(clampedHiddenSidebar).toEqual(expect.objectContaining({ x: 0, width: 1366 }));
+
+      // Right-docked sidebar (left >= viewport/2) must never clip safeLeft on the left side.
+      sidebarVisibility = 'visible';
+      fakeSidebar.getBoundingClientRect = () => ({
+        left: 1114,
+        top: 40,
+        right: 1366,
+        bottom: 840,
+        width: 252,
+        height: 800,
+      });
+      invalidateBrowserChromeRectCache();
+      const clampedRightSidebar = clampToSafeWindowBounds({ x: 200, y: 140, width: 900, height: 700 });
+      expect(clampedRightSidebar).toEqual(expect.objectContaining({ x: 200, width: 900 }));
     } finally {
       invalidateBrowserChromeRectCache();
       if (prevWindow === undefined) {
@@ -321,6 +335,182 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       } else {
         (globalThis as { document?: unknown }).document = prevDocument;
       }
+    }
+  });
+
+  it('defers outward expansion by 2 paint-commit frames, streams continuously on drag, shrinks immediately, and clamps reversals', async () => {
+    const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
+    const { boundsExpandOutward, intersectBoundsInward, measureBrowserAnchor, DEFAULT_BROWSER_VIEWPORT } =
+      await import('./browserGeometry');
+
+    expect(
+      boundsExpandOutward(
+        { x: 800, y: 100, width: 566, height: 700 },
+        { x: 750, y: 100, width: 616, height: 700 }
+      )
+    ).toBe(true);
+    expect(
+      boundsExpandOutward(
+        { x: 750, y: 100, width: 616, height: 700 },
+        { x: 800, y: 100, width: 566, height: 700 }
+      )
+    ).toBe(false);
+    expect(
+      intersectBoundsInward(
+        { x: 800, y: 100, width: 566, height: 700 },
+        { x: 750, y: 120, width: 616, height: 680 }
+      )
+    ).toEqual({ x: 800, y: 120, width: 566, height: 680, zoom: undefined });
+
+    // Fractional anchor edges round inward so native HWND never bleeds past a 1px CSS border.
+    const fractionalAnchor = {
+      getBoundingClientRect: () => ({
+        left: 800.3333,
+        top: 100.3333,
+        width: 565.3334,
+        height: 699.3334,
+      }),
+    } as unknown as Element;
+    expect(measureBrowserAnchor(fractionalAnchor, DEFAULT_BROWSER_VIEWPORT)).toEqual({
+      x: 800.4,
+      y: 100.4,
+      width: 565.2,
+      height: 699.2,
+      zoom: undefined,
+    });
+
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancelRaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    const flushNextFrame = () => {
+      const batch = [...rafCallbacks.entries()];
+      rafCallbacks.clear();
+      for (const [, cb] of batch) {
+        cb(16.7);
+      }
+    };
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafCallbacks.delete(id);
+    }) as typeof cancelAnimationFrame;
+
+    try {
+      const initialView = makeSurface({ surfaceId: 'surf-paint-gate', descriptorId: 'desc-pg', revision: 1 });
+      let currentBounds = { x: 800, y: 100, width: 566, height: 700 };
+      const present = vi.fn(async () => ({ ...initialView, revision: 2 }));
+      const resizeBounds = vi.fn(async () => ({ ok: true }));
+
+      const session = new BrowserSurfaceSession(
+        { workspaceId: 'ws-1', paneId: 'pane-1', descriptorId: 'desc-pg', ownerThreadId: null },
+        {
+          create: vi.fn(async () => initialView),
+          navigate: vi.fn(async () => initialView),
+          control: vi.fn(async () => initialView),
+          read: vi.fn(async () => initialView),
+          present,
+          resizeBounds,
+          close: vi.fn(async () => ({ closed: true })),
+        },
+        () => ({ ...currentBounds }),
+        () => true
+      );
+
+      const el = {} as Element;
+      session.setAnchor(el, true);
+      await session.attachSurface(initialView);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(present).toHaveBeenCalledTimes(1);
+
+      session.setLiveDragging(true);
+
+      // 1. Expanding left must NOT jump native HWND ahead of parent paint (0 sync calls, 0 after rAF 1, pushed on rAF 2).
+      currentBounds = { x: 760, y: 100, width: 606, height: 700 };
+      session.refreshPresentation();
+      // Same-frame ResizeObserver duplicate coalesces without accelerating or duplicating.
+      session.refreshPresentation();
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      // Frame 1: parent paints x=760; user keeps dragging to x=720 in the same drag stream.
+      flushNextFrame();
+      expect(resizeBounds).not.toHaveBeenCalled();
+      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
+      session.refreshPresentation();
+
+      // Frame 2: x=760 is now presented by DWM -> pushes x=760 while x=720 advances in pipeline.
+      flushNextFrame();
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 760, width: 606 }) })
+      );
+
+      // Frame 3: x=720 matures and flushes smoothly without ever freezing during continuous drag.
+      flushNextFrame();
+      expect(resizeBounds).toHaveBeenCalledTimes(2);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 720, width: 646 }) })
+      );
+
+      // 2. Shrinking right applies synchronously (0-frame lag).
+      resizeBounds.mockClear();
+      currentBounds = { x: 790, y: 100, width: 576, height: 700 };
+      session.refreshPresentation();
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 790, width: 576 }) })
+      );
+
+      // 3. Reversing direction mid-expand clamps/cancels stale wider bounds so they never overshoot.
+      resizeBounds.mockClear();
+      currentBounds = { x: 700, y: 100, width: 666, height: 700 };
+      session.refreshPresentation();
+      flushNextFrame(); // 1 frame elapsed, x=700 still queued
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      // User reverses and shrinks back past x=790 to x=820.
+      currentBounds = { x: 820, y: 100, width: 546, height: 700 };
+      session.refreshPresentation();
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 820, width: 546 }) })
+      );
+      flushNextFrame();
+      flushNextFrame();
+      // Stale x=700 must never fire after reversal.
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
+
+      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand.
+      resizeBounds.mockClear();
+      currentBounds = { x: 760, y: 120, width: 606, height: 680 };
+      session.refreshPresentation();
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 820, y: 120, width: 546, height: 680 }) })
+      );
+      flushNextFrame();
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
+      flushNextFrame();
+      expect(resizeBounds).toHaveBeenCalledTimes(2);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 760, y: 120, width: 606, height: 680 }) })
+      );
+
+      // 5. Occluding mid-expand cancels pending rAF cleanly.
+      resizeBounds.mockClear();
+      currentBounds = { x: 700, y: 120, width: 666, height: 680 };
+      session.refreshPresentation();
+      await session.setOccluded(true);
+      flushNextFrame();
+      flushNextFrame();
+      expect(resizeBounds).not.toHaveBeenCalled();
+    } finally {
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancelRaf;
     }
   });
 });

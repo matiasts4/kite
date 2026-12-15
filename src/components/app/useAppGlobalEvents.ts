@@ -648,9 +648,17 @@ export function useAppGlobalEvents({
     const handleThreadsChanged = () => {
       void loadThreads();
     };
+    const handleWorkspacesChanged = () => {
+      void loadBootstrap();
+      void loadThreads();
+    };
     window.addEventListener('kite:threads-changed', handleThreadsChanged);
-    return () => window.removeEventListener('kite:threads-changed', handleThreadsChanged);
-  }, [loadThreads]);
+    window.addEventListener('kite:workspaces-changed', handleWorkspacesChanged);
+    return () => {
+      window.removeEventListener('kite:threads-changed', handleThreadsChanged);
+      window.removeEventListener('kite:workspaces-changed', handleWorkspacesChanged);
+    };
+  }, [loadBootstrap, loadThreads]);
 
   const confirmationToastsRef = useRef<Map<string, string>>(new Map());
   const loadThreadsRef = useRef(loadThreads);
@@ -1183,6 +1191,12 @@ export function useAppGlobalEvents({
           }
         );
         register(stopThreadCreated);
+
+        const stopThreadUpdated = await listen<unknown>('chat:thread-updated', () => {
+          void loadThreadsRef.current();
+          window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+        });
+        register(stopThreadUpdated);
 
         const stopAnnounce = await listen<AgentAnnouncePayload>(
           'kite:agent-announce',

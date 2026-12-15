@@ -25,8 +25,59 @@ const MIN_DEVICE_ZOOM = 0.25;
 /** Height of the chrome band (TitleBar); native bounds never start above it. */
 const TITLEBAR_MIN_TOP = 40;
 
+const BOUNDS_EDGE_EPSILON = 0.05;
+const TENTH_EPSILON = 1e-6;
+
 function roundToTenth(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+function ceilToTenth(value: number): number {
+  return Math.ceil(value * 10 - TENTH_EPSILON) / 10;
+}
+
+function floorToTenth(value: number): number {
+  return Math.floor(value * 10 + TENTH_EPSILON) / 10;
+}
+
+/** Returns true when any edge of `next` extends outward beyond `prev`. */
+export function boundsExpandOutward(prev: BrowserBounds, next: BrowserBounds): boolean {
+  const prevRight = prev.x + prev.width;
+  const prevBottom = prev.y + prev.height;
+  const nextRight = next.x + next.width;
+  const nextBottom = next.y + next.height;
+  return (
+    next.x < prev.x - BOUNDS_EDGE_EPSILON ||
+    next.y < prev.y - BOUNDS_EDGE_EPSILON ||
+    nextRight > prevRight + BOUNDS_EDGE_EPSILON ||
+    nextBottom > prevBottom + BOUNDS_EDGE_EPSILON
+  );
+}
+
+/**
+ * Computes the inward intersection of `prev` and `next` (preserving `next.zoom`),
+ * or null if the rectangles no longer overlap. Applying this immediately while deferring
+ * outward expansion lets shrinking edges retreat at 0-frame lag without letting expanding
+ * edges protrude past an unpainted parent WebView2 divider line.
+ */
+export function intersectBoundsInward(
+  prev: BrowserBounds,
+  next: BrowserBounds
+): BrowserBounds | null {
+  const left = Math.max(prev.x, next.x);
+  const top = Math.max(prev.y, next.y);
+  const right = Math.min(prev.x + prev.width, next.x + next.width);
+  const bottom = Math.min(prev.y + prev.height, next.y + next.height);
+  const width = roundToTenth(right - left);
+  const height = roundToTenth(bottom - top);
+  if (width < 1 || height < 1) return null;
+  return {
+    x: roundToTenth(left),
+    y: roundToTenth(top),
+    width,
+    height,
+    zoom: next.zoom,
+  };
 }
 
 export function getDeviceDimensions(viewport: BrowserViewport): { width: number; height: number } | null {
@@ -111,10 +162,12 @@ function readSafeChromeInsets(): { safeTop: number; safeLeft: number } {
       style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
   }
   const sidebarRect = sidebarVisible && sidebar ? sidebar.getBoundingClientRect() : null;
-  const safeLeft =
-    sidebarRect !== null && sidebarRect.width > 0 && sidebarRect.right > 0
-      ? Math.ceil(sidebarRect.right)
-      : 0;
+  const sidebarIsLeftDocked =
+    sidebarRect !== null &&
+    sidebarRect.width > 0 &&
+    sidebarRect.right > 0 &&
+    sidebarRect.left < window.innerWidth / 2;
+  const safeLeft = sidebarIsLeftDocked ? Math.ceil(sidebarRect.right) : 0;
 
   const insets = { safeTop, safeLeft };
   if (dragChromeCacheActive) {
@@ -162,11 +215,18 @@ export function clampToSafeWindowBounds(bounds: BrowserBounds): BrowserBounds | 
 export function measureBrowserAnchor(element: Element, viewport: BrowserViewport): BrowserBounds | null {
   const rect = element.getBoundingClientRect();
   if (rect.width < 1 || rect.height < 1) return null;
+  const left = Math.max(0, ceilToTenth(rect.left));
+  const top = Math.max(0, ceilToTenth(rect.top));
+  const right = floorToTenth(rect.left + rect.width);
+  const bottom = floorToTenth(rect.top + rect.height);
+  const width = roundToTenth(right - left);
+  const height = roundToTenth(bottom - top);
+  if (width < 1 || height < 1) return null;
   const container: BrowserBounds = {
-    x: Math.max(0, roundToTenth(rect.left)),
-    y: Math.max(0, roundToTenth(rect.top)),
-    width: roundToTenth(rect.width),
-    height: roundToTenth(rect.height),
+    x: left,
+    y: top,
+    width,
+    height,
   };
   const fitted = fitDeviceBounds(container, viewport);
   return fitted === null ? null : clampToSafeWindowBounds(fitted);

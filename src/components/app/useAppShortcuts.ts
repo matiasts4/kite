@@ -79,7 +79,8 @@ export function useAppShortcuts({
         if (
           typeof document !== 'undefined' &&
           (document.querySelector('dialog[open]') ||
-            document.querySelectorAll('[role="dialog"]').length > 1)
+            document.querySelectorAll('[role="dialog"]').length > 1 ||
+            document.querySelector('[data-settings-subview]'))
         ) {
           return false;
         }

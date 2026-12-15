@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { translate } from '../../../lib/i18n/core';
@@ -9,13 +9,14 @@ import {
 } from '../../../lib/i18n/messages/chatComposerTools';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { shift, springs, tweens } from '../../../motion/standard/tokens';
+import { shift, tweens } from '../../../motion/standard/tokens';
 import {
   FolderIcon,
   FileCodeIcon,
 } from './ChatIcons';
 import { useVoiceSession, voiceSessionStore, type VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
 import { isDefaultDraftTitle, isEphemeralDraftId } from './ephemeralDraft';
+import { unregisteredWorkingDirectoryOf } from '../../../lib/workspacePathLabel';
 import {
   buildVoiceSessionBoundaryItem,
   extractSeededThreadMessages,
@@ -51,6 +52,7 @@ import {
 } from './types';
 import type { CatalogEmptyKind } from './catalogEmptyState';
 import {
+  addWorkspaceByPath,
   invokeCommand,
   rewindThreadTranscript,
   restoreThreadCheckpoint,
@@ -101,7 +103,7 @@ import {
   useTranscriptLiveEdge,
   useTranscriptMotion,
 } from '../../../motion/useTranscriptMotion';
-import { DraftHeroMotion, useEnteredFromDraft } from './DraftTransitionMotion';
+import { DraftHeroMotion, useDraftAndTurnTransition } from './DraftTransitionMotion';
 import { ThreadTurnRail } from './ThreadTurnRail';
 import {
   buildComposerChangedFilesProps,
@@ -215,6 +217,7 @@ export interface SingleThreadPaneProps {
     decision: ApprovalDecision,
     reqId: string
   ): void;
+  onRewindThread?: (messageId: string) => Promise<void>;
   embedded?: boolean;
   showRightDockToggle?: boolean;
 }
@@ -582,6 +585,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   onUpdateConfig,
   onApprovalDecision,
   onChildApprovalDecision,
+  onRewindThread,
   isRefreshingModels,
   onRefreshModels,
 }) => {
@@ -594,6 +598,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       (embedded ? workspaceName : null) ||
       t('workspaceFallback')
     : null;
+  const unregisteredWorkingDir = activeWsId ? null : unregisteredWorkingDirectoryOf(thread);
 
   const effectiveModel = thread.model || getSavedSelectedModel(thread.provider);
   const effectiveAgent = (thread as any).agent || (thread as any).workMode || getSavedSelectedAgent(thread.provider) || null;
@@ -672,11 +677,29 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       highlightedElRef.current = null;
     };
   }, [thread.id]);
-  const rewindFromMessage = useCallback(async (messageId: string) => {
-    const result = await rewindThreadTranscript(thread.id, messageId);
-    if (result?.error) throw new Error(result.error);
-    setHiddenFromId(messageId);
-  }, [thread.id]);
+  useEffect(() => {
+    if (!hiddenFromId) return;
+    const safeItems = Array.isArray(thread.items) ? thread.items : [];
+    const stillPresent = safeItems.some(
+      (item) => item.id === hiddenFromId && item.kind === 'user'
+    );
+    if (!stillPresent) {
+      setHiddenFromId(null);
+    }
+  }, [thread.items, hiddenFromId]);
+
+  const rewindFromMessage = useCallback(
+    async (messageId: string) => {
+      if (onRewindThread) {
+        await onRewindThread(messageId);
+      } else {
+        const result = await rewindThreadTranscript(thread.id, messageId);
+        if (result?.error) throw new Error(result.error);
+      }
+      setHiddenFromId(messageId);
+    },
+    [thread.id, onRewindThread]
+  );
   const handleRestoreFiles = useCallback(async (messageId: string) => {
     const result = await restoreThreadCheckpoint(thread.id);
     if (!result?.restored || result.error) {
@@ -691,7 +714,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   const handleEditUserMessage = useCallback((text: string) => {
     onChangePromptRef.current(composeRewoundPrompt(promptRef.current, text));
-    const el = paneRef.current?.querySelector('.chat-composer textarea') as HTMLTextAreaElement | null;
+    const el = paneRef.current?.querySelector('.chat-composer textarea, textarea') as HTMLTextAreaElement | null;
     el?.focus();
   }, []);
 
@@ -705,6 +728,18 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   onUpdateConfigRef.current = onUpdateConfig;
   const handleSelectHeaderWorkspace = useCallback((wsId: string | null) => {
     onUpdateConfigRef.current({ workspaceId: wsId });
+  }, []);
+  const handleAddFolderAsProject = useCallback(async (folderPath: string) => {
+    try {
+      const created = await addWorkspaceByPath(folderPath);
+      if (created?.id) {
+        onUpdateConfigRef.current({ workspaceId: created.id });
+        window.dispatchEvent(new CustomEvent('kite:workspaces-changed'));
+        window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+      }
+    } catch (err) {
+      console.error('[SingleThreadPane] addWorkspaceByPath failed:', err);
+    }
   }, []);
   const usageCardNode = React.useMemo(
     () => (
@@ -1141,7 +1176,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   }, [thread.id, transcriptItems.length, voiceTurns.length, running, onNewThread, onEnsurePersistedThread, boundAgentMeta]);
 
   const isDraft = timelineItems.length === 0 && !running;
-  const enteredFromDraft = useEnteredFromDraft(isDraft);
   const [toolVisibility, setToolVisibility] = useState<ToolVisibilityMode>(() => readToolVisibility());
   const [queuedRuns, setQueuedRuns] = useState<QueuedRunRow[]>(thread.queuedRuns ?? []);
   const [queueExpanded, setQueueExpanded] = useState(false);
@@ -1336,6 +1370,22 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       onPauseChange: setAutoScrollPaused,
     },
   );
+  const composerRegionRef = useRef<HTMLDivElement>(null);
+  const userItemIds = useMemo(
+    () =>
+      timelineItems
+        .filter((item) => item.kind === 'user' && !item.internalDispatch)
+        .map((item) => item.id),
+    [timelineItems],
+  );
+  const { enteredFromDraft, capturePreSendGeometry } = useDraftAndTurnTransition({
+    threadId: thread.id,
+    isDraft,
+    userItemIds,
+    reducedMotion: reduceMotion,
+    transcriptRef,
+    composerRegionRef,
+  });
   const handleEnsureAllVisible = useCallback(() => {
     setVisibleLimit(totalRows + 200);
   }, [totalRows]);
@@ -1449,9 +1499,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         <SingleThreadHeader
           thread={thread}
           effectiveWorkspaceName={effectiveWorkspaceName}
+          unregisteredWorkingDir={unregisteredWorkingDir}
           workspaces={workspaces}
           currentWorkspaceId={activeWsId}
           onSelectWorkspace={handleSelectHeaderWorkspace}
+          onAddFolderAsProject={handleAddFolderAsProject}
           branchState={branchState}
           editingTitleId={editingTitleId}
           titleInput={titleInput}
@@ -1704,10 +1756,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               ) : null}
             </AnimatePresence>
 
-            <motion.div
-              layout={reduceMotion ? false : 'position'}
-              layoutDependency={isDraft}
-              transition={reduceMotion ? tweens.instant : springs.selection}
+            <div
+              ref={composerRegionRef}
               className="chat-thread-layout__composer chat-thread-layout__composer--thread"
               data-testid="thread-composer-region"
             >
@@ -1718,7 +1768,10 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                   key={`plan-${thread.id}-${activePlan.id}`}
                   plan={activePlan}
                   disabled={running || thread.status === 'waiting'}
-                  onSend={(text, planAction) => onSend(text, planAction)}
+                  onSend={(text, planAction) => {
+                    capturePreSendGeometry();
+                    return onSend(text, planAction);
+                  }}
                   onDismiss={() => setDismissedPlanIds((prev) => new Set(prev).add(activePlan.id))}
                 />
               </div>
@@ -1880,7 +1933,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               threadConnectionId={thread.connectionId ?? null}
               catalogState={catalogState}
               onQueue={directNotice ? undefined : handleQueueFromComposer}
-              onSteer={directNotice ? undefined : onSteerPrompt}
+              onSteer={
+                directNotice || !onSteerPrompt
+                  ? undefined
+                  : (text, atts) => {
+                      capturePreSendGeometry();
+                      return onSteerPrompt(text, atts);
+                    }
+              }
               editingQueuedId={editingQueuedId}
               onCancelQueueEdit={handleCancelQueueEdit}
               onEditLastQueued={
@@ -1891,11 +1951,15 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               threadBranch={branchState.gitBranch}
               branches={branchState.branches}
               threadWorkspaceId={activeWsId ?? null}
-              threadWorkspaceName={effectiveWorkspaceName || t('localWorkspaceShort')}
+              threadWorkspaceName={
+                effectiveWorkspaceName || unregisteredWorkingDir?.name || t('localWorkspaceShort')
+              }
+              unregisteredWorkingDir={unregisteredWorkingDir}
               workspaces={workspaceOptions}
               agents={agents}
               availableCommands={thread.availableCommands}
               onSelectWorkspace={handleSelectHeaderWorkspace}
+              onAddFolderAsProject={handleAddFolderAsProject}
               onSwitchBranch={branchState.handleSwitchBranch}
               onCreateBranch={branchState.handleCreateBranch}
               running={running}
@@ -1908,7 +1972,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               onRefreshModels={onRefreshModels}
               onChangePrompt={onChangePrompt}
               onHeightChange={syncLiveEdge}
-              onSend={directNotice ? () => undefined : () => onSend()}
+              onSend={
+                directNotice
+                  ? () => undefined
+                  : () => {
+                      capturePreSendGeometry();
+                      return onSend();
+                    }
+              }
               onFreshContext={() =>
                 invokeCommand('update_chat_configuration', {
                   threadId: thread.id,
@@ -1921,10 +1992,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                 if (directNotice) return;
                 const text = compactSendText(thread.provider);
                 if (!text) return;
+                capturePreSendGeometry();
                 void onSend(text);
               }}
               onStop={stopRunning}
-              onSendVoiceTurn={handleSendVoiceTurn}
+              onSendVoiceTurn={(text) => {
+                capturePreSendGeometry();
+                return handleSendVoiceTurn(text);
+              }}
               onStartVoiceMode={() => void startVoiceMode()}
               paused={
                 !running &&
@@ -1951,7 +2026,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               onJumpToApproval={scrollToBottom}
               onApprovalDecision={onApprovalDecision}
             />
-            </motion.div>
+            </div>
 
             <div aria-hidden="true" className="chat-thread-layout__tail" />
           </div>

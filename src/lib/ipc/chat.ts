@@ -11,6 +11,7 @@ export async function loadChatThread(threadId: string): Promise<ExtendedChatThre
 }
 
 export interface CompactThreadInspectionTurn {
+  id?: string;
   role: string;
   text: string;
   timestamp?: number | string;
@@ -48,6 +49,7 @@ export interface CompactThreadInspection {
   pendingUserInput?: Record<string, unknown> | null;
   needsYou?: boolean;
   totalItems?: number;
+  lastAssistantItemId?: string | null;
   recentTurns?: CompactThreadInspectionTurn[];
   failedTools?: CompactThreadInspectionFailedTool[];
   activeTools?: CompactThreadInspectionActiveTool[];
@@ -59,6 +61,7 @@ export interface CompactThreadInspection {
 export async function inspectChatThreadCompact(params: {
   threadId: string;
   maxTurns?: number;
+  maxTurnChars?: number;
   includeTools?: boolean;
   includeSubagents?: boolean;
 }): Promise<CompactThreadInspection> {

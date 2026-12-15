@@ -487,11 +487,15 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       if (!draggingNow) {
         syncNow(false);
         if (typeof requestAnimationFrame === 'function') {
+          // Wait 2 animation frames so the final expanded divider line is painted and
+          // committed to DWM before running the authoritative present settle flush.
           postDragSettleRafId = requestAnimationFrame(() => {
-            postDragSettleRafId = null;
-            if (!draggingNow) {
-              session.refreshPresentation(true);
-            }
+            postDragSettleRafId = requestAnimationFrame(() => {
+              postDragSettleRafId = null;
+              if (!draggingNow) {
+                session.refreshPresentation(true);
+              }
+            });
           });
         } else {
           session.refreshPresentation(true);

@@ -5,7 +5,7 @@ import { useReduceMotion } from '../../../motion/standard/context';
 import { pinThreadItem } from '../../../lib/ipc/learningGovernance';
 import { undoAutonomousAction } from '../../../lib/ipc/chat';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { springs, tweens } from '../../../motion/standard/tokens';
+import { tweens } from '../../../motion/standard/tokens';
 import {
   AlertCircleIcon,
   FileCodeIcon,
@@ -696,13 +696,10 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
       ? `${parsedSwarmCommand.command} ${expandBrowserContext(expandCitations(parsedSwarmCommand.goal))}`.trim()
       : expandBrowserContext(expandCitations(item.text));
     return (
-      <motion.article
+      <article
         className={`chat-turn chat-turn--user chat-user-row chat-user-row--bubble ${folded ? 'chat-user-row--folded' : ''}`}
         data-message-id={item.id}
         data-turn-user-id={item.id}
-        initial={enter && !reduceMotion ? { opacity: 1, y: 12 } : false}
-        animate={{ opacity: 1, y: 0 }}
-        transition={reduceMotion ? tweens.instant : springs.selection}
       >
         <div
           ref={actionsRef}
@@ -889,7 +886,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           </button>
         )}
         {pinStatusFooter}
-      </motion.article>
+      </article>
     );
   }
 

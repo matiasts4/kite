@@ -24,6 +24,13 @@ const SCENARIO = {
   rules: [
     {
       driver: 'claude',
+      promptIncludes: 'E2E active followup check',
+      steps: [
+        { delayMs: 250, textDelta: 'FOLLOWUP_DONE' },
+      ],
+    },
+    {
+      driver: 'claude',
       promptIncludes: 'E2E stream delta check',
       steps: [
         { delayMs: 250, textDelta: 'STREAM_ALPHA_PART ' },
@@ -139,15 +146,131 @@ export async function run(ctx) {
 
   await captureArtifactScreenshot(page, artifactsDir, '02-thread-streaming-settled');
 
-  // Part 2 — THREAD-SWITCH-01: Switch away during active stream and return to settled Thread A.
-  await openNewThreadFromHeader(page);
+  // Part 1b — Active-conversation follow-up prompt continuity (zero blank gap, upward launch, zero scroll bounce).
   await page.evaluate((promptText) => {
     const pane = document.querySelector('section.chat-surface--thread');
-    const composer = pane?.querySelector('.kite-composer-shell');
-    const baselineComposerTop = composer ? composer.getBoundingClientRect().top : null;
     const state = {
       sawPromptInComposer: false,
       sawUserBubble: false,
+      blankGaps: [],
+      minBubbleTop: null,
+      maxBubbleTop: null,
+      pinnedScrollTop: null,
+      scrollBouncePx: 0,
+      done: false,
+    };
+    window.__kiteFollowupTransitionProbe = state;
+
+    const getEffectiveOpacity = (node, root) => {
+      let opacity = 1;
+      let cur = node;
+      while (cur && cur !== root) {
+        opacity *= Number.parseFloat(window.getComputedStyle(cur).opacity || '1');
+        cur = cur.parentElement;
+      }
+      return opacity;
+    };
+
+    const sample = (phase) => {
+      const activePane = document.querySelector('section.chat-surface--thread');
+      if (!activePane) return;
+      const ta = activePane.querySelector('textarea.kite-composer-textarea');
+      const inComposer = Boolean(ta && typeof ta.value === 'string' && ta.value.includes(promptText));
+      if (inComposer) {
+        state.sawPromptInComposer = true;
+      }
+      if (!state.sawPromptInComposer) return;
+
+      const scroller = activePane.querySelector('.chat-transcript');
+      const scrollerRect = scroller ? scroller.getBoundingClientRect() : null;
+      const bubbles = Array.from(activePane.querySelectorAll('.chat-user-row--bubble'));
+      const visibleBubble = bubbles.find((el) => {
+        if (!(el.textContent || '').includes(promptText)) return false;
+        const opacity = getEffectiveOpacity(el, activePane);
+        const rect = el.getBoundingClientRect();
+        const inView =
+          !scrollerRect || (rect.bottom > scrollerRect.top && rect.top < scrollerRect.bottom);
+        return opacity >= 0.9 && rect.height > 4 && inView;
+      });
+      if (visibleBubble) {
+        state.sawUserBubble = true;
+        const top = visibleBubble.getBoundingClientRect().top;
+        state.minBubbleTop = state.minBubbleTop === null ? top : Math.min(state.minBubbleTop, top);
+        state.maxBubbleTop = state.maxBubbleTop === null ? top : Math.max(state.maxBubbleTop, top);
+        if (scroller) {
+          if (state.pinnedScrollTop === null) {
+            state.pinnedScrollTop = scroller.scrollTop;
+          } else {
+            state.scrollBouncePx = Math.max(
+              state.scrollBouncePx,
+              Math.abs(scroller.scrollTop - state.pinnedScrollTop),
+            );
+          }
+        }
+      }
+
+      if (!inComposer && !visibleBubble) {
+        state.blankGaps.push({ phase, bubbleCount: bubbles.length });
+      }
+    };
+
+    const observer = new MutationObserver(() => {
+      queueMicrotask(() => sample('mutation'));
+    });
+    if (pane) {
+      observer.observe(pane, { childList: true, subtree: true, attributes: true });
+    }
+
+    const start = performance.now();
+    const tick = () => {
+      sample('raf');
+      if (performance.now() - start < 750) {
+        requestAnimationFrame(tick);
+      } else {
+        observer.disconnect();
+        state.done = true;
+      }
+    };
+    requestAnimationFrame(tick);
+  }, 'E2E active followup check');
+
+  await submitThreadPrompt(page, 'E2E active followup check');
+
+  await page.waitForFunction(
+    () =>
+      Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+        (el.textContent || '').includes('FOLLOWUP_DONE'),
+      ) && Boolean(document.querySelector('.chat-thread-header__status--idle')),
+    null,
+    { timeout: 15_000 },
+  );
+
+  const followupProbe = await page.evaluate(() => window.__kiteFollowupTransitionProbe || null);
+  if (
+    !followupProbe ||
+    !followupProbe.sawPromptInComposer ||
+    !followupProbe.sawUserBubble ||
+    followupProbe.blankGaps.length > 0 ||
+    followupProbe.scrollBouncePx > 4 ||
+    followupProbe.minBubbleTop === null ||
+    followupProbe.maxBubbleTop === null ||
+    followupProbe.maxBubbleTop - followupProbe.minBubbleTop < 10
+  ) {
+    throw new Error(
+      `Active-conversation follow-up prompt failed continuity checks: ${JSON.stringify(followupProbe)}`,
+    );
+  }
+
+  // Part 2 — THREAD-SWITCH-01: Switch away during active stream and return to settled Thread A.
+  await openNewThreadFromHeader(page);
+  await page.evaluate((promptMarker) => {
+    const pane = document.querySelector('section.chat-surface--thread');
+    const state = {
+      sawPromptInComposer: false,
+      sawUserBubble: false,
+      baselineFooterTop: null,
+      minBubbleTop: null,
+      maxBubbleTop: null,
       blankGaps: [],
       upwardJumps: [],
       interactiveExitingHeroes: 0,
@@ -159,9 +282,13 @@ export async function run(ctx) {
       const activePane = document.querySelector('section.chat-surface--thread');
       if (!activePane) return;
       const ta = activePane.querySelector('textarea.kite-composer-textarea');
-      const inComposer = Boolean(ta && typeof ta.value === 'string' && ta.value.includes(promptText));
+      const footer = activePane.querySelector('.kite-composer-footer');
+      const inComposer = Boolean(ta && typeof ta.value === 'string' && ta.value.includes(promptMarker));
       if (inComposer) {
         state.sawPromptInComposer = true;
+        if (footer) {
+          state.baselineFooterTop = footer.getBoundingClientRect().top;
+        }
       }
       if (!state.sawPromptInComposer) return;
 
@@ -176,13 +303,16 @@ export async function run(ctx) {
       };
       const bubbles = Array.from(activePane.querySelectorAll('.chat-user-row--bubble'));
       const visibleBubble = bubbles.find((el) => {
-        if (!(el.textContent || '').includes(promptText)) return false;
+        if (!(el.textContent || '').includes(promptMarker)) return false;
         const opacity = getEffectiveOpacity(el);
         const rect = el.getBoundingClientRect();
         return opacity >= 0.9 && rect.height > 4;
       });
       if (visibleBubble) {
         state.sawUserBubble = true;
+        const top = visibleBubble.getBoundingClientRect().top;
+        state.minBubbleTop = state.minBubbleTop === null ? top : Math.min(state.minBubbleTop, top);
+        state.maxBubbleTop = state.maxBubbleTop === null ? top : Math.max(state.maxBubbleTop, top);
       }
 
       if (!inComposer && !visibleBubble) {
@@ -195,13 +325,10 @@ export async function run(ctx) {
         state.interactiveExitingHeroes += 1;
       }
 
-      if (state.sawUserBubble && baselineComposerTop !== null) {
-        const currentComposer = activePane.querySelector('.kite-composer-shell');
-        if (currentComposer) {
-          const top = currentComposer.getBoundingClientRect().top;
-          if (top < baselineComposerTop - 6) {
-            state.upwardJumps.push({ phase, top, baselineComposerTop });
-          }
+      if (state.sawUserBubble && state.baselineFooterTop !== null && footer) {
+        const top = footer.getBoundingClientRect().top;
+        if (top < state.baselineFooterTop - 2) {
+          state.upwardJumps.push({ phase, top, baselineFooterTop: state.baselineFooterTop });
         }
       }
     };
@@ -226,7 +353,10 @@ export async function run(ctx) {
     requestAnimationFrame(tick);
   }, 'E2E slow switch stream');
 
-  await submitThreadPrompt(page, 'E2E slow switch stream');
+  await submitThreadPrompt(
+    page,
+    'E2E slow switch stream\nLine 2 multiline check\nLine 3 multiline check\nLine 4 multiline check',
+  );
 
   await page.waitForFunction(
     () =>
@@ -244,7 +374,10 @@ export async function run(ctx) {
     !transitionProbe.sawUserBubble ||
     transitionProbe.blankGaps.length > 0 ||
     transitionProbe.upwardJumps.length > 0 ||
-    transitionProbe.interactiveExitingHeroes > 0
+    transitionProbe.interactiveExitingHeroes > 0 ||
+    transitionProbe.minBubbleTop === null ||
+    transitionProbe.maxBubbleTop === null ||
+    transitionProbe.maxBubbleTop - transitionProbe.minBubbleTop < 10
   ) {
     throw new Error(
       `Draft-to-conversation transition failed frame-0 continuity checks: ${JSON.stringify(transitionProbe)}`,

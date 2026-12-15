@@ -4,6 +4,7 @@ import {
   invokeCommand,
   isTauriEnvironment,
   regenerateChatThreadTitle,
+  rewindThreadTranscript,
   type ChatThreadTitleUpdatedPayload,
 } from '../../../lib/ipc';
 import type { ProviderSlashCommand } from '../../../types';
@@ -352,7 +353,13 @@ export function useChatSession({
   const [knownThreadsList, setKnownThreadsList] = useState<ExtendedChatThread[]>(
     () => initialHydration.summaries
   );
-  const [isLoadingInitial, setIsLoadingInitial] = useState(() => !initialHydration.hydrated);
+  const [isLoadingInitial, setIsLoadingInitialState] = useState(() => !initialHydration.hydrated);
+  const isLoadingInitialRef = useRef(isLoadingInitial);
+  const setIsLoadingInitial = useCallback((next: boolean) => {
+    isLoadingInitialRef.current = next;
+    setIsLoadingInitialState(next);
+  }, []);
+  const [switchRejectedSeq, setSwitchRejectedSeq] = useState(0);
 
   const currentAgent = agentId ? agents?.find((a) => a.id === agentId) : undefined;
 
@@ -835,9 +842,16 @@ export function useChatSession({
         if (resolvedFresh.status === 'running' && !activePollThreadsRef.current.has(threadId)) {
           void checkLiveRunsRef.current();
         }
+      } else if (!hasImmediateSnapshot && switchRequestSeqRef.current === requestSeq) {
+        activeSwitchTargetRef.current = null;
+        setSwitchRejectedSeq((n) => n + 1);
       }
     } catch (err) {
       console.error('[ChatView] Failed to load chat thread:', err);
+      if (isMountedRef.current && !hasImmediateSnapshot && switchRequestSeqRef.current === requestSeq) {
+        activeSwitchTargetRef.current = null;
+        setSwitchRejectedSeq((n) => n + 1);
+      }
     } finally {
       if (switchRequestSeqRef.current === requestSeq) {
         activeSwitchTargetRef.current = null;
@@ -916,6 +930,7 @@ export function useChatSession({
         preserveComposerState?: boolean;
         seedItems?: ChatItem[];
         seedStatus?: ExtendedChatThread['status'];
+        skipNotifyThreadsChanged?: boolean;
       }
     ): Promise<ExtendedChatThread | null> => {
       if (!isEphemeralDraftId(draftId)) {
@@ -1119,7 +1134,9 @@ export function useChatSession({
             })
           );
         }
-        notifyThreadsChanged();
+        if (!options?.skipNotifyThreadsChanged) {
+          notifyThreadsChanged();
+        }
         return boundThread;
       })();
 
@@ -1245,6 +1262,7 @@ export function useChatSession({
           preserveComposerState: false,
           seedItems: [userItem],
           seedStatus: 'running',
+          skipNotifyThreadsChanged: true,
         });
         if (!materialized) {
           if (draftThread) {
@@ -1271,7 +1289,7 @@ export function useChatSession({
           }
           return false;
         }
-        return await rawHandleSendPrompt(
+        const dispatched = await rawHandleSendPrompt(
           materialized.id,
           rawPrompt,
           materialized,
@@ -1279,11 +1297,61 @@ export function useChatSession({
           currentAttachments,
           { preseededUserItem: userItem }
         );
+        if (!dispatched) {
+          notifyThreadsChanged();
+        }
+        return dispatched;
       } finally {
         sendingDraftsRef.current.delete(threadId);
       }
     },
-    [attachmentsMapRef, materializeEphemeralDraft, rawHandleSendPrompt, writeAttachments]
+    [attachmentsMapRef, materializeEphemeralDraft, notifyThreadsChanged, rawHandleSendPrompt, writeAttachments]
+  );
+
+  const handleRewindThread = useCallback(
+    async (threadId: string, messageId: string): Promise<void> => {
+      if (!threadId || !messageId || isEphemeralDraftId(threadId)) {
+        throw new Error('That thread is not stored.');
+      }
+      const trackedRunId = activePollThreadsRef.current.get(threadId);
+      if (trackedRunId) {
+        activePollRunsRef.current.delete(trackedRunId);
+        activePollThreadsRef.current.delete(threadId);
+      }
+      const result = await rewindThreadTranscript(threadId, messageId);
+      if (result?.error) {
+        throw new Error(result.error);
+      }
+      if (!isMountedRef.current) return;
+      setIsRunning((prev) => (prev[threadId] ? { ...prev, [threadId]: false } : prev));
+      const returnedThread = result?.thread;
+      if (returnedThread && returnedThread.id) {
+        const boundThread = threadWithResolvedBinding(returnedThread);
+        threadsMapRef.current = {
+          ...threadsMapRef.current,
+          [threadId]: boundThread,
+        };
+        setThreadsMap((prev) => {
+          touchHydratedLru(threadId);
+          const { [threadId]: _reordered, ...rest } = prev;
+          const updated = { ...rest, [threadId]: boundThread };
+          return evictExcessHydratedThreads(
+            updated,
+            getProtectedThreadIds(threadId),
+            hydratedLruRef.current,
+            MAX_HYDRATED_THREADS_IN_MEMORY
+          );
+        });
+        const summaryThread = toThreadSummary(boundThread);
+        setKnownThreadsList((prev) =>
+          prev.map((t) => (t.id === threadId ? summaryThread : t))
+        );
+        notifyThreadsChanged();
+      } else {
+        await reconcileThreadRef.current(threadId);
+      }
+    },
+    [getProtectedThreadIds, isMountedRef, threadWithResolvedBinding, touchHydratedLru]
   );
 
   const reconcileThread = useCallback(
@@ -1837,6 +1905,7 @@ export function useChatSession({
                 existing.title !== summary.title ||
                 existing.titleOrigin !== summary.titleOrigin ||
                 (existing.workspaceId ?? null) !== (summary.workspaceId ?? null) ||
+                (existing.workingDirectory ?? null) !== (summary.workingDirectory ?? null) ||
                 existing.pinned !== summary.pinned
               ) {
                 next[summary.id] = {
@@ -1844,6 +1913,7 @@ export function useChatSession({
                   title: summary.title,
                   titleOrigin: summary.titleOrigin,
                   workspaceId: summary.workspaceId,
+                  workingDirectory: summary.workingDirectory ?? null,
                   pinned: summary.pinned,
                 };
                 changed = true;
@@ -1930,6 +2000,7 @@ export function useChatSession({
         );
         setIsLoadingInitial(!nextHydration.hydrated);
       }
+      activeSwitchTargetRef.current = null;
       void initChatView();
       return;
     }
@@ -1961,14 +2032,24 @@ export function useChatSession({
     }
 
     if (!initialThreadId) {
+      if (activeSwitchTargetRef.current) {
+        ++switchRequestSeqRef.current;
+        activeSwitchTargetRef.current = null;
+      }
+      return;
+    }
+    if (activeSwitchTargetRef.current === initialThreadId) {
       return;
     }
     if (
-      activeSwitchTargetRef.current === initialThreadId ||
-      (focusedThreadIdRef.current === initialThreadId &&
-        Boolean(threadsMapRef.current[initialThreadId]) &&
-        gridThreadIdsRef.current.includes(initialThreadId))
+      focusedThreadIdRef.current === initialThreadId &&
+      Boolean(threadsMapRef.current[initialThreadId]) &&
+      gridThreadIdsRef.current.includes(initialThreadId)
     ) {
+      if (activeSwitchTargetRef.current) {
+        ++switchRequestSeqRef.current;
+        activeSwitchTargetRef.current = null;
+      }
       return;
     }
     void switchToThread(initialThreadId);
@@ -1988,7 +2069,7 @@ export function useChatSession({
         ? [await loadChatSummariesWithFallback(agentId), null]
         : await Promise.all([
             loadChatSummariesWithFallback(agentId),
-            loadSavedGrid(initialThreadId),
+            loadSavedGrid(initialThreadIdRef.current),
           ]);
       if (!isMountedRef.current) return;
       if (switchRequestSeqRef.current !== requestSeq) {
@@ -2004,7 +2085,7 @@ export function useChatSession({
           const ordered = sortAgentSummariesByTabOrder(summaries);
           summaries = ordered;
           void persistAgentTabOrder(ordered.map((thread) => thread.id).filter(Boolean));
-          const preferred = pickPreferredAgentThread(ordered, agentId, initialThreadId);
+          const preferred = pickPreferredAgentThread(ordered, agentId, initialThreadIdRef.current);
           if (preferred?.id) {
             const thread = await loadThreadWithFallback(preferred.id, agentId);
             if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) return;
@@ -2357,11 +2438,12 @@ export function useChatSession({
           new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
         );
       }
-      notifyThreadsChanged();
-
-      await handleSendPrompt(tid, promptText, boundThread, undefined, draftAttachments, {
+      const dispatched = await handleSendPrompt(tid, promptText, boundThread, undefined, draftAttachments, {
         preseededUserItem: userItem,
       });
+      if (!dispatched) {
+        notifyThreadsChanged();
+      }
     } catch (err) {
       console.error('[ChatView] Failed to start thread from Chat Home:', err);
       if (!isMountedRef.current) return;
@@ -2748,21 +2830,51 @@ export function useChatSession({
   const handleLoadThread = (threadId: string) =>
     switchToThread(threadId, { userInitiated: true });
 
-  const handlePinThread = async (threadId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handlePinThread = async (
+    threadId: string,
+    eOrPinned?: React.MouseEvent | boolean,
+  ) => {
+    if (
+      eOrPinned &&
+      typeof eOrPinned === 'object' &&
+      'stopPropagation' in eOrPinned &&
+      typeof eOrPinned.stopPropagation === 'function'
+    ) {
+      eOrPinned.stopPropagation();
+    }
     if (isEphemeralDraftId(threadId)) return;
-    const thread = threadsMap[threadId];
-    if (!thread) return;
-    const nextPinned = !thread.pinned;
+    const hydratedThread = threadsMapRef.current[threadId];
+    const summaryEntry = knownThreadsListRef.current.find((t) => t.id === threadId);
+    const current = hydratedThread ?? summaryEntry;
+    if (!current) return;
+    const nextPinned =
+      typeof eOrPinned === 'boolean' ? eOrPinned : !Boolean(current.pinned);
     try {
       const updated = await invokeCommand<ExtendedChatThread>('set_chat_thread_pinned', {
         threadId,
         pinned: nextPinned,
       });
       if (!isMountedRef.current) return;
-      const summaryUpdated = toThreadSummary(updated);
-      setThreadsMap((prev) => ({ ...prev, [threadId]: updated }));
-      setKnownThreadsList((prev) => prev.map((t) => (t.id === threadId ? summaryUpdated : t)));
+      const summaryUpdated = toThreadSummary({
+        ...current,
+        ...updated,
+        pinned: updated?.pinned ?? nextPinned,
+      });
+      setThreadsMap((prev) =>
+        prev[threadId]
+          ? {
+              ...prev,
+              [threadId]: {
+                ...prev[threadId],
+                ...updated,
+                pinned: summaryUpdated.pinned,
+              },
+            }
+          : prev,
+      );
+      setKnownThreadsList((prev) =>
+        prev.map((t) => (t.id === threadId ? { ...t, ...summaryUpdated } : t)),
+      );
       notifyThreadsChanged();
     } catch (err) {
       console.error('[ChatView] set_chat_thread_pinned failed:', err);
@@ -3160,6 +3272,10 @@ export function useChatSession({
     maximizedLeafId,
     gridThreadIds,
     focusedThreadId,
+    focusedThreadIdRef,
+    activeSwitchTargetRef,
+    isLoadingInitialRef,
+    switchRejectedSeq,
     threadsMap,
     knownThreadsList,
     isRunning,
@@ -3229,5 +3345,6 @@ export function useChatSession({
     setKnownThreadsList,
     persistAgentTabOrder,
     reconcileThread,
+    handleRewindThread,
   };
 }

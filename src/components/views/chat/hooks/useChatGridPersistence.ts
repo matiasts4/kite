@@ -333,6 +333,19 @@ export function isRoutineThreadSummary(row: unknown): boolean {
   return Boolean(rec.routineId ?? rec.routine_id);
 }
 
+export function isCampaignStageThreadSummary(row: unknown): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const rec = row as {
+    campaignId?: string | null;
+    campaign_id?: string | null;
+    campaignStage?: string | null;
+    campaign_stage?: string | null;
+  };
+  return Boolean(
+    rec.campaignId ?? rec.campaign_id ?? rec.campaignStage ?? rec.campaign_stage
+  );
+}
+
 function readAgentSelectedThreadMap(): Record<string, string> {
   if (typeof localStorage === 'undefined') return {};
   try {
@@ -402,7 +415,11 @@ export function pickPreferredAgentThread(
     const bySaved = summaries.find((s) => s.id === savedThreadId);
     if (bySaved) return bySaved;
   }
-  return summaries.find((s) => !isRoutineThreadSummary(s)) ?? summaries[0];
+  return (
+    summaries.find(
+      (s) => !isRoutineThreadSummary(s) && !isCampaignStageThreadSummary(s) && !s.sideChat
+    ) ?? summaries[0]
+  );
 }
 
 export const hydrateInitialChatState = (

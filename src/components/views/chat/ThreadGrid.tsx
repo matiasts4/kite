@@ -140,6 +140,7 @@ export interface ThreadGridProps {
     decision: ApprovalDecision,
     reqId: string
   ): void;
+  onRewindThread?: (threadId: string, messageId: string) => Promise<void>;
   onDropThread?: (
     targetThreadId: string,
     droppedThreadId: string,
@@ -334,6 +335,7 @@ interface CachedLeafPaneCallbacks {
   onUpdateConfig: (patch: Parameters<ThreadGridProps['onUpdateConfig']>[1]) => void;
   onApprovalDecision: (decision: ApprovalDecision, requestId: string) => void;
   onChildApprovalDecision: (childThreadId: string, decision: ApprovalDecision, requestId: string) => void;
+  onRewindThread?: (messageId: string) => Promise<void>;
 }
 
 const ThreadGridInner: React.FC<ThreadGridProps> = ({
@@ -408,6 +410,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
   onDropdownToggle,
   onUpdateConfig,
   onApprovalDecision,
+  onRewindThread,
   onDropThread,
   onDropThreadOnLeaf,
 }) => {
@@ -608,6 +611,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
     onDropdownToggle,
     onUpdateConfig,
     onApprovalDecision,
+    onRewindThread,
   });
   latestCallbacksRef.current = {
     onFocusLeaf,
@@ -633,6 +637,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
     onDropdownToggle,
     onUpdateConfig,
     onApprovalDecision,
+    onRewindThread,
   };
 
   const leafPaneCallbacksRef = React.useRef<Map<string, CachedLeafPaneCallbacks>>(new Map());
@@ -690,6 +695,9 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         latestCallbacksRef.current.onApprovalDecision(tid, decision, reqId),
       onChildApprovalDecision: (childTid, decision, reqId) =>
         latestCallbacksRef.current.onApprovalDecision(childTid, decision, reqId),
+      onRewindThread: latestCallbacksRef.current.onRewindThread
+        ? (messageId) => latestCallbacksRef.current.onRewindThread!(tid, messageId)
+        : undefined,
     };
     leafPaneCallbacksRef.current.set(cacheKey, created);
     return created;
@@ -826,6 +834,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         onUpdateConfig={paneCb.onUpdateConfig}
         onApprovalDecision={paneCb.onApprovalDecision}
         onChildApprovalDecision={paneCb.onChildApprovalDecision}
+        onRewindThread={paneCb.onRewindThread}
       />
     );
   };

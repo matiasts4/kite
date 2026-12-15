@@ -1436,6 +1436,8 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
         "revision": thread.get("revision").cloned().unwrap_or(Value::Null),
         "profileId": thread.get("profileId").cloned().unwrap_or(Value::Null),
         "routineId": thread.get("routineId").cloned().unwrap_or(Value::Null),
+        "campaignId": thread.get("campaignId").cloned().unwrap_or(Value::Null),
+        "campaignStage": thread.get("campaignStage").cloned().unwrap_or(Value::Null),
         "title": display_title,
         "titleOrigin": thread.get("titleOrigin").cloned().unwrap_or(Value::Null),
         "provider": thread.get("provider").cloned().unwrap_or(json!("antigravity")),
@@ -1447,6 +1449,8 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
         "hasContent": has_content,
         "itemCount": item_count,
         "workspaceId": thread.get("workspaceId").cloned().unwrap_or(Value::Null),
+        "workingDirectory": thread.get("workingDirectory").cloned().unwrap_or(Value::Null),
+        "worktreePath": thread.get("worktreePath").cloned().unwrap_or(Value::Null),
         "pinned": thread.get("pinned").cloned().unwrap_or(json!(false)),
         "parentThreadId": thread.get("parentThreadId").cloned().unwrap_or(Value::Null),
         "parentToolCallId": thread.get("parentToolCallId").cloned().unwrap_or(Value::Null),
@@ -1704,7 +1708,11 @@ pub const REWIND_MESSAGE_MISSING: &str = "That message is not in this thread.";
 /// Drops the chosen user message and every later item.
 ///
 /// This does not touch git and does not delete the thread. A missing thread or
-/// a missing user message leaves the stored thread unchanged.
+/// a missing user message leaves the stored thread unchanged. When a valid
+/// rewind runs, any active turn is cancelled first, stale turn metadata and
+/// `providerSessionId` are cleared, and any warm persistent session for the
+/// thread is invalidated so the next turn rebuilds clean context from the
+/// truncated transcript.
 pub fn rewind_thread_transcript(thread_id: &str, message_id: &str) -> Result<String, String> {
     if thread_id.is_empty() {
         return Err(REWIND_THREAD_MISSING.to_string());
@@ -1713,6 +1721,43 @@ pub fn rewind_thread_transcript(thread_id: &str, message_id: &str) -> Result<Str
         return Err(REWIND_MESSAGE_MISSING.to_string());
     }
     crate::persist::hydrate_thread(thread_id);
+    let needs_cancel = {
+        let stored = threads().lock().unwrap();
+        let Some(thread) = stored
+            .iter()
+            .find(|thread| thread.get("id").and_then(|value| value.as_str()) == Some(thread_id))
+        else {
+            return Err(REWIND_THREAD_MISSING.to_string());
+        };
+        let Some(items) = thread.get("items").and_then(|value| value.as_array()) else {
+            return Err(REWIND_MESSAGE_MISSING.to_string());
+        };
+        let found = items.iter().any(|item| {
+            item.get("id").and_then(|value| value.as_str()) == Some(message_id)
+                && item.get("kind").and_then(|value| value.as_str()) == Some("user")
+        });
+        if !found {
+            return Err(REWIND_MESSAGE_MISSING.to_string());
+        }
+        let status_running = matches!(
+            thread.get("status").and_then(|value| value.as_str()),
+            Some("running" | "waiting")
+        );
+        let live_running = crate::chat::runtime::live_turns()
+            .lock()
+            .ok()
+            .and_then(|live| {
+                live.by_thread
+                    .get(thread_id)
+                    .and_then(|rid| live.runs.get(rid))
+                    .map(|run| !run.finished)
+            })
+            .unwrap_or(false);
+        status_running || live_running
+    };
+    if needs_cancel {
+        crate::chat::cancel_turn(thread_id);
+    }
     let mut stored = threads().lock().unwrap();
     let Some(thread) = stored
         .iter_mut()
@@ -1720,7 +1765,7 @@ pub fn rewind_thread_transcript(thread_id: &str, message_id: &str) -> Result<Str
     else {
         return Err(REWIND_THREAD_MISSING.to_string());
     };
-    let text = {
+    let (text, truncated_len) = {
         let Some(items) = thread.get_mut("items").and_then(|value| value.as_array_mut()) else {
             return Err(REWIND_MESSAGE_MISSING.to_string());
         };
@@ -1737,10 +1782,28 @@ pub fn rewind_thread_transcript(thread_id: &str, message_id: &str) -> Result<Str
             .unwrap_or("")
             .to_string();
         items.truncate(index);
-        text
+        (text, index)
     };
+    thread["providerSessionId"] = Value::Null;
+    thread["status"] = json!("idle");
+    thread["stoppedByBuilder"] = json!(false);
+    thread["pendingApproval"] = Value::Null;
+    thread["pendingUserInput"] = Value::Null;
+    if let Some(reset_count) = thread.get("contextResetItemCount").and_then(|v| v.as_u64()) {
+        if (reset_count as usize) > truncated_len {
+            thread["contextResetItemCount"] = json!(truncated_len);
+        }
+    }
+    if let Some(obj) = thread.as_object_mut() {
+        obj.remove("turnFailure");
+        obj.remove("quotaHandoffOffer");
+        obj.remove("reflectionCandidate");
+    }
     touch(thread);
     drop(stored);
+    if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {
+        manager.invalidate_session(thread_id);
+    }
     persist();
     Ok(text)
 }
@@ -1864,6 +1927,76 @@ mod rewind {
         assert_eq!(item_ids(&after), vec!["early", "mid"]);
         assert_eq!(after["items"][0]["text"], "keep me");
         assert_eq!(after["items"][1]["text"], "earlier answer");
+    }
+
+    #[test]
+    fn rewind_clears_provider_session_and_turn_state_across_repeated_agent_edits() {
+        let created = create_thread(Some("argos"), "Argos Rewind Probe", "antigravity", None);
+        let thread_id = created
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap()
+            .to_string();
+        let _cleanup = RemoveThread(thread_id.clone());
+        {
+            let mut stored = threads().lock().unwrap();
+            let thread = stored
+                .iter_mut()
+                .find(|thread| thread.get("id").and_then(|value| value.as_str()) == Some(thread_id.as_str()))
+                .expect("created agent thread");
+            thread["providerSessionId"] = json!("agy-sess-before-rewind");
+            thread["status"] = json!("idle");
+            thread["stoppedByBuilder"] = json!(true);
+            thread["pendingApproval"] = json!({ "requestId": "req-1" });
+            thread["pendingUserInput"] = json!({ "requestId": "inp-1" });
+            thread["turnFailure"] = json!({ "kind": "cancelled", "message": "stopped" });
+            thread["contextResetItemCount"] = json!(5);
+            thread["items"] = json!([
+                chat_item("early-user", "user", "initial question", false),
+                chat_item("early-assistant", "assistant", "initial reply", false),
+                chat_item("edit-v1", "user", "first draft", false)
+            ]);
+        }
+
+        // First edit after stopping the turn
+        let first = rewind_thread_transcript(&thread_id, "edit-v1").expect("first rewind");
+        assert_eq!(first, "first draft");
+        {
+            let mut stored = threads().lock().unwrap();
+            let thread = stored
+                .iter_mut()
+                .find(|thread| thread.get("id").and_then(|value| value.as_str()) == Some(thread_id.as_str()))
+                .expect("thread after first rewind");
+            assert_eq!(item_ids(thread), vec!["early-user", "early-assistant"]);
+            assert_eq!(thread["providerSessionId"], Value::Null);
+            assert_eq!(thread["status"], json!("idle"));
+            assert_eq!(thread["stoppedByBuilder"], json!(false));
+            assert_eq!(thread["pendingApproval"], Value::Null);
+            assert_eq!(thread["pendingUserInput"], Value::Null);
+            assert!(thread.get("turnFailure").is_none());
+            assert_eq!(thread["contextResetItemCount"], json!(2));
+
+            // User sends edited v2
+            thread["items"]
+                .as_array_mut()
+                .unwrap()
+                .push(chat_item("edit-v2", "user", "second draft", false));
+            thread["providerSessionId"] = json!("agy-sess-v2");
+        }
+
+        // Second edit right after sending v2
+        let second = rewind_thread_transcript(&thread_id, "edit-v2").expect("second rewind");
+        assert_eq!(second, "second draft");
+        let after_second = {
+            let stored = threads().lock().unwrap();
+            stored
+                .iter()
+                .find(|thread| thread.get("id").and_then(|value| value.as_str()) == Some(thread_id.as_str()))
+                .cloned()
+                .expect("thread after second rewind")
+        };
+        assert_eq!(item_ids(&after_second), vec!["early-user", "early-assistant"]);
+        assert_eq!(after_second["providerSessionId"], Value::Null);
     }
 
     #[test]
@@ -2863,6 +2996,17 @@ mod rewind {
             .iter()
             .find(|r| r.get("id").and_then(Value::as_str) == Some(routine_tid.as_str()))
             .expect("routine listed");
+        assert_eq!(listed_manual["campaignId"], Value::Null);
+        assert_eq!(listed_manual["campaignStage"], Value::Null);
+        assert_eq!(listed_routine["routineId"], json!(rid));
+
+        let mut campaign_thread =
+            blank_thread(&format!("camp-sum-{}", uuid::Uuid::new_v4().simple()), Some(&aid), "Campaign Scout", "antigravity", None);
+        campaign_thread["campaignId"] = json!("camp-123");
+        campaign_thread["campaignStage"] = json!("scout");
+        let camp_summary = summary_of(&campaign_thread).expect("campaign summary");
+        assert_eq!(camp_summary["campaignId"], json!("camp-123"));
+        assert_eq!(camp_summary["campaignStage"], json!("scout"));
         assert_eq!(listed_manual["routineId"], Value::Null);
         assert_eq!(listed_routine["routineId"], json!(rid));
     }
@@ -3014,5 +3158,19 @@ mod rewind {
         *crate::persist::last_model().lock().unwrap() = prev_model;
         *crate::persist::last_effort().lock().unwrap() = prev_effort;
         *crate::persist::last_provider().lock().unwrap() = prev_provider;
+    }
+
+    #[test]
+    fn summary_of_exposes_working_directory_and_worktree_path() {
+        let mut thread = blank_thread("th-wd-summary", None, "Mobile Task", "antigravity", None);
+        thread["workingDirectory"] = json!(r"C:\Users\PC\Desktop\Proyectos\kite-mobile");
+        thread["worktreePath"] = Value::Null;
+        let summary = summary_of(&thread).expect("summary_of should succeed");
+        assert!(summary["workspaceId"].is_null());
+        assert_eq!(
+            summary["workingDirectory"],
+            json!(r"C:\Users\PC\Desktop\Proyectos\kite-mobile")
+        );
+        assert!(summary["worktreePath"].is_null());
     }
 }

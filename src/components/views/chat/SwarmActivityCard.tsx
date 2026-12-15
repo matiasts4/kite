@@ -129,7 +129,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
             <SubagentRoleIcon
               typeName="orchestrator"
               variant="badge"
-              size={13}
+              size={20}
               status={isRunning ? 'running' : isFailed ? 'failed' : 'completed'}
             />
           </span>
@@ -137,7 +137,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
           <PackCharacterAvatar
             isCoordinator
             state={isRunning ? 'working' : isFailed ? 'error' : 'waiting'}
-            size="sm"
+            size="md"
             pixelPreset={pixelPreset}
             className="chat-swarm-card__alpha-avatar"
           />
@@ -189,7 +189,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
                     role={member.role}
                     systemRole={member.systemRole}
                     state={member.state}
-                    size="sm"
+                    size="xs"
                     pixelPreset={pixelPreset}
                     showStateDot
                   />

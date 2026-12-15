@@ -3,6 +3,7 @@ import { liveThoughtLine } from './activityPresentation';
 import {
   dedupeSubagentItems,
   extractStartedChildThreadId,
+  extractStartedRemoteSubagentAddress,
   isHookBlockedInvokeNoise,
   isItemFailed,
   isZeroStepUnbackedFailedItem,
@@ -718,6 +719,8 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
   }
 
   const canonicalSubagentKey = (item: ChatItem): string | null => {
+    const remoteAddr = extractStartedRemoteSubagentAddress(item.text)?.address;
+    if (remoteAddr) return `sid:${remoteAddr}`;
     const cid = (item.subagentMeta?.childThreadId || extractStartedChildThreadId(item.text) || '').trim();
     if (cid) return `cid:${cid}`;
     const sid = (item.subagentMeta?.subagentId || '').trim();

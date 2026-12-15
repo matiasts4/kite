@@ -124,6 +124,7 @@ pub fn rewind_thread_transcript(request: Option<Value>) -> Value {
                 .iter()
                 .find(|thread| thread.get("id").and_then(|value| value.as_str()) == Some(thread_id))
                 .cloned()
+                .map(crate::chat::subagents::project_thread_for_ipc)
                 .unwrap_or(Value::Null);
             json!({ "text": text, "thread": thread, "error": Value::Null })
         }

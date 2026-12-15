@@ -5,6 +5,7 @@ import {
   dedupeSubagentItems,
   dedupeSubagentRuns,
   extractStartedChildThreadId,
+  extractStartedRemoteSubagentAddress,
   humanizeActivityText,
   isHookBlockedInvokeNoise,
   isItemFailed,
@@ -515,5 +516,87 @@ describe('dedupeSubagentRuns and matchSubagentRun parallel collision recovery', 
     ]);
     expect(dedupedRuns).toHaveLength(1);
     expect(dedupedRuns[0]?.model).toBe('gemini-4-hydrogen');
+  });
+
+  it('extracts remote subagent addresses, matches runs, recognizes remote timeouts, and treats remote runs as backed', () => {
+    const remoteAddr =
+      'remote:cdc2bad3-9364-44f4-bd8d-62a99d022104:thread:c92af7f4-0bb0-47b0-b83f-d822a748abe3';
+    const receipt = `started ${remoteAddr}\n[subagent_id: ${remoteAddr}] [host: cdc2bad3-9364-44f4-bd8d-62a99d022104]`;
+    expect(extractStartedRemoteSubagentAddress(receipt)).toEqual({
+      address: remoteAddr,
+      host: 'cdc2bad3-9364-44f4-bd8d-62a99d022104',
+      threadId: 'c92af7f4-0bb0-47b0-b83f-d822a748abe3',
+    });
+    expect(extractStartedChildThreadId(receipt)).toBeNull();
+
+    expect(
+      isWaitTimeoutReceiptText(
+        JSON.stringify({
+          op: 'run',
+          status: 'failed',
+          error: 'timeout',
+          address: remoteAddr,
+        }),
+      ),
+    ).toBe(true);
+
+    const remoteItem: ChatItem = {
+      id: 'call_remote_1',
+      kind: 'tool',
+      text: `[subagent_id: ${remoteAddr}] [host: cdc2bad3-9364-44f4-bd8d-62a99d022104]`,
+      title: 'MCP Tool kite_subagent_run',
+      detail: '',
+      status: 'completed',
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 1_000,
+      attachments: [],
+      toolKind: 'subagent',
+      subagentMeta: {
+        subagentId: 'call_remote_1',
+        action: 'spawn',
+        role: 'architect',
+        status: 'running',
+        stepCount: 0,
+      },
+    };
+    const remoteRun: SubagentRun = {
+      subagentId: remoteAddr,
+      parentThreadId: 'parent-1',
+      parentToolCallId: 'dispatch-subagent-c92af7f4-0bb0-47b0-b83f-d822a748abe3',
+      role: 'architect',
+      remoteHost: 'cdc2bad3-9364-44f4-bd8d-62a99d022104',
+      remoteHostName: 'Ubuntu VPS',
+      model: 'gemini-4-hydrogen',
+      status: 'completed',
+      stepCount: 14,
+      items: [],
+      startedAtUnixMs: 1_000,
+      updatedAtUnixMs: 72_200,
+      completedAtUnixMs: 72_200,
+    };
+
+    const matched = matchSubagentRun(remoteItem, [remoteRun]);
+    expect(matched?.subagentId).toBe(remoteAddr);
+    expect(matched?.model).toBe('gemini-4-hydrogen');
+    expect(matched?.stepCount).toBe(14);
+    expect(isItemRunning(remoteItem, matched)).toBe(false);
+
+    const placeholderRun: SubagentRun = {
+      subagentId: 'call_remote_1',
+      parentThreadId: 'parent-1',
+      parentToolCallId: 'call_remote_1',
+      role: 'architect',
+      status: 'running',
+      stepCount: 0,
+      items: [],
+      startedAtUnixMs: 1_000,
+      updatedAtUnixMs: 1_500,
+    };
+    const mergedRuns = dedupeSubagentRuns([placeholderRun, remoteRun]);
+    expect(mergedRuns).toHaveLength(1);
+    expect(mergedRuns[0]?.subagentId).toBe(remoteAddr);
+    expect(mergedRuns[0]?.remoteHost).toBe('cdc2bad3-9364-44f4-bd8d-62a99d022104');
+    expect(mergedRuns[0]?.parentToolCallId).toBe('call_remote_1');
   });
 });

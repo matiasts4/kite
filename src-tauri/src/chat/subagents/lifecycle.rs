@@ -94,16 +94,12 @@ fn sync_matching_subagent_items(
                     .pointer("/subagentMeta/workspaceMode")
                     .and_then(Value::as_str)
                     .is_none_or(|s| s.trim().is_empty())
-                && !target
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .contains("started thread:")
-                && !target
-                    .get("detail")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .contains("started thread:")
+                && !super::dedup::contains_started_subagent_receipt(
+                    target.get("text").and_then(Value::as_str).unwrap_or(""),
+                )
+                && !super::dedup::contains_started_subagent_receipt(
+                    target.get("detail").and_then(Value::as_str).unwrap_or(""),
+                )
                 && (target
                     .pointer("/subagentMeta/childThreadId")
                     .and_then(Value::as_str)
@@ -198,6 +194,489 @@ fn sync_matching_subagent_items(
 pub fn sync_child_thread_to_parent(child_thread_id: &str) {
     let mut visited = HashSet::new();
     sync_child_thread_to_parent_inner(child_thread_id, 0, &mut visited);
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RemoteSubagentSyncPatch {
+    pub parent_thread_id: String,
+    pub remote_address: String,
+    pub remote_host: String,
+    pub remote_host_name: Option<String>,
+    pub role: Option<String>,
+    pub prompt: Option<String>,
+    pub workspace_mode: Option<String>,
+    pub status: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub step_count: Option<usize>,
+    pub recent_steps: Vec<Value>,
+    pub latest_activity: Option<String>,
+    pub usage: Option<Value>,
+    pub items: Vec<Value>,
+    pub final_text: Option<String>,
+    pub wall_ms: Option<u64>,
+    pub settled: bool,
+    pub allow_reopen: bool,
+}
+
+fn normalize_remote_run_status(raw: &str, settled: bool) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "completed" | "done" | "ok" | "idle" => {
+            if settled {
+                "completed"
+            } else {
+                "running"
+            }
+        }
+        "failed" | "error" => "failed",
+        "killed" | "canceled" | "cancelled" | "stopped" => "killed",
+        "waiting" | "blocked" | "needsinput" | "pendingapproval" => "waiting",
+        _ => {
+            if settled {
+                "completed"
+            } else {
+                "running"
+            }
+        }
+    }
+}
+
+/// Synchronizes remote subagent lifecycle state and telemetry into the local parent
+/// thread's `subagentRuns` and matching `tool` item without holding any lock across RPCs.
+pub fn sync_remote_subagent_to_parent(patch: RemoteSubagentSyncPatch) {
+    let parent_tid = patch.parent_thread_id.trim().to_string();
+    let remote_addr = patch.remote_address.trim().to_string();
+    let remote_host = patch.remote_host.trim().to_string();
+    if parent_tid.is_empty() || remote_addr.is_empty() || remote_host.is_empty() {
+        return;
+    }
+
+    let remote_tid = crate::acp::parse_remote_subagent_address(&remote_addr)
+        .map(|(_, _, tid)| tid)
+        .unwrap_or_else(|| remote_addr.clone());
+    let normalized_status = normalize_remote_run_status(&patch.status, patch.settled);
+    let patch_is_terminal = matches!(normalized_status, "completed" | "failed" | "killed");
+    let now = now_ms();
+
+    let clean_provider = patch
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit") && !s.eq_ignore_ascii_case("auto"))
+        .map(str::to_string);
+    let clean_model = patch
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit") && !s.eq_ignore_ascii_case("auto"))
+        .map(str::to_string);
+    let clean_role = patch
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_prompt = patch
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_workspace_mode = patch
+        .workspace_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_host_name = patch
+        .remote_host_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_final_text = patch
+        .final_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_latest = patch
+        .latest_activity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !crate::acp::is_wait_timeout_receipt(Some(s)))
+        .map(str::to_string)
+        .or_else(|| {
+            clean_final_text.as_deref().and_then(|t| {
+                t.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(|l| l.chars().take(160).collect())
+            })
+        });
+
+    let mut bounded_items: Vec<Value> = if patch.items.len() > 80 {
+        patch.items[patch.items.len() - 80..].to_vec()
+    } else {
+        patch.items
+    };
+    if bounded_items.is_empty() && patch_is_terminal {
+        if let Some(ref text) = clean_final_text {
+            let kind = if normalized_status == "failed" {
+                "error"
+            } else {
+                "assistant"
+            };
+            bounded_items.push(json!({
+                "id": format!("remote-reply-{remote_tid}"),
+                "kind": kind,
+                "text": text,
+                "status": if normalized_status == "failed" { "error" } else { "completed" },
+                "createdAtUnixMs": now,
+            }));
+        }
+    }
+
+    let mut emitted_run: Option<Value> = None;
+    let mut item_upserts: Vec<Value> = Vec::new();
+
+    crate::persist::hydrate_thread(&parent_tid);
+    {
+        let Ok(mut all_threads) = threads().lock() else {
+            return;
+        };
+        let Some(parent) = all_threads
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(parent_tid.as_str()))
+        else {
+            return;
+        };
+
+        if parent.get("subagentRuns").and_then(Value::as_array).is_none() {
+            parent["subagentRuns"] = Value::Array(Vec::new());
+        }
+        let runs = parent["subagentRuns"].as_array_mut().unwrap();
+        let pos = runs
+            .iter()
+            .position(|r| {
+                r.get("subagentId").and_then(Value::as_str) == Some(remote_addr.as_str())
+            })
+            .or_else(|| {
+                runs.iter().rposition(|r| {
+                    let has_local_cid = r
+                        .get("childThreadId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if has_local_cid {
+                        return false;
+                    }
+                    let r_sid = r.get("subagentId").and_then(Value::as_str).unwrap_or("");
+                    let r_ptc = r.get("parentToolCallId").and_then(Value::as_str).unwrap_or("");
+                    let is_unbound_placeholder = !r_sid.starts_with("remote:")
+                        && (r_sid == r_ptc
+                            || r_sid.starts_with("call_")
+                            || r_sid.starts_with("t_"));
+                    if !is_unbound_placeholder {
+                        return false;
+                    }
+                    let r_host = r.get("remoteHost").and_then(Value::as_str).map(str::trim);
+                    if let Some(rh) = r_host {
+                        if !rh.is_empty() && rh != remote_host.as_str() {
+                            return false;
+                        }
+                    }
+                    let r_prompt = r
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let (Some(rp), Some(pp)) = (r_prompt, clean_prompt.as_deref()) {
+                        if rp != pp {
+                            return false;
+                        }
+                    }
+                    let r_role = r.get("role").and_then(Value::as_str).map(str::trim);
+                    let role_match = match (r_role, clean_role.as_deref()) {
+                        (Some(rr), Some(pr)) if !rr.is_empty() => rr.eq_ignore_ascii_case(pr),
+                        _ => r_prompt.is_some() && clean_prompt.is_some(),
+                    };
+                    role_match || r_host == Some(remote_host.as_str())
+                })
+            });
+
+        let synced_parent_call_id: String;
+        let effective_status: String;
+        let effective_steps: usize;
+        let effective_model: Option<String>;
+        let effective_provider: Option<String>;
+        let effective_latest: Option<String>;
+
+        if let Some(idx) = pos {
+            let run = &mut runs[idx];
+            run["subagentId"] = json!(remote_addr);
+            run["remoteHost"] = json!(remote_host);
+            if let Some(ref hn) = clean_host_name {
+                run["remoteHostName"] = json!(hn);
+            }
+            if let Some(ref r) = clean_role {
+                let existing_role = run.get("role").and_then(Value::as_str).unwrap_or("").trim();
+                if existing_role.is_empty() || existing_role.eq_ignore_ascii_case("subagent") {
+                    run["role"] = json!(r);
+                }
+            }
+            if let Some(ref pr) = clean_prompt {
+                if run
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty())
+                {
+                    run["prompt"] = json!(pr);
+                }
+            }
+            if let Some(ref wm) = clean_workspace_mode {
+                if run
+                    .get("workspaceMode")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty())
+                {
+                    run["workspaceMode"] = json!(wm);
+                }
+            }
+            if let Some(ref p) = clean_provider {
+                run["provider"] = json!(p);
+            }
+            if let Some(ref m) = clean_model {
+                run["model"] = json!(m);
+            }
+
+            let cur_status = run.get("status").and_then(Value::as_str).unwrap_or("");
+            let cur_is_terminal = matches!(cur_status, "completed" | "failed" | "killed");
+            if patch_is_terminal || patch.allow_reopen || !cur_is_terminal {
+                run["status"] = json!(normalized_status);
+            }
+            let next_status = run
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or(normalized_status)
+                .to_string();
+            let next_is_terminal = matches!(next_status.as_str(), "completed" | "failed" | "killed");
+            if next_is_terminal {
+                let started_ms = run
+                    .get("startedAtUnixMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if started_ms <= 0 {
+                    let backdated = patch
+                        .wall_ms
+                        .map(|w| now.saturating_sub(w as i64))
+                        .unwrap_or(now);
+                    run["startedAtUnixMs"] = json!(backdated);
+                }
+                if !cur_is_terminal || run.get("completedAtUnixMs").is_none_or(Value::is_null) {
+                    run["completedAtUnixMs"] = json!(now);
+                }
+            } else if let Some(obj) = run.as_object_mut() {
+                obj.remove("completedAtUnixMs");
+            }
+
+            let existing_steps = run.get("stepCount").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let next_steps = existing_steps.max(patch.step_count.unwrap_or(0));
+            run["stepCount"] = json!(next_steps);
+            if !patch.recent_steps.is_empty() {
+                run["recentSteps"] = Value::Array(patch.recent_steps);
+            }
+            if let Some(ref la) = clean_latest {
+                run["latestActivity"] = json!(la);
+            }
+            if let Some(usage) = patch.usage {
+                run["usage"] = usage;
+            }
+            if !bounded_items.is_empty() {
+                let existing_items_len = run
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if bounded_items.len() >= existing_items_len {
+                    run["items"] = Value::Array(bounded_items);
+                }
+            }
+            run["updatedAtUnixMs"] = json!(now);
+
+            synced_parent_call_id = run
+                .get("parentToolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            effective_status = next_status;
+            effective_steps = next_steps;
+            effective_model = run.get("model").and_then(Value::as_str).map(str::to_string);
+            effective_provider = run.get("provider").and_then(Value::as_str).map(str::to_string);
+            effective_latest = run
+                .get("latestActivity")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            emitted_run = Some(run.clone());
+        } else {
+            let started_at = if patch_is_terminal {
+                patch
+                    .wall_ms
+                    .map(|w| now.saturating_sub(w as i64))
+                    .unwrap_or(now)
+            } else {
+                now
+            };
+            let ptc = format!("dispatch-subagent-{remote_tid}");
+            let mut val = json!({
+                "subagentId": remote_addr,
+                "parentThreadId": parent_tid,
+                "parentToolCallId": ptc,
+                "role": clean_role.unwrap_or_else(|| "Subagent".to_string()),
+                "provider": clean_provider,
+                "model": clean_model,
+                "workspaceMode": clean_workspace_mode,
+                "prompt": clean_prompt,
+                "status": normalized_status,
+                "remoteHost": remote_host,
+                "remoteHostName": clean_host_name,
+                "latestActivity": clean_latest,
+                "stepCount": patch.step_count.unwrap_or(0),
+                "recentSteps": patch.recent_steps,
+                "items": bounded_items,
+                "startedAtUnixMs": started_at,
+                "updatedAtUnixMs": now,
+            });
+            if patch_is_terminal {
+                val["completedAtUnixMs"] = json!(now);
+            }
+            if let Some(usage) = patch.usage {
+                val["usage"] = usage;
+            }
+            if let Some(obj) = val.as_object_mut() {
+                obj.retain(|_, v| !v.is_null());
+            }
+            runs.push(val.clone());
+
+            synced_parent_call_id = ptc;
+            effective_status = normalized_status.to_string();
+            effective_steps = patch.step_count.unwrap_or(0);
+            effective_model = val.get("model").and_then(Value::as_str).map(str::to_string);
+            effective_provider = val.get("provider").and_then(Value::as_str).map(str::to_string);
+            effective_latest = val
+                .get("latestActivity")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            emitted_run = Some(val);
+        }
+
+        let desired_item_status = match effective_status.as_str() {
+            "running" | "waiting" => "running",
+            "completed" => "completed",
+            "failed" => "failed",
+            "killed" => "error",
+            _ => "running",
+        };
+        if let Some(items) = parent.get_mut("items").and_then(Value::as_array_mut) {
+            for it in items.iter_mut() {
+                if it.get("toolKind").and_then(Value::as_str) != Some("subagent") {
+                    continue;
+                }
+                let it_id = it.get("id").and_then(Value::as_str).unwrap_or("");
+                let it_sid = it
+                    .pointer("/subagentMeta/subagentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let it_has_addr = it
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains(remote_addr.as_str()));
+                let matches_call = !synced_parent_call_id.is_empty()
+                    && !synced_parent_call_id.starts_with("dispatch-subagent-")
+                    && it_id == synced_parent_call_id.as_str();
+                if it_sid != remote_addr.as_str() && !it_has_addr && !matches_call {
+                    continue;
+                }
+                let mut changed = false;
+                if it.get("status").and_then(Value::as_str) != Some(desired_item_status) {
+                    it["status"] = json!(desired_item_status);
+                    changed = true;
+                }
+                if it.get("streaming").and_then(Value::as_bool) == Some(true)
+                    && matches!(desired_item_status, "completed" | "failed" | "error")
+                {
+                    it["streaming"] = json!(false);
+                    changed = true;
+                }
+                if let Some(meta_obj) = it.get_mut("subagentMeta").and_then(Value::as_object_mut) {
+                    if meta_obj.get("subagentId").and_then(Value::as_str) != Some(remote_addr.as_str()) {
+                        meta_obj.insert("subagentId".into(), json!(remote_addr));
+                        changed = true;
+                    }
+                    if meta_obj.get("remoteHost").and_then(Value::as_str) != Some(remote_host.as_str()) {
+                        meta_obj.insert("remoteHost".into(), json!(remote_host));
+                        changed = true;
+                    }
+                    if meta_obj.get("status").and_then(Value::as_str) != Some(effective_status.as_str()) {
+                        meta_obj.insert("status".into(), json!(effective_status));
+                        changed = true;
+                    }
+                    if let Some(ref m) = effective_model {
+                        if meta_obj.get("model").and_then(Value::as_str) != Some(m.as_str()) {
+                            meta_obj.insert("model".into(), json!(m));
+                            changed = true;
+                        }
+                    }
+                    if let Some(ref p) = effective_provider {
+                        if meta_obj.get("provider").and_then(Value::as_str) != Some(p.as_str()) {
+                            meta_obj.insert("provider".into(), json!(p));
+                            changed = true;
+                        }
+                    }
+                    if effective_steps > 0
+                        && meta_obj.get("stepCount").and_then(Value::as_u64).unwrap_or(0)
+                            < effective_steps as u64
+                    {
+                        meta_obj.insert("stepCount".into(), json!(effective_steps));
+                        changed = true;
+                    }
+                    if let Some(ref la) = effective_latest {
+                        if meta_obj.get("latestActivity").and_then(Value::as_str) != Some(la.as_str()) {
+                            meta_obj.insert("latestActivity".into(), json!(la));
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    item_upserts.push(it.clone());
+                }
+            }
+        }
+
+        reconcile_duplicate_subagent_state(parent);
+        touch(parent);
+    }
+
+    if !item_upserts.is_empty() {
+        if let Ok(mut live) = live_turns().lock() {
+            if let Some(rid) = live.by_thread.get(&parent_tid).cloned() {
+                if let Some(run) = live.runs.get_mut(&rid) {
+                    for it in &item_upserts {
+                        push_event(run, json!({ "kind": "upsert", "item": it }));
+                    }
+                }
+            }
+        }
+        live_cv().notify_all();
+    }
+
+    if let Some(run) = emitted_run {
+        emit_subagent_event(json!({
+            "kind": "subagentRunUpdated",
+            "threadId": parent_tid,
+            "subagentId": run.get("subagentId"),
+            "run": run,
+        }));
+        crate::persist::persist();
+    }
 }
 
 fn sync_child_thread_to_parent_inner(

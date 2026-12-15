@@ -108,6 +108,7 @@ import {
 import { openRemoteThread } from '../../../lib/remoteNodeNav';
 import { remoteNodeStore } from '../../../lib/remote/remoteNodeStore';
 import { normalizeWorkspaceBasename } from '../../../lib/remote/workspaceMatcher';
+import type { UnregisteredWorkingDir } from '../../../lib/workspacePathLabel';
 import { usePromptHistory } from './composer/usePromptHistory';
 import { ChangedFilesCard, type ChangedFile } from './ChangedFilesCard';
 import { ComposerModToolbar } from '../../mods/ComposerModToolbar';
@@ -136,11 +137,13 @@ export interface ChatComposerProps {
   threadBranch?: string | null;
   threadWorkspaceId?: string | null;
   threadWorkspaceName?: string | null;
+  unregisteredWorkingDir?: UnregisteredWorkingDir | null;
   workspaces?: Array<{ id: string; name: string }>;
   branches?: string[];
   onSwitchBranch?: (branch: string) => void;
   onCreateBranch?: (branch: string) => void;
   onSelectWorkspace?: (wsId: string | null) => void;
+  onAddFolderAsProject?: (folderPath: string) => void | Promise<void>;
   declaration: DriverDeclaration;
   running: boolean;
   paused?: boolean;
@@ -231,11 +234,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   threadBranch,
   threadWorkspaceId,
   threadWorkspaceName,
+  unregisteredWorkingDir = null,
   workspaces,
   branches = [],
   onSwitchBranch,
   onCreateBranch,
   onSelectWorkspace,
+  onAddFolderAsProject,
   declaration,
   running,
   paused = false,
@@ -1916,10 +1921,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 branches={branches}
                 currentWorkspaceId={threadWorkspaceId}
                 currentWorkspace={threadWorkspaceName || t('localWorkspaceShort')}
+                unregisteredWorkingDir={unregisteredWorkingDir}
                 workspaces={workspaces}
                 onSelectBranch={onSwitchBranch}
                 onCreateBranch={onCreateBranch}
                 onSelectWorkspace={onSelectWorkspace}
+                onAddFolderAsProject={onAddFolderAsProject}
               />
             </ComposerContextStripMotion>
           )}

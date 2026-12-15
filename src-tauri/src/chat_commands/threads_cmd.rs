@@ -421,11 +421,68 @@ pub fn list_agent_chat_summaries(request: Option<Value>) -> Value {
         .and_then(|r| r.get("allAgents").or_else(|| r.get("all_agents")))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if all_agents {
-        return filter_flat_history(crate::chat::threads::all_agent_history(), true);
+    let mut res = if all_agents {
+        filter_flat_history(crate::chat::threads::all_agent_history(), true)
+    } else {
+        let agent_id = req.and_then(|req| req.get("agentId")).and_then(|v| v.as_str());
+        filter_flat_history(history(agent_id), true)
+    };
+
+    let offset = req
+        .and_then(|r| r.get("offset"))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(0);
+    let limit = req
+        .and_then(|r| r.get("limit"))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let exclude_ids: std::collections::HashSet<String> = req
+        .and_then(|r| r.get("excludeIds").or_else(|| r.get("exclude_ids")))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let all_summaries = res
+        .get("summaries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let total_count = all_summaries.len();
+
+    let remaining: Vec<Value> = if exclude_ids.is_empty() {
+        all_summaries
+    } else {
+        all_summaries
+            .into_iter()
+            .filter(|s| {
+                s.get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| !exclude_ids.contains(id))
+            })
+            .collect()
+    };
+    let remaining_len = remaining.len();
+    let start = offset.min(remaining_len);
+    let sliced: Vec<Value> = match limit {
+        Some(lim) => remaining.into_iter().skip(start).take(lim).collect(),
+        None => remaining.into_iter().skip(start).collect(),
+    };
+    let has_more = start.saturating_add(sliced.len()) < remaining_len;
+
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("summaries".to_string(), Value::Array(sliced));
+        obj.insert("totalCount".to_string(), json!(total_count));
+        obj.insert("hasMore".to_string(), json!(has_more));
     }
-    let agent_id = req.and_then(|req| req.get("agentId")).and_then(|v| v.as_str());
-    filter_flat_history(history(agent_id), true)
+    res
 }
 
 pub fn mark_chat_thread_read(request: Option<Value>) -> Value {
@@ -710,6 +767,11 @@ pub fn inspect_chat_thread_compact(request: Option<Value>) -> Value {
         .and_then(Value::as_u64)
         .unwrap_or(4)
         .clamp(1, 12) as usize;
+    let max_turn_chars = req
+        .and_then(|r| r.get("maxTurnChars"))
+        .and_then(Value::as_u64)
+        .unwrap_or(600)
+        .clamp(200, 1600) as usize;
     let include_tools = req
         .and_then(|r| r.get("includeTools"))
         .and_then(Value::as_bool)
@@ -764,6 +826,7 @@ pub fn inspect_chat_thread_compact(request: Option<Value>) -> Value {
         .unwrap_or(&[]);
     let total_items = items.len();
 
+    let mut last_assistant_item_id: Option<String> = None;
     let mut turns: Vec<Value> = items
         .iter()
         .filter_map(|item| {
@@ -785,9 +848,22 @@ pub fn inspect_chat_thread_compact(request: Option<Value>) -> Value {
             if text.is_empty() {
                 return None;
             }
+            let item_id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if kind == "assistant" {
+                if let Some(id) = item_id {
+                    last_assistant_item_id = Some(id.to_string());
+                }
+            }
             let mut obj = serde_json::Map::new();
+            if let Some(id) = item_id {
+                obj.insert("id".into(), json!(id));
+            }
             obj.insert("role".into(), json!(kind));
-            obj.insert("text".into(), json!(truncate_utf8_chars(text, 600)));
+            obj.insert("text".into(), json!(truncate_utf8_chars(text, max_turn_chars)));
             if let Some(ts) = item
                 .get("timestamp")
                 .or_else(|| item.get("createdAtUnixMs"))
@@ -996,6 +1072,7 @@ pub fn inspect_chat_thread_compact(request: Option<Value>) -> Value {
         "pendingUserInput": pending_user_input,
         "needsYou": needs_you,
         "totalItems": total_items,
+        "lastAssistantItemId": last_assistant_item_id,
         "recentTurns": turns,
         "failedTools": failed_tools,
         "activeTools": active_tools,
@@ -1679,5 +1756,199 @@ mod tests {
         assert_eq!(no_tools_no_subs["subagentRuns"].as_array().unwrap().len(), 0);
 
         threads().lock().unwrap().retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    }
+
+    #[test]
+    fn inspect_chat_thread_compact_supports_max_turn_chars_turn_ids_and_last_assistant_item_id() {
+        let tid = format!("inspect-rec-{}", Uuid::new_v4().simple());
+        let long_recommendation = format!(
+            "Recomendaciones:\n1. {}\n2. {}\n3. Mantener compatibilidad total con sesiones activas.",
+            "a".repeat(360),
+            "b".repeat(360)
+        );
+        {
+            let mut all = threads().lock().unwrap();
+            all.push(json!({
+                "id": tid,
+                "title": "Argos Context Flow",
+                "status": "idle",
+                "provider": "claude",
+                "workspaceId": "ws-kite",
+                "items": [
+                    { "id": "u-10", "kind": "user", "text": "Qué recomiendas para el flujo de contexto?" },
+                    { "id": "a-11", "kind": "assistant", "text": long_recommendation },
+                    { "id": "a-int", "kind": "assistant", "text": "Internal dispatch note", "internalDispatch": true }
+                ]
+            }));
+        }
+
+        // Default preserves 600-char cap while adding id & lastAssistantItemId
+        let default_compact = inspect_chat_thread_compact(Some(json!({
+            "threadId": tid,
+            "maxTurns": 4
+        })));
+        assert_eq!(default_compact["ok"], json!(true));
+        assert_eq!(default_compact["lastAssistantItemId"], json!("a-11"));
+        let default_turns = default_compact["recentTurns"].as_array().unwrap();
+        assert_eq!(default_turns.len(), 2);
+        assert_eq!(default_turns[0]["id"], json!("u-10"));
+        assert_eq!(default_turns[1]["id"], json!("a-11"));
+        assert!(default_turns[1]["text"].as_str().unwrap().chars().count() <= 600);
+
+        // Custom maxTurnChars preserves full multi-point recommendations past 600 chars
+        let wider = inspect_chat_thread_compact(Some(json!({
+            "threadId": tid,
+            "maxTurns": 4,
+            "maxTurnChars": 1200
+        })));
+        assert_eq!(wider["ok"], json!(true));
+        let wider_text = wider["recentTurns"][1]["text"].as_str().unwrap();
+        assert!(
+            wider_text.contains("3. Mantener compatibilidad total"),
+            "expected wider maxTurnChars to preserve recommendation #3, got len {}",
+            wider_text.len()
+        );
+
+        threads().lock().unwrap().retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    }
+
+    #[test]
+    fn list_agent_chat_summaries_supports_pagination_and_exclude_ids_without_hydrating_stubs() {
+        crate::persist::initial_state();
+        let suffix = Uuid::new_v4().simple().to_string();
+        let agent_id = format!("agent-page-{suffix}");
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            ids.push(format!("th-page-{i}-{suffix}"));
+        }
+        let archived_id = format!("th-page-arch-{suffix}");
+        let child_id = format!("th-page-child-{suffix}");
+
+        {
+            let mut all = threads().lock().unwrap();
+            for (idx, id) in ids.iter().enumerate() {
+                all.push(crate::persist::to_thread_stub(&json!({
+                    "id": id,
+                    "profileId": agent_id,
+                    "title": format!("Thread {idx}"),
+                    "status": "idle",
+                    "unread": false,
+                    "updatedAtUnixMs": 1_000 + (idx as i64) * 100,
+                    "items": []
+                })));
+            }
+            all.push(crate::persist::to_thread_stub(&json!({
+                "id": archived_id,
+                "profileId": agent_id,
+                "title": "Archived",
+                "status": "idle",
+                "archivedAtUnixMs": 1_700_000_000_000i64,
+                "items": []
+            })));
+            all.push(crate::persist::to_thread_stub(&json!({
+                "id": child_id,
+                "profileId": agent_id,
+                "parentThreadId": ids[0],
+                "startedByAgent": true,
+                "title": "Child",
+                "status": "idle",
+                "items": []
+            })));
+        }
+
+        // 1. Omitted offset/limit returns all 5 summaries + totalCount=5, hasMore=false.
+        let full = list_agent_chat_summaries(Some(json!({ "agentId": agent_id })));
+        let full_arr = full["summaries"].as_array().expect("summaries array");
+        assert_eq!(full_arr.len(), 5);
+        assert_eq!(full["totalCount"], json!(5));
+        assert_eq!(full["hasMore"], json!(false));
+
+        let ordered_ids: Vec<String> = full_arr
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+
+        // 2. Paginated pages (offset=0,2,4 with limit=2).
+        let page1 = list_agent_chat_summaries(Some(json!({
+            "agentId": agent_id,
+            "offset": 0,
+            "limit": 2
+        })));
+        assert_eq!(page1["totalCount"], json!(5));
+        assert_eq!(page1["hasMore"], json!(true));
+        let p1_ids: Vec<String> = page1["summaries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert_eq!(p1_ids, ordered_ids[0..2]);
+
+        let page2 = list_agent_chat_summaries(Some(json!({
+            "agentId": agent_id,
+            "offset": 2,
+            "limit": 2
+        })));
+        assert_eq!(page2["totalCount"], json!(5));
+        assert_eq!(page2["hasMore"], json!(true));
+        let p2_ids: Vec<String> = page2["summaries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert_eq!(p2_ids, ordered_ids[2..4]);
+
+        let page3 = list_agent_chat_summaries(Some(json!({
+            "agentId": agent_id,
+            "offset": 4,
+            "limit": 2
+        })));
+        assert_eq!(page3["totalCount"], json!(5));
+        assert_eq!(page3["hasMore"], json!(false));
+        let p3_ids: Vec<String> = page3["summaries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert_eq!(p3_ids, ordered_ids[4..5]);
+
+        // 3. excludeIds deduplicates top-3 without skipping remaining items.
+        let excluded = list_agent_chat_summaries(Some(json!({
+            "agentId": agent_id,
+            "excludeIds": [&ordered_ids[0], &ordered_ids[2], &ordered_ids[4]],
+            "offset": 0,
+            "limit": 2
+        })));
+        assert_eq!(excluded["totalCount"], json!(5));
+        assert_eq!(excluded["hasMore"], json!(false));
+        let ex_ids: Vec<String> = excluded["summaries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert_eq!(ex_ids, vec![ordered_ids[1].clone(), ordered_ids[3].clone()]);
+
+        // 4. Verify all stub threads remained unhydrated.
+        {
+            let all = threads().lock().unwrap();
+            for id in &ids {
+                let t = all
+                    .iter()
+                    .find(|t| t.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                    .unwrap();
+                assert!(
+                    crate::persist::is_thread_stub(t),
+                    "list_agent_chat_summaries must not hydrate stub thread {id}"
+                );
+            }
+        }
+
+        // Cleanup
+        threads().lock().unwrap().retain(|t| {
+            t.get("profileId").and_then(Value::as_str) != Some(agent_id.as_str())
+        });
     }
 }

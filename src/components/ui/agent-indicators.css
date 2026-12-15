@@ -446,18 +446,18 @@
 
 .subagent-role-icon__v2-crop {
   display: block;
-  width: var(--role-icon-size, 18px);
-  height: var(--role-icon-size, 18px);
+  width: var(--role-icon-size, 24px);
+  height: var(--role-icon-size, 24px);
   overflow: hidden;
   transform: scale(1.16);
-  transform-origin: 50% 54%;
+  transform-origin: 50% 44%;
   pointer-events: none;
   user-select: none;
 }
 
 .subagent-role-icon__v2-crop--prowl {
-  width: var(--role-icon-size, 18px);
-  height: calc(var(--role-icon-size, 18px) * 0.75);
+  width: var(--role-icon-size, 24px);
+  height: calc(var(--role-icon-size, 24px) * 0.75);
   transform: scale(1.08);
   transform-origin: 50% 52%;
 }
@@ -497,8 +497,9 @@
 
 /* Tinted semantic badge variant for cards, headers, and roster rows */
 .subagent-role-icon--badge {
-  width: 22px;
-  height: 22px;
+  width: var(--role-badge-size, 28px);
+  height: var(--role-badge-size, 28px);
+  overflow: hidden;
   border-radius: var(--vl-radius-sm, 6px);
   border: 1px solid color-mix(in srgb, var(--text-secondary) 22%, transparent);
   background: color-mix(in srgb, var(--text-secondary) 11%, transparent);

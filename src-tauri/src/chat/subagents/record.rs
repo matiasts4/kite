@@ -542,6 +542,13 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                 if meta.subagent_id.is_empty() || meta.subagent_id == item_id_raw {
                     meta.subagent_id = cid;
                 }
+            } else if let Some((remote_addr, remote_host, _)) =
+                item_text.and_then(crate::acp::extract_remote_subagent_address_from_text)
+            {
+                meta.remote_host = Some(remote_host);
+                if meta.subagent_id.is_empty() || meta.subagent_id == item_id_raw {
+                    meta.subagent_id = remote_addr;
+                }
             }
         }
         if meta.status == "failed" {
@@ -609,7 +616,8 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
             .child_thread_id
             .as_deref()
             .is_some_and(crate::chat::runtime::is_turn_running);
-        let started_async_receipt = item_text.is_some_and(|t| t.contains("started thread:"));
+        let started_async_receipt =
+            item_text.is_some_and(super::dedup::is_async_started_subagent_receipt);
         let is_async_spawn =
             clean_name.eq_ignore_ascii_case("dispatch_subagent") || started_async_receipt;
         let child_is_active = !is_failed
@@ -836,12 +844,26 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                 if let Some(ref t) = merged.type_name {
                     run["typeName"] = json!(t);
                 }
-                if let Some(ref p) = merged.provider.or(parent_provider) {
+                let is_remote_run = merged.remote_host.is_some()
+                    || merged.subagent_id.starts_with("remote:")
+                    || run
+                        .get("remoteHost")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || old_sid.starts_with("remote:");
+                if let Some(ref rh) = merged.remote_host {
+                    run["remoteHost"] = json!(rh);
+                }
+                if let Some(ref p) = merged.provider.or_else(|| (!is_remote_run).then_some(parent_provider).flatten()) {
                     run["provider"] = json!(p);
                 }
                 if let Some(m) = resolve_effective_subagent_model(
                     merged.model.as_deref(),
-                    parent_model.as_deref(),
+                    if is_remote_run {
+                        None
+                    } else {
+                        parent_model.as_deref()
+                    },
                 ) {
                     run["model"] = json!(m);
                     synced_model = Some(m);
@@ -855,13 +877,14 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                 let cur_run_status = run.get("status").and_then(Value::as_str);
                 let cur_is_terminal =
                     matches!(cur_run_status, Some("completed" | "failed" | "killed"));
-                let allow_adopt_live = child_is_active
+                let allow_adopt_live = (child_is_active && !(is_remote_run && cur_is_terminal && !run_was_unbound_placeholder))
                     || (run_was_unbound_placeholder
                         && cur_run_status == Some("completed")
                         && !is_terminal
                         && (merged.subagent_id != old_sid
                             || merged.transcript_uri.is_some()
-                            || merged.child_thread_id.is_some()));
+                            || merged.child_thread_id.is_some()
+                            || merged.remote_host.is_some()));
                 if allow_adopt_live || !(cur_is_terminal && !is_terminal) {
                     run["status"] = json!(merged.status);
                 }
@@ -906,9 +929,15 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                 if let Some(ref uri) = meta.transcript_uri {
                     uri_to_sync = Some((sub_id.clone(), uri.clone(), !is_terminal));
                 }
+                let is_remote_run =
+                    meta.remote_host.is_some() || meta.subagent_id.starts_with("remote:");
                 let effective_model = resolve_effective_subagent_model(
                     meta.model.as_deref(),
-                    parent_model.as_deref(),
+                    if is_remote_run {
+                        None
+                    } else {
+                        parent_model.as_deref()
+                    },
                 );
                 synced_model = effective_model.clone();
                 let created = SubagentRun {
@@ -918,7 +947,10 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                     role: meta.role.clone(),
                     swarm_member_name: None,
                     type_name: meta.type_name.clone(),
-                    provider: meta.provider.clone().or(parent_provider),
+                    provider: meta
+                        .provider
+                        .clone()
+                        .or_else(|| (!is_remote_run).then_some(parent_provider).flatten()),
                     model: effective_model,
                     workspace_mode: meta.workspace_mode.clone(),
                     branch_name: None,
@@ -926,6 +958,8 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                     status: meta.status.clone(),
                     transcript_uri: meta.transcript_uri.clone(),
                     child_thread_id: meta.child_thread_id.clone(),
+                    remote_host: meta.remote_host.clone(),
+                    remote_host_name: None,
                     latest_activity: meta.latest_activity.clone(),
                     step_count: meta.step_count,
                     recent_steps: Vec::new(),
@@ -978,6 +1012,21 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                                 {
                                     meta_obj.insert("status".into(), json!(effective_run_status));
                                     changed_it = true;
+                                }
+                                if !synced_subagent_id.is_empty()
+                                    && meta_obj.get("subagentId").and_then(Value::as_str)
+                                        != Some(synced_subagent_id.as_str())
+                                {
+                                    meta_obj.insert("subagentId".into(), json!(synced_subagent_id));
+                                    changed_it = true;
+                                }
+                                if let Some(ref rh) = meta.remote_host {
+                                    if meta_obj.get("remoteHost").and_then(Value::as_str)
+                                        != Some(rh.as_str())
+                                    {
+                                        meta_obj.insert("remoteHost".into(), json!(rh));
+                                        changed_it = true;
+                                    }
                                 }
                             }
                             if changed_it {

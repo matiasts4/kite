@@ -1430,7 +1430,8 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
       });
       expect(getCachedScopeSurfaces('ws-s4-s5', 'code')).toBe(cachedBefore);
 
-      // S5: Live drag pushes bounds via resizeBrowserSurfaceBounds, then drag end runs authoritative present flush.
+      // S5: Outward live expand waits for paint-commit frames (never jumping ahead of the divider line),
+      // while inward shrink applies immediately, and drag end runs authoritative present settle flush.
       ipcMocks.updateBrowserSurfacePresentation.mockClear();
       ipcMocks.resizeBrowserSurfaceBounds.mockClear();
 
@@ -1439,11 +1440,15 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
         anchorWidth = 560;
         window.dispatchEvent(new Event('kite:browser-drag-bounds'));
       });
-      expect(ipcMocks.resizeBrowserSurfaceBounds).toHaveBeenCalledWith(
-        'tab-s4-s5',
-        'desc-s4-s5',
-        expect.objectContaining({ width: 560 }),
-      );
+      // Must NOT jump outward synchronously before the parent WebView2 paints the expanded border.
+      expect(ipcMocks.resizeBrowserSurfaceBounds).not.toHaveBeenCalled();
+      await waitFor(() => {
+        expect(ipcMocks.resizeBrowserSurfaceBounds).toHaveBeenCalledWith(
+          'tab-s4-s5',
+          'desc-s4-s5',
+          expect.objectContaining({ width: 560 }),
+        );
+      });
       expect(ipcMocks.updateBrowserSurfacePresentation).not.toHaveBeenCalled();
 
       act(() => {
@@ -1458,7 +1463,7 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
         );
       });
 
-      // S5: window resize triggers immediate sync + debounced authoritative settle present.
+      // S5: window resize shrinking inward triggers immediate sync + debounced authoritative settle present.
       ipcMocks.updateBrowserSurfacePresentation.mockClear();
       ipcMocks.resizeBrowserSurfaceBounds.mockClear();
       act(() => {

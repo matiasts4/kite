@@ -671,10 +671,53 @@ fn subagent_status_priority(status: &str, has_pending_approval: bool) -> u8 {
     2
 }
 
+fn is_internal_maintenance_subagent_thread(thread: &Value) -> bool {
+    if thread
+        .get("subagentRole")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|r| {
+            r.eq_ignore_ascii_case("learning-curator")
+                || r.eq_ignore_ascii_case("learning_curator")
+        })
+    {
+        return true;
+    }
+    thread.get("ephemeral").and_then(Value::as_bool) == Some(true)
+        && thread
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|t| t.eq_ignore_ascii_case("learning review"))
+}
+
+fn resolve_standalone_subagent_owner_title(
+    child: &Value,
+    agent_names: &std::collections::HashMap<String, String>,
+) -> String {
+    for key in ["profileId", "agentProfileId"] {
+        if let Some(pid) = child
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(name) = agent_names.get(pid) {
+                return name.clone();
+            }
+        }
+    }
+    "Argos Director".to_string()
+}
+
 /// Returns `true` for standalone agent-spawned child threads (e.g., Argos Director subagents)
 /// that have no `parentThreadId` to own a `subagentRuns` entry.
+/// Excludes internal background maintenance threads such as `learning-curator` (`Learning Review`).
 pub(crate) fn is_standalone_subagent_thread(thread: &Value) -> bool {
     if thread.get("startedByAgent").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    if is_internal_maintenance_subagent_thread(thread) {
         return false;
     }
     let has_parent = thread
@@ -831,6 +874,20 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
         .unwrap_or_else(app_session_started_at_ms);
 
     let target_thread_id = opts.thread_id.map(str::trim).filter(|s| !s.is_empty());
+
+    // Snapshot agent display names outside `threads()` lock to keep lock order acyclic.
+    let agent_names: std::collections::HashMap<String, String> = crate::persist::agents()
+        .lock()
+        .map(|list| {
+            list.iter()
+                .filter_map(|a| {
+                    let name = a.name.trim();
+                    (!a.id.trim().is_empty() && !name.is_empty())
+                        .then(|| (a.id.clone(), name.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let raw_entries: Vec<GlobalRunCandidate> = {
         let Ok(all_threads) = threads().lock() else {
@@ -1147,6 +1204,7 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
             let prelim_in_session =
                 priority < 2 || started_at >= session_cutoff_ms || child_in_session;
 
+            let owner_title = resolve_standalone_subagent_owner_title(child, &agent_names);
             collected.push(GlobalRunCandidate {
                 priority,
                 stable_ts,
@@ -1157,7 +1215,7 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
                 entry: json!({
                     "run": run,
                     "threadId": cid,
-                    "threadTitle": "Argos Director",
+                    "threadTitle": owner_title,
                     "workspaceId": child_ws,
                     "parentProvider": child.get("provider").and_then(Value::as_str),
                     "parentModel": child.get("model").and_then(Value::as_str),
@@ -1413,6 +1471,15 @@ pub(crate) fn extract_started_thread_id_from_text(text: &str) -> Option<String> 
         }
     }
     None
+}
+
+pub(crate) fn is_async_started_subagent_receipt(text: &str) -> bool {
+    text.contains("started thread:") || crate::acp::is_async_remote_subagent_launch_receipt(text)
+}
+
+pub(crate) fn contains_started_subagent_receipt(text: &str) -> bool {
+    is_async_started_subagent_receipt(text)
+        || crate::acp::extract_remote_subagent_address_from_text(text).is_some()
 }
 
 /// Collapses stored runs that share a `subagentId` into one record: the most advanced
@@ -1705,7 +1772,14 @@ pub fn reconcile_duplicate_subagent_state(thread: &mut Value) {
                 .get("items")
                 .and_then(Value::as_array)
                 .is_some_and(|a| !a.is_empty());
-            if has_cid || has_uri || has_items {
+            let has_remote = r
+                .get("remoteHost")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+                || r.get("subagentId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.starts_with("remote:"));
+            if has_cid || has_uri || has_items || has_remote {
                 return true;
             }
             let r_role = r.get("role").and_then(Value::as_str).unwrap_or("").trim();
@@ -1940,6 +2014,58 @@ pub fn reconcile_duplicate_subagent_state(thread: &mut Value) {
                     if let Some(top_st) = top_terminal_status {
                         item["status"] = json!(top_st);
                         item["streaming"] = json!(false);
+                    }
+                }
+            }
+        }
+    }
+
+    let remote_receipt_bindings: Vec<(String, String, String)> = thread
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|it| {
+                    let id = it.get("id").and_then(Value::as_str)?.trim();
+                    if id.is_empty() || id.starts_with("dispatch-subagent-") {
+                        return None;
+                    }
+                    let text = it.get("text").and_then(Value::as_str)?;
+                    let (addr, host, _) =
+                        crate::acp::extract_remote_subagent_address_from_text(text)?;
+                    Some((id.to_string(), addr, host))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if !remote_receipt_bindings.is_empty() {
+        if let Some(runs) = thread.get_mut("subagentRuns").and_then(Value::as_array_mut) {
+            for (call_id, remote_addr, remote_host) in &remote_receipt_bindings {
+                if let Some(run) = runs.iter_mut().find(|r| {
+                    r.get("subagentId").and_then(Value::as_str) == Some(remote_addr.as_str())
+                        || r.get("parentToolCallId").and_then(Value::as_str)
+                            == Some(call_id.as_str())
+                }) {
+                    run["subagentId"] = json!(remote_addr);
+                    run["parentToolCallId"] = json!(call_id);
+                    run["remoteHost"] = json!(remote_host);
+                }
+            }
+            merge_same_subagent_id_runs(runs);
+        }
+        if let Some(items) = thread.get_mut("items").and_then(Value::as_array_mut) {
+            for (call_id, remote_addr, remote_host) in &remote_receipt_bindings {
+                if let Some(item) = items
+                    .iter_mut()
+                    .find(|it| it.get("id").and_then(Value::as_str) == Some(call_id.as_str()))
+                {
+                    if let Some(meta_obj) =
+                        item.get_mut("subagentMeta").and_then(Value::as_object_mut)
+                    {
+                        meta_obj.insert("subagentId".to_string(), json!(remote_addr));
+                        meta_obj.insert("remoteHost".to_string(), json!(remote_host));
                     }
                 }
             }

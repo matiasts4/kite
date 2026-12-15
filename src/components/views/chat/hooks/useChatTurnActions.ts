@@ -319,6 +319,21 @@ export function useChatTurnActions({
     setThreadsMap((prev) => {
       const t = prev[threadId] || boundThread;
       const alreadyHasUserItem = t.items.some((item) => item.id === resolvedUserItem.id);
+      const bindingPatch = readThreadSendBinding(boundThread);
+      const bindingMatches = (Object.keys(bindingPatch) as Array<keyof typeof bindingPatch>).every(
+        (key) => (t as unknown as Record<string, unknown>)[key] === bindingPatch[key]
+      );
+      if (
+        prev[threadId] &&
+        alreadyHasUserItem &&
+        t.status === 'running' &&
+        !t.unread &&
+        !t.stoppedByBuilder &&
+        !t.turnFailure &&
+        bindingMatches
+      ) {
+        return prev;
+      }
       const nextItems = alreadyHasUserItem ? t.items : [...t.items, resolvedUserItem];
       const { [threadId]: _reordered, ...rest } = prev;
       const updated = {
@@ -330,12 +345,12 @@ export function useChatTurnActions({
           unread: false,
           stoppedByBuilder: false,
           turnFailure: undefined,
-          ...readThreadSendBinding(boundThread),
+          ...bindingPatch,
         },
       };
       return pruneThreadsMapLru(updated, protectedIds);
     });
-    setIsRunning((prev) => ({ ...prev, [threadId]: true }));
+    setIsRunning((prev) => (prev[threadId] ? prev : { ...prev, [threadId]: true }));
 
     try {
       let res: { schemaVersion: number; runId: string; thread: ExtendedChatThread };

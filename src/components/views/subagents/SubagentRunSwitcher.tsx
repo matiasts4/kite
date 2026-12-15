@@ -173,7 +173,7 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
                     role={run.role}
                     status={run.status}
                     variant="badge"
-                    size={13}
+                    size={18}
                   />
                 </span>
                 <span className="subagent-switcher__option-body">
@@ -228,7 +228,7 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
           role={activeRun.role}
           status={activeRun.status}
           variant="badge"
-          size={13}
+          size={18}
         />
         <span className="subagent-switcher__title">{activeTitle}</span>
         <span className="subagent-switcher__count">

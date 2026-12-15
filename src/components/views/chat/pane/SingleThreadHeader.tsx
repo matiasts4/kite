@@ -28,6 +28,7 @@ import { resolveDockScopeKey, useDockScopeState } from '../../../dock/dockScopeS
 import { useEffectiveLayoutStructure } from '../../../../lib/templates/useSurfaceSlot';
 import { getPlatform } from '../../../../lib/shortcuts/shortcutsRegistry';
 import type { ExtendedChatThread } from '../types';
+import type { UnregisteredWorkingDir } from '../../../../lib/workspacePathLabel';
 import type { UseThreadBranchesResult } from './useThreadBranches';
 import { useMessages } from '../../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
@@ -37,9 +38,11 @@ import { PortThreadPopover } from './PortThreadPopover';
 export interface SingleThreadHeaderProps {
   thread: ExtendedChatThread;
   effectiveWorkspaceName: string | null;
+  unregisteredWorkingDir?: UnregisteredWorkingDir | null;
   workspaces?: Array<{ id: string; displayName?: string; name?: string }>;
   currentWorkspaceId?: string | null;
   onSelectWorkspace: (workspaceId: string | null) => void;
+  onAddFolderAsProject?: (folderPath: string) => void | Promise<void>;
   branchState: UseThreadBranchesResult;
   editingTitleId: string | null;
   titleInput: string;
@@ -72,9 +75,11 @@ export interface SingleThreadHeaderProps {
 export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(({
   thread,
   effectiveWorkspaceName,
+  unregisteredWorkingDir = null,
   workspaces,
   currentWorkspaceId,
   onSelectWorkspace,
+  onAddFolderAsProject,
   branchState,
   editingTitleId,
   titleInput,
@@ -196,11 +201,13 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
             title={
               effectiveWorkspaceName
                 ? t('activeProjectTitle', { name: effectiveWorkspaceName })
-                : t('selectProjectFolderTitle')
+                : unregisteredWorkingDir
+                  ? t('unregisteredFolderTitle', { path: unregisteredWorkingDir.path })
+                  : t('selectProjectFolderTitle')
             }
           >
             <FolderIcon size={13} style={{ color: 'var(--text-secondary)' }} />
-            <strong>{effectiveWorkspaceName ?? t('noFolder')}</strong>
+            <strong>{effectiveWorkspaceName ?? unregisteredWorkingDir?.name ?? t('noFolder')}</strong>
             <ChevronDownIcon size={10} className={`chat-thread-header__chevron${wsDropdownOpen ? ' chat-thread-header__chevron--open' : ''}`} />
           </button>
 
@@ -212,6 +219,22 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
                   const selectedWsId = thread.workspaceId ?? (currentWorkspaceId ?? null);
                   return (
                     <>
+                      {!selectedWsId && unregisteredWorkingDir && onAddFolderAsProject && (
+                        <button
+                          type="button"
+                          className="chat-thread-header__menu-item"
+                          title={unregisteredWorkingDir.path}
+                          onClick={() => {
+                            setWsDropdownOpen(false);
+                            void onAddFolderAsProject(unregisteredWorkingDir.path);
+                          }}
+                        >
+                          <PlusIcon size={13} />
+                          <span className="chat-thread-header__menu-item-text">
+                            {t('addFolderAsProject', { name: unregisteredWorkingDir.name })}
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={`chat-thread-header__menu-item${!selectedWsId ? ' chat-thread-header__menu-item--selected' : ''}`}

@@ -176,7 +176,7 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
                       id={agent.id}
                       name={agent.name}
                       avatar={agent.avatar}
-                      size={20}
+                      size={28}
                     />
                     <span className="agent-group-modal__member-name">{agent.name}</span>
                     <span className="agent-group-modal__member-engine">{agent.engine}</span>

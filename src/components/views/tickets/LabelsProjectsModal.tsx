@@ -104,7 +104,7 @@ export const LabelsProjectsModal: React.FC<LabelsProjectsModalProps> = ({
       open={true}
       onCancel={onClose}
       title={t('ticketsLabelsAndProjectsTitle')}
-      width={560}
+      size="standard"
       className="ticket-sheet ticket-metadata"
     >
       <div

@@ -430,4 +430,90 @@ describe('SettingsModal / SettingsView as Modal', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'Appearance' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Check for updates' })).toBeInTheDocument();
   });
+
+  it('supports header Back/Forward history navigation and Alt+Arrow shortcuts across tabs and inline subviews', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    resetAppLocaleForTests('en');
+
+    render(<SettingsModal isOpen={true} onClose={onClose} initialTab="general" />);
+
+    const backBtn = await screen.findByTestId('settings-nav-back');
+    const forwardBtn = screen.getByTestId('settings-nav-forward');
+    expect(backBtn).toBeDisabled();
+    expect(forwardBtn).toBeDisabled();
+
+    // Open Privacy Policy inline inside Settings (no second dialog)
+    const privacyBtn = await screen.findByRole('button', { name: 'View privacy policy' });
+    await user.click(privacyBtn);
+
+    expect(await screen.findByTestId('legal-notice-inline-privacy')).toBeInTheDocument();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(screen.getByTestId('settings-breadcrumb-parent')).toHaveTextContent('General');
+    expect(backBtn).toBeEnabled();
+    expect(forwardBtn).toBeDisabled();
+
+    // Navigate Back via top-bar button
+    await user.click(backBtn);
+    expect(screen.queryByTestId('legal-notice-inline-privacy')).not.toBeInTheDocument();
+    expect(backBtn).toBeDisabled();
+    expect(forwardBtn).toBeEnabled();
+
+    // Navigate Forward via Alt+ArrowRight
+    fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true });
+    expect(await screen.findByTestId('legal-notice-inline-privacy')).toBeInTheDocument();
+    expect(backBtn).toBeEnabled();
+
+    // Escape exits inline subview without closing Settings
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('legal-notice-inline-privacy')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Switch tab to Chat, then Alt+ArrowLeft goes back to General
+    await user.click(screen.getByRole('button', { name: 'Chat' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Chat' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
+    expect(screen.getByRole('heading', { level: 2, name: 'General' })).toBeInTheDocument();
+  });
+
+  it('reuses SettingsModal inline for plugin connector configuration and install flows with Back/Forward navigation', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    resetAppLocaleForTests('en');
+
+    render(<SettingsModal isOpen={true} onClose={onClose} initialTab="plugins" />);
+
+    const githubCard = await screen.findByText('GitHub', {}, { timeout: 10000 });
+    await user.click(githubCard);
+
+    // Connector details render inline inside Settings (no stacked <dialog open> or second dialog)
+    expect(await screen.findByTestId('plugin-details-inline-view')).toBeInTheDocument();
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(0);
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(screen.getByTestId('settings-breadcrumb-parent')).toHaveTextContent('Plugins');
+
+    // Back returns to Plugins list, Forward restores GitHub inline view
+    const backBtn = screen.getByTestId('settings-nav-back');
+    const forwardBtn = screen.getByTestId('settings-nav-forward');
+    await user.click(backBtn);
+    expect(screen.queryByTestId('plugin-details-inline-view')).not.toBeInTheDocument();
+    expect(forwardBtn).toBeEnabled();
+
+    await user.click(forwardBtn);
+    expect(await screen.findByTestId('plugin-details-inline-view')).toBeInTheDocument();
+
+    // Breadcrumb returns to Plugins, then Install extension also renders inline
+    await user.click(screen.getByTestId('settings-breadcrumb-parent'));
+    expect(screen.queryByTestId('plugin-details-inline-view')).not.toBeInTheDocument();
+
+    const installBtn = screen.getByRole('button', { name: /Install extension/i });
+    await user.click(installBtn);
+    expect(await screen.findByTestId('install-plugin-inline-view')).toBeInTheDocument();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+
+    // Escape exits install subview without closing Settings
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('install-plugin-inline-view')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

@@ -250,7 +250,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
       open={isOpen}
       title={t('archivedTitle')}
       description={t('archivedDescription')}
-      width={580}
+      size="standard"
       onCancel={onClose}
       secondary={{
         label: t('commonDone'),

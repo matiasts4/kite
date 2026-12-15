@@ -130,7 +130,7 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
       }}
       title={t('ticketsDispatchTitle', { id: issue.id })}
       description={t('ticketsDispatchDescription')}
-      width={480}
+      size="compact"
       className="ticket-sheet"
       primary={{
         label: t('ticketsDispatchButton'),

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import { springs, tweens } from '../../motion/standard/tokens';
@@ -9,6 +9,7 @@ import {
 } from '../../lib/i18n/messages/settingsCore';
 import {
   ChevronLeftIcon,
+  ChevronRightIcon,
   SettingsIcon,
   PaletteIcon,
   LayoutTemplateIcon,
@@ -63,6 +64,12 @@ import {
   SETTINGS_PREVIEW_HUD_EVENT,
   type SettingsPreviewHudDetail,
 } from './settings/LayoutPreviewHud';
+import {
+  SettingsNavigationContext,
+  type SettingsHeaderMeta,
+  type SettingsHistoryEntry,
+  type SettingsNavigationContextValue,
+} from './settings/settingsNavigation';
 import './settings.css';
 
 const tabLoaders = {
@@ -75,7 +82,7 @@ const tabLoaders = {
   keybindings: () => import('./settings/KeybindingsTab').then((m) => ({ default: m.KeybindingsTab })),
   changelog: () => import('./settings/ChangelogTab').then((m) => ({ default: m.ChangelogTab })),
   quotas: () => import('./settings/QuotasTab').then((m) => ({ default: m.QuotasTab })),
-  zed: () => import('./settings/ZedTab').then((m) => ({ default: m.ZedTab })),
+  zed: () => import('./settings/ArgosTab').then((m) => ({ default: m.ArgosTab })),
   terminal: () => import('./settings/TerminalTab').then((m) => ({ default: m.TerminalTab })),
   browser: () => import('./settings/BrowserTab').then((m) => ({ default: m.BrowserTab })),
   notifications: () => import('./settings/NotificationsTab').then((m) => ({ default: m.NotificationsTab })),
@@ -360,19 +367,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     [t]
   );
 
-  const [activeTab, setActiveTab] = useState<SettingsTabId>(() => {
-    if (initialTab) return initialTab;
-    try {
-      const savedTabRaw = readKitePref('settingsTab');
-      const savedTab = normalizeLegacySettingsTabId(savedTabRaw);
-      if (savedTab && SETTINGS_TAB_DEFS.some((t) => t.id === savedTab)) {
-        return savedTab as SettingsTabId;
+  const [historyState, setHistoryState] = useState<{
+    entries: SettingsHistoryEntry[];
+    index: number;
+  }>(() => {
+    const resolvedTab: SettingsTabId = (() => {
+      if (initialTab) return initialTab;
+      try {
+        const savedTabRaw = readKitePref('settingsTab');
+        const savedTab = normalizeLegacySettingsTabId(savedTabRaw);
+        if (savedTab && SETTINGS_TAB_DEFS.some((t) => t.id === savedTab)) {
+          return savedTab as SettingsTabId;
+        }
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
-    }
-    return 'general';
+      return 'general';
+    })();
+    return {
+      entries: [{ tab: resolvedTab, subviewKey: null }],
+      index: 0,
+    };
   });
+  const [headerMeta, setHeaderMeta] = useState<SettingsHeaderMeta | null>(null);
+  const [subviewHost, setSubviewHost] = useState<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const currentEntry = historyState.entries[historyState.index] ?? {
+    tab: 'general' as SettingsTabId,
+    subviewKey: null,
+  };
+  const activeTab = currentEntry.tab;
+  const activeSubviewKey = currentEntry.subviewKey;
+  const canGoBack = historyState.index > 0;
+  const canGoForward = historyState.index < historyState.entries.length - 1;
+  const previousEntry = canGoBack ? historyState.entries[historyState.index - 1] ?? null : null;
+  const nextEntry = canGoForward ? historyState.entries[historyState.index + 1] ?? null : null;
   const reduceMotion = useReducedMotion();
   const [localCustomizations, setLocalCustomizations] = useState<KiteThemeCustomizations>(() =>
     readThemeCustomizations()
@@ -468,9 +498,108 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     () => dictationCache.devices
   );
 
+  const handleSelectTab = useCallback((tabId: SettingsTabId) => {
+    setHeaderMeta(null);
+    setHistoryState((prev) => {
+      const cur = prev.entries[prev.index];
+      if (cur && cur.tab === tabId && cur.subviewKey === null) {
+        return prev;
+      }
+      const truncated = prev.entries.slice(0, prev.index + 1);
+      return {
+        entries: [...truncated, { tab: tabId, subviewKey: null }],
+        index: truncated.length,
+      };
+    });
+    try {
+      writeKitePref('settingsTab', tabId);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const pushSubview = useCallback((subviewKey: string, label?: string) => {
+    setHistoryState((prev) => {
+      const cur = prev.entries[prev.index];
+      const tab = cur?.tab ?? 'general';
+      if (cur && cur.subviewKey === subviewKey) {
+        return prev;
+      }
+      const truncated = prev.entries.slice(0, prev.index + 1);
+      return {
+        entries: [...truncated, { tab, subviewKey, label }],
+        index: truncated.length,
+      };
+    });
+  }, []);
+
+  const exitSubview = useCallback((opts?: { replace?: boolean }) => {
+    setHeaderMeta(null);
+    setHistoryState((prev) => {
+      const cur = prev.entries[prev.index];
+      if (!cur || cur.subviewKey === null) return prev;
+      if (opts?.replace) {
+        const prefix = prev.entries.slice(0, prev.index);
+        const before = prefix[prefix.length - 1];
+        if (before && before.tab === cur.tab && before.subviewKey === null) {
+          return { entries: prefix, index: prefix.length - 1 };
+        }
+        const replaced = [...prefix, { tab: cur.tab, subviewKey: null }];
+        return { entries: replaced, index: replaced.length - 1 };
+      }
+      const prevEntry = prev.index > 0 ? prev.entries[prev.index - 1] : null;
+      if (prevEntry && prevEntry.tab === cur.tab && prevEntry.subviewKey === null) {
+        return { ...prev, index: prev.index - 1 };
+      }
+      const truncated = prev.entries.slice(0, prev.index + 1);
+      return {
+        entries: [...truncated, { tab: cur.tab, subviewKey: null }],
+        index: truncated.length,
+      };
+    });
+  }, []);
+
+  const goBack = useCallback(() => {
+    setHeaderMeta(null);
+    setHistoryState((prev) => {
+      if (prev.index <= 0) return prev;
+      const nextIndex = prev.index - 1;
+      const target = prev.entries[nextIndex];
+      if (target) {
+        try {
+          writeKitePref('settingsTab', target.tab);
+        } catch {
+          // Ignore
+        }
+      }
+      return { ...prev, index: nextIndex };
+    });
+  }, []);
+
+  const goForward = useCallback(() => {
+    setHeaderMeta(null);
+    setHistoryState((prev) => {
+      if (prev.index >= prev.entries.length - 1) return prev;
+      const nextIndex = prev.index + 1;
+      const target = prev.entries[nextIndex];
+      if (target) {
+        try {
+          writeKitePref('settingsTab', target.tab);
+        } catch {
+          // Ignore
+        }
+      }
+      return { ...prev, index: nextIndex };
+    });
+  }, []);
+
   useEffect(() => {
     if (initialTab) {
-      setActiveTab(initialTab);
+      setHeaderMeta(null);
+      setHistoryState({
+        entries: [{ tab: initialTab, subviewKey: null }],
+        index: 0,
+      });
     }
   }, [initialTab]);
 
@@ -489,7 +618,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const savedTab = normalizeLegacySettingsTabId(savedTabRaw);
         if (savedTab && savedTab !== savedTabRaw) writeKitePref('settingsTab', savedTab);
         if (savedTab && SETTINGS_TAB_DEFS.some((t) => t.id === savedTab)) {
-          setActiveTab(savedTab as SettingsTabId);
+          setHistoryState((prev) => {
+            if (prev.entries.length === 1 && prev.entries[0]?.tab === savedTab) return prev;
+            return {
+              entries: [{ tab: savedTab as SettingsTabId, subviewKey: null }],
+              index: 0,
+            };
+          });
         }
       }
     } catch {
@@ -499,14 +634,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const onOpenTab = (e: Event) => {
       const requested = (e as CustomEvent<OpenSettingsDetail>).detail?.tab ?? null;
       const tab = normalizeLegacySettingsTabId(requested);
-      if (tab) setActiveTab(tab as SettingsTabId);
+      if (tab) handleSelectTab(tab as SettingsTabId);
     };
     window.addEventListener(OPEN_SETTINGS_EVENT, onOpenTab);
 
     return () => {
       window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenTab);
     };
-  }, [initialTab]);
+  }, [initialTab, handleSelectTab]);
+
+  // Reset navigation stack cleanly when modal closes
+  useEffect(() => {
+    if (isOpen === false) {
+      setHeaderMeta(null);
+      setHistoryState((prev) => {
+        const rootTab = initialTab ?? prev.entries[prev.index]?.tab ?? 'general';
+        if (prev.entries.length === 1 && prev.index === 0 && prev.entries[0]?.subviewKey === null) {
+          return prev;
+        }
+        return {
+          entries: [{ tab: rootTab, subviewKey: null }],
+          index: 0,
+        };
+      });
+    }
+  }, [isOpen, initialTab]);
+
+  // Reset pane scroll position when navigating between tabs or inline subviews
+  useEffect(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, [activeTab, activeSubviewKey]);
 
   // Defer Voice/Dictation IPC discovery strictly until the modal is open on the Voice tab
   const isVoiceTab = activeTab === 'voice' || (activeTab as string) === 'dictation';
@@ -533,14 +692,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
   }, [isOpen, isVoiceTab]);
 
-  const handleSelectTab = useCallback((tabId: SettingsTabId) => {
-    setActiveTab(tabId);
-    try {
-      writeKitePref('settingsTab', tabId);
-    } catch {
-      // Ignore
-    }
-  }, []);
+  const settingsNavigationValue = useMemo<SettingsNavigationContextValue>(
+    () => ({
+      isInSettings: true,
+      activeTab,
+      activeSubviewKey,
+      canGoBack,
+      canGoForward,
+      previousEntry,
+      nextEntry,
+      subviewHost,
+      navigateTab: handleSelectTab,
+      pushSubview,
+      exitSubview,
+      goBack,
+      goForward,
+      setHeaderMeta,
+    }),
+    [
+      activeTab,
+      activeSubviewKey,
+      canGoBack,
+      canGoForward,
+      previousEntry,
+      nextEntry,
+      subviewHost,
+      handleSelectTab,
+      pushSubview,
+      exitSubview,
+      goBack,
+      goForward,
+    ]
+  );
 
   const handleClose = useCallback(() => {
     if (onClose) {
@@ -573,15 +756,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handlePreviewHudReturn = useCallback(() => {
     setPreviewHud(null);
-    setActiveTab('layouts-mods');
-  }, []);
+    handleSelectTab('layouts-mods');
+  }, [handleSelectTab]);
 
   const handlePreviewHudRevert = useCallback(() => {
     const revert = previewHud?.onRevert;
     setPreviewHud(null);
-    setActiveTab('layouts-mods');
+    handleSelectTab('layouts-mods');
     revert?.();
-  }, [previewHud]);
+  }, [previewHud, handleSelectTab]);
 
   const handlePreviewHudConfirm = useCallback(async () => {
     if (previewHudBusy) return;
@@ -602,6 +785,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (isOpen === false) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (e.key === 'ArrowLeft' && canGoBack) {
+          e.preventDefault();
+          e.stopPropagation();
+          goBack();
+          return;
+        }
+        if (e.key === 'ArrowRight' && canGoForward) {
+          e.preventDefault();
+          e.stopPropagation();
+          goForward();
+          return;
+        }
+      }
       if (e.key === 'Escape') {
         if (previewHud?.active) {
           e.preventDefault();
@@ -613,13 +810,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         if (document.querySelector('dialog[open]') || document.querySelectorAll('[role="dialog"]').length > 1) {
           return;
         }
+        if (activeSubviewKey !== null) {
+          e.preventDefault();
+          e.stopPropagation();
+          exitSubview();
+          return;
+        }
         e.stopPropagation();
         handleClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClose, handlePreviewHudRevert, isOpen, previewHud]);
+  }, [
+    activeSubviewKey,
+    canGoBack,
+    canGoForward,
+    exitSubview,
+    goBack,
+    goForward,
+    handleClose,
+    handlePreviewHudRevert,
+    isOpen,
+    previewHud,
+  ]);
 
   const handleBackdropClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget) {
@@ -841,8 +1055,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       : dictationAvailability;
 
   const ActiveIcon = currentTab.icon;
+  const activeHeadingTitle = activeSubviewKey && headerMeta ? headerMeta.title : currentTab.label;
+  const activeHeadingSubtitle =
+    activeSubviewKey && headerMeta
+      ? headerMeta.subtitle ?? currentTab.blurb
+      : currentTab.blurb;
+  const activeParentLabel =
+    activeSubviewKey && headerMeta
+      ? headerMeta.parentLabel ?? currentTab.label
+      : null;
 
   const dialogContent = (
+    <SettingsNavigationContext.Provider value={settingsNavigationValue}>
     <div
       role="dialog"
       aria-modal="true"
@@ -945,10 +1169,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </aside>
 
       {/* Main Settings Content Pane */}
-      <section className="application-settings-pane" data-settings-tab={activeTab}>
-        <div className="application-settings scroll-quiet">
+      <section
+        className="application-settings-pane"
+        data-settings-tab={activeTab}
+        data-settings-subview={activeSubviewKey ?? undefined}
+      >
+        <div ref={scrollContainerRef} className="application-settings scroll-quiet">
           <div
             className={`application-settings__column${
+              activeSubviewKey ||
               activeTab === 'plugins' ||
               activeTab === 'quotas' ||
               activeTab === 'zed' ||
@@ -959,44 +1188,98 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 : ''
             }`}
           >
-            {/* Header stays synchronous across tab switches */}
+            {/* Header stays synchronous across tab switches & inline subviews */}
             <header className="application-settings__heading">
               <span aria-hidden="true" className="application-settings__mark">
                 <ActiveIcon size={18} strokeWidth={1.75} />
               </span>
               <div className="application-settings__heading-copy">
-                <h2>{currentTab.label}</h2>
-                <p>{currentTab.blurb}</p>
+                {activeParentLabel ? (
+                  <div className="settings-breadcrumb">
+                    <button
+                      type="button"
+                      className="settings-breadcrumb__parent"
+                      data-testid="settings-breadcrumb-parent"
+                      aria-label={t('navBreadcrumbBackAria', { section: activeParentLabel })}
+                      onClick={() => exitSubview()}
+                    >
+                      <ChevronLeftIcon size={11} strokeWidth={2.2} />
+                      <span>{activeParentLabel}</span>
+                    </button>
+                  </div>
+                ) : null}
+                <h2>{activeHeadingTitle}</h2>
+                {activeHeadingSubtitle ? <p>{activeHeadingSubtitle}</p> : null}
               </div>
-              <button
-                type="button"
-                className="settings-modal-close"
-                onClick={handleClose}
-                aria-label={t('closeModalAria')}
-                title={t('closeTitle')}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
+              <div className="settings-modal-header-actions">
+                <div
+                  className="settings-modal-nav"
+                  role="group"
+                  aria-label={t('navHistoryGroupAria')}
                 >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-                <kbd className="settings-modal-close__kbd">Esc</kbd>
-              </button>
+                  <button
+                    type="button"
+                    className="settings-modal-nav__btn"
+                    data-testid="settings-nav-back"
+                    disabled={!canGoBack}
+                    onClick={goBack}
+                    aria-label={t('navBackAria')}
+                    title={t('navBackTitle')}
+                  >
+                    <ChevronLeftIcon size={13} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-modal-nav__btn"
+                    data-testid="settings-nav-forward"
+                    disabled={!canGoForward}
+                    onClick={goForward}
+                    aria-label={t('navForwardAria')}
+                    title={t('navForwardTitle')}
+                  >
+                    <ChevronRightIcon size={13} strokeWidth={2.2} />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="settings-modal-close"
+                  onClick={handleClose}
+                  aria-label={t('closeModalAria')}
+                  title={t('closeTitle')}
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                  <kbd className="settings-modal-close__kbd">Esc</kbd>
+                </button>
+              </div>
             </header>
+
+            <div
+              ref={setSubviewHost}
+              className="settings-subview-host"
+              hidden={!activeSubviewKey}
+            />
 
             <Suspense fallback={<SettingsTabFallback />}>
               <motion.div
                 key={activeTab}
-                className="application-settings__tab-body"
+                className={`application-settings__tab-body${
+                  activeSubviewKey ? ' application-settings__tab-body--subview-active' : ''
+                }`}
+                aria-hidden={activeSubviewKey ? 'true' : undefined}
+                hidden={Boolean(activeSubviewKey)}
                 initial={reduceMotion ? false : { opacity: 0 }}
                 animate={{ opacity: 1 }}
                 transition={reduceMotion ? tweens.instant : tweens.fade}
@@ -1097,6 +1380,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
     </div>
+    </SettingsNavigationContext.Provider>
   );
 
   if (embedded) {

@@ -24,10 +24,10 @@
   --series-auto: var(--warning-text, var(--accent));
   --series-manual: var(--accent);
 
-  height: min(700px, calc(100vh / var(--sheet-scale, 1) - var(--chrome-band-height, 36px) - 2 * var(--layout-gutter, 16px)));
-  width: min(920px, calc((100vw - 32px) / var(--sheet-scale, 1)));
-  max-width: none;
-  max-height: calc((100vh - 32px) / var(--sheet-scale, 1));
+  height: min(740px, calc(100vh / var(--sheet-scale, 1) - var(--chrome-band-height, 36px) - 2 * var(--layout-gutter, 16px)));
+  width: min(var(--modal-width-wide, 960px), calc((100vw - 48px) / var(--sheet-scale, 1)));
+  max-width: var(--modal-max-width, min(1140px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc((100vh - 56px) / var(--sheet-scale, 1)), 88vh));
   border: 1px solid var(--glass-border, var(--panel-stroke));
   border-radius: var(--dialog-radius, 14px);
   background: var(--glass-modal-bg, var(--glass-overlay-bg, var(--pane)));

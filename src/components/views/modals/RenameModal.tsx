@@ -63,7 +63,7 @@ export const RenameModal: React.FC<RenameModalProps> = ({
       open={isOpen}
       title={resolvedTitle}
       description={resolvedDescription}
-      width={420}
+      size="compact"
       onCancel={onClose}
       primary={{
         label: t('commonSave'),

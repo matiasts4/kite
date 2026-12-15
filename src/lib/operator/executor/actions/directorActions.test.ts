@@ -3,6 +3,7 @@ import * as ipc from '../../../ipc';
 import * as voiceContextIpc from '../../../ipc/voiceContext';
 import { OPEN_RIGHT_DOCK_BROWSER_EVENT } from '../../../terminalLinkNav';
 import { DIRECTOR_RESTRICTED_ERROR_CODE } from '../../capabilities/authority';
+import { ARGOS_PRIMARY_AGENT_ID } from '../../argosIdentity';
 import {
   ARGOS_DIRECTOR_SESSION_KEY,
   voiceSessionStore,
@@ -24,6 +25,7 @@ import {
   executeRunCapabilityAction,
   normalizeBrowserUrl,
 } from './directorActions';
+import { promoteDirectorVoiceSessionInBackground } from './directorControls';
 import { executeOpenBrowserAction } from './openBrowser';
 import { executeNavigateViewAction } from './workspaceOps';
 
@@ -197,7 +199,7 @@ describe('App Director Actions — Embedded Browser, Dock, Thread Splits, Materi
     window.addEventListener('kite:op-request', onReq);
 
     vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
-      if (cmd === 'create_general_chat') return { id: 'thr-new-dir' };
+      if (cmd === 'create_agent_chat') return { id: 'thr-new-dir' };
       return {};
     });
 
@@ -254,7 +256,8 @@ describe('App Director Actions — Embedded Browser, Dock, Thread Splits, Materi
         { workspaceId: 'ws-kite' }
       );
       expect(matRes.ok).toBe(true);
-      expect(ipc.invokeCommand).toHaveBeenCalledWith('create_general_chat', {
+      expect(ipc.invokeCommand).toHaveBeenCalledWith('create_agent_chat', {
+        agentId: ARGOS_PRIMARY_AGENT_ID,
         workspaceId: 'ws-kite',
       });
       expect(voiceContextIpc.syncVoiceTurnToThread).toHaveBeenCalledWith(
@@ -264,10 +267,79 @@ describe('App Director Actions — Embedded Browser, Dock, Thread Splits, Materi
         })
       );
       expect(voiceSessionStore.getSnapshot().boundThreadId).toBe('thr-new-dir');
-      expect(voiceSessionStore.getSnapshot().directorMode).toBe(false);
+      expect(voiceSessionStore.getSnapshot().boundAgentId).toBe(ARGOS_PRIMARY_AGENT_ID);
+      expect(voiceSessionStore.getSnapshot().directorMode).toBe(true);
       expect(voiceSessionStore.getThreadVoiceTurns('thr-new-dir')).toHaveLength(1);
     } finally {
       window.removeEventListener('kite:op-request', onReq);
+    }
+  });
+
+  it('silently promotes substantive director voice sessions to an Argos chat without forced navigation and deduplicates concurrent promotions', async () => {
+    const forcedNavEvents: string[] = [];
+    const onSelectThread = () => forcedNavEvents.push('kite:select-thread');
+    const onSelectAgent = () => forcedNavEvents.push('kite:select-agent');
+    const onNavView = () => forcedNavEvents.push('kite:navigate-view');
+    const onOpReq = () => forcedNavEvents.push('kite:op-request');
+    const threadsChangedSpy = vi.fn();
+
+    window.addEventListener('kite:select-thread', onSelectThread);
+    window.addEventListener('kite:select-agent', onSelectAgent);
+    window.addEventListener('kite:navigate-view', onNavView);
+    window.addEventListener('kite:op-request', onOpReq);
+    window.addEventListener('kite:threads-changed', threadsChangedSpy);
+
+    let createCount = 0;
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'create_agent_chat') {
+        createCount += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return { id: 'thr-bg-argos-1' };
+      }
+      return {};
+    });
+
+    try {
+      voiceSessionStore.startSession(null, 'orb');
+      voiceSessionStore.addThreadVoiceTurn(ARGOS_DIRECTOR_SESSION_KEY, {
+        turnId: 'vt-bg-1',
+        userPrompt: 'Lanzá un subagente para revisar auth',
+        reply: 'Listo, lancé el subagente.',
+        source: 'voz',
+        createdAt: 1000,
+        completedAt: 1500,
+      });
+
+      const [r1, r2] = await Promise.all([
+        promoteDirectorVoiceSessionInBackground({ workspaceId: 'ws-kite' }),
+        promoteDirectorVoiceSessionInBackground({ workspaceId: 'ws-kite' }),
+      ]);
+
+      expect(r1).toBe('thr-bg-argos-1');
+      expect(r2).toBe('thr-bg-argos-1');
+      expect(createCount).toBe(1);
+      expect(ipc.invokeCommand).toHaveBeenCalledWith('create_agent_chat', {
+        agentId: ARGOS_PRIMARY_AGENT_ID,
+        workspaceId: 'ws-kite',
+      });
+      expect(voiceSessionStore.getSnapshot().boundThreadId).toBe('thr-bg-argos-1');
+      expect(voiceSessionStore.getSnapshot().boundAgentId).toBe(ARGOS_PRIMARY_AGENT_ID);
+      expect(voiceSessionStore.getSnapshot().directorMode).toBe(true);
+      expect(voiceContextIpc.syncVoiceTurnToThread).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: 'thr-bg-argos-1',
+          voiceTurnId: 'vt-bg-1',
+        })
+      );
+      expect(threadsChangedSpy).toHaveBeenCalledTimes(1);
+      expect(forcedNavEvents).toEqual([]);
+      voiceSessionStore.clearThreadVoiceTurns('thr-bg-argos-1');
+    } finally {
+      window.removeEventListener('kite:select-thread', onSelectThread);
+      window.removeEventListener('kite:select-agent', onSelectAgent);
+      window.removeEventListener('kite:navigate-view', onNavView);
+      window.removeEventListener('kite:op-request', onOpReq);
+      window.removeEventListener('kite:threads-changed', threadsChangedSpy);
     }
   });
 

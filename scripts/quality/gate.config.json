@@ -228,7 +228,7 @@
           "src-tauri/src/audio_ducking.rs",
           "src-tauri/src/operator_runtime.rs"
         ],
-        "vitestPaths": ["src/lib/operator", "src/components/views/voice", "src/components/views/settings/argos", "src/components/views/settings/ZedTab.test.tsx", "src/components/views/chat/ThreadVoiceMode.test.tsx"],
+        "vitestPaths": ["src/lib/operator", "src/components/views/voice", "src/components/views/settings/argos", "src/components/views/settings/ArgosTab.test.tsx", "src/components/views/chat/ThreadVoiceMode.test.tsx"],
         "cargoFilters": [
           "--bin kite-code voice_audio",
           "--bin kite-code voice_realtime",

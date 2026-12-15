@@ -210,28 +210,30 @@ export function normalizeForVoiceSpeech(
   return cleaned;
 }
 
+export type StreamingJsonReplyField = 'answer' | 'preamble' | 'reply';
+
 /**
  * Incrementally extracts complete spoken sentences from a streaming JSON object
- * containing `"answer"` or `"reply"` string fields as LLM SSE tokens arrive.
+ * containing `"answer"`, `"preamble"`, or `"reply"` string fields as LLM SSE tokens arrive.
  *
  * Safety invariant: callers may gate flushing until `"actions": []` is known or
- * stream immediately for `"answer"` fields (which are strictly conversational).
+ * stream immediately for `"answer"` (conversational) and `"preamble"` (non-destructive async ack) fields.
  */
 export class StreamingJsonReplyExtractor {
   private rawBuffer = '';
-  private activeField: 'answer' | 'reply' | null = null;
+  private activeField: StreamingJsonReplyField | null = null;
   private fieldValueStart = -1;
   private decodedText = '';
   private scanCursor = 0;
   private fieldClosed = false;
   private emittedCursor = 0;
-  private readonly targetFields: readonly ('answer' | 'reply')[];
+  private readonly targetFields: readonly StreamingJsonReplyField[];
 
-  constructor(targetFields: readonly ('answer' | 'reply')[] = ['answer', 'reply']) {
+  constructor(targetFields: readonly StreamingJsonReplyField[] = ['answer', 'reply']) {
     this.targetFields = targetFields;
   }
 
-  public getActiveField(): 'answer' | 'reply' | null {
+  public getActiveField(): StreamingJsonReplyField | null {
     return this.activeField;
   }
 
@@ -265,7 +267,7 @@ export class StreamingJsonReplyExtractor {
   }
 
   private locateTargetField(): void {
-    let bestField: 'answer' | 'reply' | null = null;
+    let bestField: StreamingJsonReplyField | null = null;
     let bestStart = Number.POSITIVE_INFINITY;
 
     for (const field of this.targetFields) {

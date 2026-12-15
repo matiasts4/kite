@@ -341,7 +341,7 @@ export async function queryOperatorLLM(
       // still need an explicit key.
       if (!config.opencodeApiKey.trim() && !isTauriEnvironment()) {
         const latencyMs = Math.max(1, Math.round(performance.now() - startTime));
-        const errMsg = 'Falta la API Key de OpenCode Go en Configuraciones -> Asistente Zed.';
+        const errMsg = 'Falta la API Key de OpenCode Go en Configuraciones -> Argos.';
         recordOperatorLatency({
           provider: 'opencode',
           model,
@@ -391,7 +391,7 @@ export async function queryOperatorLLM(
     if (provider === 'vercel') {
       if (!config.vercelApiKey.trim()) {
         const latencyMs = Math.max(1, Math.round(performance.now() - startTime));
-        const errMsg = 'Falta la API Key de Vercel AI en Configuraciones -> Asistente Zed.';
+        const errMsg = 'Falta la API Key de Vercel AI en Configuraciones -> Argos.';
         recordOperatorLatency({
           provider: 'vercel',
           model,
@@ -436,7 +436,7 @@ export async function queryOperatorLLM(
     if (provider === 'cloudflare') {
       if (!config.cloudflareAccountId.trim() || !config.cloudflareApiToken.trim()) {
         const latencyMs = Math.max(1, Math.round(performance.now() - startTime));
-        const errMsg = 'Falta el Account ID o API Token de Cloudflare en Configuraciones -> Asistente Zed.';
+        const errMsg = 'Falta el Account ID o API Token de Cloudflare en Configuraciones -> Argos.';
         recordOperatorLatency({
           provider: 'cloudflare',
           model,
@@ -698,7 +698,7 @@ export async function dispatchOperatorWithProvider(
 
     if (provider === 'opencode') {
       if (!config.opencodeApiKey.trim() && !isTauriEnvironment()) {
-        throw new Error('Falta configurar la API Key de OpenCode Go en Configuraciones -> Asistente Zed.');
+        throw new Error('Falta configurar la API Key de OpenCode Go en Configuraciones -> Argos.');
       }
       const verifiedModel = resolveVerifiedModel('opencode', config.opencodeModel, 'fast');
       remoteResult = await callOpenAICompatibleEndpoint(
@@ -715,7 +715,7 @@ export async function dispatchOperatorWithProvider(
       );
     } else if (provider === 'vercel') {
       if (!config.vercelApiKey.trim()) {
-        throw new Error('Falta configurar la API Key de Vercel AI en Configuraciones -> Asistente Zed.');
+        throw new Error('Falta configurar la API Key de Vercel AI en Configuraciones -> Argos.');
       }
       const verifiedModel = resolveVerifiedModel('vercel', config.vercelModel, 'fast');
       remoteResult = await callOpenAICompatibleEndpoint(
@@ -728,7 +728,7 @@ export async function dispatchOperatorWithProvider(
       );
     } else if (provider === 'cloudflare') {
       if (!config.cloudflareAccountId.trim() || !config.cloudflareApiToken.trim()) {
-        throw new Error('Falta configurar el Account ID o API Token de Cloudflare en Configuraciones -> Asistente Zed.');
+        throw new Error('Falta configurar el Account ID o API Token de Cloudflare en Configuraciones -> Argos.');
       }
       const endpoint = config.cloudflareGatewaySlug?.trim()
         ? `https://gateway.ai.cloudflare.com/v1/${config.cloudflareAccountId.trim()}/${config.cloudflareGatewaySlug.trim()}/workers-ai/chat/completions`

@@ -5,7 +5,12 @@ import {
   executeCapabilityOperation,
   inspectCapabilityPack,
 } from './registry';
-import { DIRECTOR_RESTRICTED_ERROR_CODE, CONFIRMATION_REQUIRED_ERROR_CODE } from './authority';
+import {
+  DIRECTOR_RESTRICTED_ERROR_CODE,
+  CONFIRMATION_REQUIRED_ERROR_CODE,
+  isArgosDirectorAuthorized,
+} from './authority';
+import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
 import { sendUiAck, type UiBusRequestPayload } from '../executor/ui-bus';
 import { trackDelegatedSubagent, resetSubagentReturnWatcherForTests } from '../subagentReturnWatcher';
 import { voiceSessionStore } from '../voice/voiceSessionStore';
@@ -186,5 +191,31 @@ describe('Progressive-Disclosure Capability Registry & Argos-Only Authority (S1,
     } finally {
       window.removeEventListener('kite:op-request', onReq);
     }
+  });
+
+  it('preserves Director authorization when bound to ARGOS_PRIMARY_AGENT_ID while blocking specialists', () => {
+    expect(isArgosDirectorAuthorized({ workspaceId: 'ws-1', boundAgentId: ARGOS_PRIMARY_AGENT_ID })).toBe(true);
+    expect(
+      isArgosDirectorAuthorized({
+        workspaceId: 'ws-1',
+        boundAgentId: ARGOS_PRIMARY_AGENT_ID,
+        agentVoiceContext: {
+          agentId: ARGOS_PRIMARY_AGENT_ID,
+          agentName: 'Argos',
+          engine: 'antigravity',
+          roleBrief: '',
+          soulSummary: '',
+          memorySummary: '',
+          compiledSummary: '',
+        },
+      })
+    ).toBe(true);
+    expect(isArgosDirectorAuthorized({ workspaceId: 'ws-1', boundAgentId: 'agent-sentinel' })).toBe(false);
+
+    const argosInspect = inspectCapabilityPack('stage', {
+      workspaceId: 'ws-1',
+      boundAgentId: ARGOS_PRIMARY_AGENT_ID,
+    });
+    expect(argosInspect.ok).toBe(true);
   });
 });

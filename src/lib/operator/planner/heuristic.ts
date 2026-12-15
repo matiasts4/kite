@@ -4,12 +4,17 @@
 
 import type {
   OperatorPlan,
+  OperatorContractAction,
   Engine,
   SwitchWorkspaceAction,
+  WorkspaceAutonomousAgentSnapshot,
+  WorkspaceThreadSnapshot,
 } from '../contract';
+import type { LiveStageSnapshot } from '../context/stageSnapshot';
 import { AGENT_CODENAMES } from '../../agentNames';
 import { voiceSessionStore } from '../voice/voiceSessionStore';
 import { isProposalCancellation, isProposalConfirmation } from './disambiguation';
+import { parseDirectorUiIntent } from './directorUiIntent';
 
 export interface LegacyOperatorIntent {
   kind:
@@ -322,13 +327,16 @@ export function parseOperatorIntent(rawText: string): LegacyOperatorIntent {
     }
   }
 
-  // 5. Open browser
+  // 5. Open browser (guard against QA/testing/analysis tails so LLM handles choreography)
   if (
     /(?:abre|abrir|abran|open|ir\s+a|navega|navegar|lanza|levantar)\b/i.test(lower) &&
     (lower.includes('navegador') ||
       lower.includes('browser') ||
       lower.includes('web') ||
-      /https?:\/\//i.test(lower))
+      /https?:\/\//i.test(lower)) &&
+    !/\b(?:testea(?:r|s)?|prueba(?:r|s)?|probar|revisa(?:r)?|inspecciona(?:r)?|analiza(?:r)?|investiga(?:r)?|dime|qu[eé]\s+hay)\b/i.test(
+      lower
+    )
   ) {
     const urlMatch = text.match(/(https?:\/\/[^\s]+|[a-zA-Z0-9.-]+\.[a-z]{2,}(?:\/[^\s]*)?)/i);
     return {
@@ -570,17 +578,45 @@ const DIRECT_LOCAL_CONTROL_TYPES = new Set([
   'open_terminals',
   'confirm_proposal',
   'cancel_proposal',
+  'navigate_view',
+  'control_dock',
+  'control_thread_layout',
+  'open_browser',
 ]);
 
 const IMMEDIATE_EXECUTION_CUE_RE =
   /\b(?:hazlo\s+directo|sin\s+preguntar|directamente|ejecuta\s+ya|l[aá]nzalo\s+ya)\b/i;
 
-export function isDirectLocalControlAction(actionType: string): boolean {
-  return DIRECT_LOCAL_CONTROL_TYPES.has(actionType);
+export function isDirectLocalControlAction(actionOrType: string | OperatorContractAction): boolean {
+  if (typeof actionOrType === 'string') {
+    return DIRECT_LOCAL_CONTROL_TYPES.has(actionOrType);
+  }
+  if (!DIRECT_LOCAL_CONTROL_TYPES.has(actionOrType.type)) {
+    return false;
+  }
+  if (
+    actionOrType.type === 'control_thread_layout' &&
+    actionOrType.operation === 'split_new' &&
+    Boolean(actionOrType.body?.trim())
+  ) {
+    return false;
+  }
+  if (actionOrType.type === 'open_browser' && Boolean(actionOrType.qaTask?.trim())) {
+    return false;
+  }
+  return true;
 }
 
 export function hasExplicitImmediateExecutionCue(input: string): boolean {
   return IMMEDIATE_EXECUTION_CUE_RE.test(input || '');
+}
+
+export interface HeuristicPlanOptions {
+  scopeKey?: string | null;
+  stage?: LiveStageSnapshot | null;
+  directorAuthorized?: boolean;
+  activeThreads?: WorkspaceThreadSnapshot[];
+  autonomousAgents?: WorkspaceAutonomousAgentSnapshot[];
 }
 
 /**
@@ -588,7 +624,7 @@ export function hasExplicitImmediateExecutionCue(input: string): boolean {
  */
 export function planTurnHeuristic(
   input: string,
-  options?: { scopeKey?: string | null }
+  options?: HeuristicPlanOptions
 ): OperatorPlan {
   const sttNormalized = normalizeSpanishVoiceStt(input).normalized;
 
@@ -615,10 +651,13 @@ export function planTurnHeuristic(
 
   // S4/S7: Full negation refuses; mixed polarity executes only the affirmative clause.
   if (polarity.isEntireUtteranceNegated) {
+    const mentionsTerminal = /\b(?:terminal|terminales|consola|consolas)\b/i.test(sttNormalized);
     return {
       strategy: 'heuristic',
       actions: [],
-      reply: 'Entendido. No abriré ni cerraré ninguna terminal.',
+      reply: mentionsTerminal
+        ? 'Entendido. No abriré ni cerraré ninguna terminal.'
+        : 'Entendido, no haré ningún cambio.',
     };
   }
 
@@ -626,29 +665,9 @@ export function planTurnHeuristic(
     polarity.hasMixedPolarity ? polarity.affirmativeText : sttNormalized
   );
 
-  // S4/Compound: support compound multi-intent commands like "Abre terminal de antigravity y cierra la vacía"
-  const compoundMatch = text.match(
-    /^(.+?)\s+(?:y|luego|despu[eé]s|adem[aá]s)\s+((?:cierra|abre|inicia|crea|lanza|inyecta|resume|narr[aá]|divide|iguala|enfoca)\b.+)$/i
-  );
-  if (compoundMatch) {
-    const part1 = compoundMatch[1].trim();
-    const part2 = compoundMatch[2].trim();
-    // Do not split commands where 'y' introduces a shell command prompt (e.g. "abre terminal y ejecuta npm test")
-    const isShellCommandCarrier = /^(?:ejecuta|corre|pon|haz)\s+/i.test(part2);
-    if (!isShellCommandCarrier) {
-      const plan1 = planTurnHeuristic(part1);
-      const plan2 = planTurnHeuristic(part2);
-      if (plan1.actions.length > 0 && plan2.actions.length > 0) {
-        return {
-          strategy: 'heuristic',
-          actions: [...plan1.actions, ...plan2.actions],
-          reply: `${plan1.reply} ${plan2.reply}`.trim(),
-        };
-      }
-    }
-  }
-
   // S9: workspace switching, optionally followed by actions requested in the same sentence.
+  // Evaluated before Director UI compound splitting so "cambia al workspace X y abre código/diffs"
+  // resolves workspace first and plans any UI tail cleanly.
   const workspaceSwitch = parseWorkspaceSwitchIntent(text);
   if (workspaceSwitch) {
     const switchAction: SwitchWorkspaceAction = {
@@ -660,7 +679,7 @@ export function planTurnHeuristic(
     let reply = `Cambiando al proyecto o workspace "${workspaceSwitch.workspaceQuery}".`;
 
     if (workspaceSwitch.tail && workspaceSwitch.tail !== text) {
-      const tailPlan = planTurnHeuristic(workspaceSwitch.tail);
+      const tailPlan = planTurnHeuristic(workspaceSwitch.tail, options);
       actions.push(...tailPlan.actions);
       if (tailPlan.reply) {
         reply = `${reply} ${tailPlan.reply}`;
@@ -668,6 +687,56 @@ export function planTurnHeuristic(
     }
 
     return { strategy: 'heuristic', actions, reply };
+  }
+
+  // S2/S3: Deterministic Director UI fast-path (views, dock/sidebars, thread layout, browser)
+  // Evaluated before compound terminal split & legacy paneLayoutIntent so ThreadGrid and UI controls
+  // take precedence cleanly when authorized, while hard vetoes prevent legacy browser/layout hijacks.
+  const directorUi = parseDirectorUiIntent(sttNormalized, {
+    stage: options?.stage,
+    directorAuthorized: options?.directorAuthorized,
+    activeThreads: options?.activeThreads,
+    autonomousAgents: options?.autonomousAgents,
+  });
+  if (directorUi.match) {
+    return {
+      strategy: 'heuristic',
+      actions: directorUi.match.actions,
+      reply: directorUi.match.reply,
+    };
+  }
+  if (
+    directorUi.rejectReason === 'veto_compound_contaminated' ||
+    directorUi.rejectReason === 'ambiguous_thread'
+  ) {
+    return {
+      strategy: 'heuristic',
+      actions: [],
+      answer: undefined,
+      reply: undefined,
+    };
+  }
+
+  // S4/Compound: support compound multi-intent commands like "Abre terminal de antigravity y cierra la vacía"
+  const compoundMatch = text.match(
+    /^(.+?)\s+(?:y|luego|despu[eé]s|adem[aá]s)\s+((?:cierra|abre|inicia|crea|lanza|inyecta|resume|narr[aá]|divide|iguala|enfoca)\b.+)$/i
+  );
+  if (compoundMatch) {
+    const part1 = compoundMatch[1].trim();
+    const part2 = compoundMatch[2].trim();
+    // Do not split commands where 'y' introduces a shell command prompt (e.g. "abre terminal y ejecuta npm test")
+    const isShellCommandCarrier = /^(?:ejecuta|corre|pon|haz)\s+/i.test(part2);
+    if (!isShellCommandCarrier) {
+      const plan1 = planTurnHeuristic(part1, options);
+      const plan2 = planTurnHeuristic(part2, options);
+      if (plan1.actions.length > 0 && plan2.actions.length > 0) {
+        return {
+          strategy: 'heuristic',
+          actions: [...plan1.actions, ...plan2.actions],
+          reply: `${plan1.reply} ${plan2.reply}`.trim(),
+        };
+      }
+    }
   }
 
   // S7: multi-agent ODD handoff / terminal-to-terminal piping.
@@ -689,7 +758,7 @@ export function planTurnHeuristic(
       lowerText
     );
   if (!hasOpenRequest) {
-    const paneLayout = parsePaneLayoutIntent(text);
+    const paneLayout = parsePaneLayoutIntent(text, { stage: options?.stage });
     if (paneLayout) {
       return {
         strategy: 'heuristic',

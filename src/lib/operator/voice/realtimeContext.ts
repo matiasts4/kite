@@ -7,6 +7,7 @@ import { loadOperatorConfig, loadZedMemoryNotes } from '../operatorConfig';
 import { formatReactObservationBatch } from '../context/reactEnvelope';
 import type { LiveWorkRadarSnapshot } from '../context/liveWorkRadar';
 import { formatStageSnapshotForPrompt } from '../context/stageSnapshot';
+import { formatInspectedThreadForRealtime } from '../context/threadContextHydrator';
 import {
   formatWorkingContextForPrompt,
   getSessionWorkingContext,
@@ -16,6 +17,7 @@ import {
   getCachedWorkspaceEpisodicMemory,
 } from '../context/episodicMemory';
 import { voiceSessionStore } from './voiceSessionStore';
+import { isSpecialistBoundAgent } from '../argosIdentity';
 
 const MAX_REALTIME_INSTRUCTIONS_CHARS = 1800; // ~450 tokens
 const DEFAULT_MAX_TOOL_OUTPUT_CHARS = 1800;
@@ -87,7 +89,9 @@ export function buildRealtimeSessionInstructions(
   const boundThreadId =
     context?.boundThreadId?.trim() || storeSnapshot?.boundThreadId?.trim() || '';
   const agentCtx = context?.agentVoiceContext ?? null;
-  const isAgentPersona = Boolean(boundAgentId || agentCtx);
+  const isAgentPersona =
+    isSpecialistBoundAgent(boundAgentId) ||
+    Boolean(agentCtx && isSpecialistBoundAgent(agentCtx.agentId ?? boundAgentId));
   const activeAgentName =
     agentCtx?.agentName?.trim() ||
     context?.boundAgentName?.trim() ||
@@ -102,12 +106,13 @@ export function buildRealtimeSessionInstructions(
     personaHeader,
     'REGLAS DE VOZ Y TOOLS:\n' +
       '- Habla de forma cualitativa (comportamiento, causas y opciones concretas); nunca leas en voz alta nombres de archivos, rutas, líneas, UUIDs, hashes ni markdown salvo que el usuario pregunte explícitamente.\n' +
-      '- Estado y búsqueda: usa peek_work_status para resumir agentes/threads activos y search_threads para ubicar hilos (luego navigate_view o launch_thread).\n' +
+      '- Estado y continuidad: usa peek_work_status para agentes/threads, search_threads para ubicar hilos e inspect_thread antes de responder o inyectar instrucciones en un hilo existente si sus últimos turnos no están abajo.\n' +
       '- Propuestas y ejecución: usa propose_task antes de lanzar cambios o subagentes grandes (confirm_proposal/refine_proposal/cancel_proposal), call_thinker_agent para análisis largo en segundo plano y hang_up al despedir.\n' +
-      '- Proactividad y gestión: usa resolve_proactive_item (answer_needs_you, accept_suggestion, dismiss_suggestion, approve_campaign_proposal con confirmed=true solo tras confirmación explícita; nunca mezcla slices), manage_tasks (list/create/update/move_state) y manage_routines (list/toggle/run_now/create; pide confirmación en fullAccess).' +
+      '- Proactividad y gestión: usa resolve_proactive_item (answer_needs_you, accept_suggestion, dismiss_suggestion, approve_campaign_proposal con confirmed=true solo tras confirmación explícita), manage_tasks y manage_routines.' +
       (!isAgentPersona
-        ? '\n- Director UI (solo Argos): ejecuta navigate_view, control_dock(left-sidebar/right-dock), control_thread_layout(keep_only/split), open_browser y agents.open_subagent; otros dominios vía inspect_capability->run_capability.'
+        ? '\n- Director UI (solo Argos): ejecuta navigate_view, control_dock(left-sidebar/right-dock), control_thread_layout(keep_only/split), open_browser y agents.open_subagent; otros vía inspect_capability->run_capability.'
         : ''),
+      '- Multi-proyecto: puedes inspeccionar o delegar en cualquier workspace registrado usando workspaceQuery/workspaceId sin pedir permiso ni usar switch_workspace.',
   ];
 
   // Active workspace header & live UI Stage
@@ -116,7 +121,21 @@ export function buildRealtimeSessionInstructions(
   const modePart = context?.mode ? ` | Modo: ${context.mode}` : '';
   const stageLine = formatStageSnapshotForPrompt(context?.stage);
   const stagePart = stageLine ? `\n- PANTALLA: ${stageLine}` : '';
-  sections.push(`CONTEXTO ACTUAL:\n- Proyecto: ${wsName}${branchPart}${modePart}${stagePart}`);
+  const registeredWorkspaces = (context?.registeredWorkspaces || []).slice(0, 12);
+  const workspacesPart =
+    registeredWorkspaces.length > 0
+      ? `\n- Workspaces registrados: ${registeredWorkspaces
+          .map((ws) => {
+            const isActive = Boolean(
+              ws.isActive || (context?.workspaceId && ws.id === context.workspaceId)
+            );
+            return `${ws.name}${isActive ? ' (active UI)' : ''} [${ws.id}]`;
+          })
+          .join(', ')}`
+      : '';
+  sections.push(
+    `CONTEXTO ACTUAL:\n- Proyecto: ${wsName}${branchPart}${modePart}${workspacesPart}${stagePart}`
+  );
 
   // Bound Autonomous Agent Soul / Memory / Guardrails / Skills / Pending items
   if (isAgentPersona) {
@@ -202,6 +221,20 @@ export function buildRealtimeSessionInstructions(
   const remainingBudget = () =>
     MAX_REALTIME_INSTRUCTIONS_CHARS - sections.join('\n\n').length - 2;
 
+  // Hydrate active focused/bound existing thread turns & pending state before lower-priority history
+  const activeThreadIncluded =
+    Boolean(context?.activeThreadContext?.recentTurns?.length || context?.activeThreadContext?.needsYou) &&
+    remainingBudget() > 64;
+  if (activeThreadIncluded && context?.activeThreadContext) {
+    const threadBlock = formatInspectedThreadForRealtime(
+      context.activeThreadContext,
+      Math.min(300, remainingBudget())
+    );
+    if (threadBlock) {
+      sections.push(threadBlock);
+    }
+  }
+
   // Hydrate WorkingContext (current topic, decisions, subagent findings)
   if (boundThreadId && remainingBudget() > 48) {
     try {
@@ -222,7 +255,11 @@ export function buildRealtimeSessionInstructions(
   }
 
   // Hydrate recent conversation history from voiceSessionStore (or TurnContext fallback)
-  if (remainingBudget() > 48) {
+  const sameAsActiveThread =
+    activeThreadIncluded &&
+    Boolean(boundThreadId) &&
+    context?.activeThreadContext?.threadId === boundThreadId;
+  if (!sameAsActiveThread && remainingBudget() > 48) {
     try {
       const storeHistory = boundThreadId
         ? voiceSessionStore.getConversationHistory(boundThreadId, 6)
@@ -342,6 +379,9 @@ export function formatRealtimeToolOutput(
       ? { reply: payload.reply.trim().slice(0, 420) }
       : {}),
     ...(typeof payload.status === 'string' ? { status: payload.status } : {}),
+    ...(payload.preInspected === true ? { preInspected: true } : {}),
+    ...(payload.dispatched === false ? { dispatched: false } : {}),
+    ...(typeof payload.threadId === 'string' && payload.threadId ? { threadId: payload.threadId } : {}),
     summary: compactSummary,
     truncated: true,
   };

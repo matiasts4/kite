@@ -947,8 +947,8 @@ class AppOperatorController {
       }
     }
 
-    // Fast-path heuristic plan
-    const fastPlan = planTurnHeuristic(input);
+    // Fast-path heuristic plan (legacy terminal-only controller; Director UI controls run via executePlan)
+    const fastPlan = planTurnHeuristic(input, { directorAuthorized: false });
     if (fastPlan.actions.length === 0) {
       runLedger.completeRun(runId, {
         reply: fastPlan.reply || 'No se reconoció una acción determinista.',

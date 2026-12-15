@@ -62,6 +62,8 @@ export const SpawnSubagentActionSchema = z.object({
   handoffKey: z.string().optional(),
   role: z.string().optional(),
   workspace: z.enum(['inherit', 'share', 'branch']).optional(),
+  workspaceId: z.string().optional(),
+  workspaceQuery: z.string().optional(),
   via: z.enum(['thread', 'terminal']).optional(),
   mode: SubagentDelegationModeSchema.optional(),
   oddMode: z.boolean().optional(),
@@ -107,6 +109,8 @@ export const LaunchThreadActionSchema = z.object({
   effort: z.string().optional(),
   tier: OrchestrationTierSchema.optional(),
   handoffKey: z.string().optional(),
+  workspaceId: z.string().optional(),
+  workspaceQuery: z.string().optional(),
   title: z.string().optional(),
   body: z.string().optional(),
   oddMode: z.boolean().optional(),
@@ -126,6 +130,7 @@ export const LaunchAgentActionSchema = z.object({
 export const PeekChangesActionSchema = z.object({
   type: z.literal('peek_changes'),
   workspaceId: z.string().optional(),
+  workspaceQuery: z.string().optional(),
   includeDiff: z.boolean().optional(),
   path: z.string().optional(),
 });
@@ -154,6 +159,8 @@ export const SearchThreadsActionSchema = z.object({
   query: z.string().optional(),
   status: z.enum(['all', 'running', 'waiting', 'idle', 'error']).default('all'),
   provider: z.string().optional(),
+  workspaceId: z.string().optional(),
+  workspaceQuery: z.string().optional(),
   includePreview: z.boolean().default(true),
   allWorkspaces: z.boolean().optional(),
   limit: z.number().int().min(1).max(12).optional(),
@@ -161,6 +168,8 @@ export const SearchThreadsActionSchema = z.object({
 
 export const PeekFilesActionSchema = z.object({
   type: z.literal('peek_files'),
+  workspaceId: z.string().optional(),
+  workspaceQuery: z.string().optional(),
   path: z.string().min(1).optional(),
   paths: z.array(z.string().min(1)).max(12).optional(),
   ranges: z.array(z.string().min(1)).max(20).optional(),
@@ -173,6 +182,8 @@ export const InspectThreadActionSchema = z.object({
   type: z.literal('inspect_thread'),
   threadId: z.string().min(1).optional(),
   query: z.string().min(1).optional(),
+  workspaceId: z.string().optional(),
+  workspaceQuery: z.string().optional(),
   allWorkspaces: z.boolean().optional(),
   maxTurns: z.number().int().min(1).max(12).optional(),
   includeTools: z.boolean().optional(),
@@ -182,6 +193,8 @@ export const InspectThreadActionSchema = z.object({
 export const PeekSearchActionSchema = z.object({
   type: z.literal('peek_search'),
   query: z.string().min(1),
+  workspaceId: z.string().optional(),
+  workspaceQuery: z.string().optional(),
   path: z.string().optional(),
   kind: z.enum(['text', 'symbol']).default('text'),
   limit: z.number().int().min(1).max(30).optional(),
@@ -615,6 +628,9 @@ export const PlanSchema = z.object({
   strategy: PlanStrategySchema,
   fallbackReason: z.string().optional(),
   actions: z.array(ActionSchema),
+  preamble: z.string().optional(),
+  streamedPreamble: z.boolean().optional(),
+  streamedAnswer: z.boolean().optional(),
   answer: z.string().optional(),
   reply: z.string().optional(),
   clarification: ClarificationSchema.optional(),
@@ -706,10 +722,49 @@ export interface TurnContextAgentVoiceSummary {
   compiledSummary: string;
 }
 
+export interface RegisteredWorkspaceSummary {
+  id: string;
+  name: string;
+  path?: string;
+  isActive?: boolean;
+}
+
+export interface ThreadRecentContextTurn {
+  id?: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp?: number | string;
+}
+
+export interface ThreadRecentContextSnapshot {
+  threadId: string;
+  title: string;
+  status: string;
+  provider?: string;
+  model?: string | null;
+  workspaceId?: string | null;
+  needsYou: boolean;
+  pendingApprovalSummary?: string;
+  pendingUserInputSummary?: string;
+  failedTools?: Array<{ name: string; error: string }>;
+  activeTools?: Array<{ name: string; status: string; summary?: string }>;
+  subagentRuns?: Array<{
+    role: string;
+    status: string;
+    summary?: string;
+    changedFilesCount?: number;
+  }>;
+  recentTurns: ThreadRecentContextTurn[];
+  lastAssistantItemId?: string | null;
+  source: 'bound' | 'stage' | 'referenced' | 'pre_injection' | 'inspect_thread';
+  inspectedAt: number;
+}
+
 export interface TurnContext {
   workspaceId?: string;
   workspaceName?: string;
   workspacePath?: string;
+  registeredWorkspaces?: RegisteredWorkspaceSummary[];
   gitBranch?: string;
   mode?: string;
   boundThreadId?: string;
@@ -717,6 +772,8 @@ export interface TurnContext {
   boundAgentName?: string | null;
   agentVoiceContext?: TurnContextAgentVoiceSummary | null;
   boundThreadRecentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  activeThreadContext?: ThreadRecentContextSnapshot;
+  inspectedThreads?: Record<string, ThreadRecentContextSnapshot>;
   voiceSessionActive?: boolean;
   stage?: LiveStageSnapshot;
   directorAuthorized?: boolean;
@@ -854,6 +911,8 @@ export const OPERATOR_NATIVE_TOOLS = [
           handoffKey: { type: 'string' },
           role: { type: 'string' },
           workspace: { type: 'string', enum: ['inherit', 'share', 'branch'] },
+          workspaceId: { type: 'string' },
+          workspaceQuery: { type: 'string' },
           via: { type: 'string', enum: ['thread', 'terminal'], default: 'thread' },
           mode: { type: 'string', enum: ['explore', 'odd', 'execute'], default: 'explore' },
           oddMode: { type: 'boolean' },
@@ -945,6 +1004,8 @@ export const OPERATOR_NATIVE_TOOLS = [
           effort: { type: 'string' },
           tier: { type: 'string', enum: ['orchestrator', 'worker'] },
           handoffKey: { type: 'string' },
+          workspaceId: { type: 'string' },
+          workspaceQuery: { type: 'string' },
           title: { type: 'string' },
           body: { type: 'string' },
           oddMode: { type: 'boolean' },
@@ -980,6 +1041,7 @@ export const OPERATOR_NATIVE_TOOLS = [
         type: 'object',
         properties: {
           workspaceId: { type: 'string' },
+          workspaceQuery: { type: 'string' },
           includeDiff: { type: 'boolean', default: false },
           path: { type: 'string', description: 'Optional file path filter when includeDiff is true.' },
         },
@@ -1054,6 +1116,8 @@ export const OPERATOR_NATIVE_TOOLS = [
             default: 'all',
           },
           provider: { type: 'string', description: 'Optional provider filter (claude, grok, codex, antigravity, opencode).' },
+          workspaceId: { type: 'string' },
+          workspaceQuery: { type: 'string' },
           includePreview: { type: 'boolean', default: true },
           allWorkspaces: { type: 'boolean' },
           limit: { type: 'integer', minimum: 1, maximum: 12, default: 6 },
@@ -1072,6 +1136,8 @@ export const OPERATOR_NATIVE_TOOLS = [
         properties: {
           threadId: { type: 'string' },
           query: { type: 'string' },
+          workspaceId: { type: 'string' },
+          workspaceQuery: { type: 'string' },
           allWorkspaces: { type: 'boolean', default: false },
           maxTurns: { type: 'integer', minimum: 1, maximum: 12, default: 4 },
           includeTools: { type: 'boolean', default: true },
@@ -1089,6 +1155,8 @@ export const OPERATOR_NATIVE_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
+          workspaceId: { type: 'string' },
+          workspaceQuery: { type: 'string' },
           path: { type: 'string' },
           paths: { type: 'array', items: { type: 'string' } },
           ranges: { type: 'array', items: { type: 'string' } },
@@ -1108,6 +1176,8 @@ export const OPERATOR_NATIVE_TOOLS = [
         type: 'object',
         properties: {
           query: { type: 'string' },
+          workspaceId: { type: 'string' },
+          workspaceQuery: { type: 'string' },
           path: { type: 'string' },
           kind: { type: 'string', enum: ['text', 'symbol'], default: 'text' },
           limit: { type: 'integer', minimum: 1, maximum: 30, default: 10 },
@@ -1380,8 +1450,9 @@ export const OPERATOR_NATIVE_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string' },
           workspaceId: { type: 'string' },
+          workspaceQuery: { type: 'string' },
+          path: { type: 'string' },
         },
       },
     },

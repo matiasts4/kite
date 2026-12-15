@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  playVoiceActionCue,
   playVoiceConnectCue,
   playVoiceDisconnectCue,
   playVoiceErrorCue,
@@ -284,5 +285,26 @@ describe('voiceSoundCues — Synthesized Web Audio Cues (S4)', () => {
 
     vi.advanceTimersByTime(6000);
     expect(oscillators).toHaveLength(2);
+  });
+
+  it('plays a crisp fast-action cue and respects silent test mode and zero volume (S4)', () => {
+    playVoiceActionCue(0.8);
+    expect(oscillators).toHaveLength(1);
+    expect(oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(440, 10);
+    expect(oscillators[0].frequency.exponentialRampToValueAtTime).toHaveBeenCalledWith(
+      620,
+      expect.closeTo(10.055, 5),
+    );
+
+    playVoiceActionCue(0);
+    expect(oscillators).toHaveLength(1);
+
+    (window as unknown as Record<string, unknown>).__KITE_TEST_SILENT_AUDIO__ = true;
+    try {
+      playVoiceActionCue(1);
+      expect(oscillators).toHaveLength(1);
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__KITE_TEST_SILENT_AUDIO__;
+    }
   });
 });

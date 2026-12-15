@@ -7,6 +7,10 @@ import type { ProviderMessage } from '../providers/types';
 import { loadOperatorConfig } from '../operatorConfig';
 import { resolveVerifiedModel } from '../providers/resolvePlanner';
 import {
+  isArgosPrimaryAgentId,
+  isSpecialistBoundAgent,
+} from '../argosIdentity';
+import {
   clearSessionWorkingContext,
   recordTurnIntoWorkingContext,
 } from '../context/workingContext';
@@ -26,6 +30,89 @@ export type VoiceTransportKind = 'cascaded' | 'realtime';
 export type RealtimeProviderId = 'xai' | 'gemini_live' | 'openai' | 'elevenlabs';
 
 export const ARGOS_DIRECTOR_SESSION_KEY = '__argos_director__';
+
+const QUICK_UI_ACTION_TYPES = new Set<string>([
+  'control_dock',
+  'control_thread_layout',
+  'navigate_view',
+  'open_browser',
+  'manage_pane_layout',
+  'stay_silent',
+  'toggle_sidebar',
+]);
+
+const SUBSTANTIVE_ACTION_TYPES = new Set<string>([
+  'launch_thread',
+  'spawn_subagent',
+  'launch_agent',
+  'propose_task',
+  'refine_proposal',
+  'confirm_proposal',
+  'coordinate_swarm',
+  'call_thinker_agent',
+  'peek_files',
+  'peek_search',
+  'peek_changes',
+  'inspect_thread',
+  'read_diff',
+  'read_finding',
+  'run_check',
+  'materialize_voice_session',
+]);
+
+export function isQuickUiActionReceipt(receipt: ActionReceipt): boolean {
+  if (!receipt || typeof receipt.type !== 'string') return false;
+  if (receipt.type === 'control_thread_layout') {
+    const op = (receipt.data as { operation?: unknown } | undefined)?.operation;
+    if (op === 'materialize_voice') return false;
+    return true;
+  }
+  return QUICK_UI_ACTION_TYPES.has(receipt.type);
+}
+
+export function isSubstantiveActionReceipt(receipt: ActionReceipt): boolean {
+  if (!receipt || typeof receipt.type !== 'string') return false;
+  if (SUBSTANTIVE_ACTION_TYPES.has(receipt.type)) return true;
+  if (receipt.type === 'control_thread_layout') {
+    const op = (receipt.data as { operation?: unknown } | undefined)?.operation;
+    return op === 'materialize_voice';
+  }
+  return false;
+}
+
+function isSilentOnlyTurn(turn: VoiceTurnRecord): boolean {
+  const receipts = turn.receipts || [];
+  return (
+    receipts.length > 0 &&
+    receipts.every((r) => r.type === 'stay_silent') &&
+    !(turn.reply || '').trim()
+  );
+}
+
+/**
+ * Determines whether an unbound Argos Director voice session is substantive enough
+ * to persist in the background as an Argos conversation.
+ * Quick UI-only commands and single-turn Q&A remain ephemeral under ARGOS_DIRECTOR_SESSION_KEY.
+ */
+export function shouldPromoteDirectorVoiceSession(turns: VoiceTurnRecord[]): boolean {
+  const nonSilentUserTurns = (turns || []).filter(
+    (t) => !t.isProactiveReport && !isSilentOnlyTurn(t) && Boolean((t.userPrompt || '').trim())
+  );
+  if (nonSilentUserTurns.length === 0) {
+    return false;
+  }
+  if (turns.some((t) => (t.receipts || []).some(isSubstantiveActionReceipt))) {
+    return true;
+  }
+  const allQuickUiOnly = nonSilentUserTurns.every((t) => {
+    const receipts = t.receipts || [];
+    return receipts.length > 0 && receipts.every(isQuickUiActionReceipt);
+  });
+  if (allQuickUiOnly) {
+    return false;
+  }
+  return nonSilentUserTurns.length >= 2;
+}
 
 export interface DirectorActionBadge {
   label: string;
@@ -341,7 +428,11 @@ class VoiceSessionStore {
             : threadChanged
               ? null
               : this.state.boundAgentName;
-      const nextDirectorMode = nextAgentId ? false : this.state.directorMode;
+      const nextDirectorMode = isSpecialistBoundAgent(nextAgentId)
+        ? false
+        : isArgosPrimaryAgentId(nextAgentId)
+          ? true
+          : this.state.directorMode;
       if (
         nextThread !== this.state.boundThreadId ||
         surface !== this.state.activeSurface ||
@@ -365,7 +456,9 @@ class VoiceSessionStore {
     this.nextTeleprompterSeq = 1;
     this.rawUserTeleprompterBySeq.clear();
     this.pendingEarlyAudioSpans = [];
-    const resolvedDirectorMode = !opts?.agentId && (surface === 'orb' || !threadId);
+    const resolvedDirectorMode =
+      !isSpecialistBoundAgent(opts?.agentId) &&
+      (surface === 'orb' || !threadId || isArgosPrimaryAgentId(opts?.agentId));
     this.state = {
       ...this.state,
       phase: 'starting',
@@ -1228,7 +1321,15 @@ class VoiceSessionStore {
    * Rebinds an active voice session and migrates any voice turns stored under
    * an ephemeral draft ID onto its newly materialized persistent thread ID.
    */
-  rebindThread(oldThreadId: string, newThreadId: string) {
+  rebindThread(
+    oldThreadId: string,
+    newThreadId: string,
+    opts?: {
+      preserveDirectorMode?: boolean;
+      boundAgentId?: string | null;
+      boundAgentName?: string | null;
+    }
+  ) {
     if (!oldThreadId || !newThreadId || oldThreadId === newThreadId) return;
     const oldTurns = this.getThreadVoiceTurns(oldThreadId);
     const existingNewTurns = this.getThreadVoiceTurns(newThreadId);
@@ -1277,11 +1378,19 @@ class VoiceSessionStore {
     const rebindBound =
       this.state.boundThreadId === oldThreadId ||
       (fromDirector && !this.state.boundThreadId);
+    const preserveDirector =
+      Boolean(opts?.preserveDirectorMode) ||
+      isArgosPrimaryAgentId(opts?.boundAgentId);
+    const nextDirectorMode = fromDirector
+      ? preserveDirector
+      : undefined;
     if (rebindBound || oldTurns.length > 0) {
       this.state = {
         ...this.state,
         ...(rebindBound ? { boundThreadId: newThreadId } : {}),
-        ...(fromDirector ? { directorMode: false } : {}),
+        ...(nextDirectorMode !== undefined ? { directorMode: nextDirectorMode } : {}),
+        ...(opts?.boundAgentId !== undefined ? { boundAgentId: opts.boundAgentId } : {}),
+        ...(opts?.boundAgentName !== undefined ? { boundAgentName: opts.boundAgentName } : {}),
         turnsVersion: (this.state.turnsVersion || 0) + 1,
       };
       this.notify();

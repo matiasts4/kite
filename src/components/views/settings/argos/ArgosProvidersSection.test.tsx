@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ZedProvidersSection } from './ZedProvidersSection';
+import { ArgosProvidersSection } from './ArgosProvidersSection';
 import {
   DEFAULT_OPERATOR_CONFIG,
   type OperatorConfig,
@@ -47,7 +47,7 @@ const buildProps = (config: OperatorConfig) => ({
 
 const providerGroup = () => screen.getByRole('group', { name: 'Proveedores del asistente' });
 
-describe('ZedProvidersSection selector + single panel', () => {
+describe('ArgosProvidersSection selector + single panel', () => {
   beforeEach(() => {
     localStorage.clear();
     resetAppLocaleForTests('es');
@@ -60,7 +60,7 @@ describe('ZedProvidersSection selector + single panel', () => {
 
   it('renders the provider chips in one selector row and only the active panel', async () => {
     render(
-      <ZedProvidersSection {...buildProps({ ...DEFAULT_OPERATOR_CONFIG, activeProvider: 'opencode' })} />
+      <ArgosProvidersSection {...buildProps({ ...DEFAULT_OPERATOR_CONFIG, activeProvider: 'opencode' })} />
     );
     await waitFor(() => expect(listZedChatConnections).toHaveBeenCalled());
 
@@ -81,14 +81,14 @@ describe('ZedProvidersSection selector + single panel', () => {
   it('switches the panel to the provider chosen in the selector', async () => {
     const user = userEvent.setup();
     const props = buildProps({ ...DEFAULT_OPERATOR_CONFIG, activeProvider: 'opencode' });
-    const { rerender } = render(<ZedProvidersSection {...props} />);
+    const { rerender } = render(<ArgosProvidersSection {...props} />);
     await waitFor(() => expect(listZedChatConnections).toHaveBeenCalled());
 
     await user.click(within(providerGroup()).getByRole('button', { name: /Vercel AI/ }));
     expect(props.onFieldChange).toHaveBeenCalledWith('activeProvider', 'vercel');
 
     rerender(
-      <ZedProvidersSection
+      <ArgosProvidersSection
         {...props}
         config={{ ...props.config, activeProvider: 'vercel' }}
       />
@@ -104,7 +104,7 @@ describe('ZedProvidersSection selector + single panel', () => {
 
   it('shows the local provider note without credential fields', async () => {
     render(
-      <ZedProvidersSection {...buildProps({ ...DEFAULT_OPERATOR_CONFIG, activeProvider: 'local' })} />
+      <ArgosProvidersSection {...buildProps({ ...DEFAULT_OPERATOR_CONFIG, activeProvider: 'local' })} />
     );
     await waitFor(() => expect(listZedChatConnections).toHaveBeenCalled());
 
@@ -115,7 +115,7 @@ describe('ZedProvidersSection selector + single panel', () => {
   it('switches provider labels and descriptions live between en and es', async () => {
     resetAppLocaleForTests('en');
     render(
-      <ZedProvidersSection {...buildProps({ ...DEFAULT_OPERATOR_CONFIG, activeProvider: 'local' })} />
+      <ArgosProvidersSection {...buildProps({ ...DEFAULT_OPERATOR_CONFIG, activeProvider: 'local' })} />
     );
     await waitFor(() => expect(listZedChatConnections).toHaveBeenCalled());
 

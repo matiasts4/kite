@@ -17,7 +17,7 @@ import {
   type OperatorContractAction,
 } from '../contract';
 import type { PlannerProvider, ProviderMessage } from '../providers/types';
-import { emitTrace } from '../trace/trace';
+import { emitTrace, type TraceEventInput } from '../trace/trace';
 import { runLedger } from '../runLedger';
 import {
   consultChats,
@@ -26,7 +26,10 @@ import {
 } from '../chatIndex';
 import { getCachedLiveChatCatalog } from '../voice/sessionPrewarm';
 import { ctxClient } from '../context/ctxClient';
-import { StreamingJsonReplyExtractor } from '../voice/speechProsody';
+import {
+  StreamingJsonReplyExtractor,
+  type StreamingJsonReplyField,
+} from '../voice/speechProsody';
 import {
   voiceSessionStore,
   type DraftTaskProposal,
@@ -51,6 +54,19 @@ function allowsCloseAction(userInput?: string): boolean {
 function logFilteredClose(userInput?: string): void {
   console.warn(
     `[Operator Safety] Acción destructiva 'close_terminals' bloqueada: el prompt ("${userInput}") no contiene una orden explícita de cierre.`
+  );
+}
+
+function hasSilentOrDestructiveAction(actions: readonly OperatorContractAction[]): boolean {
+  return actions.some(
+    (action) =>
+      action.type === 'stay_silent' ||
+      action.type === 'close_terminals' ||
+      action.type === 'cancel_proposal' ||
+      (action.type === 'control_subagent' && action.operation === 'cancel') ||
+      (action.type === 'coordinate_swarm' && action.operation === 'kill') ||
+      (action.type === 'resolve_proactive_item' &&
+        action.operation === 'approve_campaign_proposal')
   );
 }
 
@@ -199,6 +215,16 @@ function parseAndValidateModelPlan(
 
   const isSilentTurn =
     validatedActions.length > 0 && validatedActions.every((a) => a.type === 'stay_silent');
+  const suppressPreamble = isSilentTurn || hasSilentOrDestructiveAction(validatedActions);
+
+  const candidatePreamble = typeof parsed.preamble === 'string' ? parsed.preamble.trim() : '';
+  const sanitizedPreamble =
+    !suppressPreamble &&
+    candidatePreamble &&
+    !detectPromptEcho(candidatePreamble, systemPrompt) &&
+    !isPredominantlyEnglish(candidatePreamble)
+      ? sanitizeReply(candidatePreamble, '')
+      : '';
 
   const fallbackText = isSilentTurn ? '' : clarification?.question || 'Acción planificada con éxito.';
   const reply = isSilentTurn
@@ -216,6 +242,7 @@ function parseAndValidateModelPlan(
     strategy: 'llm',
     actions: clarification ? [] : validatedActions,
     reply,
+    ...(sanitizedPreamble ? { preamble: sanitizedPreamble } : {}),
     answer:
       isSilentTurn
         ? ''
@@ -367,17 +394,22 @@ export async function planTurnLLM(
     // Attempt 1: primary call with streaming & pruned native tools
     let firstTokenSeen = false;
     let firstSentenceEmitted = false;
-    // Stream only `"answer"` (conversational / clarification turns with actions: [])
-    // so we never speak unverified confirmations for mutating actions before execution.
+    let streamedField: StreamingJsonReplyField | null = null;
+    // Stream `"answer"` (conversational turns) and `"preamble"` (short non-destructive async acks)
+    // so voice TTS starts on first tokens instead of waiting for full JSON + action execution.
     const sentenceExtractor = planOptions?.onStreamSentence
-      ? new StreamingJsonReplyExtractor(['answer'])
+      ? new StreamingJsonReplyExtractor(['answer', 'preamble'])
       : null;
 
-    const emitStreamedSentences = (sentences: string[]) => {
+    const emitStreamedSentences = (
+      sentences: string[],
+      activeField: StreamingJsonReplyField | null
+    ) => {
       if (!planOptions?.onStreamSentence) return;
       for (const s of sentences) {
         if (!firstSentenceEmitted) {
           firstSentenceEmitted = true;
+          streamedField = activeField;
           const ttsReqTs = Date.now();
           runLedger.recordVoiceMilestones(currentTurnId, { ttsRequestAt: ttsReqTs });
           emitTrace({
@@ -386,9 +418,24 @@ export async function planTurnLLM(
             chars: s.length,
             streamed: true,
             ttsRequestAt: ttsReqTs,
-          });
+            ...(activeField ? { field: activeField } : {}),
+          } as TraceEventInput);
         }
         planOptions.onStreamSentence(s);
+      }
+    };
+
+    const flushExtractorIfSafe = (actions: readonly OperatorContractAction[]) => {
+      if (!sentenceExtractor) return;
+      const activeField = sentenceExtractor.getActiveField();
+      if (activeField === 'preamble' && hasSilentOrDestructiveAction(actions)) {
+        return;
+      }
+      if (firstSentenceEmitted || activeField === 'answer' || activeField === 'preamble') {
+        const remaining = sentenceExtractor.finish();
+        if (remaining.length > 0) {
+          emitStreamedSentences(remaining, activeField);
+        }
       }
     };
 
@@ -416,7 +463,7 @@ export async function planTurnLLM(
           ? (delta) => {
               const ready = sentenceExtractor.pushDelta(delta);
               if (ready.length > 0) {
-                emitStreamedSentences(ready);
+                emitStreamedSentences(ready, sentenceExtractor.getActiveField());
               }
             }
           : undefined,
@@ -429,13 +476,6 @@ export async function planTurnLLM(
       });
 
     let res = await runProviderAttempt(activeTools);
-
-    if (sentenceExtractor && firstSentenceEmitted) {
-      const remaining = sentenceExtractor.finish();
-      if (remaining.length > 0) {
-        emitStreamedSentences(remaining);
-      }
-    }
 
     // Single automatic retry with full catalog if pruned native tools missed an emitted tool or returned a suite miss
     const prunedToolNames = new Set(activeTools.map((t) => t.function.name));
@@ -489,6 +529,8 @@ export async function planTurnLLM(
         validatedActions.push(validated);
       }
 
+      flushExtractorIfSafe(validatedActions);
+
       const plan: OperatorPlanWithMeta = {
         strategy: 'llm',
         actions: validatedActions,
@@ -497,6 +539,8 @@ export async function planTurnLLM(
             ? 'No ejecuté el cierre porque la orden no lo pedía explícitamente.'
             : res.rawText || 'Acción planificada con éxito.'
         ),
+        ...(streamedField === 'preamble' && firstSentenceEmitted ? { streamedPreamble: true } : {}),
+        ...(streamedField === 'answer' && firstSentenceEmitted ? { streamedAnswer: true } : {}),
         ...(filteredUnsafeClose ? { fallbackReason: EXPLICIT_CLOSE_REASON } : {}),
       };
 
@@ -518,6 +562,13 @@ export async function planTurnLLM(
 
     try {
       const validated = parseAndValidateModelPlan(rawOutput, staticSystemPrompt, input);
+      flushExtractorIfSafe(validated.actions);
+
+      if (streamedField === 'preamble' && firstSentenceEmitted) {
+        validated.plan.streamedPreamble = true;
+      } else if (streamedField === 'answer' && firstSentenceEmitted) {
+        validated.plan.streamedAnswer = true;
+      }
 
       emitTrace({
         turnId: currentTurnId,

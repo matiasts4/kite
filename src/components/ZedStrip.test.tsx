@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { resetAppLocaleForTests } from '../lib/i18n/core';
 import { ZedStripHost, ArgosStripHost, POST_TTS_ECHO_GUARD_MS, type ZedCallState } from './ZedStrip';
-import { ZedTab } from './views/settings/ZedTab';
+import { ArgosTab } from './views/settings/ArgosTab';
 import { voiceSessionStore } from '../lib/operator/voice/voiceSessionStore';
 import { getActiveVoiceAudioTime } from '../lib/operator/voice/pcm24kPlayer';
 import { saveOperatorConfig } from '../lib/operator/operatorConfig';
@@ -100,7 +100,7 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
   });
 
   it('renders ZedTab inside Settings with OpenCode Go and zero emojis', () => {
-    const { container } = render(<ZedTab />);
+    const { container } = render(<ArgosTab />);
 
     expect(screen.getByText(/Operador y Asistente de IA/i)).toBeInTheDocument();
     expect(screen.getByText(/Canal y Pasarela de Proveedor IA/i)).toBeInTheDocument();
@@ -116,7 +116,7 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
 
   it('filters the OpenCode model list from the search field', async () => {
     const user = userEvent.setup();
-    render(<ZedTab />);
+    render(<ArgosTab />);
 
     await user.click(screen.getByRole('button', { name: /^OpenCode Go/ }));
     await user.click(screen.getByRole('combobox', { name: 'Modelo de OpenCode' }));

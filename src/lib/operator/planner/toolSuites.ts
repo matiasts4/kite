@@ -2,6 +2,7 @@
 // Filters OPERATOR_NATIVE_TOOLS dynamically by tool name without modifying contract.ts.
 
 import { OPERATOR_NATIVE_TOOLS, type TurnContext } from '../contract';
+import { isSpecialistBoundAgent } from '../argosIdentity';
 
 export type ToolSuiteId =
   | 'conversational'
@@ -78,7 +79,7 @@ export const TOOL_SUITE_DEFINITIONS: Record<ToolSuiteId, readonly string[]> = {
 };
 
 const INSPECT_RE =
-  /\b(?:revisa|inspecciona|mira|ver|checa|check|diff|cambios|git|archivos?|archivo|c[oó]digo|runs?|ejecuci[oó]n|qu[eé]\s+pas[oó]|por\s+qu[eé]\s+fall[oó]|fall[oó]|error|(?:c[oó]mo|qu[eé]\s+tal)\s+van?\s+(?:los\s+|las\s+|el\s+|la\s+)?(?:agentes?|subagentes?|hilos?|threads?|triads?|tareas?|terminales?|runs?|trabajo)|trabajando|corriendo|respondi[oó]|dijo|termin[oó]|esperando|pendiente|busca(?:r)?|encuentra|hallazgo|finding|ayer|anoche|recuerda|acuerdas|memoria|conversaci[oó]n|hilos?|threads?|triads?|estado)\b/i;
+  /\b(?:revisa|inspecciona|mira|ver|checa|check|diff|cambios|git|archivos?|archivo|c[oó]digo|runs?|ejecuci[oó]n|qu[eé]\s+pas[oó]|por\s+qu[eé]\s+fall[oó]|fall[oó]|error|(?:c[oó]mo|qu[eé]\s+tal)\s+van?\s+(?:los\s+|las\s+|el\s+|la\s+)?(?:agentes?|subagentes?|hilos?|threads?|triads?|tareas?|terminales?|runs?|trabajo)|trabajando|corriendo|respondi[oó]|dijo|termin[oó]|esperando|pendiente|busca(?:r)?|encuentra|hallazgo|finding|ayer|anoche|recuerda|acuerdas|memoria|conversaci[oó]n|hilos?|threads?|triads?|estado|recomendaci(?:[oó]n|ones)|recomend[oó]|propuso|opci[oó]n|opciones|inyecta(?:r)?|resp[oó]ndele|responde\s+al|dile\s+al|m[aá]ndale\s+al|contin[uú]a|sigue\s+con)\b/i;
 
 const ORCHESTRATION_RE =
   /\b(?:subagente|subagentes|swarm|enjambre|hilo|hilos|thread|threads|agente|agentes|delega|delegar|lanza|lanzar|prop[oó]n|propuesta|confirma|confirmar|cancela|cancelar|refina|odd|handoff|p[aá]sale|audita|auditar|refactor|implementa|construye|arregla|sugerencias?|aprueba|aprobar|descarta(?:r)?|acepta(?:r)?|responde(?:r)?|campa[nñ]as?|needs\s*you)\b/i;
@@ -132,8 +133,9 @@ export function classifyIntentSuites<T extends { function: { name: string } }>(
 ): IntentSuiteClassification {
   const clean = (input || '').trim();
   const isBoundAgent = Boolean(
-    (typeof context?.boundAgentId === 'string' && context.boundAgentId.trim().length > 0) ||
-      context?.agentVoiceContext ||
+    isSpecialistBoundAgent(context?.boundAgentId) ||
+      (context?.agentVoiceContext &&
+        isSpecialistBoundAgent(context.agentVoiceContext.agentId ?? context?.boundAgentId)) ||
       context?.directorAuthorized === false
   );
   const suites: ToolSuiteId[] = [];

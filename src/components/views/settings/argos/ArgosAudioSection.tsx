@@ -33,6 +33,7 @@ import {
 } from '../../../../lib/operator/voice/voiceCallReceipts';
 import { getVoicePalette, isKnownVoicePreset } from '../../../../lib/operator/config/voicePalettes';
 import { VoicePickerModal } from './VoicePickerModal';
+import { useSettingsNavigation } from '../settingsNavigation';
 import { useMessages } from '../../../../lib/i18n';
 import {
   ELEVEN_REALTIME_MODEL_KEY_BY_ID,
@@ -107,7 +108,11 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
   const [showElevenRealtimeKey, setShowElevenRealtimeKey] = useState(false);
   const [savedSttKey, setSavedSttKey] = useState(false);
   const [savedModel, setSavedModel] = useState(false);
-  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const settingsNav = useSettingsNavigation();
+  const [localVoicePickerOpen, setLocalVoicePickerOpen] = useState(false);
+  const voicePickerOpen = settingsNav.isInSettings
+    ? settingsNav.activeSubviewKey === 'voice-picker'
+    : localVoicePickerOpen;
   const [availability, setAvailability] = useState<DictationAvailabilityPayload | null>(null);
 
   const effectiveConfig = externalConfig ?? loadOperatorConfig();
@@ -782,7 +787,13 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
               type="button"
               className="secondary-button"
               data-testid="open-voice-picker-btn"
-              onClick={() => setVoicePickerOpen(true)}
+              onClick={() => {
+                if (settingsNav.isInSettings) {
+                  settingsNav.pushSubview('voice-picker', t('argosAudioChooseVoiceBtn'));
+                } else {
+                  setLocalVoicePickerOpen(true);
+                }
+              }}
             >
               {t('argosAudioChooseVoiceBtn')}
             </button>
@@ -863,9 +874,16 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
 
       <VoicePickerModal
         isOpen={voicePickerOpen}
+        presentation={settingsNav.isInSettings ? 'inline' : 'modal'}
         initialVoice={currentVoiceName}
         volume={effectiveConfig.voiceVolume ?? 100}
-        onClose={() => setVoicePickerOpen(false)}
+        onClose={() => {
+          if (settingsNav.isInSettings) {
+            settingsNav.exitSubview();
+          } else {
+            setLocalVoicePickerOpen(false);
+          }
+        }}
         onSelectVoice={(voiceName) => {
           setSelectedVoiceOverride(voiceName);
           updateField('persona', {

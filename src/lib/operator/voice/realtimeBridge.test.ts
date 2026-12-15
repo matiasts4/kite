@@ -1024,4 +1024,195 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
     expect(boundNames).toContain('peek_work_status');
     expect(boundNames).toContain('manage_tasks');
   });
+
+  it('S4: deduplicates recently applied idempotent UI tool calls while NEVER deduplicating non-idempotent toggles', async () => {
+    const execSpy = vi.spyOn(executor, 'executePlan').mockResolvedValue({
+      receipts: [{ actionIdx: 0, type: 'control_dock', ok: true, summaryEs: 'ok' }],
+      reply: 'ok',
+      overallSuccess: true,
+    });
+
+    const bridge = new RealtimeVoiceBridge();
+    await bridge.connect({ provider: 'xai' });
+
+    // Record idempotent navigate_view -> duplicate cloud tool call returns alreadyApplied without executePlan
+    const recordedNav = bridge.recordLocalIdempotentAction('navigate_view', { view: 'agents' });
+    expect(recordedNav).toBe(true);
+
+    const dupRes = await bridge.handleToolCallEvent(
+      { callId: 'call-dup-1', name: 'navigate_view', arguments: { view: 'agents' } },
+      { workspaceId: 'ws-1' }
+    );
+    expect(dupRes.ok).toBe(true);
+    expect(JSON.parse(dupRes.outputJson)).toMatchObject({ ok: true, alreadyApplied: true });
+    expect(execSpy).not.toHaveBeenCalled();
+
+    // Non-idempotent toggle_dock without explicit `visible` MUST NOT be recorded or deduplicated
+    const recordedToggle = bridge.recordLocalIdempotentAction('control_dock', {
+      operation: 'toggle_dock',
+      region: 'left-sidebar',
+    });
+    expect(recordedToggle).toBe(false);
+
+    const toggleRes = await bridge.handleToolCallEvent(
+      {
+        callId: 'call-toggle-1',
+        name: 'control_dock',
+        arguments: { operation: 'toggle_dock', region: 'left-sidebar' },
+      },
+      { workspaceId: 'ws-1' }
+    );
+    expect(toggleRes.ok).toBe(true);
+    expect(execSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('S3: RealtimeVoiceBridge auto-inspects an uninspected existing thread before launch_thread and allows immediate follow-up dispatch once inspected', async () => {
+    const inspectReceipt = {
+      actionIdx: 0,
+      type: 'inspect_thread',
+      ok: true,
+      summaryEs: 'El hilo "Auth Refactor" está en estado idle.',
+      data: {
+        threadId: 'thr-existing-42',
+        title: 'Auth Refactor',
+        status: 'idle',
+        provider: 'claude',
+        recentTurns: [
+          { role: 'user', text: '¿Cómo migramos?' },
+          { role: 'assistant', text: 'Recomiendo mantener compatibilidad dual durante 2 releases.' },
+        ],
+      },
+    };
+    const launchReceipt = {
+      actionIdx: 0,
+      type: 'launch_thread',
+      ok: true,
+      summaryEs: 'Mensaje enviado al hilo.',
+      data: { threadId: 'thr-existing-42' },
+    };
+
+    const execSpy = vi
+      .spyOn(executor, 'executePlan')
+      .mockResolvedValueOnce({
+        overallSuccess: true,
+        reply: inspectReceipt.summaryEs,
+        receipts: [inspectReceipt],
+      })
+      .mockResolvedValueOnce({
+        overallSuccess: true,
+        reply: launchReceipt.summaryEs,
+        receipts: [launchReceipt],
+      });
+
+    const bridge = new RealtimeVoiceBridge();
+    const first = await bridge.handleToolCallEvent(
+      {
+        callId: 'lt-pre-1',
+        name: 'launch_thread',
+        arguments: {
+          threadId: 'thr-existing-42',
+          body: 'Sigue con la migración',
+        },
+      },
+      { workspaceId: 'ws-kite' }
+    );
+
+    expect(first.ok).toBe(true);
+    const firstParsed = JSON.parse(first.outputJson);
+    expect(firstParsed.status).toBe('pre_inspected_before_send');
+    expect(firstParsed.dispatched).toBe(false);
+    expect(firstParsed.preInspected).toBe(true);
+    expect(execSpy).toHaveBeenNthCalledWith(
+      1,
+      {
+        strategy: 'llm',
+        actions: [
+          expect.objectContaining({
+            type: 'inspect_thread',
+            threadId: 'thr-existing-42',
+            maxTurns: 6,
+          }),
+        ],
+      },
+      { workspaceId: 'ws-kite' },
+      expect.any(String)
+    );
+
+    const second = await bridge.handleToolCallEvent(
+      {
+        callId: 'lt-pre-2',
+        name: 'launch_thread',
+        arguments: {
+          threadId: 'thr-existing-42',
+          body: 'Aplica la recomendación de compatibilidad dual durante 2 releases.',
+        },
+      },
+      { workspaceId: 'ws-kite' }
+    );
+
+    expect(second.ok).toBe(true);
+    expect(execSpy).toHaveBeenNthCalledWith(
+      2,
+      {
+        strategy: 'llm',
+        actions: [
+          expect.objectContaining({
+            type: 'launch_thread',
+            threadId: 'thr-existing-42',
+          }),
+        ],
+      },
+      { workspaceId: 'ws-kite' },
+      expect.any(String)
+    );
+  });
+
+  it('S3: RealtimeVoiceBridge dispatches immediately when existing thread is already in context.inspectedThreads', async () => {
+    const launchReceipt = {
+      actionIdx: 0,
+      type: 'launch_thread',
+      ok: true,
+      summaryEs: 'Mensaje enviado al hilo.',
+      data: { threadId: 'thr-pre-9' },
+    };
+    const execSpy = vi.spyOn(executor, 'executePlan').mockResolvedValueOnce({
+      overallSuccess: true,
+      reply: launchReceipt.summaryEs,
+      receipts: [launchReceipt],
+    });
+
+    const bridge = new RealtimeVoiceBridge();
+    const res = await bridge.handleToolCallEvent(
+      {
+        callId: 'lt-pre-already',
+        name: 'launch_thread',
+        arguments: { threadId: 'thr-pre-9', body: 'Aplica opción 1.' },
+      },
+      {
+        workspaceId: 'ws-kite',
+        inspectedThreads: {
+          'thr-pre-9': {
+            threadId: 'thr-pre-9',
+            title: 'Pre Inspected',
+            status: 'idle',
+            needsYou: false,
+            recentTurns: [{ role: 'assistant', text: 'Opción 1: usar debounce.' }],
+            source: 'stage',
+            inspectedAt: Date.now(),
+          },
+        },
+      }
+    );
+
+    expect(res.ok).toBe(true);
+    expect(execSpy).toHaveBeenCalledTimes(1);
+    expect(execSpy).toHaveBeenCalledWith(
+      {
+        strategy: 'llm',
+        actions: [expect.objectContaining({ type: 'launch_thread', threadId: 'thr-pre-9' })],
+      },
+      expect.anything(),
+      expect.any(String)
+    );
+  });
 });

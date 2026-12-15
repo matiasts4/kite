@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { resetAppLocaleForTests } from '../lib/i18n/core';
 import { ArgosStripHost, POST_TTS_ECHO_GUARD_MS, type ArgosCallState } from './ArgosStrip';
-import { voiceSessionStore } from '../lib/operator/voice/voiceSessionStore';
+import { ARGOS_DIRECTOR_SESSION_KEY, voiceSessionStore } from '../lib/operator/voice/voiceSessionStore';
+import { ARGOS_PRIMARY_AGENT_ID } from '../lib/operator/argosIdentity';
 import { voiceTurnArbitrator } from '../lib/operator/voice/turnArbitrator';
 import { DEFAULT_OPERATOR_CONFIG, saveOperatorConfig } from '../lib/operator/operatorConfig';
 import { resetWorkspaceSnapshotCacheForTests } from '../lib/operator/context/workspaceSnapshot';
@@ -13,6 +14,7 @@ import * as directorActions from '../lib/operator/executor/actions/directorActio
 import * as operatorIndex from '../lib/operator';
 import * as zedVoice from '../lib/operator/voice/zedVoice';
 import { ttsNarrator } from '../lib/operator/ttsNarrator';
+import { sendUiAck, type UiBusRequestPayload } from '../lib/operator/executor/ui-bus';
 
 const eventListeners = new Map<string, Array<(event: { payload: any }) => void>>();
 
@@ -570,5 +572,195 @@ describe('ArgosStrip — Manual Error Reset, Post-TTS Guard & Realtime Lifecycle
         expect.anything()
       );
     });
+  });
+
+  it('S3: keeps quick UI-only voice commands ephemeral and auto-promotes substantive turns to an Argos chat', async () => {
+    vi.mocked(ipc.isTauriEnvironment).mockReturnValue(true);
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'create_agent_chat') return { id: 'thr-argos-auto-1' };
+      return {};
+    });
+
+    const executeSpy = vi
+      .spyOn(operatorIndex, 'runOperatorTurn')
+      .mockResolvedValueOnce({
+        turnId: 'vt-ui-1',
+        plan: { strategy: 'heuristic', actions: [] },
+        reply: 'Abrí el dock.',
+        strategy: 'heuristic',
+        providerId: 'local',
+        durationMs: 12,
+        overallSuccess: true,
+        receipts: [{ actionIdx: 0, type: 'control_dock', ok: true, summaryEs: 'ok' }],
+      })
+      .mockResolvedValueOnce({
+        turnId: 'vt-sub-1',
+        plan: { strategy: 'llm', actions: [] },
+        reply: 'Lancé el subagente.',
+        strategy: 'llm',
+        providerId: 'grok',
+        durationMs: 45,
+        overallSuccess: true,
+        receipts: [{ actionIdx: 0, type: 'spawn_subagent', ok: true, summaryEs: 'ok' }],
+      });
+
+    voiceSessionStore.startSession(null, 'orb');
+    render(<ArgosStripHost call={activeCall} workspaceId="ws-1" />);
+
+    const input = screen.getByTestId('zed-input');
+
+    // Turn 1: quick UI-only command stays ephemeral
+    fireEvent.change(input, { target: { value: 'Abrí el dock' } });
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => {
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(ipc.invokeCommand).not.toHaveBeenCalledWith('create_agent_chat', expect.anything());
+    expect(voiceSessionStore.getSnapshot().boundThreadId).toBeNull();
+    expect(voiceSessionStore.getThreadVoiceTurns(ARGOS_DIRECTOR_SESSION_KEY)).toHaveLength(1);
+
+    // Turn 2: substantive action triggers background promotion to an Argos chat
+    fireEvent.change(input, { target: { value: 'Lanzá un subagente para revisar auth' } });
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => {
+      expect(ipc.invokeCommand).toHaveBeenCalledWith('create_agent_chat', {
+        agentId: ARGOS_PRIMARY_AGENT_ID,
+        workspaceId: 'ws-1',
+      });
+    });
+    await waitFor(() => {
+      expect(voiceSessionStore.getSnapshot().boundThreadId).toBe('thr-argos-auto-1');
+    });
+    expect(voiceSessionStore.getSnapshot().boundAgentId).toBe(ARGOS_PRIMARY_AGENT_ID);
+    expect(voiceSessionStore.getSnapshot().directorMode).toBe(true);
+    voiceSessionStore.clearThreadVoiceTurns('thr-argos-auto-1');
+  });
+
+  it('S1: streams early ack / preamble and post-execution reply in order without fallback duplication', async () => {
+    vi.spyOn(zedVoice, 'isVoiceRecognitionSupported').mockReturnValue(true);
+    let captureCount = 0;
+    let resolveTranscript!: (text: string) => void;
+    vi.spyOn(zedVoice, 'startOperatorListening').mockImplementation(() => {
+      captureCount += 1;
+      if (captureCount === 1) {
+        return new Promise<string>((resolve) => {
+          resolveTranscript = resolve;
+        });
+      }
+      return new Promise<string>(() => {});
+    });
+
+    const speakSpy = vi
+      .spyOn(ttsNarrator, 'speak')
+      .mockImplementation(async (_text, opts) => {
+        if (typeof opts === 'object') {
+          opts?.onStart?.();
+          opts?.onEnd?.();
+        }
+      });
+
+    vi.spyOn(operatorIndex, 'runOperatorTurn').mockImplementation(async (_input, opts) => {
+      opts?.onStreamSentence?.('Un segundo, estoy revisando eso.');
+      await new Promise((r) => setTimeout(r, 10));
+      opts?.onStreamSentence?.('Lancé el subagente para revisar auth.');
+      return {
+        turnId: opts?.turnId || 'vt-s1-stream-1',
+        reply: 'Lancé el subagente para revisar auth.',
+        strategy: 'llm',
+        providerId: 'grok',
+        durationMs: 30,
+        overallSuccess: true,
+        plan: {
+          strategy: 'llm',
+          actions: [{ type: 'spawn_subagent', via: 'thread', task: 'Revisar auth' }],
+          streamedAnswer: false,
+        },
+        receipts: [{ actionIdx: 0, type: 'spawn_subagent', ok: true, summaryEs: 'ok' }],
+      };
+    });
+
+    voiceSessionStore.startSession(null, 'orb');
+    render(<ArgosStripHost call={activeCall} workspaceId="ws-1" />);
+
+    await waitFor(() => {
+      expect(captureCount).toBe(1);
+    });
+
+    await act(async () => {
+      resolveTranscript('Revisa auth y lanza un subagente');
+    });
+
+    await waitFor(() => {
+      expect(speakSpy).toHaveBeenCalledTimes(2);
+    });
+    // Wait a tick to ensure the fallback useEffect does not speak a 3rd time
+    await new Promise((r) => setTimeout(r, 40));
+    expect(speakSpy).toHaveBeenCalledTimes(2);
+    expect(speakSpy.mock.calls[0]?.[0]).toBe('Un segundo, estoy revisando eso.');
+    expect(speakSpy.mock.calls[1]?.[0]).toBe('Lancé el subagente para revisar auth.');
+  });
+
+  it('S4: intercepts typed Tier-A Director UI commands during an active Realtime session locally without calling voice_realtime_send_text', async () => {
+    vi.mocked(ipc.isTauriEnvironment).mockReturnValue(true);
+    vi.mocked(ipc.invokeFlatCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'voice_realtime_connect') {
+        return {
+          ok: true,
+          connected: true,
+          provider: 'xai',
+          endpoint: 'wss://api.x.ai/v1/realtime',
+          inputSampleRate: 24000,
+        };
+      }
+      return { ok: true };
+    });
+    saveOperatorConfig({
+      ...DEFAULT_OPERATOR_CONFIG,
+      voiceTransportMode: 'realtime',
+      realtimeProvider: 'xai',
+      grokApiKey: 'xai-test-key',
+    });
+
+    const uiRequests: UiBusRequestPayload[] = [];
+    const onReq = (ev: Event) => {
+      const detail = (ev as CustomEvent<UiBusRequestPayload>).detail;
+      uiRequests.push(detail);
+      sendUiAck({ reqId: detail.reqId, ok: true, data: detail.payload });
+    };
+    window.addEventListener('kite:op-request', onReq);
+
+    try {
+      voiceSessionStore.startSession(null, 'orb');
+      render(<ArgosStripHost call={activeCall} workspaceId="ws-1" />);
+
+      await waitFor(() => {
+        expect(ipc.invokeFlatCommand).toHaveBeenCalledWith(
+          'voice_realtime_connect',
+          expect.anything()
+        );
+      });
+
+      const input = screen.getByTestId('zed-input');
+      fireEvent.change(input, { target: { value: 'oculta la barra lateral izquierda' } });
+      fireEvent.submit(input.closest('form')!);
+
+      await waitFor(() => {
+        expect(uiRequests).toHaveLength(1);
+      });
+      expect(uiRequests[0].kind).toBe('control-dock');
+      expect(uiRequests[0].payload).toMatchObject({
+        operation: 'toggle_dock',
+        region: 'left-sidebar',
+        visible: false,
+      });
+      expect(ipc.invokeFlatCommand).not.toHaveBeenCalledWith(
+        'voice_realtime_send_text',
+        expect.anything()
+      );
+    } finally {
+      window.removeEventListener('kite:op-request', onReq);
+    }
   });
 });

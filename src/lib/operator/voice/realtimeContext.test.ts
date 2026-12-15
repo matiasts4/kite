@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
 import {
   buildRealtimeSessionInstructions,
   describeRealtimeFallbackReasonEs,
@@ -83,5 +84,56 @@ describe('realtimeContext — Unified Argos Instructions & Tool Output Compactio
     expect(describeRealtimeFallbackReasonEs('401 unauthorized')).toContain('rechazadas');
     expect(describeRealtimeFallbackReasonEs('socket_timeout')).toContain('conectar');
     expect(describeRealtimeFallbackReasonEs()).toContain('Cascaded');
+  });
+
+  it('keeps Argos Director persona and UI rules when bound to ARGOS_PRIMARY_AGENT_ID, and switches to specialist persona for non-Argos agents', () => {
+    const argosInstructions = buildRealtimeSessionInstructions({
+      workspaceId: 'ws-kite',
+      workspaceName: 'Kite Code',
+      boundAgentId: ARGOS_PRIMARY_AGENT_ID,
+      boundAgentName: 'Argos',
+    });
+    expect(argosInstructions).toContain('Director UI (solo Argos)');
+    expect(argosInstructions).not.toContain('agente autónomo de Kite Code');
+
+    const specialistInstructions = buildRealtimeSessionInstructions({
+      workspaceId: 'ws-kite',
+      workspaceName: 'Kite Code',
+      boundAgentId: 'agent-sentinel',
+      boundAgentName: 'Sentinel',
+    });
+    expect(specialistInstructions).toContain('Eres Sentinel, agente autónomo de Kite Code');
+    expect(specialistInstructions).not.toContain('Director UI (solo Argos)');
+  });
+
+  it('S2: documents inspect_thread before existing-thread follow-ups and injects focused thread recent turns within <=1800 chars', () => {
+    const instructions = buildRealtimeSessionInstructions({
+      workspaceId: 'ws-kite',
+      workspaceName: 'Kite Code',
+      gitBranch: 'feat/linux-port-and-remote-nodes',
+      mode: 'thread',
+      activeThreadContext: {
+        threadId: 'thr-focus-1',
+        title: 'Contexto Argos',
+        status: 'idle',
+        provider: 'claude',
+        needsYou: false,
+        recentTurns: [
+          { role: 'user', text: '¿Qué opciones ves?' },
+          {
+            role: 'assistant',
+            text: 'Opción A: hidratar al entrar. Opción B: gate antes de inyectar.',
+          },
+        ],
+        source: 'stage',
+        inspectedAt: Date.now(),
+      },
+    });
+
+    expect(instructions.length).toBeLessThanOrEqual(1800);
+    expect(instructions).toContain('inspect_thread');
+    expect(instructions).toContain('HILO EN FOCO');
+    expect(instructions).toContain('Contexto Argos');
+    expect(instructions).toContain('Opción A: hidratar al entrar');
   });
 });

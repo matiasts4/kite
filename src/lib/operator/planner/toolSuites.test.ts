@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { OPERATOR_NATIVE_TOOLS } from '../contract';
+import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
 import {
   classifyIntentSuites,
   filterToolsBySuites,
@@ -104,5 +105,18 @@ describe('toolSuites — Dynamic Intent Tool Pruning (S2/T2)', () => {
     expect(agentNames).not.toContain('open_browser');
     expect(agentNames).not.toContain('inspect_capability');
     expect(agentNames).not.toContain('run_capability');
+
+    const primaryArgosRes = classifyIntentSuites(
+      'abrí el browser y revisá el código',
+      { workspaceId: 'ws-1', boundAgentId: ARGOS_PRIMARY_AGENT_ID }
+    );
+    expect(primaryArgosRes.suites).toContain('director');
+    expect(primaryArgosRes.tools.map((t) => t.function.name)).toContain('open_browser');
+  });
+
+  it('S2: includes inspect_thread when user asks to act on recommendations or inject follow-ups', () => {
+    const res = classifyIntentSuites('aplica la recomendación 2 y respóndele con eso');
+    expect(res.suites).toContain('inspect');
+    expect(res.tools.map((t) => t.function.name)).toContain('inspect_thread');
   });
 });

@@ -117,6 +117,8 @@ export interface OperatorProviderConfig {
   voiceIdleTimeoutSec?: number;
   voiceVolume?: number;
   audioDuckingEnabled?: boolean;
+  /** Audio feedback mode for L0 instant UI commands ('cue' = subtle chime only, 'brief_tts' = chime + short spoken confirmation). */
+  fastUiVoiceFeedback?: 'cue' | 'brief_tts';
   // Voice & TTS preferences
   ttsEnabled: boolean;
   ttsLanguage: string;

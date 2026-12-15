@@ -16,6 +16,7 @@ import {
   VOICE_PRESET_TONE_KEY_BY_ID,
   settingsVoiceArgosMessages,
 } from '../../../../lib/i18n/messages/settingsVoiceArgos';
+import { SettingsInlineSubview } from '../settingsNavigation';
 import './VoicePickerModal.css';
 
 export interface VoicePickerModalProps {
@@ -23,6 +24,7 @@ export interface VoicePickerModalProps {
   initialVoice?: string | null;
   figure?: ArgosFigureId;
   volume?: number;
+  presentation?: 'modal' | 'inline';
   onClose: () => void;
   onSelectVoice: (voiceName: string) => void;
 }
@@ -118,6 +120,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   initialVoice,
   figure,
   volume = 1,
+  presentation = 'modal',
   onClose,
   onSelectVoice,
 }) => {
@@ -377,6 +380,119 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   const activeToneKey = VOICE_PRESET_TONE_KEY_BY_ID[activePreset.id];
   const activeToneLabel = activeToneKey ? t(activeToneKey) : activePreset.toneEs;
 
+  const pickerBody = (
+    <>
+      <div className="voice-picker__body">
+        <div className="voice-picker__stage">
+          <button
+            type="button"
+            className="voice-picker__nav-btn"
+            data-testid="voice-picker-prev"
+            aria-label={t('voicePickerPrevAria')}
+            onClick={() => selectIndex(activeIndex - 1, 'prev')}
+          >
+            <ChevronLeftIcon />
+          </button>
+
+          <div className="voice-picker__orb-wrap">
+            <ArgosOrb
+              figure={resolvedFigure}
+              size={140}
+              state={isPlayingPreview ? 'speaking' : 'listening'}
+              level={previewLevel}
+              ariaLabel={t('voicePickerOrbAria', { name: activePreset.name })}
+            />
+          </div>
+
+          <button
+            type="button"
+            className="voice-picker__nav-btn"
+            data-testid="voice-picker-next"
+            aria-label={t('voicePickerNextAria')}
+            onClick={() => selectIndex(activeIndex + 1, 'next')}
+          >
+            <ChevronRightIcon />
+          </button>
+        </div>
+
+        <div className="voice-picker__identity-viewport">
+          <div
+            key={slideCycle}
+            className={['voice-picker__identity', slideClass].filter(Boolean).join(' ')}
+          >
+            <h3 data-testid="voice-picker-name" className="voice-picker__name">
+              {activePreset.name}
+            </h3>
+            <p className="voice-picker__tone">{activeToneLabel}</p>
+          </div>
+        </div>
+
+        <div className="voice-picker__dots" role="group" aria-label={t('voicePickerDotsAria')}>
+          {VOICE_PRESETS.map((preset, idx) => {
+            const isSelected = idx === activeIndex;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-testid={`voice-picker-dot-${preset.id}`}
+                aria-label={t('voicePickerDotAria', { name: preset.name })}
+                aria-pressed={isSelected}
+                className={[
+                  'voice-picker__dot',
+                  isSelected ? 'voice-picker__dot--active' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                onClick={() =>
+                  selectIndex(idx, idx >= activeIndex ? 'next' : 'prev')
+                }
+              />
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="voice-picker__footer">
+        <span className="voice-picker__hint">{t('voicePickerHint')}</span>
+        <div className="voice-picker__actions">
+          <button
+            type="button"
+            className="secondary-button voice-picker__cancel-btn"
+            onClick={handleDismiss}
+          >
+            {t('cancel')}
+          </button>
+          <button
+            type="button"
+            className="primary-button voice-picker__use-btn"
+            data-testid="voice-picker-use"
+            onClick={handleConfirm}
+          >
+            {t('voicePickerUse', { name: activePreset.name })}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+
+  if (presentation === 'inline') {
+    return (
+      <SettingsInlineSubview
+        title={t('voicePickerTitle')}
+        subtitle={t('voicePickerSubtitle')}
+        testId="voice-picker-inline-view"
+      >
+        <div
+          data-testid="voice-picker"
+          className="voice-picker voice-picker--inline"
+          style={paletteStyle}
+        >
+          {pickerBody}
+        </div>
+      </SettingsInlineSubview>
+    );
+  }
+
   return createPortal(
     <div
       className="voice-picker-backdrop"
@@ -414,96 +530,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
           </button>
         </div>
 
-        <div className="voice-picker__body">
-          <div className="voice-picker__stage">
-            <button
-              type="button"
-              className="voice-picker__nav-btn"
-              data-testid="voice-picker-prev"
-              aria-label={t('voicePickerPrevAria')}
-              onClick={() => selectIndex(activeIndex - 1, 'prev')}
-            >
-              <ChevronLeftIcon />
-            </button>
-
-            <div className="voice-picker__orb-wrap">
-              <ArgosOrb
-                figure={resolvedFigure}
-                size={140}
-                state={isPlayingPreview ? 'speaking' : 'listening'}
-                level={previewLevel}
-                ariaLabel={t('voicePickerOrbAria', { name: activePreset.name })}
-              />
-            </div>
-
-            <button
-              type="button"
-              className="voice-picker__nav-btn"
-              data-testid="voice-picker-next"
-              aria-label={t('voicePickerNextAria')}
-              onClick={() => selectIndex(activeIndex + 1, 'next')}
-            >
-              <ChevronRightIcon />
-            </button>
-          </div>
-
-          <div className="voice-picker__identity-viewport">
-            <div
-              key={slideCycle}
-              className={['voice-picker__identity', slideClass].filter(Boolean).join(' ')}
-            >
-              <h3 data-testid="voice-picker-name" className="voice-picker__name">
-                {activePreset.name}
-              </h3>
-              <p className="voice-picker__tone">{activeToneLabel}</p>
-            </div>
-          </div>
-
-          <div className="voice-picker__dots" role="group" aria-label={t('voicePickerDotsAria')}>
-            {VOICE_PRESETS.map((preset, idx) => {
-              const isSelected = idx === activeIndex;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  data-testid={`voice-picker-dot-${preset.id}`}
-                  aria-label={t('voicePickerDotAria', { name: preset.name })}
-                  aria-pressed={isSelected}
-                  className={[
-                    'voice-picker__dot',
-                    isSelected ? 'voice-picker__dot--active' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  onClick={() =>
-                    selectIndex(idx, idx >= activeIndex ? 'next' : 'prev')
-                  }
-                />
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="voice-picker__footer">
-          <span className="voice-picker__hint">{t('voicePickerHint')}</span>
-          <div className="voice-picker__actions">
-            <button
-              type="button"
-              className="secondary-button voice-picker__cancel-btn"
-              onClick={handleDismiss}
-            >
-              {t('cancel')}
-            </button>
-            <button
-              type="button"
-              className="primary-button voice-picker__use-btn"
-              data-testid="voice-picker-use"
-              onClick={handleConfirm}
-            >
-              {t('voicePickerUse', { name: activePreset.name })}
-            </button>
-          </div>
-        </div>
+        {pickerBody}
       </div>
     </div>,
     document.body

@@ -3,6 +3,7 @@
 // in Voice Mode / Operator mode, never to Autonomous Agents or background MCP agents.
 
 import type { ActionReceipt, TurnContext } from '../contract';
+import { isSpecialistBoundAgent } from '../argosIdentity';
 
 export const DIRECTOR_RESTRICTED_ERROR_CODE = 'director_scope_restricted';
 export const CONFIRMATION_REQUIRED_ERROR_CODE = 'confirmation_required';
@@ -12,10 +13,13 @@ export const CONFIRMATION_REQUIRED_ERROR_CODE = 'confirmation_required';
  */
 export function isArgosDirectorAuthorized(context?: TurnContext): boolean {
   if (!context) return true;
-  if (typeof context.boundAgentId === 'string' && context.boundAgentId.trim().length > 0) {
+  if (isSpecialistBoundAgent(context.boundAgentId)) {
     return false;
   }
-  if (context.agentVoiceContext) {
+  if (
+    context.agentVoiceContext &&
+    isSpecialistBoundAgent(context.agentVoiceContext.agentId ?? context.boundAgentId)
+  ) {
     return false;
   }
   if (context.directorAuthorized === false) {

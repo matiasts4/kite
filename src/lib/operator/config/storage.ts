@@ -135,6 +135,7 @@ export const DEFAULT_OPERATOR_CONFIG: OperatorProviderConfig = {
   voiceIdleTimeoutSec: DEFAULT_VOICE_IDLE_TIMEOUT_SEC,
   voiceVolume: DEFAULT_VOICE_VOLUME,
   audioDuckingEnabled: true,
+  fastUiVoiceFeedback: 'cue',
   ttsEnabled: true,
   ttsLanguage: 'es-ES',
   ttsRate: 1.05,
@@ -336,6 +337,7 @@ export function loadOperatorConfig(): OperatorProviderConfig {
       voiceIdleTimeoutSec: sanitizeVoiceIdleTimeoutSec(parsed.voiceIdleTimeoutSec),
       voiceVolume: sanitizeVoiceVolume(parsed.voiceVolume),
       audioDuckingEnabled: parsed.audioDuckingEnabled !== false,
+      fastUiVoiceFeedback: parsed.fastUiVoiceFeedback === 'brief_tts' ? 'brief_tts' : 'cue',
       elevenlabsModel: sanitizeElevenlabsModel(parsed.elevenlabsModel),
       elevenlabsRealtimeModel: sanitizeElevenlabsRealtimeModel(parsed.elevenlabsRealtimeModel),
       persona: {

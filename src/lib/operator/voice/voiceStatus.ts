@@ -70,7 +70,7 @@ export function getVoiceEngineStatus(): VoiceEngineStatus {
     available: false,
     engine: 'none',
     label: 'Sin clave de transcripción',
-    detail: 'Falta el token de Cloudflare o la clave de Grok en Ajustes de Zed. No hay una clave escrita en el programa.',
+    detail: 'Falta el token de Cloudflare o la clave de Grok en Ajustes de Argos. No hay una clave escrita en el programa.',
     hasGrokApiKey: false,
   };
 }

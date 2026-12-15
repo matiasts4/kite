@@ -264,7 +264,7 @@ export async function transcribeWithCloudflareWhisper(
 ): Promise<string> {
   if (!accountId.trim() || !apiToken.trim()) {
     throw new Error(
-      'Falta la cuenta o el token de Cloudflare en Ajustes de Zed. No hay una clave guardada en el programa.'
+      'Falta la cuenta o el token de Cloudflare en Ajustes de Argos. No hay una clave guardada en el programa.'
     );
   }
   const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/openai/whisper`;

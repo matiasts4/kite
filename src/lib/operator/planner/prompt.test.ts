@@ -327,4 +327,105 @@ describe('buildOperatorSystemPrompt local notes', () => {
       expect(p).toMatch(/pregunte expl[ií]citamente qu[eé] archivo es/i);
     }
   });
+
+  it('S2: authorizes cross-project inspection and delegation via workspaceQuery/workspaceId without switch_workspace', () => {
+    const parts = buildOperatorPromptParts({
+      workspaceId: 'ws-kite',
+      workspaceName: 'kite',
+      mode: 'thread',
+      registeredWorkspaces: [
+        { id: 'ws-kite', name: 'kite', path: 'C:/Proyectos/kite', isActive: true },
+        { id: 'ws-canto', name: 'canto-ui', path: 'C:/Proyectos/canto-ui', isActive: false },
+      ],
+    });
+
+    expect(parts.staticPrefix).toMatch(/Workspaces registrados/i);
+    expect(parts.staticPrefix).toMatch(/workspaceQuery/i);
+    expect(parts.staticPrefix).toMatch(/workspaceId/i);
+    expect(parts.staticPrefix).toMatch(/SIN pedir permiso/i);
+    expect(parts.staticPrefix).toMatch(/SIN forzar "switch_workspace"/i);
+    expect(parts.dynamicTail).toContain('Workspaces registrados (2): kite [id=ws-kite, activo], canto-ui [id=ws-canto]');
+  });
+
+  it('S1/T4: documents "preamble" streaming for non-destructive async plans and forbids it on stay_silent/destructive actions', () => {
+    const nativePrompt = buildOperatorPromptParts(
+      { workspaceId: 'ws-kite', workspaceName: 'kite', mode: 'thread', voiceSessionActive: true },
+      undefined,
+      { nativeToolsEnabled: true }
+    );
+    const cliPrompt = buildOperatorPromptParts(
+      { workspaceId: 'ws-kite', workspaceName: 'kite', mode: 'thread', voiceSessionActive: true },
+      undefined,
+      { nativeToolsEnabled: false }
+    );
+
+    for (const p of [nativePrompt.staticPrefix, cliPrompt.staticPrefix]) {
+      expect(p).toContain('"preamble"');
+      expect(p).toContain('stay_silent');
+      expect(p).toContain('close_terminals');
+      expect(p).toContain('cancel_proposal');
+      expect(p).toContain('approve_campaign_proposal');
+    }
+    expect(cliPrompt.staticPrefix).toContain('"preamble": "Opcional:');
+  });
+
+  it('S3/T4: skips specialist RESTRICCIÓN DE ALCANCE when boundAgentId is ARGOS_PRIMARY_AGENT_ID', () => {
+    const argosParts = buildOperatorPromptParts({
+      workspaceId: 'ws-kite',
+      workspaceName: 'kite',
+      mode: 'thread',
+      boundAgentId: 'a1111111-1111-4111-8111-111111111111',
+      boundAgentName: 'Argos',
+      voiceSessionActive: true,
+    });
+    expect(argosParts.dynamicTail).not.toContain('RESTRICCIÓN DE ALCANCE');
+
+    const specialistParts = buildOperatorPromptParts({
+      workspaceId: 'ws-kite',
+      workspaceName: 'kite',
+      mode: 'thread',
+      boundAgentId: 'agent-watchdog',
+      boundAgentName: 'Sentinel Watchdog',
+      voiceSessionActive: true,
+    });
+    expect(specialistParts.dynamicTail).toContain('RESTRICCIÓN DE ALCANCE');
+  });
+
+  it('S2: renders inspected existing-thread recent turns/recommendations in dynamicTail, deduplicates bound messages, and enforces pre-injection inspection rule', () => {
+    const parts = buildOperatorPromptParts({
+      workspaceId: 'ws-kite',
+      workspaceName: 'kite',
+      mode: 'thread',
+      boundThreadId: 'thr-1',
+      boundThreadRecentMessages: [
+        { role: 'user', content: 'Dame recomendaciones para caché.' },
+        { role: 'assistant', content: '1) TTL corto. 2) Invalidar en threads-changed.' },
+      ],
+      activeThreadContext: {
+        threadId: 'thr-1',
+        title: 'Argos Context Flow',
+        status: 'pendingApproval',
+        provider: 'claude',
+        model: 'claude-sonnet-4',
+        needsYou: true,
+        pendingApprovalSummary: 'Ejecutar cargo test',
+        recentTurns: [
+          { role: 'user', text: 'Dame recomendaciones para caché.' },
+          {
+            role: 'assistant',
+            text: '1) TTL corto de 4s. 2) Invalidar al emitir threads-changed. 3) Preservar recomendaciones previas antes de inyectar.',
+          },
+        ],
+        source: 'stage',
+        inspectedAt: Date.now(),
+      },
+    });
+
+    expect(parts.staticPrefix).toMatch(/antes de responder o inyectar instrucciones en un hilo existente/i);
+    expect(parts.dynamicTail).toContain('## Contexto del Hilo Existente Inspeccionado');
+    expect(parts.dynamicTail).toContain('Argos Context Flow');
+    expect(parts.dynamicTail).toContain('Aprobación pendiente: Ejecutar cargo test');
+    expect(parts.dynamicTail).toContain('3) Preservar recomendaciones previas antes de inyectar.');
+    expect(parts.dynamicTail).not.toContain('## Bound Thread Recent Messages');
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, act } from '@testing-library/react';
+import { render, act, fireEvent } from '@testing-library/react';
 import { ArgosOrb } from './ArgosOrb';
 import { ArgosEmblemOrb } from './ArgosEmblemOrb';
 import {
@@ -265,6 +265,135 @@ describe('ArgosOrb — rAF Pause/Resume & Compositor Invariants', () => {
       'anime-legends/sprites/coordinator-working.png',
     );
     expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).not.toBeNull();
+    clearInstalledCharacterPacksForTest();
+  });
+
+  it('replaces generic Argos PixelFX with character-pack phase auras, harmonizes emblem tone, and forwards click castTrigger from interactive ArgosOrb', () => {
+    const makeStates = (arch: string) => ({
+      working: `sprites/${arch}-working.png`,
+      waiting: `sprites/${arch}-waiting.png`,
+      needs_you: `sprites/${arch}-needs_you.png`,
+      done: `sprites/${arch}-done.png`,
+      issue: `sprites/${arch}-issue.png`,
+      retired: `sprites/${arch}-retired.png`,
+      special: `sprites/${arch}-special.png`,
+    });
+    act(() => {
+      registerInstalledCharacterPackRuntime(
+        {
+          id: 'z-warriors',
+          name: 'Z Warriors',
+          version: '2.0.0',
+          description: 'Aura-enabled pack',
+          author: 'Kite Studio',
+          minKiteVersion: '0.1.135',
+          category: 'anime',
+          tags: ['anime'],
+          frameWidth: 48,
+          frameHeight: 48,
+          frames: 8,
+          fps: 8,
+          archetypes: {
+            ...BUILT_IN_CANINE_ARCHETYPE_META,
+            coordinator: {
+              label: 'Kakarot',
+              subtitle: 'Golden Ki · Coordinator',
+              power: { name: 'Kamehameha', accent: '#38bdf8' },
+            },
+          },
+          swatches: ['#facc15', '#38bdf8'],
+          diskSizeBytes: 140_000,
+          sha256: 'e'.repeat(64),
+          installedAtMs: 1_700_000_000_000,
+        },
+        {
+          schemaVersion: 1,
+          id: 'z-warriors',
+          name: 'Z Warriors',
+          version: '2.0.0',
+          description: 'Aura-enabled pack',
+          author: 'Kite Studio',
+          minKiteVersion: '0.1.135',
+          category: 'anime',
+          tags: ['anime'],
+          frameWidth: 48,
+          frameHeight: 48,
+          frames: 8,
+          fps: 8,
+          archetypes: {
+            ...BUILT_IN_CANINE_ARCHETYPE_META,
+            coordinator: {
+              label: 'Kakarot',
+              subtitle: 'Golden Ki · Coordinator',
+              power: { name: 'Kamehameha', accent: '#38bdf8' },
+            },
+          },
+          sprites: {
+            coordinator: makeStates('coordinator'),
+            alpha: makeStates('alpha'),
+            tracker: makeStates('tracker'),
+            hunter: makeStates('hunter'),
+            sentinel: makeStates('sentinel'),
+            arctic: makeStates('arctic'),
+            watcher: makeStates('watcher'),
+          },
+          auras: {
+            coordinator: {
+              active: {
+                back: 'auras/coord-active-back.png',
+                front: 'auras/coord-active-front.png',
+                accent: '#facc15',
+              },
+              surge: {
+                back: 'auras/coord-surge-back.png',
+                front: 'auras/coord-surge-front.png',
+                accent: '#38bdf8',
+              },
+            },
+          },
+          preview: { previewImage: 'preview.png', swatches: ['#facc15'] },
+        },
+      );
+      writeStoredPackPixelPreset('z-warriors');
+    });
+
+    const onClick = vi.fn();
+    const { container, rerender } = render(
+      <ArgosOrb state="listening" size={72} interactive onClick={onClick} />,
+    );
+
+    const emblem = container.querySelector('.argos-emblem') as HTMLElement | null;
+    expect(emblem).not.toBeNull();
+    expect(emblem).toHaveAttribute('data-pixelfx-aura-phase', 'active');
+    expect(emblem).toHaveAttribute('data-pixelfx-aura-source', 'character-pack');
+    expect(emblem?.style.getPropertyValue('--argos-emblem-tone')).toBe('#facc15');
+
+    // Custom aura renders instead of generic Argos listening FX
+    const backAura = container.querySelector('[data-testid="pixelfx-char-aura-active-back"]');
+    const frontAura = container.querySelector('[data-testid="pixelfx-char-aura-active-front"]');
+    expect(backAura).not.toBeNull();
+    expect(frontAura).not.toBeNull();
+    expect(backAura).toHaveAttribute('data-pixelfx-source', 'character-pack');
+    expect(container.querySelector('[data-testid="pixelfx-argos-listening-back"]')).toBeNull();
+    expect(container.querySelector('[data-testid="pixelfx-argos-listening-front"]')).toBeNull();
+
+    // Thinking maps to surge aura and updates tone
+    rerender(<ArgosOrb state="thinking" size={72} interactive onClick={onClick} />);
+    expect(container.querySelector('[data-testid="pixelfx-char-aura-surge-back"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="pixelfx-argos-thinking-back"]')).toBeNull();
+    expect(
+      (container.querySelector('.argos-emblem') as HTMLElement | null)?.style.getPropertyValue(
+        '--argos-emblem-tone',
+      ),
+    ).toBe('#38bdf8');
+
+    // Clicking interactive ArgosOrb forwards castTrigger to ArgosEmblemOrb
+    const orbButton = container.querySelector('[data-testid="zed-orb"]') as HTMLElement;
+    fireEvent.click(orbButton);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.argos-emblem')).toHaveAttribute('data-casting-power', 'true');
+    expect(container.querySelector('.argos-emblem')).toHaveAttribute('data-power-name', 'Kamehameha');
+
     clearInstalledCharacterPacksForTest();
   });
 });

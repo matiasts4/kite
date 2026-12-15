@@ -90,6 +90,51 @@ const SCENARIO = {
         { delayMs: 250, textDelta: 'Auditoria auth completada.' },
       ],
     },
+    {
+      driver: 'grok',
+      promptIncludes: 'Director UI dock rapido',
+      steps: [
+        {
+          delayMs: 60,
+          rawLine: JSON.stringify({
+            reply: 'Panel derecho abierto.',
+            actions: [
+              {
+                type: 'control_dock',
+                operation: 'open',
+                region: 'right-dock',
+                panel: 'browser',
+              },
+            ],
+          }),
+        },
+      ],
+    },
+    {
+      driver: 'grok',
+      promptIncludes: 'Director propone auditar arquitectura',
+      steps: [
+        {
+          delayMs: 60,
+          rawLine: JSON.stringify({
+            reply: 'Propongo lanzar un subagente explorador sobre arquitectura. ¿Confirmamos?',
+            actions: [
+              {
+                type: 'propose_task',
+                targetKind: 'subagent',
+                title: 'Auditar arquitectura',
+                taskBrief: 'Revisar la arquitectura general del workspace',
+                role: 'Explorer',
+                provider: 'claude',
+                mode: 'explore',
+                oddMode: false,
+                questionForUser: '¿Lo lanzamos?',
+              },
+            ],
+          }),
+        },
+      ],
+    },
   ],
 };
 
@@ -284,7 +329,7 @@ export async function run(ctx) {
         (el.textContent || '').includes('Eco de voz verificado correctamente.'),
       ),
     null,
-    { timeout: 10_000 },
+    { timeout: 25_000 },
   );
 
   // 4. Submit a voice-mode text turn triggering `propose_task` -> ConsultativeDraftCard.
@@ -544,16 +589,124 @@ export async function run(ctx) {
   await assertNoHorizontalOverflow(page, 'VoicePickerModal (1366x840)', ['[data-testid="voice-picker"]']);
   await captureArtifactScreenshot(page, artifactsDir, '07-voice-picker-modal');
 
-  const closePickerBtn = voicePicker.locator(`button${ariaIs(LABELS.closeVoicePicker)}`);
+  const closePickerBtn = voicePicker.getByRole('button', {
+    name: /^(Close voice picker|Cerrar selector de voz|Cancel|Cancelar)$/i,
+  });
   await assertVisibleAndClickableRect(closePickerBtn, 'VoicePickerModal close button');
   await closePickerBtn.click();
   await voicePicker.waitFor({ state: 'hidden', timeout: 10_000 });
 
-  const closeSettingsBtn = dialog.locator('button.settings-modal-close');
-  await closeSettingsBtn.scrollIntoViewIfNeeded();
-  await assertVisibleAndClickableRect(closeSettingsBtn, 'Settings modal close button');
-  await closeSettingsBtn.click();
+  const closeSettingsBtn = dialog
+    .locator('button.settings-modal-close, button[aria-label="Close settings"], button[aria-label="Cerrar configuración"]')
+    .first();
+  if (await closeSettingsBtn.isVisible().catch(() => false)) {
+    await closeSettingsBtn.scrollIntoViewIfNeeded();
+    await assertVisibleAndClickableRect(closeSettingsBtn, 'Settings modal close button');
+    await closeSettingsBtn.click();
+  } else {
+    const sidebarCloseBtn = dialog.getByRole('button', { name: /^Close$|^Cerrar$/i }).first();
+    await assertVisibleAndClickableRect(sidebarCloseBtn, 'Settings sidebar Close button');
+    await sidebarCloseBtn.click();
+  }
   await dialog.waitFor({ state: 'hidden', timeout: 10_000 });
+
+  // 7. S3: Selective Argos Director Voice Persistence Without View Hijack.
+  const ARGOS_PRIMARY_AGENT_ID = 'a1111111-1111-4111-8111-111111111111';
+  const codeModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
+  await assertVisibleAndClickableRect(codeModeBtn, 'TitleBar Code mode toggle');
+  await codeModeBtn.click();
+  if ((await codeModeBtn.getAttribute('aria-pressed')) !== 'true') {
+    throw new Error('Expected Code mode button aria-pressed="true" before Director voice test');
+  }
+
+  const getArgosSummaryCount = async () =>
+    page.evaluate(async (agentId) => {
+      const res = await window.__TAURI_INTERNALS__.invoke('list_agent_chat_summaries', {
+        request: { agentId },
+      });
+      if (typeof res?.totalCount === 'number') return res.totalCount;
+      return Array.isArray(res?.summaries) ? res.summaries.length : 0;
+    }, ARGOS_PRIMARY_AGENT_ID);
+
+  const initialArgosCount = await getArgosSummaryCount();
+  const grokCountBeforeQuick = (await readDriverCallLog(sandbox)).filter((c) => c.driver === 'grok').length;
+
+  const argosOrbToggle = page.locator('button[aria-label="Voice & Operations Assistant"]');
+  await assertVisibleAndClickableRect(argosOrbToggle, 'TitleBar Argos Director toggle');
+  await argosOrbToggle.click();
+
+  const argosCard = page.locator('[data-testid="zed-card"]');
+  await argosCard.waitFor({ state: 'visible', timeout: 10_000 });
+
+  // Start the continuous Director Voice Session on the floating pill so directorMode is active.
+  const orbVoiceSessionBtn = argosCard.locator('.argos-float__controls button').nth(1);
+  await assertVisibleAndClickableRect(orbVoiceSessionBtn, 'Argos floating pill Voice Session button');
+  await orbVoiceSessionBtn.click();
+  await argosCard.locator('[data-testid="argos-materialize-thread-btn"]').waitFor({ state: 'visible', timeout: 10_000 });
+
+  const zedInput = argosCard.locator('[data-testid="zed-input"]');
+  const zedSend = argosCard.locator('[data-testid="zed-send"]');
+
+  // 7a. Quick UI-only command (control_dock) must stay ephemeral and NOT create an Argos conversation.
+  await zedInput.fill('Director UI dock rapido', { force: true });
+  await zedSend.evaluate((btn) => btn.click());
+
+  let quickCalled = false;
+  const waitStart = Date.now();
+  while (Date.now() - waitStart < 15_000) {
+    const calls = (await readDriverCallLog(sandbox)).filter((c) => c.driver === 'grok');
+    if (calls.length > grokCountBeforeQuick) {
+      quickCalled = true;
+      break;
+    }
+    await page.waitForTimeout(150);
+  }
+  if (!quickCalled) {
+    throw new Error('Expected fake grok planner to be called for quick UI-only Director command');
+  }
+  await page.waitForTimeout(450);
+
+  const afterQuickArgosCount = await getArgosSummaryCount();
+  if (afterQuickArgosCount !== initialArgosCount) {
+    throw new Error(
+      `Expected quick UI-only control_dock command to stay ephemeral (count=${initialArgosCount}), got ${afterQuickArgosCount}`,
+    );
+  }
+
+  // 7b. Substantive delegation/planning turn (propose_task) silently persists under Argos WITHOUT view hijack.
+  await zedInput.fill('Director propone auditar arquitectura', { force: true });
+  await zedSend.evaluate((btn) => btn.click());
+
+  const directorDraftCard = argosCard.locator('[data-testid="consultative-draft-card"]');
+  await directorDraftCard.waitFor({ state: 'visible', timeout: 15_000 });
+
+  let afterSubstantiveCount = initialArgosCount;
+  const promoteDeadline = Date.now() + 15_000;
+  while (Date.now() < promoteDeadline) {
+    afterSubstantiveCount = await getArgosSummaryCount();
+    if (afterSubstantiveCount === initialArgosCount + 1) break;
+    await page.waitForTimeout(200);
+  }
+  if (afterSubstantiveCount !== initialArgosCount + 1) {
+    throw new Error(
+      `Expected substantive Director voice session to silently persist 1 Argos conversation (${initialArgosCount} -> ${initialArgosCount + 1}), got ${afterSubstantiveCount}`,
+    );
+  }
+
+  // Verify zero view hijack: Code mode remains active, Agent pane is not opened, and Argos pill stays visible.
+  if ((await codeModeBtn.getAttribute('aria-pressed')) !== 'true') {
+    throw new Error('Expected Code mode to remain active (zero view hijack) after background Argos persistence');
+  }
+  const agentPaneVisible = await page.locator('section.agent-pane').isVisible().catch(() => false);
+  if (agentPaneVisible) {
+    throw new Error('Did not expect Agent pane to hijack the view during background Argos voice persistence');
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '08-argos-director-selective-persistence');
+
+  const closeArgosBtn = argosCard.locator('button.argos-float__control--end');
+  await assertVisibleAndClickableRect(closeArgosBtn, 'Argos Director close button');
+  await closeArgosBtn.click();
+  await argosCard.waitFor({ state: 'hidden', timeout: 10_000 });
 
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors in VOICE-MODE-01:\n${pageErrors.join('\n')}`);

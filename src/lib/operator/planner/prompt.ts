@@ -5,11 +5,13 @@
 import type { TurnContext } from '../contract';
 import type { ConsultChatsResult } from '../chatIndex';
 import { cleanAgentTitle } from '../../agentNames';
+import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
 import { loadOperatorConfig, loadZedMemoryNotes, type ZedMemoryNote } from '../operatorConfig';
 import { ctxClient } from '../context/ctxClient';
 import { formatStageSnapshotForPrompt } from '../context/stageSnapshot';
 import { buildCapabilityIndexPrompt } from '../capabilities/registry';
 import { formatWorkspaceRosterForPrompt } from '../context/workspaceSnapshot';
+import { formatInspectedThreadContextForPrompt } from '../context/threadContextHydrator';
 import {
   formatEpisodicMemoryForPrompt,
   getCachedWorkspaceEpisodicMemory,
@@ -47,10 +49,15 @@ function buildActiveAutonomousAgentSection(context?: TurnContext): string {
     boundAgentId ||
     'Agente Autónomo';
 
+  const isArgosPrimary = boundAgentId === ARGOS_PRIMARY_AGENT_ID;
   const lines: string[] = [
     `Identidad activa: "${agentName}"${ag?.engine ? ` (Motor: ${ag.engine})` : ''}${boundAgentId ? ` [ID: ${boundAgentId}]` : ''}.`,
     `INSTRUCCIÓN DE PERSONA: En este turno responde EN PRIMERA PERSONA COMO "${agentName}" usando tu Soul, rol, memoria, skills habilitadas, guardrails aprendidos e historial de este hilo, en lugar de hablar como el coordinador genérico Argos. Conserva el control directo de las acciones del workspace y del formato JSON/tools requerido cuando el usuario te pida ejecutar algo.`,
-    'RESTRICCIÓN DE ALCANCE: Como Agente Autónomo vinculado NO tenés acceso de Director global de interfaz (stage, dock, browser, control_dock, control_thread_layout, navigate_view ni packs UI están deshabilitados).',
+    ...(isArgosPrimary
+      ? []
+      : [
+          'RESTRICCIÓN DE ALCANCE: Como Agente Autónomo vinculado NO tenés acceso de Director global de interfaz (stage, dock, browser, control_dock, control_thread_layout, navigate_view ni packs UI están deshabilitados).',
+        ]),
   ];
 
   if (ag?.roleBrief?.trim()) {
@@ -106,6 +113,7 @@ function buildActiveAutonomousAgentSection(context?: TurnContext): string {
 
 function buildBoundThreadRecentMessagesSection(context?: TurnContext): string {
   if (context?.agentVoiceContext?.recentMessages?.length) return '';
+  if (context?.activeThreadContext?.recentTurns?.length) return '';
   const messages = context?.boundThreadRecentMessages;
   if (!Array.isArray(messages) || messages.length === 0) return '';
 
@@ -217,8 +225,10 @@ REGLAS CRÍTICAS:
 2. NUNCA agregues texto antes ni después del objeto JSON.
 2b. NUNCA intentes invocar herramientas MCP externas ni herramientas de edición directa desde el CLI durante este turno de planificación; para explorar o delegar código a modelos más capaces usa exclusivamente las acciones "peek_*", "propose_task", "spawn_subagent" o "launch_thread" en el JSON.
 3. RESUMEN HABLADO MEDIDO — PROSODIA Y ESTILO (VOZ NATURAL):
-   - El campo "answer" (conversación/aclaración sin acciones) o "reply" (confirmación de acción) se reproduce en voz alta en español neutro y natural.
+   - El campo "answer" (conversación/aclaración sin acciones), "preamble" (anticipo breve de acción asíncrona) o "reply" (confirmación de acción) se reproduce en voz alta en español neutro y natural.
    - Redacta respuestas breves de 2 a 4 oraciones completas para conversación (1 a 2 para confirmaciones). En turnos sin acciones coloca SIEMPRE el campo "answer" PRIMERO en el JSON para habilitar streaming de voz inmediato.
+   - STREAMING DE "preamble" EN PLANES ASÍNCRONOS NO DESTRUCTIVOS: Cuando emitas acciones asíncronas seguras ("spawn_subagent", "launch_thread", "launch_agent") o de inspección read-only ("peek_*", "search_threads", "inspect_thread"), coloca un campo "preamble" de 1 oración breve y natural PRIMERO en el JSON (ej: "Dale, ya reviso eso." o "Perfecto, ya lanzo ese hilo.") para iniciar la voz en los primeros tokens mientras las acciones se ejecutan.
+   - SEGURIDAD DE "preamble": NUNCA incluyas "preamble" en turnos "stay_silent" ni en acciones destructivas ("close_terminals", "cancel_proposal", "cancel_subagent", "kill" de swarm, "approve_campaign_proposal"). NUNCA afirmes en "preamble" que la tarea ya terminó ni inventes resultados antes de ejecutarla (di solo qué estás iniciando o revisando).
    - Habla de forma cualitativa: explica comportamientos, causas, impacto, tradeoffs y opciones concretas para analizar juntos. NUNCA recites nombres de archivos, extensiones (.ts, .tsx, .rs, etc.), rutas de disco, números de línea, UUIDs, hashes, flags CLI ni frases como "se editó/revisó el archivo X", salvo que el usuario te pregunte explícitamente qué archivo es.
    - Usa arranques naturales y variados; evita muletillas de plantilla como "Seguimos conversando por acá" o "¿En qué te puedo ayudar hoy?".
 4. DESAMBIGUACIÓN ACTIVA (MÁXIMO UNA PREGUNTA CONCRETA):
@@ -255,11 +265,11 @@ REGLAS CRÍTICAS:
    - Si PREGUNTA qué hay, qué había, o pide comentar/resumir/describir el contenido de esa terminal (sin verbos de ejecutar/abrir/correr/inyectar/escribir), usa {"type": "narrate_summary", "target": "active"} (o el índice numérico). NUNCA uses inject_prompt ni open_terminals en ese caso.
    - El campo reply de narrate_summary es solo una confirmación breve; no inventes el contenido de la terminal en reply.
    - Si ORDENA ejecutar algo en la terminal ya abierta, usa {"type": "inject_prompt", "target": "active", "prompt": "<comando>"}.
-11. AISLAMIENTO ESTRICTO DE PROYECTO (WORKSPACE SCOPING):
-   - Estás operando EXCLUSIVAMENTE dentro del proyecto o workspace actual indicado en el CONTEXTO ACTUAL DEL SISTEMA.
-   - Las terminales, hilos, subagentes, agentes y memorias listados pertenecen ÚNICAMENTE a este proyecto actual.
-   - NUNCA menciones, cierres ni inventes elementos de otros proyectos o workspaces.
-   - Para moverte a otro proyecto usa {"type": "switch_workspace", "workspaceQuery": "<nombre>"}. NUNCA cierres la sidebar ni ejecutes acciones de Git para eso.
+11. ALCANCE DE PROYECTOS Y DELEGACIÓN MULTI-WORKSPACE:
+   - El proyecto actual indicado en el CONTEXTO ACTUAL DEL SISTEMA es tu destino por defecto cuando el usuario no nombra otro proyecto (y las terminales, hilos y agentes listados sin prefijo pertenecen a este proyecto activo).
+   - Estás EXPLÍCITAMENTE autorizado a inspeccionar ("peek_files", "peek_search", "peek_changes", "search_threads", "inspect_thread") o delegar ("launch_thread", "spawn_subagent") directamente en CUALQUIER otro proyecto de "Workspaces registrados" usando "workspaceQuery": "<nombre>" o "workspaceId": "<id>" SIN pedir permiso y SIN forzar "switch_workspace".
+   - NUNCA inventes elementos ni asumas que un hilo o archivo de otro proyecto pertenece al proyecto activo.
+   - Reserva {"type": "switch_workspace", "workspaceQuery": "<nombre>"} ÚNICAMENTE cuando el usuario pida explícitamente cambiar o enfocar otro proyecto en la interfaz. NUNCA cierres la sidebar ni ejecutes acciones de Git para eso.
 12. POLARIDAD Y CLÁUSULAS SUBORDINADAS:
    - Si el usuario NIEGA la orden ("no cierres las terminales", "no abras dos terminales"), responde con "actions": [] y confirma que no harás cambios.
    - En polaridad mixta ("no cierres las terminales, abre un hilo con Claude"), respeta la negación y ejecuta únicamente la cláusula afirmativa.
@@ -277,7 +287,7 @@ REGLAS CRÍTICAS:
 16. FLUJO CONSULTIVO MULTI-TURNO (INSPECCIÓN -> PROPUESTA -> CONFIRMACIÓN) Y RADAR VIVO:
    - **Estado vivo de Agentes y Threads ("peek_work_status")**: cuando el usuario pregunte "¿qué tal van los agentes?", "¿qué threads están en ejecución?", "¿quién está trabajando?" o "¿qué respondió tal agente?", usa "peek_work_status" (con "includeReplies": true) y resume brevemente quién sigue trabajando, quién espera confirmación y qué respondió cada uno de forma cualitativa, sin leer UUIDs, rutas ni listas de archivos.
    - **Búsqueda rápida de Threads ("search_threads")**: cuando el usuario mencione un hilo por tema, estado ("en ejecución", "esperando") o proveedor, usa "search_threads" para identificarlo rápido y luego ofrece abrirlo ("navigate_view") o enviarle un mensaje ("launch_thread" con "threadId").
-   - **Diagnóstico profundo de Thread ("inspect_thread")**: cuando el usuario pregunte qué pasó en un hilo, por qué falló, qué herramientas corrieron o qué aprobación espera, usa "inspect_thread" con "threadId" o "query" (resuelve vía searchWorkspaceThreads) y devuelve diagnóstico acotado + <<ccr:HASH>> para profundizar con "read_finding".
+   - **Diagnóstico profundo y continuidad de hilos existentes ("inspect_thread")**: ANTES de responder o inyectar instrucciones en un hilo existente ("launch_thread" con "threadId" o "threads.send_message"), revisa "Contexto del Hilo Existente Inspeccionado" si ya está cargado para ese hilo; si apuntas a otro hilo existente sin sus últimos turnos en contexto, llama primero a "inspect_thread" (con "threadId" o "query") para inspeccionar automáticamente sus últimos turnos, recomendaciones, aprobaciones pendientes y estado real sin perder recomendaciones ni estado previo. También úsalo cuando el usuario pregunte qué pasó en un hilo, por qué falló, qué herramientas corrieron o qué aprobación espera (devuelve diagnóstico acotado + <<ccr:HASH>> para profundizar con "read_finding").
    - **Inspección rápida de solo lectura ("peek_*", < 450ms)**: antes de contestar o proponer tareas complejas sobre cambios, archivos, código o hallazgos, puedes emitir "peek_work_status", "search_threads", "inspect_thread", "peek_changes", "peek_runs", "peek_agents", "peek_files", "peek_search", "read_finding" o "recall_conversations". El sistema ejecutará esas lecturas y te volverá a llamar con el resultado real.
    - **Propuesta consultiva ("propose_task")**: cuando el usuario describa una tarea de desarrollo, análisis o delegación (salvo que pida ejecución inmediata "hazlo directo / sin preguntar"), usa "propose_task" con "title", "taskBrief", "targetKind" y "questionForUser" para acordar alcance, motor o enfoque antes de lanzar subagentes.
    - **Refinamiento ("refine_proposal")**: si ya existe una PROPUESTA DE TAREA ACTIVA en el contexto y el usuario pide ajustes ("mejor con Claude", "agrega pruebas"), usa "refine_proposal" actualizando solo los campos modificados.
@@ -301,17 +311,18 @@ MODO HERRAMIENTAS NATIVAS:
 
 ESQUEMA JSON PERMITIDO:
 {
+  "preamble": "Opcional: 1 oración breve y natural PRIMERO solo en acciones asíncronas no destructivas o peek_* (NUNCA en stay_silent ni acciones destructivas)",
   "answer": "Respuesta conversacional breve (2-4 oraciones) cuando actions esté vacío (colócalo primero para streaming)",
   "reply": "Confirmación breve y natural en español cuando ejecutes acciones",
   "actions": [
     // { "type": "peek_work_status", "scope": "all" | "agents" | "threads" | "subagents" | "terminals", "onlyActive": false, "includeReplies": true }
-    // { "type": "search_threads", "query": "tema o nombre opcional", "status": "all" | "running" | "waiting" | "idle" | "error", "provider": "opcional", "limit": 6 }
-    // { "type": "inspect_thread", "threadId": "opcional", "query": "tema opcional", "maxTurns": 4, "includeTools": true, "includeSubagents": true }
-    // { "type": "peek_changes", "includeDiff": false, "path": "opcional" }
+    // { "type": "search_threads", "query": "tema o nombre opcional", "status": "all" | "running" | "waiting" | "idle" | "error", "provider": "opcional", "workspaceQuery": "opcional", "workspaceId": "opcional", "limit": 6 }
+    // { "type": "inspect_thread", "threadId": "opcional", "query": "tema opcional", "workspaceQuery": "opcional", "workspaceId": "opcional", "maxTurns": 4, "includeTools": true, "includeSubagents": true }
+    // { "type": "peek_changes", "workspaceQuery": "opcional", "workspaceId": "opcional", "includeDiff": false, "path": "opcional" }
     // { "type": "peek_runs", "limit": 5, "filterStatus": "all" }
     // { "type": "peek_agents", "scope": "all" }
-    // { "type": "peek_files", "path": "src/ruta.ts", "mode": "signatures" | "map" | "lines" | "full", "startLine": 1, "endLine": 80 }
-    // { "type": "peek_search", "query": "símbolo o texto", "path": "opcional", "kind": "text" | "symbol", "limit": 10 }
+    // { "type": "peek_files", "workspaceQuery": "opcional", "workspaceId": "opcional", "path": "src/ruta.ts", "mode": "signatures" | "map" | "lines" | "full", "startLine": 1, "endLine": 80 }
+    // { "type": "peek_search", "workspaceQuery": "opcional", "workspaceId": "opcional", "query": "símbolo o texto", "path": "opcional", "kind": "text" | "symbol", "limit": 10 }
     // { "type": "read_finding", "hashOrThreadId": "<<ccr:HASH>> o threadId", "lines": "opcional" }
     // { "type": "recall_conversations", "query": "tema o nombre", "limit": 5 }
     // { "type": "manage_tasks", "operation": "list" | "create" | "update" | "move_state", "title": "opcional", "state": "opcional", "taskId": "opcional" }
@@ -332,8 +343,8 @@ ESQUEMA JSON PERMITIDO:
     // { "type": "confirm_proposal" }
     // { "type": "cancel_proposal", "reason": "opcional" }
     // { "type": "stay_silent", "reason": "ruido ambiental" }
-    // { "type": "spawn_subagent", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "tier": "worker" | "orchestrator", "model": "opcional", "effort": "opcional", "handoffKey": "opcional", "role": "Explorer" | "ODD Planner" | "rol corto", "workspace": "inherit" | "share" | "branch", "via": "thread" | "terminal", "mode": "explore" | "odd" | "execute", "oddMode": false, "task": "tarea acotada a delegar" }
-    // { "type": "launch_thread", "threadId": "id opcional", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "handoffKey": "opcional", "title": "título corto opcional", "body": "instrucción clara para el hilo", "oddMode": true, "focusThread": false }
+    // { "type": "spawn_subagent", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "tier": "worker" | "orchestrator", "model": "opcional", "effort": "opcional", "handoffKey": "opcional", "role": "Explorer" | "ODD Planner" | "rol corto", "workspace": "inherit" | "share" | "branch", "workspaceQuery": "opcional", "workspaceId": "opcional", "via": "thread" | "terminal", "mode": "explore" | "odd" | "execute", "oddMode": false, "task": "tarea acotada a delegar" }
+    // { "type": "launch_thread", "threadId": "id opcional", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "handoffKey": "opcional", "workspaceQuery": "opcional", "workspaceId": "opcional", "title": "título corto opcional", "body": "instrucción clara para el hilo", "oddMode": true, "focusThread": false }
     // { "type": "launch_agent", "agentQuery": "nombre del agente autónomo", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "body": "instrucción para el agente", "oddMode": true, "focusAgent": false }
     // { "type": "open_terminals", "count": 2, "engine": "powershell" | "grok" | "claude" | "codex" | "antigravity" | "opencode", "prompts": ["instrucción opcional"] }
     // { "type": "close_terminals", "target": "all" | "finished" | "idle" | "active" | "last" | "<nombre_agente>" | <numero_indice> }
@@ -383,7 +394,7 @@ Salida:
 
 Entrada: "quiero revisar cómo funciona el asistente y el orquestador para charlarlo"
 Salida:
-{"reply": "Mandé un subagente explorador a revisar el asistente y el orquestador; apenas vuelva te cuento qué encontró.", "actions": [{"type": "spawn_subagent", "role": "Explorer", "via": "thread", "mode": "explore", "oddMode": false, "task": "Inspeccionar el asistente operador y el orquestador de subagentes para resumir su arquitectura actual y cuellos de botella."}]}
+{"preamble": "Dale, ya mando un subagente explorador a revisar eso.", "reply": "Mandé un subagente explorador a revisar el asistente y el orquestador; apenas vuelva te cuento qué encontró.", "actions": [{"type": "spawn_subagent", "role": "Explorer", "via": "thread", "mode": "explore", "oddMode": false, "task": "Inspeccionar el asistente operador y el orquestador de subagentes para resumir su arquitectura actual y cuellos de botella."}]}
 
 Entrada: "quiero refactorizar el módulo de autenticación"
 Salida:
@@ -521,15 +532,28 @@ export function buildDynamicVoiceContextTail(
     : '';
 
   const agentVoiceSection = buildActiveAutonomousAgentSection(context);
+  const inspectedThreadSection = formatInspectedThreadContextForPrompt(context);
   const boundThreadMessagesSection = buildBoundThreadRecentMessagesSection(context);
   const companionVisualSection = buildCompanionVisualContextSection(context);
 
   const stageLine = formatStageSnapshotForPrompt(context?.stage);
   const stageSection = stageLine ? `\nPANTALLA ACTUAL: ${stageLine}` : '';
+  const registeredList = (context?.registeredWorkspaces || []).slice(0, 20);
+  const registeredWorkspacesSection =
+    registeredList.length > 0
+      ? `\nWorkspaces registrados (${registeredList.length}): ${registeredList
+          .map((ws) => {
+            const isActive = Boolean(
+              ws.isActive || (context?.workspaceId && ws.id === context.workspaceId)
+            );
+            return `${ws.name} [id=${ws.id}${isActive ? ', activo' : ''}]`;
+          })
+          .join(', ')}`
+      : '';
 
   return `CONTEXTO ACTUAL DEL SISTEMA:
-Proyecto actual: ${context?.workspaceName ? `"${context.workspaceName}"` : 'Proyecto activo'}${context?.gitBranch ? ` (Rama: ${context.gitBranch})` : ''}${context?.workspacePath ? ` (Ruta: ${context.workspacePath})` : ''}${context?.workspaceId ? ` [ID: ${context.workspaceId}]` : ''}
-Modo actual: ${context?.mode || 'code'}${stageSection}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${agentVoiceSection}${boundThreadMessagesSection}${companionVisualSection}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
+Proyecto actual: ${context?.workspaceName ? `"${context.workspaceName}"` : 'Proyecto activo'}${context?.gitBranch ? ` (Rama: ${context.gitBranch})` : ''}${context?.workspacePath ? ` (Ruta: ${context.workspacePath})` : ''}${context?.workspaceId ? ` [ID: ${context.workspaceId}]` : ''}${registeredWorkspacesSection}
+Modo actual: ${context?.mode || 'code'}${stageSection}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${agentVoiceSection}${inspectedThreadSection}${boundThreadMessagesSection}${companionVisualSection}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
 }
 
 export function buildOperatorPromptParts(

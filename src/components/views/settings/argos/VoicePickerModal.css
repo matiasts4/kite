@@ -22,7 +22,8 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: min(420px, calc(100vw - 40px));
+  max-width: var(--modal-width-compact, min(540px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
   background: var(--glass-modal-bg, var(--glass-overlay-bg, var(--vl-surface-overlay, rgb(24, 28, 36))));
   border: 1px solid var(--vl-stroke-strong, rgba(255, 255, 255, 0.2));
   border-radius: var(--dialog-radius, 14px);
@@ -31,6 +32,15 @@
     var(--vl-shadow-overlay, 0 24px 56px -18px rgba(0, 0, 0, 0.78));
   color: var(--text-primary, rgb(240, 246, 252));
   overflow: hidden;
+}
+
+.voice-picker--inline {
+  max-width: none;
+  max-height: none;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+  box-shadow: none;
 }
 
 .voice-picker__header {

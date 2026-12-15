@@ -12,6 +12,7 @@ import {
   isDirectLocalControlAction,
   planTurnHeuristic,
 } from './planner/heuristic';
+import { parseDirectorUiIntent } from './planner/directorUiIntent';
 import { planTurnLLM } from './planner/llm';
 import { normalizeWithWorkspaceEntities } from './planner/voiceNormalizer';
 import { analyzeClausePolarity } from './planner/clausePolarity';
@@ -21,7 +22,8 @@ import {
   isDisambiguationCancellation,
 } from './planner/disambiguation';
 import { executePlan, composeReplyFromReceipts } from './executor';
-import { isPeekActionType } from './executor/actions/peekWorkspace';
+import { executeInspectThreadAction, isPeekActionType } from './executor/actions/peekWorkspace';
+import type { CompactThreadInspection } from '../ipc/chat';
 import { ttsNarrator } from './ttsNarrator';
 import { loadOperatorConfig } from './operatorConfig';
 import { runLedger } from './runLedger';
@@ -33,10 +35,12 @@ import {
   zedAssistantFailureMessage,
 } from './assistantFailureNotice';
 import { voiceSessionStore } from './voice/voiceSessionStore';
+import { isSpecialistBoundAgent } from './argosIdentity';
 import { consumeSpeculativeTurnContext } from './voice/zedVoice';
 import {
   buildEnrichedTurnContext,
   filterTerminalsForWorkspace,
+  getCachedWorkspaceSnapshot,
   resolveAuthoritativeWorkspace,
 } from './context/workspaceSnapshot';
 import {
@@ -46,6 +50,18 @@ import {
 } from './context/episodicMemory';
 import { ensureVoiceSessionPrewarmHook } from './voice/sessionPrewarm';
 import { ensureVoiceCallReceiptsHook } from './voice/voiceCallReceipts';
+import { playVoiceActionCue } from './voice/voiceSoundCues';
+import {
+  buildSnapshotFromCompactInspection,
+  DEFAULT_HYDRATE_MAX_TURNS,
+  DEFAULT_HYDRATE_MAX_TURN_CHARS,
+  inspectThreadRecentContext,
+  isDeicticThreadAlias,
+  isRealPersistentThreadId,
+  mightReferenceExistingThread,
+  resolveActiveScreenThreadId,
+  resolveReferencedExistingThread,
+} from './context/threadContextHydrator';
 import { formatReactObservationBatch } from './context/reactEnvelope';
 import { getLiveStageSnapshot } from './context/stageSnapshot';
 import { OperatorTurnInterruptedError } from './hooks/useOperatorTurnLogic';
@@ -57,6 +73,7 @@ export * from './contract';
 export * from './trace/types';
 export * from './trace/trace';
 export * from './planner/heuristic';
+export * from './planner/directorUiIntent';
 export * from './planner/llm';
 export * from './planner/sanitize';
 export * from './planner/prompt';
@@ -87,6 +104,52 @@ export interface RunOperatorTurnOptions {
   onStreamSentence?: (sentence: string) => void;
   /** Optional AbortSignal for cancelling an in-flight turn on user barge-in or shutdown. */
   signal?: AbortSignal;
+  /** Optional override (ms) for the slow-plan early voice acknowledgement timer (primarily for deterministic tests). */
+  earlyAckDelayMs?: number;
+}
+
+export const EARLY_VOICE_ACK_THRESHOLD_MS = 1700;
+
+const EARLY_VOICE_ACK_POOLS: Record<'es' | 'en', Record<'peek' | 'slow_plan', readonly string[]>> = {
+  es: {
+    peek: [
+      'Un segundo, estoy revisando eso.',
+      'A ver, déjame revisar rápido.',
+      'Dame un momento que lo chequeo.',
+    ],
+    slow_plan: [
+      'Un momento, ya lo veo.',
+      'Dame un segundo que lo proceso.',
+      'Enseguida te respondo.',
+    ],
+  },
+  en: {
+    peek: [
+      'One second, let me check that.',
+      'Let me take a quick look.',
+      'Give me a moment to check.',
+    ],
+    slow_plan: [
+      'One moment, looking into it.',
+      'Give me a second to process that.',
+      'Right with you.',
+    ],
+  },
+};
+
+const earlyVoiceAckCursor: Record<string, number> = {};
+
+/**
+ * Picks a non-repetitive, natural early spoken acknowledgement for slow cascaded planning
+ * or before read-only ReAct `peek_*` inspection hops.
+ */
+export function pickEarlyVoiceAck(reason: 'peek' | 'slow_plan', lang: 'es' | 'en' = 'es'): string {
+  const normalizedLang: 'es' | 'en' = lang === 'en' ? 'en' : 'es';
+  const pool = EARLY_VOICE_ACK_POOLS[normalizedLang][reason];
+  const key = `${normalizedLang}:${reason}`;
+  const idx = earlyVoiceAckCursor[key] ?? 0;
+  earlyVoiceAckCursor[key] = (idx + 1) % pool.length;
+  return pool[idx];
 }
 
 const DESTRUCTIVE_ACTION_TYPES = new Set<string>([
@@ -125,6 +188,62 @@ export function getOptimisticAsyncAck(plan: OperatorPlan): string | null {
   return 'Iniciando el trabajo en segundo plano.';
 }
 
+function resolveExistingThreadInjectionTargets(
+  actions: OperatorPlan['actions'],
+  context?: TurnContext
+): string[] {
+  const targets: string[] = [];
+  const pushIfReal = (rawId?: string | null) => {
+    const clean = (rawId || '').trim();
+    if (!clean) return;
+    let resolved = clean;
+    if (isDeicticThreadAlias(clean)) {
+      const active =
+        resolveActiveScreenThreadId(context?.boundThreadId, context?.stage)?.threadId ||
+        context?.activeThreads?.[0]?.id;
+      if (!active) return;
+      resolved = active;
+    }
+    if (isRealPersistentThreadId(resolved) && !targets.includes(resolved)) {
+      targets.push(resolved);
+    }
+  };
+
+  for (const action of actions) {
+    if (action.type === 'launch_thread' && action.threadId && action.body?.trim()) {
+      pushIfReal(action.threadId);
+    } else if (
+      action.type === 'run_capability' &&
+      action.pack === 'threads' &&
+      action.operation === 'send_message'
+    ) {
+      const params = (action.params || {}) as Record<string, unknown>;
+      const body = typeof params.body === 'string' ? params.body.trim() : '';
+      if (!body) continue;
+      if (typeof params.threadId === 'string' && params.threadId.trim()) {
+        pushIfReal(params.threadId);
+      } else if (!(typeof params.query === 'string' && params.query.trim())) {
+        pushIfReal('active');
+      }
+    }
+  }
+  return targets;
+}
+
+function mergeInspectedSnapshotIntoContext(
+  context: TurnContext,
+  snapshot: NonNullable<TurnContext['activeThreadContext']>,
+  promoteActive: boolean = false
+): void {
+  context.inspectedThreads = {
+    ...(context.inspectedThreads || {}),
+    [snapshot.threadId]: snapshot,
+  };
+  if (promoteActive || !context.activeThreadContext) {
+    context.activeThreadContext = snapshot;
+  }
+}
+
 /**
  * Formats read-only ReAct observations concisely into structured `<= 450`-token envelopes
  * preserving agent/thread status, diffs, matches, and `<<ccr:HASH>>` pointers without raw 400-char slicing.
@@ -144,6 +263,8 @@ export interface OperatorTurnResult {
   providerId?: string;
   model?: string;
   fallbackReason?: string;
+  /** True when an instant L0 UI action was acknowledged via Web Audio cue only (skipping TTS). */
+  fastUiCueOnly?: boolean;
 }
 
 export function captureCurrentTurnContext(mode?: string, workspaceId?: string | null): TurnContext {
@@ -184,7 +305,7 @@ export function captureCurrentTurnContext(mode?: string, workspaceId?: string | 
     boundAgentName: isVoiceSessionActive ? (voiceSnapshot.boundAgentName ?? null) : null,
     voiceSessionActive: isVoiceSessionActive,
     stage: getLiveStageSnapshot(),
-    directorAuthorized: !isVoiceSessionActive || !voiceSnapshot.boundAgentId,
+    directorAuthorized: !isVoiceSessionActive || !isSpecialistBoundAgent(voiceSnapshot.boundAgentId),
     activeTerminals: filteredTerminals.map((t, idx) => ({
       sessionId: t.sessionId,
       engine: t.engine,
@@ -195,6 +316,30 @@ export function captureCurrentTurnContext(mode?: string, workspaceId?: string | 
       idx: idx + 1,
       workspaceId: t.workspaceId ?? undefined,
     })),
+  };
+}
+
+/**
+ * Synchronous zero-IPC stage context for pre-context L0 fast-path intent routing (S1).
+ * Hydrates live UI stage, voice session authority, local terminals, and any warm workspace cache.
+ */
+export function captureFastStageContext(mode?: string, workspaceId?: string | null): TurnContext {
+  const base = captureCurrentTurnContext(mode, workspaceId);
+  const cached = getCachedWorkspaceSnapshot(workspaceId);
+  if (!cached) {
+    return base;
+  }
+  return {
+    ...base,
+    workspaceName: base.workspaceName || cached.workspaceName,
+    workspacePath: base.workspacePath || cached.workspacePath,
+    gitBranch: base.gitBranch || cached.gitBranch,
+    ...(cached.registeredWorkspaces && cached.registeredWorkspaces.length > 0
+      ? { registeredWorkspaces: cached.registeredWorkspaces }
+      : {}),
+    activeThreads: cached.activeThreads,
+    activeSubagents: cached.activeSubagents,
+    autonomousAgents: cached.autonomousAgents,
   };
 }
 
@@ -238,15 +383,75 @@ export async function runOperatorTurn(
   if (sttFinalizedAt !== undefined) {
     runLedger.recordVoiceMilestones(turnId, { sttFinalizedAt });
   }
+
+  // S1: Synchronous pre-context L0 evaluation BEFORE heavy 6-IPC buildEnrichedTurnContext()
   const speculativeContext = !options.context ? consumeSpeculativeTurnContext(input) : null;
-  const context =
+  const preContext =
     options.context ||
     speculativeContext ||
-    (await buildEnrichedTurnContext(options.mode, options.workspaceId).catch(() =>
-      captureCurrentTurnContext(options.mode, options.workspaceId)
-    ));
+    captureFastStageContext(options.mode, options.workspaceId);
+  const preSttNorm = normalizeWithWorkspaceEntities(input, preContext);
+  const preNormalizedInput = preSttNorm.normalized || input;
+  const prePolarity = analyzeClausePolarity(preNormalizedInput);
+  const preScope = preContext.boundThreadId || preContext.workspaceId || '__default__';
+  const preActivePending = voiceSessionStore.getPendingDisambiguation(preScope);
+  const preActiveDraft = voiceSessionStore.getDraftProposal(preScope);
+  const preDirectorUi = parseDirectorUiIntent(preNormalizedInput, {
+    stage: preContext.stage,
+    directorAuthorized: preContext.directorAuthorized,
+    activeThreads: preContext.activeThreads,
+    autonomousAgents: preContext.autonomousAgents,
+  });
+  const preFastPlan = planTurnHeuristic(preNormalizedInput, {
+    scopeKey: preScope,
+    stage: preContext.stage,
+    directorAuthorized: preContext.directorAuthorized,
+    activeThreads: preContext.activeThreads,
+    autonomousAgents: preContext.autonomousAgents,
+  });
+  const preIsAgentHijackedToTerminal =
+    (preContext.mode === 'thread' || Boolean(preContext.voiceSessionActive)) &&
+    preFastPlan.actions.length === 1 &&
+    preFastPlan.actions[0].type === 'open_terminals' &&
+    !/\b(?:terminal|terminales|consola|consolas|powershell|pane|panes)\b/i.test(
+      preNormalizedInput
+    );
+  const preIsProposalRefinement =
+    Boolean(preActiveDraft) &&
+    !preFastPlan.actions.some(
+      (a) => a.type === 'confirm_proposal' || a.type === 'cancel_proposal'
+    );
+  const preIsDirectLocal =
+    preFastPlan.strategy === 'heuristic' &&
+    preFastPlan.actions.length > 0 &&
+    preFastPlan.actions.every((a) => isDirectLocalControlAction(a));
+  const preIsDisambiguationCancel =
+    Boolean(preActivePending) && isDisambiguationCancellation(preNormalizedInput);
+  const canBypassEnrichedContext =
+    preIsDisambiguationCancel ||
+    (!preActivePending &&
+      !preIsProposalRefinement &&
+      !preIsAgentHijackedToTerminal &&
+      (preIsDirectLocal || prePolarity.isEntireUtteranceNegated));
+
+  const fastIntentBypassedContext = Boolean(
+    !options.context && !speculativeContext && canBypassEnrichedContext
+  );
+
+  const rawContext =
+    options.context ||
+    speculativeContext ||
+    (canBypassEnrichedContext
+      ? preContext
+      : await buildEnrichedTurnContext(options.mode, options.workspaceId).catch(() =>
+          captureCurrentTurnContext(options.mode, options.workspaceId)
+        ));
+  const context: TurnContext = {
+    ...rawContext,
+    ...(rawContext.inspectedThreads ? { inspectedThreads: { ...rawContext.inspectedThreads } } : {}),
+  };
   throwIfAbortedPreTry();
-  if (context.workspaceId) {
+  if (!canBypassEnrichedContext && context.workspaceId) {
     await loadWorkspaceEpisodicMemory(context.workspaceId).catch(() => {});
   }
   throwIfAbortedPreTry();
@@ -269,9 +474,11 @@ export async function runOperatorTurn(
 
   try {
     // 0. Normalize Spanish STT phonetics & active entity names (preserving raw input in trace).
-    const sttNorm = normalizeWithWorkspaceEntities(input, context);
+    const sttNorm = canBypassEnrichedContext
+      ? preSttNorm
+      : normalizeWithWorkspaceEntities(input, context);
     const normalizedInput = sttNorm.normalized || input;
-    const polarity = analyzeClausePolarity(normalizedInput);
+    const polarity = canBypassEnrichedContext ? prePolarity : analyzeClausePolarity(normalizedInput);
     const disambiguationScope = context.boundThreadId || context.workspaceId || '__default__';
     const activePending = voiceSessionStore.getPendingDisambiguation(disambiguationScope);
 
@@ -323,7 +530,26 @@ export async function runOperatorTurn(
 
     // 2. Plan turn with Confidence-Gated Hybrid Router (Fast-Path Heuristic vs LLM Planner)
     let plan: OperatorPlan;
-    let fastPlan = planTurnHeuristic(normalizedInput, { scopeKey: disambiguationScope });
+    let streamedAnyFromLlm = false;
+    let earlyAckEmitted = false;
+    let earlyAckText: string | null = null;
+    const directorUiEval = canBypassEnrichedContext
+      ? preDirectorUi
+      : parseDirectorUiIntent(normalizedInput, {
+          stage: context.stage,
+          directorAuthorized: context.directorAuthorized,
+          activeThreads: context.activeThreads,
+          autonomousAgents: context.autonomousAgents,
+        });
+    let fastPlan = canBypassEnrichedContext
+      ? preFastPlan
+      : planTurnHeuristic(normalizedInput, {
+          scopeKey: disambiguationScope,
+          stage: context.stage,
+          directorAuthorized: context.directorAuthorized,
+          activeThreads: context.activeThreads,
+          autonomousAgents: context.autonomousAgents,
+        });
     const activeDraftProposal = voiceSessionStore.getDraftProposal(disambiguationScope);
     const negatedEntireUtterance = polarity.isEntireUtteranceNegated;
     const hasDeterministicActions =
@@ -382,8 +608,13 @@ export async function runOperatorTurn(
     const requiresConsultativeDelegation =
       (context.mode === 'thread' || Boolean(context.voiceSessionActive)) &&
       fastPlan.actions.length > 0 &&
-      !fastPlan.actions.every((a) => isDirectLocalControlAction(a.type)) &&
+      !fastPlan.actions.every((a) => isDirectLocalControlAction(a)) &&
       !hasExplicitImmediateExecutionCue(normalizedInput);
+
+    // S3: Never allow heuristic fast-path to blindly inject into an existing thread without LLM + recent-turn inspection.
+    const isHeuristicExistingThreadInjection = fastPlan.actions.some(
+      (a) => a.type === 'launch_thread' && Boolean(a.threadId?.trim())
+    );
 
     // S8: If a pending disambiguation is open, route the user's answer to the LLM so it resolves the missing slot.
     const mustDeferToLlm =
@@ -391,13 +622,53 @@ export async function runOperatorTurn(
       isGenericNarrateWithoutTerminals ||
       isAgentHijackedToTerminalInThreadMode ||
       isConsultativeProposalRefinement ||
-      requiresConsultativeDelegation;
+      requiresConsultativeDelegation ||
+      isHeuristicExistingThreadInjection;
 
     const useFastPlan =
       (!mustDeferToLlm &&
         fastPlan.strategy === 'heuristic' &&
         fastPlan.actions.length > 0) ||
       negatedEntireUtterance;
+
+    // S1: Auto-hydrate any referenced existing thread before calling the LLM so prior recommendations/state are present on turn 1.
+    // Guarded synchronously by `mightReferenceExistingThread` so non-thread turns incur zero extra microtasks.
+    if (
+      provider.id !== 'local' &&
+      !useFastPlan &&
+      !canBypassEnrichedContext &&
+      mightReferenceExistingThread(normalizedInput)
+    ) {
+      const referenced = await resolveReferencedExistingThread(normalizedInput, context).catch(
+        () => null
+      );
+      if (referenced && !context.inspectedThreads?.[referenced.threadId]) {
+        const hydrated = await inspectThreadRecentContext(referenced.threadId, {
+          source: referenced.source,
+          maxTurns: DEFAULT_HYDRATE_MAX_TURNS,
+          maxTurnChars: DEFAULT_HYDRATE_MAX_TURN_CHARS,
+          includeTools: true,
+          includeSubagents: true,
+        }).catch(() => null);
+        if (hydrated) {
+          mergeInspectedSnapshotIntoContext(context, hydrated, referenced.source === 'referenced');
+        }
+      }
+      throwIfAborted();
+    }
+
+    const fastTelemetry = {
+      ...(directorUiEval.match
+        ? {
+            fastIntentId: directorUiEval.match.intentId,
+            fastIntentTier: directorUiEval.match.tier,
+          }
+        : {}),
+      ...(fastIntentBypassedContext ? { fastIntentBypassedContext: true } : {}),
+      ...(!directorUiEval.match && directorUiEval.rejectReason
+        ? { fastIntentRejectReason: directorUiEval.rejectReason }
+        : {}),
+    };
 
     const effectiveHistory =
       options.history ??
@@ -410,7 +681,10 @@ export async function runOperatorTurn(
 
     if (provider.id === 'local' || useFastPlan) {
       plan = fastPlan;
-      runLedger.recordVoiceClassification(turnId, { tier: 'L0' });
+      runLedger.recordVoiceClassification(turnId, {
+        tier: 'L0',
+        ...fastTelemetry,
+      });
       runLedger.recordVoiceMilestones(turnId, { routerDecisionAt: Date.now() });
       emitTrace({
         turnId,
@@ -422,6 +696,7 @@ export async function runOperatorTurn(
         reason: provider.id === 'local' ? 'local_provider' : 'deterministic_fast_path',
         rawInput: input,
         normalizedInput,
+        ...fastTelemetry,
       });
       emitTrace({
         turnId,
@@ -430,7 +705,10 @@ export async function runOperatorTurn(
         actions: plan.actions,
       });
     } else {
-      runLedger.recordVoiceClassification(turnId, { tier: 'L1' });
+      runLedger.recordVoiceClassification(turnId, {
+        tier: 'L1',
+        ...fastTelemetry,
+      });
       runLedger.recordVoiceMilestones(turnId, { routerDecisionAt: Date.now() });
       emitTrace({
         turnId,
@@ -448,6 +726,7 @@ export async function runOperatorTurn(
               : 'planner_required',
         rawInput: input,
         normalizedInput,
+        ...fastTelemetry,
       });
 
       const streamingQueue =
@@ -461,16 +740,6 @@ export async function runOperatorTurn(
               sttFinalizedAt,
             })
           : null;
-      const streamSentenceHandler = options.onStreamSentence
-        ? (sentence: string) => {
-            streamedViaQueue = true;
-            options.onStreamSentence!(sentence);
-          }
-        : streamingQueue
-          ? (sentence: string) => {
-              streamingQueue.enqueue(sentence);
-            }
-          : undefined;
 
       const llmAbortController = new AbortController();
       const unregisterLlmAbort = ttsNarrator.registerActiveLlmAbort(llmAbortController);
@@ -486,18 +755,122 @@ export async function runOperatorTurn(
         }
       }
 
+      const lang: 'es' | 'en' = config.persona?.language === 'en' ? 'en' : 'es';
+      const isVoiceEligibleForEarlyAck =
+        (options.source === 'voz' || Boolean(options.onStreamSentence)) &&
+        options.ttsEnabled !== false &&
+        !options.muted;
+      let slowPlanTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearSlowPlanTimer = (): void => {
+        if (slowPlanTimer !== null) {
+          clearTimeout(slowPlanTimer);
+          slowPlanTimer = null;
+        }
+      };
+      llmAbortController.signal.addEventListener('abort', clearSlowPlanTimer, { once: true });
+
+      const emitEarlyAck = (reason: 'peek' | 'slow_plan'): void => {
+        clearSlowPlanTimer();
+        if (
+          !isVoiceEligibleForEarlyAck ||
+          earlyAckEmitted ||
+          streamedAnyFromLlm ||
+          llmAbortController.signal.aborted
+        ) {
+          return;
+        }
+        const text = pickEarlyVoiceAck(reason, lang);
+        earlyAckEmitted = true;
+        earlyAckText = text;
+        const now = Date.now();
+        runLedger.recordVoiceMilestones(turnId, { ttsRequestAt: now });
+        emitTrace({
+          turnId,
+          ev: 'tts.early_ack',
+          reason,
+          text,
+          ttsRequestAt: now,
+        } as any);
+        if (options.onStreamSentence) {
+          streamedViaQueue = true;
+          options.onStreamSentence(text);
+        } else if (streamingQueue) {
+          streamingQueue.enqueue(text);
+        } else {
+          try {
+            void ttsNarrator.speak(text, {
+              voiceName: config.persona?.voice || 'Ara',
+              rate: config.ttsRate || 1.0,
+              lang: lang === 'en' ? 'en-US' : 'es-ES',
+              turnId,
+              turnStartedAt: startTime,
+              sttFinalizedAt,
+            });
+          } catch {
+            // Best-effort early voice acknowledgement
+          }
+        }
+      };
+
+      const streamSentenceHandler =
+        options.onStreamSentence || streamingQueue
+          ? (sentence: string) => {
+              streamedAnyFromLlm = true;
+              clearSlowPlanTimer();
+              if (options.onStreamSentence) {
+                streamedViaQueue = true;
+                options.onStreamSentence(sentence);
+              } else if (streamingQueue) {
+                streamingQueue.enqueue(sentence);
+              }
+            }
+          : undefined;
+
       const MAX_PEEK_HOPS = 3;
       let workingHistory: ProviderMessage[] = effectiveHistory ? [...effectiveHistory] : [];
       let streamingQueueFinalized = false;
       try {
         throwIfAborted();
+        const earlyAckDelayMs =
+          typeof options.earlyAckDelayMs === 'number' && Number.isFinite(options.earlyAckDelayMs)
+            ? Math.max(0, options.earlyAckDelayMs)
+            : EARLY_VOICE_ACK_THRESHOLD_MS;
+        if (isVoiceEligibleForEarlyAck && !llmAbortController.signal.aborted) {
+          slowPlanTimer = setTimeout(() => {
+            slowPlanTimer = null;
+            emitEarlyAck('slow_plan');
+          }, earlyAckDelayMs);
+        }
         let llmPlan = await planTurnLLM(normalizedInput, provider, context, turnId, workingHistory, {
           onStreamSentence: streamSentenceHandler,
           pendingDisambiguation: activePending,
           draftProposal: activeDraftProposal,
           signal: llmAbortController.signal,
         });
+        clearSlowPlanTimer();
         throwIfAborted();
+
+        const inspectedThreadIds = new Set<string>(Object.keys(context.inspectedThreads ?? {}));
+        if (context.activeThreadContext?.threadId) {
+          inspectedThreadIds.add(context.activeThreadContext.threadId);
+        }
+        const autoPreInspectedIds = new Set<string>();
+
+        const recordInspectReceiptInContext = (receipt: ActionReceipt) => {
+          if (receipt.type !== 'inspect_thread' || !receipt.ok || !receipt.data) return;
+          const data = receipt.data as CompactThreadInspection;
+          const tid = typeof data.threadId === 'string' ? data.threadId.trim() : '';
+          if (!tid) return;
+          inspectedThreadIds.add(tid);
+          const snap = buildSnapshotFromCompactInspection(
+            data,
+            'inspect_thread',
+            DEFAULT_HYDRATE_MAX_TURN_CHARS
+          );
+          if (snap) {
+            mergeInspectedSnapshotIntoContext(context, snap, false);
+          }
+        };
 
         // S3.1: Bounded ReAct loop (max 3 read-only peek_* hops before answering or proposing)
         let peekHop = 0;
@@ -507,9 +880,16 @@ export async function runOperatorTurn(
           llmPlan.actions.every((a) => isPeekActionType(a.type))
         ) {
           throwIfAborted();
+          if (peekHop === 0 && !streamedAnyFromLlm && !earlyAckEmitted) {
+            clearSlowPlanTimer();
+            emitEarlyAck('peek');
+          }
           const peekExec = await executePlan(llmPlan, context, turnId);
           throwIfAborted();
           accumulatedPeekReceipts.push(...peekExec.receipts);
+          for (const r of peekExec.receipts) {
+            recordInspectReceiptInContext(r);
+          }
           const obsSummary = formatReactObservation(peekExec.receipts);
           workingHistory = [
             ...workingHistory,
@@ -560,6 +940,61 @@ export async function runOperatorTurn(
           throwIfAborted();
         }
 
+        // S3: Automatic pre-injection inspection gate (at most ONCE per target thread per turn)
+        const uninspectedInjectionTargets = resolveExistingThreadInjectionTargets(
+          llmPlan.actions,
+          context
+        )
+          .filter((tid) => !inspectedThreadIds.has(tid) && !autoPreInspectedIds.has(tid))
+          .slice(0, 2);
+        if (uninspectedInjectionTargets.length > 0) {
+          throwIfAborted();
+          if (!streamedAnyFromLlm && !earlyAckEmitted) {
+            clearSlowPlanTimer();
+            emitEarlyAck('peek');
+          }
+          const preInspectReceipts: ActionReceipt[] = [];
+          for (const targetThreadId of uninspectedInjectionTargets) {
+            autoPreInspectedIds.add(targetThreadId);
+            const inspectReceipt = await executeInspectThreadAction(
+              {
+                type: 'inspect_thread',
+                threadId: targetThreadId,
+                maxTurns: DEFAULT_HYDRATE_MAX_TURNS,
+                includeTools: true,
+                includeSubagents: true,
+              },
+              0,
+              context
+            );
+            throwIfAborted();
+            inspectedThreadIds.add(targetThreadId);
+            if (inspectReceipt.ok) {
+              recordInspectReceiptInContext(inspectReceipt);
+              accumulatedPeekReceipts.push(inspectReceipt);
+              preInspectReceipts.push(inspectReceipt);
+            }
+          }
+          if (preInspectReceipts.length > 0) {
+            const obsSummary = formatReactObservation(preInspectReceipts);
+            workingHistory = [
+              ...workingHistory,
+              { role: 'assistant', content: JSON.stringify({ actions: llmPlan.actions }) },
+              {
+                role: 'user',
+                content: `Inspección automática previa a inyectar instrucciones en el hilo destino (solo lectura):\n${obsSummary}\nUsa los últimos turnos, recomendaciones y estado previo del hilo para ajustar o confirmar tu respuesta e instrucción final sin perder recomendaciones ni contradecir aprobaciones o preguntas pendientes.`,
+              },
+            ];
+            llmPlan = await planTurnLLM(normalizedInput, provider, context, turnId, workingHistory, {
+              onStreamSentence: streamSentenceHandler,
+              pendingDisambiguation: activePending,
+              draftProposal: voiceSessionStore.getDraftProposal(disambiguationScope),
+              signal: llmAbortController.signal,
+            });
+            throwIfAborted();
+          }
+        }
+
         plan = llmPlan;
         if (streamingQueue) {
           streamingQueueFinalized = true;
@@ -571,6 +1006,8 @@ export async function runOperatorTurn(
           }
         }
       } finally {
+        clearSlowPlanTimer();
+        llmAbortController.signal.removeEventListener('abort', clearSlowPlanTimer);
         if (externalSignal) {
           externalSignal.removeEventListener('abort', onExternalAbort);
         }
@@ -621,7 +1058,10 @@ export async function runOperatorTurn(
     if (plan.actions.length > 0 && !isSilentTurn) {
       runLedger.recordVoiceMilestones(turnId, { firstActionStartAt: Date.now() });
     }
-    const optimisticAck = getOptimisticAsyncAck(plan);
+    const optimisticAck =
+      plan.streamedPreamble || earlyAckEmitted || streamedAnyFromLlm
+        ? null
+        : getOptimisticAsyncAck(plan);
     let optimisticSpoken = false;
     if (
       optimisticAck &&
@@ -689,14 +1129,53 @@ export async function runOperatorTurn(
       void recordDelegationsFromReceipts(context.workspaceId, receipts).catch(() => {});
     }
 
-    // 3. Speak reply via TTS if requested, not muted, not already streamed via queue, and not already optimistically spoken
+    // 3. Speak reply via TTS if requested, not muted, not already streamed via queue, and not already optimistically spoken.
+    // For instant L0 Director UI hits (S4), play a crisp Web Audio cue immediately and skip TTS by default ('cue' mode),
+    // while always speaking failures, clarifications, or opt-in 'brief_tts' confirmations aloud.
     throwIfAborted();
-    if (
+    const isFastDirectorUiHit = Boolean(
+      (provider.id === 'local' || useFastPlan) && directorUiEval.match
+    );
+    const fastFeedbackMode = config.fastUiVoiceFeedback ?? 'cue';
+    const fastUiCueOnly = Boolean(
+      isFastDirectorUiHit &&
+        overallSuccess &&
+        !isSilentTurn &&
+        !plan.clarification &&
+        options.source === 'voz' &&
+        fastFeedbackMode === 'cue'
+    );
+    if (isFastDirectorUiHit && overallSuccess && !isSilentTurn && !options.muted) {
+      playVoiceActionCue(config.voiceVolume ?? 100);
+      if (fastUiCueOnly) {
+        runLedger.recordVoiceMilestones(turnId, { firstAudioAt: Date.now() });
+      }
+    }
+
+    const trimmedReply = reply.trim();
+    const preambleNorm = (plan.preamble || '').trim();
+    const earlyAckNorm = (earlyAckText || '').trim();
+    const isDistinctVerifiedReply =
+      trimmedReply.length > 0 && trimmedReply !== preambleNorm && trimmedReply !== earlyAckNorm;
+    const needsPostPreambleReply =
+      !plan.streamedAnswer &&
+      (Boolean(plan.streamedPreamble) || earlyAckEmitted) &&
+      !isSilentTurn &&
+      isDistinctVerifiedReply;
+
+    if (fastUiCueOnly) {
+      // Cue-only acknowledgement already emitted for this instant UI hit.
+    } else if (options.onStreamSentence) {
+      if (needsPostPreambleReply && !isTurnAborted()) {
+        streamedViaQueue = true;
+        options.onStreamSentence(reply);
+      }
+    } else if (
       options.ttsEnabled &&
       !options.muted &&
       reply &&
       !isSilentTurn &&
-      !streamedViaQueue &&
+      (!streamedViaQueue || needsPostPreambleReply) &&
       (!optimisticSpoken || !overallSuccess)
     ) {
       try {
@@ -730,6 +1209,7 @@ export async function runOperatorTurn(
       strategy: plan.strategy,
       providerId: provider.id,
       fallbackReason: plan.fallbackReason,
+      ...(fastUiCueOnly ? { fastUiCueOnly: true } : {}),
     };
 
     emitTrace({

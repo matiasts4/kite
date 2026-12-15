@@ -6,6 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.136] - 2026-12-14
+
+> Argos Voice Fluency, Cross-Project Access, Lazy Sidebar Chats, Campaigns v11 and Character Auras
+
+### Added
+- Add conversational Voice Mode early acknowledgements, preamble TTS streaming for async plans, and automatic cross-project workspace delegation for Argos without folder-switch prompts
+- Add selective Voice Mode to Argos persistence (ephemeral quick UI actions vs persisted substantive sessions) and lazy-loaded sidebar agent conversations (top 3 immediate plus strictly on-demand paginated Show more)
+- Upgrade agent contracts to v11 with cross-agent semantic suggestion deduplication, 2-layer suggestion schema, dirty-checkout campaign slice auto-merge to kite/integration, parallel blind debate judges, auto-starting queued campaigns, and an Evolution workspace selector
+- Ship Character Packs v1.2.0 with 336 on-demand phase aura strips, circular Orb aura clipping, and 34px optically framed sidebar agent avatars
+- Add agent thread workspace placement with subdirectory resolution, kite_thread workspace controls, and 1-click Add as project confirmation for unregistered folders
+
+### Fixed
+- Stop hourly precheck-less look_around routine spam and duplicate bell notifications in favor of Argos single-voice routing, and isolate campaign stage threads from the sidebar agent rail
+- Fix native WebView2 border overshoot when expanding the browser pane, restore live quota plan detection with official provider icons, and align all six Director boundAgentId guards
+
+---
+
 ## [0.1.135] - 2026-12-14
 
 > Argos Context Mirror, Character Powers, Unified Modals and Fluid Prompt Choreography

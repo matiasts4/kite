@@ -9,6 +9,8 @@ pub mod benchmark;
 pub mod browser_cache;
 pub mod browser_cost;
 pub mod browser_recipes;
+pub mod cache_diff;
+pub mod cache_ledger;
 pub mod ccr_store;
 pub mod cmd_filters;
 pub mod crusher;
@@ -17,7 +19,11 @@ pub mod doctor;
 pub mod economy_config;
 pub mod env_facts;
 pub mod error;
+pub mod fold_engine;
 pub mod hooks;
+pub mod image_rescale;
+#[cfg(test)]
+mod invariants_tests;
 pub mod kv_aligner;
 pub mod ledger;
 pub mod loop_guard;
@@ -25,21 +31,26 @@ pub mod lossless;
 pub mod mcp_proxy;
 pub mod memory_guard;
 pub mod output_budget;
+pub mod output_steering;
 pub mod pipeline;
 pub mod pricing;
 pub mod project_memory;
 pub mod read_cache;
+pub mod reasoning_drop;
+pub mod replay_bench;
 pub mod shared_ctx;
 pub mod skill_curator;
 pub mod skill_guard;
 pub mod skill_ledger;
 pub mod snapshot;
+pub mod storage_maint;
 pub mod store;
 pub mod tokens;
 pub mod tool_prune;
 pub mod tools;
 pub mod trace;
 pub mod trajectory_distiller;
+pub mod view_latch;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -69,6 +80,17 @@ pub use browser_recipes::{
     derive_param_slot_name, is_secret_locator, BrowserActionStep, BrowserRecipe,
     BrowserRecipeStore, BrowserRecipeSummary, LocatorSpec, RecipeLookupResult,
 };
+pub use cache_diff::{
+    analyze_cache_diff_dir, diff_request_pair, AppendKind, CacheDiffReport, DiffAttribution,
+    DivergenceDetail, PairCategory, RequestPairDiff,
+};
+pub use cache_ledger::{
+    classify_attribution, compute_fold_economics, credential_fingerprint, decompose_sample,
+    format_cache_report_text, normalize_anthropic_input, text_fingerprint, AttributionCause,
+    CacheLedgerReport, CacheLedgerStore, CacheSample, FoldEconomics, FoldEventSample,
+    GlobalCacheLedgerSummary, PriceProfile, RecordedCacheLine, SampleDecomposition, SampleMeta,
+    COLD_TAIL_RETIRE_HIT_RATE, COLD_TAIL_ROUNDS, DEFAULT_LEDGER_LINE_CAP,
+};
 pub use ccr_store::{CcrEntry, CcrRetrieveResult, CcrStore, DEFAULT_RETRIEVE_MAX_CHARS};
 pub use cmd_filters::{
     apply_custom_filter_rules, canonical_command_label, filter_command_output,
@@ -81,10 +103,23 @@ pub use crusher::{CrushResult, CrusherConfig, DataPattern, SmartCrusher};
 pub use discover::{discover_from_host, scan_command_strings, DiscoverCandidate, DiscoverySummary};
 pub use doctor::{format_doctor_text, run_doctor, DoctorCheck, DoctorReport};
 pub use error::{CtxError, Result};
+pub use fold_engine::{
+    apply_fold, apply_fork_adoption, build_deterministic_summary, build_nudge_directive,
+    decompress_block_to_file, format_fold_status, format_ref, load_fold_state, plan_fork_adoption,
+    process_turn, restore_block_inline, save_fold_state, search_blocks, ApplyFoldResult,
+    BlockGeneration, CompressibleRange, DecompressToFileReceipt, FoldBlock, FoldConfig,
+    FoldContentType, FoldMessage, FoldNudgeDecision, FoldRangeSpec, FoldRole, FoldState,
+    FoldTurnOutput, ForkAdoptionPlan, DOCTRINE_T1, DOCTRINE_T2, DOCTRINE_T3,
+};
 pub use hooks::{
     apply_agent_setup, detect_build_cache_violation, evaluate_hook_input,
     evaluate_pre_tool_use_json, resolve_home_dir, rewrite_hook_command, AgentTarget,
     HookInstallAction,
+};
+pub use image_rescale::{
+    build_rescale_note, clear_rescale_cache, decode_image_dims, rescale_image_deterministic,
+    ImageDims, RescaledImage, DEFAULT_IMAGE_MAX_DIM, KEEP_RATIO, READ_ORIGINAL_IMAGE_TOOL,
+    RESCALE_TRIGGER_BYTES,
 };
 pub use kv_aligner::{
     evaluate_net_cost, scan_volatile_tokens, CacheEconomics, KvAligner, LiveZonePlan,
@@ -109,6 +144,11 @@ pub use output_budget::{
     strip_benign_zero_counts, summarize_passing_output, truncate_utf8_head_tail,
     DEFAULT_INLINE_MAX_BYTES, FAILURE_HEAD_RATIO, GENERAL_HEAD_RATIO,
 };
+pub use output_steering::{
+    apply_steering_to_prompt, clamp_effort_to_floor, classify_turn, decide_output_steering,
+    render_steering_block, verbosity_directive, OutputSteeringConfig, OutputSteeringDecision,
+    StructuralBlock, StructuralMessage, TurnKind, DEFAULT_STEERING_SENTINEL, EFFORT_LADDER,
+};
 pub use pipeline::{detect_content_kind, CompressedPayload, CompressionStrategy, ContentKind};
 pub use pricing::{
     cache_read_factor_for_model, resolve_input_usd_rates_with_conn, weighted_input_usd_per_token,
@@ -118,6 +158,13 @@ pub use project_memory::*;
 pub use read_cache::{
     extract_file_outline, extract_outline_symbols, OutlineSymbol, ReadCache, ReadMode, ReadResult,
     ReadStatus,
+};
+pub use reasoning_drop::{
+    plan_closed_round_reasoning_drops, ReasoningDropConfig, ReasoningMessageView,
+};
+pub use replay_bench::{
+    format_replay_markdown, run_default_replay_benchmark, ArmMetrics, ReplayBenchmarkReport,
+    WorkloadComparison,
 };
 pub use shared_ctx::{
     canonical_args_sha256, canonical_json_string, canonical_workspace_root,
@@ -155,6 +202,10 @@ pub use tools::run_checks::{
     try_parse_direct_allowlisted_exec, unwrap_trivial_windows_powershell, CheckCommandItem,
     CheckCommandResult, HeavyCheckLockGuard, RunChecksRequest, RunChecksResponse,
 };
+pub use storage_maint::{
+    backup_store, gc_store, repair_store, BackupReport, GcReport, RepairReport,
+    DEFAULT_LEDGER_LINES_KEEP_PER_SESSION,
+};
 pub use store::{
     default_db_path, now_unix_secs, ContextStore, CURRENT_SCHEMA_VERSION, ENV_DB_PATH,
 };
@@ -162,6 +213,9 @@ pub use tokens::{estimate_tokens, sha256_hex, short_hash, SavingsReceipt};
 pub use trajectory_distiller::{
     detect_user_correction, distill_trajectory, DistilledEpisode, EpisodeToolCall,
     EpisodeTurnInput, DEFAULT_DISTILLED_EPISODE_MAX_CHARS,
+};
+pub use view_latch::{
+    apply_view_latch, reset_view_latches, view_latch_config_digest, ViewLatchEntry, ViewLatchState,
 };
 
 /// Constructs a `std::process::Command` that never allocates a visible Windows console window.
@@ -198,6 +252,7 @@ pub struct ContextEngine {
     browser_recipes: BrowserRecipeStore,
     browser_cost: BrowserCostStore,
     project_memory: ProjectMemoryStore,
+    cache_ledger: CacheLedgerStore,
 }
 
 impl ContextEngine {
@@ -223,6 +278,7 @@ impl ContextEngine {
         let browser_recipes = BrowserRecipeStore::new(store.clone());
         let browser_cost = BrowserCostStore::new(store.clone());
         let project_memory = ProjectMemoryStore::new(store.clone());
+        let cache_ledger = CacheLedgerStore::new(store.clone());
         Ok(Self {
             store,
             ccr,
@@ -234,6 +290,7 @@ impl ContextEngine {
             browser_recipes,
             browser_cost,
             project_memory,
+            cache_ledger,
         })
     }
 
@@ -280,6 +337,10 @@ impl ContextEngine {
 
     pub fn project_memory(&self) -> &ProjectMemoryStore {
         &self.project_memory
+    }
+
+    pub fn cache_ledger(&self) -> &CacheLedgerStore {
+        &self.cache_ledger
     }
 
     /// Compress arbitrary text through `SmartCrusher` (JSON) or Stage-0 lossless folds,

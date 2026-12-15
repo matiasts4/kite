@@ -3,17 +3,31 @@ import {
   getCtxEconomyConfig,
   setCtxEconomyConfig,
   type CtxEconomyConfigResponse,
-  type CtxEconomyConfigValues,
   type EnvFactsMode,
   type LoopGuardLevel,
   type SetCtxEconomyConfigRequest,
   type ToolPruneMode,
 } from '../../../lib/ipc/browser';
+import type { CtxEconomyConfigView, FoldMode } from '../../../lib/contextMonitor';
 import { isTauriEnvironment } from '../../../lib/ipc';
 import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
-const DEFAULT_ECONOMY_CONFIG: CtxEconomyConfigValues = {
+type V8EconomyUpdateFields = NonNullable<SetCtxEconomyConfigRequest['updates']> & {
+  foldMode?: FoldMode;
+  outputSteering?: boolean;
+  verbosityLevel?: number;
+  effortRouting?: boolean;
+  reasoningDrop?: boolean;
+  imageRescale?: boolean;
+  imageRescaleMaxDim?: number;
+};
+
+type V8SetCtxEconomyConfigRequest = Omit<SetCtxEconomyConfigRequest, 'updates'> & {
+  updates?: V8EconomyUpdateFields;
+};
+
+const DEFAULT_ECONOMY_CONFIG: CtxEconomyConfigView = {
   enabled: true,
   shadow: false,
   loop_guard: 'on',
@@ -29,6 +43,13 @@ const DEFAULT_ECONOMY_CONFIG: CtxEconomyConfigValues = {
   tool_prune_sessions: 5,
   tool_prune_quiet_minutes: 60,
   history_import: false,
+  fold_mode: 'auto',
+  output_steering: true,
+  verbosity_level: 2,
+  effort_routing: true,
+  reasoning_drop: true,
+  image_rescale: true,
+  image_rescale_max_dim: 1280,
 };
 
 export interface ContextEconomySectionProps {
@@ -43,8 +64,8 @@ export const ContextEconomySection: React.FC<ContextEconomySectionProps> = ({
   onUpdateEconomyConfig = setCtxEconomyConfig,
 }) => {
   const { t } = useMessages(settingsRuntimeMessages);
-  const [config, setConfig] = useState<CtxEconomyConfigValues>(
-    () => initialState?.config ?? DEFAULT_ECONOMY_CONFIG
+  const [config, setConfig] = useState<CtxEconomyConfigView>(
+    () => (initialState?.config as CtxEconomyConfigView | undefined) ?? DEFAULT_ECONOMY_CONFIG
   );
   const [quietMinutesInput, setQuietMinutesInput] = useState<string>(() =>
     String(initialState?.config?.tool_prune_quiet_minutes ?? 60)
@@ -94,13 +115,13 @@ export const ContextEconomySection: React.FC<ContextEconomySectionProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const sendUpdate = async (req: SetCtxEconomyConfigRequest, successMsg: string) => {
+  const sendUpdate = async (req: V8SetCtxEconomyConfigRequest, successMsg: string) => {
     if (saving) return;
     setSaving(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const res = await onUpdateEconomyConfig(req);
+      const res = await onUpdateEconomyConfig(req as SetCtxEconomyConfigRequest);
       if (!res?.ok) {
         setErrorMessage(res?.error || t('ctxEconomySaveError'));
         return;
@@ -132,6 +153,19 @@ export const ContextEconomySection: React.FC<ContextEconomySectionProps> = ({
     { id: 'propose', label: t('ctxEconomyToolPrunePropose') },
     { id: 'auto', label: t('ctxEconomyToolPruneAuto') },
   ];
+
+  const foldModes: Array<{ id: FoldMode; label: string }> = [
+    { id: 'off', label: t('ctxEconomyFoldOff') },
+    { id: 'auto', label: t('ctxEconomyFoldAuto') },
+  ];
+
+  const verbosityLevels = [0, 1, 2, 3, 4] as const;
+  const activeFoldMode: FoldMode = config.fold_mode ?? config.foldMode ?? 'auto';
+  const activeOutputSteering = config.output_steering ?? config.outputSteering ?? true;
+  const activeVerbosityLevel = config.verbosity_level ?? config.verbosityLevel ?? 2;
+  const activeEffortRouting = config.effort_routing ?? config.effortRouting ?? true;
+  const activeReasoningDrop = config.reasoning_drop ?? config.reasoningDrop ?? true;
+  const activeImageRescale = config.image_rescale ?? config.imageRescale ?? true;
 
   return (
     <section className="settings-group" data-testid="settings-context-economy">
@@ -307,6 +341,155 @@ export const ContextEconomySection: React.FC<ContextEconomySectionProps> = ({
               disabled={saving}
               onClick={() =>
                 void sendUpdate({ updates: { shadow: !config.shadow } }, t('ctxEconomySavedNotice'))
+              }
+            />
+          </div>
+
+          {/* Incremental Fold */}
+          <div className="flex flex-col gap-2 pt-2 border-t border-[var(--glass-inner-border,var(--vl-stroke))]">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('ctxEconomyFoldModeTitle')}</h3>
+              <p>{t('ctxEconomyFoldModeDesc')}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('ctxEconomyFoldModeTitle')}>
+              {foldModes.map((mode) => {
+                const active = activeFoldMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    data-testid={`ctx-economy-fold-mode-${mode.id}`}
+                    disabled={saving}
+                    onClick={() =>
+                      void sendUpdate({ updates: { foldMode: mode.id } }, t('ctxEconomySavedNotice'))
+                    }
+                    className={
+                      active
+                        ? 'chrome-button h-[var(--vl-control-sm)] px-2.5 text-xs border-[var(--accent)] text-[var(--accent)]'
+                        : 'chrome-button h-[var(--vl-control-sm)] px-2.5 text-xs'
+                    }
+                  >
+                    {mode.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Output Steering */}
+          <div className="flex flex-col gap-2 pt-2 border-t border-[var(--glass-inner-border,var(--vl-stroke))]">
+            <div className="flex items-center justify-between gap-3">
+              <div className="settings-row__copy">
+                <h3 className="settings-row__title">{t('ctxEconomyOutputSteeringTitle')}</h3>
+                <p>{t('ctxEconomyOutputSteeringDesc')}</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={activeOutputSteering}
+                aria-label={t('ctxEconomyOutputSteeringTitle')}
+                className="ui-switch"
+                data-testid="ctx-economy-output-steering-switch"
+                disabled={saving}
+                onClick={() =>
+                  void sendUpdate(
+                    { updates: { outputSteering: !activeOutputSteering } },
+                    t('ctxEconomySavedNotice')
+                  )
+                }
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('ctxEconomyVerbosityLabel')}>
+                <span className="text-xs text-[var(--text-secondary)] mr-1">{t('ctxEconomyVerbosityLabel')}</span>
+                {verbosityLevels.map((lvl) => {
+                  const active = activeVerbosityLevel === lvl;
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      data-testid={`ctx-economy-verbosity-${lvl}`}
+                      disabled={saving}
+                      onClick={() =>
+                        void sendUpdate(
+                          { updates: { verbosityLevel: lvl } },
+                          t('ctxEconomySavedNotice')
+                        )
+                      }
+                      className={
+                        active
+                          ? 'chrome-button h-[var(--vl-control-sm)] px-2.5 text-xs border-[var(--accent)] text-[var(--accent)]'
+                          : 'chrome-button h-[var(--vl-control-sm)] px-2.5 text-xs'
+                      }
+                    >
+                      {`L${lvl}`}
+                    </button>
+                  );
+                })}
+              </div>
+              <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                <span>{t('ctxEconomyEffortRoutingTitle')}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={activeEffortRouting}
+                  aria-label={t('ctxEconomyEffortRoutingTitle')}
+                  className="ui-switch"
+                  data-testid="ctx-economy-effort-routing-switch"
+                  disabled={saving}
+                  onClick={() =>
+                    void sendUpdate(
+                      { updates: { effortRouting: !activeEffortRouting } },
+                      t('ctxEconomySavedNotice')
+                    )
+                  }
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Closed-Round Reasoning Drop */}
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--glass-inner-border,var(--vl-stroke))]">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('ctxEconomyReasoningDropTitle')}</h3>
+              <p>{t('ctxEconomyReasoningDropDesc')}</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={activeReasoningDrop}
+              aria-label={t('ctxEconomyReasoningDropTitle')}
+              className="ui-switch"
+              data-testid="ctx-economy-reasoning-drop-switch"
+              disabled={saving}
+              onClick={() =>
+                void sendUpdate(
+                  { updates: { reasoningDrop: !activeReasoningDrop } },
+                  t('ctxEconomySavedNotice')
+                )
+              }
+            />
+          </div>
+
+          {/* Deterministic Image Rescale */}
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--glass-inner-border,var(--vl-stroke))]">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('ctxEconomyImageRescaleTitle')}</h3>
+              <p>{t('ctxEconomyImageRescaleDesc')}</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={activeImageRescale}
+              aria-label={t('ctxEconomyImageRescaleTitle')}
+              className="ui-switch"
+              data-testid="ctx-economy-image-rescale-switch"
+              disabled={saving}
+              onClick={() =>
+                void sendUpdate(
+                  { updates: { imageRescale: !activeImageRescale } },
+                  t('ctxEconomySavedNotice')
+                )
               }
             />
           </div>

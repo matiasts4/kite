@@ -10,7 +10,7 @@ use crate::error::Result;
 pub const ENV_DB_PATH: &str = "KITE_CTX_DB_PATH";
 
 /// Current SQLite schema revision tracked via `PRAGMA user_version` to skip redundant DDL.
-pub const CURRENT_SCHEMA_VERSION: i64 = 7;
+pub const CURRENT_SCHEMA_VERSION: i64 = 8;
 
 /// Default path under `~/.kite/ctx/store.db`.
 pub fn default_db_path() -> PathBuf {
@@ -106,6 +106,11 @@ impl ContextStore {
     }
 
     pub fn db_path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Alias for `db_path()` exposing the optional backing file path.
+    pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
@@ -712,6 +717,57 @@ fn init_schema(conn: &Connection) -> Result<()> {
             last_activity_at INTEGER NOT NULL,
             PRIMARY KEY (repo_key, scope_target)
         );
+
+        CREATE TABLE IF NOT EXISTS fold_sessions (
+            session_id TEXT PRIMARY KEY,
+            state_json TEXT NOT NULL,
+            parent_session_id TEXT,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cache_ledger_lines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            at_ms INTEGER NOT NULL,
+            input_tokens INTEGER NOT NULL,
+            cached_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            new_content INTEGER NOT NULL,
+            comp_repay INTEGER NOT NULL,
+            ttl_repay INTEGER NOT NULL,
+            fold_seq INTEGER,
+            model TEXT,
+            provider TEXT,
+            cred_fp TEXT,
+            effort_fp TEXT,
+            sys_fp TEXT,
+            canon_sys_fp TEXT,
+            body_digest TEXT,
+            divergence_offset INTEGER,
+            divergence_class TEXT,
+            primary_cause TEXT,
+            prov_arm TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_cache_ledger_lines_session
+            ON cache_ledger_lines(session_id, seq);
+
+        CREATE TABLE IF NOT EXISTS cache_ledger_folds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            fold_seq INTEGER NOT NULL,
+            block_id TEXT NOT NULL,
+            at_ms INTEGER NOT NULL,
+            removed_tokens INTEGER NOT NULL,
+            summary_tokens INTEGER NOT NULL,
+            divergence_start_tokens INTEGER NOT NULL,
+            view_before INTEGER NOT NULL,
+            view_after INTEGER NOT NULL,
+            repay_tokens INTEGER NOT NULL DEFAULT 0,
+            requests_after INTEGER NOT NULL DEFAULT 0,
+            turns_to_next_fold INTEGER,
+            UNIQUE(session_id, fold_seq)
+        );
         ",
     )?;
     seed_default_model_pricing(conn)?;
@@ -1165,7 +1221,7 @@ mod tests {
             .with_conn(|conn| {
                 let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 assert_eq!(version, CURRENT_SCHEMA_VERSION);
-                assert_eq!(version, 7);
+                assert_eq!(version, 8);
 
                 let ccr_text: String = conn.query_row(
                     "SELECT original_text FROM ccr_entries WHERE hash = 'v6keep0011223344'",
@@ -1215,6 +1271,122 @@ mod tests {
                     |r| r.get(0),
                 )?;
                 assert_eq!(loop_idx, 1);
+
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn migrates_v7_database_to_v8_preserving_all_existing_data_and_adding_fold_and_ledger_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_v7.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                PRAGMA user_version = 7;
+                CREATE TABLE ccr_entries (
+                    hash TEXT PRIMARY KEY,
+                    original_text TEXT NOT NULL,
+                    compressed_preview TEXT NOT NULL,
+                    strategy TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    original_tokens INTEGER NOT NULL,
+                    compressed_tokens INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    last_accessed_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                );
+                INSERT INTO ccr_entries VALUES (
+                    'v7keep0011223344', 'existing v7 payload', 'preview', 'auto_ccr', 'cargo', 120, 15, 10, 10, 9999999999
+                );
+                CREATE TABLE kv_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    frozen_message_count INTEGER NOT NULL,
+                    last_prefix_hash TEXT NOT NULL,
+                    last_turn_at INTEGER NOT NULL,
+                    total_cached_tokens INTEGER NOT NULL,
+                    prefix_hits INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE model_pricing (
+                    model_pattern TEXT PRIMARY KEY,
+                    input_usd_per_1m REAL NOT NULL,
+                    cached_input_usd_per_1m REAL NOT NULL,
+                    output_usd_per_1m REAL NOT NULL,
+                    image_tokens_per_shot INTEGER NOT NULL DEFAULT 1300,
+                    cache_write_5m_usd_per_1m REAL NOT NULL DEFAULT 0.0,
+                    cache_write_1h_usd_per_1m REAL NOT NULL DEFAULT 0.0,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE ledger_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    agent TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    command_or_tool TEXT NOT NULL,
+                    raw_tokens INTEGER NOT NULL,
+                    compressed_tokens INTEGER NOT NULL,
+                    tokens_saved INTEGER NOT NULL,
+                    cache_hit INTEGER NOT NULL,
+                    overhead_ms INTEGER NOT NULL,
+                    effective_tokens REAL,
+                    overhead_kind TEXT,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE ctx_economy_config (
+                    scope_key TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    value_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (scope_key, key)
+                );
+                INSERT INTO ctx_economy_config VALUES ('__global__', 'shadow', 'true', 100);
+                ",
+            )
+            .unwrap();
+        }
+
+        let store = ContextStore::open(&db_path).unwrap();
+        assert_eq!(store.path(), Some(db_path.as_path()));
+        store
+            .with_conn(|conn| {
+                let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                assert_eq!(version, 8);
+
+                let ccr_text: String = conn.query_row(
+                    "SELECT original_text FROM ccr_entries WHERE hash = 'v7keep0011223344'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(ccr_text, "existing v7 payload");
+
+                let shadow_val: String = conn.query_row(
+                    "SELECT value_json FROM ctx_economy_config WHERE scope_key = '__global__' AND key = 'shadow'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(shadow_val, "true");
+
+                let v8_tables: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
+                        'fold_sessions', 'cache_ledger_lines', 'cache_ledger_folds'
+                    )",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(v8_tables, 3);
+
+                let ledger_idx: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_cache_ledger_lines_session'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(ledger_idx, 1);
 
                 Ok(())
             })

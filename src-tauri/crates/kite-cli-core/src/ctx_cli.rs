@@ -99,6 +99,11 @@ fn run_ctx_cli_with_io_and_roaming_dir(
         "browser" => cmd_browser(&args[1..], stdin_override),
         "android" => cmd_android(&args[1..]),
         "pricing" => cmd_pricing(&args[1..]),
+        "cache-report" => cmd_cache_report(&args[1..]),
+        "cache-diff" => cmd_cache_diff(&args[1..]),
+        "storage" => cmd_storage(&args[1..]),
+        "export" => cmd_export(&args[1..]),
+        "bench-replay" => cmd_bench_replay(&args[1..]),
         other => {
             eprintln!("Unknown `kite ctx` subcommand: {other}");
             print_usage();
@@ -142,7 +147,12 @@ Subcommands:
   browser invalidate --tab <id> [--session <id>]
   android cost [--session <id>] [--limit <n>] [--json]
   pricing list [--json]
-  pricing set --model <pattern> --input <usd_per_1m> [--cached <usd>] [--output <usd>] [--image-tokens <n>] [--json]"
+  pricing set --model <pattern> --input <usd_per_1m> [--cached <usd>] [--output <usd>] [--image-tokens <n>] [--json]
+  cache-report [--session <id>] [--full] [--json]
+  cache-diff <dir> [--json]
+  storage <backup|repair|gc> [--keep N] [--days N] [--dry-run] [--from FILE] [--dir DIR] [--json]
+  export [session_id] [--full] [--jsonl] [--output FILE]
+  bench-replay [--json] [--out <dir>]"
     );
 }
 
@@ -2575,14 +2585,21 @@ fn cmd_config(args: &[String]) -> i32 {
                 );
             } else {
                 println!(
-                    "Economy Config ({repo_key}): enabled={}, shadow={}, loop_guard={}, level={}, env_facts={}, tool_prune={} ({}m)",
+                    "Economy Config ({repo_key}): enabled={}, shadow={}, loop_guard={}, level={}, env_facts={}, tool_prune={} ({}m), fold_mode={}, output_steering={} (v={}), effort_routing={}, reasoning_drop={}, image_rescale={} (max_dim={})",
                     resolved.enabled,
                     resolved.shadow,
                     resolved.loop_guard.as_str(),
                     resolved.loop_guard_level.as_str(),
                     resolved.env_facts.as_str(),
                     resolved.tool_prune.as_str(),
-                    resolved.tool_prune_quiet_minutes
+                    resolved.tool_prune_quiet_minutes,
+                    resolved.fold_mode.as_str(),
+                    resolved.output_steering,
+                    resolved.verbosity_level,
+                    resolved.effort_routing,
+                    resolved.reasoning_drop,
+                    resolved.image_rescale,
+                    resolved.image_rescale_max_dim
                 );
             }
             let _ = std::io::stdout().flush();
@@ -3555,6 +3572,593 @@ fn cmd_pricing(args: &[String]) -> i32 {
     }
 }
 
+fn cmd_cache_report(args: &[String]) -> i32 {
+    let mut session: Option<String> = None;
+    let mut full = false;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--session" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    session = Some(v.clone());
+                } else {
+                    eprintln!("--session requires a value");
+                    return 2;
+                }
+            }
+            "--full" => full = true,
+            "--json" => as_json = true,
+            other => {
+                eprintln!("Unknown option for `kite ctx cache-report`: {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+
+    if let Some(sid) = session {
+        match engine
+            .cache_ledger()
+            .build_session_report(&sid, &kite_ctx::PriceProfile::default())
+        {
+            Ok(report) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_default()
+                    );
+                } else {
+                    print!("{}", kite_ctx::format_cache_report_text(&report, full));
+                }
+                let _ = std::io::stdout().flush();
+                0
+            }
+            Err(err) => {
+                eprintln!("Failed to build cache report for `{sid}`: {err}");
+                1
+            }
+        }
+    } else {
+        match engine.cache_ledger().build_global_summary() {
+            Ok(summary) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&summary).unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "GLOBAL GRAND LEDGER\n  sessions={} samples={} input={} cached={} ({:.1}%) output={}\n  new_content={} comp_repay={} ttl_repay={} total_folds={}",
+                        summary.session_count,
+                        summary.total_samples,
+                        summary.total_input_tokens,
+                        summary.total_cached_tokens,
+                        summary.cache_hit_pct,
+                        summary.total_output_tokens,
+                        summary.total_new_content,
+                        summary.total_comp_repay,
+                        summary.total_ttl_repay,
+                        summary.total_folds
+                    );
+                }
+                let _ = std::io::stdout().flush();
+                0
+            }
+            Err(err) => {
+                eprintln!("Failed to build global cache summary: {err}");
+                1
+            }
+        }
+    }
+}
+
+fn cmd_cache_diff(args: &[String]) -> i32 {
+    let mut dir: Option<String> = None;
+    let mut as_json = false;
+
+    for arg in args {
+        match arg.as_str() {
+            "--json" => as_json = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("Unknown option for `kite ctx cache-diff`: {flag}");
+                return 2;
+            }
+            pos => {
+                if dir.is_none() {
+                    dir = Some(pos.to_string());
+                } else {
+                    eprintln!("Unexpected positional argument: {pos}");
+                    return 2;
+                }
+            }
+        }
+    }
+
+    let Some(dir_str) = dir else {
+        eprintln!("Usage: kite ctx cache-diff <dir> [--json]");
+        return 2;
+    };
+
+    match kite_ctx::analyze_cache_diff_dir(Path::new(&dir_str)) {
+        Ok(report) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "CACHE DIFF ({})\n  total_pairs={} pure_append={} mid_stream_rewrite={} prefix_stable_miss={}",
+                    report.dir,
+                    report.total_pairs,
+                    report.pure_append,
+                    report.mid_stream_rewrite,
+                    report.prefix_stable_miss
+                );
+                let divergences: Vec<_> = report
+                    .pairs
+                    .iter()
+                    .filter(|p| p.category != kite_ctx::PairCategory::PureAppend)
+                    .take(10)
+                    .collect();
+                if !divergences.is_empty() {
+                    println!("\nWORST DIVERGENCES");
+                    for p in divergences {
+                        if let Some(ref d) = p.divergence {
+                            println!(
+                                "  pair={} category={:?} attr={:?} offset={} msg_idx={:?} before={:?} after={:?}",
+                                p.index,
+                                p.category,
+                                p.attribution,
+                                d.offset,
+                                d.message_index,
+                                d.before_snippet,
+                                d.after_snippet
+                            );
+                        } else {
+                            println!(
+                                "  pair={} category={:?} attr={:?} extra_bytes={}",
+                                p.index, p.category, p.attribution, p.extra_bytes
+                            );
+                        }
+                    }
+                }
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        Err(err) => {
+            eprintln!("Failed to analyze cache diff in `{dir_str}`: {err}");
+            1
+        }
+    }
+}
+
+fn cmd_storage(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!("Usage: kite ctx storage <backup|repair|gc> [--keep N] [--days N] [--dry-run] [--from FILE] [--dir DIR] [--json]");
+        return 2;
+    };
+
+    let mut keep_n: usize = 5;
+    let mut days: u64 = 30;
+    let mut dry_run = false;
+    let mut from_file: Option<PathBuf> = None;
+    let mut dir_opt: Option<PathBuf> = None;
+    let mut as_json = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--keep" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    keep_n = v.max(1);
+                } else {
+                    eprintln!("--keep requires a positive integer");
+                    return 2;
+                }
+            }
+            "--days" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    days = v;
+                } else {
+                    eprintln!("--days requires an integer");
+                    return 2;
+                }
+            }
+            "--dry-run" => dry_run = true,
+            "--from" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    from_file = Some(PathBuf::from(v));
+                } else {
+                    eprintln!("--from requires a file path");
+                    return 2;
+                }
+            }
+            "--dir" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    dir_opt = Some(PathBuf::from(v));
+                } else {
+                    eprintln!("--dir requires a directory path");
+                    return 2;
+                }
+            }
+            "--json" => as_json = true,
+            other => {
+                eprintln!("Unknown option for `kite ctx storage`: {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let db_path = kite_ctx::default_db_path();
+    match sub {
+        "backup" => {
+            let backup_dir = dir_opt.unwrap_or_else(|| {
+                db_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("backups")
+            });
+            match kite_ctx::backup_store(&db_path, &backup_dir, keep_n) {
+                Ok(report) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report).unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Backup complete: {} ({} bytes, quick_check={}, kept={}, pruned={})",
+                            report.backup_path.display(),
+                            report.bytes,
+                            report.quick_check,
+                            report.kept_backups,
+                            report.pruned_backups
+                        );
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Storage backup failed: {err}");
+                    1
+                }
+            }
+        }
+        "repair" => match kite_ctx::repair_store(&db_path, from_file.as_deref()) {
+            Ok(report) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "Storage repair complete: strategy={} quick_check={} salvaged_rows={}",
+                        report.strategy, report.quick_check, report.total_salvaged_rows
+                    );
+                }
+                let _ = std::io::stdout().flush();
+                0
+            }
+            Err(err) => {
+                eprintln!("Storage repair failed: {err}");
+                1
+            }
+        },
+        "gc" => {
+            let engine = match open_engine() {
+                Ok(e) => e,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 1;
+                }
+            };
+            match kite_ctx::gc_store(engine.store(), days, dry_run) {
+                Ok(report) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report).unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Storage GC (dry_run={}, days={}): expired_ccr={} deleted_chunks={} stale_folds={} trimmed_ledger_lines={} vacuumed={}",
+                            report.dry_run,
+                            report.older_than_days,
+                            report.expired_ccr_entries,
+                            report.deleted_ccr_chunks,
+                            report.stale_fold_sessions,
+                            report.trimmed_ledger_lines,
+                            report.vacuumed
+                        );
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Storage GC failed: {err}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown `kite ctx storage` subcommand: {other} (expected backup|repair|gc)");
+            2
+        }
+    }
+}
+
+fn cmd_export(args: &[String]) -> i32 {
+    let mut session_id: Option<String> = None;
+    let mut full = false;
+    let mut jsonl = false;
+    let mut output_file: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--full" => full = true,
+            "--jsonl" => jsonl = true,
+            "--output" | "-o" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    output_file = Some(PathBuf::from(v));
+                } else {
+                    eprintln!("--output requires a file path");
+                    return 2;
+                }
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("Unknown option for `kite ctx export`: {flag}");
+                return 2;
+            }
+            pos => {
+                if session_id.is_none() {
+                    session_id = Some(pos.to_string());
+                } else {
+                    eprintln!("Unexpected positional argument: {pos}");
+                    return 2;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+
+    let rendered = match session_id {
+        None => {
+            let sessions: Vec<(String, i64)> = match engine.store().with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT session_id, MAX(ts) AS latest_ts FROM (
+                        SELECT session_id, updated_at AS ts FROM fold_sessions
+                        UNION ALL
+                        SELECT session_id, at_ms / 1000 AS ts FROM cache_ledger_lines
+                     )
+                     GROUP BY session_id
+                     ORDER BY latest_ts DESC, session_id ASC",
+                )?;
+                let mut rows = stmt.query([])?;
+                let mut out = Vec::new();
+                while let Some(r) = rows.next()? {
+                    let sid: String = r.get(0)?;
+                    let ts: i64 = r.get(1)?;
+                    out.push((sid, ts));
+                }
+                Ok(out)
+            }) {
+                Ok(list) => list,
+                Err(err) => {
+                    eprintln!("Failed to list exportable sessions: {err}");
+                    return 1;
+                }
+            };
+
+            if jsonl {
+                sessions
+                    .iter()
+                    .map(|(sid, ts)| {
+                        serde_json::to_string(&json!({ "session_id": sid, "updated_at": ts }))
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else if sessions.is_empty() {
+                "No fold or cache-ledger sessions recorded.".to_string()
+            } else {
+                let mut out = String::from("# Exportable Sessions\n\n");
+                for (sid, ts) in &sessions {
+                    out.push_str(&format!("- `{sid}` (updated_at: {ts})\n"));
+                }
+                out
+            }
+        }
+        Some(sid) => {
+            let fold_state = match kite_ctx::load_fold_state(engine.store(), &sid) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("Failed to load fold state for `{sid}`: {err}");
+                    return 1;
+                }
+            };
+            let ledger_report = match engine
+                .cache_ledger()
+                .build_session_report(&sid, &kite_ctx::PriceProfile::default())
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("Failed to load cache ledger for `{sid}`: {err}");
+                    return 1;
+                }
+            };
+
+            if jsonl {
+                let mut lines = Vec::new();
+                lines.push(
+                    serde_json::to_string(&json!({
+                        "kind": "session_summary",
+                        "session_id": sid,
+                        "ledger": ledger_report,
+                        "has_fold_state": fold_state.is_some(),
+                    }))
+                    .unwrap_or_default(),
+                );
+                if let Some(ref fs) = fold_state {
+                    for b in &fs.blocks {
+                        let ccr_preview = b.ccr_hash.as_deref().and_then(|h| {
+                            engine.ccr().retrieve(h).ok().map(|e| {
+                                if full {
+                                    e.original_text
+                                } else {
+                                    e.original_text.chars().take(240).collect()
+                                }
+                            })
+                        });
+                        lines.push(
+                            serde_json::to_string(&json!({
+                                "kind": "fold_block",
+                                "session_id": sid,
+                                "block": b,
+                                "ccr_preview": ccr_preview,
+                            }))
+                            .unwrap_or_default(),
+                        );
+                    }
+                }
+                lines.join("\n")
+            } else {
+                let mut md = format!("# Kite Session Export: `{sid}`\n\n");
+                md.push_str(&kite_ctx::format_cache_report_text(&ledger_report, full));
+                md.push_str("\n## Fold Blocks\n\n");
+                match fold_state {
+                    None => md.push_str("_(no fold state persisted)_\n"),
+                    Some(ref fs) if fs.blocks.is_empty() => {
+                        md.push_str("_(0 fold blocks)_\n");
+                    }
+                    Some(ref fs) => {
+                        md.push_str(&format!(
+                            "Tokens compressed: {} | Compressions: {}\n\n",
+                            fs.tokens_compressed, fs.compression_count
+                        ));
+                        for b in &fs.blocks {
+                            md.push_str(&format!(
+                                "### {} (T{}, active={}, restored_inline={}) — {}\n{}\n",
+                                b.block_id, b.tier, b.active, b.restored_inline, b.topic, b.summary
+                            ));
+                            if let Some(ref hash) = b.ccr_hash {
+                                md.push_str(&format!("- CCR: `<<ccr:{hash}>>`\n"));
+                                if let Ok(entry) = engine.ccr().retrieve(hash) {
+                                    let snippet: String = if full {
+                                        entry.original_text
+                                    } else {
+                                        entry.original_text.chars().take(240).collect()
+                                    };
+                                    md.push_str(&format!("- Source preview:\n```\n{snippet}\n```\n"));
+                                }
+                            }
+                            md.push('\n');
+                        }
+                    }
+                }
+                md
+            }
+        }
+    };
+
+    if let Some(path) = output_file {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        if let Err(err) = std::fs::write(&path, rendered.as_bytes()) {
+            eprintln!("Failed to write export to `{}`: {err}", path.display());
+            return 1;
+        }
+    } else {
+        println!("{rendered}");
+        let _ = std::io::stdout().flush();
+    }
+    0
+}
+
+fn cmd_bench_replay(args: &[String]) -> i32 {
+    let mut as_json = false;
+    let mut out_dir: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => as_json = true,
+            "--out" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    out_dir = Some(PathBuf::from(v));
+                } else {
+                    eprintln!("--out requires a directory path");
+                    return 2;
+                }
+            }
+            other => {
+                eprintln!("Unknown option for `kite ctx bench-replay`: {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let report = kite_ctx::replay_bench::run_default_replay_benchmark();
+    let md = kite_ctx::replay_bench::format_replay_markdown(&report);
+    let json_text = serde_json::to_string_pretty(&report).unwrap_or_default();
+
+    if let Some(dir) = out_dir {
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!("Failed to create output directory `{}`: {err}", dir.display());
+            return 1;
+        }
+        if let Err(err) = std::fs::write(dir.join("report.md"), md.as_bytes()) {
+            eprintln!("Failed to write report.md: {err}");
+            return 1;
+        }
+        if let Err(err) = std::fs::write(dir.join("summary.json"), json_text.as_bytes()) {
+            eprintln!("Failed to write summary.json: {err}");
+            return 1;
+        }
+    }
+
+    if as_json {
+        println!("{json_text}");
+    } else {
+        print!("{md}");
+    }
+    let _ = std::io::stdout().flush();
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4070,5 +4674,199 @@ mod tests {
         assert_eq!(out.code, 0);
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("kite-job-ok"), "unexpected stdout: {text:?}");
+    }
+
+    #[test]
+    fn cli_cache_report_cache_diff_storage_and_export() {
+        let _guard = env_lock().lock().unwrap();
+        let dir = TestDir::new("ctx_cli_v5");
+        let db = dir.path().join("cli_v5.db");
+        let prev_db = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        // Seed fold state + cache ledger sample + CCR entry
+        {
+            let engine = ContextEngine::open(&db).unwrap();
+            engine
+                .cache_ledger()
+                .record_sample(
+                    "sess-cli-v5",
+                    &kite_ctx::CacheSample {
+                        at_ms: 1_000,
+                        input_tokens: 12_000,
+                        cached_tokens: 9_000,
+                        output_tokens: 400,
+                    },
+                    &kite_ctx::SampleMeta::default(),
+                )
+                .unwrap();
+            let mut fold_state = kite_ctx::FoldState::default();
+            let ccr_hash = engine
+                .ccr()
+                .put(
+                    "archived fold source text",
+                    "Summarized block",
+                    "fold_t1",
+                    "fold_cli_test",
+                )
+                .unwrap();
+            fold_state.blocks.push(kite_ctx::FoldBlock {
+                block_id: "b001".to_string(),
+                run_id: "r001".to_string(),
+                tier: 1,
+                topic: "CLI test".to_string(),
+                summary: "Summarized block".to_string(),
+                direct_message_ids: vec!["m1".to_string()],
+                effective_message_ids: vec!["m1".to_string()],
+                direct_block_ids: Vec::new(),
+                ccr_hash: Some(ccr_hash),
+                created_at: 1_000,
+                survived_count: 1,
+                generation: kite_ctx::BlockGeneration::Young,
+                active: true,
+                restored_inline: false,
+            });
+            kite_ctx::save_fold_state(engine.store(), "sess-cli-v5", None, &fold_state).unwrap();
+        }
+
+        // 1. config set for new economy keys
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "config".into(),
+                    "set".into(),
+                    "fold_mode=auto".into(),
+                    "output_steering=on".into(),
+                    "verbosity_level=2".into(),
+                    "effort_routing=true".into(),
+                    "reasoning_drop=on".into(),
+                    "image_rescale=on".into(),
+                    "image_rescale_max_dim=1280".into(),
+                    "--global".into(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+
+        // 2. cache-report (global & session)
+        assert_eq!(
+            run_ctx_cli_with_io(&["cache-report".into(), "--json".into()], None),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "cache-report".into(),
+                    "--session".into(),
+                    "sess-cli-v5".into(),
+                    "--full".into(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+
+        // 3. cache-diff
+        let diff_dir = dir.path().join("diff-reqs");
+        std::fs::create_dir_all(&diff_dir).unwrap();
+        std::fs::write(
+            diff_dir.join("001-REQ.json"),
+            r#"{"messages":[{"role":"user","content":"hello"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            diff_dir.join("002-REQ.json"),
+            r#"{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "cache-diff".into(),
+                    diff_dir.to_string_lossy().into_owned(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+
+        // 4. storage backup & gc --dry-run
+        let backup_dir = dir.path().join("backups");
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "storage".into(),
+                    "backup".into(),
+                    "--dir".into(),
+                    backup_dir.to_string_lossy().into_owned(),
+                    "--keep".into(),
+                    "2".into(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "storage".into(),
+                    "gc".into(),
+                    "--days".into(),
+                    "30".into(),
+                    "--dry-run".into(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+
+        // 5. export (list + session markdown + session jsonl to file)
+        assert_eq!(run_ctx_cli_with_io(&["export".into()], None), 0);
+        let export_md = dir.path().join("export.md");
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "export".into(),
+                    "sess-cli-v5".into(),
+                    "--full".into(),
+                    "--output".into(),
+                    export_md.to_string_lossy().into_owned(),
+                ],
+                None
+            ),
+            0
+        );
+        let md_text = std::fs::read_to_string(&export_md).unwrap();
+        assert!(md_text.contains("sess-cli-v5"));
+        assert!(md_text.contains("archived fold source text"));
+
+        let export_jsonl = dir.path().join("export.jsonl");
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "export".into(),
+                    "sess-cli-v5".into(),
+                    "--jsonl".into(),
+                    "--output".into(),
+                    export_jsonl.to_string_lossy().into_owned(),
+                ],
+                None
+            ),
+            0
+        );
+        let jsonl_text = std::fs::read_to_string(&export_jsonl).unwrap();
+        assert!(jsonl_text.lines().count() >= 2);
+
+        if let Some(prev) = prev_db {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, prev);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
     }
 }

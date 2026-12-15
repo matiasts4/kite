@@ -505,6 +505,47 @@ describe('parseContextMonitorEnvelope', () => {
     });
   });
 
+  it('parses Grand Ledger cacheLedger summary when present and omits when absent', () => {
+    const withoutLedger = parseContextMonitorEnvelope(fixture);
+    expect(withoutLedger.status).toBe('online');
+    if (withoutLedger.status !== 'online') return;
+    expect(withoutLedger.view.cacheLedger).toBeUndefined();
+
+    const withLedger = parseContextMonitorEnvelope({
+      ...fixture,
+      cacheLedger: {
+        requests: 14,
+        inputTokens: 120000,
+        cachedTokens: 96000,
+        cacheHitPct: 80.0,
+        newContentTokens: 18000,
+        compRepayTokens: 4500,
+        ttlRepayTokens: 1500,
+        residual: 0,
+        foldCount: 4,
+        foldsPaidBack: 3,
+        foldPaybackRatio: 0.75,
+        topAttributionCause: 'provider_ttl',
+      },
+    });
+    expect(withLedger.status).toBe('online');
+    if (withLedger.status !== 'online') return;
+    expect(withLedger.view.cacheLedger).toEqual({
+      requests: 14,
+      inputTokens: 120000,
+      cachedTokens: 96000,
+      cacheHitPct: 80.0,
+      newContentTokens: 18000,
+      compRepayTokens: 4500,
+      ttlRepayTokens: 1500,
+      residual: 0,
+      foldCount: 4,
+      foldsPaidBack: 3,
+      foldPaybackRatio: 0.75,
+      topAttributionCause: 'provider_ttl',
+    });
+  });
+
   it('returns offline state when payload is missing or unsuccessful', () => {
     expect(parseContextMonitorEnvelope(null).status).toBe('offline');
     expect(parseContextMonitorEnvelope({ ok: false, error: 'db' }).status).toBe('offline');

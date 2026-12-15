@@ -3,6 +3,7 @@ import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SystemResourceBadge } from './SystemResourceBadge';
 import {
+  getActiveBrowserCutouts,
   isBrowserGloballyOccluded,
   resetBrowserOcclusionForTests,
 } from '../../lib/browserOcclusion';
@@ -483,28 +484,64 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     warnSpy.mockRestore();
   });
 
-  it('acquires global browser occlusion while the resource popover is open and releases it on close', async () => {
-    const user = userEvent.setup();
-    render(<SystemResourceBadge />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('system-resource-ram-value')).toHaveTextContent('480 MB');
+  it('registers a live browser occlusion cutout while the resource popover is open and releases it on close', async () => {
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'dialog') {
+        return {
+          x: 860,
+          y: 44,
+          left: 860,
+          top: 44,
+          right: 1220,
+          bottom: 424,
+          width: 360,
+          height: 380,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return {
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+        width: 0,
+        height: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
     });
+    try {
+      const user = userEvent.setup();
+      render(<SystemResourceBadge />);
 
-    expect(isBrowserGloballyOccluded()).toBe(false);
-    await user.click(screen.getByTestId('system-resource-badge'));
+      await waitFor(() => {
+        expect(screen.getByTestId('system-resource-ram-value')).toHaveTextContent('480 MB');
+      });
 
-    await screen.findByRole(
-      'dialog',
-      { name: /system and application resource monitor/i },
-      { timeout: 5000 }
-    );
-    expect(isBrowserGloballyOccluded()).toBe(true);
-
-    await user.click(screen.getByTestId('system-resource-badge'));
-    await waitFor(() => {
       expect(isBrowserGloballyOccluded()).toBe(false);
-    });
+      expect(getActiveBrowserCutouts()).toEqual([]);
+      await user.click(screen.getByTestId('system-resource-badge'));
+
+      await screen.findByRole(
+        'dialog',
+        { name: /system and application resource monitor/i },
+        { timeout: 5000 }
+      );
+      await waitFor(() => {
+        expect(getActiveBrowserCutouts()).toEqual([
+          { x: 860, y: 44, width: 360, height: 380, radius: 14 },
+        ]);
+      });
+      expect(isBrowserGloballyOccluded()).toBe(false);
+
+      await user.click(screen.getByTestId('system-resource-badge'));
+      await waitFor(() => {
+        expect(getActiveBrowserCutouts()).toEqual([]);
+      });
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 
   it('switches SystemResourceBadge and SystemResourcePopover copy live between English and Spanish', async () => {

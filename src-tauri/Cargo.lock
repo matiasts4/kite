@@ -2360,7 +2360,9 @@ dependencies = [
 name = "kite-ctx"
 version = "0.3.0"
 dependencies = [
+ "base64 0.22.1",
  "hex",
+ "png 0.17.16",
  "regex",
  "rusqlite",
  "serde",

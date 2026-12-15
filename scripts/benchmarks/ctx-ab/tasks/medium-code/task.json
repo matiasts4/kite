@@ -1,0 +1,16 @@
+{
+  "id": "medium-code",
+  "title": "Medium Multi-Turn Coding & Test Loop",
+  "description": "40-turn iterative edit-and-test workflow exercising rolling history cache, output steering, and reasoning drop.",
+  "timeoutMs": 120000,
+  "prompt": "Implement parseConfig(raw) in src/config.mjs supporting key=value lines, comments (#), and trimmed values, then pass node --test.",
+  "files": {
+    "src/config.mjs": "export function parseConfig(raw) {\n  return {};\n}\n",
+    "src/config.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { parseConfig } from './config.mjs';\ntest('parses key=value and skips comments', () => {\n  const out = parseConfig('# header\\nport = 8080\\nhost=localhost\\n');\n  assert.deepEqual(out, { port: '8080', host: 'localhost' });\n});\n"
+  },
+  "grader": {
+    "type": "command",
+    "command": "node",
+    "args": ["--test", "src/config.test.mjs"]
+  }
+}

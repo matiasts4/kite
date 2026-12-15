@@ -12,8 +12,6 @@ import {
   ChatProvider,
   AUTOMATIC_MODEL_ID,
   DEFAULT_EFFORT_CHOICES,
-  EFFORT_DETAILS,
-  EFFORT_LABELS,
   PROVIDER_CATALOG,
   type OrchestratorSelection,
 } from '../types';
@@ -42,6 +40,11 @@ import { DriverDeclaration, DriverChoice, DriverModelChoice } from '../../../../
 import { BrandLogo } from '../../agents/engineMetadata';
 import { SearchIcon, CheckIcon, PlusIcon } from '../ChatIcons';
 import { resolveEffortGlyph } from '../effortGlyph';
+import {
+  EffortBarsSvg,
+  ThinkingEffortSelector,
+  localizeEffortLabelText,
+} from './ThinkingEffortSelector';
 import { ComposerControl, ComposerControlChevron } from './ComposerControl';
 import {
   anchoredPopoverPositionStyle,
@@ -82,40 +85,6 @@ const StarSvg: React.FC<{ filled?: boolean; className?: string; size?: number }>
   </svg>
 );
 
-const EffortBarsSvg: React.FC<{
-  heights: readonly number[];
-  filledUntil: number;
-  height?: number;
-  className?: string;
-}> = ({ heights, filledUntil, height = 12, className = '' }) => {
-  const width = Math.max(heights.length * 4 - 2, 0);
-  const scale = height / 14;
-  return (
-    <svg
-      className={`effort-glyph shrink-0 ${className}`.trim()}
-      width={width}
-      height={height}
-      aria-hidden="true"
-    >
-      {heights.map((barHeight, index) => {
-        const scaledHeight = Math.max(2, Math.round(barHeight * scale));
-        return (
-          <rect
-            key={index}
-            x={index * 4}
-            y={height - scaledHeight}
-            width={2}
-            height={scaledHeight}
-            rx={1}
-            fill="currentColor"
-            opacity={index <= filledUntil ? 1 : 0.28}
-          />
-        );
-      })}
-    </svg>
-  );
-};
-
 interface FavoriteModelEntry {
   provider: ChatProvider;
   modelId: string;
@@ -145,32 +114,6 @@ function saveFavorites(favs: FavoriteModelEntry[]) {
     // Ignore storage errors
   }
 }
-
-const EFFORT_LABEL_KEYS: Record<string, ChatComposerToolsKey> = {
-  none: 'effortOff',
-  minimal: 'effortMinimal',
-  low: 'effortLow',
-  medium: 'effortMedium',
-  high: 'effortHigh',
-  xhigh: 'effortVeryHigh',
-  'extra-high': 'effortVeryHigh',
-  'very-high': 'effortVeryHigh',
-  max: 'effortMax',
-  ultra: 'effortUltra',
-};
-
-const EFFORT_DETAIL_KEYS: Record<string, ChatComposerToolsKey> = {
-  none: 'effortDetailOff',
-  minimal: 'effortDetailMinimal',
-  low: 'effortDetailLow',
-  medium: 'effortDetailMedium',
-  high: 'effortDetailHigh',
-  xhigh: 'effortDetailVeryHigh',
-  'extra-high': 'effortDetailVeryHigh',
-  'very-high': 'effortDetailVeryHigh',
-  max: 'effortDetailMax',
-  ultra: 'effortDetailUltra',
-};
 
 function localizeCatalogEmpty(
   kind: CatalogEmptyKind,
@@ -300,19 +243,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
 }) => {
   const { locale, t } = useMessages(chatComposerToolsMessages);
   const localizeEffortLabel = useCallback(
-    (effortId: string, fallback?: string) => {
-      const lower = effortId.toLowerCase();
-      const key = EFFORT_LABEL_KEYS[lower];
-      return key ? t(key) : EFFORT_LABELS[lower] || fallback || effortId;
-    },
-    [t]
-  );
-  const localizeEffortDetail = useCallback(
-    (effortId: string, fallback?: string) => {
-      const lower = effortId.toLowerCase();
-      const key = EFFORT_DETAIL_KEYS[lower];
-      return key ? t(key) : EFFORT_DETAILS[lower] || fallback || '';
-    },
+    (effortId: string, fallback?: string) => localizeEffortLabelText(effortId, t, fallback),
     [t]
   );
   const [isOpen, setIsOpen] = useState(false);
@@ -619,23 +550,6 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
     activeRoleEffortResolved?.defaultEffort ||
     activeRoleEffortSteps[0]?.id ||
     'medium';
-  const activeRoleEffortLabel = localizeEffortLabel(activeRoleEffortId);
-  const activeRoleEffortGlyph = resolveEffortGlyph(
-    activeRoleEffortSteps.map((s) => s.id),
-    activeRoleEffortId,
-    locale
-  );
-  const effectiveEffortDetail = localizeEffortDetail(
-    effectiveEffortId,
-    effectiveEffortStep?.detail
-  );
-  const activeRoleEffortStep = activeRoleEffortSteps.find(
-    (s) => s.id.toLowerCase() === activeRoleEffortId.toLowerCase()
-  );
-  const activeRoleEffortDetail = localizeEffortDetail(
-    activeRoleEffortId,
-    activeRoleEffortStep?.detail
-  );
 
   const selectOrchestratorRoleModel = (choice: DriverModelChoice) => {
     if (!onChangeOrchestrator) return;
@@ -866,7 +780,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                 pct: selectedQuotaPct,
                 window: selectedQuotaWindow?.name || t('quotaLimitFallback'),
               })
-            : showStandardEffort && model && model !== AUTOMATIC_MODEL_ID
+            : showStandardEffort
             ? `${currentModelName} (${effectiveEffortLabel})`
             : modelReason || t('modelTitlePrefix', { model: currentModelName })
         }
@@ -898,13 +812,14 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
               heights={plannerEffortGlyph.heights}
               filledUntil={plannerEffortGlyph.filledUntil}
               height={11}
+              tone={plannerEffortGlyph.tone}
               className="kite-composer-model-effort-glyph"
             />
             <span className="kite-composer-model-effort-text">
               {formatShortModelTag(plannerModelChoice.label)} · {formatShortModelTag(executorModelChoice.label)}
             </span>
           </span>
-        ) : showStandardEffort && model && model !== AUTOMATIC_MODEL_ID ? (
+        ) : showStandardEffort ? (
           <span
             className="kite-composer-model-meta"
             data-testid="model-effort-badge"
@@ -914,6 +829,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
               heights={standardEffortGlyph.heights}
               filledUntil={standardEffortGlyph.filledUntil}
               height={11}
+              tone={standardEffortGlyph.tone}
               className="kite-composer-model-effort-glyph"
             />
             <span className="kite-composer-model-effort-text">
@@ -1328,130 +1244,35 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                     })}
                   </div>
 
-                  <div className="kite-model-thinking-header kite-model-thinking-header--sub">
-                    <span className="kite-model-thinking-title-wrap">
-                      <EffortBarsSvg
-                        heights={activeRoleEffortGlyph.heights}
-                        filledUntil={activeRoleEffortGlyph.filledUntil}
-                        height={12}
-                      />
-                      <span className="kite-model-thinking-sublabel">{t('thinking')}</span>
-                    </span>
-                    <span className="kite-model-thinking-value">{activeRoleEffortLabel}</span>
-                  </div>
-
-                  <div
-                    className="kite-model-effort-tiers"
-                    role="radiogroup"
-                    aria-label={
+                  <ThinkingEffortSelector
+                    compact
+                    choices={activeRoleEffortSteps}
+                    value={activeRoleEffortId}
+                    defaultValue={activeRoleEffortResolved?.defaultEffort ?? null}
+                    title={t('thinking')}
+                    ariaLabel={
                       activeOrchestratorRole === 'planner'
                         ? t('plannerEffortAria')
                         : t('executorEffortAria')
                     }
-                    onKeyDown={(e) => {
-                      const currentIdx = activeRoleEffortSteps.findIndex(
-                        (s) => s.id.toLowerCase() === activeRoleEffortId.toLowerCase()
-                      );
-                      if (currentIdx < 0) return;
-                      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        const next =
-                          activeRoleEffortSteps[
-                            Math.min(activeRoleEffortSteps.length - 1, currentIdx + 1)
-                          ];
-                        if (next) selectOrchestratorRoleEffort(next.id);
-                      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        const prev = activeRoleEffortSteps[Math.max(0, currentIdx - 1)];
-                        if (prev) selectOrchestratorRoleEffort(prev.id);
-                      }
-                    }}
-                  >
-                    {activeRoleEffortSteps.map((step) => {
-                      const active = step.id.toLowerCase() === activeRoleEffortId.toLowerCase();
-                      const label = localizeEffortLabel(step.id, step.label);
-                      return (
-                        <button
-                          key={step.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          className={`kite-model-effort-tier${
-                            active ? ' kite-model-effort-tier--active' : ''
-                          }`}
-                          onClick={() => selectOrchestratorRoleEffort(step.id)}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {activeRoleEffortDetail && (
-                    <p className="kite-model-thinking-detail">{activeRoleEffortDetail}</p>
-                  )}
+                    disabled={disabled}
+                    onChange={selectOrchestratorRoleEffort}
+                  />
                 </div>
               ) : showStandardEffort ? (
                 <div
                   className="kite-model-thinking-panel"
                   data-testid="model-picker-effort-section"
                 >
-                  <div className="kite-model-thinking-header">
-                    <span className="kite-model-thinking-title-wrap">
-                      <EffortBarsSvg
-                        heights={standardEffortGlyph.heights}
-                        filledUntil={standardEffortGlyph.filledUntil}
-                        height={13}
-                      />
-                      <span className="kite-model-thinking-title">{t('thinking')}</span>
-                    </span>
-                    <span className="kite-model-thinking-value">{effectiveEffortLabel}</span>
-                  </div>
-
-                  <div
-                    className="kite-model-effort-tiers"
-                    role="radiogroup"
-                    aria-label={t('reasoningEffort')}
-                    onKeyDown={(e) => {
-                      const currentIdx = effortSteps.findIndex(
-                        (s) => s.id.toLowerCase() === effectiveEffortId.toLowerCase()
-                      );
-                      if (currentIdx < 0) return;
-                      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        const next =
-                          effortSteps[Math.min(effortSteps.length - 1, currentIdx + 1)];
-                        if (next) onChangeEffort?.(next.id);
-                      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        const prev = effortSteps[Math.max(0, currentIdx - 1)];
-                        if (prev) onChangeEffort?.(prev.id);
-                      }
-                    }}
-                  >
-                    {effortSteps.map((step) => {
-                      const active = step.id.toLowerCase() === effectiveEffortId.toLowerCase();
-                      const label = localizeEffortLabel(step.id, step.label);
-                      return (
-                        <button
-                          key={step.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          className={`kite-model-effort-tier${
-                            active ? ' kite-model-effort-tier--active' : ''
-                          }`}
-                          onClick={() => onChangeEffort?.(step.id)}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {effectiveEffortDetail && (
-                    <p className="kite-model-thinking-detail">{effectiveEffortDetail}</p>
-                  )}
+                  <ThinkingEffortSelector
+                    choices={effortSteps}
+                    value={effectiveEffortId}
+                    defaultValue={declaration.defaultEffort ?? null}
+                    title={t('thinking')}
+                    ariaLabel={t('reasoningEffort')}
+                    disabled={disabled}
+                    onChange={(effortId) => onChangeEffort?.(effortId)}
+                  />
                 </div>
               ) : showEffortReason && effortReason ? (
                 <div

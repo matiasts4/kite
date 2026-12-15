@@ -60,9 +60,10 @@ pub(crate) fn effort_level_rank(s: &str) -> i32 {
         "low" => 2,
         "medium" | "med" => 3,
         "high" => 4,
-        "xhigh" | "x-high" | "extra-high" | "extra_high" | "very-high" | "extra" => 5,
-        "max" | "maximum" => 6,
-        "ultra" => 7,
+        "xhigh" | "x-high" | "extra-high" | "extra_high" | "extra high" | "very-high" | "very high" | "extra" => 5,
+        "overthinking" | "overthink" => 6,
+        "max" | "maximum" => 7,
+        "ultra" => 8,
         _ => 10,
     }
 }

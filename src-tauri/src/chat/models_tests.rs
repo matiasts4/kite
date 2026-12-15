@@ -195,6 +195,7 @@
         let mut tiers = vec![
             "high".to_string(),
             "ultra".to_string(),
+            "overthinking".to_string(),
             "max".to_string(),
             "minimal".to_string(),
             "low".to_string(),
@@ -204,7 +205,25 @@
         sort_effort_levels(&mut tiers);
         assert_eq!(
             tiers,
-            vec!["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+            vec!["minimal", "low", "medium", "high", "xhigh", "overthinking", "max", "ultra"]
+        );
+        assert_eq!(
+            clamp_effort_to_levels(
+                "overthinking",
+                &["low".to_string(), "medium".to_string(), "high".to_string(), "xhigh".to_string()]
+            ),
+            Some("xhigh".to_string())
+        );
+        assert_eq!(
+            clamp_effort_to_levels(
+                "overthinking",
+                &["low".to_string(), "medium".to_string(), "high".to_string(), "overthinking".to_string()]
+            ),
+            Some("overthinking".to_string())
+        );
+        assert_eq!(
+            sanitize_antigravity_cli_effort(Some("gemini-4-neon"), Some("overthinking")),
+            Some("xhigh".to_string())
         );
     }
 

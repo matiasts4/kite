@@ -77,7 +77,7 @@ fn normalize_agy_orchestrator_tier(effort: &str) -> Option<&'static str> {
         "low" => Some("low"),
         "medium" | "med" => Some("medium"),
         "high" => Some("high"),
-        "xhigh" | "x-high" | "extra-high" | "extra_high" | "very-high" | "very high" | "extra high" | "extra" => {
+        "xhigh" | "x-high" | "extra-high" | "extra_high" | "very-high" | "very high" | "extra high" | "extra" | "overthinking" | "overthink" => {
             Some("xhigh")
         }
         "max" | "maximum" => Some("max"),
@@ -519,7 +519,7 @@ pub fn sanitize_antigravity_cli_effort(
         "minimal" | "min" | "low" => Some("low".to_string()),
         "medium" | "med" => Some("medium".to_string()),
         "high" => Some("high".to_string()),
-        "xhigh" | "x-high" | "extra-high" | "extra_high" | "very-high" | "extra" | "ultra" => {
+        "xhigh" | "x-high" | "extra-high" | "extra_high" | "very-high" | "very high" | "extra high" | "extra" | "overthinking" | "overthink" | "ultra" => {
             Some("xhigh".to_string())
         }
         "max" | "maximum" => Some("max".to_string()),
@@ -572,6 +572,8 @@ pub fn parse_agy_models(raw: &str) -> Vec<Value> {
             (stripped, Some("max"))
         } else if let Some(stripped) = raw_id.strip_suffix("-minimal") {
             (stripped, Some("minimal"))
+        } else if let Some(stripped) = raw_id.strip_suffix("-overthinking") {
+            (stripped, Some("overthinking"))
         } else if let Some(stripped) = raw_id.strip_suffix("-ultra") {
             (stripped, Some("ultra"))
         } else {
@@ -587,6 +589,7 @@ pub fn parse_agy_models(raw: &str) -> Vec<Value> {
             .replace(" (Max)", "")
             .replace(" (Minimal)", "")
             .replace(" (Ultra)", "")
+            .replace(" (Overthinking)", "")
             .replace(" (Adaptive)", "");
 
         let id_lower = base_id.to_lowercase();

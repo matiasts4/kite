@@ -228,7 +228,7 @@ pub fn normalize_pi_thinking_level(effort: &str) -> Option<&'static str> {
         "low" => Some("low"),
         "medium" | "med" | "default" | "normal" => Some("medium"),
         "high" => Some("high"),
-        "xhigh" | "max" | "maximum" | "very_high" | "very-high" => Some("xhigh"),
+        "xhigh" | "x-high" | "extra-high" | "extra_high" | "extra high" | "overthinking" | "overthink" | "max" | "maximum" | "ultra" | "very_high" | "very-high" | "very high" => Some("xhigh"),
         _ => None,
     }
 }

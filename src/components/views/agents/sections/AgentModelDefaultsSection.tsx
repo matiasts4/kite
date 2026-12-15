@@ -264,11 +264,15 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
                     label={t('modelDefaultsEffortLabel')}
                     detail={t('modelDefaultsEffortDesc')}
                     disabled={readOnly || saving}
-                    choices={resolveEffortChoicesForModel(selectedLiveModel)?.choices}
+                    choices={resolveEffortChoicesForModel(selectedLiveModel, currentChatProvider)?.choices}
+                    defaultValue={
+                      resolveEffortChoicesForModel(selectedLiveModel, currentChatProvider)?.defaultEffort ??
+                      null
+                    }
                     value={
                       settingsDraft.defaultEffort ||
                       readEffortFromProviderOptions(settingsDraft.defaultProviderOptions) ||
-                      resolveEffortChoicesForModel(selectedLiveModel)?.defaultEffort ||
+                      resolveEffortChoicesForModel(selectedLiveModel, currentChatProvider)?.defaultEffort ||
                       'medium'
                     }
                     onSelect={(effortId) => {

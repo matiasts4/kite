@@ -406,7 +406,7 @@ fn normalize_codex_effort(raw: Option<&str>) -> Option<String> {
     let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
     match trimmed.to_ascii_lowercase().as_str() {
         "minimal" => Some("low".to_string()),
-        "x-high" | "extra" | "max" | "ultra" => Some("xhigh".to_string()),
+        "x-high" | "extra-high" | "extra_high" | "extra high" | "very-high" | "very_high" | "very high" | "extra" | "overthinking" | "overthink" | "max" | "ultra" => Some("xhigh".to_string()),
         _ => Some(trimmed.to_string()),
     }
 }

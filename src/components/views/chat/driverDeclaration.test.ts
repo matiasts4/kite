@@ -224,4 +224,61 @@ describe('reconcileEffortForModel', () => {
     expect(standardDecl.orchestrator).toBeNull();
     expect(standardDecl.effort?.map((c) => c.id)).toEqual(['low', 'medium', 'high', 'xhigh']);
   });
+
+  it('supports overthinking tier labels, details, and safe clamping to narrower models', () => {
+    const deepModel: ModelOption = {
+      id: 'frontier-reasoner',
+      name: 'Frontier Reasoner',
+      supportsEffort: true,
+      effortLevels: ['low', 'medium', 'high', 'xhigh', 'overthinking'],
+      defaultEffort: 'medium',
+    };
+    const resolved = resolveEffortChoicesForModel(deepModel);
+    expect(resolved).not.toBeNull();
+    expect(resolved!.choices.map((c) => c.label)).toEqual([
+      'Low',
+      'Medium',
+      'High',
+      'Very High',
+      'Overthinking',
+    ]);
+    expect(resolved!.choices[4]?.detail).toMatch(/exhaustive/i);
+
+    const fourTierModel: ModelOption = {
+      id: 'gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      supportsEffort: true,
+      effortLevels: ['low', 'medium', 'high', 'xhigh'],
+      defaultEffort: 'medium',
+    };
+    expect(reconcileEffortForModel(deepModel, 'overthinking')).toBe('overthinking');
+    expect(reconcileEffortForModel(fourTierModel, 'overthinking')).toBe('xhigh');
+  });
+
+  it('exposes provider-level effort tiers for persistent-effort providers without a model list on Automatic', () => {
+    const codexDecl = declarationFromCatalog({
+      provider: 'codex',
+      selectedModel: null,
+      dynamicModels: [],
+    });
+    expect(codexDecl.effort?.map((c) => c.id)).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(codexDecl.defaultEffort).toBe('medium');
+    expect(codexDecl.unlistedReasons?.effort).toBeUndefined();
+
+    const piDecl = declarationFromCatalog({
+      provider: 'pi',
+      selectedModel: null,
+      dynamicModels: [],
+    });
+    expect(piDecl.effort?.map((c) => c.id)).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+    expect(piDecl.defaultEffort).toBe('medium');
+
+    const geminiDecl = declarationFromCatalog({
+      provider: 'gemini',
+      selectedModel: null,
+      dynamicModels: [],
+    });
+    expect(geminiDecl.effort).toBeNull();
+    expect(geminiDecl.unlistedReasons?.effort).toContain('does not advertise reasoning effort');
+  });
 });

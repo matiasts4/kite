@@ -65,6 +65,10 @@ export interface IntentRouteTraceEvent extends BaseTraceEvent {
   rawInput?: string;
   normalizedInput?: string;
   routerDecisionAt?: number;
+  fastIntentId?: string;
+  fastIntentTier?: 'tier_a_zero_ipc' | 'tier_b_cached_lookup';
+  fastIntentBypassedContext?: boolean;
+  fastIntentRejectReason?: string;
 }
 
 export interface LlmFirstTokenTraceEvent extends BaseTraceEvent {

@@ -11,8 +11,15 @@ import {
   type TurnContext,
 } from '../contract';
 import { executePlan } from '../executor';
+import { runLedger } from '../runLedger';
 import { voiceSessionStore, type RealtimeProviderId } from './voiceSessionStore';
 import { formatRealtimeToolOutput } from './realtimeContext';
+import {
+  DEFAULT_HYDRATE_MAX_TURNS,
+  isDeicticThreadAlias,
+  isRealPersistentThreadId,
+  resolveActiveScreenThreadId,
+} from '../context/threadContextHydrator';
 
 export const ARGOS_DIRECTOR_REALTIME_TOOLS = new Set([
   'peek_work_status',
@@ -223,6 +230,41 @@ function parseToolArguments(rawArgs: Record<string, unknown> | string): Record<s
   return {};
 }
 
+const DEFAULT_IDEMPOTENT_DEDUP_TTL_MS = 2500;
+const REALTIME_INSPECTED_THREAD_TTL_MS = 60_000;
+
+export function isIdempotentRealtimeUiAction(
+  toolName: string,
+  args: Record<string, unknown>
+): boolean {
+  if (toolName === 'navigate_view' || toolName === 'open_browser') {
+    return true;
+  }
+  if (toolName === 'control_dock') {
+    const op = typeof args.operation === 'string' ? args.operation : '';
+    if (op === 'open' || op === 'close' || op === 'focus') return true;
+    if (op === 'toggle_dock') return typeof args.visible === 'boolean';
+    return false;
+  }
+  if (toolName === 'control_thread_layout') {
+    const op = typeof args.operation === 'string' ? args.operation : '';
+    return op === 'open' || op === 'split_open' || op === 'equalize' || op === 'keep_only';
+  }
+  return false;
+}
+
+function canonicalizeDedupArgs(args: Record<string, unknown>): string {
+  const keys = Object.keys(args)
+    .filter((k) => k !== 'type' && args[k] !== undefined)
+    .sort();
+  const normalized: Record<string, unknown> = {};
+  for (const key of keys) {
+    const val = args[key];
+    normalized[key] = typeof val === 'string' ? val.trim().toLowerCase() : val;
+  }
+  return JSON.stringify(normalized);
+}
+
 export class RealtimeVoiceBridge {
   private readonly handlers: RealtimeBridgeHandlers;
   private connected = false;
@@ -230,6 +272,152 @@ export class RealtimeVoiceBridge {
   private subscribeGeneration = 0;
   private activeToolCalls = new Set<string>();
   private awaitingPostToolReply = false;
+  private activeTurnId: string | null = null;
+  private activeTurnAudioRecorded = false;
+  private recentLocalIdempotentActions = new Map<string, number>();
+  private inspectedThreadsById = new Map<string, number>();
+
+  /**
+   * Seeds freshly inspected thread IDs from hydrated TurnContext (e.g., on connect or stage refresh)
+   * so Realtime does not redundantly pre-inspect threads whose latest turns are already in instructions.
+   */
+  public syncInspectedContext(context?: TurnContext): void {
+    const now = Date.now();
+    if (
+      context?.activeThreadContext &&
+      isRealPersistentThreadId(context.activeThreadContext.threadId)
+    ) {
+      this.inspectedThreadsById.set(
+        context.activeThreadContext.threadId,
+        context.activeThreadContext.inspectedAt || now
+      );
+    }
+    if (context?.inspectedThreads) {
+      for (const [tid, snap] of Object.entries(context.inspectedThreads)) {
+        if (isRealPersistentThreadId(tid) && snap) {
+          this.inspectedThreadsById.set(tid, snap.inspectedAt || now);
+        }
+      }
+    }
+  }
+
+  private markThreadInspected(threadId?: string | null): void {
+    if (!isRealPersistentThreadId(threadId)) return;
+    const now = Date.now();
+    this.inspectedThreadsById.set(threadId!.trim(), now);
+    for (const [k, ts] of this.inspectedThreadsById.entries()) {
+      if (now - ts > REALTIME_INSPECTED_THREAD_TTL_MS) {
+        this.inspectedThreadsById.delete(k);
+      }
+    }
+  }
+
+  private isThreadFreshlyInspected(threadId: string, context?: TurnContext): boolean {
+    const now = Date.now();
+    const cachedAt = this.inspectedThreadsById.get(threadId);
+    if (cachedAt !== undefined && now - cachedAt <= REALTIME_INSPECTED_THREAD_TTL_MS) {
+      return true;
+    }
+    const ctxSnap =
+      context?.inspectedThreads?.[threadId] ??
+      (context?.activeThreadContext?.threadId === threadId ? context.activeThreadContext : undefined);
+    if (ctxSnap && now - (ctxSnap.inspectedAt || now) <= REALTIME_INSPECTED_THREAD_TTL_MS) {
+      this.inspectedThreadsById.set(threadId, ctxSnap.inspectedAt || now);
+      return true;
+    }
+    return false;
+  }
+
+  private resolveExistingThreadTargetForTool(
+    toolName: string,
+    parsedArgs: Record<string, unknown>,
+    context?: TurnContext
+  ): string | null {
+    const resolveRawId = (rawId?: string | null): string | null => {
+      const clean = (rawId || '').trim();
+      if (!clean) return null;
+      if (isDeicticThreadAlias(clean)) {
+        const resolved =
+          resolveActiveScreenThreadId(context?.boundThreadId, context?.stage)?.threadId ||
+          context?.activeThreads?.[0]?.id;
+        return resolved && isRealPersistentThreadId(resolved) ? resolved : null;
+      }
+      return isRealPersistentThreadId(clean) ? clean : null;
+    };
+
+    if (toolName === 'launch_thread') {
+      const body = typeof parsedArgs.body === 'string' ? parsedArgs.body.trim() : '';
+      const rawId = typeof parsedArgs.threadId === 'string' ? parsedArgs.threadId : '';
+      if (!body || !rawId.trim()) return null;
+      return resolveRawId(rawId);
+    }
+
+    if (
+      toolName === 'run_capability' &&
+      parsedArgs.pack === 'threads' &&
+      parsedArgs.operation === 'send_message'
+    ) {
+      const params = (parsedArgs.params || {}) as Record<string, unknown>;
+      const body = typeof params.body === 'string' ? params.body.trim() : '';
+      if (!body) return null;
+      if (typeof params.threadId === 'string' && params.threadId.trim()) {
+        return resolveRawId(params.threadId);
+      }
+      if (!(typeof params.query === 'string' && params.query.trim())) {
+        return resolveRawId('active');
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Records a strictly idempotent UI action that was just executed locally (S4)
+   * so an overlapping cloud Realtime tool call within `ttlMs` returns `alreadyApplied`
+   * without executing twice. Non-idempotent toggles are rejected (`false`).
+   */
+  public recordLocalIdempotentAction(
+    toolName: string,
+    args: Record<string, unknown>,
+    ttlMs: number = DEFAULT_IDEMPOTENT_DEDUP_TTL_MS
+  ): boolean {
+    if (!isIdempotentRealtimeUiAction(toolName, args)) {
+      return false;
+    }
+    const key = `${toolName}:${canonicalizeDedupArgs(args)}`;
+    this.recentLocalIdempotentActions.set(key, Date.now() + Math.max(250, ttlMs));
+    return true;
+  }
+
+  private consumeRecentIdempotentAction(
+    toolName: string,
+    args: Record<string, unknown>
+  ): boolean {
+    if (this.recentLocalIdempotentActions.size === 0) return false;
+    const now = Date.now();
+    for (const [k, exp] of this.recentLocalIdempotentActions.entries()) {
+      if (exp <= now) {
+        this.recentLocalIdempotentActions.delete(k);
+      }
+    }
+    if (!isIdempotentRealtimeUiAction(toolName, args)) {
+      return false;
+    }
+    const key = `${toolName}:${canonicalizeDedupArgs(args)}`;
+    const expiry = this.recentLocalIdempotentActions.get(key);
+    if (expiry !== undefined && expiry > now) {
+      this.recentLocalIdempotentActions.delete(key);
+      return true;
+    }
+    return false;
+  }
+
+  private ensureRealtimeRun(turnId: string, promptText: string = 'realtime-voice-turn'): void {
+    if (!runLedger.getRun(turnId)) {
+      runLedger.startRun(promptText, { runId: turnId, taskType: 'voice_turn' });
+    }
+    runLedger.recordVoiceClassification(turnId, { transport: 'realtime' });
+  }
 
   constructor(handlers: RealtimeBridgeHandlers = {}) {
     this.handlers = handlers;
@@ -381,10 +569,11 @@ export class RealtimeVoiceBridge {
           if (callId && name) {
             this.activeToolCalls.add(callId);
             this.awaitingPostToolReply = true;
+            const toolTurnId = this.activeTurnId || `rt-${Date.now()}`;
             void Promise.resolve(contextProvider())
               .catch(() => ({} as TurnContext))
               .then((resolvedCtx) =>
-                this.handleToolCallEvent({ callId, name, arguments: args }, resolvedCtx)
+                this.handleToolCallEvent({ callId, name, arguments: args }, resolvedCtx, toolTurnId)
               )
               .finally(() => {
                 this.activeToolCalls.delete(callId);
@@ -400,6 +589,15 @@ export class RealtimeVoiceBridge {
           if (ev?.payload?.delta) {
             if (this.activeToolCalls.size === 0 && this.awaitingPostToolReply) {
               this.awaitingPostToolReply = false;
+            }
+            if (this.activeTurnId && !this.activeTurnAudioRecorded) {
+              this.activeTurnAudioRecorded = true;
+              const now = Date.now();
+              this.ensureRealtimeRun(this.activeTurnId);
+              runLedger.recordVoiceMilestones(this.activeTurnId, {
+                ttsRequestAt: now,
+                firstAudioAt: now,
+              });
             }
             this.handlers.onAudioDelta?.(ev.payload.delta, ev.payload.sampleRate);
           }
@@ -419,12 +617,18 @@ export class RealtimeVoiceBridge {
       if (
         !(await register(eventMod.listen, 'voice:realtime-user-speech', (ev) => {
           if (ev?.payload) {
+            const text = typeof ev.payload.text === 'string' ? ev.payload.text : '';
             if (!ev.payload.interim) {
               this.activeToolCalls.clear();
               this.awaitingPostToolReply = false;
+              const turnId = `rt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+              this.activeTurnId = turnId;
+              this.activeTurnAudioRecorded = false;
+              this.ensureRealtimeRun(turnId, text || 'realtime-voice-turn');
+              runLedger.recordVoiceMilestones(turnId, { sttFinalizedAt: Date.now() });
             }
             this.handlers.onUserSpeech?.({
-              text: typeof ev.payload.text === 'string' ? ev.payload.text : '',
+              text,
               interim: Boolean(ev.payload.interim),
               ...(ev.payload.delta !== undefined ? { delta: Boolean(ev.payload.delta) } : {}),
             });
@@ -605,9 +809,11 @@ export class RealtimeVoiceBridge {
   public async handleToolCallEvent(
     toolCall: RealtimeToolCallPayload,
     context: TurnContext,
-    turnId: string = `rt-${Date.now()}`
+    turnId: string = this.activeTurnId || `rt-${Date.now()}`
   ): Promise<{ ok: boolean; outputJson: string }> {
     const parsedArgs = parseToolArguments(toolCall.arguments);
+    this.ensureRealtimeRun(turnId, `realtime-tool:${toolCall.name}`);
+    runLedger.recordVoiceMilestones(turnId, { firstActionStartAt: Date.now() });
 
     let outputPayload: Record<string, unknown>;
     let ok = false;
@@ -647,23 +853,71 @@ export class RealtimeVoiceBridge {
           hangingUp: true,
           ...(pendingHangUpReason ? { reason: pendingHangUpReason } : {}),
         };
-      } else {
-        const validated = ActionSchema.parse({
-          type: toolCall.name,
-          ...parsedArgs,
-        });
-        const plan: OperatorPlan = {
-          strategy: 'llm',
-          actions: [validated],
-        };
-        const execRes = await executePlan(plan, context, turnId);
-        ok = execRes.overallSuccess;
-        executedReceipts = execRes.receipts;
+      } else if (this.consumeRecentIdempotentAction(toolCall.name, parsedArgs)) {
+        ok = true;
         outputPayload = {
-          ok: execRes.overallSuccess,
-          reply: execRes.reply,
-          receipts: execRes.receipts,
+          ok: true,
+          alreadyApplied: true,
+          reply: 'Ya aplicado en pantalla.',
         };
+      } else {
+        const existingThreadTarget = this.resolveExistingThreadTargetForTool(
+          toolCall.name,
+          parsedArgs,
+          context
+        );
+        if (
+          existingThreadTarget &&
+          !this.isThreadFreshlyInspected(existingThreadTarget, context)
+        ) {
+          const inspectAction = ActionSchema.parse({
+            type: 'inspect_thread',
+            threadId: existingThreadTarget,
+            maxTurns: DEFAULT_HYDRATE_MAX_TURNS,
+            includeTools: true,
+            includeSubagents: true,
+          });
+          const inspectExec = await executePlan(
+            { strategy: 'llm', actions: [inspectAction] },
+            context,
+            turnId
+          );
+          this.markThreadInspected(existingThreadTarget);
+          ok = inspectExec.overallSuccess;
+          executedReceipts = inspectExec.receipts;
+          outputPayload = {
+            ok: inspectExec.overallSuccess,
+            status: 'pre_inspected_before_send',
+            preInspected: true,
+            dispatched: false,
+            threadId: existingThreadTarget,
+            reply:
+              'Inspeccioné automáticamente los últimos turnos del hilo antes de enviar. Revisa sus recomendaciones y estado previo, y vuelve a llamar a launch_thread con la instrucción ajustada o avisa al usuario si requiere confirmación.',
+            receipts: inspectExec.receipts,
+          };
+        } else {
+          const validated = ActionSchema.parse({
+            type: toolCall.name,
+            ...parsedArgs,
+          });
+          const plan: OperatorPlan = {
+            strategy: 'llm',
+            actions: [validated],
+          };
+          const execRes = await executePlan(plan, context, turnId);
+          ok = execRes.overallSuccess;
+          executedReceipts = execRes.receipts;
+          if (toolCall.name === 'inspect_thread' && execRes.overallSuccess) {
+            const inspectedId = (execRes.receipts?.[0]?.data as { threadId?: string } | undefined)
+              ?.threadId;
+            this.markThreadInspected(inspectedId);
+          }
+          outputPayload = {
+            ok: execRes.overallSuccess,
+            reply: execRes.reply,
+            receipts: execRes.receipts,
+          };
+        }
       }
     } catch (err: any) {
       outputPayload = {
@@ -765,7 +1019,11 @@ export class RealtimeVoiceBridge {
   public async disconnect(): Promise<void> {
     this.connected = false;
     this.activeToolCalls.clear();
+    this.recentLocalIdempotentActions.clear();
+    this.inspectedThreadsById.clear();
     this.awaitingPostToolReply = false;
+    this.activeTurnId = null;
+    this.activeTurnAudioRecorded = false;
     this.clearListeners();
     if (isTauriEnvironment()) {
       try {

@@ -250,3 +250,81 @@ fn kite_agent_resume_lifecycle() {
         assert_eq!(choice_previous["changed"], true);
     });
 }
+
+#[test]
+fn add_workspace_by_path_registers_folder_and_adopts_matching_unassigned_threads() {
+    let unique = Uuid::new_v4().simple().to_string();
+    let root_tmp = std::env::temp_dir().join(format!("kite-adopt-ws-{unique}"));
+    let mobile_dir = root_tmp.join("kite-mobile");
+    let mobile_sub = mobile_dir.join("src");
+    let sibling_dir = root_tmp.join("kite-mobile-extra");
+    std::fs::create_dir_all(&mobile_sub).unwrap();
+    std::fs::create_dir_all(&sibling_dir).unwrap();
+
+    // Nonexistent path returns Null cleanly.
+    assert!(add_workspace_by_path(Some(json!({
+        "path": root_tmp.join("does-not-exist").to_string_lossy().to_string()
+    })))
+    .is_null());
+
+    let t_root = format!("adopt-root-{unique}");
+    let t_sub = format!("adopt-sub-{unique}");
+    let t_child = format!("adopt-child-{unique}");
+    let t_sibling = format!("adopt-sibling-{unique}");
+    {
+        let mut list = crate::persist::threads().lock().unwrap();
+        let mut root_th = crate::chat::threads::blank_thread(&t_root, None, "Mobile Root", "antigravity", None);
+        root_th["workingDirectory"] = json!(mobile_dir.to_string_lossy().to_string());
+        list.push(root_th);
+
+        let mut sub_th = crate::chat::threads::blank_thread(&t_sub, None, "Mobile Sub", "antigravity", None);
+        sub_th["workingDirectory"] = json!(mobile_sub.to_string_lossy().to_string());
+        list.push(sub_th);
+
+        let mut child_th = crate::chat::threads::blank_thread(&t_child, None, "tracker", "antigravity", None);
+        child_th["parentThreadId"] = json!(t_root.clone());
+        list.push(child_th);
+
+        let mut sib_th = crate::chat::threads::blank_thread(&t_sibling, None, "Sibling Repo", "antigravity", None);
+        sib_th["workingDirectory"] = json!(sibling_dir.to_string_lossy().to_string());
+        list.push(sib_th);
+    }
+
+    let created = add_workspace_by_path(Some(json!({
+        "path": mobile_dir.to_string_lossy().to_string()
+    })));
+    let ws_id = created["id"]
+        .as_str()
+        .expect("add_workspace_by_path must return registered workspace")
+        .to_string();
+    assert_eq!(created["displayName"], json!("kite-mobile"));
+
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let root_after = list.iter().find(|t| t["id"] == t_root).unwrap();
+        assert_eq!(root_after["workspaceId"], json!(ws_id));
+        assert!(root_after["workingDirectory"].is_null(), "exact root match clears workingDirectory");
+
+        let sub_after = list.iter().find(|t| t["id"] == t_sub).unwrap();
+        assert_eq!(sub_after["workspaceId"], json!(ws_id));
+        assert_eq!(
+            sub_after["workingDirectory"],
+            json!(mobile_sub.to_string_lossy().to_string()),
+            "strict subdir match preserves workingDirectory"
+        );
+
+        let child_after = list.iter().find(|t| t["id"] == t_child).unwrap();
+        assert_eq!(child_after["workspaceId"], json!(ws_id), "unassigned child of adopted thread is adopted");
+
+        let sib_after = list.iter().find(|t| t["id"] == t_sibling).unwrap();
+        assert!(sib_after["workspaceId"].is_null(), "sibling prefix path must never be false-adopted");
+    }
+
+    // Cleanup
+    for tid in [t_root, t_sub, t_child, t_sibling] {
+        crate::chat::threads::remove_thread(&tid);
+    }
+    crate::persist::workspaces().lock().unwrap().retain(|w| w.id != ws_id);
+    crate::persist::paths().lock().unwrap().remove(&ws_id);
+    let _ = std::fs::remove_dir_all(&root_tmp);
+}

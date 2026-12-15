@@ -55,12 +55,14 @@ export const threadsPack: CapabilityPackSpec = {
     search: {
       name: 'search',
       summary: 'Buscar hilos del proyecto por tema, estado o proveedor.',
-      paramsHint: '{ query?: string, status?: all|running|waiting|idle|error, provider?, limit? }',
+      paramsHint: '{ query?: string, status?: all|running|waiting|idle|error, provider?, workspaceId?, workspaceQuery?, limit? }',
       directorOnly: true,
       schema: z.object({
         query: z.string().optional(),
         status: z.enum(['all', 'running', 'waiting', 'idle', 'error']).optional(),
         provider: z.string().optional(),
+        workspaceId: z.string().optional(),
+        workspaceQuery: z.string().optional(),
         limit: z.number().int().min(1).max(12).optional(),
       }),
       execute: async (params, { actionIdx, context }) =>
@@ -71,6 +73,8 @@ export const threadsPack: CapabilityPackSpec = {
             includePreview: true,
             query: params.query,
             provider: params.provider,
+            workspaceId: params.workspaceId,
+            workspaceQuery: params.workspaceQuery,
             limit: params.limit,
           },
           actionIdx,

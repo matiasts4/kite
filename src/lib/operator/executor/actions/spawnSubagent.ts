@@ -12,6 +12,7 @@ import { trackDelegatedSubagent } from '../../subagentReturnWatcher';
 import { voiceSessionStore } from '../../voice/voiceSessionStore';
 import { createDispatchRequestId } from './dispatchId';
 import { formatDelegatedTask, resolveDelegationMode } from './oddBrief';
+import { resolveTargetWorkspace } from './resolveWorkspace';
 
 export interface SpawnSubagentActionPayload {
   type?: 'spawn_subagent';
@@ -23,6 +24,8 @@ export interface SpawnSubagentActionPayload {
   handoffKey?: string;
   role?: string;
   workspace?: 'inherit' | 'share' | 'branch';
+  workspaceId?: string;
+  workspaceQuery?: string;
   via?: 'thread' | 'terminal';
   mode?: SubagentDelegationMode;
   oddMode?: boolean;
@@ -49,6 +52,21 @@ export async function executeSpawnSubagentAction(
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
+  const targetWs = await resolveTargetWorkspace(args, context);
+  if (!targetWs.ok) {
+    return {
+      actionIdx,
+      type: 'spawn_subagent',
+      ok: false,
+      summaryEs: targetWs.summaryEs,
+      spokenSummaryEs: targetWs.summaryEs,
+      error: targetWs.error,
+      data: { availableWorkspaces: targetWs.availableWorkspaces },
+    };
+  }
+  const targetWorkspaceId = targetWs.workspaceId;
+  const targetWorkspacePath = targetWs.workspacePath;
+
   const rawTask = (args.task || '').trim() || 'tarea delegada';
   const effectiveMode = resolveDelegationMode({
     mode: args.mode,
@@ -63,13 +81,15 @@ export async function executeSpawnSubagentAction(
   let model = args.model?.trim() || undefined;
   let effort = args.effort?.trim() || undefined;
 
-  let resolvedWorker: ConfiguredTierModel | null | undefined = context?.configuredWorker;
+  let resolvedWorker: ConfiguredTierModel | null | undefined = targetWs.isCrossProject
+    ? undefined
+    : context?.configuredWorker;
   const hasTauriBridge =
     typeof window !== 'undefined' && Boolean((window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
   if (resolvedWorker === undefined && !provider && !model && hasTauriBridge && args.via !== 'terminal') {
     try {
       const snap = await invokeCommand<{ settings?: SubagentSettings }>('get_subagent_settings', {
-        workspaceId: context?.workspaceId ?? null,
+        workspaceId: targetWorkspaceId ?? null,
       });
       const firstStack = snap?.settings?.stack?.find((s) => s.enabled);
       resolvedWorker = snap?.settings?.defaultDelegation ?? firstStack ?? null;
@@ -97,13 +117,13 @@ export async function executeSpawnSubagentAction(
   const explicitHandoffKey = args.handoffKey?.trim() || undefined;
   const resolvedHandoffKey =
     explicitHandoffKey ||
-    (context?.workspaceId
+    (targetWorkspaceId
       ? rawTask.length > 180
         ? `brief:${role}:${createDispatchRequestId('ctx')}`
         : `brief:${role}`
       : undefined);
   const pointerHandoffKey =
-    explicitHandoffKey || (context?.workspaceId && rawTask.length > 180 ? resolvedHandoffKey : undefined);
+    explicitHandoffKey || (targetWorkspaceId && rawTask.length > 180 ? resolvedHandoffKey : undefined);
   const taskBody = formatDelegatedTask(rawTask, {
     mode: effectiveMode,
     oddMode: effectiveOddMode,
@@ -118,6 +138,7 @@ export async function executeSpawnSubagentAction(
       count: 1,
       engine: cli,
       prompts: [taskBody],
+      workspaceId: targetWorkspaceId,
       titlePrefix: `[Subagente] ${cli}`,
     });
 
@@ -132,7 +153,15 @@ export async function executeSpawnSubagentAction(
       summaryEs,
       spokenSummaryEs: summaryEs,
       error: res.success ? undefined : res.message,
-      data: { via: 'terminal', cli, role, mode: effectiveMode, oddMode: effectiveOddMode },
+      data: {
+        via: 'terminal',
+        cli,
+        role,
+        mode: effectiveMode,
+        oddMode: effectiveOddMode,
+        ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+        ...(targetWorkspacePath ? { workspacePath: targetWorkspacePath } : {}),
+      },
     };
   }
 
@@ -158,6 +187,12 @@ export async function executeSpawnSubagentAction(
   if (effort) {
     payload.effort = effort;
   }
+  if (targetWorkspaceId) {
+    payload.workspaceId = targetWorkspaceId;
+  }
+  if (targetWorkspacePath) {
+    payload.workspacePath = targetWorkspacePath;
+  }
   if (parentThreadId) {
     payload.from = `thread:${parentThreadId}`;
     payload.parent = `thread:${parentThreadId}`;
@@ -170,8 +205,8 @@ export async function executeSpawnSubagentAction(
       await ctxClient.sharePut(
         shareKey,
         taskBody,
-        context?.workspaceId
-          ? { scope: 'project', scopeId: context.workspaceId, agent: role }
+        targetWorkspaceId
+          ? { scope: 'project', scopeId: targetWorkspaceId, agent: role }
           : undefined
       );
     } catch (err) {
@@ -209,7 +244,7 @@ export async function executeSpawnSubagentAction(
         provider,
         mode: effectiveMode,
         task: rawTask,
-        workspaceId: context?.workspaceId,
+        workspaceId: targetWorkspaceId,
       });
     }
 
@@ -240,6 +275,8 @@ export async function executeSpawnSubagentAction(
         role,
         mode: effectiveMode,
         workspace: workspaceMode,
+        ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+        ...(targetWorkspacePath ? { workspacePath: targetWorkspacePath } : {}),
         task: rawTask.length > 240 ? `${rawTask.slice(0, 239).trimEnd()}…` : rawTask,
         ...(args.alreadyAnnounced ? { alreadyAnnounced: true } : {}),
         ...(provider ? { provider } : {}),

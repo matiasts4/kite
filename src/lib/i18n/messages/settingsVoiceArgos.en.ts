@@ -67,8 +67,8 @@ export const settingsVoiceArgosEn = {
     voiceTabResetShortcutTitle: 'Reset shortcut',
     voiceTabResetShortcutDesc: 'Restores the default key combination.',
 
-    // VoiceTab — Zed Assistant (Cloud Voice with Grok)
-    voiceTabZedHeading: 'Zed Assistant (Cloud Voice with Grok)',
+    // VoiceTab — Argos (Cloud Voice with Grok)
+    voiceTabZedHeading: 'Argos (Cloud Voice with Grok)',
     voiceTabZedModeTitle: 'Transcription mode',
     voiceTabZedModeDesc:
       'The assistant uses cloud voice transcription powered by high-accuracy xAI Grok models.',
@@ -87,7 +87,7 @@ export const settingsVoiceArgosEn = {
     voiceTabAutoExecuteAria: 'Voice auto-execute',
     voiceTabTtsResponseTitle: 'Voice response (TTS)',
     voiceTabTtsResponseDesc:
-      'The assistant speaks the verified outcome of completed actions using the voice synthesis configured in Zed Assistant.',
+      'The assistant speaks the verified outcome of completed actions using the voice synthesis configured in Argos.',
     voiceTabTtsResponseAria: 'Voice response',
     voiceTabTtsEngineTitle: 'Speech synthesis engine (Text-to-Speech · TTS)',
     voiceTabTtsEngineDesc:

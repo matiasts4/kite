@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { getPackPixelSpriteDataUri } from '../lib/pack/packPixelPack';
 import type { PackPixelState } from '../lib/packCharacters';
 import {
@@ -7,12 +7,15 @@ import {
 } from '../lib/pixelfx/pixelFxPrefs';
 import {
   PixelCharacterV2Sprite,
+  getBakedCharacterAura,
   isBakedPixelCharacterPreset,
+  mapArgosStateToAuraPhase,
   mapArgosStateToPixelFx,
+  useCharacterPowerCast,
   type ArgosPixelFxState,
   type BakedCharacterPreset,
 } from './pixelfx/PixelFxCharacterStage';
-import { PixelFxSprite } from './pixelfx/PixelFxSprite';
+import { PixelFxAuraSprite, PixelFxSprite } from './pixelfx/PixelFxSprite';
 import { usePackPixelPreset } from './ui/PackCharacterAvatar';
 import { useCharacterPackRegistryVersion } from '../lib/pack/characterPackRegistry';
 
@@ -21,6 +24,8 @@ export interface ArgosEmblemOrbProps {
   size?: number;
   /** Render as a crisp zero-animation static thumbnail (used inside Settings picker grid). */
   thumbnail?: boolean;
+  /** Increment to cast the active coordinator character's signature PixelFX power. */
+  castTrigger?: number;
 }
 
 function resolveEmblemTone(state: string): string {
@@ -89,6 +94,7 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
   state = 'connected',
   size = 72,
   thumbnail = false,
+  castTrigger = 0,
 }) => {
   const [pixelPreset] = usePackPixelPreset();
   const [pixelFxBudget] = usePixelFxBudget();
@@ -100,7 +106,24 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
 
   const useBakedStrip = isBakedPixelCharacterPreset(pixelPreset);
   const bakedPreset: BakedCharacterPreset | null = useBakedStrip ? pixelPreset : null;
+  const auraPhase = mapArgosStateToAuraPhase(fxState);
+  const customAura = bakedPreset
+    ? getBakedCharacterAura(bakedPreset, 'coordinator', auraPhase)
+    : null;
+  const effectiveTone = customAura?.accent || tone;
   const effectiveBudget = thumbnail ? 'reduced' : toPixelFxSpriteBudgetMode(pixelFxBudget);
+  const { casting, castKey, powerEntry, castPower } = useCharacterPowerCast(
+    !thumbnail ? bakedPreset : null,
+    'coordinator',
+    effectiveBudget,
+  );
+  const prevCastTriggerRef = useRef(castTrigger);
+  useEffect(() => {
+    if (!thumbnail && prevCastTriggerRef.current !== castTrigger) {
+      prevCastTriggerRef.current = castTrigger;
+      if (castTrigger > 0) castPower();
+    }
+  }, [castPower, castTrigger, thumbnail]);
   const showPixelFx = pixelFxBudget !== 'off' && state !== 'muted';
   const fxSize = Math.round(size * 0.96);
   const actorWidth =
@@ -136,12 +159,16 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
       ]
         .filter(Boolean)
         .join(' ')}
-      style={{ '--argos-emblem-tone': tone } as React.CSSProperties}
+      style={{ '--argos-emblem-tone': effectiveTone } as React.CSSProperties}
       data-emblem-state={state}
       data-pack-render="pixel"
       data-pack-preset={pixelPreset}
       data-pack-engine={engineAttr}
       data-pixelfx-budget={pixelFxBudget}
+      data-pixelfx-aura-phase={customAura ? auraPhase : undefined}
+      data-pixelfx-aura-source={customAura ? 'character-pack' : undefined}
+      data-casting-power={casting ? 'true' : undefined}
+      data-power-name={casting && powerEntry ? powerEntry.powerName : undefined}
       aria-hidden="true"
     >
       <span className="argos-emblem__plate" />
@@ -149,14 +176,22 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
       {!thumbnail && <span className="argos-emblem__ripple" />}
 
       <span className="argos-emblem__stage argos-emblem__stage--pixelfx">
-        {showPixelFx && (
-          <PixelFxSprite
-            fxId={fxId}
-            layer="back"
-            size={fxSize}
-            budgetMode={effectiveBudget}
-          />
-        )}
+        {showPixelFx &&
+          (customAura ? (
+            <PixelFxAuraSprite
+              aura={customAura}
+              layer="back"
+              size={fxSize}
+              budgetMode={effectiveBudget}
+            />
+          ) : (
+            <PixelFxSprite
+              fxId={fxId}
+              layer="back"
+              size={fxSize}
+              budgetMode={effectiveBudget}
+            />
+          ))}
 
         <span className="argos-emblem__actor">
           {bakedPreset ? (
@@ -168,6 +203,8 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
               width={actorWidth}
               height={actorHeight}
               budgetMode={effectiveBudget}
+              casting={casting}
+              castKey={castKey}
             />
           ) : (
             <img
@@ -184,14 +221,22 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
           )}
         </span>
 
-        {showPixelFx && (
-          <PixelFxSprite
-            fxId={fxId}
-            layer="front"
-            size={fxSize}
-            budgetMode={effectiveBudget}
-          />
-        )}
+        {showPixelFx &&
+          (customAura ? (
+            <PixelFxAuraSprite
+              aura={customAura}
+              layer="front"
+              size={fxSize}
+              budgetMode={effectiveBudget}
+            />
+          ) : (
+            <PixelFxSprite
+              fxId={fxId}
+              layer="front"
+              size={fxSize}
+              budgetMode={effectiveBudget}
+            />
+          ))}
       </span>
     </span>
   );

@@ -775,6 +775,7 @@ fn main() {
             abandon_agent_draft,
             accept_agent_draft,
             add_workspace,
+            add_workspace_by_path,
             agent_install_open_docs,
             agent_message_inbox,
             agent_messaging_preference,

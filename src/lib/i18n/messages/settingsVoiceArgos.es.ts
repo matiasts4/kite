@@ -71,8 +71,8 @@ export const settingsVoiceArgosEs: { readonly [K in keyof typeof settingsVoiceAr
     voiceTabResetShortcutTitle: 'Restablecer atajo',
     voiceTabResetShortcutDesc: 'Restaura la combinación de teclas predeterminada.',
 
-    // VoiceTab — Zed Assistant (Cloud Voice with Grok)
-    voiceTabZedHeading: 'Asistente Zed (Voz en la nube con Grok)',
+    // VoiceTab — Argos (Cloud Voice with Grok)
+    voiceTabZedHeading: 'Argos (Voz en la nube con Grok)',
     voiceTabZedModeTitle: 'Modo de transcripción',
     voiceTabZedModeDesc:
       'El asistente utiliza transcripción de voz en la nube mediante los modelos de alta precisión de xAI Grok.',
@@ -92,7 +92,7 @@ export const settingsVoiceArgosEs: { readonly [K in keyof typeof settingsVoiceAr
     voiceTabAutoExecuteAria: 'Auto-ejecución por voz',
     voiceTabTtsResponseTitle: 'Respuesta por voz (TTS)',
     voiceTabTtsResponseDesc:
-      'El asistente narra el resultado verificado de las acciones realizadas a través de la síntesis de voz configurada en Asistente Zed.',
+      'El asistente narra el resultado verificado de las acciones realizadas a través de la síntesis de voz configurada en Argos.',
     voiceTabTtsResponseAria: 'Respuesta por voz',
     voiceTabTtsEngineTitle: 'Motor de síntesis de voz (Texto a voz · TTS)',
     voiceTabTtsEngineDesc:

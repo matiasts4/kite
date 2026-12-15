@@ -556,4 +556,118 @@ describe('planTurnLLM — KV-Cache Split, Tool Pruning, History Compaction & Pre
     expect(agentTail).toContain('Audit flaky timing');
     expect(agentTail).toContain('Build verificado sin errores.');
   });
+
+  it('S1/T4: streams "preamble" on first tokens before actions finish, sets streamedPreamble & ttsRequestAt, and preserves "answer" + non-streaming fallback', async () => {
+    const streamedSentences: string[] = [];
+    const streamingPreambleProvider: PlannerProvider = {
+      id: 'opencode',
+      model: 'deepseek-v4.1-flash',
+      plan: vi.fn(async (_messages, opts) => {
+        opts?.onFirstToken?.(Date.now());
+        opts?.onDelta?.('{"preamble": "Dale, ya lanzo ');
+        opts?.onDelta?.('ese subagente."');
+        // Sentence must already be emitted before the rest of JSON finishes
+        expect(streamedSentences).toEqual(['Dale, ya lanzo ese subagente.']);
+        const full =
+          '{"preamble": "Dale, ya lanzo ese subagente.", "reply": "Subagente lanzado.", "actions": [{"type": "spawn_subagent", "role": "Explorer", "via": "thread", "mode": "explore", "oddMode": false, "task": "Revisar auth"}]}';
+        opts?.onDelta?.(', "reply": "Subagente lanzado.", "actions": [{"type": "spawn_subagent", "role": "Explorer", "via": "thread", "mode": "explore", "oddMode": false, "task": "Revisar auth"}]}');
+        return { rawText: full, latencyMs: 95, model: 'deepseek-v4.1-flash' };
+      }),
+    };
+
+    const preamblePlan = await planTurnLLM(
+      'revisa auth con un subagente',
+      streamingPreambleProvider,
+      { workspaceId: 'ws-1', workspaceName: 'kite', mode: 'thread', voiceSessionActive: true },
+      'turn-preamble-stream',
+      undefined,
+      { onStreamSentence: (s) => streamedSentences.push(s) }
+    );
+
+    expect(preamblePlan.preamble).toBe('Dale, ya lanzo ese subagente.');
+    expect(preamblePlan.streamedPreamble).toBe(true);
+    expect(preamblePlan.streamedAnswer).toBeUndefined();
+    expect(preamblePlan.actions).toHaveLength(1);
+    const run = runLedger.getRun('turn-preamble-stream');
+    expect(run?.timestamps?.ttsRequestAt).toBeTypeOf('number');
+
+    // Preserves "answer" streaming for conversational turns
+    const answerSentences: string[] = [];
+    const streamingAnswerProvider: PlannerProvider = {
+      id: 'opencode',
+      plan: vi.fn(async (_messages, opts) => {
+        opts?.onDelta?.('{"answer": "Todo listo por acá. ');
+        opts?.onDelta?.('¿Seguimos?", "reply": "Todo listo por acá. ¿Seguimos?", "actions": []}');
+        return {
+          rawText:
+            '{"answer": "Todo listo por acá. ¿Seguimos?", "reply": "Todo listo por acá. ¿Seguimos?", "actions": []}',
+          latencyMs: 60,
+          model: 'opencode-fast',
+        };
+      }),
+    };
+    const answerPlan = await planTurnLLM(
+      'hola',
+      streamingAnswerProvider,
+      { workspaceId: 'ws-1', mode: 'thread', voiceSessionActive: true },
+      'turn-answer-stream',
+      undefined,
+      { onStreamSentence: (s) => answerSentences.push(s) }
+    );
+    expect(answerSentences).toEqual(['Todo listo por acá.', '¿Seguimos?']);
+    expect(answerPlan.streamedAnswer).toBe(true);
+    expect(answerPlan.streamedPreamble).toBeUndefined();
+
+    // Non-streaming fallback still populates plan.preamble without streamedPreamble=true
+    const nonStreamingProvider: PlannerProvider = {
+      id: 'opencode',
+      plan: vi.fn(async () => ({
+        rawText: JSON.stringify({
+          preamble: 'Perfecto, ya reviso los cambios.',
+          reply: 'Revisando cambios.',
+          actions: [{ type: 'peek_changes' }],
+        }),
+        latencyMs: 70,
+        model: 'opencode-fast',
+      })),
+    };
+    const fallbackPlan = await planTurnLLM(
+      'qué cambios hay',
+      nonStreamingProvider,
+      { workspaceId: 'ws-1', mode: 'thread', voiceSessionActive: true },
+      'turn-preamble-nonstream',
+      undefined,
+      { onStreamSentence: () => {} }
+    );
+    expect(fallbackPlan.preamble).toBe('Perfecto, ya reviso los cambios.');
+    expect(fallbackPlan.streamedPreamble).toBeUndefined();
+  });
+
+  it('S1/T4: suppresses "preamble" and skips finish() flush on silent or destructive actions', async () => {
+    const streamed: string[] = [];
+    const destructiveProvider: PlannerProvider = {
+      id: 'opencode',
+      plan: vi.fn(async (_messages, opts) => {
+        // Unclosed period without trailing space stays buffered until finish()
+        const raw =
+          '{"preamble": "Cierro la terminal.", "reply": "Cerrando terminal.", "actions": [{"type": "close_terminals", "target": "active"}]}';
+        opts?.onDelta?.('{"preamble": "Cierro la terminal.');
+        return { rawText: raw, latencyMs: 50, model: 'opencode-fast' };
+      }),
+    };
+
+    const plan = await planTurnLLM(
+      'cierra la terminal',
+      destructiveProvider,
+      { workspaceId: 'ws-1', mode: 'code', voiceSessionActive: true },
+      'turn-preamble-destructive',
+      undefined,
+      { onStreamSentence: (s) => streamed.push(s) }
+    );
+
+    expect(streamed).toEqual([]);
+    expect(plan.preamble).toBeUndefined();
+    expect(plan.streamedPreamble).toBeUndefined();
+    expect(plan.actions[0]?.type).toBe('close_terminals');
+  });
 });

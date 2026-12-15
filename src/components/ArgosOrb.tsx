@@ -97,10 +97,12 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<OrbRenderer | null>(null);
   const [hasWebGL, setHasWebGL] = useState(true);
+  const [clickCastCount, setClickCastCount] = useState(0);
 
   const safeFigure = sanitizeArgosFigure(figure);
   const useEmblem = isEmblemArgosFigure(safeFigure);
   const shaderMode = getArgosFigureShaderMode(safeFigure);
+  const castTrigger = clickCastCount + pulseKey;
 
   const targetTiltRef = useRef({ x: 0, y: 0 });
   const currentTiltRef = useRef({ x: 0, y: 0 });
@@ -553,6 +555,13 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
     triggerRipple(pt.x, -pt.y);
   };
 
+  const handleClick = (e: React.MouseEvent<HTMLElement>) => {
+    if (interactive && useEmblem) {
+      setClickCastCount((c) => c + 1);
+    }
+    onClick?.(e);
+  };
+
   const Tag: React.ElementType = interactive ? 'button' : 'div';
   const styleVars = {
     '--orb-size': `${size}px`,
@@ -581,7 +590,7 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
       data-shader-mode={shaderMode}
       data-state={state}
       style={styleVars}
-      onClick={onClick}
+      onClick={interactive ? handleClick : onClick}
       onPointerMove={handlePointerMove}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
@@ -590,7 +599,7 @@ export const ArgosOrb: React.FC<ArgosOrbProps> = ({
       aria-label={ariaLabel ?? title ?? (interactive ? t('argosOrbAriaLabel', { state }) : undefined)}
     >
       {useEmblem ? (
-        <ArgosEmblemOrb state={state} size={size} />
+        <ArgosEmblemOrb state={state} size={size} castTrigger={castTrigger} />
       ) : (
         <>
           <span className="zed-orb__backdrop" aria-hidden="true" />

@@ -179,4 +179,35 @@ describe('reactEnvelope — Structured ReAct Observation Formatting', () => {
     expect(env.text).not.toContain('C:\\Users\\PC\\repo\\src\\');
     expect(env.text).not.toContain('/Users/dev/project/src/auth/');
   });
+
+  it('S2: preserves multi-point assistant recommendations in inspect_thread recentTurns within <=450 tokens', () => {
+    const env = formatReactObservation({
+      actionIdx: 0,
+      type: 'inspect_thread',
+      ok: true,
+      summaryEs: 'El hilo "Argos Flow" está en estado idle.',
+      data: {
+        threadId: 'thr-argos-flow',
+        title: 'Argos Flow',
+        status: 'idle',
+        provider: 'claude',
+        recentTurns: [
+          { role: 'user', text: 'Turno 1: revisa el pipeline' },
+          { role: 'assistant', text: 'Turno 1 respuesta: vi dos puntos.' },
+          { role: 'user', text: '¿Qué recomendás exactamente?' },
+          {
+            role: 'assistant',
+            text:
+              'Recomiendo tres pasos concretos: 1) Hidratar automáticamente los últimos turnos del hilo en foco. 2) Exigir pre-inspección antes de inyectar en un hilo existente. 3) Refrescar instrucciones de Realtime cuando cambia el hilo seleccionado.',
+          },
+        ],
+        ccrHash: 'cafe1234',
+      },
+    });
+
+    expect(env.estimatedTokens).toBeLessThanOrEqual(REACT_OBSERVATION_MAX_TOKENS);
+    expect(env.text).toContain('1) Hidratar automáticamente');
+    expect(env.text).toContain('3) Refrescar instrucciones de Realtime');
+    expect(env.text).toContain('<<ccr:cafe1234>>');
+  });
 });

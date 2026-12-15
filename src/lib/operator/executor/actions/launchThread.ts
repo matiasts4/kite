@@ -1,11 +1,24 @@
 import { invokeCommand, loadChatThread } from '../../../ipc';
 import type { SubagentSettings } from '../../../ipc/chat';
 import { ctxClient } from '../../context/ctxClient';
-import type { ActionReceipt, ConfiguredTierModel, TurnContext } from '../../contract';
+import {
+  DEFAULT_HYDRATE_MAX_TURNS,
+  DEFAULT_HYDRATE_MAX_TURN_CHARS,
+  inspectThreadRecentContext,
+  isDeicticThreadAlias,
+  resolveActiveScreenThreadId,
+} from '../../context/threadContextHydrator';
+import type {
+  ActionReceipt,
+  ConfiguredTierModel,
+  ThreadRecentContextSnapshot,
+  TurnContext,
+} from '../../contract';
 import { trackDelegatedThread } from '../../delegatedThreadWatcher';
 import { voiceSessionStore } from '../../voice/voiceSessionStore';
 import { createDispatchRequestId } from './dispatchId';
 import { formatDelegatedTask } from './oddBrief';
+import { resolveTargetWorkspace } from './resolveWorkspace';
 
 export interface LaunchThreadActionPayload {
   type: 'launch_thread';
@@ -15,6 +28,8 @@ export interface LaunchThreadActionPayload {
   effort?: string;
   tier?: 'orchestrator' | 'worker';
   handoffKey?: string;
+  workspaceId?: string;
+  workspaceQuery?: string;
   title?: string;
   body?: string;
   oddMode?: boolean;
@@ -61,11 +76,43 @@ export async function executeLaunchThreadAction(
   actionIdx: number,
   context?: TurnContext
 ): Promise<ActionReceipt> {
-  let targetThreadId = action.threadId;
+  let targetThreadId = action.threadId?.trim() || undefined;
   let provider = normalizeProvider(action.provider);
   let model = action.model?.trim() || undefined;
   let effort = action.effort?.trim() || undefined;
   let createdNewThread = false;
+
+  if (targetThreadId && isDeicticThreadAlias(targetThreadId)) {
+    const resolvedActive =
+      resolveActiveScreenThreadId(context?.boundThreadId, context?.stage)?.threadId ||
+      context?.activeThreads?.[0]?.id;
+    if (!resolvedActive) {
+      const msg = 'No hay ningún hilo activo abierto en este momento para enviarle la instrucción.';
+      return {
+        actionIdx,
+        type: 'launch_thread',
+        ok: false,
+        summaryEs: msg,
+        spokenSummaryEs: 'No veo ningún hilo activo abierto ahora mismo; decime a cuál querés que le escriba.',
+        error: 'no_active_thread',
+      };
+    }
+    targetThreadId = resolvedActive;
+  }
+
+  const targetWs = await resolveTargetWorkspace(action, context);
+  if (!targetWs.ok) {
+    return {
+      actionIdx,
+      type: 'launch_thread',
+      ok: false,
+      summaryEs: targetWs.summaryEs,
+      spokenSummaryEs: targetWs.summaryEs,
+      error: targetWs.error,
+      data: { availableWorkspaces: targetWs.availableWorkspaces },
+    };
+  }
+  const targetWorkspaceId = targetWs.workspaceId;
 
   // Infer provider from body if not explicitly set
   if (!provider && action.body) {
@@ -79,13 +126,15 @@ export async function executeLaunchThreadAction(
 
   // If no threadId was given, create a general chat thread (resolving configured orchestrator tier cleanly)
   if (!targetThreadId) {
-    let resolvedOrchestrator: ConfiguredTierModel | null | undefined = context?.configuredOrchestrator;
+    let resolvedOrchestrator: ConfiguredTierModel | null | undefined = targetWs.isCrossProject
+      ? undefined
+      : context?.configuredOrchestrator;
     const hasTauriBridge =
       typeof window !== 'undefined' && Boolean((window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
     if (resolvedOrchestrator === undefined && (!provider || !model) && hasTauriBridge) {
       try {
         const snap = await invokeCommand<{ settings?: SubagentSettings }>('get_subagent_settings', {
-          workspaceId: context?.workspaceId ?? null,
+          workspaceId: targetWorkspaceId ?? null,
         });
         resolvedOrchestrator = snap?.settings?.defaultOrchestrator ?? null;
       } catch (err) {
@@ -108,7 +157,7 @@ export async function executeLaunchThreadAction(
 
     try {
       const createPayload: Record<string, unknown> = {
-        workspaceId: context?.workspaceId,
+        workspaceId: targetWorkspaceId,
       };
       if (provider) {
         createPayload.provider = provider;
@@ -160,37 +209,85 @@ export async function executeLaunchThreadAction(
     }
   }
 
-  // If sending to an already-existing thread, snapshot its latest assistant item ID before dispatch
+  // If sending to an already-existing thread, ensure its recent turns and prior state are inspected
+  // (reusing pre-hydrated context when available) and capture its latest assistant item ID before dispatch
   // so the voice return watcher only summarizes the newly produced reply.
   let baselineAssistantItemId: string | null = null;
+  let preInspectionSnap: ThreadRecentContextSnapshot | null = null;
   if (!createdNewThread && action.body && targetThreadId) {
-    try {
-      const existingDoc = await loadChatThread(targetThreadId);
-      const items = Array.isArray(existingDoc?.items) ? existingDoc.items : [];
-      for (let i = items.length - 1; i >= 0; i -= 1) {
-        const it = items[i] as { id?: string; kind?: string; text?: string };
-        if (it?.kind === 'assistant' && typeof it.text === 'string' && it.text.trim()) {
-          baselineAssistantItemId = typeof it.id === 'string' ? it.id : null;
-          break;
-        }
+    preInspectionSnap =
+      context?.inspectedThreads?.[targetThreadId] ??
+      (context?.activeThreadContext?.threadId === targetThreadId
+        ? context.activeThreadContext
+        : null);
+
+    if (!preInspectionSnap) {
+      try {
+        preInspectionSnap = await inspectThreadRecentContext(targetThreadId, {
+          source: 'pre_injection',
+          maxTurns: DEFAULT_HYDRATE_MAX_TURNS,
+          maxTurnChars: DEFAULT_HYDRATE_MAX_TURN_CHARS,
+          includeTools: true,
+          includeSubagents: true,
+        });
+      } catch {
+        preInspectionSnap = null;
       }
-    } catch {
-      // Non-fatal: fallback timestamp comparison still guards against stale replies.
+    }
+
+    if (preInspectionSnap?.lastAssistantItemId) {
+      baselineAssistantItemId = preInspectionSnap.lastAssistantItemId;
+    } else if (!preInspectionSnap) {
+      try {
+        const existingDoc = await loadChatThread(targetThreadId);
+        const items = Array.isArray(existingDoc?.items) ? existingDoc.items : [];
+        for (let i = items.length - 1; i >= 0; i -= 1) {
+          const it = items[i] as { id?: string; kind?: string; text?: string };
+          if (it?.kind === 'assistant' && typeof it.text === 'string' && it.text.trim()) {
+            baselineAssistantItemId = typeof it.id === 'string' ? it.id : null;
+            break;
+          }
+        }
+      } catch {
+        // Non-fatal: fallback timestamp comparison still guards against stale replies.
+      }
     }
   }
 
   // If there is a body to send, send it via dispatch_send (with optional ODD-first framing + project handoff)
   const resolvedHandoffKey =
-    context?.workspaceId
+    targetWorkspaceId
       ? action.handoffKey?.trim() || `handoff:thread:${targetThreadId}`
       : action.handoffKey?.trim() || undefined;
 
-  if (resolvedHandoffKey && context?.workspaceId) {
-    const handoffPayload = action.body?.trim() || cleanTitle || `Thread ${targetThreadId}`;
+  const lastAssistantTurnText = preInspectionSnap
+    ? [...preInspectionSnap.recentTurns]
+        .reverse()
+        .find((t) => t.role === 'assistant')?.text
+    : undefined;
+
+  if (resolvedHandoffKey && targetWorkspaceId) {
+    const basePayload = action.body?.trim() || cleanTitle || `Thread ${targetThreadId}`;
+    let handoffPayload = basePayload;
+    if (!createdNewThread && preInspectionSnap) {
+      const priorParts: string[] = [
+        `Hilo previo: ${preInspectionSnap.title} (${preInspectionSnap.status})`,
+      ];
+      if (preInspectionSnap.pendingApprovalSummary) {
+        priorParts.push(`Aprobación pendiente: ${preInspectionSnap.pendingApprovalSummary}`);
+      }
+      if (preInspectionSnap.pendingUserInputSummary) {
+        priorParts.push(`Pregunta pendiente: ${preInspectionSnap.pendingUserInputSummary}`);
+      }
+      if (lastAssistantTurnText) {
+        priorParts.push(`Última respuesta previa: ${lastAssistantTurnText.slice(0, 600)}`);
+      }
+      handoffPayload = `${basePayload}\n\n[Continuidad inspeccionada]\n${priorParts.join('\n')}`;
+    }
     try {
       await ctxClient.sharePut(resolvedHandoffKey, handoffPayload, {
         scope: 'project',
-        scopeId: context.workspaceId,
+        scopeId: targetWorkspaceId,
         agent: 'Argos',
       });
     } catch (err) {
@@ -239,7 +336,8 @@ export async function executeLaunchThreadAction(
   const inActiveThreadVoiceCall =
     ((vs.phase === 'active' || vs.phase === 'starting') && vs.activeSurface === 'thread') ||
     Boolean(context?.voiceSessionActive && context?.mode === 'thread');
-  const shouldFocusThread = action.focusThread === true || !inActiveThreadVoiceCall;
+  const shouldFocusThread =
+    action.focusThread === true || (!inActiveThreadVoiceCall && !targetWs.isCrossProject);
 
   // S5 / T8: Couple Voice-launched threads back to the originating voice session so Voice Mode
   // automatically reads and summarizes their findings when they settle (never detaching).
@@ -259,7 +357,7 @@ export async function executeLaunchThreadAction(
       provider,
       oddMode: Boolean(action.oddMode),
       task: action.body,
-      workspaceId: context?.workspaceId,
+      workspaceId: targetWorkspaceId,
       baselineAssistantItemId,
     });
   }
@@ -302,6 +400,8 @@ export async function executeLaunchThreadAction(
     spokenSummaryEs,
     data: {
       threadId: targetThreadId,
+      ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+      ...(targetWs.workspaceName ? { workspaceName: targetWs.workspaceName } : {}),
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
@@ -309,6 +409,21 @@ export async function executeLaunchThreadAction(
       ...(resolvedHandoffKey ? { handoffKey: resolvedHandoffKey } : {}),
       ...(cleanTitle ? { title: cleanTitle } : {}),
       ...(action.oddMode ? { oddMode: true } : {}),
+      ...(!createdNewThread && preInspectionSnap
+        ? {
+            preInspected: true,
+            preInspection: {
+              threadId: preInspectionSnap.threadId,
+              title: preInspectionSnap.title,
+              status: preInspectionSnap.status,
+              needsYou: preInspectionSnap.needsYou,
+              recentTurnsCount: preInspectionSnap.recentTurns.length,
+              ...(lastAssistantTurnText
+                ? { lastAssistantPreview: lastAssistantTurnText.slice(0, 240) }
+                : {}),
+            },
+          }
+        : {}),
       focused: shouldFocusThread,
     },
   };

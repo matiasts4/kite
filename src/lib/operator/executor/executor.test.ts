@@ -1488,4 +1488,91 @@ describe('T9/S4.2 — Parallel DAG action wave execution', () => {
       })
     );
   });
+
+  it('S3: launch_thread resolves deictic "active" alias to focused stage thread and records preInspection continuity', async () => {
+    vi.mocked(invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'dispatch_send') return { status: 'submitted' };
+      return {};
+    });
+
+    const sharePutSpy = vi.spyOn(ctxClient, 'sharePut').mockResolvedValue(true);
+    try {
+      const res = await executePlan(
+        {
+          strategy: 'llm',
+          actions: [
+            {
+              type: 'launch_thread',
+              threadId: 'active',
+              body: 'Aplica la recomendación 2',
+            },
+          ],
+        },
+        {
+          workspaceId: 'ws-kite',
+          stage: {
+            workMode: 'chat',
+            threadSurface: 'thread',
+            activeOverlay: 'none',
+            selectedThreadId: 'thr-focused-77',
+            selectedThreadTitle: 'Contexto Argos',
+            selectedAgentId: null,
+            openThreadIds: ['thr-focused-77'],
+            focusedThreadId: 'thr-focused-77',
+            splitPaneCount: 1,
+            rightDockVisible: false,
+            rightDockScopeKey: null,
+            rightDockTabs: [],
+            rightDockActiveTab: null,
+            updatedAt: Date.now(),
+          },
+          inspectedThreads: {
+            'thr-focused-77': {
+              threadId: 'thr-focused-77',
+              title: 'Contexto Argos',
+              status: 'idle',
+              needsYou: false,
+              lastAssistantItemId: 'a-77',
+              recentTurns: [
+                { role: 'user', text: '¿Qué recomiendas?' },
+                { role: 'assistant', text: 'Recomendación 2: validar TTL en caché.' },
+              ],
+              source: 'stage',
+              inspectedAt: Date.now(),
+            },
+          },
+        }
+      );
+
+      expect(res.overallSuccess).toBe(true);
+      expect(invokeCommand).toHaveBeenCalledWith(
+        'dispatch_send',
+        expect.objectContaining({
+          address: 'thread:thr-focused-77',
+        })
+      );
+      const data = res.receipts[0].data as any;
+      expect(data.threadId).toBe('thr-focused-77');
+      expect(data.preInspected).toBe(true);
+      expect(data.preInspection?.title).toBe('Contexto Argos');
+      expect(sharePutSpy).toHaveBeenCalledWith(
+        'handoff:thread:thr-focused-77',
+        expect.stringContaining('Recomendación 2: validar TTL en caché.'),
+        expect.objectContaining({ scope: 'project', scopeId: 'ws-kite' })
+      );
+
+      // Deictic alias with no active thread fails cleanly without dispatching to literal thread:active
+      const missingRes = await executePlan(
+        {
+          strategy: 'llm',
+          actions: [{ type: 'launch_thread', threadId: 'active', body: 'Hola' }],
+        },
+        { workspaceId: 'ws-kite' }
+      );
+      expect(missingRes.overallSuccess).toBe(false);
+      expect(missingRes.receipts[0].error).toBe('no_active_thread');
+    } finally {
+      sharePutSpy.mockRestore();
+    }
+  });
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   OperatorConfig,
   OperatorProviderId,
@@ -8,6 +8,10 @@ import {
   isVerifiedChatEndpoint,
   listZedChatConnections,
 } from '../../../../lib/operator/operatorProviders';
+import {
+  getArgosInferenceProviders,
+  useProviderRegistry,
+} from '../../../../lib/providers/providerRegistry';
 import type { ConnectionSummary } from '../../../../lib/ipc';
 import { ModelSearchField } from './ModelSearchField';
 import { BrandLogo } from '../../../ui/BrandLogo';
@@ -44,20 +48,6 @@ export interface ArgosProvidersSectionProps {
 
 export type ZedProvidersSectionProps = ArgosProvidersSectionProps;
 
-interface ProviderMeta {
-  id: OperatorProviderId;
-  name: string;
-}
-
-const PROVIDERS: ProviderMeta[] = [
-  { id: 'opencode', name: 'OpenCode Go' },
-  { id: 'vercel', name: 'Vercel AI' },
-  { id: 'cloudflare', name: 'Cloudflare AI' },
-  { id: 'antigravity', name: 'Antigravity' },
-  { id: 'grok', name: 'Grok' },
-  { id: 'local', name: 'Local (0ms)' },
-];
-
 export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
   config,
   onFieldChange,
@@ -85,6 +75,15 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
   onSyncAntigravityModels,
 }) => {
   const { t } = useMessages(settingsVoiceArgosMessages);
+  const { descriptors } = useProviderRegistry();
+  const argosProviders = useMemo(
+    () =>
+      getArgosInferenceProviders().map((desc) => ({
+        id: desc.id as OperatorProviderId,
+        name: desc.id === 'opencode' ? 'OpenCode Go' : desc.displayName,
+      })),
+    [descriptors],
+  );
   const [verifiedChatConnections, setVerifiedChatConnections] = useState<ConnectionSummary[]>([]);
 
   useEffect(() => {
@@ -668,7 +667,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
           label={t('providersNavLabel')}
           selectedId={config.activeProvider}
           onSelect={(id) => onFieldChange('activeProvider', id as OperatorProviderId)}
-          items={PROVIDERS.map((provider) => ({
+          items={argosProviders.map((provider) => ({
             id: provider.id,
             label: provider.name,
             icon: <BrandLogo engine={provider.id} size={18} />,

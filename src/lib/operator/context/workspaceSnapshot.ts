@@ -8,11 +8,11 @@ import {
   isTauriEnvironment,
   listChatSummaries,
   listLiveChatRuns,
-  loadChatThread,
 } from '../../ipc';
 import type { AgentVoiceContextResponse } from '../../ipc/voiceContext';
 import { getActiveAgentTerminals } from '../../terminalRegistry';
 import { cleanAgentTitle } from '../../agentNames';
+import { isSpecialistBoundAgent, loadArgosMindContext } from '../argosIdentity';
 import type { AgentProfile } from '../../../types';
 import type { LiveChatRun } from '../../../components/views/chat/types';
 import {
@@ -21,16 +21,28 @@ import {
   sortThreadsRunningFirst,
   unwrapChatSummaries,
 } from './liveWorkRadar';
+import {
+  DEFAULT_HYDRATE_MAX_TURNS,
+  DEFAULT_HYDRATE_MAX_TURN_CHARS,
+  inspectThreadRecentContext,
+  resolveActiveScreenThreadId,
+} from './threadContextHydrator';
 
 type ChatThreadSummary = Awaited<ReturnType<typeof listChatSummaries>>[number];
 import type {
   ConfiguredTierModel,
+  RegisteredWorkspaceSummary,
   TurnContext,
   TurnContextAgentVoiceSummary,
   WorkspaceAutonomousAgentSnapshot,
   WorkspaceSubagentSnapshot,
   WorkspaceThreadSnapshot,
 } from '../contract';
+import {
+  readCachedWorkspaceCandidates,
+  toRegisteredWorkspaceSummary,
+  type WorkspaceCandidate,
+} from '../executor/actions/resolveWorkspace';
 import type { SubagentSettings } from '../../ipc/chat';
 import { voiceSessionStore } from '../voice/voiceSessionStore';
 import { ctxClient } from './ctxClient';
@@ -42,6 +54,7 @@ export interface WorkspaceSnapshot {
   workspaceId?: string;
   workspaceName?: string;
   workspacePath?: string;
+  registeredWorkspaces?: RegisteredWorkspaceSummary[];
   gitBranch?: string;
   configuredOrchestrator?: ConfiguredTierModel | null;
   configuredWorker?: ConfiguredTierModel | null;
@@ -58,6 +71,7 @@ const MAX_TERMINALS = 8;
 const MAX_THREADS = 8;
 const MAX_SUBAGENTS = 6;
 const MAX_AGENTS = 8;
+const MAX_REGISTERED_WORKSPACES = 20;
 const VOICE_CONTEXT_FETCH_TIMEOUT_MS = 650;
 const MAX_BOUND_RECENT_MESSAGES = 6;
 const MAX_BOUND_MESSAGE_CHARS = 320;
@@ -91,6 +105,21 @@ function ensureInvalidationListeners(): void {
 
 export function resetWorkspaceSnapshotCacheForTests(): void {
   cachedEntry = null;
+}
+
+/**
+ * Synchronously returns the event-consistent cached workspace snapshot (if warm)
+ * without triggering any Tauri IPC reads. Used by the pre-context L0 fast router.
+ */
+export function getCachedWorkspaceSnapshot(
+  explicitWorkspaceId?: string | null
+): WorkspaceSnapshot | null {
+  ensureInvalidationListeners();
+  if (!cachedEntry) return null;
+  const resolved = resolveAuthoritativeWorkspace(explicitWorkspaceId);
+  const cacheKey = resolved.workspaceId || '__unscoped__';
+  if (cachedEntry.key !== cacheKey) return null;
+  return cachedEntry.snapshot;
 }
 
 export function resolveAuthoritativeWorkspace(explicitWorkspaceId?: string | null): {
@@ -225,7 +254,7 @@ export async function fetchWorkspaceSnapshot(
   }));
 
   // 2. Fetch live runs, threads, agent profiles, subagent tiers, and compact project pulse in parallel
-  const [liveRunsRes, chatsRes, profilesRes, subagentSettingsRes, projectPulseRes] = await Promise.all([
+  const [liveRunsRes, chatsRes, profilesRes, subagentSettingsRes, projectPulseRes, bootstrapRes] = await Promise.all([
     isTauriEnvironment() && typeof listLiveChatRuns === 'function'
       ? listLiveChatRuns().catch(() => [] as LiveChatRun[])
       : Promise.resolve([] as LiveChatRun[]),
@@ -242,6 +271,9 @@ export async function fetchWorkspaceSnapshot(
         })
       : Promise.resolve(null),
     ctxClient.getProjectPulse(resolved.workspaceId, 200),
+    isTauriEnvironment() && typeof invokeCommand === 'function'
+      ? invokeCommand<unknown>('bootstrap').catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const rawSettings = subagentSettingsRes?.settings;
@@ -415,10 +447,49 @@ export async function fetchWorkspaceSnapshot(
     resolved.workspaceName ||
     (scopedTerminals.length > 0 ? scopedTerminals[0].workspaceName ?? undefined : undefined);
 
+  const rawBootstrapWorkspaces = Array.isArray(bootstrapRes)
+    ? bootstrapRes
+    : Array.isArray((bootstrapRes as { workspaces?: unknown[] } | null)?.workspaces)
+      ? (bootstrapRes as { workspaces: unknown[] }).workspaces
+      : [];
+  const mergedWorkspaces = new Map<string, WorkspaceCandidate>();
+  for (const raw of rawBootstrapWorkspaces) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id) continue;
+    const name =
+      (typeof obj.name === 'string' && obj.name.trim()) ||
+      (typeof obj.displayName === 'string' && obj.displayName.trim()) ||
+      (typeof obj.title === 'string' && obj.title.trim()) ||
+      id;
+    const path =
+      (typeof obj.path === 'string' && obj.path.trim()) ||
+      (typeof obj.rootPath === 'string' && obj.rootPath.trim()) ||
+      undefined;
+    mergedWorkspaces.set(id, { id, name, ...(path ? { path } : {}) });
+  }
+  for (const cachedWs of readCachedWorkspaceCandidates()) {
+    if (!mergedWorkspaces.has(cachedWs.id)) {
+      mergedWorkspaces.set(cachedWs.id, cachedWs);
+    }
+  }
+  if (resolved.workspaceId && !mergedWorkspaces.has(resolved.workspaceId)) {
+    mergedWorkspaces.set(resolved.workspaceId, {
+      id: resolved.workspaceId,
+      name: workspaceName || resolved.workspaceId,
+      ...(resolved.workspacePath ? { path: resolved.workspacePath } : {}),
+    });
+  }
+  const registeredWorkspaces = Array.from(mergedWorkspaces.values())
+    .slice(0, MAX_REGISTERED_WORKSPACES)
+    .map((ws) => toRegisteredWorkspaceSummary(ws, resolved.workspaceId));
+
   const snapshot: WorkspaceSnapshot = {
     workspaceId: resolved.workspaceId,
     workspaceName,
     workspacePath: resolved.workspacePath,
+    ...(registeredWorkspaces.length > 0 ? { registeredWorkspaces } : {}),
     gitBranch: resolved.gitBranch,
     ...(configuredOrchestrator !== undefined ? { configuredOrchestrator } : {}),
     ...(configuredWorker !== undefined ? { configuredWorker } : {}),
@@ -432,12 +503,6 @@ export async function fetchWorkspaceSnapshot(
 
   cachedEntry = { key: cacheKey, snapshot };
   return snapshot;
-}
-
-function isEphemeralVoiceThreadId(threadId?: string | null): boolean {
-  const clean = (threadId || '').trim().toLowerCase();
-  if (!clean || clean === 'new') return true;
-  return clean.startsWith('voice-') || clean.startsWith('companion-');
 }
 
 function truncateCleanText(value: unknown, maxChars: number): string {
@@ -536,38 +601,6 @@ function boundAgentVoiceContext(raw: AgentVoiceContextResponse): TurnContextAgen
   };
 }
 
-function extractRecentMessagesFromThread(
-  thread: unknown
-): Array<{ role: 'user' | 'assistant'; content: string }> {
-  const items = Array.isArray((thread as { items?: unknown[] } | null)?.items)
-    ? ((thread as { items: unknown[] }).items as Array<{
-        kind?: string;
-        role?: string;
-        text?: string;
-        content?: string;
-        internalDispatch?: boolean;
-      }>)
-    : [];
-  const extracted: Array<{ role: 'user' | 'assistant'; content: string }> = [];
-  for (const item of items) {
-    if (!item || item.internalDispatch) continue;
-    const role =
-      item.kind === 'user' || item.role === 'user'
-        ? 'user'
-        : item.kind === 'assistant' || item.role === 'assistant'
-          ? 'assistant'
-          : null;
-    if (!role) continue;
-    const content = truncateCleanText(
-      typeof item.text === 'string' ? item.text : item.content,
-      MAX_BOUND_MESSAGE_CHARS
-    );
-    if (!content) continue;
-    extracted.push({ role, content });
-  }
-  return extracted.slice(-MAX_BOUND_RECENT_MESSAGES);
-}
-
 /**
  * Builds a complete `TurnContext` enriched with strictly workspace-scoped terminals,
  * threads, subagents, autonomous agents, and live voice session binding.
@@ -592,23 +625,36 @@ export async function buildEnrichedTurnContext(
   const resolvedWsId =
     workspaceId?.trim() || resolveAuthoritativeWorkspace(workspaceId).workspaceId;
 
-  const [snapshot, rawAgentVoiceCtx, rawLoadedThread] = await Promise.all([
+  const isSpecialist = isSpecialistBoundAgent(boundAgentId);
+  const liveStage = getLiveStageSnapshot();
+  const activeScreenThread = !isSpecialist
+    ? resolveActiveScreenThreadId(boundThreadId, liveStage)
+    : null;
+
+  const [snapshot, rawAgentVoiceCtx, activeThreadContext] = await Promise.all([
     fetchWorkspaceSnapshot(workspaceId),
-    boundAgentId && typeof getAgentVoiceContext === 'function'
+    isSpecialist && typeof getAgentVoiceContext === 'function'
       ? withTimeout(
           getAgentVoiceContext({
-            agentId: boundAgentId,
+            agentId: boundAgentId!,
             threadId: boundThreadId ?? null,
             workspaceId: resolvedWsId ?? null,
           }).catch(() => null),
           VOICE_CONTEXT_FETCH_TIMEOUT_MS
         )
       : Promise.resolve(null),
-    !boundAgentId &&
-    boundThreadId &&
-    !isEphemeralVoiceThreadId(boundThreadId) &&
-    typeof loadChatThread === 'function'
-      ? withTimeout(loadChatThread(boundThreadId).catch(() => null), VOICE_CONTEXT_FETCH_TIMEOUT_MS)
+    activeScreenThread
+      ? inspectThreadRecentContext(activeScreenThread.threadId, {
+          source: activeScreenThread.source,
+          maxTurns: DEFAULT_HYDRATE_MAX_TURNS,
+          maxTurnChars: DEFAULT_HYDRATE_MAX_TURN_CHARS,
+          includeTools: true,
+          includeSubagents: true,
+          timeoutMs: VOICE_CONTEXT_FETCH_TIMEOUT_MS,
+        }).catch(() => null)
+      : Promise.resolve(null),
+    !isSpecialist && typeof loadArgosMindContext === 'function'
+      ? withTimeout(loadArgosMindContext().catch(() => null), VOICE_CONTEXT_FETCH_TIMEOUT_MS)
       : Promise.resolve(null),
   ]);
 
@@ -624,8 +670,14 @@ export async function buildEnrichedTurnContext(
       role: m.role,
       content: m.text,
     }));
-  } else if (rawLoadedThread) {
-    boundThreadRecentMessages = extractRecentMessagesFromThread(rawLoadedThread);
+  } else if (activeThreadContext && activeThreadContext.recentTurns.length > 0) {
+    boundThreadRecentMessages = activeThreadContext.recentTurns
+      .slice(-MAX_BOUND_RECENT_MESSAGES)
+      .map((t) => ({
+        role: t.role,
+        content: truncateCleanText(t.text, MAX_BOUND_MESSAGE_CHARS),
+      }))
+      .filter((m) => m.content.length > 0);
   }
 
   if (boundThreadId && boundThreadRecentMessages.length > 0) {
@@ -633,12 +685,18 @@ export async function buildEnrichedTurnContext(
   }
 
   const resolvedAgentName = boundAgentName || agentVoiceContext?.agentName || undefined;
+  const inspectedThreads = activeThreadContext
+    ? { [activeThreadContext.threadId]: activeThreadContext }
+    : undefined;
 
   return {
     mode: resolvedMode,
     workspaceId: snapshot.workspaceId,
     workspaceName: snapshot.workspaceName,
     workspacePath: snapshot.workspacePath,
+    ...(snapshot.registeredWorkspaces && snapshot.registeredWorkspaces.length > 0
+      ? { registeredWorkspaces: snapshot.registeredWorkspaces }
+      : {}),
     gitBranch: snapshot.gitBranch,
     ...(snapshot.configuredOrchestrator !== undefined
       ? { configuredOrchestrator: snapshot.configuredOrchestrator }
@@ -652,9 +710,17 @@ export async function buildEnrichedTurnContext(
     ...(resolvedAgentName ? { boundAgentName: resolvedAgentName } : {}),
     ...(agentVoiceContext ? { agentVoiceContext } : {}),
     ...(boundThreadRecentMessages.length > 0 ? { boundThreadRecentMessages } : {}),
+    ...(activeThreadContext ? { activeThreadContext } : {}),
+    ...(inspectedThreads ? { inspectedThreads } : {}),
     voiceSessionActive: isVoiceSessionActive,
-    stage: getLiveStageSnapshot(),
-    directorAuthorized: !boundAgentId && !agentVoiceContext,
+    stage: liveStage,
+    directorAuthorized:
+      !isVoiceSessionActive ||
+      (!isSpecialist &&
+        !(
+          agentVoiceContext &&
+          isSpecialistBoundAgent(agentVoiceContext.agentId ?? boundAgentId)
+        )),
     activeTerminals: snapshot.activeTerminals,
     activeThreads: snapshot.activeThreads,
     activeSubagents: snapshot.activeSubagents,

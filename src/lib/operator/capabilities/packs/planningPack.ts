@@ -104,8 +104,8 @@ export const planningPack: CapabilityPackSpec = {
     },
     peek_files: {
       name: 'peek_files',
-      summary: 'Leer firmas, mapa o líneas de archivos del proyecto.',
-      paramsHint: '{ path?, paths?, mode?: signatures|map|lines|full, startLine?, endLine? }',
+      summary: 'Leer firmas, mapa o líneas de archivos del proyecto (o de otro workspace registrado).',
+      paramsHint: '{ path?, paths?, mode?: signatures|map|lines|full, startLine?, endLine?, workspaceId?, workspaceQuery? }',
       directorOnly: false,
       schema: PeekFilesActionSchema.omit({ type: true }),
       execute: async (params, { actionIdx, context }) =>
@@ -117,8 +117,8 @@ export const planningPack: CapabilityPackSpec = {
     },
     peek_search: {
       name: 'peek_search',
-      summary: 'Buscar texto o símbolos en el código fuente.',
-      paramsHint: '{ query: string, path?, kind?: text|symbol, limit? }',
+      summary: 'Buscar texto o símbolos en el código fuente (del proyecto activo o de otro workspace registrado).',
+      paramsHint: '{ query: string, path?, kind?: text|symbol, limit?, workspaceId?, workspaceQuery? }',
       directorOnly: false,
       schema: PeekSearchActionSchema.omit({ type: true }),
       execute: async (params, { actionIdx, context }) =>

@@ -23,6 +23,9 @@ import {
 } from '../../context/liveWorkRadar';
 import { searchWorkspaceThreads } from '../../context/threadSearch';
 import {
+  DEFAULT_HYDRATE_MAX_TURN_CHARS,
+} from '../../context/threadContextHydrator';
+import {
   findSubagentFindingInWorkingContext,
   getSessionWorkingContext,
 } from '../../context/workingContext';
@@ -62,6 +65,7 @@ import { executeLaunchThreadAction } from './launchThread';
 import { executeManageRoutinesAction } from './manageRoutines';
 import { executeManageTasksAction } from './manageTasks';
 import { executeOpenTerminalsAction } from './openTerminals';
+import { resolveTargetWorkspace } from './resolveWorkspace';
 import { executeSpawnSubagentAction } from './spawnSubagent';
 
 export const PEEK_TIMEOUT_MS = 450;
@@ -122,7 +126,19 @@ export async function executePeekChangesAction(
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
-  const workspaceId = action.workspaceId || context?.workspaceId;
+  const targetWs = await resolveTargetWorkspace(action, context);
+  if (!targetWs.ok) {
+    return {
+      actionIdx,
+      type: 'peek_changes',
+      ok: false,
+      summaryEs: targetWs.summaryEs,
+      spokenSummaryEs: targetWs.summaryEs,
+      error: targetWs.error,
+      data: { availableWorkspaces: targetWs.availableWorkspaces },
+    };
+  }
+  const workspaceId = targetWs.workspaceId;
 
   if (!workspaceId || !hasTauriRuntime()) {
     const branchLabel = context?.gitBranch ? ` en la rama ${context.gitBranch}` : '';
@@ -555,11 +571,23 @@ export async function executeSearchThreadsAction(
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
+  const targetWs = await resolveTargetWorkspace(action, context);
+  if (!targetWs.ok) {
+    return {
+      actionIdx,
+      type: 'search_threads',
+      ok: false,
+      summaryEs: targetWs.summaryEs,
+      spokenSummaryEs: targetWs.summaryEs,
+      error: targetWs.error,
+      data: { availableWorkspaces: targetWs.availableWorkspaces },
+    };
+  }
   const result = await searchWorkspaceThreads({
     query: action.query,
     status: action.status ?? 'all',
     provider: action.provider,
-    workspaceId: context?.workspaceId,
+    workspaceId: targetWs.workspaceId,
     allWorkspaces: Boolean(action.allWorkspaces),
     includePreview: action.includePreview !== false,
     limit: action.limit ?? 6,
@@ -587,13 +615,25 @@ export async function executeInspectThreadAction(
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
+  const targetWs = await resolveTargetWorkspace(action, context);
+  if (!targetWs.ok) {
+    return {
+      actionIdx,
+      type: 'inspect_thread',
+      ok: false,
+      summaryEs: targetWs.summaryEs,
+      spokenSummaryEs: targetWs.summaryEs,
+      error: targetWs.error,
+      data: { availableWorkspaces: targetWs.availableWorkspaces },
+    };
+  }
   let targetThreadId = action.threadId?.trim() || '';
   const query = action.query?.trim() || '';
 
   if (!targetThreadId && query) {
     const searchRes = await searchWorkspaceThreads({
       query,
-      workspaceId: context?.workspaceId,
+      workspaceId: targetWs.workspaceId,
       allWorkspaces: Boolean(action.allWorkspaces),
       includePreview: true,
       limit: 5,
@@ -659,6 +699,7 @@ export async function executeInspectThreadAction(
       ipc.inspectChatThreadCompact({
         threadId: targetThreadId,
         maxTurns,
+        maxTurnChars: DEFAULT_HYDRATE_MAX_TURN_CHARS,
         includeTools,
         includeSubagents,
       }),
@@ -831,6 +872,19 @@ export async function executePeekFilesAction(
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
+  const targetWs = await resolveTargetWorkspace(action, context);
+  if (!targetWs.ok) {
+    return {
+      actionIdx,
+      type: 'peek_files',
+      ok: false,
+      summaryEs: targetWs.summaryEs,
+      spokenSummaryEs: targetWs.summaryEs,
+      error: targetWs.error,
+      data: { availableWorkspaces: targetWs.availableWorkspaces },
+    };
+  }
+  const targetWorkspaceId = targetWs.workspaceId;
   const mode = action.mode || 'signatures';
   const rawPaths = [
     ...(action.paths ?? []),
@@ -866,7 +920,7 @@ export async function executePeekFilesAction(
         mode: 'full',
         startLine: action.startLine,
         endLine: action.endLine,
-        workspaceId: context?.workspaceId,
+        workspaceId: targetWorkspaceId,
       }),
       PEEK_TIMEOUT_MS,
       { path: primaryPath, mode: 'full', content: '', source: 'fallback' as const }
@@ -915,7 +969,7 @@ export async function executePeekFilesAction(
       paths: slices ? undefined : uniquePaths,
       slices,
       lineRanges: ranges.length > 0 ? ranges : undefined,
-      workspaceId: context?.workspaceId,
+      workspaceId: targetWorkspaceId,
     }),
     PEEK_TIMEOUT_MS,
     {
@@ -974,6 +1028,19 @@ export async function executePeekSearchAction(
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
+  const targetWs = await resolveTargetWorkspace(action, context);
+  if (!targetWs.ok) {
+    return {
+      actionIdx,
+      type: 'peek_search',
+      ok: false,
+      summaryEs: targetWs.summaryEs,
+      spokenSummaryEs: targetWs.summaryEs,
+      error: targetWs.error,
+      data: { availableWorkspaces: targetWs.availableWorkspaces },
+    };
+  }
+  const targetWorkspaceId = targetWs.workspaceId;
   const query = (action.query || '').trim();
   const kind = action.kind || 'text';
   const limit = Math.max(1, Math.min(30, action.limit ?? 10));
@@ -1005,7 +1072,7 @@ export async function executePeekSearchAction(
         ...(action.path ? { path: action.path } : {}),
         kind,
         limit,
-        ...(context?.workspaceId ? { workspaceId: context.workspaceId } : {}),
+        ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
       }),
       PEEK_TIMEOUT_MS,
       null
@@ -1050,7 +1117,7 @@ export async function executePeekSearchAction(
     if (matches.length === 0 && action.path) {
       const compact = await ctxClient.readCompact(action.path, {
         mode: 'full',
-        workspaceId: context?.workspaceId,
+        workspaceId: targetWorkspaceId,
       });
       if (compact.content) {
         const needle = query.toLowerCase();

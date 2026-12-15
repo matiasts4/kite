@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { ZedTab } from './ZedTab';
 import { ArgosTab } from './ArgosTab';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
@@ -31,7 +30,7 @@ vi.mock('../../../lib/operator/ttsNarrator', () => ({
   getAvailableVoices: vi.fn().mockResolvedValue([]),
 }));
 
-describe('ZedTab Component Refactoring', () => {
+describe('ArgosTab Component Refactoring', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -47,7 +46,7 @@ describe('ZedTab Component Refactoring', () => {
   });
 
   it('navigates assistant sections in the shared master-detail', () => {
-    render(<ZedTab />);
+    render(<ArgosTab />);
 
     expect(screen.getByText(/Operador y Asistente de IA/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Proveedor$/ })).toHaveAttribute('aria-current', 'page');
@@ -78,7 +77,7 @@ describe('ZedTab Component Refactoring', () => {
   it('keeps inputs reactive on every keystroke while debouncing storage and credential persistence', () => {
     vi.useFakeTimers();
     const setItemSpy = vi.spyOn(localStorage, 'setItem');
-    render(<ZedTab />);
+    render(<ArgosTab />);
     setItemSpy.mockClear();
 
     const accountInput = screen.getByPlaceholderText('Tu Account ID de Cloudflare') as HTMLInputElement;
@@ -100,7 +99,7 @@ describe('ZedTab Component Refactoring', () => {
 
   it('flushes pending debounced edits immediately on input blur', () => {
     vi.useFakeTimers();
-    render(<ZedTab />);
+    render(<ArgosTab />);
 
     const accountInput = screen.getByPlaceholderText('Tu Account ID de Cloudflare');
     fireEvent.change(accountInput, { target: { value: 'blur-id-99' } });
@@ -114,7 +113,7 @@ describe('ZedTab Component Refactoring', () => {
 
   it('flushes pending debounced edits on component unmount so tab or modal close never drops changes', () => {
     vi.useFakeTimers();
-    const { unmount } = render(<ZedTab />);
+    const { unmount } = render(<ArgosTab />);
 
     const tokenInput = screen.getByLabelText('Cloudflare API Token');
     fireEvent.change(tokenInput, { target: { value: 'cf-secret-token' } });
@@ -127,7 +126,7 @@ describe('ZedTab Component Refactoring', () => {
   });
 
   it('lets the user select among the 8 replacement non-spherical persona figures and preview live states without mounting WebGL canvases in the grid', () => {
-    const { container } = render(<ZedTab />);
+    const { container } = render(<ArgosTab />);
 
     fireEvent.click(screen.getByRole('button', { name: /^Persona$/ }));
 
@@ -168,7 +167,7 @@ describe('ZedTab Component Refactoring', () => {
   });
 
   it('defaults persona name to Argos, migrates legacy Zed/Seth defaults, and preserves custom names (S1.1)', () => {
-    expect(ArgosTab).toBe(ZedTab);
+    expect(ArgosTab).toBeDefined();
     expect(loadOperatorConfig().persona.name).toBe('Argos');
 
     localStorage.setItem(

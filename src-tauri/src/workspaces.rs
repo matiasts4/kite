@@ -9,6 +9,225 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 static TEST_CONFIG_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+fn normalize_workspace_cmp_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix(r"\\?\")
+        .unwrap_or(trimmed)
+        .replace('\\', "/");
+    let no_trail = stripped.trim_end_matches('/');
+    if cfg!(windows) {
+        no_trail.to_ascii_lowercase()
+    } else {
+        no_trail.to_string()
+    }
+}
+
+fn match_path_against_workspace_root(target: &str, root: &str) -> (bool, bool) {
+    let target_norm = normalize_workspace_cmp_path(target);
+    let root_norm = normalize_workspace_cmp_path(root);
+    if root_norm.is_empty() || target_norm.is_empty() {
+        return (false, false);
+    }
+    let check_pair = |t: &str, r: &str| -> (bool, bool) {
+        if t == r {
+            (true, true)
+        } else if r == "/" && t.starts_with('/') && t.len() > 1 {
+            (true, false)
+        } else if t.len() > r.len()
+            && t.starts_with(r)
+            && t.as_bytes().get(r.len()) == Some(&b'/')
+        {
+            (true, false)
+        } else {
+            (false, false)
+        }
+    };
+    let direct = check_pair(&target_norm, &root_norm);
+    if direct.0 {
+        return direct;
+    }
+    let canon_target = std::fs::canonicalize(target)
+        .ok()
+        .map(|p| normalize_workspace_cmp_path(&p.to_string_lossy()));
+    let canon_root = std::fs::canonicalize(root)
+        .ok()
+        .map(|p| normalize_workspace_cmp_path(&p.to_string_lossy()));
+    if let Some(ref ct) = canon_target {
+        let res = check_pair(ct, &root_norm);
+        if res.0 {
+            return res;
+        }
+        if let Some(ref cr) = canon_root {
+            let res = check_pair(ct, cr);
+            if res.0 {
+                return res;
+            }
+        }
+    }
+    if let Some(ref cr) = canon_root {
+        let res = check_pair(&target_norm, cr);
+        if res.0 {
+            return res;
+        }
+    }
+    (false, false)
+}
+
+/// Adopts non-archived unassigned threads (`workspaceId == null`) whose `workingDirectory`
+/// points to (or inside) `folder`, plus their unassigned child subagent threads.
+pub fn adopt_unassigned_threads_for_workspace(workspace_id: &str, folder: &Path) -> Vec<String> {
+    let root_str = folder.to_string_lossy().to_string();
+    let mut adopted_ids = std::collections::HashSet::new();
+    let mut mutated_threads: Vec<Value> = Vec::new();
+    let mut adopted_events: Vec<(String, Option<String>)> = Vec::new();
+
+    {
+        let Ok(mut list) = crate::persist::threads().lock() else {
+            return Vec::new();
+        };
+        // Pass 1: unassigned threads whose workingDirectory / worktreePath lies in `folder`.
+        for thread in list.iter_mut() {
+            if crate::chat::threads::archived_at_ms(thread).is_some() {
+                continue;
+            }
+            let has_ws = thread
+                .get("workspaceId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if has_ws {
+                continue;
+            }
+            let candidate_dir = thread
+                .get("workingDirectory")
+                .or_else(|| thread.get("worktreePath"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let Some(dir) = candidate_dir else {
+                continue;
+            };
+            let (matched, exact) = match_path_against_workspace_root(&dir, &root_str);
+            if !matched {
+                continue;
+            }
+            let is_worktree = thread
+                .get("worktreePath")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            thread["workspaceId"] = json!(workspace_id);
+            let next_wd = if exact && !is_worktree {
+                thread["workingDirectory"] = Value::Null;
+                None
+            } else {
+                thread
+                    .get("workingDirectory")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            crate::chat::threads::touch(thread);
+            if let Some(tid) = thread.get("id").and_then(Value::as_str) {
+                adopted_ids.insert(tid.to_string());
+                adopted_events.push((tid.to_string(), next_wd));
+            }
+            mutated_threads.push(thread.clone());
+        }
+
+        // Pass 2: unassigned child subagents whose parent was just adopted.
+        if !adopted_ids.is_empty() {
+            for thread in list.iter_mut() {
+                if crate::chat::threads::archived_at_ms(thread).is_some() {
+                    continue;
+                }
+                let has_ws = thread
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if has_ws {
+                    continue;
+                }
+                let parent_adopted = thread
+                    .get("parentThreadId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|pid| adopted_ids.contains(pid));
+                if !parent_adopted {
+                    continue;
+                }
+                thread["workspaceId"] = json!(workspace_id);
+                crate::chat::threads::touch(thread);
+                if let Some(tid) = thread.get("id").and_then(Value::as_str) {
+                    let next_wd = thread
+                        .get("workingDirectory")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    adopted_ids.insert(tid.to_string());
+                    adopted_events.push((tid.to_string(), next_wd));
+                }
+                mutated_threads.push(thread.clone());
+            }
+        }
+    }
+
+    if !mutated_threads.is_empty() {
+        for thread in &mutated_threads {
+            crate::chat::thread_index::index_thread(thread);
+        }
+        persist();
+        for (tid, next_wd) in &adopted_events {
+            let payload = json!({
+                "threadId": tid,
+                "workspaceId": workspace_id,
+                "workingDirectory": next_wd,
+            });
+            if let Some(app) = crate::get_app_handle() {
+                use tauri::Emitter;
+                let _ = app.emit("chat:thread-updated", payload.clone());
+            }
+            crate::core_daemon::broadcast_daemon_ui_event("chat:thread-updated", payload);
+        }
+    }
+
+    adopted_events.into_iter().map(|(tid, _)| tid).collect()
+}
+
+/// Registers an explicit user-confirmed local directory as a Kite workspace and adopts
+/// any unassigned threads already running in that folder.
+pub fn register_workspace_folder(folder: PathBuf) -> Value {
+    if !folder.is_dir() || crate::dispatch::cli_wire::is_plugin_config_directory(&folder) {
+        return Value::Null;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(1791770226543);
+    let name = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Workspace");
+    let created = remember_workspace(
+        Workspace {
+            id: Uuid::new_v4().to_string(),
+            display_name: name.to_string(),
+            created_at_unix_ms: now,
+            last_opened_at_unix_ms: now,
+            pinned: false,
+            available: true,
+        },
+        folder.clone(),
+    );
+    if let Some(ws_id) = created
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = adopt_unassigned_threads_for_workspace(ws_id, &folder);
+    }
+    created
+}
+
 #[tauri::command]
 pub async fn add_workspace(app: tauri::AppHandle) -> Value {
     use tauri_plugin_dialog::DialogExt;
@@ -25,29 +244,24 @@ pub async fn add_workspace(app: tauri::AppHandle) -> Value {
         Ok(path) => path,
         Err(_) => return Value::Null,
     };
-    if !folder.is_dir() {
+    register_workspace_folder(folder)
+}
+
+#[tauri::command]
+pub fn add_workspace_by_path(request: Option<Value>) -> Value {
+    let raw_path = crate::persist::body(&request)
+        .and_then(|req| {
+            req.get("path")
+                .or_else(|| req.get("folderPath"))
+                .or_else(|| req.get("folder_path"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if raw_path.is_empty() {
         return Value::Null;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(1791770226543);
-    let name = folder
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("Workspace");
-    remember_workspace(
-        Workspace {
-            id: Uuid::new_v4().to_string(),
-            display_name: name.to_string(),
-            created_at_unix_ms: now,
-            last_opened_at_unix_ms: now,
-            pinned: false,
-            available: true,
-        },
-        folder,
-    )
+    register_workspace_folder(PathBuf::from(raw_path))
 }
 
 #[tauri::command]

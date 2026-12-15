@@ -60,6 +60,15 @@ export function resolveArgosVoiceRouteAgentId(boundAgentId?: string | null): str
   return trimmed || ARGOS_PRIMARY_AGENT_ID;
 }
 
+export function isArgosPrimaryAgentId(agentId?: string | null): boolean {
+  return typeof agentId === 'string' && agentId.trim() === ARGOS_PRIMARY_AGENT_ID;
+}
+
+export function isSpecialistBoundAgent(agentId?: string | null): boolean {
+  const trimmed = typeof agentId === 'string' ? agentId.trim() : '';
+  return trimmed.length > 0 && trimmed !== ARGOS_PRIMARY_AGENT_ID;
+}
+
 function inTauriRuntime(): boolean {
   if (typeof isTauriEnvironment === 'function') {
     try {

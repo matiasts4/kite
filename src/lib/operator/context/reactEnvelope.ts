@@ -256,9 +256,19 @@ function appendStructuredDataSections(
 
     const recentTurns = Array.isArray(data.recentTurns) ? data.recentTurns : [];
     if (recentTurns.length > 0) {
-      const formatted = recentTurns
-        .slice(-3)
-        .map((t: any) => `[${String(t.role || 'turn')}] ${sanitizeVoiceSafeText(t.text || '', 120)}`)
+      const sliced = recentTurns.slice(-4);
+      let lastAssistantIdx = -1;
+      for (let i = sliced.length - 1; i >= 0; i -= 1) {
+        if (String(sliced[i]?.role || '') === 'assistant') {
+          lastAssistantIdx = i;
+          break;
+        }
+      }
+      const formatted = sliced
+        .map((t: any, idx: number) => {
+          const cap = idx === lastAssistantIdx ? 420 : 180;
+          return `[${String(t.role || 'turn')}] ${sanitizeVoiceSafeText(t.text || '', cap)}`;
+        })
         .join('\n');
       lines.push(`Turnos recientes:\n${formatted}`);
     }

@@ -107,6 +107,10 @@ export interface RunRecord {
   tier?: VoiceTier;
   transport?: VoiceTransportMode;
   ttsEngine?: VoiceTtsEngineKind;
+  fastIntentId?: string;
+  fastIntentTier?: 'tier_a_zero_ipc' | 'tier_b_cached_lookup';
+  fastIntentBypassedContext?: boolean;
+  fastIntentRejectReason?: string;
   outcome?: 'success' | 'failure' | 'timeout' | 'cancelled';
   errorCategory?: string;
   exitCode?: number;
@@ -521,6 +525,10 @@ export class RunLedger {
       tier?: VoiceTier;
       transport?: VoiceTransportMode;
       ttsEngine?: VoiceTtsEngineKind;
+      fastIntentId?: string;
+      fastIntentTier?: 'tier_a_zero_ipc' | 'tier_b_cached_lookup';
+      fastIntentBypassedContext?: boolean;
+      fastIntentRejectReason?: string;
     }
   ): void {
     const run = this.runs.get(runId);
@@ -528,6 +536,14 @@ export class RunLedger {
     if (details.tier) run.tier = details.tier;
     if (details.transport) run.transport = details.transport;
     if (details.ttsEngine) run.ttsEngine = details.ttsEngine;
+    if (details.fastIntentId !== undefined) run.fastIntentId = details.fastIntentId;
+    if (details.fastIntentTier !== undefined) run.fastIntentTier = details.fastIntentTier;
+    if (details.fastIntentBypassedContext !== undefined) {
+      run.fastIntentBypassedContext = details.fastIntentBypassedContext;
+    }
+    if (details.fastIntentRejectReason !== undefined) {
+      run.fastIntentRejectReason = details.fastIntentRejectReason;
+    }
     this.persistToStorage();
   }
 

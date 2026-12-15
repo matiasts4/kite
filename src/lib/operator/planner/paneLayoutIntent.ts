@@ -1,3 +1,4 @@
+import type { LiveStageSnapshot } from '../context/stageSnapshot';
 import type { ManagePaneLayoutAction, PaneLayoutOperation } from '../contract';
 import {
   detectEngineFromText,
@@ -37,11 +38,27 @@ export function parseLayoutTarget(text: string): string | number | undefined {
   return detectEngineFromText(text);
 }
 
-/** Parses an auto-adjust / split / focus / zoom request on the pane grid. */
-export function parsePaneLayoutIntent(text: string): ManagePaneLayoutAction | null {
+/** Parses an auto-adjust / split / focus / zoom request on the Code-mode pane grid. */
+export function parsePaneLayoutIntent(
+  text: string,
+  options?: { stage?: LiveStageSnapshot | null }
+): ManagePaneLayoutAction | null {
   if (!text) return null;
   const normalized = normalizeInputForIntent(text);
   const lower = normalized.toLowerCase();
+
+  // Stage-aware guard (S2): when in Thread/Chat mode without explicitly targeting a terminal/console,
+  // defer split/focus/equalize on threads/panels to Director ThreadGrid controls instead of Code PTY panes.
+  const explicitlyTargetsTerminal =
+    /\b(?:terminal|terminales|consola|consolas|powershell)\b/i.test(lower);
+  if (
+    options?.stage?.workMode === 'chat' &&
+    !explicitlyTargetsTerminal &&
+    /\b(?:hilo|hilos|thread|threads|split|splits|dock|sidebar|barra\s+lateral)\b/i.test(lower)
+  ) {
+    return null;
+  }
+
   const target = parseLayoutTarget(lower);
   const withTarget = target !== undefined ? { target } : {};
 

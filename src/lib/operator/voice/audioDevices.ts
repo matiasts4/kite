@@ -51,7 +51,7 @@ export function describeMicrophoneError(err: unknown): string {
     name === 'NotReadableError' ||
     /device in use|in use|busy|could not start audio/i.test(message)
   ) {
-    return 'El micrófono está ocupado. Solté la captura de Zed; si sigue así, cierra la otra ventana de Kite que lo tenga abierto.';
+    return 'El micrófono está ocupado. Solté la captura de Argos; si sigue así, cierra la otra ventana de Kite que lo tenga abierto.';
   }
   return 'No pude abrir el micrófono.';
 }

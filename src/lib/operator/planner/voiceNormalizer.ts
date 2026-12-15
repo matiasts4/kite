@@ -122,6 +122,30 @@ export function normalizeSpanishVoiceStt(rawInput: string): NormalizedVoiceUtter
     }
   }
 
+  // 7b. Phonetic Spanish STT Director UI surface repairs (strict token boundaries)
+  const directorUiFixes: Array<[RegExp, string | ((m: string, ...args: string[]) => string), string]> = [
+    [/(?<![a-záéíóúñ])(?:raid|rai|right)\s+doc(?![a-záéíóúñ])/gi, 'right dock', 'phonetic_right_dock'],
+    [/(?<![a-záéíóúñ])(?:saibar|sai\s*bar|side\s+bar)(?![a-záéíóúñ])/gi, 'sidebar', 'phonetic_sidebar'],
+    [
+      /(?<![a-záéíóúñ])esplit(ea(?:r|s|n|do)?|e[eé]s?|s?)(?![a-záéíóúñ])/gi,
+      (_m, suffix: string) => `split${suffix || ''}`,
+      'phonetic_split',
+    ],
+    [/(?<![a-záéíóúñ])difs(?![a-záéíóúñ])/gi, 'diffs', 'phonetic_diffs'],
+    [/(?<![a-záéíóúñ])setings(?![a-záéíóúñ])/gi, 'settings', 'phonetic_settings'],
+    [/(?<![a-záéíóúñ])local\s+host(?![a-záéíóúñ])/gi, 'localhost', 'phonetic_localhost'],
+    [/(?<![a-záéíóúñ])(?:marquet\s*place|market\s+place)(?![a-záéíóúñ])/gi, 'marketplace', 'phonetic_marketplace'],
+  ];
+
+  for (const [re, replacement, tag] of directorUiFixes) {
+    const next =
+      typeof replacement === 'function' ? text.replace(re, replacement) : text.replace(re, replacement);
+    if (next !== text) {
+      corrections.push(tag);
+      text = next;
+    }
+  }
+
   // 8. Seseo close verbs ("sierra/serrar/sierre/sierres/siérralo") in imperative/control context
   const seseoFixed = text.replace(
     /(?<![a-záéíóúñ])(sierra|serrar|sierre|sierres|sierren|si[eé]rral[ao]s?)(?![a-záéíóúñ])/gi,

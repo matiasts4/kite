@@ -5,6 +5,8 @@ import * as agentHomeIpc from '../ipc/agentHome';
 import {
   ARGOS_PRIMARY_AGENT_ID,
   getArgosPrimaryIdentity,
+  isArgosPrimaryAgentId,
+  isSpecialistBoundAgent,
   loadArgosMindContext,
   syncArgosMemoryToAgentMind,
 } from './argosIdentity';
@@ -149,5 +151,20 @@ describe('argosIdentity (S1 — one identity, two bodies)', () => {
     });
     expect(prompt).toContain('Argos');
     expect(prompt).toContain(ARGOS_PRIMARY_AGENT_ID);
+  });
+
+  it('distinguishes Argos primary identity from specialist bound agents', () => {
+    expect(isArgosPrimaryAgentId(ARGOS_PRIMARY_AGENT_ID)).toBe(true);
+    expect(isArgosPrimaryAgentId(`  ${ARGOS_PRIMARY_AGENT_ID}  `)).toBe(true);
+    expect(isArgosPrimaryAgentId('agent-sentinel')).toBe(false);
+    expect(isArgosPrimaryAgentId(null)).toBe(false);
+
+    expect(isSpecialistBoundAgent(ARGOS_PRIMARY_AGENT_ID)).toBe(false);
+    expect(isSpecialistBoundAgent(` ${ARGOS_PRIMARY_AGENT_ID} `)).toBe(false);
+    expect(isSpecialistBoundAgent('')).toBe(false);
+    expect(isSpecialistBoundAgent('   ')).toBe(false);
+    expect(isSpecialistBoundAgent(null)).toBe(false);
+    expect(isSpecialistBoundAgent(undefined)).toBe(false);
+    expect(isSpecialistBoundAgent('agent-sentinel')).toBe(true);
   });
 });

@@ -32,12 +32,24 @@ import { SpeechSentenceQueue } from '../lib/operator/voice/speechProsody';
 import {
   ARGOS_DIRECTOR_SESSION_KEY,
   shallowEqualVoiceSlice,
+  shouldPromoteDirectorVoiceSession,
   useVoiceSessionSelector,
   voiceSessionStore,
 } from '../lib/operator/voice/voiceSessionStore';
-import { captureCurrentTurnContext } from '../lib/operator';
-import { executeControlThreadLayoutAction } from '../lib/operator/executor/actions/directorActions';
 import {
+  isArgosPrimaryAgentId,
+  isSpecialistBoundAgent,
+} from '../lib/operator/argosIdentity';
+import {
+  captureCurrentTurnContext,
+  captureFastStageContext,
+  executePlan,
+  parseDirectorUiIntent,
+} from '../lib/operator';
+import { executeControlThreadLayoutAction } from '../lib/operator/executor/actions/directorActions';
+import { promoteDirectorVoiceSessionInBackground } from '../lib/operator/executor/actions/directorControls';
+import {
+  playVoiceActionCue,
   playVoiceConnectCue,
   playVoiceDisconnectCue,
   playVoiceErrorCue,
@@ -57,6 +69,10 @@ import {
   describeRealtimeFallbackReasonEs,
 } from '../lib/operator/voice/realtimeContext';
 import { buildEnrichedTurnContext } from '../lib/operator/context/workspaceSnapshot';
+import {
+  getLiveStageSnapshot,
+  subscribeStageSnapshot,
+} from '../lib/operator/context/stageSnapshot';
 import { buildLiveWorkRadar } from '../lib/operator/context/liveWorkRadar';
 import { VoiceInactivityAutoSleepGuard } from '../lib/operator/voice/callResilience';
 import {
@@ -145,14 +161,20 @@ interface FloatPoint {
   y: number;
 }
 
-function clampPoint(x: number, y: number): FloatPoint {
+function clampPoint(
+  x: number,
+  y: number,
+  boxWidth: number = 148,
+  boxHeight: number = 122
+): FloatPoint {
   const margin = 16;
   const topMin = 40;
-  const orbSize = 72;
+  const width = Math.max(72, Number.isFinite(boxWidth) ? boxWidth : 148);
+  const height = Math.max(72, Number.isFinite(boxHeight) ? boxHeight : 122);
   const winW = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const maxX = Math.max(margin, winW - orbSize - margin);
-  const maxY = Math.max(topMin, winH - orbSize - margin - 50);
+  const maxX = Math.max(margin, winW - width - margin);
+  const maxY = Math.max(topMin, winH - height - margin);
   return {
     x: Math.min(maxX, Math.max(margin, x)),
     y: Math.min(maxY, Math.max(topMin, y)),
@@ -179,7 +201,7 @@ function loadSavedPoint(): FloatPoint {
     // ignore
   }
   const winW = typeof window !== 'undefined' ? window.innerWidth : 1200;
-  return clampPoint(winW - 120, 64);
+  return clampPoint(winW - 180, 64);
 }
 
 function savePoint(pos: FloatPoint): void {
@@ -454,6 +476,11 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       });
 
       if (
+        targetThreadId === ARGOS_DIRECTOR_SESSION_KEY &&
+        shouldPromoteDirectorVoiceSession(voiceSessionStore.getDirectorTurns())
+      ) {
+        void promoteDirectorVoiceSessionInBackground({ workspaceId });
+      } else if (
         targetThreadId !== ARGOS_DIRECTOR_SESSION_KEY &&
         !isEphemeralDraftId(targetThreadId) &&
         isTauriEnvironment()
@@ -472,7 +499,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         });
       }
     },
-    []
+    [workspaceId]
   );
 
   const callSpeakerMutedRef = useRef(Boolean(call.speakerMuted));
@@ -696,6 +723,9 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
             streamedQueue = new SpeechSentenceQueue({
               onFirstSentence: () => {
                 streamedAnySentence = true;
+                const streamedKey = `turn-${turnId}`;
+                lastSpokenTurnKeyRef.current = streamedKey;
+                lastPublishedTurnKeyRef.current = streamedKey;
                 activeSpokenTurnRef.current = { threadId: targetThreadId, turnId };
                 setSpeakingTts(true);
                 voiceTurnArbitrator.transition('speaking');
@@ -1054,6 +1084,11 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
                 completedAt,
               });
               if (
+                boundTid === ARGOS_DIRECTOR_SESSION_KEY &&
+                shouldPromoteDirectorVoiceSession(voiceSessionStore.getDirectorTurns())
+              ) {
+                void promoteDirectorVoiceSessionInBackground({ workspaceId });
+              } else if (
                 trimmedReply &&
                 boundTid !== ARGOS_DIRECTOR_SESSION_KEY &&
                 !isEphemeralDraftId(boundTid) &&
@@ -1215,6 +1250,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           return null;
         }
         const instructions = buildRealtimeSessionInstructions(enrichedCtx, radar);
+        bridge.syncInspectedContext(enrichedCtx);
         return bridge.connect({
           provider,
           apiKey,
@@ -1223,7 +1259,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           ...(model ? { model } : {}),
           instructions,
           deviceId: micDeviceId || null,
-          isBoundAgent: Boolean(voiceSessionStore.getSnapshot().boundAgentId),
+          isBoundAgent: isSpecialistBoundAgent(voiceSessionStore.getSnapshot().boundAgentId),
         });
       })
       .then(async (res) => {
@@ -1236,9 +1272,12 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         if (res.activeTransport === 'realtime') {
           realtimeActiveRef.current = true;
           const snapAtConnect = voiceSessionStore.getSnapshot();
+          const stageAtConnect = getLiveStageSnapshot();
+          const stageFocusAtConnect =
+            stageAtConnect.focusedThreadId || stageAtConnect.selectedThreadId || '';
           prevRealtimeContextKeyRef.current = `${workspaceId ?? ''}|${
             snapAtConnect.boundAgentId ?? ''
-          }|${snapAtConnect.boundThreadId ?? ''}`;
+          }|${snapAtConnect.boundThreadId ?? ''}|${stageFocusAtConnect}`;
           autoSleepGuardRef.current?.start();
           voiceSessionStore.setActiveTransport('realtime', res.provider ?? provider);
           voiceTurnArbitrator.transition('listening');
@@ -1287,9 +1326,22 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       });
   };
 
-  // Rebuild and push Realtime instructions when workspace, bound autonomous agent, or thread changes mid-call.
+  const [stageFocusThreadId, setStageFocusThreadId] = useState<string>(() => {
+    const snap = getLiveStageSnapshot();
+    return snap.focusedThreadId || snap.selectedThreadId || '';
+  });
+
   useEffect(() => {
-    const contextKey = `${workspaceId ?? ''}|${voiceSession.boundAgentId ?? ''}|${voiceSession.boundThreadId ?? ''}`;
+    return subscribeStageSnapshot(() => {
+      const snap = getLiveStageSnapshot();
+      const nextFocus = snap.focusedThreadId || snap.selectedThreadId || '';
+      setStageFocusThreadId((prev) => (prev === nextFocus ? prev : nextFocus));
+    });
+  }, []);
+
+  // Rebuild and push Realtime instructions when workspace, bound autonomous agent, bound thread, or focused UI thread changes mid-call.
+  useEffect(() => {
+    const contextKey = `${workspaceId ?? ''}|${voiceSession.boundAgentId ?? ''}|${voiceSession.boundThreadId ?? ''}|${stageFocusThreadId}`;
     if (!realtimeActiveRef.current || !realtimeBridgeRef.current?.isConnected()) {
       prevRealtimeContextKeyRef.current = contextKey;
       return;
@@ -1327,6 +1379,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           return;
         }
         const instructions = buildRealtimeSessionInstructions(enrichedCtx, radar);
+        bridge.syncInspectedContext(enrichedCtx);
         return bridge.updateInstructions(instructions);
       })
       .catch((err) => {
@@ -1336,7 +1389,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, voiceSession.boundAgentId, voiceSession.boundThreadId]);
+  }, [workspaceId, voiceSession.boundAgentId, voiceSession.boundThreadId, stageFocusThreadId]);
 
   // Register hybrid text turn executor so Thread Voice Mode text inputs share the exact same
   // 14-turn memory, planner, TTS playback, and mic re-arming loop.
@@ -1361,6 +1414,54 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         });
       }
       if (realtimeActiveRef.current && realtimeBridgeRef.current?.isConnected()) {
+        // S4: Intercept high-confidence Tier-A Director UI typed commands locally before cloud Realtime round-trip.
+        const fastCtx = captureFastStageContext('thread', wsId ?? workspaceId);
+        const fastUi = parseDirectorUiIntent(text, {
+          stage: fastCtx.stage,
+          directorAuthorized: fastCtx.directorAuthorized,
+          activeThreads: fastCtx.activeThreads,
+          autonomousAgents: fastCtx.autonomousAgents,
+        });
+        if (fastUi.match && fastUi.match.tier === 'tier_a_zero_ipc') {
+          const execRes = await executePlan(
+            {
+              strategy: 'heuristic',
+              actions: fastUi.match.actions,
+              reply: fastUi.match.reply,
+            },
+            fastCtx,
+            turnId
+          );
+          for (const action of fastUi.match.actions) {
+            realtimeBridgeRef.current.recordLocalIdempotentAction(
+              action.type,
+              action as unknown as Record<string, unknown>
+            );
+          }
+          const opCfg = loadOperatorConfig();
+          if (execRes.overallSuccess && !callSpeakerMutedRef.current && !voiceSessionStore.getSnapshot().speakerMuted) {
+            playVoiceActionCue(opCfg.voiceVolume ?? 100);
+          }
+          if (scopeThreadId) {
+            voiceSessionStore.addThreadVoiceTurn(scopeThreadId, {
+              turnId,
+              userPrompt: text,
+              reply: execRes.reply,
+              source: 'texto',
+              strategy: 'heuristic',
+              overallSuccess: execRes.overallSuccess,
+              receipts: execRes.receipts,
+              createdAt: startedAt,
+              completedAt: Math.max(startedAt + 1, Date.now()),
+            });
+          }
+          const updatedStageCtx = captureFastStageContext('thread', wsId ?? workspaceId);
+          void realtimeBridgeRef.current.updateInstructions(
+            buildRealtimeSessionInstructions(updatedStageCtx, null)
+          );
+          return;
+        }
+
         realtimeActiveTurnRef.current = {
           turnId,
           userPrompt: text,
@@ -1840,6 +1941,25 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         return;
       }
       lastSpokenTurnKeyRef.current = turnKey;
+      // S4: Cue-only instant L0 UI hit already played Web Audio ack; skip TTS chatter and re-arm immediately.
+      if (!manualCommandResult && turn.lastTurn?.fastUiCueOnly) {
+        if (!turnKey || lastPublishedTurnKeyRef.current !== turnKey) {
+          if (turnKey) {
+            lastPublishedTurnKeyRef.current = turnKey;
+          }
+          publishCascadedTeleprompterReply(reply, {
+            willSpeakTts: false,
+            rate: loadOperatorConfig().ttsRate || 1.0,
+          });
+          voiceSessionStore.completeLiveTeleprompterVoice();
+        }
+        if (isVoiceSessionActiveRef.current || isHandsFreeReplyActive()) {
+          schedulePostSpeechRearm(80);
+        } else {
+          voiceTurnArbitrator.transition('idle');
+        }
+        return;
+      }
       activeSpokenTurnRef.current = {
         threadId: vs.boundThreadId,
         turnId: turn.lastTurn?.turnId,
@@ -1968,7 +2088,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
   const handleToggleVoice = useCallback(async () => {
     // Unconditionally stop TTS on user interruption (barge-in)
     cancelPostSpeechRearm();
+    activeSpeechQueueRef.current?.abort();
+    activeSpeechQueueRef.current = null;
     ttsNarrator.stop();
+    registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
     setSpeakingTts(false);
 
     if (call.muted && onToggleMute) {
@@ -1994,8 +2117,11 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
 
   // Handle speaker toggle (TTS aloud narration)
   const handleToggleSpeaker = useCallback(() => {
-    if (speakingTts) {
+    if (speakingTts || activeSpeechQueueRef.current) {
+      activeSpeechQueueRef.current?.abort();
+      activeSpeechQueueRef.current = null;
       ttsNarrator.stop();
+      registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
       setSpeakingTts(false);
     }
     if (onToggleSpeaker) {
@@ -2037,7 +2163,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       holdTimer = setTimeout(async () => {
         if (!hasDragged) {
           isHoldingToTalk = true;
+          activeSpeechQueueRef.current?.abort();
+          activeSpeechQueueRef.current = null;
           ttsNarrator.stop();
+          registerActiveVoiceAudioTimingGetter(null, 'ttsNarrator');
           setSpeakingTts(false);
           if (call.muted && onToggleMute) {
             onToggleMute();
@@ -2152,12 +2281,30 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
     };
   }, [handleToggleVoice, handleToggleVoiceSession, hideFloatingOrb, onEndCall, voice, cancelPostSpeechRearm]);
 
-  // Keep orb within bounds on window resize
+  // Keep floating orb + expanded cards/controls within viewport bounds on resize or content growth
   useEffect(() => {
-    const onResize = () => setPoint((prev) => clampPoint(prev.x, prev.y));
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+    const reclamp = () => {
+      const el = rootRef.current;
+      const measuredW = el ? Math.max(148, Math.ceil(el.getBoundingClientRect().width)) : 148;
+      const measuredH = el ? Math.max(122, Math.ceil(el.getBoundingClientRect().height)) : 122;
+      setPoint((prev) => {
+        const next = clampPoint(prev.x, prev.y, measuredW, measuredH);
+        return next.x === prev.x && next.y === prev.y ? prev : next;
+      });
+    };
+    reclamp();
+    window.addEventListener('resize', reclamp);
+    const el = rootRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => reclamp());
+      observer.observe(el);
+    }
+    return () => {
+      window.removeEventListener('resize', reclamp);
+      observer?.disconnect();
+    };
+  }, [voiceSession.draftProposal, voiceSession.directorMode, isVoiceSessionActive]);
 
   const effectiveMicMuted = Boolean(call.muted || voiceSession.micMuted);
   const effectiveSpeakerMuted = Boolean(call.speakerMuted || voiceSession.speakerMuted);
@@ -2234,6 +2381,57 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       if (realtimeActiveRef.current && realtimeBridgeRef.current?.isConnected()) {
         const turnId = `rt-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
         voiceSessionStore.upsertLiveTeleprompterUser(text, false);
+
+        // S4: Intercept high-confidence Tier-A Director UI typed commands locally before cloud Realtime round-trip.
+        const fastMode = vsBefore.activeSurface === 'thread' ? 'thread' : 'code';
+        const fastCtx = captureFastStageContext(fastMode, workspaceId);
+        const fastUi = parseDirectorUiIntent(text, {
+          stage: fastCtx.stage,
+          directorAuthorized: fastCtx.directorAuthorized,
+          activeThreads: fastCtx.activeThreads,
+          autonomousAgents: fastCtx.autonomousAgents,
+        });
+        if (fastUi.match && fastUi.match.tier === 'tier_a_zero_ipc') {
+          const execRes = await executePlan(
+            {
+              strategy: 'heuristic',
+              actions: fastUi.match.actions,
+              reply: fastUi.match.reply,
+            },
+            fastCtx,
+            turnId
+          );
+          for (const action of fastUi.match.actions) {
+            realtimeBridgeRef.current.recordLocalIdempotentAction(
+              action.type,
+              action as unknown as Record<string, unknown>
+            );
+          }
+          const opCfg = loadOperatorConfig();
+          if (execRes.overallSuccess && !callSpeakerMutedRef.current && !voiceSessionStore.getSnapshot().speakerMuted) {
+            playVoiceActionCue(opCfg.voiceVolume ?? 100);
+          }
+          const scopeTid = voiceSessionStore.getActiveSessionScopeKey();
+          if (scopeTid) {
+            voiceSessionStore.addThreadVoiceTurn(scopeTid, {
+              turnId,
+              userPrompt: text,
+              reply: execRes.reply,
+              source: 'texto',
+              strategy: 'heuristic',
+              overallSuccess: execRes.overallSuccess,
+              receipts: execRes.receipts,
+              createdAt: startedAt,
+              completedAt: Math.max(startedAt + 1, Date.now()),
+            });
+          }
+          const updatedStageCtx = captureFastStageContext(fastMode, workspaceId);
+          void realtimeBridgeRef.current.updateInstructions(
+            buildRealtimeSessionInstructions(updatedStageCtx, null)
+          );
+          return;
+        }
+
         realtimeActiveTurnRef.current = {
           turnId,
           userPrompt: text,
@@ -2422,7 +2620,9 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         </button>
 
         {/* Button 2b: Materialize Director Conversation as Persistent Thread */}
-        {voiceSession.directorMode && !voiceSession.boundThreadId && isVoiceSessionActive && (
+        {voiceSession.directorMode &&
+          (!voiceSession.boundThreadId || isArgosPrimaryAgentId(voiceSession.boundAgentId)) &&
+          isVoiceSessionActive && (
           <button
             type="button"
             data-testid="argos-materialize-thread-btn"

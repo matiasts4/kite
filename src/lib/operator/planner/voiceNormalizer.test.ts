@@ -58,4 +58,36 @@ describe('voiceNormalizer — Argos wake words & Spanish orchestration phonetics
     );
     expect(normalizeSpanishVoiceStt('Hey Zed, Sierra a Orion').normalized).toBe('Cierra a Orion');
   });
+
+  it('repairs Spanish STT phonetic terms for Director UI surfaces without mutating unrelated prose', () => {
+    const res1 = normalizeSpanishVoiceStt('Oye Argos, oculta el raid doc y minimiza el saibar');
+    expect(res1.normalized).toBe('oculta el right dock y minimiza el sidebar');
+    expect(res1.corrections).toEqual(
+      expect.arrayContaining(['wake_word', 'phonetic_right_dock', 'phonetic_sidebar'])
+    );
+
+    const res2 = normalizeSpanishVoiceStt('esplitea el hilo en local host 5173');
+    expect(res2.normalized).toBe('splitea el hilo en localhost 5173');
+    expect(res2.corrections).toEqual(
+      expect.arrayContaining(['phonetic_split', 'phonetic_localhost'])
+    );
+
+    expect(normalizeSpanishVoiceStt('abre el panel de difs y los setings').normalized).toBe(
+      'abre el panel de diffs y los settings'
+    );
+    expect(normalizeSpanishVoiceStt('ve al marquetplace y abre el right doc').normalized).toBe(
+      've al marketplace y abre el right dock'
+    );
+    expect(normalizeSpanishVoiceStt('esplitear el thread actual en el side bar').normalized).toBe(
+      'splitear el thread actual en el sidebar'
+    );
+    expect(normalizeSpanishVoiceStt('abre un esplit nuevo').normalized).toBe(
+      'abre un split nuevo'
+    );
+
+    // Must NOT corrupt unrelated Spanish words containing "dif" (e.g. "diferente", "dificil")
+    expect(normalizeSpanishVoiceStt('esto es muy diferente y difícil').normalized).toBe(
+      'esto es muy diferente y difícil'
+    );
+  });
 });

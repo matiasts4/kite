@@ -66,7 +66,7 @@ export const OPENCODE_MODEL_CATALOG: OpenCodeModelOption[] = [
     label: 'DeepSeek V4.1 Flash (OpenCode Go)',
     badge: 'Ultra-Fast',
     tier: 'Go · Fast',
-    description: 'Baja latencia ideal para el planificador de Zed y acciones rápidas.',
+    description: 'Baja latencia ideal para el planificador de Argos y acciones rápidas.',
   },
   {
     id: 'deepseek-v4-pro',

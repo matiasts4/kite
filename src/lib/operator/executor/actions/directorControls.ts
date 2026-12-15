@@ -8,6 +8,10 @@ import { searchWorkspaceThreads } from '../../context/threadSearch';
 import { getLiveStageSnapshot, publishStageSnapshot } from '../../context/stageSnapshot';
 import type { ActionReceipt, TurnContext, WorkspaceThreadSnapshot } from '../../contract';
 import {
+  ARGOS_PRIMARY_AGENT_ID,
+  isSpecialistBoundAgent,
+} from '../../argosIdentity';
+import {
   ARGOS_DIRECTOR_SESSION_KEY,
   voiceSessionStore,
 } from '../../voice/voiceSessionStore';
@@ -335,6 +339,122 @@ export async function executeControlDockAction(
   };
 }
 
+let inFlightDirectorPromotion: Promise<string | null> | null = null;
+
+function deriveDirectorSessionTitle(
+  turns: ReturnType<typeof voiceSessionStore.getDirectorTurns>,
+  explicitTitle?: string
+): string {
+  const firstUserTurn = turns.find((t) => Boolean(t.userPrompt?.trim()))?.userPrompt?.trim();
+  if (explicitTitle?.trim()) return explicitTitle.trim();
+  if (firstUserTurn) {
+    return firstUserTurn.length > 56
+      ? `${firstUserTurn.slice(0, 55).trimEnd()}…`
+      : firstUserTurn;
+  }
+  return 'Conversación con Argos';
+}
+
+/**
+ * Silently promotes an unbound Argos Director voice session into a persistent
+ * Argos agent conversation in the background without stealing focus or navigating views.
+ * Guarded by an in-flight singleton promise so concurrent turns never create duplicate threads.
+ */
+export async function promoteDirectorVoiceSessionInBackground(opts?: {
+  workspaceId?: string | null;
+  title?: string;
+}): Promise<string | null> {
+  if (inFlightDirectorPromotion) {
+    return inFlightDirectorPromotion;
+  }
+
+  const run = async (): Promise<string | null> => {
+    const snap = voiceSessionStore.getSnapshot();
+    const currentBoundId = snap.boundThreadId?.trim() || null;
+    const isUnboundOrEphemeral =
+      !currentBoundId ||
+      currentBoundId === ARGOS_DIRECTOR_SESSION_KEY ||
+      isEphemeralDraftId(currentBoundId);
+
+    if (!isUnboundOrEphemeral) {
+      return currentBoundId;
+    }
+    if (!snap.directorMode || isSpecialistBoundAgent(snap.boundAgentId)) {
+      return null;
+    }
+
+    const turns = voiceSessionStore.getDirectorTurns();
+    const derivedTitle = deriveDirectorSessionTitle(turns, opts?.title);
+    let targetThreadId: string | null = null;
+
+    if (hasTauriRuntime()) {
+      try {
+        const created = await ipc.invokeCommand<{ id?: string }>('create_agent_chat', {
+          agentId: ARGOS_PRIMARY_AGENT_ID,
+          workspaceId: opts?.workspaceId ?? undefined,
+        });
+        if (!created?.id) {
+          return null;
+        }
+        targetThreadId = created.id;
+      } catch (err) {
+        console.warn('[directorControls] background create_agent_chat failed:', err);
+        return null;
+      }
+
+      try {
+        await ipc.invokeCommand('rename_chat_thread', {
+          supportedSchemaVersion: 1,
+          threadId: targetThreadId,
+          title: derivedTitle,
+          origin: 'provisional',
+        });
+      } catch (err) {
+        console.warn('[directorControls] background rename_chat_thread failed:', err);
+      }
+    } else {
+      targetThreadId = `thread-argos-${Date.now()}`;
+    }
+
+    const prevKey = currentBoundId || ARGOS_DIRECTOR_SESSION_KEY;
+    voiceSessionStore.rebindThread(prevKey, targetThreadId, {
+      preserveDirectorMode: true,
+      boundAgentId: ARGOS_PRIMARY_AGENT_ID,
+      boundAgentName: 'Argos',
+    });
+
+    if (hasTauriRuntime()) {
+      for (const turn of turns) {
+        try {
+          await syncVoiceTurnToThread({
+            threadId: targetThreadId,
+            voiceTurnId: turn.turnId,
+            userPrompt: turn.userPrompt,
+            assistantReply: turn.reply,
+            source: turn.source,
+            strategy: turn.strategy,
+            createdAtUnixMs: turn.createdAt,
+            completedAtUnixMs: turn.completedAt,
+          });
+        } catch (err) {
+          console.warn('[directorControls] background syncVoiceTurnToThread failed:', err);
+        }
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+    }
+
+    return targetThreadId;
+  };
+
+  inFlightDirectorPromotion = run().finally(() => {
+    inFlightDirectorPromotion = null;
+  });
+  return inFlightDirectorPromotion;
+}
+
 export async function materializeVoiceSessionToThread(
   opts: {
     target?: 'thread' | 'split' | 'dock';
@@ -380,18 +500,12 @@ export async function materializeVoiceSessionToThread(
 
   let createdNew = false;
   if (!targetThreadId) {
-    const firstUserTurn = turns.find((t) => Boolean(t.userPrompt?.trim()))?.userPrompt?.trim();
-    const derivedTitle =
-      opts.title?.trim() ||
-      (firstUserTurn
-        ? firstUserTurn.length > 56
-          ? `${firstUserTurn.slice(0, 55).trimEnd()}…`
-          : firstUserTurn
-        : 'Conversación con Argos');
+    const derivedTitle = deriveDirectorSessionTitle(turns, opts.title);
 
     if (hasTauriRuntime()) {
       try {
-        const created = await ipc.invokeCommand<{ id?: string }>('create_general_chat', {
+        const created = await ipc.invokeCommand<{ id?: string }>('create_agent_chat', {
+          agentId: ARGOS_PRIMARY_AGENT_ID,
           workspaceId: context?.workspaceId ?? undefined,
         });
         if (!created?.id) {
@@ -402,7 +516,7 @@ export async function materializeVoiceSessionToThread(
             ok: false,
             summaryEs: msg,
             spokenSummaryEs: msg,
-            error: 'create_general_chat_failed',
+            error: 'create_agent_chat_failed',
           };
         }
         targetThreadId = created.id;
@@ -415,7 +529,7 @@ export async function materializeVoiceSessionToThread(
           ok: false,
           summaryEs: msg,
           spokenSummaryEs: msg,
-          error: err?.message || 'create_general_chat_error',
+          error: err?.message || 'create_agent_chat_error',
         };
       }
 
@@ -435,7 +549,11 @@ export async function materializeVoiceSessionToThread(
     }
 
     const prevKey = snap.boundThreadId || ARGOS_DIRECTOR_SESSION_KEY;
-    voiceSessionStore.rebindThread(prevKey, targetThreadId);
+    voiceSessionStore.rebindThread(prevKey, targetThreadId, {
+      preserveDirectorMode: true,
+      boundAgentId: ARGOS_PRIMARY_AGENT_ID,
+      boundAgentName: 'Argos',
+    });
 
     if (hasTauriRuntime()) {
       for (const turn of turns) {

@@ -193,6 +193,24 @@ export function playVoiceReadyCue(volume = 1): void {
   }
 }
 
+/**
+ * Ultra-crisp (< 60 ms) acoustic acknowledgement for instant L0 UI actions (S4).
+ */
+export function playVoiceActionCue(volume = 1): void {
+  const normalized = normalizeCueVolume(volume);
+  if (normalized <= 0) return;
+  const ctx = ensureAudioContext();
+  if (!ctx) return;
+
+  try {
+    scheduleSweeps(ctx, normalized, [
+      { startFreq: 440, endFreq: 620, durationSec: 0.055, offsetSec: 0, peakGain: 0.085 },
+    ]);
+  } catch (err) {
+    console.warn('[VoiceSoundCues] Action cue failed:', err);
+  }
+}
+
 export function startVoiceReconnectPulse(
   isSuppressed: () => boolean,
   volume = 1,

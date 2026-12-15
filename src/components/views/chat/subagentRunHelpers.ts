@@ -26,6 +26,33 @@ const STARTED_THREAD_RE = /started\s+thread:([0-9a-fA-F-]{8,})/i;
 const SUBAGENT_THREAD_TAG_RE = /\[subagent_id:\s*thread:([0-9a-fA-F-]{8,})\]/i;
 const JSON_ADDRESS_THREAD_RE = /"address"\s*:\s*"thread:([0-9a-fA-F-]{8,})"/i;
 
+const STARTED_REMOTE_RE = /started\s+(remote:([^\s:\]"'}]+):thread:([^\s:\]"'}]+))/i;
+const SUBAGENT_REMOTE_TAG_RE = /\[subagent_id:\s*(remote:([^\s:\]"'}]+):thread:([^\s:\]"'}]+))\]/i;
+const JSON_ADDRESS_REMOTE_RE = /"(?:address|target)"\s*:\s*"(remote:([^\s:\]"'}]+):thread:([^\s:\]"'}]+))"/i;
+
+export interface RemoteSubagentAddress {
+  address: string;
+  host: string;
+  threadId: string;
+}
+
+export function extractStartedRemoteSubagentAddress(
+  text?: string | null,
+): RemoteSubagentAddress | null {
+  const raw = (text ?? '').trim();
+  if (!raw) return null;
+  const match =
+    raw.match(STARTED_REMOTE_RE) ??
+    raw.match(SUBAGENT_REMOTE_TAG_RE) ??
+    raw.match(JSON_ADDRESS_REMOTE_RE);
+  if (!match?.[1] || !match[2] || !match[3]) return null;
+  return {
+    address: match[1].trim(),
+    host: match[2].trim(),
+    threadId: match[3].trim(),
+  };
+}
+
 export function extractStartedChildThreadId(text?: string | null): string | null {
   const raw = (text ?? '').trim();
   if (!raw) return null;
@@ -58,7 +85,7 @@ export function isWaitTimeoutReceiptText(raw?: string | null): boolean {
       const err = typeof receipt.error === 'string' ? receipt.error.trim().toLowerCase() : '';
       const op = typeof receipt.op === 'string' ? receipt.op.trim().toLowerCase() : '';
       const addr = typeof receipt.address === 'string' ? receipt.address.trim() : '';
-      if (err === 'timeout' && (op === 'wait' || addr.startsWith('thread:'))) {
+      if (err === 'timeout' && (op === 'wait' || addr.startsWith('thread:') || addr.startsWith('remote:'))) {
         return true;
       }
     } catch {
@@ -120,6 +147,11 @@ export function isZeroStepUnbackedFailedItem(
   const backed = Boolean(
     run?.childThreadId ||
       item.subagentMeta?.childThreadId ||
+      run?.remoteHost ||
+      item.subagentMeta?.remoteHost ||
+      run?.subagentId?.startsWith('remote:') ||
+      item.subagentMeta?.subagentId?.startsWith('remote:') ||
+      extractStartedRemoteSubagentAddress(item.text) ||
       run?.transcriptUri ||
       item.subagentMeta?.transcriptUri ||
       (run?.items?.length ?? 0) > 0,
@@ -161,7 +193,13 @@ export function isSuppressedNoiseRun(run: SubagentRun, allRuns: readonly Subagen
   const s = (run.status ?? '').toLowerCase();
   if (s !== 'failed' && s !== 'error') return false;
   const steps = Math.max(run.stepCount ?? 0, run.items?.length ?? 0);
-  const backed = Boolean(run.childThreadId || run.transcriptUri || (run.items?.length ?? 0) > 0);
+  const backed = Boolean(
+    run.childThreadId ||
+      run.remoteHost ||
+      run.subagentId.startsWith('remote:') ||
+      run.transcriptUri ||
+      (run.items?.length ?? 0) > 0,
+  );
   if (steps === 0 && !backed) {
     const latest = (run.latestActivity ?? '').trim();
     if (latest && isHookBlockedText(latest)) return true;
@@ -176,6 +214,8 @@ function isRunBacked(run?: SubagentRun | null): boolean {
   if (!run) return false;
   return Boolean(
     run.childThreadId ||
+      run.remoteHost ||
+      run.subagentId.startsWith('remote:') ||
       run.transcriptUri ||
       (Array.isArray(run.items) && run.items.length > 0),
   );
@@ -258,8 +298,11 @@ function isSubagentItemBacked(item: ChatItem): boolean {
   const meta = item.subagentMeta;
   return Boolean(
     meta?.childThreadId ||
+      meta?.remoteHost ||
+      meta?.subagentId?.startsWith('remote:') ||
       meta?.transcriptUri ||
       extractStartedChildThreadId(item.text) ||
+      extractStartedRemoteSubagentAddress(item.text) ||
       item.id.startsWith('dispatch-subagent-'),
   );
 }
@@ -292,12 +335,27 @@ export function mergeDuplicateSubagentItems(existing: ChatItem, candidate: ChatI
 
   const wMeta = winner.subagentMeta;
   const lMeta = loser.subagentMeta;
-  const childThreadId =
-    wMeta?.childThreadId?.trim() ||
-    lMeta?.childThreadId?.trim() ||
-    extractStartedChildThreadId(winner.text) ||
-    extractStartedChildThreadId(loser.text) ||
+  const remoteFromWinner = extractStartedRemoteSubagentAddress(winner.text);
+  const remoteFromLoser = extractStartedRemoteSubagentAddress(loser.text);
+  const remoteAddr =
+    (wMeta?.subagentId?.startsWith('remote:') ? wMeta.subagentId : undefined) ||
+    (lMeta?.subagentId?.startsWith('remote:') ? lMeta.subagentId : undefined) ||
+    remoteFromWinner?.address ||
+    remoteFromLoser?.address ||
     undefined;
+  const remoteHost =
+    wMeta?.remoteHost?.trim() ||
+    lMeta?.remoteHost?.trim() ||
+    remoteFromWinner?.host ||
+    remoteFromLoser?.host ||
+    undefined;
+  const childThreadId = remoteAddr
+    ? undefined
+    : wMeta?.childThreadId?.trim() ||
+      lMeta?.childThreadId?.trim() ||
+      extractStartedChildThreadId(winner.text) ||
+      extractStartedChildThreadId(loser.text) ||
+      undefined;
 
   const isGenericRole = (role?: string | null) => {
     const t = (role ?? '').trim().toLowerCase();
@@ -335,6 +393,7 @@ export function mergeDuplicateSubagentItems(existing: ChatItem, candidate: ChatI
           ...(lMeta ?? {}),
           ...(wMeta ?? {}),
           subagentId:
+            remoteAddr ||
             childThreadId ||
             (wMeta?.subagentId && wMeta.subagentId !== winner.id ? wMeta.subagentId : undefined) ||
             (lMeta?.subagentId && lMeta.subagentId !== loser.id ? lMeta.subagentId : undefined) ||
@@ -346,6 +405,7 @@ export function mergeDuplicateSubagentItems(existing: ChatItem, candidate: ChatI
           status: mergedMetaStatus,
           stepCount: Math.max(wMeta?.stepCount ?? 0, lMeta?.stepCount ?? 0),
           childThreadId,
+          remoteHost,
           typeName: wMeta?.typeName ?? lMeta?.typeName,
           provider: wMeta?.provider ?? lMeta?.provider,
           model: wMeta?.model ?? lMeta?.model,
@@ -437,6 +497,11 @@ export function dedupeSubagentItems(items: ChatItem[]): ChatItem[] {
     const candBacked = isSubagentItemBacked(candidate);
     const candMeta = candidate.subagentMeta;
     const candChildId = (candMeta?.childThreadId || extractStartedChildThreadId(candidate.text) || '').trim();
+    const candRemoteAddr = (
+      (candMeta?.subagentId?.startsWith('remote:') ? candMeta.subagentId : '') ||
+      extractStartedRemoteSubagentAddress(candidate.text)?.address ||
+      ''
+    ).trim();
     const candRole = (candMeta?.role || candidate.title || '').trim().toLowerCase();
     const candPrompt = (candMeta?.prompt || '').trim();
 
@@ -444,6 +509,14 @@ export function dedupeSubagentItems(items: ChatItem[]): ChatItem[] {
       const exMeta = existing.subagentMeta;
       if (existing.id === candidate.id) return true;
       if (exMeta?.subagentId && candMeta?.subagentId && exMeta.subagentId === candMeta.subagentId) {
+        return true;
+      }
+      const exRemoteAddr = (
+        (exMeta?.subagentId?.startsWith('remote:') ? exMeta.subagentId : '') ||
+        extractStartedRemoteSubagentAddress(existing.text)?.address ||
+        ''
+      ).trim();
+      if (exRemoteAddr && candRemoteAddr && exRemoteAddr === candRemoteAddr) {
         return true;
       }
       const exChildId = (exMeta?.childThreadId || extractStartedChildThreadId(existing.text) || '').trim();
@@ -564,6 +637,11 @@ export function isItemFailed(item: ChatItem, run?: SubagentRun | null): boolean 
 
 export function matchSubagentRun(item: ChatItem, subagentRuns?: SubagentRun[] | null): SubagentRun | null {
   if (!subagentRuns?.length || !item.subagentMeta) return null;
+  const remoteAddr = extractStartedRemoteSubagentAddress(item.text)?.address;
+  if (remoteAddr) {
+    const byRemote = subagentRuns.find((r) => r.subagentId === remoteAddr);
+    if (byRemote) return byRemote;
+  }
   const receiptCid = extractStartedChildThreadId(item.text);
   if (receiptCid) {
     const byReceipt = subagentRuns.find(
@@ -585,6 +663,9 @@ export function matchSubagentRun(item: ChatItem, subagentRuns?: SubagentRun[] | 
     subagentRuns.find((r) => {
       if (sid && r.subagentId === sid) return true;
       if (r.parentToolCallId === item.id) {
+        if (remoteAddr && r.subagentId.startsWith('remote:') && r.subagentId !== remoteAddr) {
+          return false;
+        }
         if (receiptCid && r.childThreadId && r.childThreadId !== receiptCid) return false;
         if (ctid && r.childThreadId && r.childThreadId !== ctid) return false;
         return true;

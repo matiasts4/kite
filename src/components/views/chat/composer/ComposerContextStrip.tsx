@@ -18,17 +18,20 @@ import {
   getAnchoredPopoverCoords,
   PopoverCoords,
 } from './anchoredPosition';
+import type { UnregisteredWorkingDir } from '../../../../lib/workspacePathLabel';
 
 export interface ComposerContextStripProps {
   currentBranch?: string | null;
   branches?: string[];
   currentWorkspaceId?: string | null;
   currentWorkspace?: string | null;
+  unregisteredWorkingDir?: UnregisteredWorkingDir | null;
   workspaces?: Array<{ id: string; name: string }>;
   envMode?: 'local' | 'worktree';
   onSelectBranch?: (branch: string) => void;
   onCreateBranch?: (branch: string) => void;
   onSelectWorkspace?: (wsId: string | null) => void;
+  onAddFolderAsProject?: (folderPath: string) => void | Promise<void>;
   onSelectEnvMode?: (mode: 'local' | 'worktree') => void;
   className?: string;
 }
@@ -60,11 +63,13 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
   branches = [],
   currentWorkspaceId,
   currentWorkspace = 'Local',
+  unregisteredWorkingDir = null,
   workspaces = [],
   envMode = 'local',
   onSelectBranch,
   onCreateBranch,
   onSelectWorkspace,
+  onAddFolderAsProject,
   onSelectEnvMode,
   className = '',
 }) => {
@@ -176,7 +181,11 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
           type="button"
           onClick={() => setIsEnvOpen((prev) => !prev)}
           className="kite-context-strip-btn"
-          title={t('selectWorkspaceEnv')}
+          title={
+            !currentWorkspaceId && unregisteredWorkingDir
+              ? t('unregisteredFolderEnvTitle', { path: unregisteredWorkingDir.path })
+              : t('selectWorkspaceEnv')
+          }
           aria-expanded={isEnvOpen}
         >
           {envMode === 'worktree' ? (
@@ -234,7 +243,8 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                 )}
               </button>
 
-              {workspaces.length > 0 && (
+              {(!currentWorkspaceId && unregisteredWorkingDir && onAddFolderAsProject) ||
+              workspaces.length > 0 ? (
                 <>
                   <div
                     style={{
@@ -254,6 +264,22 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                   >
                     {t('workspacesHeading')}
                   </div>
+                  {!currentWorkspaceId && unregisteredWorkingDir && onAddFolderAsProject && (
+                    <button
+                      type="button"
+                      className="kite-context-menu-item"
+                      title={unregisteredWorkingDir.path}
+                      onClick={() => {
+                        setIsEnvOpen(false);
+                        void onAddFolderAsProject(unregisteredWorkingDir.path);
+                      }}
+                    >
+                      <PlusIcon size={12} className="shrink-0 text-icon-muted" />
+                      <span className="kite-context-menu-item-text">
+                        {t('addFolderAsProject', { name: unregisteredWorkingDir.name })}
+                      </span>
+                    </button>
+                  )}
                   {currentWorkspaceId !== null && currentWorkspaceId !== undefined && onSelectWorkspace && (
                     <button
                       type="button"
@@ -293,7 +319,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
                     );
                   })}
                 </>
-              )}
+              ) : null}
             </div>,
             document.body
           )}

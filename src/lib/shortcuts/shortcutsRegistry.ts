@@ -134,8 +134,8 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
   {
     id: 'toggle-operator',
     category: 'Voice',
-    action: 'Toggle Zed Assistant',
-    description: 'Summon or dismiss the floating Zed voice and assistant bar.',
+    action: 'Toggle Argos',
+    description: 'Summon or dismiss the floating Argos voice and assistant bar.',
     defaultKeys: ['Ctrl', 'Shift', 'K'],
   },
   {

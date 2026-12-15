@@ -23,6 +23,7 @@ import {
   dedupeSubagentItems,
   dedupeSubagentRuns,
   extractFailureSummary,
+  extractStartedRemoteSubagentAddress,
   humanizeActivityText,
   isItemBlocked,
   isItemFailed,
@@ -141,6 +142,8 @@ export function areSubagentRunCardsEqual(
     a.updatedAtUnixMs === b.updatedAtUnixMs &&
     a.completedAtUnixMs === b.completedAtUnixMs &&
     (a.childThreadId ?? null) === (b.childThreadId ?? null) &&
+    (a.remoteHost ?? null) === (b.remoteHost ?? null) &&
+    (a.remoteHostName ?? null) === (b.remoteHostName ?? null) &&
     (a.transcriptUri ?? null) === (b.transcriptUri ?? null) &&
     (a.model ?? null) === (b.model ?? null) &&
     (a.provider ?? null) === (b.provider ?? null) &&
@@ -185,6 +188,7 @@ function areSubagentItemsEqual(a: ChatItem, b: ChatItem): boolean {
     ma.stepCount === mb.stepCount &&
     ma.latestActivity === mb.latestActivity &&
     ma.childThreadId === mb.childThreadId &&
+    ma.remoteHost === mb.remoteHost &&
     ma.transcriptUri === mb.transcriptUri &&
     ma.role === mb.role &&
     ma.model === mb.model &&
@@ -206,6 +210,8 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
   const meta = item.subagentMeta;
   const subagentId = run?.subagentId || meta?.subagentId || item.id;
   const childThreadId = run?.childThreadId ?? meta?.childThreadId ?? null;
+  const remoteHost =
+    run?.remoteHost ?? meta?.remoteHost ?? extractStartedRemoteSubagentAddress(item.text)?.host ?? null;
   const role = run?.role || meta?.role || item.title || t('subagentFallback');
   const provider = run?.provider ?? meta?.provider ?? null;
   const model = run?.model ?? meta?.model ?? null;
@@ -219,6 +225,8 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
   const isFailed = isItemFailed(item, run);
   const isBacked = Boolean(
     childThreadId ||
+      remoteHost ||
+      subagentId.startsWith('remote:') ||
       run?.transcriptUri ||
       meta?.transcriptUri ||
       (run?.items?.length ?? 0) > 0,
@@ -385,7 +393,7 @@ const SubagentActivityCardInner: React.FC<SubagentActivityCardProps> = ({
                     ? 'failed'
                     : 'completed'
             }
-            size={13}
+            size={20}
           />
         </span>
         <span className="chat-subagent-card__title" title={role}>
@@ -831,7 +839,7 @@ export const SubagentGroupRow: React.FC<SubagentGroupRowProps> = React.memo(
                     ? 'failed'
                     : 'completed'
             }
-            size={13}
+            size={20}
           />
         </span>
         <span className={`chat-subagent-group__label ${anyRunning ? 'live-tool-shine' : ''}`}>
@@ -849,7 +857,7 @@ export const SubagentGroupRow: React.FC<SubagentGroupRowProps> = React.memo(
                   role={itemRole}
                   status={segmentStates[idx]}
                   variant="badge"
-                  size={11}
+                  size={17}
                   className="chat-subagent-group__role-badge"
                 />
               );

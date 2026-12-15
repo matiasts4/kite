@@ -365,6 +365,139 @@ pub fn remove_campaign_worktree(
     Ok(())
 }
 
+/// Returns `true` when `repo_root` has any uncommitted or untracked changes in `git status --porcelain`.
+pub fn is_working_tree_dirty(repo_root: &Path) -> Result<bool, String> {
+    let status_out =
+        crate::git::run_git(repo_root, &["status", "--porcelain"]).map_err(|e| e.message)?;
+    if !status_out.status.success() {
+        return Err("Failed to inspect repository status.".to_string());
+    }
+    Ok(!String::from_utf8_lossy(&status_out.stdout)
+        .trim()
+        .is_empty())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CampaignIntegrationMergeResult {
+    pub merged: bool,
+    pub slice_id: String,
+    pub branch_name: String,
+    pub integration_path: PathBuf,
+    pub integration_branch: String,
+    pub merge_commit_sha: Option<String>,
+    pub conflicts: Vec<String>,
+    pub message: String,
+}
+
+/// Locally merges an accepted `auto/evolve-*` campaign branch (`--no-ff`) into the persistent
+/// `kite/integration` worktree without touching the main checkout. On merge conflict, cleanly
+/// aborts the merge so `kite/integration` remains usable and returns `merged: false` with
+/// sorted conflicting file paths.
+pub fn merge_campaign_branch_into_integration(
+    repo_root: &Path,
+    slice_id: &str,
+    branch_name: &str,
+) -> Result<CampaignIntegrationMergeResult, String> {
+    let clean_id = slice_id.trim();
+    if clean_id.is_empty() {
+        return Err("Slice id is required.".to_string());
+    }
+    let clean_branch = branch_name.trim();
+    validate_campaign_branch_name(clean_branch)?;
+
+    let _guard = integration_worktree_lock();
+    let integ = ensure_integration_worktree_locked(repo_root)?;
+
+    if is_working_tree_dirty(&integ.worktree_path)? {
+        return Err(format!(
+            "Integration worktree '{}' has uncommitted changes; clean or resolve before merge.",
+            integ.worktree_path.display()
+        ));
+    }
+
+    let subject = format!("merge(campaign): integrate {clean_branch}");
+    let trailers = format!("Campaign-Slice-Id: {clean_id}\nCampaign-Branch: {clean_branch}");
+    let mut args: Vec<&str> = Vec::new();
+    if !git_has_author_identity(&integ.worktree_path) {
+        args.extend([
+            "-c",
+            "user.name=Kite Integration",
+            "-c",
+            "user.email=integration@kite.local",
+        ]);
+    }
+    args.extend([
+        "merge",
+        "--no-ff",
+        clean_branch,
+        "-m",
+        &subject,
+        "-m",
+        &trailers,
+    ]);
+
+    let merge_out = crate::git::run_git(&integ.worktree_path, &args).map_err(|err| err.message)?;
+    if merge_out.status.success() {
+        let merge_commit_sha = git_trimmed_stdout(&integ.worktree_path, &["rev-parse", "HEAD"]);
+        return Ok(CampaignIntegrationMergeResult {
+            merged: true,
+            slice_id: clean_id.to_string(),
+            branch_name: clean_branch.to_string(),
+            integration_path: integ.worktree_path,
+            integration_branch: INTEGRATION_WORKTREE_BRANCH.to_string(),
+            merge_commit_sha,
+            conflicts: Vec::new(),
+            message: format!(
+                "Integrated campaign slice '{clean_id}' ({clean_branch}) into {INTEGRATION_WORKTREE_BRANCH}."
+            ),
+        });
+    }
+
+    let diff_u = crate::git::run_git(
+        &integ.worktree_path,
+        &["diff", "--name-only", "--diff-filter=U"],
+    )
+    .map_err(|err| err.message)?;
+    let mut conflicts: Vec<String> = String::from_utf8_lossy(&diff_u.stdout)
+        .lines()
+        .map(|l| l.trim().replace('\\', "/"))
+        .filter(|l| !l.is_empty())
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
+
+    let _ = crate::git::run_git(&integ.worktree_path, &["merge", "--abort"]);
+
+    if conflicts.is_empty() {
+        let stderr = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&merge_out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(if detail.is_empty() {
+            format!("Integration merge failed for campaign slice '{clean_id}' ({clean_branch}).")
+        } else {
+            format!(
+                "Integration merge failed for campaign slice '{clean_id}' ({clean_branch}): {detail}"
+            )
+        });
+    }
+
+    conflicts.sort();
+    Ok(CampaignIntegrationMergeResult {
+        merged: false,
+        slice_id: clean_id.to_string(),
+        branch_name: clean_branch.to_string(),
+        integration_path: integ.worktree_path,
+        integration_branch: INTEGRATION_WORKTREE_BRANCH.to_string(),
+        merge_commit_sha: None,
+        message: format!(
+            "Merge conflict integrating '{clean_branch}' into {INTEGRATION_WORKTREE_BRANCH} on: {}",
+            conflicts.join(", ")
+        ),
+        conflicts,
+    })
+}
+
 /// Locally merges an accepted `auto/evolve-*` campaign branch (`--no-ff`) after verifying
 /// no uncommitted changes in the main repo collide with files touched by the slice. Never pushes.
 pub fn merge_campaign_branch_into_current(
@@ -2124,5 +2257,53 @@ mod mandate_worktree_tests {
         assert!(integ.worktree_path.join("c2.txt").is_file());
         assert!(integ.merged_mandates.iter().any(|m| m.mandate_id == "mandate-c1"));
         assert!(integ.merged_mandates.iter().any(|m| m.mandate_id == "mandate-c2"));
+    }
+
+    #[test]
+    fn campaign_integration_merge_succeeds_with_dirty_main_and_aborts_cleanly_on_conflict() {
+        let (tmp, _cleanup) = init_temp_git_repo("campaign-integ");
+
+        let wt1 = provision_campaign_worktree(&tmp, "auto/evolve-integ-1", "integ1").unwrap();
+        fs::write(wt1.join("shared.txt"), "from slice 1\n").unwrap();
+        assert!(crate::git::run_git(&wt1, &["add", "shared.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&wt1, &["commit", "-m", "feat: slice 1"])
+            .unwrap()
+            .status
+            .success());
+
+        let wt2 = provision_campaign_worktree(&tmp, "auto/evolve-integ-2", "integ2").unwrap();
+        fs::write(wt2.join("shared.txt"), "from slice 2\n").unwrap();
+        assert!(crate::git::run_git(&wt2, &["add", "shared.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&wt2, &["commit", "-m", "feat: slice 2"])
+            .unwrap()
+            .status
+            .success());
+
+        // Dirty main checkout with same file path — must remain untouched
+        fs::write(tmp.join("shared.txt"), "dirty main checkout\n").unwrap();
+        assert!(is_working_tree_dirty(&tmp).unwrap());
+
+        let res1 =
+            merge_campaign_branch_into_integration(&tmp, "slice-1", "auto/evolve-integ-1").unwrap();
+        assert!(res1.merged);
+        assert!(res1.merge_commit_sha.is_some());
+        assert_eq!(res1.integration_branch, INTEGRATION_WORKTREE_BRANCH);
+        assert!(res1.integration_path.join("shared.txt").is_file());
+        assert_eq!(
+            fs::read_to_string(tmp.join("shared.txt")).unwrap(),
+            "dirty main checkout\n"
+        );
+
+        let res2 =
+            merge_campaign_branch_into_integration(&tmp, "slice-2", "auto/evolve-integ-2").unwrap();
+        assert!(!res2.merged);
+        assert_eq!(res2.conflicts, vec!["shared.txt".to_string()]);
+        assert!(!is_working_tree_dirty(&res2.integration_path).unwrap());
     }
 }

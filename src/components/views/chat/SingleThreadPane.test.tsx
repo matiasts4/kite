@@ -20,6 +20,7 @@ vi.mock('../../../lib/ipc', async (importOriginal) => {
   return {
     ...actual,
     invokeCommand: vi.fn().mockResolvedValue(null),
+    addWorkspaceByPath: vi.fn().mockResolvedValue(null),
     listWorkspaceBranches: vi.fn().mockResolvedValue({ branches: ['main', 'feat-x'], current: 'main' }),
     switchWorkspaceBranch: vi.fn().mockResolvedValue({ branches: ['main', 'feat-x'], current: 'feat-x' }),
     createWorkspaceBranch: vi.fn().mockResolvedValue({ branches: ['main', 'feat-x', 'new-b'], current: 'new-b' }),
@@ -1524,6 +1525,82 @@ describe('SingleThreadPane component', () => {
     } finally {
       if (prevMotion === undefined) delete document.documentElement.dataset.motion;
       else document.documentElement.dataset.motion = prevMotion;
+    }
+  });
+
+  it('displays unregistered workingDirectory folder name instead of Local and offers explicit Add as project confirmation', async () => {
+    resetAppLocaleForTests('en');
+    const ipc = await import('../../../lib/ipc');
+    const addMock = vi.mocked(ipc.addWorkspaceByPath);
+    addMock.mockResolvedValueOnce({
+      id: 'ws-kite-mobile-new',
+      displayName: 'kite-mobile',
+      createdAtUnixMs: 1,
+      lastOpenedAtUnixMs: 1,
+      pinned: false,
+      available: true,
+    });
+    const onUpdateConfig = vi.fn();
+    let workspacesChangedFired = false;
+    const onWsChanged = () => {
+      workspacesChangedFired = true;
+    };
+    window.addEventListener('kite:workspaces-changed', onWsChanged);
+
+    try {
+      render(
+        createElement(SingleThreadPane, {
+          ...defaultProps,
+          thread: createThread({
+            id: 'th-mobile-unreg',
+            title: 'Fix Mobile Bugs',
+            workspaceId: null,
+            workingDirectory: 'C:\\Users\\PC\\Desktop\\Proyectos\\kite-mobile',
+            items: [
+              {
+                id: 'u-1',
+                kind: 'user',
+                text: 'Fix mobile bugs',
+                title: null,
+                detail: null,
+                status: 'completed',
+                streaming: false,
+                exitCode: null,
+                createdAtUnixMs: 1,
+                attachments: [],
+              },
+            ],
+          }),
+          workspaceId: null,
+          workspaceName: undefined,
+          workspaces: [{ id: 'ws-kite', displayName: 'kite' }],
+          onUpdateConfig,
+        }),
+      );
+
+      // Header button shows "kite-mobile" instead of "No folder"
+      const headerWsBtn = screen.getByTitle(/C:\\Users\\PC\\Desktop\\Proyectos\\kite-mobile/);
+      expect(headerWsBtn).toHaveTextContent('kite-mobile');
+      expect(headerWsBtn).not.toHaveTextContent('No folder');
+
+      // Clicking header workspace button exposes explicit Add "kite-mobile" as project action
+      fireEvent.click(headerWsBtn);
+      const addProjectBtn = screen.getByRole('button', { name: 'Add "kite-mobile" as project' });
+      expect(addProjectBtn).toBeInTheDocument();
+
+      fireEvent.click(addProjectBtn);
+      await waitFor(() => {
+        expect(addMock).toHaveBeenCalledWith('C:\\Users\\PC\\Desktop\\Proyectos\\kite-mobile');
+      });
+      await waitFor(() => {
+        expect(onUpdateConfig).toHaveBeenCalledWith({ workspaceId: 'ws-kite-mobile-new' });
+      });
+      expect(workspacesChangedFired).toBe(true);
+    } finally {
+      window.removeEventListener('kite:workspaces-changed', onWsChanged);
+      addMock.mockReset();
+      addMock.mockResolvedValue(null);
+      resetAppLocaleForTests();
     }
   });
 });

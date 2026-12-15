@@ -242,8 +242,8 @@
 }
 
 .chat-subagent-group__role-badge {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
 }
 
 .chat-subagent-fleet-bar {
@@ -692,8 +692,8 @@ html[data-window-state='minimized'] .chat-subagent-fleet-bar__segment--running {
 .chat-swarm-member-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
+  gap: 5px;
+  padding: 2px 7px 2px 3px;
   border-radius: var(--radius-chip);
   background: var(--chip-fill);
   color: var(--text-secondary);

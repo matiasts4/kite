@@ -209,6 +209,13 @@ export async function addWorkspace(): Promise<Workspace | null> {
   return invokeCommand<Workspace | null>('add_workspace', { supportedSchemaVersion: 1 });
 }
 
+export async function addWorkspaceByPath(path: string): Promise<Workspace | null> {
+  return invokeCommand<Workspace | null>('add_workspace_by_path', {
+    supportedSchemaVersion: 1,
+    path,
+  });
+}
+
 export async function copyWorkspacePath(workspaceId: string): Promise<string> {
   return invokeCommand<string>('copy_workspace_path', { supportedSchemaVersion: 1, workspaceId });
 }

@@ -151,18 +151,53 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
   const onActiveAgentThreadChangeRef = useRef(props.onActiveAgentThreadChange);
   onActiveAgentThreadChangeRef.current = props.onActiveAgentThreadChange;
   useEffect(() => {
-    if (!agentId || session.isLoadingInitial) return;
-    if (resolvedAgentThreadId && resolvedAgentThreadId !== (props.threadId ?? null)) {
+    if (!agentId || session.isLoadingInitial || session.isLoadingInitialRef?.current) return;
+    const requestedPropThreadId = props.threadId ?? null;
+    const liveFocusedThreadId = session.focusedThreadIdRef
+      ? session.focusedThreadIdRef.current
+      : session.focusedThreadId;
+    const pendingSwitchTarget = session.activeSwitchTargetRef?.current ?? null;
+    // Never push a stale rendered focusedThreadId back up to the parent while
+    // useChatSession is actively switching to props.threadId or has already
+    // mutated focusedThreadId in useLayoutEffect ahead of the next render.
+    if (
+      requestedPropThreadId &&
+      (pendingSwitchTarget === requestedPropThreadId ||
+        liveFocusedThreadId === requestedPropThreadId)
+    ) {
+      return;
+    }
+    if (liveFocusedThreadId !== session.focusedThreadId) {
+      return;
+    }
+    if (resolvedAgentThreadId && resolvedAgentThreadId !== requestedPropThreadId) {
       onActiveAgentThreadChangeRef.current?.(resolvedAgentThreadId);
     }
-  }, [agentId, props.threadId, resolvedAgentThreadId, session.isLoadingInitial]);
+  }, [
+    agentId,
+    props.threadId,
+    resolvedAgentThreadId,
+    session.focusedThreadId,
+    session.isLoadingInitial,
+    session.switchRejectedSeq,
+  ]);
 
   useEffect(() => {
+    const liveFocusedThreadId = session.focusedThreadIdRef
+      ? session.focusedThreadIdRef.current
+      : session.focusedThreadId;
+    const pendingSwitchTarget = session.activeSwitchTargetRef?.current ?? null;
+    const requestedPropThreadId = props.threadId ?? null;
     if (
       session.isLoadingInitial ||
+      session.isLoadingInitialRef?.current ||
       !agentId ||
       !resolvedAgentThreadId ||
-      resolvedAgentThreadId === session.focusedThreadId
+      resolvedAgentThreadId === session.focusedThreadId ||
+      liveFocusedThreadId !== session.focusedThreadId ||
+      (requestedPropThreadId &&
+        (pendingSwitchTarget === requestedPropThreadId ||
+          liveFocusedThreadId === requestedPropThreadId))
     ) {
       return;
     }
@@ -170,7 +205,13 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
     if (loadedManualFallbackRef.current === loadKey) return;
     loadedManualFallbackRef.current = loadKey;
     void sessionRef.current.handleLoadThread(resolvedAgentThreadId);
-  }, [agentId, resolvedAgentThreadId, session.focusedThreadId, session.isLoadingInitial]);
+  }, [
+    agentId,
+    props.threadId,
+    resolvedAgentThreadId,
+    session.focusedThreadId,
+    session.isLoadingInitial,
+  ]);
 
   const handleFocusThread = useCallback((tid: string) => {
     const prevFocused = sessionRef.current.focusedThreadId;
@@ -264,6 +305,9 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
   const handleApprovalDecision = useCallback((tid: string, decision: any, reqId: string) => {
     void sessionRef.current.handleApproval(tid, decision, reqId);
   }, []);
+  const handleRewindThread = useCallback((tid: string, messageId: string) => {
+    return sessionRef.current.handleRewindThread(tid, messageId);
+  }, []);
 
   // Loading indicator for initial state
   if (session.isLoadingInitial) {
@@ -344,6 +388,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
             title: t.title,
             status: resolvedStatus,
             unread: Boolean(loadedThread?.unread ?? t.unread),
+            pinned: Boolean(loadedThread?.pinned ?? t.pinned),
             running: runningThread,
             routineId: rawRoutineId,
             placeCount: (t as any).place_display_names?.length || (t as any).placeDisplayNames?.length || 1,
@@ -378,6 +423,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
         }}
         onRename={(id, title) => void session.handleRenameThread(id, title)}
         onArchive={(id) => void session.handleArchiveThread(id)}
+        onTogglePin={(id, pinned) => void session.handlePinThread(id, pinned)}
         onReorder={(draggedId, targetId, insertAfter) => {
           const current = [...session.knownThreadsList];
           const fromIdx = current.findIndex((t) => t.id === draggedId);
@@ -422,6 +468,11 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
             : session.handleDraftConfigChange(patch)
         }
         onApprovalDecision={(dec, reqId) => activeThreadId && void session.handleApproval(activeThreadId, dec, reqId)}
+        onRewindThread={
+          activeThreadId
+            ? (messageId) => sessionRef.current.handleRewindThread(activeThreadId, messageId)
+            : undefined
+        }
       />
     );
   }
@@ -554,6 +605,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       onDropdownToggle={handleDropdownToggle}
       onUpdateConfig={handleUpdateConfig}
       onApprovalDecision={handleApprovalDecision}
+      onRewindThread={handleRewindThread}
       onDropThread={session.handleDropThread}
       onDropThreadOnLeaf={session.handleDropThreadOnLeaf}
     />

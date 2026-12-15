@@ -420,6 +420,8 @@ pub fn finish_run_with_options(
     let mut env_facts_fold_task: Option<(Value, String, std::path::PathBuf)> = None;
     let mut remote_proposal_thread_snap: Option<Value> = None;
     let mut settled_usage_ledger_input: Option<crate::usage_ledger::SettledTurnLedgerInput> = None;
+    let mut review_eligibility = crate::agent_mind::review_loop::ReviewEligibilityContext::default();
+    let mut git_steward_handoff_task: Option<GitStewardHandoffTask> = None;
 
     let mut error_item = if !ok && !stopped && assistant_text.is_empty() && !error_text.is_empty() {
         Some(chat_item(&format!("e{}", Uuid::new_v4().simple()), "error", error_text, false))
@@ -671,6 +673,69 @@ pub fn finish_run_with_options(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let is_routine_thread = routine_id.is_some()
+                || thread
+                    .get("routineId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+            let is_campaign_meta = is_campaign_thread
+                || thread
+                    .get("campaignStage")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+            let is_subagent_meta = settled_is_subagent
+                || thread
+                    .get("subagentRole")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                || thread
+                    .get("parentThreadId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+            let is_side_chat_thread = thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+                || thread.get("ephemeral").and_then(Value::as_bool) == Some(true);
+            review_eligibility.is_routine = is_routine_thread;
+            review_eligibility.is_campaign = is_campaign_meta;
+            review_eligibility.is_subagent = is_subagent_meta;
+            review_eligibility.is_side_chat = is_side_chat_thread;
+            if let Some(ref pid) = profile_for_routine {
+                if let Ok(list) = crate::persist::agents().lock() {
+                    if let Some(agent) = list.iter().find(|a| a.id == *pid) {
+                        review_eligibility.proactive_posture =
+                            Some(agent.effective_proactive_posture().to_string());
+                        review_eligibility.reflection_mode = agent.reflection_mode.clone();
+                    }
+                }
+            }
+            if !waiting_for_permission
+                && ok
+                && !stopped
+                && !is_subagent_meta
+                && !is_routine_thread
+                && !is_campaign_meta
+                && !is_side_chat_thread
+                && !last_user_is_internal
+                && !thread_id.is_empty()
+            {
+                let odd_path = thread
+                    .get("oddPath")
+                    .or_else(|| thread.get("odd_path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let (touched_odd_in_items, had_verified_tool_activity) =
+                    inspect_current_turn_handoff_signals(thread);
+                git_steward_handoff_task = Some(GitStewardHandoffTask {
+                    source_thread_id: thread_id.clone(),
+                    profile_id: profile_for_routine.clone(),
+                    workspace_id: thread_workspace_id.clone(),
+                    repo_root: settled_repo_root.clone(),
+                    odd_path,
+                    touched_odd_in_items,
+                    had_verified_tool_activity,
+                });
+            }
             if ok && !stopped && !last_user_is_internal && !settled_is_subagent && !is_campaign_thread {
                 let user_prompt = human_user_prompt(&thread, true).unwrap_or("");
                 if !user_prompt.is_empty() {
@@ -839,13 +904,14 @@ pub fn finish_run_with_options(
                     json!({ "agentId": pid, "threadId": thread_id }),
                 );
             }
-            crate::agent_mind::review_loop::maybe_enqueue_post_turn_review(
+            crate::agent_mind::review_loop::maybe_enqueue_post_turn_review_with_eligibility(
                 pid,
                 &thread_id,
                 ok,
                 stopped,
                 settled_is_subagent,
                 waiting_for_permission,
+                review_eligibility.clone(),
             );
         }
         if settled_is_subagent && !thread_id.is_empty() {
@@ -1028,6 +1094,9 @@ pub fn finish_run_with_options(
     }
     if let Some(ctx) = exhausted_turn_ctx {
         handle_thread_quota_exhaustion_after_settle(&ctx);
+    }
+    if let Some(task) = git_steward_handoff_task.take() {
+        maybe_trigger_git_steward_feature_handoff(task);
     }
     chat_log(&format!("finish_run: completed cleanly for run_id={}", run_id));
 }
@@ -1729,6 +1798,313 @@ fn maybe_record_remote_context_proposal_at(
         return true;
     }
     false
+}
+
+pub const GIT_STEWARD_HANDOFF_COOLDOWN_MS: i64 = 15 * 60 * 1000;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitStewardHandoffInput {
+    pub is_ok: bool,
+    pub stopped: bool,
+    pub is_subagent: bool,
+    pub is_routine: bool,
+    pub is_campaign: bool,
+    pub is_side_chat: bool,
+    pub is_git_steward_self: bool,
+    pub has_odd_path: bool,
+    pub touched_odd_file: bool,
+    pub changed_file_count: usize,
+    pub had_verified_tool_activity: bool,
+    pub handoff_enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GitStewardHandoffTask {
+    pub source_thread_id: String,
+    pub profile_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub repo_root: std::path::PathBuf,
+    pub odd_path: Option<String>,
+    pub touched_odd_in_items: bool,
+    pub had_verified_tool_activity: bool,
+}
+
+static GIT_STEWARD_HANDOFF_HISTORY: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (i64, String)>>,
+> = std::sync::OnceLock::new();
+
+fn git_steward_handoff_history(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, (i64, String)>> {
+    GIT_STEWARD_HANDOFF_HISTORY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub fn is_eligible_for_git_steward_handoff(input: &GitStewardHandoffInput) -> bool {
+    if !input.is_ok
+        || input.stopped
+        || !input.handoff_enabled
+        || input.is_subagent
+        || input.is_routine
+        || input.is_campaign
+        || input.is_side_chat
+        || input.is_git_steward_self
+    {
+        return false;
+    }
+    input.has_odd_path
+        || input.touched_odd_file
+        || (input.changed_file_count >= 3 && input.had_verified_tool_activity)
+}
+
+pub fn record_git_steward_handoff_if_allowed_in(
+    store: &mut std::collections::HashMap<String, (i64, String)>,
+    key: &str,
+    fingerprint: &str,
+    now_unix_ms: i64,
+    cooldown_ms: i64,
+) -> bool {
+    let clean_key = key.trim();
+    let clean_fp = fingerprint.trim();
+    if clean_key.is_empty() || clean_fp.is_empty() {
+        return false;
+    }
+    if let Some((last_ts, last_fp)) = store.get(clean_key) {
+        if last_fp == clean_fp {
+            return false;
+        }
+        if now_unix_ms.saturating_sub(*last_ts) < cooldown_ms {
+            return false;
+        }
+    }
+    store.insert(clean_key.to_string(), (now_unix_ms, clean_fp.to_string()));
+    true
+}
+
+fn inspect_current_turn_handoff_signals(thread: &Value) -> (bool, bool) {
+    let Some(items) = thread.get("items").and_then(Value::as_array) else {
+        return (false, false);
+    };
+    let mut touched_odd = false;
+    let mut had_verified_tool = false;
+    for item in items
+        .iter()
+        .rev()
+        .take_while(|it| it.get("kind").and_then(Value::as_str) != Some("user"))
+    {
+        for field in ["filePath", "path", "text", "summary"] {
+            if item
+                .get(field)
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains("odd/tasks/") || s.contains("odd\\tasks\\"))
+            {
+                touched_odd = true;
+                break;
+            }
+        }
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+        if matches!(
+            kind,
+            "tool" | "commandExecution" | "fileChange" | "mcpToolCall" | "diff"
+        ) {
+            let is_error = item.get("isError").and_then(Value::as_bool) == Some(true)
+                || item
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| matches!(s, "failed" | "error"));
+            if !is_error {
+                had_verified_tool = true;
+            }
+        }
+    }
+    (touched_odd, had_verified_tool)
+}
+
+fn parse_git_status_for_handoff(porcelain: &str) -> (usize, bool, String) {
+    let mut lines: Vec<&str> = porcelain
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let changed_count = lines.len();
+    let touched_odd = lines
+        .iter()
+        .any(|l| l.contains("odd/tasks/") || l.contains("odd\\tasks\\"));
+    lines.sort_unstable();
+    let joined = lines.join("\n");
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in joined.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (changed_count, touched_odd, format!("{changed_count}:{hash:016x}"))
+}
+
+fn find_git_steward_agent() -> Option<crate::persist::AgentProfile> {
+    let list = crate::persist::agents().lock().ok()?;
+    list.iter()
+        .find(|a| {
+            crate::persist::get_agent_provenance(&a.id)
+                .template_id
+                .as_deref()
+                == Some("git-steward")
+                || a.name.trim().eq_ignore_ascii_case("Git Steward")
+        })
+        .cloned()
+}
+
+pub(crate) fn maybe_trigger_git_steward_feature_handoff(task: GitStewardHandoffTask) {
+    if cfg!(test) {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if crate::estop::is_estop_active() || crate::remote::is_automations_disabled() {
+            return;
+        }
+        let Some(steward) = find_git_steward_agent() else {
+            return;
+        };
+        let is_git_steward_self = task
+            .profile_id
+            .as_deref()
+            .is_some_and(|pid| pid == steward.id.as_str());
+        let cfg = crate::agents::load_agent_autonomy_config(&steward.id);
+
+        let Ok(status_out) = crate::git::run_git(&task.repo_root, &["status", "--porcelain"]) else {
+            return;
+        };
+        if !status_out.status.success() {
+            return;
+        }
+        let status_text = String::from_utf8_lossy(&status_out.stdout);
+        let (changed_file_count, touched_odd_git, status_fp) =
+            parse_git_status_for_handoff(&status_text);
+        if changed_file_count == 0 {
+            return;
+        }
+
+        let input = GitStewardHandoffInput {
+            is_ok: true,
+            stopped: false,
+            is_subagent: false,
+            is_routine: false,
+            is_campaign: false,
+            is_side_chat: false,
+            is_git_steward_self,
+            has_odd_path: task.odd_path.is_some(),
+            touched_odd_file: task.touched_odd_in_items || touched_odd_git,
+            changed_file_count,
+            had_verified_tool_activity: task.had_verified_tool_activity,
+            handoff_enabled: cfg.git_steward_thread_handoff,
+        };
+        if !is_eligible_for_git_steward_handoff(&input) {
+            return;
+        }
+
+        let head_sha = crate::git::run_git(&task.repo_root, &["rev-parse", "--short", "HEAD"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "no-head".to_string());
+        let fingerprint = format!("{head_sha}:{status_fp}");
+        let dedup_key = task
+            .workspace_id
+            .clone()
+            .unwrap_or_else(|| task.repo_root.to_string_lossy().to_string());
+
+        let allowed = git_steward_handoff_history()
+            .lock()
+            .map(|mut store| {
+                record_git_steward_handoff_if_allowed_in(
+                    &mut store,
+                    &dedup_key,
+                    &fingerprint,
+                    now_ms(),
+                    GIT_STEWARD_HANDOFF_COOLDOWN_MS,
+                )
+            })
+            .unwrap_or(false);
+        if !allowed {
+            return;
+        }
+
+        let provider = if steward.engine.trim().is_empty() {
+            "antigravity".to_string()
+        } else {
+            steward.engine.clone()
+        };
+        let title = match task.odd_path.as_deref() {
+            Some(odd) => format!("Git Steward Handoff ({odd})"),
+            None => format!("Git Steward Handoff ({changed_file_count} files)"),
+        };
+        let thread = crate::chat::create_thread(
+            Some(&steward.id),
+            &title,
+            &provider,
+            task.workspace_id.as_deref(),
+        );
+        let Some(handoff_tid) = thread
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        else {
+            return;
+        };
+
+        let mode = steward
+            .default_mode
+            .as_deref()
+            .and_then(crate::subagent_settings::normalize_access_mode)
+            .map(str::to_string)
+            .unwrap_or_else(crate::subagent_settings::global_default_access_mode);
+        if let Ok(mut all) = crate::persist::threads().lock() {
+            if let Some(t) = all
+                .iter_mut()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(handoff_tid.as_str()))
+            {
+                t["mode"] = json!(mode);
+                t["sideChat"] = json!(true);
+                t["startedByAgent"] = json!(true);
+                t["gitStewardHandoffSourceThreadId"] = json!(task.source_thread_id);
+                if let Some(ref odd) = task.odd_path {
+                    t["oddPath"] = json!(odd);
+                }
+                touch(t);
+            }
+        }
+        let mut patch = json!({
+            "provider": provider,
+            "mode": mode,
+            "sideChat": true,
+        });
+        if let Some(ref mdl) = steward.default_model {
+            patch["model"] = json!(mdl);
+        }
+        let _ = crate::chat::configure_thread(&handoff_tid, &patch);
+
+        let odd_line = task
+            .odd_path
+            .as_deref()
+            .map(|p| format!("- Linked ODD: `{p}`\n"))
+            .unwrap_or_default();
+        let prompt = format!(
+            "End-of-feature handoff from thread `{}` (`{changed_file_count}` changed files, HEAD `{head_sha}`).\n\
+             {odd_line}\
+             Run a bounded pre-commit hygiene & slice preparation pass:\n\
+             1. Run `node .kite/sanitizer/audit-references.mjs --check` (if present) and verify no unwanted artifacts or secrets are staged.\n\
+             2. Inspect `git status` / `git diff` and prepare reviewable Conventional Commit slices.\n\
+             3. STOP strictly before `git push` — NEVER push autonomously.",
+            task.source_thread_id
+        );
+        let _ = crate::chat::start_turn(
+            &handoff_tid,
+            Some(&steward.id),
+            &prompt,
+            Vec::new(),
+            None,
+        );
+    });
 }
 
 #[cfg(test)]
@@ -2475,5 +2851,103 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn git_steward_handoff_eligibility_matrix_enforces_feature_and_safety_gates() {
+        let base = GitStewardHandoffInput {
+            is_ok: true,
+            stopped: false,
+            is_subagent: false,
+            is_routine: false,
+            is_campaign: false,
+            is_side_chat: false,
+            is_git_steward_self: false,
+            has_odd_path: true,
+            touched_odd_file: false,
+            changed_file_count: 1,
+            had_verified_tool_activity: false,
+            handoff_enabled: true,
+        };
+        assert!(is_eligible_for_git_steward_handoff(&base));
+
+        // Multi-file verified implementation without ODD path is eligible.
+        let mut multi_file = base.clone();
+        multi_file.has_odd_path = false;
+        multi_file.changed_file_count = 3;
+        multi_file.had_verified_tool_activity = true;
+        assert!(is_eligible_for_git_steward_handoff(&multi_file));
+
+        // Short chat / 1-2 file non-ODD exploration stays silent.
+        let mut short_chat = multi_file.clone();
+        short_chat.changed_file_count = 2;
+        assert!(!is_eligible_for_git_steward_handoff(&short_chat));
+
+        // Multi-file without verified tool activity stays silent.
+        let mut unverified = multi_file.clone();
+        unverified.had_verified_tool_activity = false;
+        assert!(!is_eligible_for_git_steward_handoff(&unverified));
+
+        // Git Steward self-exclusion prevents infinite loops.
+        let mut self_turn = base.clone();
+        self_turn.is_git_steward_self = true;
+        assert!(!is_eligible_for_git_steward_handoff(&self_turn));
+
+        // Internal/automated/disabled/failed/stopped turns are excluded.
+        for mutate in [
+            |i: &mut GitStewardHandoffInput| i.is_ok = false,
+            |i: &mut GitStewardHandoffInput| i.stopped = true,
+            |i: &mut GitStewardHandoffInput| i.is_subagent = true,
+            |i: &mut GitStewardHandoffInput| i.is_routine = true,
+            |i: &mut GitStewardHandoffInput| i.is_campaign = true,
+            |i: &mut GitStewardHandoffInput| i.is_side_chat = true,
+            |i: &mut GitStewardHandoffInput| i.handoff_enabled = false,
+        ] {
+            let mut case = base.clone();
+            mutate(&mut case);
+            assert!(!is_eligible_for_git_steward_handoff(&case));
+        }
+    }
+
+    #[test]
+    fn git_steward_handoff_cooldown_and_fingerprint_dedup_prevents_spam() {
+        let mut store = std::collections::HashMap::new();
+        let t0 = 1_000_000;
+
+        // First trigger allowed.
+        assert!(record_git_steward_handoff_if_allowed_in(
+            &mut store,
+            "ws-kite",
+            "abc123:3:deadbeef",
+            t0,
+            GIT_STEWARD_HANDOFF_COOLDOWN_MS,
+        ));
+
+        // Same fingerprint blocked even after cooldown expires.
+        assert!(!record_git_steward_handoff_if_allowed_in(
+            &mut store,
+            "ws-kite",
+            "abc123:3:deadbeef",
+            t0 + GIT_STEWARD_HANDOFF_COOLDOWN_MS + 60_000,
+            GIT_STEWARD_HANDOFF_COOLDOWN_MS,
+        ));
+
+        // Different fingerprint blocked while inside 15m cooldown.
+        assert!(!record_git_steward_handoff_if_allowed_in(
+            &mut store,
+            "ws-kite",
+            "abc123:4:cafebabe",
+            t0 + 60_000,
+            GIT_STEWARD_HANDOFF_COOLDOWN_MS,
+        ));
+
+        // Different fingerprint allowed once 15m cooldown has elapsed.
+        assert!(record_git_steward_handoff_if_allowed_in(
+            &mut store,
+            "ws-kite",
+            "abc123:4:cafebabe",
+            t0 + GIT_STEWARD_HANDOFF_COOLDOWN_MS,
+            GIT_STEWARD_HANDOFF_COOLDOWN_MS,
+        ));
     }
 }

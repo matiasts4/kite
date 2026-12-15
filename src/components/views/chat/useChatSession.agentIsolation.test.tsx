@@ -11,9 +11,12 @@ import type { AgentProfile } from '../../../types';
 
 vi.mock('../../../lib/ipc', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../lib/ipc')>();
+  const invokeCommandMock = vi.fn();
   return {
     ...actual,
-    invokeCommand: vi.fn(),
+    invokeCommand: invokeCommandMock,
+    rewindThreadTranscript: (threadId: string, messageId: string) =>
+      invokeCommandMock('rewind_thread_transcript', { threadId, messageId }),
     isTauriEnvironment: () => true,
     subscribeEvent: vi.fn().mockResolvedValue(() => {}),
     listConnections: vi.fn().mockResolvedValue([]),
@@ -294,5 +297,121 @@ describe('useChatSession agent vs thread isolation', () => {
     expect(restoredDraftId).toBe(draftId);
     expect(result.current.focusedThreadId).toBe(draftId);
     expect(result.current.promptMap[draftId]).toBe('Agent unsent prompt');
+  });
+
+  it('truncates threadsMap immediately in handleRewindThread so resending after edit never stacks old user messages', async () => {
+    const initialItems = [
+      { id: 'u-0', kind: 'user', text: 'Earlier message' },
+      { id: 'a-0', kind: 'assistant', text: 'Earlier reply' },
+      { id: 'u-1', kind: 'user', text: 'First draft to edit' },
+    ];
+    let storedItems = [...initialItems];
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const a = args as Record<string, any> | undefined;
+      if (cmd === 'list_agent_chat_summaries') {
+        return {
+          summaries: [
+            {
+              id: 'argos-rewind-1',
+              title: 'Argos Rewind',
+              provider: 'antigravity',
+              profileId: 'ship-guard',
+              status: 'idle',
+              items: storedItems,
+            },
+          ],
+        };
+      }
+      if (cmd === 'load_agent_chat_thread') {
+        return {
+          id: 'argos-rewind-1',
+          title: 'Argos Rewind',
+          provider: 'antigravity',
+          mode: 'acceptEdits',
+          profileId: 'ship-guard',
+          status: 'idle',
+          items: storedItems,
+        };
+      }
+      if (cmd === 'rewind_thread_transcript') {
+        const idx = storedItems.findIndex((i) => i.id === a?.messageId && i.kind === 'user');
+        const text = idx >= 0 ? storedItems[idx].text : null;
+        if (idx >= 0) storedItems = storedItems.slice(0, idx);
+        return {
+          text,
+          thread: {
+            id: 'argos-rewind-1',
+            title: 'Argos Rewind',
+            provider: 'antigravity',
+            mode: 'acceptEdits',
+            profileId: 'ship-guard',
+            status: 'idle',
+            stoppedByBuilder: false,
+            items: storedItems,
+          },
+          error: null,
+        };
+      }
+      if (cmd === 'start_agent_chat_turn') {
+        storedItems = [
+          ...storedItems,
+          { id: a?.userItemId || 'u-2', kind: 'user', text: a?.prompt || '' },
+        ];
+        return {
+          schemaVersion: 1,
+          runId: 'run-after-rewind',
+          thread: {
+            id: 'argos-rewind-1',
+            title: 'Argos Rewind',
+            provider: 'antigravity',
+            mode: 'acceptEdits',
+            profileId: 'ship-guard',
+            status: 'running',
+            items: storedItems,
+          },
+        };
+      }
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'reorder_agent_chat_tabs') return null;
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        agentId: 'ship-guard',
+        agentEngine: 'antigravity',
+        threadId: 'argos-rewind-1',
+        agents: [SHIP_GUARD],
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.threadsMap['argos-rewind-1']?.items.map((i) => i.id)).toEqual([
+        'u-0',
+        'a-0',
+        'u-1',
+      ]);
+    });
+
+    await act(async () => {
+      await result.current.handleRewindThread('argos-rewind-1', 'u-1');
+    });
+
+    expect(result.current.threadsMap['argos-rewind-1']?.items.map((i) => i.id)).toEqual([
+      'u-0',
+      'a-0',
+    ]);
+
+    await act(async () => {
+      await result.current.handleSendPrompt('argos-rewind-1', 'Edited message v2');
+    });
+
+    const userTexts = (result.current.threadsMap['argos-rewind-1']?.items ?? [])
+      .filter((i) => i.kind === 'user')
+      .map((i) => i.text);
+    expect(userTexts).toEqual(['Earlier message', 'Edited message v2']);
   });
 });

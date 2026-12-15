@@ -314,7 +314,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                   name={activeRun.swarmMemberName || activeRun.role}
                   role={activeRun.role}
                   state={activeRun.status}
-                  size="sm"
+                  size="md"
                   showArchetypePill
                 />
               )}
@@ -333,7 +333,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                       role={activeRun.role}
                       status={activeRun.status}
                       variant="badge"
-                      size={13}
+                      size={20}
                     />
                   )}
                   <span className="subagent-inspector__role-title">{activeTitle}</span>

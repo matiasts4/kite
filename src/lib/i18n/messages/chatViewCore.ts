@@ -368,6 +368,8 @@ export const chatViewCoreMessages = defineMessages({
     // SingleThreadHeader
     threadHeaderAria: 'Thread header',
     activeProjectTitle: 'Active project: {name} (Click to switch)',
+    unregisteredFolderTitle: 'Folder: {path} (not added as a project yet — click to switch or add)',
+    addFolderAsProject: 'Add "{name}" as project',
     selectProjectFolderTitle: 'Select project folder',
     noFolder: 'No folder',
     selectProjectHeader: 'Select Project',
@@ -827,6 +829,8 @@ export const chatViewCoreMessages = defineMessages({
     // SingleThreadHeader
     threadHeaderAria: 'Encabezado del hilo',
     activeProjectTitle: 'Proyecto activo: {name} (Clic para cambiar)',
+    unregisteredFolderTitle: 'Carpeta: {path} (aún no agregada como proyecto — clic para cambiar o agregar)',
+    addFolderAsProject: 'Agregar "{name}" como proyecto',
     selectProjectFolderTitle: 'Seleccionar carpeta de proyecto',
     noFolder: 'Sin carpeta',
     selectProjectHeader: 'Seleccionar proyecto',

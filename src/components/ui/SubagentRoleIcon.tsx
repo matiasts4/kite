@@ -108,7 +108,7 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   id,
   name,
   status,
-  size = 14,
+  size = 20,
   variant = 'plain',
   className = '',
 }) => {
@@ -158,10 +158,11 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   const spriteUri = useBakedStrip
     ? ''
     : getPackPixelSpriteDataUri(pixelArchetype, pixelState, pixelPreset);
+  const badgePx = Math.max(24, Math.min(36, Math.round(size * 1.4)));
   const spritePx =
     variant === 'badge'
-      ? Math.max(16, Math.round(size * 1.25))
-      : Math.max(14, Math.round(size * 1.15));
+      ? Math.max(22, badgePx - 2)
+      : Math.max(22, Math.round(size * 1.35));
   const engineAttr =
     pixelPreset === 'prowl'
       ? 'pixelfx-prowl'
@@ -179,6 +180,11 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
       data-pack-pixel-archetype={pixelArchetype}
       data-pack-pixel-state={pixelState}
       data-pack-preset={pixelPreset}
+      style={
+        variant === 'badge'
+          ? ({ '--role-badge-size': `${badgePx}px` } as React.CSSProperties)
+          : undefined
+      }
       className={`subagent-role-icon${variantClass}${statusClass ? ` ${statusClass}` : ''}${className ? ` ${className}` : ''}`}
     >
       {v2Entry ? (

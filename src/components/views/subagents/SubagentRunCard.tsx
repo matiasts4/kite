@@ -91,7 +91,7 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
                 role={roleLabel}
                 status={visualStatus}
                 variant="badge"
-                size={13}
+                size={18}
               />
               <span className="subagent-run-card__role">{roleLabel}</span>
               {run.typeName &&

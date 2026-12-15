@@ -13,6 +13,7 @@ import {
   useChatSession,
 } from './useChatSession';
 import type { AgentProfile } from '../../../types';
+import type { ExtendedChatThread } from './types';
 import { invokeCommand } from '../../../lib/ipc';
 import { requestNewThread } from '../../../lib/newThreadRequest';
 import { toast } from '../../../lib/toast';
@@ -1470,6 +1471,42 @@ describe('useChatSession instant hydration', () => {
     });
     assertKnownSummariesClean();
 
+    // 3b. handlePinThread works on summary-only knownThreadsList entries (not hydrated in threadsMap)
+    await act(async () => {
+      result.current.setKnownThreadsList((prev) => [
+        ...prev,
+        {
+          id: 't-summary-only',
+          title: 'Summary Only Thread',
+          provider: 'claude',
+          mode: 'acceptEdits',
+          plan: false,
+          model: null,
+          usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+          status: 'idle',
+          pinned: false,
+          schemaVersion: 1,
+          revision: 'rev-sum-only',
+          profileId: null,
+          workspaceId: null,
+          createdAtUnixMs: 1,
+          updatedAtUnixMs: 2,
+          items: undefined as unknown as ExtendedChatThread['items'],
+          providerOptions: [],
+          subagentRuns: [],
+          availableCommands: [],
+          plans: [],
+        },
+      ]);
+    });
+    expect(result.current.threadsMap['t-summary-only']).toBeUndefined();
+    await act(async () => {
+      await result.current.handlePinThread('t-summary-only', true);
+    });
+    expect(result.current.knownThreadsList.find((t) => t.id === 't-summary-only')?.pinned).toBe(true);
+    expect(result.current.threadsMap['t-summary-only']).toBeUndefined();
+    assertKnownSummariesClean();
+
     // 4. handleRenameThread
     await act(async () => {
       await result.current.handleRenameThread('t-sum-2', 'Renamed Clean');
@@ -2452,7 +2489,12 @@ describe('useChatSession split view', () => {
     const onMaterialized = (ev: Event) => {
       materializedEvents.push((ev as CustomEvent<{ draftId: string; realId: string }>).detail);
     };
+    let threadsChangedCount = 0;
+    const onThreadsChanged = () => {
+      threadsChangedCount += 1;
+    };
     window.addEventListener('kite:thread-materialized', onMaterialized);
+    window.addEventListener('kite:threads-changed', onThreadsChanged);
 
     vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
       const params = (args ?? {}) as Record<string, unknown>;
@@ -2531,8 +2573,11 @@ describe('useChatSession split view', () => {
     });
 
     window.removeEventListener('kite:thread-materialized', onMaterialized);
+    window.removeEventListener('kite:threads-changed', onThreadsChanged);
     expect(capturedUserItemId).toBe(optimisticId);
     expect(materializedEvents).toEqual([{ draftId, realId: 't-swarm-real-1' }]);
+    // Emits kite:threads-changed once (after start_chat_turn) instead of twice mid-animation
+    expect(threadsChangedCount).toBe(1);
     expect(result.current.focusedThreadId).toBe('t-swarm-real-1');
     expect(result.current.threadsMap['t-swarm-real-1']?.items?.[0]?.id).toBe(optimisticId);
   });
@@ -2880,7 +2925,12 @@ describe('useChatSession split view', () => {
     const onMaterialized = (ev: Event) => {
       materializedEvents.push((ev as CustomEvent<{ draftId: string; realId: string }>).detail);
     };
+    let threadsChangedCount = 0;
+    const onThreadsChanged = () => {
+      threadsChangedCount += 1;
+    };
     window.addEventListener('kite:thread-materialized', onMaterialized);
+    window.addEventListener('kite:threads-changed', onThreadsChanged);
 
     vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
       const params = (args ?? {}) as Record<string, unknown>;

@@ -152,7 +152,8 @@ fn detect_non_delegating_subagent_item_kind(
         .pointer("/subagentMeta/workspaceMode")
         .and_then(Value::as_str)
         .is_none_or(|s| s.trim().is_empty());
-    let lacks_started_thread = !text.contains("started thread:") && !detail.contains("started thread:");
+    let lacks_started_thread = !super::dedup::contains_started_subagent_receipt(text)
+        && !super::dedup::contains_started_subagent_receipt(detail);
     if !(is_generic_title && lacks_workspace && lacks_started_thread) {
         return None;
     }
@@ -1329,6 +1330,7 @@ fn reconcile_antigravity_subagents_with_discovered(
                     status: rec.status.clone(),
                     transcript_uri: rec.transcript_uri.clone(),
                     child_thread_id: None,
+                    remote_host: None,
                     latest_activity: None,
                     step_count: 0,
                 };
@@ -1470,6 +1472,8 @@ fn reconcile_antigravity_subagents_with_discovered(
                 status: rec.status,
                 transcript_uri: rec.transcript_uri.clone(),
                 child_thread_id: None,
+                remote_host: None,
+                remote_host_name: None,
                 latest_activity: None,
                 step_count: 0,
                 recent_steps: Vec::new(),

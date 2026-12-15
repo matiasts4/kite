@@ -7,7 +7,7 @@ import type { RemoteNodeInfo, RemoteThreadTransferResult } from '../../../../lib
 
 const mockUseRemoteNodes = vi.fn();
 const mockTransferThreadToRemoteNode = vi.fn();
-const mockOpenRemoteWorkspace = vi.fn();
+const mockOpenRemoteThread = vi.fn();
 
 vi.mock('../../../../hooks/useRemoteNodes', () => ({
   useRemoteNodes: () => mockUseRemoteNodes(),
@@ -18,7 +18,7 @@ vi.mock('../../../../lib/ipc/remote', () => ({
 }));
 
 vi.mock('../../../../lib/remoteNodeNav', () => ({
-  openRemoteWorkspace: (...args: unknown[]) => mockOpenRemoteWorkspace(...args),
+  openRemoteThread: (...args: unknown[]) => mockOpenRemoteThread(...args),
 }));
 
 function makeNode(overrides: Partial<RemoteNodeInfo> = {}): RemoteNodeInfo {
@@ -87,7 +87,7 @@ describe('PortThreadPopover', () => {
     resetAppLocaleForTests();
     mockUseRemoteNodes.mockReset();
     mockTransferThreadToRemoteNode.mockReset();
-    mockOpenRemoteWorkspace.mockReset();
+    mockOpenRemoteThread.mockReset();
     mockUseRemoteNodes.mockReturnValue({
       nodes: [
         makeNode({ id: 'node-ubuntu', name: 'Ubuntu VPS' }),
@@ -175,11 +175,10 @@ describe('PortThreadPopover', () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByTestId('port-thread-open-on-node'));
-    expect(mockOpenRemoteWorkspace).toHaveBeenCalledWith({
+    expect(mockOpenRemoteThread).toHaveBeenCalledWith({
       nodeId: 'node-ubuntu',
       workspaceId: 'remote-ws-7',
       threadId: 'remote-thread-99',
-      tab: 'thread',
     });
     expect(screen.queryByTestId('port-thread-popover')).toBeNull();
   });

@@ -5332,6 +5332,7 @@ fn upsert_tool_snapshot_live_acp_call_supersedes_earlier_fallback_twin_and_emits
                 status: "running".into(),
                 transcript_uri: None,
                 child_thread_id: Some("25f7e582-d919-4392-b51b-a9aaf4b3df03".into()),
+                remote_host: None,
                 step_count: 1,
                 latest_activity: Some("Reading files".into()),
             }),
@@ -5376,6 +5377,225 @@ fn upsert_tool_snapshot_live_acp_call_supersedes_earlier_fallback_twin_and_emits
     );
     assert!(removed_ids.contains(&format!("t_{rid}_546")), "{removed_ids:?}");
     assert!(removed_ids.contains(&format!("t_{rid}_547")), "{removed_ids:?}");
+}
+
+#[test]
+fn remote_subagent_async_launch_stays_running_without_parent_model_and_reconciles_on_wait() {
+    let parent_id = format!("parent-remote-{}", uuid::Uuid::new_v4().simple());
+    let _cleanup = CleanupThread(parent_id.clone());
+    let remote_host = "cdc2bad3-9364-44f4-bd8d-62a99d022104";
+    let remote_tid = "c92af7f4-0bb0-47b0-b83f-d822a748abe3";
+    let remote_addr = format!("remote:{remote_host}:thread:{remote_tid}");
+
+    let mut parent = blank_thread(&parent_id, None, "Argos Remote Run", "antigravity", Some("ws-remote"));
+    parent["model"] = json!("gemini-4-neon");
+    parent["items"] = json!([
+        {
+            "id": "call_remote_arch_1",
+            "kind": "tool",
+            "toolKind": "subagent",
+            "toolName": "call_mcp_tool",
+            "title": "MCP Tool kite_subagent_run",
+            "status": "completed",
+            "text": format!("started {remote_addr}\n[subagent_id: {remote_addr}] [host: {remote_host}]"),
+            "subagentMeta": {
+                "subagentId": remote_addr,
+                "role": "architect",
+                "workspaceMode": "inherit",
+                "prompt": "Audit VPS gateway",
+                "status": "running",
+                "remoteHost": remote_host,
+                "stepCount": 0
+            }
+        }
+    ]);
+    threads().lock().unwrap().push(parent);
+
+    // 1. Async launch receipt completes the launch RPC (~0.9s), but the remote subagent
+    //    must remain `running` with no `completedAtUnixMs` and must NOT stamp parent's `gemini-4-neon`.
+    let launch_item = threads()
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == parent_id)
+        .unwrap()["items"][0]
+        .clone();
+    record_subagent_tool_call(&parent_id, &launch_item);
+
+    {
+        let all = threads().lock().unwrap();
+        let p = all.iter().find(|t| t["id"] == parent_id).unwrap();
+        let runs = p["subagentRuns"].as_array().expect("subagentRuns");
+        assert_eq!(runs.len(), 1, "expected 1 remote run: {runs:?}");
+        let r = &runs[0];
+        assert_eq!(r["subagentId"], json!(remote_addr));
+        assert_eq!(r["remoteHost"], json!(remote_host));
+        assert!(r.get("childThreadId").is_none_or(Value::is_null));
+        assert_eq!(r["status"], json!("running"), "async remote launch must not close in 0.9s");
+        assert!(
+            r.get("completedAtUnixMs").is_none_or(Value::is_null),
+            "running remote subagent must not stamp completedAtUnixMs prematurely"
+        );
+        assert!(
+            r.get("model").is_none_or(Value::is_null),
+            "remote subagent must not inherit local parent model gemini-4-neon: {r:?}"
+        );
+    }
+
+    // 2. When `kite_subagent_wait` / `read` finishes on the remote node, sync reconciles
+    //    real status, model, steps, latestActivity, usage, and completedAtUnixMs.
+    sync_remote_subagent_to_parent(RemoteSubagentSyncPatch {
+        parent_thread_id: parent_id.clone(),
+        remote_address: remote_addr.clone(),
+        remote_host: remote_host.to_string(),
+        remote_host_name: Some("Ubuntu VPS".to_string()),
+        role: Some("architect".to_string()),
+        prompt: Some("Audit VPS gateway".to_string()),
+        workspace_mode: Some("inherit".to_string()),
+        status: "done".to_string(),
+        provider: Some("antigravity".to_string()),
+        model: Some("gemini-4-hydrogen".to_string()),
+        step_count: Some(14),
+        recent_steps: vec![json!({
+            "id": "rs-1",
+            "kind": "tool",
+            "title": "Read remote/server.rs",
+            "status": "completed",
+            "streaming": false
+        })],
+        latest_activity: Some("Completed remote gateway audit".to_string()),
+        usage: Some(json!({ "inputTokens": 4200, "outputTokens": 980, "costUsd": 0.012 })),
+        items: Vec::new(),
+        final_text: Some("### Audit Report\nAll checks clean.".to_string()),
+        wall_ms: Some(71_200),
+        settled: true,
+        allow_reopen: false,
+    });
+
+    // 3. Replaying the async launch receipt later must NEVER regress the settled remote run back to `running`.
+    record_subagent_tool_call(&parent_id, &launch_item);
+
+    let all = threads().lock().unwrap();
+    let p = all.iter().find(|t| t["id"] == parent_id).unwrap();
+    let runs = p["subagentRuns"].as_array().expect("subagentRuns");
+    assert_eq!(runs.len(), 1);
+    let r = &runs[0];
+    assert_eq!(r["subagentId"], json!(remote_addr));
+    assert_eq!(r["parentToolCallId"], json!("call_remote_arch_1"));
+    assert_eq!(r["remoteHost"], json!(remote_host));
+    assert_eq!(r["remoteHostName"], json!("Ubuntu VPS"));
+    assert_eq!(r["status"], json!("completed"));
+    assert_eq!(r["model"], json!("gemini-4-hydrogen"));
+    assert_eq!(r["stepCount"], json!(14));
+    assert_eq!(r["latestActivity"], json!("Completed remote gateway audit"));
+    assert!(r["completedAtUnixMs"].as_i64().is_some());
+    assert_eq!(r["items"].as_array().unwrap().len(), 1);
+    assert_eq!(p["items"][0]["status"], json!("completed"));
+    assert_eq!(p["items"][0]["subagentMeta"]["model"], json!("gemini-4-hydrogen"));
+    assert_eq!(p["items"][0]["subagentMeta"]["stepCount"], json!(14));
+
+    // format_subagent_wait_output must not double-prefix remote addresses with `thread:`.
+    let formatted_remote = format_subagent_wait_output("Report ready", &remote_addr);
+    assert_eq!(
+        formatted_remote,
+        format!("Report ready\n\n[subagent_id: {remote_addr}]")
+    );
+    let formatted_local = format_subagent_wait_output("Report ready", "local-child-1");
+    assert_eq!(
+        formatted_local,
+        "Report ready\n\n[subagent_id: thread:local-child-1]"
+    );
+}
+
+#[test]
+fn learning_curator_threads_are_excluded_from_subagents_and_other_agents_resolve_real_owner_name() {
+    let review_id = format!("learning-review-{}", uuid::Uuid::new_v4().simple());
+    let legacy_review_id = format!("legacy-learning-review-{}", uuid::Uuid::new_v4().simple());
+    let custom_sub_id = format!("custom-agent-sub-{}", uuid::Uuid::new_v4().simple());
+    let custom_agent_id = format!("agent-sentinel-{}", uuid::Uuid::new_v4().simple());
+    let _c1 = CleanupThread(review_id.clone());
+    let _c2 = CleanupThread(legacy_review_id.clone());
+    let _c3 = CleanupThread(custom_sub_id.clone());
+
+    let mut review = blank_thread(&review_id, None, "Learning Review", "antigravity", Some("ws-lr"));
+    review["startedByAgent"] = json!(true);
+    review["sideChat"] = json!(true);
+    review["ephemeral"] = json!(true);
+    review["subagentRole"] = json!("learning-curator");
+    review["createdAtUnixMs"] = json!(5_000);
+    review["updatedAtUnixMs"] = json!(6_000);
+
+    let mut legacy_review = blank_thread(&legacy_review_id, None, "Learning Review", "antigravity", Some("ws-lr"));
+    legacy_review["startedByAgent"] = json!(true);
+    legacy_review["sideChat"] = json!(true);
+    legacy_review["ephemeral"] = json!(true);
+    legacy_review["createdAtUnixMs"] = json!(5_000);
+    legacy_review["updatedAtUnixMs"] = json!(6_000);
+
+    let mut custom_sub = blank_thread(&custom_sub_id, None, "Audit PR", "antigravity", Some("ws-lr"));
+    custom_sub["startedByAgent"] = json!(true);
+    custom_sub["sideChat"] = json!(true);
+    custom_sub["subagentRole"] = json!("reviewer");
+    custom_sub["profileId"] = json!(custom_agent_id);
+    custom_sub["status"] = json!("running");
+    custom_sub["createdAtUnixMs"] = json!(5_000);
+    custom_sub["updatedAtUnixMs"] = json!(6_000);
+
+    assert!(!is_standalone_subagent_thread(&review));
+    assert!(!is_standalone_subagent_thread(&legacy_review));
+    assert!(is_standalone_subagent_thread(&custom_sub));
+
+    {
+        let mut agents_guard = crate::persist::agents().lock().unwrap();
+        let profile: crate::persist::AgentProfile = serde_json::from_value(json!({
+            "id": custom_agent_id,
+            "name": "Sentinel QA",
+            "engine": "antigravity",
+            "avatar": null,
+            "createdAtUnixMs": 1_000,
+            "pinned": false,
+            "order": 99
+        }))
+        .expect("agent profile");
+        agents_guard.push(profile);
+    }
+    threads().lock().unwrap().extend([review, legacy_review, custom_sub]);
+
+    let snap = list_all_subagent_runs_snapshot_with_options(GlobalSubagentRunsOptions {
+        workspace_id: Some("ws-lr"),
+        thread_id: None,
+        limit: 50,
+        include_history: true,
+        active_thread_ids: None,
+        session_started_at_ms: Some(1_000),
+    });
+
+    // Cleanup test agent profile before asserting.
+    crate::persist::agents()
+        .lock()
+        .unwrap()
+        .retain(|a| a.id != custom_agent_id);
+
+    let runs = snap["runs"].as_array().expect("runs array");
+    assert!(
+        !runs.iter().any(|e| e["threadId"] == review_id),
+        "learning-curator thread must never appear in Subagents snapshot"
+    );
+    assert!(
+        !runs.iter().any(|e| e["threadId"] == legacy_review_id),
+        "legacy ephemeral Learning Review thread must never appear in Subagents snapshot"
+    );
+    assert!(build_subagent_detail(&review_id, &review_id).is_none());
+
+    let found_custom = runs
+        .iter()
+        .find(|e| e["threadId"] == custom_sub_id)
+        .expect("legitimate standalone agent delegate must still appear");
+    assert_eq!(
+        found_custom["threadTitle"],
+        json!("Sentinel QA"),
+        "standalone subagent must resolve its owning agent name instead of hardcoding Argos Director"
+    );
 }
 
 

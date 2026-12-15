@@ -12,6 +12,7 @@ import {
   MAX_LOCAL_HYDRATION_STUB_ITEMS,
   THREAD_LOCAL_PERSIST_DEBOUNCE_MS,
   hydrateInitialChatState,
+  isCampaignStageThreadSummary,
   isRoutineThreadSummary,
   pickPreferredAgentThread,
   pruneThreadsMapLru,
@@ -207,6 +208,50 @@ describe('grid sorting and helpers', () => {
     writeLastSelectedAgentThread('agent-guard', null);
     expect(readLastSelectedAgentThread('agent-guard')).toBeNull();
     expect(JSON.parse(localStorage.getItem(AGENT_SELECTED_THREAD_STORAGE_KEY) || '{}')).toEqual({});
+  });
+
+  it('skips internal campaign stage and sideChat threads when picking default agent thread', () => {
+    const stageThread = {
+      id: 'thr-campaign-stage',
+      profileId: 'agent-evo',
+      campaignId: 'camp-1',
+      campaignStage: 'scout',
+      sideChat: true,
+      status: 'running',
+      title: 'Campaign Scout Stage',
+    } as unknown as ExtendedChatThread;
+    const snakeStageThread = {
+      id: 'thr-campaign-snake',
+      profileId: 'agent-evo',
+      campaign_id: 'camp-2',
+      campaign_stage: 'build',
+      status: 'idle',
+      title: 'Campaign Build Stage',
+    } as unknown as ExtendedChatThread;
+    const sideThread = {
+      id: 'thr-side',
+      profileId: 'agent-evo',
+      sideChat: true,
+      status: 'idle',
+      title: 'Side Chat',
+    } as unknown as ExtendedChatThread;
+    const primaryThread = {
+      id: 'thr-primary',
+      profileId: 'agent-evo',
+      status: 'idle',
+      title: 'Primary Chat',
+    } as unknown as ExtendedChatThread;
+
+    expect(isCampaignStageThreadSummary(stageThread)).toBe(true);
+    expect(isCampaignStageThreadSummary(snakeStageThread)).toBe(true);
+    expect(isCampaignStageThreadSummary(primaryThread)).toBe(false);
+
+    const summaries = [stageThread, snakeStageThread, sideThread, primaryThread];
+    expect(pickPreferredAgentThread(summaries, 'agent-evo', null)?.id).toBe('thr-primary');
+    // Explicit initialThreadId still opens a campaign stage thread directly
+    expect(pickPreferredAgentThread(summaries, 'agent-evo', 'thr-campaign-stage')?.id).toBe(
+      'thr-campaign-stage',
+    );
   });
 });
 

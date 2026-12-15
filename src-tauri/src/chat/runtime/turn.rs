@@ -1582,6 +1582,15 @@ pub(crate) fn assemble_thread_context_with_roaming_dir(
     current_prompt: &str,
     roaming_dir: &Path,
 ) -> String {
+    assemble_thread_context_with_engine(thread, current_prompt, roaming_dir, None)
+}
+
+pub(crate) fn assemble_thread_context_with_engine(
+    thread: &Value,
+    current_prompt: &str,
+    roaming_dir: &Path,
+    engine_override: Option<&kite_ctx::ContextEngine>,
+) -> String {
     let transfer_ctx = crate::remote::thread_transfer::format_remote_transfer_context_block(thread);
     let primary_ctx = if crate::remote::context_mirror::primary_context_mirror_exists(roaming_dir) {
         let is_argos = thread
@@ -1705,7 +1714,7 @@ pub(crate) fn assemble_thread_context_with_roaming_dir(
 
     let ctx_disabled = std::env::var("KITE_CTX_DISABLED").ok().as_deref() == Some("1");
     let needs_engine = !ctx_disabled && !past_items.is_empty();
-    let ctx_engine = needs_engine
+    let ctx_engine_owned = (needs_engine && engine_override.is_none())
         .then(|| {
             if cfg!(test) && std::env::var_os(kite_ctx::ENV_DB_PATH).is_none() {
                 kite_ctx::ContextEngine::open_in_memory()
@@ -1716,6 +1725,8 @@ pub(crate) fn assemble_thread_context_with_roaming_dir(
             }
         })
         .flatten();
+    let ctx_engine: Option<&kite_ctx::ContextEngine> =
+        engine_override.or(ctx_engine_owned.as_deref());
 
     let (window_cap, window_batch) = if is_browser_thread { (10, 4) } else { (14, 6) };
     let planned_window_start = if !past_items.is_empty() {
@@ -1797,8 +1808,21 @@ pub(crate) fn assemble_thread_context_with_roaming_dir(
     let mut preserved_pinned_items: Vec<&Value> = Vec::new();
     let mut dropped_items: Vec<&Value> = Vec::new();
     if window_start > 0 && window_start < past_items.len() {
+        let mut first_user_preserved = false;
         for item in &past_items[..window_start] {
-            if item.get("pinned").and_then(Value::as_bool) == Some(true) {
+            let is_pinned = item.get("pinned").and_then(Value::as_bool) == Some(true);
+            let is_user = item.get("kind").and_then(|v| v.as_str()) == Some("user");
+            let has_text = !item
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .is_empty();
+            let is_first_user = !first_user_preserved && is_user && has_text;
+            if is_pinned || is_first_user {
+                if is_user {
+                    first_user_preserved = true;
+                }
                 preserved_pinned_items.push(*item);
             } else {
                 dropped_items.push(*item);
@@ -1833,7 +1857,7 @@ pub(crate) fn assemble_thread_context_with_roaming_dir(
     if is_browser_thread && !dropped_items.is_empty() {
         if let Some(trail) = build_earlier_browser_trail(
             &dropped_items,
-            ctx_engine.as_deref(),
+            ctx_engine,
             session_id,
             agent_name,
             provider_name,
@@ -1844,9 +1868,14 @@ pub(crate) fn assemble_thread_context_with_roaming_dir(
         }
     }
     if !dropped_items.is_empty() {
-        if let Some(rolling) =
-            build_rolling_thread_summary_cached(session_id, &dropped_items, is_browser_thread)
-        {
+        if let Some(rolling) = build_folded_rolling_thread_summary(
+            thread,
+            session_id,
+            &dropped_items,
+            &past_items,
+            is_browser_thread,
+            ctx_engine,
+        ) {
             context_buffer.push('\n');
             context_buffer.push_str(&rolling);
             if !rolling.ends_with('\n') {
@@ -1861,7 +1890,7 @@ pub(crate) fn assemble_thread_context_with_roaming_dir(
                 &mut context_buffer,
                 item,
                 false,
-                ctx_engine.as_deref(),
+                ctx_engine,
                 session_id,
                 agent_name,
                 provider_name,
@@ -1875,7 +1904,7 @@ pub(crate) fn assemble_thread_context_with_roaming_dir(
             &mut context_buffer,
             item,
             cold_superseded_indices.contains(&idx),
-            ctx_engine.as_deref(),
+            ctx_engine,
             session_id,
             agent_name,
             provider_name,
@@ -1906,6 +1935,302 @@ fn rolling_summary_cache() -> &'static std::sync::Mutex<RollingSummaryCache> {
     static CELL: std::sync::OnceLock<std::sync::Mutex<RollingSummaryCache>> =
         std::sync::OnceLock::new();
     CELL.get_or_init(|| std::sync::Mutex::new(RollingSummaryCache::default()))
+}
+
+fn thread_view_latch_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, kite_ctx::ViewLatchState>> {
+    static CELL: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, kite_ctx::ViewLatchState>>,
+    > = std::sync::OnceLock::new();
+    CELL.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn thread_item_to_fold_message(idx: usize, item: &Value) -> Option<kite_ctx::FoldMessage> {
+    let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let raw_text = item.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if raw_text.is_empty() {
+        return None;
+    }
+    let id = item
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("thread-item-{idx}"));
+    let (role, content_type, tool_name) = match kind {
+        "user" => (kite_ctx::FoldRole::User, kite_ctx::FoldContentType::Text, None),
+        "assistant" => (
+            kite_ctx::FoldRole::Assistant,
+            kite_ctx::FoldContentType::Text,
+            None,
+        ),
+        "tool" => (
+            kite_ctx::FoldRole::Tool,
+            kite_ctx::FoldContentType::ToolResult,
+            item.get("toolName")
+                .or_else(|| item.get("title"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+        ),
+        _ => (kite_ctx::FoldRole::System, kite_ctx::FoldContentType::Text, None),
+    };
+    Some(kite_ctx::FoldMessage {
+        id,
+        role,
+        content_type,
+        text: raw_text.to_string(),
+        tool_name,
+        tool_call_id: None,
+    })
+}
+
+fn truncate_rolling_summary_to_budget(prefix: &str, body: &str) -> String {
+    let mut rendered = format!("{prefix}{body}");
+    if rendered.chars().count() > ROLLING_SUMMARY_MAX_CHARS {
+        let prefix_chars = prefix.chars().count();
+        let budget = ROLLING_SUMMARY_MAX_CHARS.saturating_sub(prefix_chars);
+        let folded_body = if budget > 32 {
+            let candidate = kite_ctx::truncate_utf8_head_tail(
+                body,
+                budget,
+                kite_ctx::GENERAL_HEAD_RATIO,
+                None,
+            );
+            if candidate.chars().count() <= budget {
+                candidate
+            } else {
+                candidate.chars().take(budget).collect()
+            }
+        } else {
+            body.chars().take(budget).collect()
+        };
+        rendered = format!("{prefix}{folded_body}");
+        if rendered.chars().count() > ROLLING_SUMMARY_MAX_CHARS {
+            rendered = rendered.chars().take(ROLLING_SUMMARY_MAX_CHARS).collect();
+        }
+    }
+    rendered
+}
+
+fn build_folded_rolling_thread_summary(
+    thread: &Value,
+    session_id: &str,
+    dropped_items: &[&Value],
+    live_items: &[&Value],
+    is_browser_thread: bool,
+    ctx_engine: Option<&kite_ctx::ContextEngine>,
+) -> Option<String> {
+    if dropped_items.is_empty() {
+        return None;
+    }
+    let Some(eng) = ctx_engine else {
+        return build_rolling_thread_summary_cached(session_id, dropped_items, is_browser_thread);
+    };
+
+    let dropped_fold_msgs: Vec<kite_ctx::FoldMessage> = dropped_items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !(is_browser_thread && is_browser_tool_item(item)))
+        .filter_map(|(idx, item)| thread_item_to_fold_message(idx, item))
+        .collect();
+    if dropped_fold_msgs.is_empty() {
+        return None;
+    }
+
+    let parent_thread_id = thread
+        .get("forkedFromThreadId")
+        .or_else(|| thread.get("parentThreadId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != session_id);
+
+    let mut fold_state = kite_ctx::load_fold_state(eng.store(), session_id)
+        .ok()
+        .flatten();
+    let mut state_dirty = false;
+
+    if fold_state.is_none() {
+        if let Some(parent_id) = parent_thread_id {
+            if let Ok(Some(parent_state)) = kite_ctx::load_fold_state(eng.store(), parent_id) {
+                let mut child_all_msgs = dropped_fold_msgs.clone();
+                for (idx, item) in live_items.iter().enumerate() {
+                    if let Some(m) = thread_item_to_fold_message(dropped_items.len() + idx, item) {
+                        child_all_msgs.push(m);
+                    }
+                }
+                let plan = kite_ctx::plan_fork_adoption(&parent_state, &child_all_msgs);
+                if !plan.adopted_block_ids.is_empty() {
+                    let mut child_state = kite_ctx::FoldState::default();
+                    kite_ctx::apply_fork_adoption(&parent_state, &mut child_state, &plan);
+                    fold_state = Some(child_state);
+                    state_dirty = true;
+                }
+            }
+        }
+    }
+
+    let fold_cfg = kite_ctx::FoldConfig {
+        preserve_recent_messages: 0,
+        ..kite_ctx::FoldConfig::default()
+    };
+    let mut state = fold_state.unwrap_or_default();
+    let total_tokens: usize = dropped_fold_msgs
+        .iter()
+        .map(|m| kite_ctx::estimate_tokens(&m.text))
+        .sum();
+    let turn_out = kite_ctx::process_turn(&dropped_fold_msgs, &state, &fold_cfg, total_tokens);
+    state = turn_out.state;
+
+    let covered_ids: std::collections::HashSet<String> = state
+        .blocks
+        .iter()
+        .filter(|b| b.active || b.restored_inline)
+        .flat_map(|b| b.effective_message_ids.iter().cloned())
+        .collect();
+
+    let uncovered_refs: Vec<String> = dropped_fold_msgs
+        .iter()
+        .filter(|m| !covered_ids.contains(&m.id))
+        .filter_map(|m| state.ref_by_raw.get(&m.id).cloned())
+        .collect();
+
+    let mut fold_boundary_crossed = false;
+    if let (Some(start_ref), Some(end_ref)) = (uncovered_refs.first(), uncovered_refs.last()) {
+        let topic = format!("dropped_batch_{}", state.next_block_id);
+        let spec = kite_ctx::FoldRangeSpec {
+            start_ref: start_ref.clone(),
+            end_ref: end_ref.clone(),
+            summary: String::new(),
+            topic: Some(topic),
+        };
+        let res = kite_ctx::apply_fold(
+            &dropped_fold_msgs,
+            &state,
+            &[spec],
+            &fold_cfg,
+            Some(eng.ccr()),
+        );
+        if res.blocks_created > 0 {
+            state = res.state;
+            fold_boundary_crossed = true;
+            state_dirty = true;
+        }
+    }
+
+    // Consolidate aged Tier-1 blocks into Tier-2 when threshold is reached.
+    let active_t1_ids: Vec<String> = state
+        .blocks
+        .iter()
+        .filter(|b| b.active && !b.restored_inline && b.tier == 1)
+        .map(|b| b.block_id.clone())
+        .collect();
+    if active_t1_ids.len() >= fold_cfg.tier2_trigger_blocks {
+        let consolidate_count = fold_cfg.tier2_trigger_blocks;
+        if let (Some(start_b), Some(end_b)) = (
+            active_t1_ids.first(),
+            active_t1_ids.get(consolidate_count - 1),
+        ) {
+            let spec = kite_ctx::FoldRangeSpec {
+                start_ref: start_b.clone(),
+                end_ref: end_b.clone(),
+                summary: String::new(),
+                topic: Some(format!("tier2_milestone_{}", state.next_block_id)),
+            };
+            let res = kite_ctx::apply_fold(
+                &dropped_fold_msgs,
+                &state,
+                &[spec],
+                &fold_cfg,
+                Some(eng.ccr()),
+            );
+            if res.blocks_created > 0 {
+                state = res.state;
+                fold_boundary_crossed = true;
+                state_dirty = true;
+            }
+        }
+    }
+
+    if state_dirty {
+        let _ = kite_ctx::save_fold_state(eng.store(), session_id, parent_thread_id, &state);
+    }
+
+    let active_blocks: Vec<&kite_ctx::FoldBlock> = state
+        .blocks
+        .iter()
+        .filter(|b| b.active && !b.restored_inline)
+        .collect();
+    if active_blocks.is_empty() {
+        return build_rolling_thread_summary_cached(session_id, dropped_items, is_browser_thread);
+    }
+
+    let post_messages: Vec<kite_ctx::FoldMessage> = active_blocks
+        .iter()
+        .map(|b| {
+            let first_ref = b
+                .effective_message_ids
+                .first()
+                .and_then(|id| state.ref_by_raw.get(id))
+                .map(String::as_str)
+                .unwrap_or("m00000");
+            let last_ref = b
+                .effective_message_ids
+                .last()
+                .and_then(|id| state.ref_by_raw.get(id))
+                .map(String::as_str)
+                .unwrap_or(first_ref);
+            let ccr_ptr = b
+                .ccr_hash
+                .as_deref()
+                .map(|h| format!(" <<ccr:{h}>>"))
+                .unwrap_or_default();
+            kite_ctx::FoldMessage {
+                id: format!("fold-block-{}", b.block_id),
+                role: kite_ctx::FoldRole::System,
+                content_type: kite_ctx::FoldContentType::Text,
+                text: format!(
+                    "- [{} T{} {}..{}] {}: {}{}",
+                    b.block_id, b.tier, first_ref, last_ref, b.topic, b.summary, ccr_ptr
+                ),
+                tool_name: None,
+                tool_call_id: None,
+            }
+        })
+        .collect();
+
+    let digest = kite_ctx::view_latch_config_digest(true, true, ROLLING_SUMMARY_MAX_CHARS);
+    let latched_msgs = if let Ok(mut guard) = thread_view_latch_cache().lock() {
+        let latch_state = guard.entry(session_id.to_string()).or_default();
+        if fold_boundary_crossed {
+            kite_ctx::reset_view_latches(latch_state);
+        }
+        kite_ctx::apply_view_latch(
+            &dropped_fold_msgs,
+            &post_messages,
+            &state.ref_by_raw,
+            latch_state,
+            &digest,
+        )
+    } else {
+        post_messages
+    };
+
+    let block_lines: Vec<String> = latched_msgs
+        .into_iter()
+        .filter(|m| m.id.starts_with("fold-block-"))
+        .map(|m| m.text)
+        .collect();
+    if block_lines.is_empty() {
+        return build_rolling_thread_summary_cached(session_id, dropped_items, is_browser_thread);
+    }
+
+    let prefix = format!(
+        "{ROLLING_SUMMARY_HEADER}\nCompacted {} earlier block(s):\n",
+        block_lines.len()
+    );
+    let body = block_lines.join("\n");
+    Some(truncate_rolling_summary_to_budget(&prefix, &body))
 }
 
 fn format_rolling_summary_line(item: &Value, is_browser_thread: bool) -> Option<String> {
@@ -3304,6 +3629,194 @@ mod turn_pump_tests {
         );
         assert_eq!(argos_dedup.matches("<primary_host_context>").count(), 1);
 
+        let _ = std::fs::remove_dir_all(&roaming);
+    }
+
+    #[test]
+    fn assemble_thread_context_pins_first_user_and_persists_ccr_fold_blocks() {
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let sid = format!("fold-first-user-{}", Uuid::new_v4().simple());
+        let mut items: Vec<Value> = Vec::new();
+        for idx in 0..11 {
+            let u_text = if idx == 0 {
+                "ORIGINAL_TASK_INTENT_UNPINNED_ALPHA".to_string()
+            } else {
+                format!("User turn {idx}: {}", "context ".repeat(18))
+            };
+            items.push(json!({
+                "id": format!("u-{idx}"),
+                "kind": "user",
+                "text": u_text,
+            }));
+            items.push(json!({
+                "id": format!("a-{idx}"),
+                "kind": "assistant",
+                "text": format!("Assistant turn {idx} decided src/main.rs:42 because safety. {}", "detail ".repeat(18)),
+            }));
+        }
+
+        let thread = json!({
+            "id": sid,
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "idleSecs": 4000,
+            "items": items,
+        });
+        let roaming = std::env::temp_dir().join(format!("kite-fold-roaming-{}", Uuid::new_v4().simple()));
+        let assembled = assemble_thread_context_with_engine(
+            &thread,
+            "Continue",
+            &roaming,
+            Some(&engine),
+        );
+        assert!(
+            assembled.contains("ORIGINAL_TASK_INTENT_UNPINNED_ALPHA"),
+            "first user item must be unconditionally pinned even without pinned:true"
+        );
+        assert!(assembled.contains(ROLLING_SUMMARY_HEADER));
+        assert!(
+            assembled.contains("<<ccr:"),
+            "folded blocks must expose retrievable CCR hash pointers"
+        );
+
+        let state = kite_ctx::load_fold_state(engine.store(), &sid)
+            .unwrap()
+            .expect("fold state persisted");
+        assert!(!state.blocks.is_empty());
+        let ccr_hash = state.blocks[0]
+            .ccr_hash
+            .as_deref()
+            .expect("block must have ccr_hash");
+        let retrieved = engine.ccr().retrieve(ccr_hash).unwrap();
+        assert!(retrieved.original_text.contains("Assistant turn"));
+        let _ = std::fs::remove_dir_all(&roaming);
+    }
+
+    #[test]
+    fn assemble_thread_context_incremental_fold_preserves_existing_blocks_across_batches() {
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let sid = format!("fold-incremental-{}", Uuid::new_v4().simple());
+        let roaming = std::env::temp_dir().join(format!("kite-fold-inc-{}", Uuid::new_v4().simple()));
+
+        let make_items = |turns: usize| -> Vec<Value> {
+            let mut items = Vec::new();
+            for idx in 0..turns {
+                items.push(json!({
+                    "id": format!("u-{idx}"),
+                    "kind": "user",
+                    "text": if idx == 0 {
+                        "ROOT_INTENT_BATCH".to_string()
+                    } else {
+                        format!("User turn {idx} task step")
+                    },
+                }));
+                items.push(json!({
+                    "id": format!("a-{idx}"),
+                    "kind": "assistant",
+                    "text": format!("Assistant turn {idx} completed src/lib.rs:{idx}0"),
+                }));
+            }
+            items
+        };
+
+        let thread_b1 = json!({
+            "id": sid,
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "idleSecs": 4000,
+            "items": make_items(11),
+        });
+        let out_b1 = assemble_thread_context_with_engine(&thread_b1, "Next", &roaming, Some(&engine));
+        // Quiet turn on identical items must produce byte-identical output via ViewLatch
+        let out_b1_quiet = assemble_thread_context_with_engine(&thread_b1, "Next", &roaming, Some(&engine));
+        assert_eq!(out_b1, out_b1_quiet, "quiet turns must remain byte-identical");
+
+        let state_b1 = kite_ctx::load_fold_state(engine.store(), &sid)
+            .unwrap()
+            .expect("batch 1 fold state");
+        let b1_first = state_b1.blocks[0].clone();
+
+        // Advance past next batch boundary so new items are dropped
+        let thread_b2 = json!({
+            "id": sid,
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "idleSecs": 4000,
+            "items": make_items(15),
+        });
+        let _out_b2 = assemble_thread_context_with_engine(&thread_b2, "Next 2", &roaming, Some(&engine));
+        let state_b2 = kite_ctx::load_fold_state(engine.store(), &sid)
+            .unwrap()
+            .expect("batch 2 fold state");
+        assert!(
+            state_b2.blocks.len() > state_b1.blocks.len(),
+            "new dropped batch must append new fold block"
+        );
+        assert_eq!(
+            state_b2.blocks[0].summary, b1_first.summary,
+            "existing fold block must not be re-summarized on incremental batch"
+        );
+        assert_eq!(state_b2.blocks[0].block_id, b1_first.block_id);
+        let _ = std::fs::remove_dir_all(&roaming);
+    }
+
+    #[test]
+    fn assemble_thread_context_fork_adoption_inherits_parent_blocks_without_mutating_parent() {
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let parent_sid = format!("fold-parent-{}", Uuid::new_v4().simple());
+        let child_sid = format!("fold-child-{}", Uuid::new_v4().simple());
+        let roaming = std::env::temp_dir().join(format!("kite-fold-fork-{}", Uuid::new_v4().simple()));
+
+        let mut items = Vec::new();
+        for idx in 0..11 {
+            items.push(json!({
+                "id": format!("u-{idx}"),
+                "kind": "user",
+                "text": format!("Parent user turn {idx}"),
+            }));
+            items.push(json!({
+                "id": format!("a-{idx}"),
+                "kind": "assistant",
+                "text": format!("Parent assistant turn {idx} src/app.rs:{idx}"),
+            }));
+        }
+
+        let parent_thread = json!({
+            "id": parent_sid,
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "idleSecs": 4000,
+            "items": items.clone(),
+        });
+        let _ = assemble_thread_context_with_engine(&parent_thread, "Parent next", &roaming, Some(&engine));
+        let parent_before = kite_ctx::load_fold_state(engine.store(), &parent_sid)
+            .unwrap()
+            .expect("parent fold state");
+        assert!(!parent_before.blocks.is_empty());
+
+        let child_thread = json!({
+            "id": child_sid,
+            "forkedFromThreadId": parent_sid,
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "idleSecs": 4000,
+            "items": items,
+        });
+        let child_out = assemble_thread_context_with_engine(&child_thread, "Child next", &roaming, Some(&engine));
+        assert!(child_out.contains(&parent_before.blocks[0].block_id));
+
+        let child_state = kite_ctx::load_fold_state(engine.store(), &child_sid)
+            .unwrap()
+            .expect("child fold state adopted");
+        assert!(child_state
+            .blocks
+            .iter()
+            .any(|b| b.block_id == parent_before.blocks[0].block_id));
+
+        let parent_after = kite_ctx::load_fold_state(engine.store(), &parent_sid)
+            .unwrap()
+            .expect("parent fold state after child fork");
+        assert_eq!(parent_before, parent_after, "parent fold state must not be mutated");
         let _ = std::fs::remove_dir_all(&roaming);
     }
 }

@@ -11,6 +11,11 @@ import {
   parseReleaseChannelOptions,
   verifySignatureContent,
 } from '../release-channel.mjs';
+import {
+  discoverReleaseScanTargets,
+  parseMpCmdRunOutput,
+  scanFilesWithDefender,
+} from './verify-defender.mjs';
 import { exportCdnBundle } from '../templates/export-cdn-bundle.mjs';
 import { matchesAnyGlob, normalizeRelPath } from './git-diff-files.mjs';
 import {
@@ -1806,4 +1811,71 @@ test('verify-agent-contracts validates S6 consolidated team contract (argos, git
 
   const repoResult = verifyAgentContractsWorkspace(REPO_ROOT);
   assert.equal(repoResult.ok, true, `repo verify-agent-contracts failed: ${JSON.stringify(repoResult.errors)}`);
+});
+
+test('verify-defender parses MpCmdRun threat output, discovers release targets, and enforces strict vs non-Windows skips', () => {
+  const cleanOut = 'Scan starting...\nScan finished.\nScanning kite.exe found no threats.\n';
+  const cleanParsed = parseMpCmdRunOutput(cleanOut, 0);
+  assert.equal(cleanParsed.clean, true);
+  assert.deepEqual(cleanParsed.threats, []);
+  assert.equal(cleanParsed.summary, 'clean');
+
+  const threatOut = [
+    'Scan starting...',
+    'Scan finished.',
+    'Scanning C:\\repo\\kite.exe found 1 threats.',
+    'Threat                  : Trojan:Win32/Bearfoos.B!ml',
+    'Resources               : 1 total',
+  ].join('\n');
+  const threatParsed = parseMpCmdRunOutput(threatOut, 2);
+  assert.equal(threatParsed.clean, false);
+  assert.deepEqual(threatParsed.threats, ['Trojan:Win32/Bearfoos.B!ml']);
+  assert.equal(threatParsed.summary, 'Trojan:Win32/Bearfoos.B!ml');
+
+  const linuxSkip = scanFilesWithDefender(['a.exe'], { platform: 'linux', strict: false });
+  assert.equal(linuxSkip.ok, true);
+  assert.equal(linuxSkip.skipped, true);
+
+  const linuxStrict = scanFilesWithDefender(['a.exe'], { platform: 'linux', strict: true });
+  assert.equal(linuxStrict.ok, false);
+  assert.equal(linuxStrict.skipped, true);
+
+  const missingScanner = scanFilesWithDefender(['a.exe'], {
+    platform: 'win32',
+    mpCmdRunPath: null,
+    strict: false,
+  });
+  assert.equal(missingScanner.ok, true);
+  assert.equal(missingScanner.skipped, true);
+
+  const mockScan = scanFilesWithDefender(['C:\\fake\\kite-code.exe', 'C:\\fake\\kite.exe'], {
+    platform: 'win32',
+    mpCmdRunPath: 'C:\\Program Files\\Windows Defender\\MpCmdRun.exe',
+    existsSync: () => true,
+    runner: (_scanner, filePath) =>
+      filePath.endsWith('kite.exe')
+        ? { exitCode: 2, output: threatOut, error: null }
+        : { exitCode: 0, output: cleanOut, error: null },
+  });
+  assert.equal(mockScan.ok, false);
+  assert.equal(mockScan.scanned, 2);
+  assert.equal(mockScan.threatsFound, 1);
+  assert.equal(mockScan.results[0].clean, true);
+  assert.equal(mockScan.results[1].clean, false);
+  assert.deepEqual(mockScan.results[1].threats, ['Trojan:Win32/Bearfoos.B!ml']);
+
+  const repo = createTempRepo({
+    'src-tauri/target/release/kite.exe': 'bin',
+    'src-tauri/target/release/kite-code.exe': 'bin',
+    'src-tauri/target/release/bundle/nsis/Kite Code_0.1.138_x64-setup.exe': 'setup',
+  });
+  try {
+    const discovered = discoverReleaseScanTargets(repo);
+    assert.equal(discovered.length, 3);
+    assert.ok(discovered.some((p) => p.endsWith('kite.exe')));
+    assert.ok(discovered.some((p) => p.endsWith('kite-code.exe')));
+    assert.ok(discovered.some((p) => p.endsWith('Kite Code_0.1.138_x64-setup.exe')));
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
 });

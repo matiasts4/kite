@@ -1,0 +1,14 @@
+{
+  "name": "kite-ctx",
+  "owner": {
+    "name": "Kite Code Authors"
+  },
+  "plugins": [
+    {
+      "name": "kite-ctx",
+      "source": "./",
+      "version": "0.3.0",
+      "description": "Zero-ML Rust context optimization, lossless CCR retrieval, failure-loop guard, and KV-cache protection for Claude Code."
+    }
+  ]
+}

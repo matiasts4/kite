@@ -1,0 +1,124 @@
+#!/usr/bin/env node
+/**
+ * Clean-room exporter for standalone open-source `kite-ctx` repository & Cargo workspace.
+ * Copies strictly the zero-Tauri pure-Rust crates (`kite-exec`, `kite-ctx`, `kite-cli-core`,
+ * `kite-ctx-cli`) plus multi-channel distribution assets (`packages/kite-ctx/*`) and
+ * optionally verifies `cargo check --bins` inside the standalone workspace.
+ */
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+const STANDALONE_CRATES = [
+  'kite-exec',
+  'kite-ctx',
+  'kite-cli-core',
+  'kite-ctx-cli',
+];
+
+function parseArgs(argv) {
+  const opts = {
+    out: path.join(REPO_ROOT, '.kite', 'diagnostics', 'kite-ctx-standalone'),
+    checkBuild: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--out' && argv[i + 1]) {
+      opts.out = path.resolve(argv[++i]);
+    } else if (a === '--check-build') {
+      opts.checkBuild = true;
+    }
+  }
+  return opts;
+}
+
+function copyTree(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (entry.name === 'target' || entry.name === 'node_modules' || entry.name === '.git') {
+      continue;
+    }
+    const s = path.join(src, entry.name);
+    const d = path.join(dst, entry.name);
+    if (entry.isDirectory()) {
+      copyTree(s, d);
+    } else {
+      fs.copyFileSync(s, d);
+    }
+  }
+}
+
+function buildStandaloneCargoToml() {
+  return `[workspace]
+resolver = "2"
+members = [
+    "crates/kite-exec",
+    "crates/kite-ctx",
+    "crates/kite-cli-core",
+    "crates/kite-ctx-cli",
+]
+default-members = ["crates/kite-ctx-cli"]
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+`;
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  fs.rmSync(opts.out, { recursive: true, force: true });
+  fs.mkdirSync(opts.out, { recursive: true });
+
+  // 1. Copy standalone Cargo crates (zero Tauri dependencies)
+  for (const crate of STANDALONE_CRATES) {
+    const src = path.join(REPO_ROOT, 'src-tauri', 'crates', crate);
+    const dst = path.join(opts.out, 'crates', crate);
+    copyTree(src, dst);
+  }
+
+  // 2. Write standalone workspace Cargo.toml + lockfile for offline/reproducible builds
+  fs.writeFileSync(path.join(opts.out, 'Cargo.toml'), buildStandaloneCargoToml(), 'utf8');
+  const lockSrc = path.join(REPO_ROOT, 'src-tauri', 'Cargo.lock');
+  if (fs.existsSync(lockSrc)) {
+    fs.copyFileSync(lockSrc, path.join(opts.out, 'Cargo.lock'));
+  }
+
+  // 3. Copy distribution assets (README, LICENSE, install.sh/ps1, npm, Formula, claude-plugin)
+  const pkgSrc = path.join(REPO_ROOT, 'packages', 'kite-ctx');
+  if (fs.existsSync(pkgSrc)) {
+    copyTree(pkgSrc, opts.out);
+  }
+
+  // 4. Assert zero Tauri references in exported Cargo manifests
+  for (const crate of STANDALONE_CRATES) {
+    const toml = fs.readFileSync(path.join(opts.out, 'crates', crate, 'Cargo.toml'), 'utf8');
+    if (/\btauri\b/i.test(toml)) {
+      throw new Error(`Standalone export invariant violated: Tauri dependency found in ${crate}/Cargo.toml`);
+    }
+  }
+
+  console.log(`Exported standalone kite-ctx workspace -> ${opts.out}`);
+
+  if (opts.checkBuild) {
+    console.log('Verifying standalone zero-Tauri build (cargo check --bins)...');
+    const res = spawnSync('cargo', ['check', '--bins'], {
+      cwd: opts.out,
+      stdio: 'inherit',
+      windowsHide: true,
+    });
+    if (res.status !== 0) {
+      process.exit(res.status || 1);
+    }
+    console.log('PASS: standalone kite-ctx compiles cleanly with zero Tauri dependencies.');
+  }
+}
+
+main();

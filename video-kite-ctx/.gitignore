@@ -1,0 +1,7 @@
+node_modules/
+.hyperframes/
+out/
+renders/
+
+# Synced & generated media/data assets (rebuilt via npm --prefix video-kite-ctx run sync-data)
+assets/

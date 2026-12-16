@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>kite-ctx — Standalone Context Engine Launch Film</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./assets/gsap.min.js"></script>
+    <script src="./assets/benchmark-data.js"></script>
+  </head>
+  <body>
+    <div
+      id="stage"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="45"
+      data-width="1920"
+      data-height="1080"
+      data-fps="30"
+    >
+      <div class="bg-grid"></div>
+
+      <!-- Studio Audio Bed + Mechanical Foley Cues -->
+      <audio
+        id="audio-bed"
+        class="clip"
+        src="./assets/audio/score-bed.wav"
+        data-start="0"
+        data-duration="45"
+        data-volume="0.22"
+        data-track-index="10"
+      ></audio>
+      <audio id="sfx-s2" class="clip" src="./assets/audio/air-wipe.wav" data-start="7.4" data-duration="0.53" data-volume="0.32" data-track-index="11"></audio>
+      <audio id="sfx-s3" class="clip" src="./assets/audio/air-wipe.wav" data-start="15.9" data-duration="0.53" data-volume="0.32" data-track-index="11"></audio>
+      <audio id="sfx-s4" class="clip" src="./assets/audio/pill-detent.wav" data-start="24.9" data-duration="0.26" data-volume="0.36" data-track-index="11"></audio>
+      <audio id="sfx-s5" class="clip" src="./assets/audio/air-wipe.wav" data-start="33.9" data-duration="0.53" data-volume="0.30" data-track-index="11"></audio>
+      <audio id="sfx-s6" class="clip" src="./assets/audio/chime-resolve.wav" data-start="40.0" data-duration="2.5" data-volume="0.40" data-track-index="11"></audio>
+
+      <!-- Persistent Editorial Chrome Rail -->
+      <header class="top-rail">
+        <div class="brand-pill">
+          <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+            <rect width="26" height="26" rx="6" fill="#171b24" stroke="rgba(226,192,134,0.45)" />
+            <path d="M13 4.5L21 13L13 21.5L5 13L13 4.5Z" stroke="#E2C086" stroke-width="1.8" />
+            <circle cx="13" cy="13" r="2.6" fill="#4ADE80" />
+          </svg>
+          <span>kite-ctx</span>
+          <span class="brand-tag">OPEN SOURCE · v0.3</span>
+        </div>
+        <div class="rail-meta">
+          <span><i class="rail-dot"></i><span id="rail-bin-size">13.7 MB</span> Rust + SQLite</span>
+          <span>Zero Python · Zero ONNX</span>
+          <span id="rail-chapter" class="accent-gold">01 / CONTEXT TAX</span>
+        </div>
+      </header>
+
+      <!-- SCENE 1: 0s - 7.5s | The Context Tax -->
+      <section id="scene-1" class="clip scene" data-start="0" data-duration="7.5" data-track-index="1">
+        <div class="s1-grid">
+          <div>
+            <div class="eyebrow s1-enter">01 · THE HIDDEN AGENT BOTTLENECK</div>
+            <h1 class="headline s1-enter">
+              Coding agents burn up to <span id="s1-hero-pct" class="accent-gold">89.5%</span> of tokens on raw noise.
+            </h1>
+            <p class="subcopy s1-enter">
+              Verbose terminal dumps, repeated full-file reads, bloated MCP schemas, and destructive compactions quietly drain quotas and kill KV-cache hits.
+            </p>
+            <div class="s1-kpi-row s1-enter">
+              <div class="s1-kpi">
+                <div id="s1-kpi-cost" class="s1-kpi-num">$87.54</div>
+                <div class="s1-kpi-label">Baseline 4-workload replay</div>
+              </div>
+              <div class="s1-kpi">
+                <div id="s1-kpi-recall" class="s1-kpi-num">0%</div>
+                <div class="s1-kpi-label">300-turn marathon recall</div>
+              </div>
+              <div class="s1-kpi">
+                <div id="s1-kpi-cache" class="s1-kpi-num">13.2%</div>
+                <div class="s1-kpi-label">Avg KV-cache hit rate</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card drain-panel s1-panel">
+            <div class="panel-head">
+              <span class="panel-title">LIVE CONTEXT WINDOW DRAIN</span>
+              <span class="panel-badge badge-red">UNOPTIMIZED SESSION</span>
+            </div>
+            <div class="drain-list">
+              <div class="drain-item s1-row">
+                <div>
+                  <div class="drain-name">Repeated File Re-Read</div>
+                  <div class="drain-sub">adapters.rs (1,550 lines re-ingested verbatim)</div>
+                </div>
+                <div id="s1-val-read" class="drain-val">+15,746 tok</div>
+              </div>
+              <div class="drain-item s1-row">
+                <div>
+                  <div class="drain-name">500-Line Shell Diagnostic Output</div>
+                  <div class="drain-sub">unfiltered stdout floods working memory</div>
+                </div>
+                <div id="s1-val-log" class="drain-val">+11,729 tok</div>
+              </div>
+              <div class="drain-item s1-row">
+                <div>
+                  <div class="drain-name">Structured JSON API Tool Dump</div>
+                  <div class="drain-sub">140 repeated-key records injected raw</div>
+                </div>
+                <div id="s1-val-json" class="drain-val">+9,035 tok</div>
+              </div>
+              <div class="drain-item s1-row">
+                <div>
+                  <div class="drain-name">Multi-Query Sequential Searches</div>
+                  <div class="drain-sub">6 separate round-trips burning prefix cache</div>
+                </div>
+                <div class="drain-val">6 turns</div>
+              </div>
+            </div>
+            <div class="meter-wrap">
+              <div class="meter-labels">
+                <span>Context Saturation</span>
+                <span id="s1-meter-counter" class="accent-red">0 / 200,000 tok</span>
+              </div>
+              <div class="meter-bar">
+                <div id="s1-meter-fill" class="meter-fill-red"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 2: 7.5s - 16s | One Binary, Host-Optimal Delivery -->
+      <section id="scene-2" class="clip scene" data-start="7.5" data-duration="8.5" data-track-index="2">
+        <div class="s2-header">
+          <div>
+            <div class="eyebrow s2-enter">02 · STANDALONE MULTI-HOST ARCHITECTURE</div>
+            <h2 class="headline-sm s2-enter">
+              One Rust binary. <span class="accent-emerald">Lowest-cost wiring</span> per host.
+            </h2>
+          </div>
+          <div class="s2-stat-strip s2-enter">
+            <span class="stat-chip"><span id="s2-bin-mb" class="accent-gold">13.68 MB</span> release</span>
+            <span class="stat-chip"><span id="s2-hosts" class="accent-emerald">8</span> native hosts + MCP</span>
+            <span class="stat-chip">Zero Tauri · Zero ML</span>
+          </div>
+        </div>
+
+        <div class="tiers-grid">
+          <!-- Tier 1 -->
+          <div class="card tier-card tier-1 s2-card">
+            <div>
+              <div class="tier-top">
+                <span class="panel-badge badge-emerald">TIER 1 · PREFERRED</span>
+                <span class="host-mech">0 MCP tax</span>
+              </div>
+              <div class="tier-title">Native Plugins + Hooks</div>
+              <p class="tier-desc">First-class plugin packages intercept commands and session lifecycles with zero MCP schema bloat.</p>
+              <div class="host-chips">
+                <div class="host-chip">
+                  <span class="host-left"><img src="./assets/logos/agent-claude.png" alt="Claude" />Claude Code</span>
+                  <span class="host-mech">.claude-plugin/</span>
+                </div>
+                <div class="host-chip">
+                  <span class="host-left">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <rect width="24" height="24" rx="5" fill="#18202c" stroke="rgba(74,222,128,0.4)" />
+                      <path d="M8 8L4.5 12L8 16M16 8L19.5 12L16 16M13.5 7L10.5 17" stroke="#4ADE80" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    OpenCode
+                  </span>
+                  <span class="host-mech">plugins/kite-ctx.ts</span>
+                </div>
+                <div class="host-chip">
+                  <span class="host-left"><img src="./assets/logos/agent-antigravity.png" alt="Antigravity" />Antigravity</span>
+                  <span class="host-mech">plugins/kite-ctx/</span>
+                </div>
+              </div>
+            </div>
+            <div class="tier-foot">
+              <span class="tier-foot-label">TURN-0 OVERHEAD</span>
+              <span id="s2-t1-tok" class="tier-foot-val accent-emerald">~212 tok</span>
+            </div>
+          </div>
+
+          <!-- Tier 2 -->
+          <div class="card tier-card tier-2 s2-card">
+            <div>
+              <div class="tier-top">
+                <span class="panel-badge badge-cobalt">TIER 2 · NATIVE HOOKS</span>
+                <span class="host-mech">fail-open</span>
+              </div>
+              <div class="tier-title">Lifecycle Hooks + Rules</div>
+              <p class="tier-desc">Direct host hook configs compress commands, inject env facts, and guard failure loops natively.</p>
+              <div class="host-chips">
+                <div class="host-chip">
+                  <span class="host-left"><img src="./assets/logos/agent-cursor-onDark.png" alt="Cursor" />Cursor</span>
+                  <span class="host-mech">hooks.json + .mdc</span>
+                </div>
+                <div class="host-chip">
+                  <span class="host-left"><img src="./assets/logos/agent-codex-onDark.png" alt="Codex" />Codex</span>
+                  <span class="host-mech">hooks.json + AGENTS</span>
+                </div>
+                <div class="host-chip">
+                  <span class="host-left"><img src="./assets/logos/agent-gemini-onDark.png" alt="Gemini" />Gemini · Copilot · Grok</span>
+                  <span class="host-mech">settings + hooks</span>
+                </div>
+              </div>
+            </div>
+            <div class="tier-foot">
+              <span class="tier-foot-label">TURN-0 OVERHEAD</span>
+              <span id="s2-t2-tok" class="tier-foot-val accent-cobalt">~212 tok</span>
+            </div>
+          </div>
+
+          <!-- Tier 3 -->
+          <div class="card tier-card tier-3 s2-card">
+            <div>
+              <div class="tier-top">
+                <span class="panel-badge badge-gold">TIER 3 · UNIVERSAL FALLBACK</span>
+                <span class="host-mech">auto-prunes</span>
+              </div>
+              <div class="tier-title">Compact Stdio MCP</div>
+              <p class="tier-desc">Opt-in 5-tool core server for 1/N batch tools or any MCP host without hook APIs — plus stdio mcp-proxy.</p>
+              <div class="host-chips">
+                <div class="host-chip">
+                  <span class="host-left">kite-ctx mcp --tools core</span>
+                  <span class="host-mech">5 tools</span>
+                </div>
+                <div class="host-chip">
+                  <span class="host-left">kite-ctx mcp-proxy</span>
+                  <span class="host-mech">wrap any MCP</span>
+                </div>
+                <div class="host-chip">
+                  <span class="host-left">Zed · Windsurf · Cline · VS Code</span>
+                  <span class="host-mech">JSON-RPC 2.0</span>
+                </div>
+              </div>
+            </div>
+            <div class="tier-foot">
+              <span class="tier-foot-label">CORE SCHEMA TAX</span>
+              <span id="s2-t3-tok" class="tier-foot-val accent-gold">623 tok</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 3: 16s - 25s | All-in-One Engine Components -->
+      <section id="scene-3" class="clip scene" data-start="16" data-duration="9" data-track-index="3">
+        <div class="eyebrow s3-enter">03 · ALL-IN-ONE ENGINE MODULES</div>
+        <h2 class="headline-sm s3-enter">
+          Four deterministic layers. <span class="accent-gold">One SQLite WAL store.</span>
+        </h2>
+
+        <div class="bento-grid">
+          <div class="card bento-card s3-card">
+            <div>
+              <div class="bento-head">
+                <span class="bento-title">Shell Filters + Lossless Auto-CCR</span>
+                <span id="s3-b1-badge" class="panel-badge badge-emerald">-82.6% LOGS</span>
+              </div>
+              <div class="code-box">
+                <div><span class="code-dim">$</span> <span class="code-hi">kite-ctx exec -- git log -n 80 --format=fuller</span></div>
+                <div class="code-green">6,988 tok -> 2,212 tok (-68.3%) · 0 errors</div>
+                <div style="margin-top: 8px;"><span class="code-dim">spilled:</span> <span class="code-gold">&lt;&lt;ccr:a4f91e02&gt;&gt;</span> <span class="code-dim">(SQLite FTS5 BM25)</span></div>
+                <div><span class="code-dim">$</span> <span class="code-blue">kite-ctx retrieve a4f91e02 --search NEEDLE</span> -> <span class="code-green">100% exact</span></div>
+              </div>
+            </div>
+            <div class="bento-footer">
+              <span>Never lossy truncation — exact recovery on demand</span>
+              <span class="accent-gold">SmartCrusher -97.6% JSON</span>
+            </div>
+          </div>
+
+          <div class="card bento-card s3-card">
+            <div>
+              <div class="bento-head">
+                <span class="bento-title">1/N Batch Tools &amp; Read Dedup</span>
+                <span id="s3-b2-badge" class="panel-badge badge-cobalt">-99.8% RE-READ</span>
+              </div>
+              <div class="code-box">
+                <div><span class="code-hi">ctx_read</span> adapters.rs (unchanged in session)</div>
+                <div class="code-green">15,746 tok -> 33 tok SHA-256 stub (-99.8%)</div>
+                <div style="margin-top: 8px;"><span class="code-hi">ctx_outline + ctx_read_slices</span> -> <span class="code-green">1,423 tok (-91.0%)</span></div>
+                <div><span class="code-hi">ctx_batch_search</span> (6 queries) -> <span class="code-blue">1 turn (-83.3% turns)</span></div>
+              </div>
+            </div>
+            <div class="bento-footer">
+              <span>Cuts both context tokens and round-trip latency</span>
+              <span class="accent-cobalt">Auto diff-delta on edits</span>
+            </div>
+          </div>
+
+          <div class="card bento-card s3-card">
+            <div>
+              <div class="bento-head">
+                <span class="bento-title">MCP Proxy + Evidence Tool Pruning</span>
+                <span id="s3-b3-badge" class="panel-badge badge-gold">-33.7% SCHEMA</span>
+              </div>
+              <div class="code-box">
+                <div><span class="code-hi">tools/list</span>: 9 full tools (939 tok) -> <span class="code-gold">5 core tools (623 tok)</span></div>
+                <div><span class="code-dim">quiet window:</span> <span class="code-blue">60 min KV-cache protection</span> before pruning</div>
+                <div style="margin-top: 8px;"><span class="code-hi">live tools/call</span> on pruned tool -> <span class="code-green">executes + auto-unprunes</span></div>
+              </div>
+            </div>
+            <div class="bento-footer">
+              <span>Never breaks warm prompt caches mid-session</span>
+              <span class="accent-gold">Zero-daemon stdio proxy</span>
+            </div>
+          </div>
+
+          <div class="card bento-card s3-card">
+            <div>
+              <div class="bento-head">
+                <span class="bento-title">Zero-LLM Env Facts &amp; Loop Guard</span>
+                <span class="panel-badge badge-emerald">0 LLM CALLS</span>
+              </div>
+              <div class="code-box">
+                <div><span class="code-hi">env_facts</span>: 6 families (FormRepair, AbsentTool, EnvValue...)</div>
+                <div class="code-green">SessionStart byte-identical replay · &lt;= 150 tok cap</div>
+                <div style="margin-top: 8px;"><span class="code-hi">loop_guard</span>: per-repo p90 ended-green envelope</div>
+                <div><span class="code-gold">redirect-first nudge</span> -> catches spirals &amp; runaway streams</div>
+              </div>
+            </div>
+            <div class="bento-footer">
+              <span>Cross-session learning without burning optimizer tokens</span>
+              <span class="accent-emerald">Asymmetric 5x decay gate</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 4: 25s - 34s | Real Verified Benchmarks -->
+      <section id="scene-4" class="clip scene" data-start="25" data-duration="9" data-track-index="4">
+        <div class="s2-header" style="margin-bottom: 10px;">
+          <div>
+            <div class="eyebrow s4-enter">04 · REAL RELEASE BENCHMARKS · ZERO FABRICATED METRICS</div>
+            <h2 class="headline-sm s4-enter">
+              Measured on <span class="accent-emerald">compiled release builds</span>, 5 alternating A/B trials.
+            </h2>
+          </div>
+          <span class="panel-badge badge-emerald s4-enter">0 ERRORS · RESIDUAL = 0</span>
+        </div>
+
+        <div class="s4-grid">
+          <div class="card bench-card s4-panel">
+            <div class="panel-head">
+              <span class="panel-title">TOKEN REDUCTION BY WORKLOAD (RELEASE BINARY)</span>
+              <span class="host-mech">median of 5 A/B runs</span>
+            </div>
+            <div class="bar-rows">
+              <div>
+                <div class="bar-row-top">
+                  <span class="bar-label">Session Unchanged Re-Read (adapters.rs)</span>
+                  <span id="b-read-txt" class="bar-detail accent-emerald">15,746 -> 33 tok (-99.8%)</span>
+                </div>
+                <div class="bar-track"><div id="bar-read" class="bar-saved"></div></div>
+              </div>
+              <div>
+                <div class="bar-row-top">
+                  <span class="bar-label">JSON API 140-Item Payload (SmartCrusher)</span>
+                  <span id="b-json-txt" class="bar-detail accent-emerald">9,035 -> 215 tok (-97.6%)</span>
+                </div>
+                <div class="bar-track"><div id="bar-json" class="bar-saved"></div></div>
+              </div>
+              <div>
+                <div class="bar-row-top">
+                  <span class="bar-label">Symbol Outline + Targeted Slice</span>
+                  <span id="b-slice-txt" class="bar-detail accent-emerald">15,746 -> 1,423 tok (-91.0%)</span>
+                </div>
+                <div class="bar-track"><div id="bar-slice" class="bar-saved"></div></div>
+              </div>
+              <div>
+                <div class="bar-row-top">
+                  <span class="bar-label">500-Line Shell Log + Lossless Auto-CCR</span>
+                  <span id="b-ccr-txt" class="bar-detail accent-cobalt">11,729 -> 2,035 tok (-82.6%)</span>
+                </div>
+                <div class="bar-track"><div id="bar-ccr" class="bar-saved"></div></div>
+              </div>
+              <div>
+                <div class="bar-row-top">
+                  <span class="bar-label">git log -n 80 --format=fuller (cmd_filters)</span>
+                  <span id="b-git-txt" class="bar-detail accent-cobalt">6,988 -> 2,212 tok (-68.3%)</span>
+                </div>
+                <div class="bar-track"><div id="bar-git" class="bar-saved"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card replay-card s4-panel">
+            <div>
+              <div class="panel-head" style="margin-bottom: 12px;">
+                <span class="panel-title">4-WORKLOAD END-TO-END REPLAY</span>
+                <span class="panel-badge badge-gold">kite-ctx bench-replay</span>
+              </div>
+              <div id="s4-replay-hero" class="replay-hero-num">-89.5%</div>
+              <div id="s4-replay-usd" class="replay-hero-sub">Effective tokens &amp; USD ($87.54 -> $9.17)</div>
+
+              <div class="replay-mini-grid">
+                <div class="replay-tile">
+                  <div class="replay-tile-k">AVG KV CACHE HIT</div>
+                  <div id="s4-cache-hit" class="replay-tile-v accent-emerald">13.2% -> 89.8%</div>
+                </div>
+                <div class="replay-tile">
+                  <div class="replay-tile-k">RECALL ACCURACY</div>
+                  <div id="s4-recall" class="replay-tile-v accent-emerald">75% -> 100%</div>
+                </div>
+                <div class="replay-tile">
+                  <div class="replay-tile-k">MARATHON 300T</div>
+                  <div class="replay-tile-v accent-gold">183/184 paid back</div>
+                </div>
+                <div class="replay-tile">
+                  <div class="replay-tile-k">6-QUERY BATCH</div>
+                  <div id="s4-batch-turns" class="replay-tile-v accent-cobalt">6 -> 1 turn</div>
+                </div>
+              </div>
+            </div>
+            <div class="replay-note">
+              Grand Ledger verified: residual === 0 across 8t, 40t, 300t, 60t.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 5: 34s - 40s | Honest Differentiation Matrix -->
+      <section id="scene-5" class="clip scene" data-start="34" data-duration="6" data-track-index="5">
+        <div class="eyebrow s5-enter">05 · HONEST ARCHITECTURAL DIFFERENTIATION</div>
+        <h2 class="headline-sm s5-enter">
+          Stop gluing 5 tools together. <span class="accent-gold">Everything in one binary</span> — zero hype.
+        </h2>
+
+        <div class="card compare-table-wrap s5-table">
+          <table class="cmp">
+            <thead>
+              <tr>
+                <th style="width: 32%;">Capability</th>
+                <th class="col-kite" style="width: 19%;">kite-ctx (Rust)</th>
+                <th>Shell-Only Filters</th>
+                <th>MCP Sandboxes</th>
+                <th>Python ML Proxies</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="s5-row">
+                <td>Single Native Binary, Zero ML/Python</td>
+                <td class="col-kite">13.7 MB Rust</td>
+                <td class="col-muted">Yes</td>
+                <td class="col-muted">Node runtime</td>
+                <td class="col-muted">500+ MB ONNX</td>
+              </tr>
+              <tr class="s5-row">
+                <td>Shell Filters + Lossless CCR (FTS5 BM25)</td>
+                <td class="col-kite">Yes · 100% exact</td>
+                <td class="col-muted">Lossy only</td>
+                <td class="col-muted">Sandbox only</td>
+                <td class="col-muted">Yes</td>
+              </tr>
+              <tr class="s5-row">
+                <td>Read Dedup + Symbol Outline + 1/N Batch</td>
+                <td class="col-kite">Yes (-99.8%)</td>
+                <td class="col-muted">No</td>
+                <td class="col-muted">Partial</td>
+                <td class="col-muted">Partial</td>
+              </tr>
+              <tr class="s5-row">
+                <td>Host-Optimal Delivery (Plugins -> Hooks -> MCP)</td>
+                <td class="col-kite">8 hosts + MCP</td>
+                <td class="col-muted">Hooks only</td>
+                <td class="col-muted">MCP only</td>
+                <td class="col-muted">Proxy only</td>
+              </tr>
+              <tr class="s5-row">
+                <td>Evidence-Based MCP Pruning (60m KV Quiet)</td>
+                <td class="col-kite">Yes + Unprune</td>
+                <td class="col-muted">No</td>
+                <td class="col-muted">No</td>
+                <td class="col-muted">No</td>
+              </tr>
+              <tr class="s5-row">
+                <td>Zero-LLM Env Facts + Adaptive Loop Guard</td>
+                <td class="col-kite">Yes · 0 LLM tok</td>
+                <td class="col-muted">No</td>
+                <td class="col-muted">No</td>
+                <td class="col-muted">No</td>
+              </tr>
+              <tr class="s5-row">
+                <td>Wire HTTP Proxy (Fold / Steering / Ledger)</td>
+                <td class="col-warn">Kite Native · v0.2 CLI</td>
+                <td class="col-muted">No</td>
+                <td class="col-muted">No</td>
+                <td class="col-muted">Yes</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="cmp-footnote">
+            <span>Honest v0.2 roadmap: local wire proxy <span class="inline-cmd">kite-ctx proxy</span>, sub-5ms warm hook socket, and Go/.NET/K8s filters.</span>
+            <span class="panel-badge badge-gold">TRANSPARENT BENCHMARKS</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 6: 40s - 45s | Install in 1 Command + CTA -->
+      <section id="scene-6" class="clip scene" data-start="40" data-duration="5" data-track-index="6">
+        <div class="s6-wrap">
+          <div class="card term-window s6-term">
+            <div class="term-bar">
+              <div class="term-dots">
+                <span class="term-dot"></span>
+                <span class="term-dot"></span>
+                <span class="term-dot"></span>
+              </div>
+              <span>terminal — standalone setup</span>
+              <span class="accent-emerald">zero desktop required</span>
+            </div>
+            <div class="term-body">
+              <div class="term-line"><span class="code-dim">$</span> <span class="code-hi">curl -fsSL .../kite-ctx/main/install.sh | sh</span></div>
+              <div class="term-line"><span class="code-green">Verified SHA-256 · Installed kite-ctx 0.3.0 (13.7 MB)</span></div>
+              <div class="term-line" style="margin-top: 14px;"><span class="code-dim">$</span> <span class="code-hi">kite-ctx setup</span></div>
+              <div class="term-line"><span class="code-green">[Tier 1 Plugin]</span> Claude Code · OpenCode · Antigravity (~212 tok)</div>
+              <div class="term-line"><span class="code-blue">[Tier 2 Hooks]</span>  Cursor · Codex · Gemini · Copilot · Grok</div>
+              <div class="term-line"><span class="code-gold">[Backup Ready]</span>  transactional rollback via <span class="code-hi">kite-ctx rollback</span></div>
+              <div class="term-line" style="margin-top: 14px;"><span class="code-dim">$</span> <span class="code-hi">kite-ctx bench-replay</span> <span class="code-green">-> -89.5% effective tokens · residual=0</span></div>
+            </div>
+          </div>
+
+          <div class="cta-lockup s6-cta">
+            <div class="cta-logo-row">
+              <img src="./assets/logos/kite-icon-512.png" alt="kite-ctx" />
+              <div class="cta-wordmark">kite-ctx</div>
+            </div>
+            <p class="subcopy" style="margin-top: 0;">
+              Standalone open-source context engine — built in Rust, verified by real benchmarks, and native inside <strong class="accent-gold">Kite Code</strong>.
+            </p>
+            <div class="cta-channels">
+              <div class="cta-channel"><strong>macOS / Linux</strong>curl .../install.sh | sh</div>
+              <div class="cta-channel"><strong>Windows</strong>irm .../install.ps1 | iex</div>
+              <div class="cta-channel"><strong>Homebrew / npm</strong>npm i -g @kite-code/ctx</div>
+              <div class="cta-channel"><strong>Claude Plugin</strong>/plugin install kite-ctx</div>
+            </div>
+            <div style="font-family: var(--mono); font-size: 16px; color: var(--ink-muted); margin-top: 4px;">
+              Apache-2.0 · Zero ML · Zero Python · Reproducible A/B Benchmark Suite Included
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="progress-track">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+    </div>
+
+    <script src="./timeline.js"></script>
+  </body>
+</html>

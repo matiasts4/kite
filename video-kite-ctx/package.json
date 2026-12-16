@@ -1,0 +1,21 @@
+{
+  "name": "kite-ctx-hyperframes-film",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HyperFrames deterministic HTML/CSS/GSAP launch film for standalone kite-ctx driven by real release benchmarks",
+  "type": "module",
+  "scripts": {
+    "sync-data": "node scripts/sync-assets.mjs",
+    "preview": "npx hyperframes preview",
+    "lint": "npx hyperframes lint",
+    "stills": "node scripts/render-stills.mjs",
+    "render": "node scripts/render-video.mjs"
+  },
+  "dependencies": {
+    "gsap": "^3.15.1",
+    "hyperframes": "^0.10.46"
+  },
+  "devDependencies": {
+    "ffmpeg-static": "^5.3.0"
+  }
+}

@@ -3,6 +3,8 @@ use serde_json::Value;
 pub mod types;
 pub mod benchmark;
 pub mod sampler;
+pub mod linux_metrics;
+pub mod diagnostics;
 #[cfg(target_os = "windows")]
 pub mod win_process;
 #[cfg(target_os = "windows")]

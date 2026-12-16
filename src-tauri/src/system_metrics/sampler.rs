@@ -93,6 +93,28 @@ pub fn measure_app_cache_bytes() -> u64 {
             .join("terminal_scrollback");
         total = total.saturating_add(compute_dir_size(&scrollback_dir));
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
+            let dir = std::path::PathBuf::from(&xdg_data)
+                .join("KiteCode")
+                .join("terminal_scrollback");
+            total = total.saturating_add(compute_dir_size(&dir));
+        } else if let Ok(home) = std::env::var("HOME") {
+            let home_path = std::path::PathBuf::from(&home);
+            let share_dir = home_path
+                .join(".local")
+                .join("share")
+                .join("KiteCode")
+                .join("terminal_scrollback");
+            total = total.saturating_add(compute_dir_size(&share_dir));
+            let config_dir = home_path
+                .join(".config")
+                .join("KiteCode")
+                .join("terminal_scrollback");
+            total = total.saturating_add(compute_dir_size(&config_dir));
+        }
+    }
 
     if let Ok(mut guard) = app_cache_state().lock() {
         *guard = Some((Instant::now(), total));
@@ -145,121 +167,6 @@ pub fn fresh_frontend_metrics() -> FrontendMetricsState {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub mod fallback_metrics {
-    use super::*;
-
-    pub fn collect_snapshot() -> Value {
-        let root_pid = std::process::id();
-        let logical_cores = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(8);
-        let uptime_secs = cpu_state()
-            .lock()
-            .map(|s| s.started_at.elapsed().as_secs())
-            .unwrap_or(0);
-        let local_terms = crate::terminal::get_terminals()
-            .lock()
-            .map(|m| m.len())
-            .unwrap_or(0);
-        let active_terminals = local_terms.max(crate::core_daemon::get_client_active_session_summaries().len());
-        let app_cache_bytes = measure_app_cache_bytes();
-
-        let app_core_bytes: u64 = 340 * 1024 * 1024;
-        let app_core_private: u64 = 190 * 1024 * 1024;
-        let app_terminals_bytes: u64 = (active_terminals as u64) * 58 * 1024 * 1024;
-        let app_terminals_private: u64 = (active_terminals as u64) * 36 * 1024 * 1024;
-        let app_total_bytes = app_core_bytes + app_terminals_bytes;
-        let app_private_bytes = app_core_private + app_terminals_private;
-        let sys_total: u64 = 16 * 1024 * 1024 * 1024;
-        let sys_used: u64 = 7 * 1024 * 1024 * 1024;
-        let sys_avail = sys_total - sys_used;
-
-        json!({
-            "timestampMs": now_ms(),
-            "pid": root_pid,
-            "uptimeSeconds": uptime_secs,
-            "memory": {
-                "appTotalBytes": app_total_bytes,
-                "appPrivateBytes": app_private_bytes,
-                "appCoreBytes": app_core_bytes,
-                "appTerminalsBytes": app_terminals_bytes,
-                "systemTotalBytes": sys_total,
-                "systemUsedBytes": sys_used,
-                "systemAvailableBytes": sys_avail,
-                "systemUsagePercent": 43.8,
-                "appShareOfSystemPercent": 2.1,
-                "pressure": "normal"
-            },
-            "cpu": {
-                "appUsagePercent": 1.2,
-                "systemUsagePercent": 8.5,
-                "logicalCores": logical_cores,
-                "model": format!("{}-Core ({})", logical_cores, std::env::consts::ARCH)
-            },
-            "disk": {
-                "mountPoint": "/",
-                "totalBytes": 512u64 * 1024 * 1024 * 1024,
-                "usedBytes": 210u64 * 1024 * 1024 * 1024,
-                "availableBytes": 302u64 * 1024 * 1024 * 1024,
-                "usagePercent": 41.0,
-                "appCacheBytes": app_cache_bytes
-            },
-            "runtime": {
-                "activeTerminals": active_terminals,
-                "processCount": 2 + active_terminals,
-                "breakdown": [
-                    {
-                        "id": "core",
-                        "label": "Núcleo Rust (Tauri Host)",
-                        "memoryBytes": 64 * 1024 * 1024,
-                        "privateBytes": 42 * 1024 * 1024,
-                        "processCount": 1
-                    },
-                    {
-                        "id": "webview",
-                        "label": "Motor UI (WebView / GPU)",
-                        "memoryBytes": 276 * 1024 * 1024,
-                        "privateBytes": 148 * 1024 * 1024,
-                        "processCount": 1
-                    },
-                    {
-                        "id": "terminals",
-                        "label": "Terminales PTY & Agentes",
-                        "memoryBytes": app_terminals_bytes,
-                        "privateBytes": app_terminals_private,
-                        "processCount": active_terminals
-                    }
-                ],
-                "processes": [
-                    {
-                        "pid": root_pid,
-                        "parentPid": 0,
-                        "name": "kite-code",
-                        "label": "Núcleo Kite Code (Tauri Host)",
-                        "category": "core",
-                        "role": "core",
-                        "memoryBytes": 64 * 1024 * 1024,
-                        "privateBytes": 42 * 1024 * 1024
-                    },
-                    {
-                        "pid": root_pid + 1,
-                        "parentPid": root_pid,
-                        "name": "webview-render",
-                        "label": "Motor UI (WebView / GPU)",
-                        "category": "webview",
-                        "role": "webview",
-                        "memoryBytes": 276 * 1024 * 1024,
-                        "privateBytes": 148 * 1024 * 1024
-                    }
-                ],
-                "workspaces": [],
-                "terminals": []
-            }
-        })
-    }
-}
-
 pub fn get_system_metrics_impl(_request: Option<Value>) -> Value {
     #[cfg(target_os = "windows")]
     {
@@ -267,7 +174,7 @@ pub fn get_system_metrics_impl(_request: Option<Value>) -> Value {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        fallback_metrics::collect_snapshot()
+        crate::system_metrics::linux_metrics::collect_snapshot()
     }
 }
 

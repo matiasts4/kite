@@ -435,3 +435,371 @@ fn test_stale_frontend_metrics_are_reported_as_zero() {
     assert_eq!(stale.data_plane.frame_paint_us_p99, 0.0);
     assert_eq!(stale.data_plane.input_to_paint_ms_p95, 0.0);
 }
+
+#[test]
+fn test_linux_parse_meminfo_and_fallback() {
+    let raw = "\
+MemTotal:       16000000 kB
+MemFree:         2000000 kB
+MemAvailable:    8000000 kB
+Buffers:          500000 kB
+Cached:          3000000 kB
+";
+    let info = linux_metrics::parse_meminfo(raw).expect("meminfo should parse");
+    assert_eq!(info.total_bytes, 16_000_000 * 1024);
+    assert_eq!(info.available_bytes, 8_000_000 * 1024);
+    assert_eq!(info.used_bytes, 8_000_000 * 1024);
+
+    let fallback_raw = "\
+MemTotal:       10000 kB
+MemFree:         1000 kB
+Buffers:          500 kB
+Cached:          2500 kB
+";
+    let fb = linux_metrics::parse_meminfo(fallback_raw).expect("fallback should parse");
+    assert_eq!(fb.total_bytes, 10_000 * 1024);
+    assert_eq!(fb.available_bytes, 4_000 * 1024);
+    assert_eq!(fb.used_bytes, 6_000 * 1024);
+
+    assert!(linux_metrics::parse_meminfo("MemFree: 100 kB\n").is_none());
+}
+
+#[test]
+fn test_linux_parse_proc_stat_and_pid_stat_with_parens() {
+    let stat_raw = "\
+cpu  1000 200 300 8000 500 0 0 0 0 0
+cpu0 500 100 150 4000 250 0 0 0 0 0
+";
+    let cpu = linux_metrics::parse_proc_stat_cpu(stat_raw).expect("cpu line should parse");
+    assert_eq!(cpu.idle, 8500);
+    assert_eq!(cpu.total, 10000);
+
+    let pid_raw = "4321 (Web Content (GPU)) S 1000 1000 1000 0 -1 4194304 10 0 0 0 120 30 0 0 20 0 1 0 12345 1000 100";
+    let (ppid, ticks, comm) =
+        linux_metrics::parse_proc_pid_stat(pid_raw).expect("pid stat should parse");
+    assert_eq!(ppid, 1000);
+    assert_eq!(ticks, 150);
+    assert_eq!(comm, "Web Content (GPU)");
+}
+
+#[test]
+fn test_linux_parse_status_rss_and_df_posix() {
+    let status_raw = "\
+Name:\tkite-code
+VmRSS:\t   20480 kB
+RssAnon:\t   12288 kB
+";
+    assert_eq!(
+        linux_metrics::parse_proc_pid_status_rss_bytes(status_raw),
+        (20480 * 1024, 12288 * 1024)
+    );
+
+    let status_no_anon = "VmRSS:\t 4096 kB\n";
+    assert_eq!(
+        linux_metrics::parse_proc_pid_status_rss_bytes(status_no_anon),
+        (4096 * 1024, 4096 * 1024)
+    );
+
+    let df_raw = "\
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+/dev/nvme0n1p2   100000000  40000000  60000000      40% /
+";
+    let (mount, total, used, avail) =
+        linux_metrics::parse_df_posix_output(df_raw).expect("df should parse");
+    assert_eq!(mount, "/");
+    assert_eq!(total, 100_000_000 * 1024);
+    assert_eq!(used, 40_000_000 * 1024);
+    assert_eq!(avail, 60_000_000 * 1024);
+}
+
+#[test]
+fn test_linux_scoped_process_tree_cycle_safe() {
+    let entries = vec![
+        linux_metrics::ScopedProcEntry {
+            pid: 10,
+            ppid: 1,
+            comm: "kite-code".to_string(),
+            cmdline: "kite-code".to_string(),
+            rss_bytes: 100,
+            private_bytes: 80,
+            cpu_ticks: 10,
+        },
+        linux_metrics::ScopedProcEntry {
+            pid: 20,
+            ppid: 10,
+            comm: "bash".to_string(),
+            cmdline: "bash".to_string(),
+            rss_bytes: 50,
+            private_bytes: 40,
+            cpu_ticks: 5,
+        },
+        // Cycle between 30 and 31 under extra_root 30
+        linux_metrics::ScopedProcEntry {
+            pid: 30,
+            ppid: 31,
+            comm: "node".to_string(),
+            cmdline: "node mcp".to_string(),
+            rss_bytes: 60,
+            private_bytes: 50,
+            cpu_ticks: 8,
+        },
+        linux_metrics::ScopedProcEntry {
+            pid: 31,
+            ppid: 30,
+            comm: "claude".to_string(),
+            cmdline: "claude".to_string(),
+            rss_bytes: 70,
+            private_bytes: 60,
+            cpu_ticks: 9,
+        },
+        // Unrelated OS process
+        linux_metrics::ScopedProcEntry {
+            pid: 999,
+            ppid: 1,
+            comm: "systemd".to_string(),
+            cmdline: "/sbin/init".to_string(),
+            rss_bytes: 200,
+            private_bytes: 150,
+            cpu_ticks: 50,
+        },
+    ];
+
+    let tree = linux_metrics::build_scoped_process_tree(10, &[30], &entries);
+    let pids: HashSet<u32> = tree.iter().map(|e| e.pid).collect();
+    assert_eq!(pids, HashSet::from([10, 20, 30, 31]));
+    assert!(!pids.contains(&999));
+}
+
+#[test]
+fn test_linux_compute_cpu_delta_and_snapshot_invariants() {
+    let mut state = CpuSampleState::new();
+    let mut ticks1 = HashMap::new();
+    ticks1.insert(10, 100);
+    ticks1.insert(20, 50);
+
+    let _ = linux_metrics::compute_cpu_delta_percent(
+        &mut state,
+        linux_metrics::ProcCpuTicks {
+            idle: 1000,
+            total: 2000,
+        },
+        &ticks1,
+        4,
+    );
+
+    let mut ticks2 = HashMap::new();
+    ticks2.insert(10, 200);
+    ticks2.insert(20, 150);
+    let (sys_pct, app_pct) = linux_metrics::compute_cpu_delta_percent(
+        &mut state,
+        linux_metrics::ProcCpuTicks {
+            idle: 1500,
+            total: 3000,
+        },
+        &ticks2,
+        4,
+    );
+    assert!((sys_pct - 50.0).abs() < 0.2);
+    assert!((app_pct - 20.0).abs() < 0.2);
+    assert!((0.0..=100.0).contains(&sys_pct));
+    assert!((0.0..=100.0).contains(&app_pct));
+
+    let tree = vec![
+        linux_metrics::ScopedProcEntry {
+            pid: 10,
+            ppid: 1,
+            comm: "kite-code".to_string(),
+            cmdline: "kite-code".to_string(),
+            rss_bytes: 120_000_000,
+            private_bytes: 90_000_000,
+            cpu_ticks: 200,
+        },
+        linux_metrics::ScopedProcEntry {
+            pid: 11,
+            ppid: 10,
+            comm: "WebKitWebProcess".to_string(),
+            cmdline: "WebKitWebProcess".to_string(),
+            rss_bytes: 220_000_000,
+            private_bytes: 180_000_000,
+            cpu_ticks: 150,
+        },
+        linux_metrics::ScopedProcEntry {
+            pid: 20,
+            ppid: 10,
+            comm: "bash".to_string(),
+            cmdline: "bash".to_string(),
+            rss_bytes: 30_000_000,
+            private_bytes: 20_000_000,
+            cpu_ticks: 40,
+        },
+        linux_metrics::ScopedProcEntry {
+            pid: 21,
+            ppid: 20,
+            comm: "node".to_string(),
+            cmdline: "node mcp-server".to_string(),
+            rss_bytes: 80_000_000,
+            private_bytes: 60_000_000,
+            cpu_ticks: 60,
+        },
+        linux_metrics::ScopedProcEntry {
+            pid: 22,
+            ppid: 20,
+            comm: "cargo".to_string(),
+            cmdline: "cargo check".to_string(),
+            rss_bytes: 150_000_000,
+            private_bytes: 110_000_000,
+            cpu_ticks: 300,
+        },
+    ];
+    let terminals = vec![linux_metrics::LinuxTerminalMeta {
+        session_id: "s-1".to_string(),
+        title: "Terminal (bash)".to_string(),
+        engine: "bash".to_string(),
+        workspace_id: Some("ws-1".to_string()),
+        is_agent: false,
+        root_pid: 20,
+    }];
+
+    let snap = linux_metrics::assemble_linux_snapshot(
+        10,
+        42,
+        linux_metrics::ProcMemInfo {
+            total_bytes: 10_000_000_000,
+            available_bytes: 1_500_000_000,
+            used_bytes: 8_500_000_000,
+        },
+        sys_pct,
+        app_pct,
+        4,
+        "4-Core (x86_64)",
+        ("/", 100_000_000_000, 40_000_000_000, 60_000_000_000),
+        12_345,
+        &tree,
+        &terminals,
+    );
+
+    assert_eq!(snap["memory"]["pressure"], "elevated");
+    let app_total = snap["memory"]["appTotalBytes"].as_u64().unwrap();
+    assert_eq!(app_total, 90_000_000 + 180_000_000 + 20_000_000 + 60_000_000 + 110_000_000);
+    let breakdown = snap["runtime"]["breakdown"].as_array().unwrap();
+    let sum: u64 = breakdown
+        .iter()
+        .map(|g| g["memoryBytes"].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(sum, app_total);
+
+    for g in breakdown {
+        let lbl = g["label"].as_str().unwrap();
+        assert!(!lbl.contains("Núcleo") && !lbl.contains("Motor") && !lbl.contains("Terminales"));
+    }
+}
+
+#[test]
+fn test_diagnostics_recorder_cap_prune_and_summarize() {
+    let dir = std::env::temp_dir().join(format!(
+        "kite-diag-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Seed 12 old diagnostics files; KEEP_FILES = 10 -> should prune down to 9 before creating new one.
+    for i in 0..12 {
+        let p = dir.join(format!("diagnostics-100000{i:02}-1.jsonl"));
+        std::fs::write(&p, "{}\n").unwrap();
+    }
+
+    let mut rec = diagnostics::DiagnosticsRecorder::with_limits(&dir, "test-run", 600, 10)
+        .expect("create recorder");
+
+    let remaining = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("diagnostics-")
+        })
+        .count();
+    assert_eq!(remaining, 10);
+
+    let s1 = diagnostics::DiagnosticsSample {
+        timestamp_ms: 1000,
+        app_cpu_pct: 12.5,
+        system_cpu_pct: 35.0,
+        app_rss_bytes: 200_000_000,
+        system_used_bytes: 4_000_000_000,
+        active_terminals: 1,
+        processes: vec![
+            diagnostics::DiagnosticsProcessSample {
+                pid: 10,
+                name: "kite-code".to_string(),
+                category: "core".to_string(),
+                rss_bytes: 120_000_000,
+                cpu_pct: 5.0,
+            },
+            diagnostics::DiagnosticsProcessSample {
+                pid: 20,
+                name: "rustc".to_string(),
+                category: "build".to_string(),
+                rss_bytes: 80_000_000,
+                cpu_pct: 45.0,
+            },
+        ],
+    };
+    assert!(rec.record_sample(&s1).unwrap());
+
+    // Keep recording until capped by 600-byte limit
+    let mut hit_cap = false;
+    for i in 1..10 {
+        let mut s = s1.clone();
+        s.timestamp_ms = 1000 + i * 1000;
+        if !rec.record_sample(&s).unwrap() {
+            hit_cap = true;
+            break;
+        }
+    }
+    assert!(hit_cap);
+    assert!(rec.written_bytes() <= 600);
+
+    let raw = std::fs::read_to_string(rec.file_path()).unwrap();
+    let report = diagnostics::summarize_diagnostics_jsonl(&raw);
+    assert!(report.sample_count >= 1);
+    assert_eq!(report.top_cpu_processes[0].name, "rustc");
+    assert_eq!(report.top_rss_processes[0].name, "kite-code");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_crash_log_redaction_truncation_and_rotation() {
+    let dir = std::env::temp_dir().join(format!(
+        "kite-crash-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let long_msg = format!("/home/alice/secret/{}", "x".repeat(5000));
+    let entry = diagnostics::format_crash_entry(
+        &long_msg,
+        Some("/home/alice/src/main.rs:42"),
+        "at /home/alice/bin/kite",
+        Some("/home/alice"),
+    );
+    assert!(!entry.contains("/home/alice"));
+    assert!(entry.contains("~/src/main.rs:42"));
+    assert!(entry.len() < 4500);
+
+    // Trigger rotation over 512 KiB
+    let big_entry = "A".repeat(300 * 1024);
+    diagnostics::append_crash_log(&dir, &big_entry).unwrap();
+    diagnostics::append_crash_log(&dir, &big_entry).unwrap();
+
+    assert!(dir.join("crash.log").exists());
+    assert!(dir.join("crash.old.log").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

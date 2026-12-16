@@ -1,22 +1,25 @@
 {
   "name": "blender",
   "displayName": "Blender",
-  "version": "1.0.0",
-  "description": "Inspect scenes, meshes, materials, and render pipelines in a running local Blender instance.",
-  "author": "Kite Code",
-  "homepage": "https://www.blender.org",
-  "license": "Apache-2.0",
+  "version": "1.1.0",
   "category": "creative",
-  "keywords": ["blender", "3d", "modeling", "rendering", "mcp"],
-  "configSchema": [
-    {
-      "key": "LOCAL_PORT",
-      "label": "Blender Bridge Port",
-      "description": "Localhost port exposed by the Blender MCP bridge add-on.",
-      "placeholder": "9224",
-      "secret": false,
-      "required": true,
-      "defaultValue": "9224"
-    }
-  ]
+  "description": "Inspect 3D scenes, edit meshes, apply materials, and render previews in a local Blender session via blender-mcp.",
+  "author": "Blender MCP",
+  "homepage": "https://github.com/ahujasid/blender-mcp",
+  "repository": "https://github.com/ahujasid/blender-mcp",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "blender",
+    "3d",
+    "modeling",
+    "rendering",
+    "stdio",
+    "uvx",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Inspect the active Blender scene hierarchy and list all meshes and lights."
+  ],
+  "configSchema": []
 }

@@ -1,18 +1,31 @@
 {
   "name": "supabase",
   "displayName": "Supabase",
-  "version": "1.0.0",
-  "description": "Inspect Postgres schemas, run SQL queries, and manage edge functions via Supabase MCP.",
-  "author": "Kite Code",
-  "homepage": "https://supabase.com",
-  "license": "Apache-2.0",
+  "version": "1.1.0",
   "category": "developer",
-  "keywords": ["supabase", "postgres", "database", "sql", "mcp"],
+  "description": "Inspect schemas, run SQL queries, manage migrations, and view Edge Functions via the official Supabase MCP server.",
+  "author": "Supabase",
+  "homepage": "https://supabase.com/docs/guides/getting-started/mcp",
+  "repository": "https://github.com/supabase-community/supabase-mcp",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "supabase",
+    "postgres",
+    "sql",
+    "database",
+    "auth",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "List database tables and check Row Level Security policies in Supabase.",
+    "Draft and verify a safe SQL migration for the profiles table."
+  ],
   "configSchema": [
     {
       "key": "SUPABASE_ACCESS_TOKEN",
-      "label": "Supabase Access Token",
-      "description": "Personal access token from your Supabase account settings.",
+      "label": "Supabase Personal Access Token",
+      "description": "Access token from Supabase Dashboard -> Account -> Access Tokens.",
       "placeholder": "sbp_...",
       "secret": true,
       "required": true
@@ -20,7 +33,7 @@
     {
       "key": "SUPABASE_ENDPOINT",
       "label": "Supabase MCP Endpoint",
-      "description": "Remote Streamable HTTP MCP endpoint for Supabase.",
+      "description": "Remote Supabase MCP endpoint (or http://localhost:54321/mcp for local Supabase CLI).",
       "placeholder": "https://mcp.supabase.com/mcp",
       "secret": false,
       "required": false,

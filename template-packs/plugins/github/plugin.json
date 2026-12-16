@@ -1,26 +1,39 @@
 {
   "name": "github",
   "displayName": "GitHub",
-  "version": "1.0.0",
-  "description": "Manage repositories, pull requests, issues, and code reviews via the GitHub MCP server.",
-  "author": "Kite Code",
-  "homepage": "https://github.com",
-  "license": "Apache-2.0",
+  "version": "1.1.0",
   "category": "developer",
-  "keywords": ["github", "git", "pull-requests", "issues", "mcp"],
+  "description": "Manage repositories, pull requests, issues, code search, and reviews via the official GitHub MCP server.",
+  "author": "Kite Code",
+  "homepage": "https://github.com/github/github-mcp-server",
+  "repository": "https://github.com/github/github-mcp-server",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "github",
+    "git",
+    "pull-requests",
+    "issues",
+    "code-review",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "List open pull requests in this repository and summarize blocking review comments.",
+    "Create a GitHub issue with reproduction steps from the latest failing test."
+  ],
   "configSchema": [
     {
       "key": "GITHUB_TOKEN",
       "label": "GitHub Personal Access Token",
-      "description": "Fine-grained or classic PAT with repository and pull request scopes.",
-      "placeholder": "ghp_...",
+      "description": "Fine-grained or classic PAT with repository, pull request, and issues scopes.",
+      "placeholder": "ghp_... or github_pat_...",
       "secret": true,
       "required": true
     },
     {
       "key": "GITHUB_ENDPOINT",
       "label": "GitHub MCP Endpoint",
-      "description": "Remote Streamable HTTP MCP endpoint for GitHub.",
+      "description": "Official GitHub remote Streamable HTTP MCP endpoint.",
       "placeholder": "https://api.githubcopilot.com/mcp/",
       "secret": false,
       "required": false,

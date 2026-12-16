@@ -12,7 +12,7 @@
   "iconName": "timer",
   "allowedRegions": ["right-dock", "status-bar", "sidebar"],
   "defaultRegion": "right-dock",
-  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "status-bar"],
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "status-bar", "titlebar.pill"],
   "defaultSlots": ["right-dock"],
   "dataSources": ["workspace", "threads"],
   "dataSlices": ["session", "oddSpecs"],

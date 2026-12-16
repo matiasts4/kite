@@ -1,0 +1,188 @@
+import { getAppLocale, type AppLocale } from '../i18n';
+
+export interface LocalizedModCopy {
+  name: string;
+  description: string;
+}
+
+const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedModCopy>>> = {
+  quotas: {
+    en: {
+      name: 'Quotas & Usage',
+      description: 'Live per-provider quota usage, reset countdowns, and compact telemetry in the dock or sidebar.',
+    },
+    es: {
+      name: 'Cuotas y Costos',
+      description: 'Uso de cuotas por proveedor en vivo, cuenta regresiva de reinicio y telemetría compacta en el dock o la barra lateral.',
+    },
+  },
+  skills: {
+    en: {
+      name: 'Pinned Skills & Macros',
+      description: 'One-click launcher for pinned skills and prompt macros in the dock, sidebar, and composer toolbar.',
+    },
+    es: {
+      name: 'Skills y Macros Fijados',
+      description: 'Barra rápida de skills fijados y macros de prompt en un clic para el dock, la barra lateral y el compositor.',
+    },
+  },
+  'odd-tracker': {
+    en: {
+      name: 'ODD Tracker',
+      description: 'Live tracking of workspace ODD specifications, task checklists, and pending verification steps.',
+    },
+    es: {
+      name: 'ODD Tracker',
+      description: 'Seguimiento en vivo de especificaciones ODD del workspace, listas de tareas y verificaciones pendientes.',
+    },
+  },
+  'project-roadmap': {
+    en: {
+      name: 'Project Roadmap',
+      description: 'Module roadmap, WIP limits, ODD progress, and shared workspace memory overview.',
+    },
+    es: {
+      name: 'Hoja de Ruta del Proyecto',
+      description: 'Mapa de módulos, límite WIP, progreso de ODDs y resumen de memoria compartida del workspace.',
+    },
+  },
+  show: {
+    en: {
+      name: 'Show Canvas',
+      description: 'Interactive visual canvas beside conversations: charts, KPIs, tables, diagrams, diffs, and pending questions.',
+    },
+    es: {
+      name: 'Lienzo Show',
+      description: 'Lienzo visual interactivo junto a conversaciones: gráficos, KPIs, tablas, diagramas, diffs y preguntas pendientes.',
+    },
+  },
+  'agent-radar': {
+    en: {
+      name: 'Agent Radar',
+      description: 'Unified hierarchy tree and live activity trail for active agents, subagents, touched files, and thread focus.',
+    },
+    es: {
+      name: 'Radar de Agentes',
+      description: 'Vista unificada de árbol de subagentes y línea temporal de actividad con archivos tocados y salto directo al hilo.',
+    },
+  },
+  'approvals-triage': {
+    en: {
+      name: 'Approvals Queue',
+      description: 'Centralized queue of pending approvals, errors, and Show questions across threads with one-click resolution.',
+    },
+    es: {
+      name: 'Cola de Aprobaciones',
+      description: 'Cola centralizada de aprobaciones pendientes, errores y preguntas de Show en todos los hilos con resolución en un clic.',
+    },
+  },
+  'context-radar': {
+    en: {
+      name: 'Context Radar',
+      description: 'Compact TitleBar pill and popover tracking active thread context occupancy, token savings, and one-click compaction.',
+    },
+    es: {
+      name: 'Radar de Contexto',
+      description: 'Píldora compacta en la barra de título con ocupación de contexto del hilo activo, ahorro de tokens y compactación en un clic.',
+    },
+  },
+  'focus-timer': {
+    en: {
+      name: 'Focus Timer & Sprints',
+      description: 'Pomodoro timer, 3–15 min focus sprints with daily streaks, and session stopwatch linked to your active thread.',
+    },
+    es: {
+      name: 'Focus Timer y Sprints',
+      description: 'Temporizador Pomodoro, sprints de 3 a 15 min con racha diaria y cronómetro vinculado a tu hilo activo.',
+    },
+  },
+  'git-timeline': {
+    en: {
+      name: 'Git Timeline & Branches',
+      description: 'Commit graph, local branches, active worktrees, and dirty status with direct jump to Diffs.',
+    },
+    es: {
+      name: 'Historial y Ramas Git',
+      description: 'Grafo visual de commits, ramas locales, worktrees activos y estado dirty con salto directo a Diffs.',
+    },
+  },
+  'kite-verse': {
+    en: {
+      name: 'KiteVerse (Showcase)',
+      description: 'Live interactive studio diorama reflecting active agents, subagents, approvals, and workspace activity.',
+    },
+    es: {
+      name: 'KiteVerse (Showcase)',
+      description: 'Diorama interactivo en vivo que refleja agentes activos, subagentes, aprobaciones y actividad del workspace.',
+    },
+  },
+  'local-ports-watcher': {
+    en: {
+      name: 'Local Ports Monitor',
+      description: 'Detects active local dev servers with one-click Kite Browser launch and quick URL copy.',
+    },
+    es: {
+      name: 'Monitor de Puertos Locales',
+      description: 'Detecta servidores de desarrollo locales activos con apertura en un clic en Kite Browser y copia rápida de URL.',
+    },
+  },
+  'mcp-hub': {
+    en: {
+      name: 'MCP Hub',
+      description: 'Compact TitleBar pill and popover showing active MCP servers, real tool counts, live connection tests, and quick custom MCP setup.',
+    },
+    es: {
+      name: 'Centro MCP',
+      description: 'Píldora compacta en la barra de título con servidores MCP activos, herramientas reales, prueba de conexión y alta rápida.',
+    },
+  },
+  'prompt-deck': {
+    en: {
+      name: 'Prompt Deck',
+      description: 'Quick-access prompt macros synced with your Prompts library for the dock, sidebar, and composer toolbar.',
+    },
+    es: {
+      name: 'Biblioteca de Prompts',
+      description: 'Macros de prompts sincronizados con tu biblioteca de Prompts para el dock, la barra lateral y el compositor.',
+    },
+  },
+  scratchpad: {
+    en: {
+      name: 'Workspace Scratchpad',
+      description: 'Persistent workspace notes, quick checklists, and scratch snippets ready to insert into any thread.',
+    },
+    es: {
+      name: 'Tablero del Workspace',
+      description: 'Notas persistentes del workspace, checklists rápidos y fragmentos listos para insertar en cualquier hilo.',
+    },
+  },
+  'scripts-runner': {
+    en: {
+      name: 'Scripts Runner',
+      description: 'Discovers npm, Cargo, and workspace scripts with one-click terminal execution from dock, sidebar, or composer.',
+    },
+    es: {
+      name: 'Ejecutor de Scripts',
+      description: 'Descubre scripts de npm, Cargo y el workspace con ejecución en un clic desde dock, barra lateral o compositor.',
+    },
+  },
+};
+
+export function getLocalizedModMeta(
+  id: string,
+  fallbackName: string,
+  fallbackDescription: string,
+  locale: AppLocale = getAppLocale()
+): LocalizedModCopy {
+  const localized = MOD_LOCALIZED_COPY[id]?.[locale];
+  if (localized) return localized;
+  return { name: fallbackName, description: fallbackDescription };
+}
+
+export function getLocalizedModName(
+  id: string,
+  fallbackName: string,
+  locale: AppLocale = getAppLocale()
+): string {
+  return MOD_LOCALIZED_COPY[id]?.[locale]?.name ?? fallbackName;
+}

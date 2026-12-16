@@ -10,7 +10,8 @@ import {
   MOD_FOCUS_THREAD_EVENT,
 } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRuntimeDataContext } from '../DeclarativeModRenderer';
-import { BombSprintMod, resetBombSprintStoreForTests } from './BombSprintMod';
+import { FocusTimerMod } from './FocusTimerMod';
+import { resetFocusTimerStoreForTests } from './focusTimerModStore';
 import { KiteVerseMod } from './KiteVerseMod';
 
 const LIVE_DATA: ModRuntimeDataContext = {
@@ -41,12 +42,12 @@ const STANDBY_DATA: ModRuntimeDataContext = {
   threadsActiveTitle: '',
 };
 
-describe('BombSprintMod & KiteVerseMod (S3)', () => {
+describe('FocusTimerMod Sprint mode & KiteVerseMod (S3)', () => {
   beforeEach(() => {
     localStorage.clear();
     resetAppLocaleForTests();
     resetModHostStoreForTests();
-    resetBombSprintStoreForTests();
+    resetFocusTimerStoreForTests();
   });
 
   afterEach(() => {
@@ -55,12 +56,12 @@ describe('BombSprintMod & KiteVerseMod (S3)', () => {
     vi.useRealTimers();
   });
 
-  describe('BombSprintMod (deprecated thin wrapper -> FocusTimerMod Sprint mode)', () => {
+  describe('FocusTimerMod Sprint mode', () => {
     it('renders FocusTimerMod in Sprint mode with presets, +1m, daily streak, and status-bar projection', () => {
       vi.useFakeTimers();
       const onOpenInDock = vi.fn();
       const { rerender } = render(
-        <BombSprintMod region="right-dock" data={LIVE_DATA} onAction={vi.fn()} />
+        <FocusTimerMod initialMode="sprint" region="right-dock" data={LIVE_DATA} onAction={vi.fn()} />
       );
 
       expect(screen.getByTestId('mod-focus-timer')).toBeTruthy();
@@ -83,7 +84,8 @@ describe('BombSprintMod & KiteVerseMod (S3)', () => {
       expect(screen.getByTestId('focus-timer-sprint-streak').textContent).toContain('1');
 
       rerender(
-        <BombSprintMod
+        <FocusTimerMod
+          initialMode="sprint"
           region="status-bar"
           data={LIVE_DATA}
           onAction={vi.fn()}

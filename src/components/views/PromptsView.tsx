@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { listPrompts, saveShellState, PromptItem as IpcPromptItem } from '../../lib/ipc';
+import {
+  DEFAULT_STARTER_PROMPTS,
+  PROMPTS_UPDATED_EVENT,
+  loadCanonicalPrompts,
+  persistCanonicalPrompts,
+  type CanonicalPromptItem,
+} from '../../lib/prompts/promptStore';
 import { Sheet } from '../ui/Sheet';
 import { translate, useMessages } from '../../lib/i18n';
 import {
@@ -8,63 +14,12 @@ import {
   ticketsPromptsWorkspacesMessages,
 } from '../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
-export interface PromptItem {
-  id: string;
-  title: string;
-  content: string;
-  category?: string;
-  createdAtUnixMs?: number;
-}
+export type PromptItem = CanonicalPromptItem;
 
 const MAX_PROMPT_TITLE_LENGTH = 120;
 const MAX_PROMPT_CONTENT_LENGTH = 4000;
-const STORAGE_PROMPTS_KEY = 'kite_user_prompts';
 
 export const PRESET_CATEGORIES = ['All', 'Code', 'Review', 'Agent', 'Refactor', 'Docs'] as const;
-
-// Curated starter prompts when user library is initialized
-const DEFAULT_STARTER_PROMPTS: PromptItem[] = [
-  {
-    id: 'starter-review-diff',
-    title: 'Review diff on current branch',
-    category: 'Review',
-    content:
-      'Review the diff on this branch with a focus on correctness, API contracts, potential regressions, edge cases, and test coverage. Highlight any breaking changes.',
-    createdAtUnixMs: Date.now() - 3600000,
-  },
-  {
-    id: 'starter-unit-tests',
-    title: 'Write comprehensive unit tests',
-    category: 'Code',
-    content:
-      'Write exhaustive unit and integration tests for this component/module covering happy paths, boundary conditions, error handling, and asynchronous states.',
-    createdAtUnixMs: Date.now() - 7200000,
-  },
-  {
-    id: 'starter-explain-arch',
-    title: 'Explain architecture & call paths',
-    category: 'Docs',
-    content:
-      'Trace and explain the architecture of this feature: list key modules, state stores, call paths, data flow, and external system boundaries.',
-    createdAtUnixMs: Date.now() - 10800000,
-  },
-  {
-    id: 'starter-refactor-clean',
-    title: 'Refactor for performance & clarity',
-    category: 'Refactor',
-    content:
-      'Refactor this code to improve maintainability, reduce cognitive complexity, and eliminate duplicate logic while preserving 100% backward compatibility and passing all tests.',
-    createdAtUnixMs: Date.now() - 14400000,
-  },
-  {
-    id: 'starter-autonomous-agent',
-    title: 'Autonomous agent task brief',
-    category: 'Agent',
-    content:
-      'You are assigned as an autonomous agent to execute this task end-to-end: investigate requirements, check existing patterns, implement minimal clean changes, and verify with tests.',
-    createdAtUnixMs: Date.now() - 18000000,
-  },
-];
 
 // Scoped class names for the prompts panel
 const k = {
@@ -166,41 +121,15 @@ export const PromptsView: React.FC = () => {
 
   const titleInputRef = useRef<HTMLInputElement>(null);
 
-  // Load prompts from IPC or LocalStorage with starter fallbacks
+  // Load prompts from canonical store (IPC + localStorage with starter fallbacks)
   const loadPrompts = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const res: IpcPromptItem[] = await listPrompts().catch(() => []);
-      let loaded: PromptItem[] = [];
-
-      if (Array.isArray(res) && res.length > 0) {
-        loaded = res.map((item, idx) => ({
-          id: item.id || `prompt-${idx}`,
-          title: item.title || translate(ticketsPromptsWorkspacesMessages, 'promptsUntitled'),
-          content: item.content || item.prompt || '',
-          category: item.category || 'Code',
-          createdAtUnixMs: item.createdAtUnixMs,
-        }));
-      } else {
-        try {
-          const saved = localStorage.getItem(STORAGE_PROMPTS_KEY);
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              loaded = parsed;
-            }
-          }
-        } catch (_) {}
-
-        if (loaded.length === 0) {
-          loaded = DEFAULT_STARTER_PROMPTS;
-          try {
-            localStorage.setItem(STORAGE_PROMPTS_KEY, JSON.stringify(loaded));
-          } catch (_) {}
-        }
-      }
-
+      const loaded = await loadCanonicalPrompts({
+        untitledFallback: translate(ticketsPromptsWorkspacesMessages, 'promptsUntitled'),
+        seedStartersIfEmpty: true,
+      });
       setPrompts(loaded);
     } catch (err) {
       console.warn('Failed to load prompts:', err);
@@ -212,6 +141,20 @@ export const PromptsView: React.FC = () => {
 
   useEffect(() => {
     void loadPrompts();
+  }, [loadPrompts]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ items?: PromptItem[] }>).detail;
+      if (Array.isArray(detail?.items)) {
+        setPrompts(detail.items);
+      } else {
+        void loadPrompts();
+      }
+    };
+    window.addEventListener(PROMPTS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(PROMPTS_UPDATED_EVENT, onUpdated);
   }, [loadPrompts]);
 
   useEffect(() => {
@@ -227,10 +170,7 @@ export const PromptsView: React.FC = () => {
   }, [feedback]);
 
   const persistPrompts = (items: PromptItem[]) => {
-    try {
-      localStorage.setItem(STORAGE_PROMPTS_KEY, JSON.stringify(items));
-    } catch (_) {}
-    saveShellState({ userPrompts: items }).catch(() => {});
+    persistCanonicalPrompts(items);
   };
 
   const handleCopyPrompt = async (item: PromptItem) => {

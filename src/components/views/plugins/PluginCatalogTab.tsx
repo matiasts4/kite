@@ -2,6 +2,7 @@ import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useSt
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import {
+  listInstalledPlugins,
   pluginCatalogFetch,
   pluginCatalogInstall,
   pluginCatalogSaveSources,
@@ -11,6 +12,9 @@ import {
   type PluginRecordDto,
 } from '../../../lib/ipc/pluginRuntime';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
+import { AddCustomMcpModal } from './AddCustomMcpModal';
+import { PluginSetupModal } from './PluginSetupModal';
+import { PLUGINS_UPDATED_EVENT } from './useInstalledPlugins';
 import {
   ClearIcon,
   ExternalLinkIcon,
@@ -25,6 +29,10 @@ export type CatalogStatusFilter = 'all' | 'available' | 'installed' | 'updates';
 export interface PluginCatalogTabProps {
   workspaceId?: string | null;
   onInstalled?: (plugin: PluginRecordDto) => void;
+  externalSearchQuery?: string;
+  hideInternalSearch?: boolean;
+  externalRefreshToken?: number;
+  onSummaryChange?: (summary: { total: number; installed: number }) => void;
 }
 
 const STATUS_LABEL_KEYS: Record<
@@ -37,7 +45,20 @@ const STATUS_LABEL_KEYS: Record<
   updates: 'catalogStatusUpdates',
 };
 
-const CATEGORY_ORDER = ['developer', 'productivity', 'creative', 'design', 'finance', 'marketing'];
+const CATEGORY_ORDER = ['developer', 'design', 'productivity', 'creative', 'finance', 'marketing'];
+
+const TRANSPORT_LABEL_KEYS: Record<string, keyof typeof routinesPluginsNotificationsMessages.en> = {
+  http: 'catalogTransportHttp',
+  stdio: 'catalogTransportStdio',
+  mixed: 'catalogTransportMixed',
+};
+
+const CAPABILITY_LABEL_KEYS: Record<string, keyof typeof routinesPluginsNotificationsMessages.en> = {
+  mcp: 'catalogCapMcp',
+  skills: 'catalogCapSkills',
+  hooks: 'catalogCapHooks',
+  sidecar: 'catalogCapSidecar',
+};
 
 const CATEGORY_LABEL_KEYS: Record<string, keyof typeof routinesPluginsNotificationsMessages.en> = {
   developer: 'catalogCatDeveloper',
@@ -144,11 +165,16 @@ export function filterCatalogEntries(
 export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
   workspaceId,
   onInstalled,
+  externalSearchQuery,
+  hideInternalSearch = false,
+  externalRefreshToken,
+  onSummaryChange,
 }) => {
   const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [sources, setSources] = useState<PluginCatalogSource[]>([]);
   const [entries, setEntries] = useState<PluginCatalogEntry[]>([]);
   const [feedErrors, setFeedErrors] = useState<PluginCatalogFetchError[]>([]);
+  const [offlineFallback, setOfflineFallback] = useState<boolean>(false);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [savingSources, setSavingSources] = useState<boolean>(false);
@@ -160,6 +186,10 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [newFeedName, setNewFeedName] = useState('');
   const [newFeedUrl, setNewFeedUrl] = useState('');
+  const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
+  const [setupPlugin, setSetupPlugin] = useState<PluginRecordDto | null>(null);
+  const [customMcpOpen, setCustomMcpOpen] = useState(false);
+  const [installedRecords, setInstalledRecords] = useState<PluginRecordDto[]>([]);
 
   const mountedRef = useRef(true);
   const didInitSourcesRef = useRef(false);
@@ -173,7 +203,14 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
   const loadCatalog = useCallback(async () => {
     setLoading(true);
     try {
-      const result = await pluginCatalogFetch(workspaceId ?? undefined);
+      const [result, installedList] = await Promise.all([
+        pluginCatalogFetch(workspaceId ?? undefined),
+        typeof listInstalledPlugins === 'function'
+          ? listInstalledPlugins({ workspaceId: workspaceId ?? undefined }).catch(
+              () => [] as PluginRecordDto[]
+            )
+          : Promise.resolve([] as PluginRecordDto[]),
+      ]);
       if (!mountedRef.current) return;
       const nextSources = Array.isArray(result.sources) ? result.sources : [];
       const nextEntries = Array.isArray(result.entries) ? result.entries : [];
@@ -181,6 +218,8 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
       setSources(nextSources);
       setEntries(nextEntries);
       setFeedErrors(nextErrors);
+      setOfflineFallback(Boolean(result.offlineFallback));
+      setInstalledRecords(Array.isArray(installedList) ? installedList : []);
       setRequestError(null);
       if (!didInitSourcesRef.current) {
         didInitSourcesRef.current = true;
@@ -204,7 +243,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
 
   useEffect(() => {
     void loadCatalog();
-  }, [loadCatalog]);
+  }, [loadCatalog, externalRefreshToken]);
 
   const persistSources = useCallback(
     async (nextSources: PluginCatalogSource[]) => {
@@ -289,6 +328,15 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
         )
       );
       onInstalled?.(installedRecord);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(PLUGINS_UPDATED_EVENT));
+      }
+      if (
+        installedRecord.missingRequiredConfig &&
+        installedRecord.missingRequiredConfig.length > 0
+      ) {
+        setSetupPlugin(installedRecord);
+      }
       await loadCatalog();
     } catch (err) {
       const msg = formatCatalogError(err, locale);
@@ -311,6 +359,19 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
     () => entries.filter((entry) => entry.installed).length,
     [entries]
   );
+
+  useEffect(() => {
+    onSummaryChange?.({ total: entries.length, installed: installedRecords.length });
+  }, [entries.length, installedRecords.length, onSummaryChange]);
+
+  const installedRecordByEntry = useMemo(() => {
+    const map = new Map<string, PluginRecordDto>();
+    for (const rec of installedRecords) {
+      map.set(rec.dirId.toLowerCase(), rec);
+      map.set(rec.name.toLowerCase(), rec);
+    }
+    return map;
+  }, [installedRecords]);
   const updatesCount = useMemo(
     () => entries.filter((entry) => entry.installed && entry.updateAvailable).length,
     [entries]
@@ -342,7 +403,9 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
     });
   }, [entries]);
 
-  const deferredSearch = useDeferredValue(searchQuery);
+  const effectiveSearchQuery =
+    typeof externalSearchQuery === 'string' ? externalSearchQuery : searchQuery;
+  const deferredSearch = useDeferredValue(effectiveSearchQuery);
   const filteredEntries = useMemo(
     () => filterCatalogEntries(entries, deferredSearch, statusFilter, categoryFilter),
     [entries, deferredSearch, statusFilter, categoryFilter]
@@ -353,31 +416,33 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
   return (
     <div className="plugin-catalog">
       <div className="plugin-catalog__toolbar">
-        <label className="plugin-search plugin-catalog__search">
-          <SearchIcon size={13} />
-          <input
-            type="search"
-            aria-label={t('catalogSearchAria')}
-            placeholder={t('catalogSearchPlaceholder')}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && searchQuery) {
-                e.preventDefault();
-                setSearchQuery('');
-              }
-            }}
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              aria-label={t('catalogClearSearchAria')}
-              onClick={() => setSearchQuery('')}
-            >
-              <ClearIcon size={12} />
-            </button>
-          ) : null}
-        </label>
+        {!hideInternalSearch ? (
+          <label className="plugin-search plugin-catalog__search">
+            <SearchIcon size={13} />
+            <input
+              type="search"
+              aria-label={t('catalogSearchAria')}
+              placeholder={t('catalogSearchPlaceholder')}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery('');
+                }
+              }}
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                aria-label={t('catalogClearSearchAria')}
+                onClick={() => setSearchQuery('')}
+              >
+                <ClearIcon size={12} />
+              </button>
+            ) : null}
+          </label>
+        ) : null}
 
         <div className="plugin-catalog__toolbar-actions">
           <SelectMenu
@@ -390,6 +455,15 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
             rows={filterRows}
             onSelect={(id) => setStatusFilter(id as CatalogStatusFilter)}
           />
+
+          <button
+            type="button"
+            className="primary-button plugin-catalog__add-btn"
+            data-testid="catalog-add-custom-mcp-btn"
+            onClick={() => setCustomMcpOpen(true)}
+          >
+            <span>+ {t('pluginsAddCustomMcpBtn')}</span>
+          </button>
 
           <button
             type="button"
@@ -516,6 +590,12 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
         ) : null}
       </section>
 
+      {offlineFallback ? (
+        <div role="status" className="plugin-catalog__offline-banner" data-testid="plugin-catalog-offline-notice">
+          <span>{t('catalogOfflineNotice')}</span>
+        </div>
+      ) : null}
+
       {hasAlerts ? (
         <div role="alert" className="plugin-catalog__error-banner">
           {requestError ? <span>{requestError}</span> : null}
@@ -582,6 +662,27 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
             const isActionDisabled =
               Boolean(installingKey) || (entry.installed && !entry.updateAvailable);
 
+            const logoSrc =
+              !failedLogos[entryKey]
+                ? entry.logoDataUri || (isSafeHttpHref(entry.logoUrl) ? entry.logoUrl : null)
+                : null;
+            const transportKey = entry.transport ? TRANSPORT_LABEL_KEYS[entry.transport.toLowerCase()] : undefined;
+            const capabilities = Array.isArray(entry.capabilities) ? entry.capabilities : [];
+            const matchedInstalled = entry.installed
+              ? installedRecordByEntry.get(entry.id.toLowerCase()) ??
+                installedRecordByEntry.get(entry.name.toLowerCase()) ??
+                null
+              : null;
+            const canConfigureInstalled = Boolean(
+              matchedInstalled &&
+                ((matchedInstalled.configSchema && matchedInstalled.configSchema.length > 0) ||
+                  (entry.configSchema && entry.configSchema.length > 0))
+            );
+            const installedNeedsConfig = Boolean(
+              matchedInstalled?.missingRequiredConfig &&
+                matchedInstalled.missingRequiredConfig.length > 0
+            );
+
             return (
               <article
                 key={entryKey}
@@ -590,7 +691,18 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
               >
                 <div className="plugin-catalog__card-top">
                   <span aria-hidden="true" className="plugin-catalog__tile">
-                    <PuzzleIcon size={18} />
+                    {logoSrc ? (
+                      <img
+                        alt=""
+                        className="plugin-catalog__logo"
+                        src={logoSrc}
+                        onError={() =>
+                          setFailedLogos((prev) => ({ ...prev, [entryKey]: true }))
+                        }
+                      />
+                    ) : (
+                      <PuzzleIcon size={18} />
+                    )}
                   </span>
 
                   <div className="plugin-catalog__identity">
@@ -601,11 +713,26 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                       ) : null}
                     </div>
                     <div className="plugin-catalog__meta-row">
-                      <span className="plugin-catalog__source-pill">{entry.sourceName}</span>
-                      <span className="plugin-catalog__kind-pill">{entry.installKind}</span>
-                      {entry.configSchema && entry.configSchema.length > 0 ? (
+                      {transportKey ? (
+                        <span className="plugin-catalog__transport-pill">
+                          {t(transportKey)}
+                        </span>
+                      ) : (
+                        <span className="plugin-catalog__kind-pill">{entry.installKind}</span>
+                      )}
+                      {capabilities.map((cap) => {
+                        const capKey = CAPABILITY_LABEL_KEYS[cap.toLowerCase()];
+                        return (
+                          <span key={cap} className="plugin-catalog__cap-pill">
+                            {capKey ? t(capKey) : cap}
+                          </span>
+                        );
+                      })}
+                      {entry.requiresConfig || (entry.configSchema && entry.configSchema.length > 0) ? (
                         <span className="plugin-catalog__schema-pill">
-                          {t('catalogConfigSchemaBadge', { count: entry.configSchema.length })}
+                          {entry.configSchema && entry.configSchema.length > 0
+                            ? t('catalogConfigSchemaBadge', { count: entry.configSchema.length })
+                            : t('catalogRequiresConfigBadge')}
                         </span>
                       ) : null}
                       {entry.author ? (
@@ -617,14 +744,16 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                   {entry.installed ? (
                     <span
                       className={`plugin-catalog__status-pill${
-                        entry.updateAvailable
+                        entry.updateAvailable || installedNeedsConfig
                           ? ' plugin-catalog__status-pill--update'
                           : ' plugin-catalog__status-pill--installed'
                       }`}
                     >
                       {entry.updateAvailable
                         ? t('catalogBadgeUpdateAvailable')
-                        : t('catalogBtnInstalled')}
+                        : installedNeedsConfig
+                          ? t('catalogRequiresConfigBadge')
+                          : t('catalogBtnInstalled')}
                     </span>
                   ) : null}
                 </div>
@@ -665,25 +794,57 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                     ) : null}
                   </div>
 
-                  <button
-                    type="button"
-                    className={`${
-                      entry.installed && !entry.updateAvailable
-                        ? 'secondary-button'
-                        : 'primary-button'
-                    } plugin-catalog__action-btn`}
-                    disabled={isActionDisabled}
-                    aria-busy={isInstalling}
-                    onClick={() => void handleInstallEntry(entry)}
-                  >
-                    {buttonLabel}
-                  </button>
+                  <div className="plugin-catalog__card-actions">
+                    {canConfigureInstalled && matchedInstalled ? (
+                      <button
+                        type="button"
+                        className="secondary-button plugin-catalog__action-btn"
+                        data-testid={`catalog-configure-${entry.id}`}
+                        onClick={() => setSetupPlugin(matchedInstalled)}
+                      >
+                        {t('pluginsConfigureBtn')}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={`${
+                        entry.installed && !entry.updateAvailable
+                          ? 'secondary-button'
+                          : 'primary-button'
+                      } plugin-catalog__action-btn`}
+                      disabled={isActionDisabled}
+                      aria-busy={isInstalling}
+                      onClick={() => void handleInstallEntry(entry)}
+                    >
+                      {buttonLabel}
+                    </button>
+                  </div>
                 </div>
               </article>
             );
           })}
         </div>
       )}
+
+      <PluginSetupModal
+        open={Boolean(setupPlugin)}
+        plugin={setupPlugin}
+        workspaceId={workspaceId}
+        onClose={() => setSetupPlugin(null)}
+        onConfigured={async () => {
+          await loadCatalog();
+        }}
+      />
+
+      <AddCustomMcpModal
+        open={customMcpOpen}
+        workspaceId={workspaceId}
+        onClose={() => setCustomMcpOpen(false)}
+        onInstalled={async (installed) => {
+          onInstalled?.(installed);
+          await loadCatalog();
+        }}
+      />
     </div>
   );
 };

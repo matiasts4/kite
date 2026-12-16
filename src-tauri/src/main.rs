@@ -1224,6 +1224,7 @@ fn main() {
             plugin_runtime::commands::plugin_runtime_install_folder,
             plugin_runtime::commands::plugin_runtime_install_git,
             plugin_runtime::commands::plugin_runtime_install_archive,
+            plugin_runtime::commands::plugin_runtime_install_custom_mcp,
             plugin_runtime::commands::plugin_runtime_uninstall,
             plugin_runtime::commands::plugin_runtime_pick_folder,
             plugin_runtime::commands::plugin_runtime_sidecar_action,

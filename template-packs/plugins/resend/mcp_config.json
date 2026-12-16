@@ -1,9 +1,13 @@
 {
   "mcpServers": {
     "resend": {
-      "url": "${PLUGIN_CONFIG.RESEND_ENDPOINT}",
-      "headers": {
-        "Authorization": "Bearer ${PLUGIN_CONFIG.RESEND_API_KEY}"
+      "command": "npx",
+      "args": [
+        "-y",
+        "resend-mcp"
+      ],
+      "env": {
+        "RESEND_API_KEY": "${PLUGIN_CONFIG.RESEND_API_KEY}"
       }
     }
   }

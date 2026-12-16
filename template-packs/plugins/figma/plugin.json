@@ -1,0 +1,42 @@
+{
+  "name": "figma",
+  "displayName": "Figma",
+  "version": "1.0.0",
+  "category": "design",
+  "description": "Read Figma frames, design tokens, variables, and component specs directly via the official Figma MCP server.",
+  "author": "Figma",
+  "homepage": "https://www.figma.com",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.svg",
+  "keywords": [
+    "figma",
+    "design",
+    "ui",
+    "tokens",
+    "components",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Inspect the selected Figma frame and extract its spacing and color tokens.",
+    "Translate this Figma component specification into accessible React + CSS."
+  ],
+  "configSchema": [
+    {
+      "key": "FIGMA_API_KEY",
+      "label": "Figma Access Token",
+      "description": "Personal access token from Figma Settings -> Security -> Personal access tokens.",
+      "placeholder": "figd_...",
+      "secret": true,
+      "required": true
+    },
+    {
+      "key": "FIGMA_ENDPOINT",
+      "label": "Figma MCP Endpoint",
+      "description": "Remote Figma MCP URL (or http://127.0.0.1:3845/mcp for Figma Desktop local server).",
+      "placeholder": "https://mcp.figma.com/mcp",
+      "secret": false,
+      "required": false,
+      "defaultValue": "https://mcp.figma.com/mcp"
+    }
+  ]
+}

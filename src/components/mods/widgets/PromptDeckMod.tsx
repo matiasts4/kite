@@ -2,10 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Send, Sparkles, Trash2 } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
-import { readModState, writeModState } from '../../../lib/ipc/modCatalog';
+import { readModState } from '../../../lib/ipc/modCatalog';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
+import {
+  PROMPTS_UPDATED_EVENT,
+  loadCanonicalPrompts,
+  mergeLegacyPromptDeckMacros,
+  persistCanonicalPrompts,
+  type CanonicalPromptItem,
+  type LegacyPromptDeckMacro,
+} from '../../../lib/prompts/promptStore';
 import { PanelHeader, PanelShell } from '../../ui/PanelPrimitives';
 import './high-utility-mods.css';
 import './interactive-mods-v3.css';
@@ -55,6 +63,39 @@ const CATEGORY_LABEL_KEYS = {
   odd: 'promptDeckCatOdd',
 } as const satisfies Record<'all' | MacroCategory, string>;
 
+function mapCanonicalCategoryToMacroCategory(raw?: string): MacroCategory {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  if (normalized === 'review') return 'review';
+  if (normalized === 'tests' || normalized === 'code') return 'tests';
+  if (normalized === 'architecture' || normalized === 'refactor' || normalized === 'docs') {
+    return 'architecture';
+  }
+  if (normalized === 'odd' || normalized === 'agent') return 'odd';
+  return 'review';
+}
+
+function mapMacroCategoryToCanonical(cat: MacroCategory): string {
+  switch (cat) {
+    case 'review':
+      return 'Review';
+    case 'tests':
+      return 'Code';
+    case 'architecture':
+      return 'Refactor';
+    case 'odd':
+      return 'Agent';
+  }
+}
+
+function canonicalToPromptMacro(item: CanonicalPromptItem): PromptMacro {
+  return {
+    id: item.id,
+    title: item.title,
+    category: mapCanonicalCategoryToMacroCategory(item.category),
+    template: item.content,
+  };
+}
+
 export const PromptDeckMod: React.FC<ModRendererProps> = ({
   region,
   slot,
@@ -68,7 +109,7 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
   const session = useModHostSlice('session');
   const showBuiltInPresets = config?.showBuiltInPresets !== false;
 
-  const [customMacros, setCustomMacros] = useState<PromptMacro[]>([]);
+  const [canonicalPrompts, setCanonicalPrompts] = useState<CanonicalPromptItem[]>([]);
   const [category, setCategory] = useState<'all' | MacroCategory>('all');
   const [adding, setAdding] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
@@ -77,23 +118,66 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    void readModState('prompt-deck', workspaceId ?? null)
-      .then((dto) => {
-        if (cancelled) return;
-        const saved = dto?.values?.macros;
-        if (Array.isArray(saved)) {
-          const clean = saved.filter(
-            (m): m is PromptMacro =>
-              Boolean(m && typeof m === 'object' && typeof (m as PromptMacro).id === 'string' && typeof (m as PromptMacro).title === 'string')
-          );
-          setCustomMacros(clean);
-        }
-      })
-      .catch(() => {});
+
+    const hydrate = async () => {
+      const current = await loadCanonicalPrompts({ seedStartersIfEmpty: false });
+      if (cancelled) return;
+
+      // One-time transparent migration of any legacy Prompt Deck isolated macros into canonical Prompts store.
+      const legacyDto = await readModState('prompt-deck', workspaceId ?? null).catch((err) => {
+        console.warn('[PromptDeckMod] Failed reading legacy prompt-deck state:', err);
+        return null;
+      });
+      if (cancelled) return;
+      const legacySaved = legacyDto?.values?.macros;
+      if (Array.isArray(legacySaved) && legacySaved.length > 0) {
+        const cleanLegacy = legacySaved.filter(
+          (m): m is LegacyPromptDeckMacro =>
+            Boolean(
+              m &&
+                typeof m === 'object' &&
+                typeof (m as LegacyPromptDeckMacro).id === 'string' &&
+                typeof (m as LegacyPromptDeckMacro).title === 'string' &&
+                typeof (m as LegacyPromptDeckMacro).template === 'string'
+            )
+        );
+        const { items } = mergeLegacyPromptDeckMacros(current, cleanLegacy);
+        setCanonicalPrompts(items);
+        return;
+      }
+
+      setCanonicalPrompts(current);
+    };
+
+    void hydrate();
+
+    const onUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ items?: CanonicalPromptItem[] }>).detail;
+      if (Array.isArray(detail?.items)) {
+        setCanonicalPrompts(detail.items);
+      } else {
+        void loadCanonicalPrompts({ seedStartersIfEmpty: false }).then((items) => {
+          if (!cancelled) setCanonicalPrompts(items);
+        });
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener(PROMPTS_UPDATED_EVENT, onUpdated);
+    }
+
     return () => {
       cancelled = true;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(PROMPTS_UPDATED_EVENT, onUpdated);
+      }
     };
   }, [workspaceId]);
+
+  const customMacros: PromptMacro[] = useMemo(
+    () => canonicalPrompts.map(canonicalToPromptMacro),
+    [canonicalPrompts]
+  );
 
   const builtInMacros: readonly PromptMacro[] = useMemo(
     () =>
@@ -145,21 +229,25 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
     const title = draftTitle.trim();
     const template = draftTemplate.trim();
     if (!title || !template) return;
-    const next: PromptMacro[] = [
-      { id: `custom-${Date.now()}`, title, category: draftCategory, template },
-      ...customMacros,
-    ];
-    setCustomMacros(next);
-    void writeModState('prompt-deck', { macros: next }, workspaceId ?? null).catch(() => {});
+    const nextItem: CanonicalPromptItem = {
+      id: `custom-${Date.now()}`,
+      title,
+      content: template,
+      category: mapMacroCategoryToCanonical(draftCategory),
+      createdAtUnixMs: Date.now(),
+    };
+    const next = [nextItem, ...canonicalPrompts];
+    setCanonicalPrompts(next);
+    persistCanonicalPrompts(next);
     setDraftTitle('');
     setDraftTemplate('');
     setAdding(false);
   };
 
   const handleDeleteMacro = (id: string) => {
-    const next = customMacros.filter((m) => m.id !== id);
-    setCustomMacros(next);
-    void writeModState('prompt-deck', { macros: next }, workspaceId ?? null).catch(() => {});
+    const next = canonicalPrompts.filter((m) => m.id !== id);
+    setCanonicalPrompts(next);
+    persistCanonicalPrompts(next);
   };
 
   if (slot === 'composer.toolbar') {

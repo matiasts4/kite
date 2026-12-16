@@ -1,0 +1,553 @@
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ExternalLink, X } from 'lucide-react';
+import { useMessages, type AppLocale } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
+import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
+import { getLocalizedModName } from '../../lib/mods/modLocalization';
+import { MOD_REGISTRY_CHANGED_EVENT, modAllowsDock } from '../../lib/mods/modRegistry';
+import {
+  MOD_RENDERER_REGISTRY_CHANGED_EVENT,
+  resolveModRendererComponent,
+} from '../../lib/mods/modRendererRegistry';
+import {
+  REGION_MODS_CHANGED_EVENT,
+  getActiveModsForSlot,
+  getModConfig,
+} from '../../lib/mods/modRuntime';
+import type { ActiveRegionMod, ModIntent, ModTone, ModWidgetAction } from '../../lib/mods/modTypes';
+import { useLegacyModRuntimeData, useModHostSlice } from '../../lib/mods/useModHostSlice';
+import {
+  deriveRemainingSeconds,
+  deriveSprintRemainingSeconds,
+  deriveStopwatchElapsedSeconds,
+  formatTimerClock,
+  useFocusTimerStore,
+} from './apps/focusTimerModStore';
+import { DeclarativeModRenderer, getModIconComponent } from './DeclarativeModRenderer';
+import { openInstalledModInDock } from './RegionModHost';
+import { refreshContextRadarTelemetry } from './widgets/ContextRadarMiniMod';
+import { refreshMcpHubSlice } from './widgets/McpHubMiniMod';
+import './titlebar-mod-pills.css';
+
+export interface TitleBarModPillsProps {
+  workspaceId?: string | null;
+  threadId?: string | null;
+  onAction?: (action: ModWidgetAction) => void;
+  onOpenFile?: (relativePath: string, line?: number) => void;
+}
+
+interface PillSummary {
+  label: string;
+  value: string;
+  suffix?: string;
+  tooltip?: string;
+  tone: ModTone;
+}
+
+function getMaxVisiblePills(viewportWidth: number): number {
+  return viewportWidth <= 1040 ? 2 : 3;
+}
+
+const TitleBarPillButton: React.FC<{
+  mod: ActiveRegionMod;
+  locale: AppLocale;
+  expanded: boolean;
+  onToggle: (modId: string, rect: DOMRect) => void;
+}> = ({ mod, locale, expanded, onToggle }) => {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const mcp = useModHostSlice('mcp');
+  const context = useModHostSlice('context');
+  const threads = useModHostSlice('threads');
+  const session = useModHostSlice('session');
+  const asks = useModHostSlice('asks');
+  const ports = useModHostSlice('ports');
+  const git = useModHostSlice('git');
+  const timerState = useFocusTimerStore();
+
+  const activeThread = useMemo(
+    () =>
+      threads.find((t) => t.id === session.activeThreadId) ?? threads.find((t) => t.isActive) ?? null,
+    [session.activeThreadId, threads]
+  );
+  const activeThreadId = activeThread?.id ?? session.activeThreadId ?? null;
+  const activeThreadContextPct =
+    typeof activeThread?.contextPct === 'number' && Number.isFinite(activeThread.contextPct)
+      ? Math.max(0, Math.min(100, Math.round(activeThread.contextPct)))
+      : null;
+
+  // Lazy background telemetry hydration ONLY when mcp-hub or context-radar is active in TitleBar.
+  useEffect(() => {
+    if (mod.manifest.id === 'mcp-hub') {
+      void refreshMcpHubSlice();
+      const onPluginsUpdated = () => {
+        void refreshMcpHubSlice();
+      };
+      window.addEventListener('kite:plugins-updated', onPluginsUpdated);
+      return () => window.removeEventListener('kite:plugins-updated', onPluginsUpdated);
+    }
+    if (mod.manifest.id === 'context-radar') {
+      void refreshContextRadarTelemetry({
+        forceRefresh: false,
+        threadContextPct: activeThreadContextPct,
+        activeThreadId,
+      });
+    }
+    return undefined;
+  }, [mod.manifest.id, activeThreadId, activeThreadContextPct]);
+
+  const localizedTitle = getLocalizedModName(mod.manifest.id, mod.manifest.name, locale);
+  const Icon = getModIconComponent(mod.manifest.iconName);
+
+  const summary = useMemo<PillSummary>(() => {
+    switch (mod.manifest.id) {
+      case 'mcp-hub': {
+        const tone: ModTone =
+          mcp.errorCount > 0
+            ? 'danger'
+            : mcp.needsConfigCount > 0
+              ? 'warn'
+              : mcp.readyCount > 0
+                ? 'ok'
+                : 'neutral';
+        const totalTools = mcp.servers.reduce(
+          (acc, srv) => acc + (srv.toolCount > 0 ? srv.toolCount : 0),
+          0
+        );
+        const tooltip =
+          locale === 'es'
+            ? `${localizedTitle} · ${mcp.readyCount}/${mcp.totalCount} servidores MCP listos${totalTools > 0 ? ` (${totalTools} herramientas)` : ''}`
+            : `${localizedTitle} · ${mcp.readyCount}/${mcp.totalCount} MCP servers ready${totalTools > 0 ? ` (${totalTools} tools)` : ''}`;
+        return {
+          label: 'MCP',
+          value: `${mcp.readyCount}/${mcp.totalCount}`,
+          tooltip,
+          tone,
+        };
+      }
+      case 'context-radar': {
+        const activeThread =
+          threads.find((t) => t.id === session.activeThreadId) ?? threads.find((t) => t.isActive);
+        const pct =
+          typeof activeThread?.contextPct === 'number' && Number.isFinite(activeThread.contextPct)
+            ? Math.max(0, Math.min(100, Math.round(activeThread.contextPct)))
+            : Math.max(0, Math.min(100, Math.round(context.occupancyPct)));
+        const cfg = getModConfig('context-radar', mod.manifest);
+        const warnAt = typeof cfg.warnThresholdPct === 'number' ? cfg.warnThresholdPct : 70;
+        const showSavings = cfg.showSavingsBadge !== false;
+        const tone: ModTone = pct >= 85 ? 'danger' : pct >= warnAt ? 'warn' : 'ok';
+        return {
+          label: 'CTX',
+          value: `${pct}%`,
+          ...(showSavings && context.savedPct > 0 ? { suffix: `-${context.savedPct}%` } : {}),
+          tone,
+        };
+      }
+      case 'focus-timer': {
+        const seconds =
+          timerState.mode === 'sprint'
+            ? deriveSprintRemainingSeconds(timerState)
+            : timerState.mode === 'stopwatch'
+              ? deriveStopwatchElapsedSeconds(timerState)
+              : deriveRemainingSeconds(timerState);
+        const tone: ModTone =
+          timerState.mode === 'sprint' && seconds <= 30 && timerState.isRunning
+            ? 'danger'
+            : timerState.isRunning
+              ? 'accent'
+              : 'neutral';
+        return {
+          label: timerState.mode === 'sprint' ? 'Sprint' : 'Focus',
+          value: formatTimerClock(seconds),
+          tone,
+        };
+      }
+      case 'local-ports-watcher': {
+        const first = ports[0];
+        return {
+          label: locale === 'es' ? 'Puertos' : 'Ports',
+          value: first ? `:${first.port}` : '0',
+          ...(ports.length > 1 ? { suffix: `+${ports.length - 1}` } : {}),
+          tone: ports.length > 0 ? 'ok' : 'neutral',
+        };
+      }
+      case 'approvals-triage': {
+        const count = asks.length;
+        const urgent = asks.some((a) => a.kind === 'error' || a.urgent) || count >= 3;
+        return {
+          label: locale === 'es' ? 'Aprob.' : 'Asks',
+          value: String(count),
+          tone: urgent ? 'danger' : count > 0 ? 'warn' : 'ok',
+        };
+      }
+      case 'git-timeline': {
+        const shortBranch = (git.branch || 'main').split('/').pop() || 'main';
+        const trimmed = shortBranch.length > 10 ? `${shortBranch.slice(0, 9)}…` : shortBranch;
+        return {
+          label: 'Git',
+          value: trimmed,
+          ...(git.changedCount > 0 ? { suffix: `*${git.changedCount}` } : {}),
+          tone: git.changedCount > 0 ? 'warn' : git.ahead > 0 ? 'accent' : 'ok',
+        };
+      }
+      default:
+        return {
+          label: localizedTitle,
+          value: '',
+          tone: 'accent',
+        };
+    }
+  }, [
+    asks,
+    context.occupancyPct,
+    context.savedPct,
+    git.ahead,
+    git.branch,
+    git.changedCount,
+    locale,
+    localizedTitle,
+    mcp.errorCount,
+    mcp.needsConfigCount,
+    mcp.readyCount,
+    mcp.servers,
+    mcp.totalCount,
+    mod.manifest,
+    ports,
+    session.activeThreadId,
+    threads,
+    timerState,
+  ]);
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className="titlebar-mod-pill"
+      data-testid={`titlebar-mod-pill-${mod.manifest.id}`}
+      data-tone={summary.tone}
+      aria-expanded={expanded}
+      aria-haspopup="dialog"
+      title={summary.tooltip ?? `${localizedTitle}${summary.value ? ` · ${summary.value}` : ''}`}
+      onClick={() => {
+        const rect = buttonRef.current?.getBoundingClientRect();
+        if (rect) onToggle(mod.manifest.id, rect);
+      }}
+    >
+      <span className="titlebar-mod-pill__dot" aria-hidden="true" />
+      <span className="titlebar-mod-pill__icon" aria-hidden="true">
+        <Icon size={12} />
+      </span>
+      <span className="titlebar-mod-pill__label">{summary.label}</span>
+      {summary.value && <span className="titlebar-mod-pill__value">{summary.value}</span>}
+      {summary.suffix && <span className="titlebar-mod-pill__suffix">{summary.suffix}</span>}
+    </button>
+  );
+};
+
+export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
+  workspaceId = null,
+  threadId = null,
+  onAction,
+  onOpenFile,
+}) => {
+  const { locale } = useMessages(rightDockChromeMessages);
+  const [mods, setMods] = useState<ActiveRegionMod[]>(() => getActiveModsForSlot('titlebar.pill'));
+  const [, setRendererTick] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1366
+  );
+  const [activePopover, setActivePopover] = useState<
+    | { kind: 'mod'; modId: string; rect: DOMRect }
+    | { kind: 'overflow'; rect: DOMRect }
+    | null
+  >(null);
+
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const overflowBtnRef = useRef<HTMLButtonElement>(null);
+  const runtimeData = useLegacyModRuntimeData();
+
+  const refreshActivePills = useCallback(() => {
+    setMods(getActiveModsForSlot('titlebar.pill'));
+  }, []);
+
+  useEffect(() => {
+    refreshActivePills();
+    if (typeof window === 'undefined') return undefined;
+    const onRuntimeChange = () => refreshActivePills();
+    const onRendererChange = () => setRendererTick((v) => v + 1);
+    const onResize = () => setViewportWidth(window.innerWidth);
+
+    window.addEventListener(REGION_MODS_CHANGED_EVENT, onRuntimeChange);
+    window.addEventListener(MOD_REGISTRY_CHANGED_EVENT, onRuntimeChange);
+    window.addEventListener(MOD_RENDERER_REGISTRY_CHANGED_EVENT, onRendererChange);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener(REGION_MODS_CHANGED_EVENT, onRuntimeChange);
+      window.removeEventListener(MOD_REGISTRY_CHANGED_EVENT, onRuntimeChange);
+      window.removeEventListener(MOD_RENDERER_REGISTRY_CHANGED_EVENT, onRendererChange);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [refreshActivePills]);
+
+  // Close popover if active mod was disabled/uninstalled
+  useEffect(() => {
+    if (activePopover?.kind === 'mod') {
+      const stillPresent = mods.some((m) => m.manifest.id === activePopover.modId);
+      if (!stillPresent) setActivePopover(null);
+    }
+  }, [activePopover, mods]);
+
+  // Escape & outside-click dismissal
+  useEffect(() => {
+    if (!activePopover) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActivePopover(null);
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (containerRef.current?.contains(target)) return;
+      // Preserve popover if user is interacting with a nested modal dialog (e.g. AddCustomMcpModal).
+      if (target.closest('[data-testid="add-custom-mcp-modal"], [data-testid="plugin-setup-modal"]')) {
+        return;
+      }
+      setActivePopover(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onMouseDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [activePopover]);
+
+  const maxVisible = getMaxVisiblePills(viewportWidth);
+  const visibleMods = mods.slice(0, maxVisible);
+  const overflowMods = mods.slice(maxVisible);
+
+  const handleToggleMod = useCallback((modId: string, rect: DOMRect) => {
+    setActivePopover((prev) =>
+      prev?.kind === 'mod' && prev.modId === modId ? null : { kind: 'mod', modId, rect }
+    );
+  }, []);
+
+  const handleToggleOverflow = useCallback(() => {
+    const rect = overflowBtnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setActivePopover((prev) => (prev?.kind === 'overflow' ? null : { kind: 'overflow', rect }));
+  }, []);
+
+  const handleLegacyAction = useCallback(
+    (action: ModWidgetAction) => {
+      if (onAction) {
+        onAction(action);
+        return;
+      }
+      dispatchModIntent(action, { explicitUserGesture: true });
+    },
+    [onAction]
+  );
+
+  const handleIntent = useCallback(
+    (intent: ModIntent, opts?: { explicitUserGesture?: boolean }) => {
+      dispatchModIntent(intent, {
+        explicitUserGesture: opts?.explicitUserGesture ?? true,
+        onLegacyAction: handleLegacyAction,
+      });
+    },
+    [handleLegacyAction]
+  );
+
+  if (mods.length === 0) return null;
+
+  const activeModEntry =
+    activePopover?.kind === 'mod'
+      ? mods.find((m) => m.manifest.id === activePopover.modId) ?? null
+      : null;
+
+  const computePopoverStyle = (rect: DOMRect, widthPx: number): React.CSSProperties => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1366;
+    const rawRight = Math.max(12, vw - rect.right);
+    const maxRight = Math.max(12, vw - widthPx - 12);
+    const clampedRight = Math.min(rawRight, maxRight);
+    return {
+      top: `${Math.round(rect.bottom + 6)}px`,
+      right: `${Math.round(clampedRight)}px`,
+    };
+  };
+
+  const renderPopoverPortal = () => {
+    if (!activePopover || typeof document === 'undefined') return null;
+
+    if (activePopover.kind === 'overflow') {
+      return createPortal(
+        <div
+          ref={popoverRef}
+          role="dialog"
+          aria-label={locale === 'es' ? 'Más mini mods' : 'More mini mods'}
+          className="titlebar-mod-popover titlebar-mod-popover--overflow"
+          data-testid="titlebar-mod-overflow-popover"
+          style={computePopoverStyle(activePopover.rect, 240)}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="titlebar-mod-overflow-list">
+            {overflowMods.map((mod) => {
+              const Icon = getModIconComponent(mod.manifest.iconName);
+              const title = getLocalizedModName(mod.manifest.id, mod.manifest.name, locale);
+              return (
+                <button
+                  key={mod.manifest.id}
+                  type="button"
+                  className="titlebar-mod-overflow-row"
+                  data-testid={`titlebar-mod-overflow-item-${mod.manifest.id}`}
+                  onClick={() =>
+                    setActivePopover({ kind: 'mod', modId: mod.manifest.id, rect: activePopover.rect })
+                  }
+                >
+                  <span className="titlebar-mod-overflow-row__left">
+                    <Icon size={13} aria-hidden="true" />
+                    <span>{title}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>,
+        document.body
+      );
+    }
+
+    if (!activeModEntry) return null;
+    const { manifest } = activeModEntry;
+    const localizedName = getLocalizedModName(manifest.id, manifest.name, locale);
+    const Icon = getModIconComponent(manifest.iconName);
+    const RegisteredRenderer = resolveModRendererComponent(manifest.id);
+    const config = getModConfig(manifest.id, manifest, workspaceId);
+    const canOpenInDock = modAllowsDock(manifest);
+
+    return createPortal(
+      <div
+        ref={popoverRef}
+        role="dialog"
+        aria-label={localizedName}
+        className="titlebar-mod-popover"
+        data-testid={`titlebar-mod-popover-${manifest.id}`}
+        style={computePopoverStyle(activePopover.rect, 332)}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="titlebar-mod-popover__header">
+          <div className="titlebar-mod-popover__identity">
+            <span className="titlebar-mod-popover__emblem" aria-hidden="true">
+              <Icon size={14} />
+            </span>
+            <h3 className="titlebar-mod-popover__title">{localizedName}</h3>
+          </div>
+          <div className="titlebar-mod-popover__actions">
+            {canOpenInDock && (
+              <button
+                type="button"
+                className="titlebar-mod-popover__icon-btn"
+                title={locale === 'es' ? 'Abrir en el Dock' : 'Open in Dock'}
+                aria-label={locale === 'es' ? 'Abrir en el Dock' : 'Open in Dock'}
+                onClick={() => {
+                  setActivePopover(null);
+                  openInstalledModInDock(manifest.id);
+                }}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="titlebar-mod-popover__icon-btn"
+              title={locale === 'es' ? 'Cerrar' : 'Close'}
+              aria-label={locale === 'es' ? 'Cerrar' : 'Close'}
+              data-testid="titlebar-mod-popover-close"
+              onClick={() => setActivePopover(null)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div className="titlebar-mod-popover__body scroll-quiet">
+          {RegisteredRenderer ? (
+            <Suspense fallback={null}>
+              <RegisteredRenderer
+                manifest={manifest}
+                region="right-dock"
+                slot="titlebar.pill"
+                data={runtimeData}
+                config={config}
+                workspaceId={workspaceId}
+                threadId={threadId}
+                onAction={handleLegacyAction}
+                onIntent={handleIntent}
+                onOpenFile={onOpenFile}
+                onOpenInDock={
+                  canOpenInDock
+                    ? () => {
+                        setActivePopover(null);
+                        openInstalledModInDock(manifest.id);
+                      }
+                    : undefined
+                }
+              />
+            </Suspense>
+          ) : (
+            <DeclarativeModRenderer
+              manifest={manifest}
+              region="right-dock"
+              slot="titlebar.pill"
+              data={runtimeData}
+              config={config}
+              onAction={handleLegacyAction}
+            />
+          )}
+        </div>
+      </div>,
+      document.body
+    );
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="titlebar-mod-pills"
+      data-testid="titlebar-mod-pills"
+      role="group"
+      aria-label={locale === 'es' ? 'Mini mods en barra superior' : 'TitleBar mini mods'}
+    >
+      {visibleMods.map((mod) => (
+        <TitleBarPillButton
+          key={mod.manifest.id}
+          mod={mod}
+          locale={locale}
+          expanded={activePopover?.kind === 'mod' && activePopover.modId === mod.manifest.id}
+          onToggle={handleToggleMod}
+        />
+      ))}
+
+      {overflowMods.length > 0 && (
+        <button
+          ref={overflowBtnRef}
+          type="button"
+          className="titlebar-mod-pill titlebar-mod-pill--overflow"
+          data-testid="titlebar-mod-pills-overflow"
+          aria-expanded={activePopover?.kind === 'overflow'}
+          aria-haspopup="dialog"
+          title={locale === 'es' ? `${overflowMods.length} mini mods más` : `${overflowMods.length} more mini mods`}
+          onClick={handleToggleOverflow}
+        >
+          +{overflowMods.length}
+        </button>
+      )}
+
+      {renderPopoverPortal()}
+    </div>
+  );
+};

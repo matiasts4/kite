@@ -293,82 +293,31 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
   "schemaVersion": 1,
   "mods": [
     {
-      "id": "agent-pulse",
-      "name": "Pulso de Agentes",
-      "version": "2.0.0",
-      "description": "Alerta condicional que aparece solo cuando hay agentes o aprobaciones esperando tu intervención, con salto directo.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "category": "telemetry",
-      "runtimeKind": "declarative",
-      "iconName": "activity",
-      "allowedRegions": [
-        "status-bar",
-        "right-dock"
-      ],
-      "defaultRegion": "status-bar",
-      "allowedSlots": [
-        "status-bar",
-        "sidebar.top-bar",
-        "right-dock"
-      ],
-      "defaultSlots": [
-        "status-bar"
-      ],
-      "dataSources": [
-        "agents",
-        "subagents",
-        "workspace"
-      ],
-      "dataSlices": [
-        "agents",
-        "asks"
-      ],
-      "tags": [
-        "agentes",
-        "telemetria",
-        "alertas",
-        "estado"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/mods/agent-pulse.json",
-      "downloadSizeBytes": 2518,
-      "sha256": "c78492e8c8437a53cd9b9b68f105e0a53c6ec0544b960e18f0bee506ade43f07",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/agent-pulse.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/mods/agent-pulse.webp",
-        "right-dock": "https://templates.kitecode.dev/v1/previews/mods/agent-pulse--right-dock.webp",
-        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/agent-pulse--sidebar.webp",
-        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/agent-pulse--status-bar.webp",
-        "context": "https://templates.kitecode.dev/v1/previews/mods/agent-pulse--context.webp"
-      },
-      "previewImageSha256": "832bdb401f22544b849b401a65f255e642e0d004e5be3814e6bea818d2160257"
-    },
-    {
-      "id": "agent-trail",
-      "name": "Mapa de Actividad",
+      "id": "agent-radar",
+      "name": "Agent Radar",
       "version": "1.0.0",
-      "description": "Línea temporal de pasos, archivos tocados y duración de agentes y subagentes activos con salto directo al hilo o archivo.",
+      "description": "Unified hierarchy tree and live activity trail for active agents, subagents, touched files, and thread focus.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "category": "telemetry",
       "runtimeKind": "declarative",
-      "iconName": "activity",
+      "iconName": "radar",
       "allowedRegions": [
-        "right-dock",
         "sidebar",
+        "right-dock",
         "status-bar"
       ],
-      "defaultRegion": "right-dock",
+      "defaultRegion": "sidebar",
       "allowedSlots": [
+        "sidebar.mod-dock",
         "right-dock",
         "bottom-drawer",
-        "sidebar.mod-dock",
-        "status-bar"
+        "status-bar",
+        "agent-row.badge"
       ],
       "defaultSlots": [
-        "right-dock",
-        "status-bar"
+        "sidebar.mod-dock",
+        "right-dock"
       ],
       "dataSources": [
         "agents",
@@ -382,24 +331,24 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "git"
       ],
       "tags": [
-        "agentes",
-        "actividad",
-        "traza",
-        "subagentes",
-        "archivos"
+        "agents",
+        "subagents",
+        "swarm",
+        "trail",
+        "telemetry"
       ],
       "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/mods/agent-trail.json",
-      "downloadSizeBytes": 3040,
-      "sha256": "8df776342ee1fb9b188327b6eab50dcb6b8694458b683309c69bac3af52f4145",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/agent-trail.webp",
+      "downloadUrl": "https://templates.kitecode.dev/v1/mods/agent-radar.json",
+      "downloadSizeBytes": 3694,
+      "sha256": "2c7fc202940ee8074e18e2c2c93a6ce85390e928531e8d15f35ce6e42d9618f1",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/agent-radar.webp",
       "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/mods/agent-trail.webp",
-        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/agent-trail--sidebar.webp",
-        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/agent-trail--status-bar.webp",
-        "context": "https://templates.kitecode.dev/v1/previews/mods/agent-trail--context.webp"
+        "default": "https://templates.kitecode.dev/v1/previews/mods/agent-radar.webp",
+        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/agent-radar--sidebar.webp",
+        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/agent-radar--status-bar.webp",
+        "context": "https://templates.kitecode.dev/v1/previews/mods/agent-radar--context.webp"
       },
-      "previewImageSha256": "593d70ca45ced99cfdbd52ca7625332a5f41c1d2f1f84a4a54deba8ccaa2b5a1"
+      "previewImageSha256": "74f0cf773837969768a6f5a741128273fadaa2831d951b6dd3e8fa15a00badbd"
     },
     {
       "id": "approvals-triage",
@@ -421,7 +370,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "sidebar.top-bar",
         "status-bar",
         "right-dock",
-        "bottom-drawer"
+        "bottom-drawer",
+        "titlebar.pill"
       ],
       "defaultSlots": [
         "sidebar.top-bar",
@@ -445,8 +395,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/approvals-triage.json",
-      "downloadSizeBytes": 3336,
-      "sha256": "fe0e96911456a333c49a83b58fefe04cc44fa668246d14669db3c4e34816c935",
+      "downloadSizeBytes": 3357,
+      "sha256": "4285f82605d93b575fc582aa81bf508d4d5eab5b8bd0dabfb333bc57c2f2ccec",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/approvals-triage.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/approvals-triage.webp",
@@ -457,56 +407,57 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "previewImageSha256": "84a07ba14c3eec83b44b14b5efa4a4bfb14aa8b34011fd1fa5d4e9a5bee4f343"
     },
     {
-      "id": "context-cost-meter",
-      "name": "Medidor de Contexto y Cuota",
+      "id": "context-radar",
+      "name": "Context Radar",
       "version": "1.0.0",
-      "description": "Muestra ocupación de ventana de contexto y margen de cuota con alertas tempranas y compactación rápida.",
+      "description": "Compact TitleBar pill and popover tracking active thread context occupancy, token savings, and one-click compaction.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "category": "telemetry",
       "runtimeKind": "declarative",
       "iconName": "gauge",
       "allowedRegions": [
-        "sidebar",
-        "status-bar"
+        "status-bar",
+        "sidebar"
       ],
-      "defaultRegion": "sidebar",
+      "defaultRegion": "status-bar",
       "allowedSlots": [
-        "thread-row.badge",
-        "sidebar.footer-slot",
-        "status-bar"
+        "titlebar.pill",
+        "status-bar",
+        "sidebar.mod-dock"
       ],
       "defaultSlots": [
-        "thread-row.badge",
-        "sidebar.footer-slot"
+        "titlebar.pill"
       ],
       "dataSources": [
-        "quotas",
+        "context",
+        "session",
         "threads"
       ],
       "dataSlices": [
-        "quotas",
+        "context",
+        "session",
         "threads"
       ],
       "tags": [
-        "contexto",
-        "cuotas",
-        "telemetria",
-        "compactar",
-        "status-bar"
+        "context",
+        "tokens",
+        "compact",
+        "titlebar",
+        "mini-mod"
       ],
       "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/mods/context-cost-meter.json",
-      "downloadSizeBytes": 4065,
-      "sha256": "88a0fb3eb282e516823b336adf3b4209dd9e197b6fe9c9c200639541b4bab088",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/context-cost-meter.webp",
+      "downloadUrl": "https://templates.kitecode.dev/v1/mods/context-radar.json",
+      "downloadSizeBytes": 2618,
+      "sha256": "7cfdbe35029a12a29c6bda59a825df0b600c2eec3678008eb9960cc577003b72",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/context-radar.webp",
       "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/mods/context-cost-meter.webp",
-        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/context-cost-meter--sidebar.webp",
-        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/context-cost-meter--status-bar.webp",
-        "context": "https://templates.kitecode.dev/v1/previews/mods/context-cost-meter--context.webp"
+        "default": "https://templates.kitecode.dev/v1/previews/mods/context-radar.webp",
+        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/context-radar--sidebar.webp",
+        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/context-radar--status-bar.webp",
+        "context": "https://templates.kitecode.dev/v1/previews/mods/context-radar--context.webp"
       },
-      "previewImageSha256": "295dc4dec5d1661a985d192ef2f4f328276ff43561ead19533d88513b0813604"
+      "previewImageSha256": "16bfdc14c5b171840832aaac01bbb0d3f3591a774dca468f6f79f1cfcc90e851"
     },
     {
       "id": "focus-timer",
@@ -528,7 +479,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "right-dock",
         "bottom-drawer",
         "sidebar.mod-dock",
-        "status-bar"
+        "status-bar",
+        "titlebar.pill"
       ],
       "defaultSlots": [
         "right-dock"
@@ -549,8 +501,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/focus-timer.json",
-      "downloadSizeBytes": 1490,
-      "sha256": "96c6c896c2c287ab1d8776aafe2bfd977c94a2cfcc81ba5b9f3e8a17521a169f",
+      "downloadSizeBytes": 1511,
+      "sha256": "210e32cde8e6f6c62a39678deb41f341e70daf399baaaa92862378dda7b76550",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/focus-timer.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/focus-timer.webp",
@@ -572,14 +524,17 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "iconName": "folder-git",
       "allowedRegions": [
         "right-dock",
-        "sidebar"
+        "sidebar",
+        "status-bar"
       ],
       "defaultRegion": "right-dock",
       "allowedSlots": [
         "right-dock",
         "bottom-drawer",
         "sidebar.mod-dock",
-        "workspace-row.badge"
+        "workspace-row.badge",
+        "status-bar",
+        "titlebar.pill"
       ],
       "defaultSlots": [
         "right-dock",
@@ -601,69 +556,16 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/git-timeline.json",
-      "downloadSizeBytes": 2722,
-      "sha256": "ca8c7512d2f19d7a478d39dbbb96b14591cf2f7f011a0aa01ddfdca23ec75a05",
+      "downloadSizeBytes": 2808,
+      "sha256": "24c0ab9d1516fd7b6099da9350f4a87daa719967c89972c5e4681ed64cf2c54b",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/git-timeline.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/git-timeline.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/git-timeline--sidebar.webp",
+        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/git-timeline--status-bar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/git-timeline--context.webp"
       },
       "previewImageSha256": "5d9f8b5833c0976e91e08b6cc0b5764a2173c6399d814b5bf1385484f1c59e1e"
-    },
-    {
-      "id": "git-worktree-pulse",
-      "name": "Pulso Git y Worktrees",
-      "version": "1.0.0",
-      "description": "Estado en vivo de la rama actual, sincronización, worktrees y archivos modificados con salto directo a Diffs.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "category": "navigation",
-      "runtimeKind": "declarative",
-      "iconName": "folder-git",
-      "allowedRegions": [
-        "sidebar",
-        "status-bar",
-        "right-dock"
-      ],
-      "defaultRegion": "sidebar",
-      "allowedSlots": [
-        "sidebar.mod-dock",
-        "workspace-row.badge",
-        "status-bar",
-        "right-dock",
-        "bottom-drawer"
-      ],
-      "defaultSlots": [
-        "sidebar.mod-dock",
-        "workspace-row.badge"
-      ],
-      "dataSources": [
-        "diffs",
-        "workspace"
-      ],
-      "dataSlices": [
-        "git"
-      ],
-      "tags": [
-        "git",
-        "worktrees",
-        "diffs",
-        "sidebar",
-        "navegacion"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/mods/git-worktree-pulse.json",
-      "downloadSizeBytes": 2876,
-      "sha256": "0ebcad9a0eebed5519c72e611f1d1c7426fc5bc679ea2c9adb2400964711c5d0",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/git-worktree-pulse.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/mods/git-worktree-pulse.webp",
-        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/git-worktree-pulse--sidebar.webp",
-        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/git-worktree-pulse--status-bar.webp",
-        "context": "https://templates.kitecode.dev/v1/previews/mods/git-worktree-pulse--context.webp"
-      },
-      "previewImageSha256": "276b9daad8d69ea9e6365612d66d3a2220cb35f1f3d17b81d208f072c03f15c7"
     },
     {
       "id": "kite-verse",
@@ -737,7 +639,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "allowedSlots": [
         "sidebar.mod-dock",
         "sidebar.footer-slot",
-        "right-dock"
+        "right-dock",
+        "titlebar.pill"
       ],
       "defaultSlots": [
         "sidebar.mod-dock"
@@ -757,8 +660,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/local-ports-watcher.json",
-      "downloadSizeBytes": 1930,
-      "sha256": "d7f24299020de96a8df429a980613a6a3b7422307262c7270e112118971ee668",
+      "downloadSizeBytes": 1951,
+      "sha256": "6774a7435728cea9449b6eb7c2d27da1c3e3d12a46dba1c0b90b3b6b82c35d7f",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/local-ports-watcher.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/local-ports-watcher.webp",
@@ -766,6 +669,54 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "context": "https://templates.kitecode.dev/v1/previews/mods/local-ports-watcher--context.webp"
       },
       "previewImageSha256": "2158a18d5cc6bec58e6886a8a9eb24d5f5db87e6965c49ea569be9c9b3169500"
+    },
+    {
+      "id": "mcp-hub",
+      "name": "MCP Hub",
+      "version": "1.0.0",
+      "description": "Compact TitleBar pill and popover showing active MCP servers, real tool counts, live connection tests, and quick custom MCP setup.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "category": "extension",
+      "runtimeKind": "declarative",
+      "iconName": "puzzle",
+      "allowedRegions": [
+        "status-bar",
+        "right-dock"
+      ],
+      "defaultRegion": "status-bar",
+      "allowedSlots": [
+        "titlebar.pill",
+        "status-bar",
+        "right-dock"
+      ],
+      "defaultSlots": [
+        "titlebar.pill"
+      ],
+      "dataSources": [
+        "mcp"
+      ],
+      "dataSlices": [
+        "mcp"
+      ],
+      "tags": [
+        "mcp",
+        "plugins",
+        "tools",
+        "titlebar",
+        "mini-mod"
+      ],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/mods/mcp-hub.json",
+      "downloadSizeBytes": 2698,
+      "sha256": "ea4d14d16ade791ad25987462b0d2b0aa6205248f0b922d038d45da6db17f657",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub.webp",
+      "previewImages": {
+        "default": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub.webp",
+        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--status-bar.webp",
+        "context": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--context.webp"
+      },
+      "previewImageSha256": "ed6aef5c1e4f323b7e7e02a24d47565b8bf3ab454ccd6560b96a6124e5f6002b"
     },
     {
       "id": "prompt-deck",
@@ -822,60 +773,6 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "context": "https://templates.kitecode.dev/v1/previews/mods/prompt-deck--context.webp"
       },
       "previewImageSha256": "6211e8488f07f32323abdd65fe81797c034a191a868dea95a578419b41924fa6"
-    },
-    {
-      "id": "quality-gate-pulse",
-      "name": "Pulso de Quality Gate",
-      "version": "1.0.0",
-      "description": "Monitorea el último estado de verificación y pruebas con reejecución en un clic y envío directo de fallos al hilo.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "category": "workflow",
-      "runtimeKind": "declarative",
-      "iconName": "activity",
-      "allowedRegions": [
-        "sidebar",
-        "status-bar"
-      ],
-      "defaultRegion": "sidebar",
-      "allowedSlots": [
-        "sidebar.mod-dock",
-        "workspace-row.badge",
-        "status-bar",
-        "composer.toolbar"
-      ],
-      "defaultSlots": [
-        "sidebar.mod-dock",
-        "composer.toolbar"
-      ],
-      "dataSources": [
-        "tasks",
-        "diffs"
-      ],
-      "dataSlices": [
-        "tasks",
-        "git"
-      ],
-      "tags": [
-        "calidad",
-        "tests",
-        "gate",
-        "composer",
-        "sidebar"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/mods/quality-gate-pulse.json",
-      "downloadSizeBytes": 3555,
-      "sha256": "ed72e6fda2a4611507fa92b6bb681f95a4d3e62fcd253763aa77bad954c31baa",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/quality-gate-pulse.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/mods/quality-gate-pulse.webp",
-        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/quality-gate-pulse--sidebar.webp",
-        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/quality-gate-pulse--status-bar.webp",
-        "composer": "https://templates.kitecode.dev/v1/previews/mods/quality-gate-pulse--composer.webp",
-        "context": "https://templates.kitecode.dev/v1/previews/mods/quality-gate-pulse--context.webp"
-      },
-      "previewImageSha256": "f9f431b742d07c84dbc83abcf8bc2fc321a8d5a679b5e90d124f16befce4d8e9"
     },
     {
       "id": "scratchpad",
@@ -947,6 +844,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "right-dock",
         "bottom-drawer",
         "sidebar.mod-dock",
+        "workspace-row.badge",
+        "status-bar",
         "composer.toolbar"
       ],
       "defaultSlots": [
@@ -970,127 +869,17 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/scripts-runner.json",
-      "downloadSizeBytes": 2955,
-      "sha256": "5c19396acf8e4eb321d441070e161297c87c182a58c1a7fa17f77a4689c50883",
+      "downloadSizeBytes": 3052,
+      "sha256": "b63a6da789adf6f4f3669c1f6a287c50714b3944a33edcf5c0f81e9511080908",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner--sidebar.webp",
+        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner--status-bar.webp",
         "composer": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner--composer.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner--context.webp"
       },
       "previewImageSha256": "5011c77487f7e79cbb3411f25f6e2e038c75057f8c83a47e5b2c9aee833da660"
-    },
-    {
-      "id": "session-radar",
-      "name": "Radar de Sesión y Cuotas",
-      "version": "1.0.0",
-      "description": "Tablero interactivo de presión de contexto, margen de cuotas por proveedor, tendencia de actividad y compactación rápida /compact.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "category": "telemetry",
-      "runtimeKind": "declarative",
-      "iconName": "gauge",
-      "allowedRegions": [
-        "right-dock",
-        "sidebar",
-        "status-bar"
-      ],
-      "defaultRegion": "right-dock",
-      "allowedSlots": [
-        "right-dock",
-        "sidebar.footer-slot",
-        "status-bar",
-        "thread-row.badge"
-      ],
-      "defaultSlots": [
-        "right-dock",
-        "status-bar"
-      ],
-      "dataSources": [
-        "quotas",
-        "threads",
-        "workspace"
-      ],
-      "dataSlices": [
-        "quotas",
-        "threads",
-        "session"
-      ],
-      "tags": [
-        "cuotas",
-        "contexto",
-        "radar",
-        "sesion",
-        "compactar"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/mods/session-radar.json",
-      "downloadSizeBytes": 3374,
-      "sha256": "fcf4824636b2bf3e9ceb77c576f6f2f9054d82415dc63d292954d91be29a0b54",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/session-radar.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/mods/session-radar.webp",
-        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/session-radar--sidebar.webp",
-        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/session-radar--status-bar.webp",
-        "context": "https://templates.kitecode.dev/v1/previews/mods/session-radar--context.webp"
-      },
-      "previewImageSha256": "312779a6cb6a7296fb1d876f4288f21500b9d9180826525e147e5532cbc71920"
-    },
-    {
-      "id": "swarm-mini-tree",
-      "name": "Árbol de Subagentes",
-      "version": "1.0.0",
-      "description": "Vista jerárquica de coordinador y workers activos con modelo, herramienta en curso, reloj y salto en un clic.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "category": "telemetry",
-      "runtimeKind": "declarative",
-      "iconName": "layers",
-      "allowedRegions": [
-        "sidebar",
-        "status-bar",
-        "right-dock"
-      ],
-      "defaultRegion": "sidebar",
-      "allowedSlots": [
-        "sidebar.mod-dock",
-        "agent-row.badge",
-        "status-bar",
-        "right-dock"
-      ],
-      "defaultSlots": [
-        "sidebar.mod-dock",
-        "agent-row.badge"
-      ],
-      "dataSources": [
-        "agents",
-        "subagents",
-        "threads"
-      ],
-      "dataSlices": [
-        "agents",
-        "threads"
-      ],
-      "tags": [
-        "agentes",
-        "subagentes",
-        "swarm",
-        "telemetria",
-        "sidebar"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/mods/swarm-mini-tree.json",
-      "downloadSizeBytes": 2906,
-      "sha256": "65c88d400125b567cf18b030b04ad33bc60385c52da6fcf712fe77ac7118091b",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/swarm-mini-tree.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/mods/swarm-mini-tree.webp",
-        "sidebar": "https://templates.kitecode.dev/v1/previews/mods/swarm-mini-tree--sidebar.webp",
-        "status-bar": "https://templates.kitecode.dev/v1/previews/mods/swarm-mini-tree--status-bar.webp",
-        "context": "https://templates.kitecode.dev/v1/previews/mods/swarm-mini-tree--context.webp"
-      },
-      "previewImageSha256": "74f0cf773837969768a6f5a741128273fadaa2831d951b6dd3e8fa15a00badbd"
     }
   ]
 }"#;

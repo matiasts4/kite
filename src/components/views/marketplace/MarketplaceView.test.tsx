@@ -70,6 +70,15 @@ const charIpcMocks = vi.hoisted(() => ({
   readInstalledCharacterPack: vi.fn(),
 }));
 
+const pluginIpcMocks = vi.hoisted(() => ({
+  pluginCatalogFetch: vi.fn(),
+  pluginCatalogInstall: vi.fn(),
+  pluginCatalogSaveSources: vi.fn(),
+  listInstalledPlugins: vi.fn(),
+  refreshInstalledPlugins: vi.fn(),
+  getPluginRuntimeSettings: vi.fn(),
+}));
+
 const wallIpcMocks = vi.hoisted(() => ({
   listWallpaperCatalog: vi.fn(),
   listInstalledWallpapers: vi.fn(),
@@ -77,6 +86,13 @@ const wallIpcMocks = vi.hoisted(() => ({
   uninstallWallpaperPack: vi.fn(),
   sideloadLocalWallpaperPack: vi.fn(),
 }));
+
+vi.mock('../../../lib/ipc/pluginRuntime', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/pluginRuntime')>(
+    '../../../lib/ipc/pluginRuntime'
+  );
+  return { ...actual, ...pluginIpcMocks };
+});
 
 vi.mock('../../../lib/ipc/wallpaperCatalog', async () => {
   const actual = await vi.importActual<typeof import('../../../lib/ipc/wallpaperCatalog')>(
@@ -542,6 +558,53 @@ describe('MarketplaceView', () => {
       revertedToDefault: true,
     });
 
+    pluginIpcMocks.pluginCatalogFetch.mockResolvedValue({
+      sources: [
+        {
+          id: 'kite-official',
+          name: 'Kite Official Extensions',
+          url: 'https://templates.kitecode.dev/v1/plugins-catalog.json',
+          enabled: true,
+        },
+      ],
+      entries: [
+        {
+          id: 'github',
+          sourceId: 'kite-official',
+          sourceName: 'Kite Official Extensions',
+          name: 'github',
+          displayName: 'GitHub',
+          description: 'Official GitHub MCP server.',
+          version: '1.1.0',
+          author: 'GitHub',
+          homepage: 'https://github.com/github/github-mcp-server',
+          repository: 'https://github.com/github/github-mcp-server',
+          keywords: ['github', 'mcp'],
+          installKind: 'archive',
+          installLocation: 'https://templates.kitecode.dev/v1/plugins/github-1.1.0.zip',
+          gitRef: null,
+          subdir: null,
+          installed: false,
+          installedVersion: null,
+          updateAvailable: false,
+          category: 'developer',
+          transport: 'http',
+          capabilities: ['mcp'],
+          requiresConfig: true,
+          logoDataUri: 'data:image/svg+xml;base64,PHN2Zy8+',
+        },
+      ],
+      errors: [],
+      offlineFallback: false,
+    });
+    pluginIpcMocks.listInstalledPlugins.mockResolvedValue([]);
+    pluginIpcMocks.refreshInstalledPlugins.mockResolvedValue([]);
+    pluginIpcMocks.getPluginRuntimeSettings.mockResolvedValue({
+      enableSharedSystemRoots: false,
+      extraPluginDirs: [],
+      autoStartUiSidecars: false,
+    });
+
     (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver = undefined;
 
     galleryPreviewMocks.readGalleryPreviewImage.mockImplementation(
@@ -607,28 +670,34 @@ describe('MarketplaceView', () => {
     vi.clearAllMocks();
   });
 
-  it('renders editorial hero, pillar/source tabs, search input, sort SelectMenu, and handles onClose', async () => {
+  it('renders unified 5-pillar Marketplace defaulting to Plugins & MCPs, search input, and handles onClose', async () => {
     const onClose = vi.fn();
     const user = userEvent.setup();
 
     render(<MarketplaceView onClose={onClose} />);
 
     expect(screen.getByTestId('marketplace-view')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Galería' })).toBeInTheDocument();
-    expect(screen.getByText('Espacios completos para tu ventana.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Marketplace' })).toBeInTheDocument();
+    expect(screen.getByText('Servidores MCP verificados, herramientas y extensiones.')).toBeInTheDocument();
 
-    expect(screen.getByTestId('marketplace-pillar-layouts')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('marketplace-pillar-plugins')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('marketplace-pillar-mods')).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByTestId('marketplace-pillar-layouts')).toHaveAttribute('aria-selected', 'false');
     expect(screen.getByTestId('marketplace-subtab-gallery')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('marketplace-subtab-installed')).toHaveAttribute('aria-selected', 'false');
+    expect(await screen.findByRole('article', { name: /GitHub/i })).toBeInTheDocument();
 
     const searchInput = screen.getByTestId('marketplace-search-input');
     expect(searchInput).toBeInTheDocument();
-    expect(screen.getByTestId('marketplace-sort-select')).toBeInTheDocument();
 
     // '/' keyboard shortcut focuses the search input
     fireEvent.keyDown(window, { key: '/' });
     expect(document.activeElement).toBe(searchInput);
+
+    // Switching to Layouts exposes the sort SelectMenu
+    await user.click(screen.getByTestId('marketplace-pillar-layouts'));
+    expect(screen.getByText('Espacios completos para tu ventana.')).toBeInTheDocument();
+    expect(screen.getByTestId('marketplace-sort-select')).toBeInTheDocument();
 
     // Back button closes MarketplaceView
     await user.click(screen.getByTestId('marketplace-back-btn'));
@@ -639,6 +708,7 @@ describe('MarketplaceView', () => {
     const user = userEvent.setup();
     render(<MarketplaceView onClose={vi.fn()} />);
 
+    await user.click(screen.getByTestId('marketplace-pillar-layouts'));
     const grid = await screen.findByTestId('marketplace-layouts-grid');
     await waitFor(() => {
       expect(within(grid).getByTestId('marketplace-layout-tile-default')).toBeInTheDocument();
@@ -737,6 +807,7 @@ describe('MarketplaceView', () => {
     const user = userEvent.setup();
     render(<MarketplaceView onClose={vi.fn()} />);
 
+    await user.click(screen.getByTestId('marketplace-pillar-layouts'));
     await waitFor(() => {
       expect(templateIpcMocks.listInstalledTemplates).toHaveBeenCalled();
     });
@@ -763,6 +834,7 @@ describe('MarketplaceView', () => {
 
     render(<MarketplaceView onClose={vi.fn()} />);
 
+    await user.click(screen.getByTestId('marketplace-pillar-layouts'));
     const layoutTile = await screen.findByTestId('marketplace-layout-tile-agent-kanban');
     const layoutImg = await within(layoutTile).findByRole('img', {
       name: /Vista previa implementada de Agent Board/i,
@@ -816,7 +888,8 @@ describe('MarketplaceView', () => {
 
     render(<MarketplaceView onClose={vi.fn()} />);
 
-    // Clicking Default in Explorar opens the modal
+    // Clicking Default in Layouts Explorar opens the modal
+    await user.click(screen.getByTestId('marketplace-pillar-layouts'));
     const defaultTile = await screen.findByTestId('marketplace-layout-tile-default');
     await user.click(within(defaultTile).getByRole('button'));
     const modal = await screen.findByTestId('gallery-quick-preview-modal');
@@ -827,7 +900,7 @@ describe('MarketplaceView', () => {
     await user.click(screen.getByTestId('marketplace-pillar-mods'));
     const modTile = await screen.findByTestId('marketplace-mod-tile-prompt-deck');
     const modImg = await within(modTile).findByRole('img', {
-      name: /Vista previa implementada de Prompt Deck/i,
+      name: /Vista previa implementada de Biblioteca de Prompts/i,
     });
     expect(modImg).toHaveAttribute('data-preview-variant', 'composer');
     expect(modImg).toHaveClass('mkt-tile__img--spotlight');
@@ -840,8 +913,8 @@ describe('MarketplaceView', () => {
 
     render(<MarketplaceView onClose={vi.fn()} />);
 
-    expect(screen.getByRole('heading', { name: 'Gallery' })).toBeInTheDocument();
-    expect(screen.getByText('Complete layouts for your window.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Marketplace' })).toBeInTheDocument();
+    expect(screen.getByText('Verified MCP servers, tools, and agent extensions.')).toBeInTheDocument();
     expect(screen.getByTestId('marketplace-subtab-gallery')).toHaveTextContent('Explore');
     expect(screen.getByTestId('marketplace-subtab-installed')).toHaveTextContent('Installed');
 
@@ -849,8 +922,8 @@ describe('MarketplaceView', () => {
       setAppLocale('es');
     });
 
-    expect(screen.getByRole('heading', { name: 'Galería' })).toBeInTheDocument();
-    expect(screen.getByText('Espacios completos para tu ventana.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Marketplace' })).toBeInTheDocument();
+    expect(screen.getByText('Servidores MCP verificados, herramientas y extensiones.')).toBeInTheDocument();
     expect(screen.getByTestId('marketplace-subtab-gallery')).toHaveTextContent('Explorar');
     expect(screen.getByTestId('marketplace-subtab-installed')).toHaveTextContent('Instalados');
   });

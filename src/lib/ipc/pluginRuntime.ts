@@ -253,12 +253,35 @@ export async function installPluginFromGit(
   });
 }
 
+export interface CustomMcpInstallSpec {
+  name?: string;
+  displayName?: string;
+  description?: string;
+  transport?: 'stdio' | 'http' | 'json';
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  rawJson?: string;
+}
+
 export async function installPluginFromArchive(
   path: string,
   workspaceId?: string | null,
 ): Promise<PluginRecordDto> {
   return invokeCommand<PluginRecordDto>('plugin_runtime_install_archive', {
     path,
+    workspaceId: workspaceId ?? undefined,
+  });
+}
+
+export async function installCustomMcpServer(
+  spec: CustomMcpInstallSpec,
+  workspaceId?: string | null,
+): Promise<PluginRecordDto> {
+  return invokeCommand<PluginRecordDto>('plugin_runtime_install_custom_mcp', {
+    spec,
     workspaceId: workspaceId ?? undefined,
   });
 }
@@ -364,6 +387,7 @@ export interface McpAppEntrypointDto {
   description?: string | null;
   resourceUri: string;
   surface: McpAppSurfaceKind;
+  requiresInput?: boolean;
 }
 
 export interface McpAppCspDto {
@@ -410,6 +434,13 @@ export interface PluginCatalogEntry {
   updateAvailable: boolean;
   category?: string | null;
   configSchema?: PluginConfigFieldSchema[];
+  logoUrl?: string | null;
+  logoDataUri?: string | null;
+  transport?: 'http' | 'stdio' | 'mixed' | 'none' | string | null;
+  capabilities?: string[];
+  requiresConfig?: boolean;
+  sha256?: string | null;
+  downloadSizeBytes?: number | null;
 }
 
 export interface PluginCatalogFetchError {
@@ -422,6 +453,7 @@ export interface PluginCatalogFetchResult {
   sources: PluginCatalogSource[];
   entries: PluginCatalogEntry[];
   errors: PluginCatalogFetchError[];
+  offlineFallback?: boolean;
 }
 
 export interface ScheduledSidecarStatus {
@@ -497,7 +529,7 @@ export async function pluginCatalogSaveSources(
 export async function pluginCatalogFetch(
   workspaceId?: string | null,
 ): Promise<PluginCatalogFetchResult> {
-  if (!isTauriEnvironment()) return { sources: [], entries: [], errors: [] };
+  if (!isTauriEnvironment()) return { sources: [], entries: [], errors: [], offlineFallback: false };
   return invokeCommand<PluginCatalogFetchResult>(
     'plugin_catalog_fetch',
     workspaceId ? { workspaceId } : {},

@@ -72,24 +72,69 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
         },
         locale
       );
+    case 'agent-radar':
     case 'swarm-mini-tree':
       return pickLocale(
         {
           en: {
             badge: '3 active',
             tone: 'running',
-            dockRows: [['coord → worker-1', 'Active', 'running'], ['coord → worker-2', 'OK', 'ok']],
+            dockRows: [['coord → worker-1', 'Active', 'running'], ['5 files touched', 'Open', 'accent']],
             sidebarLine: 'coord · 2 workers',
-            sidebarPill: 'Swarm',
-            statusText: 'Swarm 3/3 · Active',
+            sidebarPill: 'Radar',
+            statusText: 'Agents 3/3 · 5 files',
           },
           es: {
             badge: '3 activos',
             tone: 'running',
-            dockRows: [['coord → worker-1', 'Activo', 'running'], ['coord → worker-2', 'OK', 'ok']],
+            dockRows: [['coord → worker-1', 'Activo', 'running'], ['5 archivos tocados', 'Abrir', 'accent']],
             sidebarLine: 'coord · 2 workers',
-            sidebarPill: 'Swarm',
-            statusText: 'Swarm 3/3 · Activo',
+            sidebarPill: 'Radar',
+            statusText: 'Agentes 3/3 · 5 archivos',
+          },
+        },
+        locale
+      );
+    case 'mcp-hub':
+      return pickLocale(
+        {
+          en: {
+            badge: '4 ready',
+            tone: 'ok',
+            dockRows: [['GitHub MCP · 14 tools', 'Connected', 'ok'], ['Stripe MCP · HTTP', 'Setup', 'warn']],
+            sidebarLine: 'MCP 4/5 · 38 tools',
+            sidebarPill: 'TitleBar',
+            statusText: 'MCP 4/5 ready',
+          },
+          es: {
+            badge: '4 listos',
+            tone: 'ok',
+            dockRows: [['GitHub MCP · 14 herr.', 'Conectado', 'ok'], ['Stripe MCP · HTTP', 'Config.', 'warn']],
+            sidebarLine: 'MCP 4/5 · 38 herr.',
+            sidebarPill: 'Barra sup.',
+            statusText: 'MCP 4/5 listos',
+          },
+        },
+        locale
+      );
+    case 'context-radar':
+      return pickLocale(
+        {
+          en: {
+            badge: '42% ctx',
+            tone: 'ok',
+            dockRows: [['84k / 200k tokens', 'Healthy', 'ok'], ['kite ctx saved -31%', '/compact', 'accent']],
+            sidebarLine: 'CTX 42% · -31% saved',
+            sidebarPill: 'TitleBar',
+            statusText: 'CTX 42% · -31%',
+          },
+          es: {
+            badge: '42% ctx',
+            tone: 'ok',
+            dockRows: [['84k / 200k tokens', 'Óptimo', 'ok'], ['kite ctx ahorró -31%', '/compact', 'accent']],
+            sidebarLine: 'CTX 42% · -31% ahorro',
+            sidebarPill: 'Barra sup.',
+            statusText: 'CTX 42% · -31%',
           },
         },
         locale

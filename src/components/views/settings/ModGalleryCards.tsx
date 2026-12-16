@@ -14,6 +14,7 @@ import {
   type ModCatalogEntryDto,
   type ModCatalogFetchResult,
 } from '../../../lib/ipc/modCatalog';
+import { getLocalizedModMeta } from '../../../lib/mods/modLocalization';
 import { getRegisteredModById, modAllowsDock } from '../../../lib/mods/modRegistry';
 import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
 import {
@@ -75,6 +76,7 @@ const SLOT_LABEL_KEYS: Record<ModExtensionSlot, SettingsCustomizationMessageKey>
   'agent-row.badge': 'slotAgentBadge',
   'composer.toolbar': 'slotComposerToolbar',
   'command-palette.commands': 'slotCommandPalette',
+  'titlebar.pill': 'slotTitlebarPill',
 };
 
 const SLOT_COMPACT_KEYS: Record<ModExtensionSlot, SettingsCustomizationMessageKey> = {
@@ -90,6 +92,7 @@ const SLOT_COMPACT_KEYS: Record<ModExtensionSlot, SettingsCustomizationMessageKe
   'agent-row.badge': 'slotCompactAgentBadge',
   'composer.toolbar': 'slotCompactComposer',
   'command-palette.commands': 'slotCompactPalette',
+  'titlebar.pill': 'slotCompactTitlebarPill',
 };
 
 const PRIMARY_REGION_SET = new Set<ModExtensionSlot>([
@@ -120,6 +123,8 @@ const SOURCE_KEYS: Record<ModDataSource | ModDataSliceKey, SettingsCustomization
   asks: 'srcAsks',
   ports: 'srcPorts',
   session: 'srcSession',
+  mcp: 'srcMcp',
+  context: 'srcContext',
 };
 
 export function getSlotLabel(
@@ -279,6 +284,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
 }) => {
   const { locale, t } = useMessages(settingsCustomizationMessages);
   const { manifest, origin } = entry;
+  const localizedMeta = getLocalizedModMeta(manifest.id, manifest.name, manifest.description, locale);
   const isOfficial = origin === 'built-in';
   const isSandboxed = manifest.runtimeKind !== 'declarative';
   const [configOpen, setConfigOpen] = useState(false);
@@ -328,7 +334,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
           </div>
           <div className="mod-card__title-block">
             <div className="mod-card__title-row">
-              <h3 className="mod-card__name">{manifest.name}</h3>
+              <h3 className="mod-card__name">{localizedMeta.name}</h3>
               <span className="mod-card__version">v{manifest.version}</span>
             </div>
             <div className="mod-card__submeta">
@@ -352,7 +358,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
         </div>
       </div>
 
-      <p className="mod-card__desc">{manifest.description}</p>
+      <p className="mod-card__desc">{localizedMeta.description}</p>
 
       <ModPreviewMini
         allowedRegions={manifest.allowedRegions}
@@ -360,7 +366,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
         category={manifest.category}
         defaultRegion={manifest.defaultRegion}
         modId={manifest.id}
-        name={manifest.name}
+        name={localizedMeta.name}
         onQuickPreview={onQuickPreview}
         previewImages={previewImages ?? manifest.previewImages ?? null}
         previewImageUrl={previewImageUrl ?? manifest.previewImageUrl ?? null}
@@ -372,7 +378,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
         <span className="mod-card__regions-label">{t('activeProjectionsLabel')}</span>
         {orderedSlots.length > 0 && (
           <div
-            aria-label={t('projectionsForAria', { name: manifest.name })}
+            aria-label={t('projectionsForAria', { name: localizedMeta.name })}
             className="mod-card__slot-chips"
             data-testid={`mod-slots-${manifest.id}`}
             role="group"
@@ -473,7 +479,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
 
         {!isOfficial && onUninstall && (
           <button
-            aria-label={t('removeItemAria', { name: manifest.name })}
+            aria-label={t('removeItemAria', { name: localizedMeta.name })}
             className="ghost-button mod-card__btn mod-card__btn--danger"
             data-action="remove"
             disabled={isBusy}
@@ -507,6 +513,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
   onQuickPreview,
 }) => {
   const { locale, t } = useMessages(settingsCustomizationMessages);
+  const localizedMeta = getLocalizedModMeta(entry.id, entry.name, entry.description, locale);
   const isSandboxed = entry.runtimeKind !== 'declarative';
   const slotsToShow: ModExtensionSlot[] =
     entry.allowedSlots && entry.allowedSlots.length > 0
@@ -528,7 +535,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
           </div>
           <div className="mod-card__title-block">
             <div className="mod-card__title-row">
-              <h3 className="mod-card__name">{entry.name}</h3>
+              <h3 className="mod-card__name">{localizedMeta.name}</h3>
               <span className="mod-card__version">v{entry.version}</span>
             </div>
             <div className="mod-card__submeta">
@@ -552,7 +559,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
         </div>
       </div>
 
-      <p className="mod-card__desc">{entry.description}</p>
+      <p className="mod-card__desc">{localizedMeta.description}</p>
 
       <ModPreviewMini
         allowedRegions={entry.allowedRegions}
@@ -560,7 +567,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
         category={entry.category}
         defaultRegion={entry.defaultRegion}
         modId={entry.id}
-        name={entry.name}
+        name={localizedMeta.name}
         onQuickPreview={onQuickPreview}
         previewImages={entry.previewImages ?? null}
         previewImageUrl={entry.previewImageUrl ?? null}

@@ -42,19 +42,20 @@ describe('modCatalog IPC + pack validation', () => {
     vi.restoreAllMocks();
   });
 
-  it('validates all ten curated first-party downloadable v2 Region Mod packs under template-packs/mods/', () => {
+  it('validates all eleven curated first-party downloadable v2 Region Mod packs under template-packs/mods/', () => {
     const modsDir = path.resolve('template-packs', 'mods');
     const expectedIds = [
-      'agent-trail',
+      'agent-radar',
       'approvals-triage',
+      'context-radar',
       'focus-timer',
       'git-timeline',
       'kite-verse',
       'local-ports-watcher',
+      'mcp-hub',
       'prompt-deck',
       'scratchpad',
       'scripts-runner',
-      'swarm-mini-tree',
     ] as const;
 
     for (const id of expectedIds) {
@@ -172,8 +173,8 @@ describe('modCatalog IPC + pack validation', () => {
   });
 
   it('invokes the 5 flat Tauri commands and hydrates installed mods into ModRegistry', async () => {
-    const rawSwarmTree = JSON.parse(
-      fs.readFileSync(path.resolve('template-packs', 'mods', 'swarm-mini-tree', 'mod.json'), 'utf8')
+    const rawAgentRadar = JSON.parse(
+      fs.readFileSync(path.resolve('template-packs', 'mods', 'agent-radar', 'mod.json'), 'utf8')
     );
 
     (window as unknown as { __TAURI_INTERNALS__: { invoke: typeof invokeMock } }).__TAURI_INTERNALS__ = {
@@ -193,13 +194,13 @@ describe('modCatalog IPC + pack validation', () => {
         case 'list_installed_mods':
           return [
             {
-              id: 'swarm-mini-tree',
-              name: 'Árbol de Subagentes',
-              version: '2.0.0',
-              description: 'Live active hierarchy.',
+              id: 'agent-radar',
+              name: 'Agent Radar',
+              version: '1.0.0',
+              description: 'Live active hierarchy and activity trail.',
               category: 'telemetry',
               runtimeKind: 'declarative',
-              iconName: 'layers',
+              iconName: 'radar',
               allowedRegions: ['status-bar', 'right-dock'],
               defaultRegion: 'right-dock',
               dataSources: ['agents'],
@@ -211,14 +212,14 @@ describe('modCatalog IPC + pack validation', () => {
           ];
         case 'read_installed_mod_manifest':
           return {
-            id: 'swarm-mini-tree',
-            manifest: rawSwarmTree,
+            id: 'agent-radar',
+            manifest: rawAgentRadar,
             diskSizeBytes: 900,
           };
         case 'install_mod_pack':
-          return { id: 'swarm-mini-tree' };
+          return { id: 'agent-radar' };
         case 'uninstall_mod_pack':
-          return { id: 'swarm-mini-tree', removed: true };
+          return { id: 'agent-radar', removed: true };
         default:
           throw new Error(`Unexpected command ${cmd}`);
       }
@@ -233,25 +234,25 @@ describe('modCatalog IPC + pack validation', () => {
       undefined
     );
 
-    await installModPack('swarm-mini-tree');
+    await installModPack('agent-radar');
     expect(invokeMock).toHaveBeenCalledWith(
       'install_mod_pack',
       {
-        id: 'swarm-mini-tree',
+        id: 'agent-radar',
         catalogUrl: null,
       },
       undefined
     );
 
-    const manifestDto = await readInstalledModManifest('swarm-mini-tree');
-    expect(manifestDto.id).toBe('swarm-mini-tree');
+    const manifestDto = await readInstalledModManifest('agent-radar');
+    expect(manifestDto.id).toBe('agent-radar');
 
     const hydrated = await hydrateInstalledModsIntoRegistry();
-    expect(hydrated.map((m) => m.id)).toEqual(['swarm-mini-tree']);
-    expect(listInstalledModsInRegistry().map((m) => m.manifest.id)).toEqual(['swarm-mini-tree']);
+    expect(hydrated.map((m) => m.id)).toEqual(['agent-radar']);
+    expect(listInstalledModsInRegistry().map((m) => m.manifest.id)).toEqual(['agent-radar']);
 
-    const uninstalled = await uninstallModPack('swarm-mini-tree');
-    expect(uninstalled).toEqual({ id: 'swarm-mini-tree', removed: true });
+    const uninstalled = await uninstallModPack('agent-radar');
+    expect(uninstalled).toEqual({ id: 'agent-radar', removed: true });
   });
 
   it('invokes v2 mod state, warnings inventory, and local sideload flat IPC commands', async () => {

@@ -1,18 +1,30 @@
 {
   "name": "sentry",
   "displayName": "Sentry",
-  "version": "1.0.0",
-  "description": "Query stack traces, error groups, and release regressions via Sentry MCP.",
-  "author": "Kite Code",
-  "homepage": "https://sentry.io",
-  "license": "Apache-2.0",
+  "version": "1.1.0",
   "category": "developer",
-  "keywords": ["sentry", "errors", "observability", "stacktrace", "mcp"],
+  "description": "Inspect production exceptions, stack traces, and releases via the official Sentry MCP server.",
+  "author": "Sentry",
+  "homepage": "https://docs.sentry.io/product/sentry-mcp/",
+  "repository": "https://github.com/getsentry/sentry-mcp",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "sentry",
+    "errors",
+    "monitoring",
+    "stacktrace",
+    "debugging",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Find the top unresolved Sentry issues from the last 24 hours and pinpoint their root causes."
+  ],
   "configSchema": [
     {
       "key": "SENTRY_AUTH_TOKEN",
       "label": "Sentry Auth Token",
-      "description": "User or organization auth token with issue and project read scopes.",
+      "description": "User or internal integration token from Sentry Settings -> Auth Tokens.",
       "placeholder": "sntrys_...",
       "secret": true,
       "required": true
@@ -20,7 +32,7 @@
     {
       "key": "SENTRY_ENDPOINT",
       "label": "Sentry MCP Endpoint",
-      "description": "Remote Streamable HTTP MCP endpoint for Sentry.",
+      "description": "Official Sentry Streamable HTTP MCP endpoint (supports optional /org/project scoping).",
       "placeholder": "https://mcp.sentry.dev/mcp",
       "secret": false,
       "required": false,

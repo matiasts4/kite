@@ -24,10 +24,11 @@ const VALID_MOD_SLOTS = new Set([
   'right-dock', 'bottom-drawer', 'sidebar', 'status-bar',
   'sidebar.top-bar', 'sidebar.mod-dock', 'sidebar.footer-slot',
   'thread-row.badge', 'workspace-row.badge', 'agent-row.badge',
-  'composer.toolbar', 'command-palette.commands',
+  'composer.toolbar', 'command-palette.commands', 'titlebar.pill',
 ]);
 const VALID_MOD_DATA_SLICES = new Set([
   'quotas', 'oddSpecs', 'tasks', 'skills', 'git', 'agents', 'asks', 'threads', 'ports', 'session',
+  'mcp', 'context',
 ]);
 const VALID_MOD_CONFIG_KINDS = new Set(['boolean', 'enum', 'number', 'string']);
 const ALLOWED_PREVIEW_VARIANTS = ['default', 'thread', 'code', 'right-dock', 'sidebar', 'status-bar', 'composer', 'context'];
@@ -44,7 +45,7 @@ function normalizeCoarseModRegion(slot) {
   ) {
     return 'sidebar';
   }
-  if (slot === 'status-bar' || slot === 'composer.toolbar' || slot === 'command-palette.commands') {
+  if (slot === 'status-bar' || slot === 'composer.toolbar' || slot === 'command-palette.commands' || slot === 'titlebar.pill') {
     return 'status-bar';
   }
   return 'right-dock';
@@ -57,6 +58,7 @@ function parseArgs(argv) {
   let outDir = path.join(REPO_ROOT, 'template-packs', 'dist');
   let baseUrl = '';
   let strictPreviews = false;
+  let syncRust = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -70,13 +72,15 @@ function parseArgs(argv) {
       previewsDir = null;
     } else if (arg === '--strict-previews') {
       strictPreviews = true;
+    } else if (arg === '--sync-rust') {
+      syncRust = true;
     } else if (arg === '--out-dir' && argv[i + 1]) {
       outDir = path.resolve(REPO_ROOT, argv[++i]);
     } else if (arg === '--base-url' && argv[i + 1]) {
       baseUrl = argv[++i].trim().replace(/\/+$/, '');
     }
   }
-  return { sourceDir, modsDir, previewsDir, outDir, baseUrl, strictPreviews };
+  return { sourceDir, modsDir, previewsDir, outDir, baseUrl, strictPreviews, syncRust };
 }
 
 function sha256Hex(buffer) {
@@ -536,7 +540,70 @@ export function buildTemplateCatalog(options = {}) {
     });
   }
 
+  if (options.syncRust) {
+    syncRustOfflineCatalogs({
+      repoRoot: REPO_ROOT,
+      templates,
+      mods,
+      cdnBaseUrl: baseUrl && baseUrl.startsWith('https://') ? baseUrl : 'https://templates.kitecode.dev/v1',
+    });
+  }
+
   return { catalogPath, modsCatalogPath, outDir, templates, mods, previews: packagedPreviews };
+}
+
+function absolutizeCdnUrl(raw, cdnBaseUrl) {
+  if (typeof raw !== 'string' || !raw.trim()) return raw;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `${cdnBaseUrl.replace(/\/+$/, '')}/${raw.replace(/^\/+/, '')}`;
+}
+
+function withAbsoluteCdnUrls(entries, cdnBaseUrl) {
+  return entries.map((entry) => {
+    const clone = { ...entry };
+    if (clone.downloadUrl) clone.downloadUrl = absolutizeCdnUrl(clone.downloadUrl, cdnBaseUrl);
+    if (clone.previewImageUrl) clone.previewImageUrl = absolutizeCdnUrl(clone.previewImageUrl, cdnBaseUrl);
+    if (clone.previewImages && typeof clone.previewImages === 'object') {
+      const nextImages = {};
+      for (const [variant, url] of Object.entries(clone.previewImages)) {
+        nextImages[variant] = absolutizeCdnUrl(url, cdnBaseUrl);
+      }
+      clone.previewImages = nextImages;
+    }
+    return clone;
+  });
+}
+
+function replaceRustRawJsonConst(filePath, constName, payloadObject) {
+  const source = fs.readFileSync(filePath, 'utf8');
+  const re = new RegExp(`(const\\s+${constName}\\s*:\\s*&str\\s*=\\s*r)(#+)"([\\s\\S]*?)"\\2(\\s*;)`);
+  const match = source.match(re);
+  if (!match) {
+    throw new Error(`Could not locate raw JSON constant '${constName}' in ${filePath}`);
+  }
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  const jsonText = JSON.stringify(payloadObject, null, 2).replace(/\r?\n/g, eol);
+  const hashes = match[2];
+  const updated = source.replace(re, () => `${match[1]}${hashes}"${jsonText}"${hashes}${match[4]}`);
+  fs.writeFileSync(filePath, updated, 'utf8');
+}
+
+export function syncRustOfflineCatalogs({
+  repoRoot = REPO_ROOT,
+  templates,
+  mods,
+  cdnBaseUrl = 'https://templates.kitecode.dev/v1',
+}) {
+  const rustCatalogPath = path.join(repoRoot, 'src-tauri', 'crates', 'kite-templates', 'src', 'catalog.rs');
+  const rustModsCatalogPath = path.join(repoRoot, 'src-tauri', 'crates', 'kite-templates', 'src', 'mod_catalog.rs');
+  replaceRustRawJsonConst(rustCatalogPath, 'BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON', {
+    schemaVersion: 1,
+    templates: withAbsoluteCdnUrls(templates, cdnBaseUrl),
+  });
+  replaceRustRawJsonConst(rustModsCatalogPath, 'BUNDLED_OFFLINE_MOD_CATALOG_JSON', {
+    schemaVersion: 1,
+    mods: withAbsoluteCdnUrls(mods, cdnBaseUrl),
+  });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {

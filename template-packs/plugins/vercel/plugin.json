@@ -1,26 +1,37 @@
 {
   "name": "vercel",
   "displayName": "Vercel",
-  "version": "1.0.0",
-  "description": "Inspect deployments, build logs, domains, and project environment settings via Vercel MCP.",
-  "author": "Kite Code",
-  "homepage": "https://vercel.com",
-  "license": "Apache-2.0",
+  "version": "1.1.0",
   "category": "developer",
-  "keywords": ["vercel", "deployments", "hosting", "logs", "mcp"],
+  "description": "Inspect deployments, build logs, domains, and environment variables via the official Vercel MCP server.",
+  "author": "Vercel",
+  "homepage": "https://vercel.com/docs/mcp/vercel-mcp",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "vercel",
+    "deployments",
+    "hosting",
+    "nextjs",
+    "logs",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Check the latest failed Vercel deployment and summarize the build error."
+  ],
   "configSchema": [
     {
       "key": "VERCEL_API_KEY",
       "label": "Vercel Access Token",
-      "description": "API token generated in Vercel Account Settings -> Tokens.",
-      "placeholder": "Paste your Vercel token",
+      "description": "Access token from Vercel Account Settings -> Tokens.",
+      "placeholder": "Paste your Vercel access token",
       "secret": true,
       "required": true
     },
     {
       "key": "VERCEL_ENDPOINT",
       "label": "Vercel MCP Endpoint",
-      "description": "Remote Streamable HTTP MCP endpoint for Vercel.",
+      "description": "Official Vercel Streamable HTTP MCP endpoint.",
       "placeholder": "https://mcp.vercel.com",
       "secret": false,
       "required": false,

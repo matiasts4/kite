@@ -7,7 +7,7 @@ import type { PluginRecordDto } from '../../lib/ipc/pluginRuntime';
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n/core';
 import * as installedPluginsHook from './plugins/useInstalledPlugins';
 import * as pluginConnectionsHook from './plugins/usePluginConnections';
-import * as pluginRuntime from '../../lib/ipc/pluginRuntime';
+import { openMarketplace, OPEN_MARKETPLACE_EVENT } from '../../lib/marketplaceNav';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
@@ -78,23 +78,11 @@ describe('PluginsView Component', () => {
       installFolder: vi.fn(),
       installGit: vi.fn(),
       installArchive: vi.fn(),
+      installCustomMcp: vi.fn(),
       uninstall: vi.fn().mockResolvedValue(undefined),
       updateSettings: updateSettingsMock,
       runSidecar: vi.fn(),
       getLogs: vi.fn().mockResolvedValue([]),
-    });
-
-    vi.spyOn(pluginRuntime, 'pluginCatalogFetch').mockResolvedValue({
-      sources: [
-        {
-          id: 'official',
-          name: 'Kite Official',
-          url: 'template-packs/dist/plugins-catalog.json',
-          enabled: true,
-        },
-      ],
-      entries: [],
-      errors: [],
     });
   });
 
@@ -107,8 +95,9 @@ describe('PluginsView Component', () => {
   it('renders Kite Core (Built-in) and 0 third-party installed plugins on fresh install with no stub connectors', async () => {
     render(<PluginsView />);
 
-    expect(screen.getByRole('tab', { name: 'Installed (0)' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: 'Catalog' })).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByTestId('plugins-explore-marketplace-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('plugins-add-custom-mcp-btn')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /Catalog/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: /Connectors/i })).not.toBeInTheDocument();
 
     const coreSection = screen.getByTestId('kite-core-modules-section');
@@ -155,23 +144,23 @@ describe('PluginsView Component', () => {
     });
   });
 
-  it('switches to Catalog tab from top tab bar and from empty state Browse Catalog button', async () => {
+  it('deep-links to unified Marketplace Plugins & MCPs pillar and opens Add Custom MCP modal', async () => {
     const user = userEvent.setup();
+    const onOpenMarketplace = vi.fn();
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
+
     render(<PluginsView />);
 
-    // Click "Browse Catalog" inside empty state
-    await user.click(screen.getByRole('button', { name: 'Browse Catalog' }));
+    await user.click(screen.getByTestId('plugins-explore-marketplace-btn'));
+    expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
+    const detail = (onOpenMarketplace.mock.calls[0][0] as CustomEvent).detail;
+    expect(detail).toEqual({ pillar: 'plugins', subTab: 'gallery' });
+    expect(typeof openMarketplace).toBe('function');
 
-    expect(screen.getByRole('tab', { name: 'Catalog' })).toHaveAttribute('aria-selected', 'true');
-    expect(await screen.findByLabelText('Search catalog')).toBeInTheDocument();
+    await user.click(screen.getByTestId('plugins-add-custom-mcp-btn'));
+    expect(await screen.findByTestId('add-custom-mcp-modal')).toBeInTheDocument();
 
-    // Switch back to Installed tab
-    await user.click(screen.getByRole('tab', { name: 'Installed (0)' }));
-    expect(screen.getByTestId('installed-plugins-section')).toBeInTheDocument();
-
-    // Switch to Catalog via top tab
-    await user.click(screen.getByRole('tab', { name: 'Catalog' }));
-    expect(await screen.findByLabelText('Search catalog')).toBeInTheDocument();
+    window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
   });
 });
 

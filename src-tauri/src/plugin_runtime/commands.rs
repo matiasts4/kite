@@ -3,7 +3,7 @@
 use crate::persist::{body, workspace_path};
 use crate::plugin_runtime::catalog::{PluginCatalogFetchResult, PluginCatalogSource};
 use crate::plugin_runtime::mcp_apps::{McpAppEntrypointDto, McpAppResourcePayload};
-use crate::plugin_runtime::registry::load_runtime_settings;
+use crate::plugin_runtime::registry::{load_runtime_settings, CustomMcpInstallSpec};
 use crate::plugin_runtime::scheduler::ScheduledSidecarStatusDto;
 use crate::plugin_runtime::types::{
     KiteCoreModuleDto, PluginConfigFieldStatusDto, PluginConfigSaveResultDto,
@@ -195,6 +195,24 @@ pub async fn plugin_runtime_install_archive(
     })
     .await
     .map_err(|e| format!("plugin_runtime_install_archive task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn plugin_runtime_install_custom_mcp(
+    request: Option<Value>,
+) -> Result<PluginRecordDto, String> {
+    let req = body(&request)
+        .cloned()
+        .ok_or_else(|| "Missing custom MCP install payload.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ws = resolve_workspace_from_req(Some(&req));
+        let spec_val = req.get("spec").cloned().unwrap_or(req);
+        let spec: CustomMcpInstallSpec = serde_json::from_value(spec_val)
+            .map_err(|e| format!("Invalid custom MCP payload: {e}"))?;
+        crate::plugin_runtime::install_custom_mcp_and_sync(&spec, ws.as_deref())
+    })
+    .await
+    .map_err(|e| format!("plugin_runtime_install_custom_mcp task failed: {e}"))?
 }
 
 #[tauri::command]

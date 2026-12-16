@@ -1,30 +1,33 @@
 {
   "name": "resend",
   "displayName": "Resend",
-  "version": "1.0.0",
-  "description": "Send transactional emails and inspect delivery logs via Resend MCP.",
-  "author": "Kite Code",
-  "homepage": "https://resend.com",
-  "license": "Apache-2.0",
+  "version": "1.1.0",
   "category": "productivity",
-  "keywords": ["resend", "email", "transactional", "delivery", "mcp"],
+  "description": "Send transactional emails, manage domains, and inspect delivery logs via the official Resend MCP server.",
+  "author": "Resend",
+  "homepage": "https://resend.com/docs/knowledge-base/mcp-server",
+  "repository": "https://github.com/resend/resend-mcp",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "resend",
+    "email",
+    "transactional",
+    "notifications",
+    "stdio",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Send a test email preview to my inbox using Resend."
+  ],
   "configSchema": [
     {
       "key": "RESEND_API_KEY",
       "label": "Resend API Key",
-      "description": "API key generated in the Resend dashboard.",
+      "description": "API key from resend.com/api-keys.",
       "placeholder": "re_...",
       "secret": true,
       "required": true
-    },
-    {
-      "key": "RESEND_ENDPOINT",
-      "label": "Resend MCP Endpoint",
-      "description": "Remote Streamable HTTP MCP endpoint for Resend.",
-      "placeholder": "https://mcp.resend.com/mcp",
-      "secret": false,
-      "required": false,
-      "defaultValue": "https://mcp.resend.com/mcp"
     }
   ]
 }

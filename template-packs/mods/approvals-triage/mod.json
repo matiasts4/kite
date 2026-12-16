@@ -12,7 +12,7 @@
   "iconName": "radar",
   "allowedRegions": ["sidebar.top-bar", "status-bar", "right-dock", "bottom-drawer"],
   "defaultRegion": "sidebar.top-bar",
-  "allowedSlots": ["sidebar.top-bar", "status-bar", "right-dock", "bottom-drawer"],
+  "allowedSlots": ["sidebar.top-bar", "status-bar", "right-dock", "bottom-drawer", "titlebar.pill"],
   "defaultSlots": ["sidebar.top-bar", "status-bar"],
   "dataSources": ["agents", "threads"],
   "dataSlices": ["asks", "agents", "threads"],

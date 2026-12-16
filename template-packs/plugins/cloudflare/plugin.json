@@ -1,13 +1,26 @@
 {
   "name": "cloudflare",
   "displayName": "Cloudflare",
-  "version": "1.0.0",
-  "description": "Manage Workers, KV, D1, R2, and DNS zones via the Cloudflare MCP connector.",
-  "author": "Kite Code",
-  "homepage": "https://cloudflare.com",
-  "license": "Apache-2.0",
+  "version": "1.1.0",
   "category": "developer",
-  "keywords": ["cloudflare", "workers", "dns", "edge", "mcp"],
+  "description": "Manage Workers, KV, D1, R2 buckets, and DNS zones via the official Cloudflare MCP server.",
+  "author": "Cloudflare",
+  "homepage": "https://developers.cloudflare.com/agents/model-context-protocol/",
+  "repository": "https://github.com/cloudflare/mcp-server-cloudflare",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "cloudflare",
+    "workers",
+    "r2",
+    "d1",
+    "dns",
+    "edge",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Inspect deployed Cloudflare Workers and check recent error logs."
+  ],
   "configSchema": [
     {
       "key": "CLOUDFLARE_API_KEY",
@@ -20,11 +33,11 @@
     {
       "key": "CLOUDFLARE_ENDPOINT",
       "label": "Cloudflare MCP Endpoint",
-      "description": "Remote Streamable HTTP MCP endpoint for Cloudflare.",
-      "placeholder": "https://bindings.mcp.cloudflare.com/mcp",
+      "description": "Official Cloudflare Streamable HTTP MCP endpoint.",
+      "placeholder": "https://mcp.cloudflare.com/mcp",
       "secret": false,
       "required": false,
-      "defaultValue": "https://bindings.mcp.cloudflare.com/mcp"
+      "defaultValue": "https://mcp.cloudflare.com/mcp"
     }
   ]
 }

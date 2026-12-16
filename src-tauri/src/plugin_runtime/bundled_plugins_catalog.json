@@ -1,0 +1,826 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "blender",
+      "name": "blender",
+      "displayName": "Blender",
+      "description": "Inspect 3D scenes, edit meshes, apply materials, and render previews in a local Blender session via blender-mcp.",
+      "version": "1.1.0",
+      "category": "creative",
+      "author": "Blender MCP",
+      "homepage": "https://github.com/ahujasid/blender-mcp",
+      "repository": "https://github.com/ahujasid/blender-mcp",
+      "keywords": [
+        "blender",
+        "3d",
+        "modeling",
+        "rendering",
+        "stdio",
+        "uvx",
+        "mcp"
+      ],
+      "transport": "stdio",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": false,
+      "sha256": "97b7b0424eb34284467dbd55fad5ee3ff4e16b4afea1209f1d4bdd7bcd3a2c23",
+      "downloadSizeBytes": 2718,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAAAAAAgIAAqlUAv0AAv4AAzGYAzGYA0XQA1WoA1YAA2GIA220A220A3XcA32AA33AA34AA4WkA4XEA4XgA4mwA43EA43EA5GsA5HIA5HYA5HkA5mYA5m8A5nMA5nMA5nMA5oAA53AA53cA6HEA6HQA6HQA6HQA6HQA6HcA6HwA6XIA6XQA6XUA6XUA6XYA6XYA6XcA6XcA6XcA6XoA6XwA6moA6moA6nEA6nMA6nMA6nUA6nUA6nYA6nYA6nYA6nYA6nYA6ncA6ncA6ncA6ncA6ngA6ngA6ngA63IA63MA63UA63YA63YA63YA63YA63YA63YA63YA63YA63YA63cA63cA63cA63gA63gA63kA63oA7HAA7HQA7HUA7HYA7HYA7HcA7HcA7HcA7HgA7HgA7HgA7HgA7HkA7HkA7W0A7XQA7XUA7XYA7XYA7XYA7XYA7XcA7XcA7XgA7XgA7XgA7XgA7XgA7XgA7XkA7XkA7XkA7XkA7XkA7m8A7nQA7nQA7nUA7nYA7nYA7ncA7ncA7ncA7ncA7ncA7ncA7ngA7ngA7ngA7ngA7ngA7ngA7ngA7ngA7ngA7nkA7nkA7nkA7noA7noA73AA73MA73QA73YA73YA73YA73cA73cA73gA73gA73gA73gA73gA73gA73gA73gA73gA73gA73gA73kA73kA73oA73oA8HQA8HUA8HUA8HcA8HgA8HgA8HgA8HgA8HkA8HkA8HkA8HkA8HkA8HkA8HkA8HkA8HoA8HoA8HoA8XEA8XUA8XgA8XgA8XkA8XkA8XkA8XkA8XkA8XkA8XoA8XoA8XoA8XoA8XoA8XoA8XoA8XoA8XoA8XoA8XoA8XsA8ngA8nkA8noA8noA8noA8noA8noA8nsA8nsA8nsA8nsA83kA83kA83kA83oA83oA83oA83oA83oA83sA9HoA9HsA9HwA9XsA9XwA9nYA9nsA9nwA930A/wAA/1UA/20A/3MA/3QA/4AA/4AA/4AA/4AA//8AAP8A26v9UAAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAAVtSURBVHic7ZhvSFtXFMDvZA0MXdIaY2IrrNVYv6yM+SdMNzaRzWYuKcGpRXSka6BMK4LB+Ce6IYPoJFkyszirJdo3lK1ixaGUxxBxo2rJ4ofiKKhx6jBNOrVrovtiO917976XvJcYkxE/bOD98M65911/79xzzz33xBf2wdG0F4+Icww6BoVv6hjDUYDmUisTML4sapC+6n3gzTDomqMFJT4CgOtQGoeLowTxBVl2ADwq1fSMJiqQTF+QNEZIq1g/HtpRkTibsEOlIKTjSv9sTjQgAKT47cuE8BTV4L98Gg0ISPWmGwuENEsaF89HAwIarH65jZC2qk5cGg0IKMG+xEZI92XtXGY0IADOnxWSmwfaJNx7H4cFzX33hBQbAubgjpt48ICHh7q2JwZ9UEQFgJbEwj1SnmQPi+HT46G6DoVp+s1DQeryEm6Q0Qc1VcviD2yj2KDPCyPjAK5ZbMCUoUHbYkdkIHJ537J2jw3SN8XteOmPgs2tHo/vFS9d+BYHgF3Or/MLaFTR7frsZgiQEcxtpHCg+mx/OwcTCGgLTfxn3fdeei9miAPKuN5a+KWGrA/9wRm4/axYi41fQEpWORivNpIamd30+aZBO9mxrzdcuRUCxGyzeWbKHNegkfEFYrtc5a3k+txd7aEs8jd1ibMBabcHNIF5SIZjSpLkGDhXHAaEaavcSOvQG4NfS+uMKlIOWqkgDwXC5QpKs85QHF1yweqi8LUv0c1k0JtIl3NrrWpjaJA+MZbmyDepuBsvXR5wPY1/XDbrhKvRDNdAF3pzQ1uEVzT7AjP7DsquS3y4FGADol5LNSRreaSbvtaGBA3nK32BKB5EMTe8MkifHvelMeiXW3Vvk2nltwTIDQbpkn3LIlpTDxosNzNOobwDirwklJ88B1qEl7YzztuJZeTaTDNrUgI0SYbDzoT1IBAu+cTN6L4+Ac+AsmWJNetBBRRDInIu9/RUXhAIFyhY/QtCKAR8D2t45UwSKfbiYG91LdAiXfqMHWnik3bmi1N7PBbpXAIU8U+hcM4HgPDraso9HU4M/eX8PFxa85SABTqznEaKdap7nw2aTf2Imj0yVTxTQN5i4PdsNLJZyPJ2Wj3kZ49RBjNBdWV3bEgTdfZrwKXTUF/sRGnwbhOTI7H3kWJcgUBxcQzQkraN4mRVDhB7O40yFvfHdQjqw0f9u6mKRS8fbKF+itIPWtxWo2V5a3NhFbS8i15Y0QEA0tUbCw1eIii9Gca/+WisFNVw3peBD7Q1a6W+Zt1Ig37sG6f2aYeqic4CjpW/spGaOHqfSq/Yq8hG/nQxDbKITegA8Hof0Ul4JA0FgHmEvnYywfhkzHw2fQnprl5DSuVftEWWijzEERsmfXVi0RtFSKkv9JWhMkaiVOdeo/b44hQN+l6MOJI8m7/elM1Rd5xj6GpdcJVtKblJcSQuOQ3KQBWD1sHKzJMG6rS4h5q0bQEc7GI3fbQb+zU0yPynfAxIWhfYBZQGy6KOiUPdahExa2N8okxNR3qKnZGzdbISl3M+sM78Q0t5CXhqRd/o87tgFIKawscFQ7W+We3tUj/IQO5uUNNYrCpadxfJXzFgRPXIWWvda7P6J42sUWfnsAuyGmP4ZmwMiH4i5M5XzCmmNfriPLT0Uy6xvOwOmlCz6/PH4TVk2rJ/dcGN17vq92uYYlSK360JVTKJTQ8Z+xOuqpVi75R2eQ54wbv+XP4zox+2PFYC4krusQWMyhWbzmJW/EZQZxsB/m7L8y9sgMwi5EPSeOLhjDJgVkQFuxToLwhVH8SQiewUMKbbpTlBv5IirPw1BAysj7pAUmpR4Ln7VyDYkg/5Afm//QfCMei/BfoHyS6/pMmf9HcAAAAASUVORK5CYII=",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/blender.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/blender-1.1.0.zip"
+    },
+    {
+      "id": "chrome-devtools",
+      "name": "chrome-devtools",
+      "displayName": "Chrome DevTools",
+      "description": "Inspect live DOM, network requests, performance traces, and Core Web Vitals directly through Chrome DevTools MCP.",
+      "version": "1.0.0",
+      "category": "developer",
+      "author": "Chrome DevTools",
+      "homepage": "https://developer.chrome.com/docs/devtools",
+      "repository": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "keywords": [
+        "chrome",
+        "devtools",
+        "performance",
+        "lcp",
+        "network",
+        "debugging",
+        "stdio",
+        "mcp"
+      ],
+      "transport": "stdio",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": false,
+      "sha256": "02c75cbaeb988ff0b132723e8b8ff1d7aff127bcc32db89c68b69b20e3380935",
+      "downloadSizeBytes": 1140,
+      "logoDataUri": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiIgZmlsbD0ibm9uZSI+CiAgPGNpcmNsZSBjeD0iMTYiIGN5PSIxNiIgcj0iMTMiIGZpbGw9IiMxQTczRTgiLz4KICA8Y2lyY2xlIGN4PSIxNiIgY3k9IjE2IiByPSI2IiBmaWxsPSIjRkZGRkZGIi8+CiAgPGNpcmNsZSBjeD0iMTYiIGN5PSIxNiIgcj0iMy40IiBmaWxsPSIjMUE3M0U4Ii8+CiAgPHBhdGggZD0iTTE2IDEwaDExLjVNMTAuOCAxOWwtNS44LTEwTTIxLjIgMTlsLTUuNyAxMCIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/chrome-devtools.svg",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/chrome-devtools-1.0.0.zip"
+    },
+    {
+      "id": "cloudflare",
+      "name": "cloudflare",
+      "displayName": "Cloudflare",
+      "description": "Manage Workers, KV, D1, R2 buckets, and DNS zones via the official Cloudflare MCP server.",
+      "version": "1.1.0",
+      "category": "developer",
+      "author": "Cloudflare",
+      "homepage": "https://developers.cloudflare.com/agents/model-context-protocol/",
+      "repository": "https://github.com/cloudflare/mcp-server-cloudflare",
+      "keywords": [
+        "cloudflare",
+        "workers",
+        "r2",
+        "d1",
+        "dns",
+        "edge",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "CLOUDFLARE_API_KEY",
+          "label": "Cloudflare API Token",
+          "description": "Scoped API token from Cloudflare Dashboard -> My Profile -> API Tokens.",
+          "placeholder": "Paste your Cloudflare API token",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "CLOUDFLARE_ENDPOINT",
+          "label": "Cloudflare MCP Endpoint",
+          "description": "Official Cloudflare Streamable HTTP MCP endpoint.",
+          "placeholder": "https://mcp.cloudflare.com/mcp",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.cloudflare.com/mcp"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "6a86fadc651a8f0a15f176b5cd9a1554c25512ea14b23ec2ca744a5001e51481",
+      "downloadSizeBytes": 2537,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAAqlUAv4AAzGYz1VUA1VUr1YAA1YAr2HYU3Xci34AA43Ec5oAA5oAz53kY6HQX63YU63Yn64Uf7Hwf7XYb7Xsa7YAb7YAk7ncR7nci7n0c7oUc73sh730f74Ab74Ac74Ag8H0e8IEe8IMf8YAc8YAc8YAg8nwa8n0e8n0f8n4e8oAa8oAb8oAd8oAg8oAg8oMh8oYb83kY83ke834g84AX84Ad84Ae84Ag84Ag84Ag84Ah84Eg84Eg84Ih84YY9H0b9H4e9H4h9IAc9IAe9IAf9IAg9IAg9IAh9IEe9IEf9IEf9IEf9IEf9IEg9IEg9IIg9IIg9IUW9IUh9XYd9X0f9X4e9YAd9YAe9YAf9YAg9YAg9YAg9YAh9YEf9YEf9YEg9YEg9YEg9YEg9YEh9YIe9YIg9YIg9YMd9YMg9YQd9YUf9nsc9n4g9oAb9oAf9oAf9oAf9oAg9oAh9oEe9oEf9oEf9oEg9oEg9oEg9oEg9oEh9oEh9oIb9oIf9oIg9oIg9oIg9oIg9oIg9oIg9oIh9oMg9oMh9oQe9oQj94Aa94Ag94Ee94Ef94Ef94Ef94Eg94Eh94Eh94Ig94Ig94Ig94Ih94Ih94Ih94Mg94Mg94Mg94Mh94Qh+IAf+IEe+IEf+IEh+IIe+IIg+IIh+IIh+IMf+IMg+IMh+IMh+IMh+IMh+IMh+IQh+IQh+YEf+YIe+YIh+YMg+YMg+YMg+YMg+YMh+YMh+YMh+YMh+YMh+YMh+YMh+YQg+YQg+YQg+YQg+YQh+YQh+YQi+oMg+oMh+oMh+oQg+oQg+oQg+oQh+oQh+oQi+oUh+oUi+4Mg+4Mg+4Mg+4Mh+4Qg+4Qg+4Qg+4Qh+4Qh+4Qh+4Ug+4Uh/IMh/IQg/IQh/IQi/IQi/IUh/IUh/IUi/IYh/YUh/YYh/oUh/oUi/oYh/oYi/wAA/1UA/2YA/4AA/4AA/4AA/4AV/4Aa/4Ad/4Ag/4Aj/4Ar/4Qc/4Yh/4Yi/4ce/4ch/4ci/4gR/4gi//8AAP8Adoal6QAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAALjSURBVHicY/zPQB3AQiVzRg0aNWjUoFGDRg0aJAZt2nfWUjueUoO2X7Qz1//LzHpvkYcFBQYdEjJ6UPyNi4HhG5e97PM/q4vIM+gCF2fvDQYGoDlAfPAgX5LtZV1yDJrlm/EKmf9pAsOKfU6kG7Q9wB9DLGLFlBxSDVpngWkO0KR5S6NJNMi4Gqtw0opZaSQZNEX+BnaJ6T4kuWh5qBsXdpmDDZt9iTBolqQ295/1Jha77uMwh4GhT5kIF12Im9PGwKDhO/0ZDo8BwcpdfZjpEs2gy4KOIOpGhMYnnOYwcP0wIOSi5aG2UBZu9wBzC8MjhofvlnfhMejtWjz64SD8WgKDrETx40f3Y3AZ9GY3MQYln2NYYRfMwGdpfv05PMOgGuS2kwhz7N95Mnw9DMx5O3cy9F7fnYfNoF1ir7DoRAO5hzUZTr2AsDMzfHtKMAx6vP84YWO+rXgWwcDwAmoh16K/Hmgumuj9XkoUT5xDAd/6x6ZAKkwtBZpel5pDMjHMoBORd8AFIQTksDDwwdj8DAysQOo7J4jD8+U9yByG6IdbnzP8/sjwYBFDzSJw8oQadP1f7CcGuDlifBJM/0CaGS6d/fmRheeDGMMvLqOHDAznvPOhSuSn79B86a4G9MKnmywIF600KkZyvu8neKa0w+nHzEwQaXR9J0N5J9yglUEoGg4qRN+zfSL3+56YFjPzTZM7t+/xMVg8/2kqovwZUc5uvr1T2OrB22cg14EKTbBB9+agWPbpQRwLOIj4P/J/1GaQ84aEDgMPg8ixVRPASvZ90FSx+PNV+SQoKz38C3NRlB9qkfFpCi4PaYSByCu8P7uRBJ9vy4cYVBONs+hBBzfUa1oYthuXY+ZpkEGnrIk1h4HhJ6hei0VLb6ZQg74r2BNtEEs4w3YFQxShlw4foQYJrTxIrDl8PTMZGErQSsP7aVCDNjI0EO0iIPD0xOpUUozAB0YNGjVo1KBRg0YNorlBAAyU3Jhy1AbUAAAAAElFTkSuQmCC",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/cloudflare.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/cloudflare-1.1.0.zip"
+    },
+    {
+      "id": "context7",
+      "name": "context7",
+      "displayName": "Context7 Docs",
+      "description": "Fetch up-to-date, version-specific documentation and code examples for any library or framework via Context7 MCP.",
+      "version": "1.0.0",
+      "category": "developer",
+      "author": "Upstash",
+      "homepage": "https://context7.com",
+      "repository": "https://github.com/upstash/context7",
+      "keywords": [
+        "docs",
+        "documentation",
+        "context7",
+        "libraries",
+        "sdk",
+        "stdio",
+        "mcp"
+      ],
+      "transport": "stdio",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": false,
+      "sha256": "bb18a70cc478fd0ce80e667f16218c4c9653afbc11c84ec13173f553ef0b18dd",
+      "downloadSizeBytes": 1051,
+      "logoDataUri": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjI4IiBoZWlnaHQ9IjI4IiByeD0iNyIgZmlsbD0iIzEwQjk4MSIvPgogIDxwYXRoIGQ9Ik0xMCAxMS41aDEybC01LjIgMTAuNWgtMy4xbDQuNC04LjFIMTB2LTIuNFoiIGZpbGw9IiMwNjI4MUUiLz4KPC9zdmc+Cg==",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/context7.svg",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/context7-1.0.0.zip"
+    },
+    {
+      "id": "figma",
+      "name": "figma",
+      "displayName": "Figma",
+      "description": "Read Figma frames, design tokens, variables, and component specs directly via the official Figma MCP server.",
+      "version": "1.0.0",
+      "category": "design",
+      "author": "Figma",
+      "homepage": "https://www.figma.com",
+      "keywords": [
+        "figma",
+        "design",
+        "ui",
+        "tokens",
+        "components",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "FIGMA_API_KEY",
+          "label": "Figma Access Token",
+          "description": "Personal access token from Figma Settings -> Security -> Personal access tokens.",
+          "placeholder": "figd_...",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "FIGMA_ENDPOINT",
+          "label": "Figma MCP Endpoint",
+          "description": "Remote Figma MCP URL (or http://127.0.0.1:3845/mcp for Figma Desktop local server).",
+          "placeholder": "https://mcp.figma.com/mcp",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.figma.com/mcp"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "b30a814631f51badd6cadbb64460f7e7d4bb2f3d5d93a071edb99ca700b7e874",
+      "downloadSizeBytes": 1298,
+      "logoDataUri": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjI4IiBoZWlnaHQ9IjI4IiByeD0iNyIgZmlsbD0iIzFFMUUxRSIvPgogIDxwYXRoIGQ9Ik0xMi41IDdoMy41djZoLTMuNWEzIDMgMCAxIDEgMC02WiIgZmlsbD0iI0YyNEUxRSIvPgogIDxwYXRoIGQ9Ik0xNiA3aDMuNWEzIDMgMCAxIDEgMCA2SDE2VjdaIiBmaWxsPSIjRkY3MjYyIi8+CiAgPHBhdGggZD0iTTE2IDEzaDMuNWEzIDMgMCAxIDEgMCA2SDE2di02WiIgZmlsbD0iIzFBQkNGRSIvPgogIDxwYXRoIGQ9Ik0xMi41IDEzSDE2djZoLTMuNWEzIDMgMCAxIDEgMC02WiIgZmlsbD0iI0EyNTlGRiIvPgogIDxwYXRoIGQ9Ik0xMi41IDE5SDE2djNhMyAzIDAgMSAxLTMuNS0zWiIgZmlsbD0iIzBBQ0Y4MyIvPgo8L3N2Zz4K",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/figma.svg",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/figma-1.0.0.zip"
+    },
+    {
+      "id": "github",
+      "name": "github",
+      "displayName": "GitHub",
+      "description": "Manage repositories, pull requests, issues, code search, and reviews via the official GitHub MCP server.",
+      "version": "1.1.0",
+      "category": "developer",
+      "author": "Kite Code",
+      "homepage": "https://github.com/github/github-mcp-server",
+      "repository": "https://github.com/github/github-mcp-server",
+      "keywords": [
+        "github",
+        "git",
+        "pull-requests",
+        "issues",
+        "code-review",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "GITHUB_TOKEN",
+          "label": "GitHub Personal Access Token",
+          "description": "Fine-grained or classic PAT with repository, pull request, and issues scopes.",
+          "placeholder": "ghp_... or github_pat_...",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "GITHUB_ENDPOINT",
+          "label": "GitHub MCP Endpoint",
+          "description": "Official GitHub remote Streamable HTTP MCP endpoint.",
+          "placeholder": "https://api.githubcopilot.com/mcp/",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://api.githubcopilot.com/mcp/"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "f99439d61d10e1d77490817a3cfeac357be95eef98c326fc3107dbea5ffc273f",
+      "downloadSizeBytes": 1815,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAA39/f6+vr7u7u+vr6+/v7+/v7/Pz8/Pz8/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AP8AIV6cugAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAAHYSURBVHic5Zc9c4MwDIbdO6ZsdO6W2f//hzCzdS4baxocYvTxypYpd+FSbWDz8EqWZfnjFo6x7iDO/wVF9jTsBEXwwmZZIEWpsTDIwKxjEIVAJUwaH2cX6KuvgMI1alEKFEOVA0VJUF2OIUqAopOzTOUkDqqFuUBiIK9fiERBDX5pEk7IyYkkJALKARpCKVrG6AaSOx2jxKJvkjIoyrkLaupz4i3j07cCZ1KpHg32g5b7BDVlEJJ0dKndLShLAopAjZB2uVqKGk1zVhDzrC6Ir9rDA63IwUHr//KTdpRhUiCXZyHMxLcUpAT6QxbZit4MRCrr6P1QVuMEIu9A8mOTVV0q2m0nDfYPcc1RjdI0CKL5PrWLwWVkb9x1jFy+2cdRm5lHNqsuznBD0Mx+USWhCwF0zWilIYYrCkNq1u5NQqyhFEYc2X1+nVGaFQub8glK50u/RGc7aQTrfrwCjtHWcBLXNBdLewatnwtS1XTHRjVBQZUfdGjaGvF6YpJekChaSZfZxUhGekrq2oP06WME8TsWoy0H2g3eIJ0k+1KTcyBNKu84GcdODm47pEGOBrmzUYkFrZ+H5Lgc2/eZEsYobGUUXgKj+NsoayXNUwR9UEqHkzYRpwL9At7ieHNVMIH0AAAAAElFTkSuQmCC",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/github.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/github-1.1.0.zip"
+    },
+    {
+      "id": "google-stitch",
+      "name": "google-stitch",
+      "displayName": "Google Stitch",
+      "description": "Generate UI screens and design variants via Google Stitch MCP, sync workspace DESIGN.md tokens, and render sandboxed live previews in RightDock Show.",
+      "version": "1.0.0",
+      "category": "design",
+      "author": "Kite Code",
+      "homepage": "https://stitch.withgoogle.com",
+      "keywords": [
+        "stitch",
+        "google",
+        "ui",
+        "design",
+        "prototype",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "STITCH_API_KEY",
+          "label": "Google Stitch API Key",
+          "description": "API key generated at stitch.withgoogle.com (Profile -> API Keys).",
+          "placeholder": "Paste your Stitch API key",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "STITCH_ENDPOINT",
+          "label": "Stitch MCP Endpoint",
+          "description": "Remote Streamable HTTP MCP endpoint for Google Stitch.",
+          "placeholder": "https://stitch.googleapis.com/mcp",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://stitch.googleapis.com/mcp"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp",
+        "skills"
+      ],
+      "requiresConfig": true,
+      "sha256": "700274311297f2eef1f6c908fe569d5355c0a570d90997150d95bcff33c87ff9",
+      "downloadSizeBytes": 10337,
+      "logoDataUri": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiIgdmlld0JveD0iMCAwIDMyIDMyIiBmaWxsPSJub25lIj4KICA8cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iMjgiIGhlaWdodD0iMjgiIHJ4PSI4IiBmaWxsPSIjMUE3M0U4IiBmaWxsLW9wYWNpdHk9IjAuMTQiIHN0cm9rZT0iIzQyODVGNCIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8cGF0aCBkPSJNMTAuNSAxMS41TDE2IDhMMjEuNSAxMS41VjE2LjVMMTYgMjBMMTAuNSAxNi41VjExLjVaIiBzdHJva2U9IiM0Mjg1RjQiIHN0cm9rZS13aWR0aD0iMS43NSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xMC41IDE2LjVMMTYgMjBMMjEuNSAxNi41IiBzdHJva2U9IiMzNEE4NTMiIHN0cm9rZS13aWR0aD0iMS43NSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTEyLjUgMjIuNUwxNiAyNC41TDE5LjUgMjIuNSIgc3Ryb2tlPSIjRkJCQzA0IiBzdHJva2Utd2lkdGg9IjEuNzUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjE2IiBjeT0iMTQiIHI9IjIiIGZpbGw9IiM0Mjg1RjQiLz4KPC9zdmc+Cg==",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/google-stitch.svg",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/google-stitch-1.0.0.zip"
+    },
+    {
+      "id": "linear",
+      "name": "linear",
+      "displayName": "Linear",
+      "description": "Search issues, update sprint cycles, inspect projects, and triage bugs via the official Linear MCP server.",
+      "version": "1.1.0",
+      "category": "productivity",
+      "author": "Linear",
+      "homepage": "https://linear.app/docs/mcp",
+      "keywords": [
+        "linear",
+        "issues",
+        "sprints",
+        "roadmap",
+        "productivity",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "LINEAR_API_KEY",
+          "label": "Linear API Key",
+          "description": "Personal API key from Linear Settings -> Security & access -> Personal API keys.",
+          "placeholder": "lin_api_...",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "LINEAR_ENDPOINT",
+          "label": "Linear MCP Endpoint",
+          "description": "Official Linear remote Streamable HTTP MCP endpoint.",
+          "placeholder": "https://mcp.linear.app/mcp",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.linear.app/mcp"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "fd8dd25ff6cb27ab2afd735a13b7310d6558ecf271edad4b201818b81dde5fb2",
+      "downloadSizeBytes": 3483,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAAAAD/AFWqAP//OVWqQED/QID/SW22TWbMTnbYUGDPVVWqVVWqVVXGVVXVVVX/VWHCVWHOVWHbVWPVVWjQVWjZVWrVVW3OVXHGVXHjVYDVVmbMWGLOWGLYWGfSWGrKWGrTWGzOWWTIWWTTWWbMWWbZWWjQWW/IWW/TWlrSWmLSWmfIWmfOWmfPWmfWWmnaW1vIW2TIW2TbW2fRW2jUW2nMW2nSW2nSW2nTW2vRW2zSW23IW23RW23VXGPNXGPVXGTRXGfQXGfUXGnVXGrNXGrPXGrSXGrWXG3TXG3UXV3FXV3RXWTNXWfRXWjQXWjRXWjRXWjVXWjcXWrXXWvRXWvSXWvWXWzTXWzVXXDTXXTRXl68Xl7JXmXQXmfSXmjQXmjQXmjTXmnSXmrQXmrQXmrRXmrSXmrSXmrTXmrUXmrUXmrVXmrVXmvJXmvJXmvSXmvTXmvUXmvVXmvWXmvXXmzTXmzVXm3SXnHQX2bMX2bTX2jSX2nSX2nTX2nVX2rTX2rVX2rXX2vRX2vSX2vTX2vTX2vUX2vUX2vUX2vUX2vUX2vVX2vVX2vVX2vVX2vVX2vVX2vWX2vWX2vXX2vXX2vXX2zTX2zUX2zUX2zVX2zVX2zVX2zVX2zWX2zWX2zXX23RX23VX23WX23XX23YX27VYGC/YGfPYGnRYGnWYGrVYGrfYGvUYGvVYGvWYGvXYGzUYGzVYGzVYGzWYGzWYGzWYGzXYGzXYGzYYGzYYGzZYG3VYG3WYG3XYG3XYG3YYG3ZYG3ZYG3aYG7PYHDPYWHKYWHOYWnVYWrSYWrTYWvSYWvWYWvaYWzXYWzYYW3OYW3XYW3YYW3YYW3YYW3ZYW3aYW7SYW7WYW7YYW7ZYW7ZYW7ZYW7aYW7bYmLYYmLYYmnSYmrVYm3YYm7XYm7ZYm7ZYm7aYm7bYm/aYm/bYm/cY2PVY27cY2/cY3DdZGTTZG/TZHDgZXHgZXHhZXLiZmbMZmbMZmbmZmb/aHHZaHTcgIC/gID//wD/////AP8ALvhgIwAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAAZcSURBVHicvZh/TBtlGMffMWeYc+5HNrcZRrYY6SKuOGK2abLQXF2wo7DiMiYDTUOUjB9jQTomYb27/kA2LKLY4kKUkAkSpkg3aprqaLpoIosbhE5UWLbUyqYRg/9MNqMcvvfec3At/XE1i/cPvNe+nz7f9/s8z/veLZlD9+d64D5x/i/QxctPrVyHpu8uX7umK+2hpOz/BBq5dU2/KWPyu9/v4UHyuqRlyxUublqfKMh764WkQXZ+OBNEAfwnd58/ua9OPsiZtCx1+GSEDwYGUnPzOh4slgny7nJ/y0WJNOhAqa92jDXLANlyU9goFGDRudruorgg3ytnr8fk4Gvgc0NnIOzXwkG+NcZ4GHxxTVtU/fkxQJ3P3emRwcFXgHvNrYkKGtraF5DHwSvV+IZPFQXUuOuboFwOTi36hDQmKWj7k73yOfh6y9ypjwjSXqhqTQTEvVl25kgkEMpzVTgSIc30PRsxIhyTM7GYAjnzCx6WRzpXbVMiJIe1sS4U1LlaJ8TUn5i6D3aFRlRJzzoFUr6vZnFFRr8COX0HpCC186rpQh75V+U99m4CpPfLpBEVWpvQh3qQS9kSUcet8FILoB7vod6g2WKvJCODLxHvRldIIkIU7ztzfFBNRqr+BEgewTjRNZ2/vI3reclmIKP8RLwb2yCJCCGlr7An2GQRSV75MfWUh4CQys2rM0FFUwlk5qP82koyW3MJq2svBO+0btnqfrgJEbXmbyY3skYrHD83WaCiNbK9u6wC0PTDn71I7mQQ70zDmWSkkquOUwDosbaDJ06TW7pLh3q59gJRXUehrA4+GVAIoKxPWxpMDLmX5cfqmi1QLSVOWXXHpTTUE9CSSa6eAbeU3URde6kQoUsWafV6cC3PyTE06CmawOqMNOxa8tT9eaWUgNJuY6etDR0l5G7aPTwymyAzS+R0lUd+goj4XOTqaZdWUDeM1ZlMMFL10+Z4oLktYkJq/FgPS4N3mf7DH3PGKsin/MH4pPXzma308OrMIzuEke/1t1GrBbJL7YmnbmZ8oUSyvRUOjmZgZVSdxLvWKuEzF+bGumbVklqjxrA6phbc0gvqgKsdjhlT0u0j0qJNn8LqbCbQo/ThUavoXWbMrpK8FoVUvwrPxfkEelR8FPPeUbEyc11QKYDGV20U5o7rnBxbCzEJ3lV89DKoi17Bu/u0AkhxB5xWBIg62AOIkw6x7jKjd5XN+0RpXxyAudkuog5yPNuL9RjNV54R4nVFI/2tFUGr5jRdwtlZSzKThQipMVxpbJnonTuyupyJdBGk/uVcAUShnOQrzSxseiidzy6HuAdH6Zm7ryIRhPxP2yqBlHKNz0zRO8qN1TEWyC5VewTvls5qFkBDxZz9KHxbqDtWjMKP1RnpTw6SUenIYnVHvt+0AGKGU4PnC0YzBHWjRB2cToQqZIC7Y3FmJg+oF0Doiq41YKsGdRmk7mjovtlduMeYTOVtgtb2MFLujXeQBFTqfeI612KADksJXQVOPsVYHWesgc9K3aGnnq3pSApCnhN1iDtXAEdCos5qFZ306ZyoxQQZogk5Z7JXw0CneWsD894RdSerxa7SUdPMMSawTLoj5ExpUSgIl2xqEHF2A5zBqR+xumax7krGiTpoS1qPqC5p29fKcBCa1Vs5Xh3M3fYXX3dmiFBxk6iDnSbbByTaU4IWgdQXzTSH1R3Fux1R5+a9qwbvNLx3DAvrrxJ6ZsWQHi0Goee9NIu3zfdoWHHNGD6dNNeK3n3Fc2sgn7TdOCbdUskjm/TATg2yPKmzAE6A6fwThc0Ke/AeL87xFhbWv8hb9c+v6SgyCKndVvxsjb0z2ITf9RPvxC7Zjb1jGVhDqmtnyPuE0EcIzZesGa+4nfYIX1JO8urMMLfoBt+taiGmsGf2sGeRvfay6R6JupTfcHqdqgPvHvdgdTZxR4gJQpVowtI4s6Aus6vCMWOsOb+fjEjdMeJOExOEDxFu9eYznP04nNuK8ckSNZtFPbx3Q3urW2SAkAZdMCSf7d0P+3cW37nn1e3xWP+YWLmYE/ndSB5y71Re2wBzKW9524zxWKVdUOcdjrRE0d7WaJB/btmhS1kCaaLgHHrPJO4IVMQZUd8f4WJ0b4SVSZs7NXV36nBEt+KCSFg74D9Fw/YRBsXiyH3HVo/y4nzjvr2s+xcUjM6eUAcnRwAAAABJRU5ErkJggg==",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/linear.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/linear-1.1.0.zip"
+    },
+    {
+      "id": "notion",
+      "name": "notion",
+      "displayName": "Notion",
+      "description": "Search pages, query databases, and draft specs using the official Notion MCP server.",
+      "version": "1.1.0",
+      "category": "productivity",
+      "author": "Notion",
+      "homepage": "https://developers.notion.com",
+      "repository": "https://github.com/makenotion/notion-mcp-server",
+      "keywords": [
+        "notion",
+        "docs",
+        "wiki",
+        "knowledge-base",
+        "stdio",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "NOTION_TOKEN",
+          "label": "Notion Internal Integration Secret",
+          "description": "Integration secret from notion.so/profile/integrations (share target pages with your integration).",
+          "placeholder": "ntn_... or secret_...",
+          "secret": true,
+          "required": true
+        }
+      ],
+      "transport": "stdio",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "e88be4791bffe37ca7e8516f9eb7080c4e2f35788f55d9214f63da12b7d7ff68",
+      "downloadSizeBytes": 1717,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAAqqqq4+Pj6urq7u7u9PT09fX19fX19/f3+Pj4+vr6+vr6+/v7+/v7/Pz8/Pz8/Pz8/Pz8/Pz8/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AP8AbbIGbAAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAAHNSURBVHic7ZhdbsMgDMeZ1N1g4gIVh+D+D9xgL1UvgPqyE2yhAYcPG9tZlKnS/NI2jX/5Y2MMefs2x9jlIM5Lg7yJxtjlS9CCPlz+Eu36aQsRQ7Ugv3mZWDgFUN82ogoIHg9eg3uDGkgZ5F3/R7abG5/uMVFjjNLY8HgWCx4RdYFncO4Mad88CuPwahCeV6GoLv0KUieqG9r1LuT4/tkdyFKaPH55Iw3BzmJpR4KEZE3BqEyb/khVjgb0+e76CG7qSRBfKckCkDCQfDJVhoB2cV568T8YBKt6H8kJyEdbph94pWzjU5IG+cWj+AylTHcRoYVVFDJDaFCoC4Bf8aSKWNL56eckKXYjc9KJQ4MlZy7pzGDLJEkUiUiioUWy5pSgu6DVKYNNS5KBAi9JqAhI5HZFO4/slejZUhBI+nXv58L0B+2IkbSCbtTGX05aQQ/RLo3cZG0gmU0r5ehgB2qePZtbKbBZlIoiRDbSHickGNpwT/7d7iUD0bCZli2+2oAES8XMKkV7SPg+e5I6lSJjvkQgXHgDemCnXp8q8VkdihLJB8zuHpeXM4KDntf2p66fR1LSMsxo67cLiqKN9KsaDJROzxBVxfnm/3TE2w82f3ODPDR1wAAAAABJRU5ErkJggg==",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/notion.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/notion-1.1.0.zip"
+    },
+    {
+      "id": "playwright",
+      "name": "playwright",
+      "displayName": "Playwright",
+      "description": "Automate browsers, run accessibility-tree assertions, and verify end-to-end web flows via Microsoft Playwright MCP.",
+      "version": "1.0.0",
+      "category": "developer",
+      "author": "Microsoft",
+      "homepage": "https://playwright.dev",
+      "repository": "https://github.com/microsoft/playwright-mcp",
+      "keywords": [
+        "playwright",
+        "browser",
+        "e2e",
+        "testing",
+        "automation",
+        "stdio",
+        "mcp"
+      ],
+      "transport": "stdio",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": false,
+      "sha256": "ce8adfae72bb0320d13fdc2b448b91db236b98b8aba111fff3ec3c268807bccf",
+      "downloadSizeBytes": 1149,
+      "logoDataUri": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjI4IiBoZWlnaHQ9IjI4IiByeD0iNyIgZmlsbD0iIzFFMjkzQiIvPgogIDxwYXRoIGQ9Ik04IDEwLjVjMy41LTEuNCA3LjUtMS4yIDEwLjUuMy0uNSA1LjQtMy4xIDkuOC03LjQgMTAuOC0yLjgtLjYtMy43LTUuNS0zLjEtMTEuMVoiIGZpbGw9IiMyRUFEMzMiLz4KICA8cGF0aCBkPSJNMTQgMTMuNWMzLjItMS4xIDctLjkgMTAgLjUtLjQgNS4yLTIuNyA5LjQtNi45IDEwLjItMi43LS41LTMuNy01LjMtMy4xLTEwLjdaIiBmaWxsPSIjRTI1NzRDIiBmaWxsLW9wYWNpdHk9IjAuOTIiLz4KPC9zdmc+Cg==",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/playwright.svg",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/playwright-1.0.0.zip"
+    },
+    {
+      "id": "postgres",
+      "name": "postgres",
+      "displayName": "PostgreSQL",
+      "description": "Inspect PostgreSQL schemas and run safe read-only queries locally via the standard PostgreSQL MCP server.",
+      "version": "1.0.0",
+      "category": "developer",
+      "author": "MCP Reference",
+      "homepage": "https://modelcontextprotocol.io",
+      "repository": "https://github.com/modelcontextprotocol/servers",
+      "keywords": [
+        "postgres",
+        "postgresql",
+        "sql",
+        "database",
+        "stdio",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "DATABASE_URL",
+          "label": "PostgreSQL Connection URI",
+          "description": "Connection string passed to @modelcontextprotocol/server-postgres (read-only access recommended).",
+          "placeholder": "postgresql://user:password@localhost:5432/mydb",
+          "secret": true,
+          "required": true
+        }
+      ],
+      "transport": "stdio",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "7a3ddb0a85bd480097d9c1cfb4f69f91b95412699130a658a837f5bdb2c3837b",
+      "downloadSizeBytes": 1249,
+      "logoDataUri": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjI4IiBoZWlnaHQ9IjI4IiByeD0iNyIgZmlsbD0iIzMzNjc5MSIvPgogIDxlbGxpcHNlIGN4PSIxNiIgY3k9IjExIiByeD0iNyIgcnk9IjMuMiIgZmlsbD0iI0ZGRkZGRiIvPgogIDxwYXRoIGQ9Ik05IDExdjEwYzAgMS44IDMuMSAzLjIgNyAzLjJzNy0xLjQgNy0zLjJWMTEiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIyIiBmaWxsPSJub25lIi8+CiAgPHBhdGggZD0iTTkgMTZjMCAxLjggMy4xIDMuMiA3IDMuMnM3LTEuNCA3LTMuMiIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjEuOCIgZmlsbD0ibm9uZSIvPgo8L3N2Zz4K",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/postgres.svg",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/postgres-1.0.0.zip"
+    },
+    {
+      "id": "posthog",
+      "name": "posthog",
+      "displayName": "PostHog",
+      "description": "Query analytics insights, feature flags, and experiments via the official PostHog MCP server.",
+      "version": "1.1.0",
+      "category": "developer",
+      "author": "PostHog",
+      "homepage": "https://posthog.com/docs/model-context-protocol",
+      "repository": "https://github.com/PostHog/mcp",
+      "keywords": [
+        "posthog",
+        "analytics",
+        "feature-flags",
+        "experiments",
+        "telemetry",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "POSTHOG_API_KEY",
+          "label": "PostHog Personal API Key",
+          "description": "Personal API key from PostHog Settings -> Personal API Keys.",
+          "placeholder": "phx_...",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "POSTHOG_ENDPOINT",
+          "label": "PostHog MCP Endpoint",
+          "description": "Official PostHog Streamable HTTP MCP endpoint.",
+          "placeholder": "https://mcp.posthog.com/mcp",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.posthog.com/mcp"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "5dbf0ee77396edc5913cab2f4cc9129e0bd7ed0a5c6681963ea4752280754fe9",
+      "downloadSizeBytes": 3590,
+      "logoDataUri": "data:image/png;base64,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",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/posthog.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/posthog-1.1.0.zip"
+    },
+    {
+      "id": "resend",
+      "name": "resend",
+      "displayName": "Resend",
+      "description": "Send transactional emails, manage domains, and inspect delivery logs via the official Resend MCP server.",
+      "version": "1.1.0",
+      "category": "productivity",
+      "author": "Resend",
+      "homepage": "https://resend.com/docs/knowledge-base/mcp-server",
+      "repository": "https://github.com/resend/resend-mcp",
+      "keywords": [
+        "resend",
+        "email",
+        "transactional",
+        "notifications",
+        "stdio",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "RESEND_API_KEY",
+          "label": "Resend API Key",
+          "description": "API key from resend.com/api-keys.",
+          "placeholder": "re_...",
+          "secret": true,
+          "required": true
+        }
+      ],
+      "transport": "stdio",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "817eeabd51065cfd1dd6d9fe5cb644cdc3249db91f11f862cf863898d1083825",
+      "downloadSizeBytes": 1435,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAAAAAAAAQCEeRdzAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAA////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AP8AlKfQaAAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAAEgSURBVHic7dfRDsIgDAVQJf7/J6PZy0Rob+8tLEriHk12LG0p4/68rXkei5w/xEOFfqFiiH+KY2WWZlrJHJVByiZ7kNJV66V8+Ttpoo8+pdUN6bXZ+e/mj+1bZEQ17H16adWQ2pD4HFlSJqJI+so8giH97ITcFLqu/Im9djzLOhs/PDQGlBpsxroSo9bMjjz8nRxrx5FfKOGAhNXmj2yRcSFhTRDqnei08iPq4VgiGzKW6M6OJHqvRZINRccqH5EueUuTJTdHpgQayk+2ea76QYGqaRIqvyTBPlIk3JCCFHQ2L0VbhJbCvcZK8aYlJWL3cxIzRiiJmkeMxA02Qpq5i2QuNVffRRpp8i7ylmavEKckfUMiSfsYBdN/7yvEZtAL5lpPHWF50MMAAAAASUVORK5CYII=",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/resend.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/resend-1.1.0.zip"
+    },
+    {
+      "id": "sentry",
+      "name": "sentry",
+      "displayName": "Sentry",
+      "description": "Inspect production exceptions, stack traces, and releases via the official Sentry MCP server.",
+      "version": "1.1.0",
+      "category": "developer",
+      "author": "Sentry",
+      "homepage": "https://docs.sentry.io/product/sentry-mcp/",
+      "repository": "https://github.com/getsentry/sentry-mcp",
+      "keywords": [
+        "sentry",
+        "errors",
+        "monitoring",
+        "stacktrace",
+        "debugging",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "SENTRY_AUTH_TOKEN",
+          "label": "Sentry Auth Token",
+          "description": "User or internal integration token from Sentry Settings -> Auth Tokens.",
+          "placeholder": "sntrys_...",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "SENTRY_ENDPOINT",
+          "label": "Sentry MCP Endpoint",
+          "description": "Official Sentry Streamable HTTP MCP endpoint (supports optional /org/project scoping).",
+          "placeholder": "https://mcp.sentry.dev/mcp",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.sentry.dev/mcp"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "7bc173012319c8cc8eb72e929a23df3a50551b86d088180026681d92f7da4c12",
+      "downloadSizeBytes": 1692,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAAAAAAAAQCEeRdzAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAA////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AP8AlKfQaAAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAAGHSURBVHic7ZftboMwDEVbi/d/5GzTCqk/7r3OSjVNGvnRIkhOjk1i4P5xe0/b3sS5QBfol0D2/TtOg2z/60gdyOZBQ2pA5g41aSXZw/NeAwWAVlow+ho/eiUJsp2zoqRATqNXakMbjqSUBAhICFJnNEd2wXEQHMiVGiM3rlGioDpM57vba2UcI1HQHom56GRw3GiQSkSURGjHprelJSBzNCAJK+lk71JtnWUgywt6krgSAplHDeCESHxBYhLNNwAdtz1UkGgBlGRhQxZMqYLYE8h0iSsg8/Pu/VeCw6ENSDouwuAyaHYCJKkEjUYlhctIKYFoCK2Suv1oUVMludc8KSiBJZBAqZrpgh9I2Qi9wjCl0GpoITPrSiBHNccr+XYgWDjcgJjhnO8nyHLhWGlP0kbO32COfUuzTZCJTuLsnCIaLTx32FPuAKXXxdaugBc/aqBcmGIjQu07Y+70t7/XSFYfAaSTbNOur+U6TzU61Q7Qy0plZYs7zdeQrkc/MzkNyu0C/WvQJ/6dnylfcOo2AAAAAElFTkSuQmCC",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/sentry.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/sentry-1.1.0.zip"
+    },
+    {
+      "id": "slack",
+      "name": "slack",
+      "displayName": "Slack",
+      "description": "Search channels, read engineering threads, and post release summaries via the official Slack MCP server.",
+      "version": "1.1.0",
+      "category": "productivity",
+      "author": "Slack",
+      "homepage": "https://docs.slack.dev/ai/mcp-server/",
+      "keywords": [
+        "slack",
+        "messaging",
+        "channels",
+        "team",
+        "productivity",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "SLACK_BOT_TOKEN",
+          "label": "Slack Token",
+          "description": "User or Bot OAuth token with channels:read and search/chat scopes.",
+          "placeholder": "xoxb-... or xoxp-...",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "SLACK_ENDPOINT",
+          "label": "Slack MCP Endpoint",
+          "description": "Official Slack Streamable HTTP MCP endpoint.",
+          "placeholder": "https://mcp.slack.com/mcp",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.slack.com/mcp"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "ac49e152f04c976aba49491c2c4590ffae5a1ef0aa6235fc959a3566cb08ac93",
+      "downloadSizeBytes": 2996,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAAAAD/AICAAP+AAP//AYD/JLb/JMiAJ7F2KriDK6rVK7WALbiALb+ALrV9LrZ9Lrd9Lrd+Lrh+Lrh+Lrh/LriALrl7Lrl+LrmDLrqAL7N7L7h+L7h+L7mAL7p/L7qAL7qAL7uBL7yBL72BMLd4ML2BML94ML+AML+DMMB9MMGEMb6CMrSDMruAMsCEM5lmM6p3M7OAM7OAM8xmM8yZM8z/NMTwNMfzNcf0NcvzNq55NsXvNsXwNsbxNsbxNsbyNsbzNsfyNsnzNsn6Nsr4N7aAN8T/N8byN8fyN8fyN8fzN8jtN8jtN8jzN8r0N8r3N8v3N8v4N8z6N832N9v/OMn1OMr2OMv4OMz2OMz5OMz5OM34OM35OM36OM36OM77Ocv5Oc37Oc75Oc/8OdX/Os72O8SJO8nyPM36PM/+PNL/PcLzQL+AQL+AQL+AQL/fQL//QP//RMz/Sdv/VapVVaqqVf//gIAAgID/v0BAv79AzBpmzJkz1QBV1RVV1aor2yRJ2yRt27Yk3SJV3hpc3x5a378g4B5a4R5a4R5a4R5i4h1Z4h5b4xxV4xxc4x5b4x9c46o55Bte5B5b5B9W5CFc5R1e5R5b5R5g5R9c5R9d5SNY5hla5hpm5h5b5h9c5h9e5iBg5iNZ5xhh5xxa5x5c5x9d5yNg56ox6B9c6B9d6B9f6Lku6R9d6R9e6SFZ6hVV6h9f6x9e6yBf660p67Ex67Iu7LIu7Rtb7Rtk7SFf7SJb7bMu7bUu7bY37rQu7rQv7rsn7yBQ77Mt77Qu77Qv77Yu8CBg8K8z8LUv8LYv8Lcv8Lgu8bUu8bYv8bgu8bgu8bgv8rUv8rUv8rUw8rYv8rcv8rgs87Us87Yx87cv87gv87gv87kx87ot87sv9LYw9Lgv9Lgw9bcw9bkw9bkw9bkw9rMv9rkx9rsw9r4y97kt97ow+Lsw+Lww+bsx+bwx/wAA/wBV/yBg/ytV/zNm/1VV/6or/6pV/7Yk/7ku/7wy/8Qn/9Ur//8AAP8Aq2t+HAAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAAQjSURBVHic1Zdbb+NEFMcnduLYuTZptiXQbkNuSyuE1AcKH4NWoksjFd5WiE+EdoUEWtSirdjleyCxL4u67CahLU1v5LJ14tiJY5t4bI8deybINELd8zAzOXPm5+Oxz9+TgAZmY8EZcd4q0H2GZ0M/OhxlRQ4pR35BOyFuGB7Gd8Fj01HguB4FuA/7dV+gzaR4Nu6aiTu7BqnAXMp6n4zk8SQCKPA3D3uef8/0nBvddT/lJ6Mvog3GHGrbT8ZtHk3JAJ8SHtQVLQ4QYzBMQnMtykdG4ggNFRG2AnJoqg8QJyjWUIU1pHE9BAr4ANEL51j/FMODYpEz/HX9gva28n/OBASe7t7jL3wpDKlEHm8rS6z+7JjhzUDgiZ90poH82i0GVXqK4p4cJp9NWVoAvEKnXk2CPqNiiuApoiD4kv+FxCkzogpUpqzUHKDNzNUfjDdWbjYLm4Skysyp3p0mErkjG5TmOxiObrUynpQPnxoDnmLsjO7HyTXajGDdsaY1epMtVi0Q1SdywCiEdUv2EllDGXkel8NUGet27EREQKDhFM2g4Bwl2h53LQs0AtGpJiBZFKquGn9jOZJuEGODfq4keAJHi8DNUGMIxB1ORrCDOgIBjiGAhjkRysBRbq5j3P+S+8GkjE00QN9VlhXRu6tUlB3+ZAyPystdRaSiMcX4qtG0EZEV5KoDBPbA5tzAo4hUyK6QV8UwCDJs31gGRnG9TahCzZxHRTutPKFVJ3797p6+xXo0M9CjzAi+eu9/avzeA5zENqMVFHkoLnpKiWZrG5OgpxLTMA4OGcOxzzWvxmUU298xA6sLJ8feD10oXleLDtAB+9oKMorqUfaF3kntd/aMnF4HfsXeURtsVIs2SGi4LpZ5YQ4u1r79Wr+vBTxHn1q0M9qfv5ic/N6Wgwt4rhJOSBzQXf1r2QLRkmuyZR+0unf1du6SCAKXcZQRcBcibYNAR280vLxBk6QlCxR06DJeLSOMO2nb4CHTAElx23uNDe5zJMEaf4IaCFR5FrOOiDn8d6B3l7hJ6f5HCATOc9W+/nTUkryNjV5/vv4cz2HvGbkaoG9+WAweKyC60vuccN31w43jttcdXhlclRwg8BV4GMz0wGjHG2vaKqiFwx5vv7tmjlDRPiAiLPt46uwt1qP/CdSIDvSOZ3urNwP1q1CnQtns5eKNQKbJJyfrp0szAI3tt0/qeZzfNyhw7H0t/xMItDkfIKcowQTCjjj8nyY8aBREikgnYGufJGm8WOJBJfDS+i89B1XiOm6VvlbCKxYetHUQsaQ1CoVlDZ1FkmrJBwh0imcwBbZgAlMbL2FqC7kefgUB9ODhnXe7rfi8LJlKN19f4VqddFprF32BxvJ0AAbh4RZy5EFbEcOt0jxhAfk98ohuOv0BMfgt1qN/t38Af+pJNpqda04AAAAASUVORK5CYII=",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/slack.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/slack-1.1.0.zip"
+    },
+    {
+      "id": "sqlite",
+      "name": "sqlite",
+      "displayName": "SQLite",
+      "description": "Explore tables, inspect indexes, and query local SQLite database files via stdio MCP.",
+      "version": "1.0.0",
+      "category": "developer",
+      "author": "MCP Reference",
+      "homepage": "https://modelcontextprotocol.io",
+      "repository": "https://github.com/modelcontextprotocol/servers",
+      "keywords": [
+        "sqlite",
+        "sql",
+        "database",
+        "local",
+        "stdio",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "DB_PATH",
+          "label": "SQLite Database Path",
+          "description": "Absolute path to the local .db / .sqlite file to inspect.",
+          "placeholder": "C:\\path\\to\\database.db",
+          "secret": false,
+          "required": true
+        }
+      ],
+      "transport": "stdio",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "e9a4cb49a6fdd8ac0a1eb447f1b387d78cb310d40bbc7ba666d0da0899e33460",
+      "downloadSizeBytes": 1187,
+      "logoDataUri": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjI4IiBoZWlnaHQ9IjI4IiByeD0iNyIgZmlsbD0iIzBGODBDQyIvPgogIDxwYXRoIGQ9Ik0xMSAyM2MyLjItNi41IDYuMy0xMiAxMS4yLTE0LjUtMS4yIDQuOC0zLjggOS4yLTguMiAxMy4zTDExIDIzWiIgZmlsbD0iI0ZGRkZGRiIvPgogIDxwYXRoIGQ9Ik0xMCAxMWg3TTEwIDE1aDUiIHN0cm9rZT0iI0JBRTZGRCIgc3Ryb2tlLXdpZHRoPSIxLjgiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/sqlite.svg",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/sqlite-1.0.0.zip"
+    },
+    {
+      "id": "stripe",
+      "name": "stripe",
+      "displayName": "Stripe",
+      "description": "Inspect customers, subscriptions, prices, and payment intents via the official Stripe MCP server.",
+      "version": "1.1.0",
+      "category": "finance",
+      "author": "Stripe",
+      "homepage": "https://docs.stripe.com/mcp",
+      "repository": "https://github.com/stripe/agent-toolkit",
+      "keywords": [
+        "stripe",
+        "payments",
+        "billing",
+        "subscriptions",
+        "finance",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "STRIPE_API_KEY",
+          "label": "Stripe Restricted API Key",
+          "description": "Restricted secret key (rk_test_... recommended) from Stripe Dashboard -> Developers -> API keys.",
+          "placeholder": "rk_test_... or sk_test_...",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "STRIPE_ENDPOINT",
+          "label": "Stripe MCP Endpoint",
+          "description": "Official Stripe remote Streamable HTTP MCP endpoint.",
+          "placeholder": "https://mcp.stripe.com",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.stripe.com"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "84e1baa9dea3eea6bc427e43856b1265ca843b44c503243b4d09a5af9a2c6dca",
+      "downloadSizeBytes": 2543,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAAAAD/QED/QID/TU3/VVX/VVX/VVX/VVX/W1v/W1v/XFz/XVf/XV3/XV3/XlX/Xln/Xl7/Xl7/X1n/X1v/YED/YFf/YFj/YFj/YFv/YGD/YGD/YGD/YVX/YVr/YVv/YVv/YVz/Yk7/YlX/Ylj9Ylj/Yln/Ylr4Ylr9Ylr9Ylr/Ylr/Ylv9Ylv/Ylv/Ylv/Ylz/Ylz/Ylz/Ylz/Ylz/Ylz/Yl7/Yl7/YmL/Y1X/Y1f/Y1n/Y1r8Y1r/Y1r/Y1r/Y1r/Y1v9Y1v9Y1v9Y1v/Y1v/Y1v/Y1v/Y1v/Y1v/Y1v/Y1v/Y1v/Y1v/Y1v/Y1v/Y1z8Y1z9Y1z/Y1z/Y1z/Y1z/Y1z/Y1z/Y1z/Y1z/Y1z/Y139Y13/Y13/Y17/Y2P/ZFf/ZFj/ZFn0ZFn/ZFn/ZFr/ZFv8ZFv/ZFv/ZFv/ZFv/ZFv/ZFz9ZFz/ZFz/ZFz/ZFz/ZFz/ZFz/ZFz/ZFz/ZF3/ZF3/ZF3/ZF3/ZF3/ZF3/ZF3/ZF3/ZF3/ZF3/ZF7/ZF7/ZF7/ZVn7ZVr/ZVr/ZVv/ZVv/ZVv/ZVv/ZVv/ZVz/ZVz/ZVz/ZVz/ZVz/ZVz/ZVz/ZVz/ZVz/ZVz/ZV38ZV3+ZV3+ZV3+ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV3/ZV7/ZV7/ZV7/ZV7/ZV7/ZV7/ZV7/ZV7/ZV7/ZV//ZV//ZjP/Zlf4Zln/Zln/Zlr/Zlv9Zlv/Zlv/Zlz9Zlz/Zlz/Zlz/Zlz/Zlz/Zl3+Zl3/Zl3/Zl3/Zl3/Zl3/Zl7+Zl7/Zl7/Zl7/Zl7/Zl7/Zl7/Zl7/Zl7/Zl7/Zl//Zl//ZmD8ZmD/ZmbuZmb/Zmb/Zmb/Z13/Z13/Z13/Z13/Z13/Z17/Z17/Z17/Z17/Z17/Z1/+Z1//Z1//Z1//Z1//Z1//aF7/aF7/aF//aGD/aVr/aVz/alX/alj/a17/bF3/bVv/bW3/b17/cVX/cWP/gAD/gED/gID/gID//wD/////AP8A79aQZQAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAAPHSURBVHic5ZdfSFNRHMd/YSwfShBsUW20HIMui+CSWA/CQFOffIiu66GBUAxFaMRAGQmpDwPZSGSBdNmToC/zFpEgqRgIF4o9dCOYVxgTYdNgEoE9VOuh7ub8s985994z86l+MMY5O/ez3znn9/v+fvfEbzgeO3lMnP8b1FqT+96Yvfbib0DyqOC2jQFY81CQP7W/+nUTWo8AkhNBIaVk9sdr4D5tEzNN3qpAorvRovorplRQJQChLWmdHWAGDT5a76H/IkkgeLayN9hAsqCDKbPC59g82kxJBpyiTUZYQLIpBz6zeJT4asqB8wygQMjofHZNIXZGAQXnTDlQT04RoL4n5htzymRQEiBLjnyQg2I4Hhi/yOCRewhTgnml3gEFmyU3XabxijnobRfaGWefVJa078DmXQdM5Up/Y6OkGwa9sWBOOa9i2qd50MH3z2bVHEUDMOhsqnLsq9iFduuJOp9TBdIwaJGrHNvm0QJtVyK0mINur1WOC7fIZ3opDplKrb+D8u8soOWLaKJOpDpgCnLik5QEMUNmFgOIxxkicT7xy+OqQb0bxBJ1COKDdwhtNQHBPEeJEj9nly0rFMk3ANUE/ZRlao+T98ivDQ6LAPVu0RdmMlr52MjpBgMZRxNhnP/7ppWPrVwzKyiSoJ1S2YYgnFRYI7vBN61P0lBTSZpTFFBr2mtYj3rCNBIt11wuWyft6vadEjYYNLtkjrmpGYou75kkyMTt6WR/V/p696w+SuomUllPRlyuQPDB6qgeacTH6BEURXpQKIs9aSpgl4yETUuICS64kKIFwzS7R2XWw6vu0BiJUuPVgQCeAaTtXsphBWLVgTRzDQTCZLBvVulRyWJRNyBSfucoIBiA6CZ6MnwkEED2KcqagglI7LpABbWcQROJyiwhQK7a5MbqCAly/KwcW9GZEaB0WhpuS5JCr6CeKM+bgHayMAqcW05c6T88HXBjicpUDglQXdFlVZW4pq2x7tnl3S4neokMSfTeRdT+vY5NK4vcqVBIhE5LTrk3hzOCk5BKYtCHQ5ejFlOfK/pEKq/3HZogtraCxnp1AN+GWcemY+F5rLUY1GEg1QfGXR7BUxjkYQIFXxJFEoF8ARZOPE8WWwTqczJwpmbM32mn71MkDHNkWqOEQM8h6rWAAUsrBuvU93UijjQJ03r7b+NUFhdapxwPHVQKtfZhGLYt7GQP0zi7xzpeTaNVtCXtJSH6HpzxBR5sBchb8woPQ9uRGHW1AajsmNYIipkfH7drG/hIkW5kZprN1vYzgJjtHwb9ATFlI2wHYYZNAAAAAElFTkSuQmCC",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/stripe.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/stripe-1.1.0.zip"
+    },
+    {
+      "id": "supabase",
+      "name": "supabase",
+      "displayName": "Supabase",
+      "description": "Inspect schemas, run SQL queries, manage migrations, and view Edge Functions via the official Supabase MCP server.",
+      "version": "1.1.0",
+      "category": "developer",
+      "author": "Supabase",
+      "homepage": "https://supabase.com/docs/guides/getting-started/mcp",
+      "repository": "https://github.com/supabase-community/supabase-mcp",
+      "keywords": [
+        "supabase",
+        "postgres",
+        "sql",
+        "database",
+        "auth",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "SUPABASE_ACCESS_TOKEN",
+          "label": "Supabase Personal Access Token",
+          "description": "Access token from Supabase Dashboard -> Account -> Access Tokens.",
+          "placeholder": "sbp_...",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "SUPABASE_ENDPOINT",
+          "label": "Supabase MCP Endpoint",
+          "description": "Remote Supabase MCP endpoint (or http://localhost:54321/mcp for local Supabase CLI).",
+          "placeholder": "https://mcp.supabase.com/mcp",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.supabase.com/mcp"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "1a2aca73478a26efd7f39df9e2dfa3d81aad4f5ba93a05359a21fd075e321452",
+      "downloadSizeBytes": 2520,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAAAAAAAICAAP8AAP+AJLZtK6qAK7+AK9WAMM+AMM+PM8xmM8yAM8yIM8yMM8yZM8yZM9mMM/+ZNsmUN8iAN8iFN8iSN9OQN9uAOcaAOcaOOcaOOcaOOc2OOdWOOtGLO9COO9CQO9GOO9GQO9KQPMmNPMuPPMyRPM2OPM6PPNCNPNCQPNGOPNGQPNKHPNKHPNKPPNKWPNOPPcKGPcuJPcyPPc2LPc6MPc6OPc6SPc+MPc+PPdCOPdCRPdGNPdGPPdGRPdKOPdKPPdKQPdOPPdOQPsmLPsqEPsqNPsyOPs6OPs6QPs+OPtCOPtCOPtCPPtCPPtCQPtGNPtGOPtGPPtGPPtGPPtGQPtGQPtGQPtGTPtKPPtKPPtKQPtKQPtKQPtKQPtKQPtKQPtKRPtKRPtKRPtKRPtOQPtORPtORPtORPtSRPtSRPtSRPtSRPtSSP8+RP9COP9COP9CPP9CRP9GPP9GQP9GQP9GQP9KPP9KPP9KQP9KQP9KQP9KRP9KRP9KRP9KRP9KSP9OPP9OQP9OQP9OQP9OQP9OQP9OQP9OQP9OQP9ORP9ORP9ORP9ORP9ORP9ORP9ORP9ORP9ORP9OSP9SQP9SRP9SRP9SRP9SRP9SRP9SSP9SSP9WRP9WSP9WSP9WSP9WSP9WSP9WSP9WSP9aRP9aSP9aSP9aSP9aSP9aSP9aSP9aTP9aTP9aTP9eTQL+AQL+AQL+PQMiJQM+PQM+PQNGRQNKQQNKQQNKRQNKRQNKTQNORQNORQNORQNOSQNSRQNSRQNSSQNSSQNSSQNWRQNWRQNWSQNWSQNWSQNWSQNWSQNWSQNWSQNWTQNWTQNWTQNWTQNWVQNaSQNaSQNaSQNaTQNaTQNaTQNaTQNaTQNaUQNeTQNeUQNeUQNeUQNeVQNiUQNmMQP+AQdCOQdaSQdaTQdaTQdeTQdeUQdeUQdiSQdiUQdiVQdmUQdmVQdmVQdmWQdqWQtqVQtyXRN2ZSbaSSduSVapVVaqqVf9VVf+qVtWAgP+AAP8AnbegHQAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAALKSURBVHicY/zPQB3AQiVzRrJBjpveHEyghkHpj3Zkroig3KAFd5YymF6i3KALmmsZGE7/JcIc/AadVI0HUayUGtQcnQCm31JqUEomJP/8ptCguxsggfNekTKDem0OEGMAQYPqc5JgzOeUGJRSBTeHIZQSg9r7EWxmCgyqZ7uM4Pwj36BWrxZiNBM0aEZaEjL3tB2ZBrmsQjGHgYtcF5VnoWZTRjINWvD0K6oAmXntqkUpqgBRWQ3ToNasOHQhsjKtXTeGOcQBdIO6ezDVkBNG6179wFByjXnu+Wjsuh/+j8RuUFxXKhblfz/oXMRukI5Or447FoP29SZhU85wALsxDAxb/2mn9BZjGBQXgN0cPIDpeoo3posa55JqDhD8tIhbhGbQDC0cIYEX/Bf6gOaiXu9SXIrxgndsqAb1RmOLMCLAjzUoBhUVZJBnzsTu6SgGSc8iqobHAKUPIObADGqVOECWOfpqEgwoBklvIMscRt/ovagGcRBVU2CAucUwc2AGGawgJ4gmTVkEZ0MNWoIrW+ID5ecbERyoQV9aiWneoQLNOwlIPKhBE2oWXe4hrTeh6rEPmQtLRy3Tzwro49JzArO0A9bqfSi1MTyLZOKxfMYTzBCc+6QRhU9Uy99iL4aQwy0bVAGiDPrJjS6iz4BmDnEGndXZiirAnJ9eTI5B+3XQBDoWrUNXQ5RB7Exo5qytxlBDlEF/UNv+Di8xzSHOIAEUnn6YLBY1RBnEyI7MSypdQa5BzBxInHkXsJlDele0e0ojVnGiDELqjAT8wG4OcQYJwVnM1ho41BBlECf7P0hKYuxoW4RDDVEGuX6CMhZU4zKHOINgimpuTyeoBi84oAum9H/i6QIQZdB3BlAQMfua41FDfPQzzl5EsUH/QJ2IrmKcAU20QZZfNG9M7MJrDpFZZE0l03PcEUaCQQkMDPwElAy9gSj6GwQAEuupnQk/DnkAAAAASUVORK5CYII=",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/supabase.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/supabase-1.1.0.zip"
+    },
+    {
+      "id": "vercel",
+      "name": "vercel",
+      "displayName": "Vercel",
+      "description": "Inspect deployments, build logs, domains, and environment variables via the official Vercel MCP server.",
+      "version": "1.1.0",
+      "category": "developer",
+      "author": "Vercel",
+      "homepage": "https://vercel.com/docs/mcp/vercel-mcp",
+      "keywords": [
+        "vercel",
+        "deployments",
+        "hosting",
+        "nextjs",
+        "logs",
+        "mcp"
+      ],
+      "configSchema": [
+        {
+          "key": "VERCEL_API_KEY",
+          "label": "Vercel Access Token",
+          "description": "Access token from Vercel Account Settings -> Tokens.",
+          "placeholder": "Paste your Vercel access token",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "VERCEL_ENDPOINT",
+          "label": "Vercel MCP Endpoint",
+          "description": "Official Vercel Streamable HTTP MCP endpoint.",
+          "placeholder": "https://mcp.vercel.com",
+          "secret": false,
+          "required": false,
+          "defaultValue": "https://mcp.vercel.com"
+        }
+      ],
+      "transport": "http",
+      "capabilities": [
+        "mcp"
+      ],
+      "requiresConfig": true,
+      "sha256": "fb8f34346501578ef5d3eb3ac82b5ccfcbe1f0b9d7a8bd5bcc3f6d107cb47cdf",
+      "downloadSizeBytes": 1438,
+      "logoDataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAMAAABiM0N1AAAACXBIWXMAAAAAAAAAAQCEeRdzAAAABGNJQ1ABBAABk7gAvQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwBQTFRFAAAA////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AP8AlKfQaAAAAQB0Uk5T////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AFP3ByUAAADgSURBVHic7dddC8MgDIXhLuz//+R9MLrOanISxRPoUEqrvXh5cuntuc1Z90mdFVqh64Vke8wJhVYgJO/HJ/kh+bzcUt5osn88UppIjo1DyhJJscUkHJLTAZZyRpPqiEgpIml+ABIINR1YShhNASESX6SCAIkuMkA2yQiZHbNEHg2ALBJXBEEGiSpyQDpJCbkdtUQcLQDSSDxRCKSQ6lCw05ZYo4VBDYkk6gDVJI6oC1SRylBn51xijNYNOpEIogFQSZovGgIVpG9osPMrzR5tGHSQ9lDgrumsa96yV+hvQy87ZCFVlhd3wgAAAABJRU5ErkJggg==",
+      "installKind": "archive",
+      "logoUrl": "https://templates.kitecode.dev/v1/previews/plugins/vercel.png",
+      "installLocation": "https://templates.kitecode.dev/v1/plugins/vercel-1.1.0.zip"
+    }
+  ]
+}

@@ -34,6 +34,7 @@
     "verify:agent-contracts": "node scripts/quality/verify-agent-contracts.mjs",
     "verify:templates": "node scripts/quality/verify-template-bundle.mjs",
     "templates:build-catalog": "node scripts/templates/build-template-catalog.mjs",
+    "plugins:build-catalog": "node scripts/templates/build-plugin-catalog.mjs",
     "templates:export-cdn": "node scripts/templates/export-cdn-bundle.mjs",
     "verify:quality:test": "node --test scripts/quality/quality.test.mjs",
     "verify:gate": "node scripts/quality/verify-gate.mjs",

@@ -7,9 +7,9 @@ import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
 import { validateModManifest } from '../../../lib/mods/modSchema';
 import type { KiteModManifest, ModRuntimeDataContext } from '../../../lib/mods/modTypes';
 import { registerBuiltInModRenderers } from '../registerBuiltInModRenderers';
+import { AgentRadarMod } from './AgentRadarMod';
 import { ApprovalsTriageMod } from './ApprovalsTriageMod';
 import { LocalPortsWatcherMod } from './LocalPortsWatcherMod';
-import { SwarmMiniTreeMod } from './SwarmMiniTreeMod';
 
 interface NodeFsSubset {
   readFileSync: (filePath: string, encoding: 'utf8') => string;
@@ -29,8 +29,9 @@ async function loadNodeModules(): Promise<{ fs: NodeFsSubset; os: NodeOsSubset; 
 }
 
 const NEW_V2_MOD_IDS = [
-  'approvals-triage', 'swarm-mini-tree', 'local-ports-watcher',
+  'approvals-triage', 'agent-radar', 'local-ports-watcher',
   'git-timeline', 'scripts-runner', 'prompt-deck',
+  'mcp-hub', 'context-radar',
 ] as const;
 
 const BASE_DATA: ModRuntimeDataContext = {
@@ -87,12 +88,12 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     }
 
     const approvals = await loadValidatedManifest('approvals-triage');
-    expect(approvals.allowedSlots).toEqual(['sidebar.top-bar', 'status-bar', 'right-dock', 'bottom-drawer']);
+    expect(approvals.allowedSlots).toEqual(['sidebar.top-bar', 'status-bar', 'right-dock', 'bottom-drawer', 'titlebar.pill']);
     expect(approvals.defaultSlots).toEqual(['sidebar.top-bar', 'status-bar']);
     expect(approvals.configSchema?.map((f) => f.key)).toEqual(['showShowQuestions', 'autoJumpOnResolve']);
     expect((await loadValidatedManifest('git-timeline')).configSchema?.map((f) => f.key)).toEqual(['commitLimit', 'showWorktrees']);
     expect(hasModRenderer('approvals-triage')).toBe(true);
-    expect(hasModRenderer('swarm-mini-tree')).toBe(true);
+    expect(hasModRenderer('agent-radar')).toBe(true);
     expect(hasModRenderer('local-ports-watcher')).toBe(true);
   });
 
@@ -212,8 +213,8 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     expect(denyEvent?.intent).toMatchObject({ approvalId: 'appr-1', decision: 'deny' });
   });
 
-  it('SwarmMiniTreeMod groups coordinator -> child workers, rolls up attention badges, and dispatches focus intents', async () => {
-    const manifest = await loadValidatedManifest('swarm-mini-tree');
+  it('AgentRadarMod groups coordinator -> child workers, rolls up attention badges, and dispatches focus intents', async () => {
+    const manifest = await loadValidatedManifest('agent-radar');
     act(() => {
       batchPublishModHostSlices({
         threads: [{ id: 'th-1', title: 'Fase 3 Mods', status: 'running' }],
@@ -225,34 +226,34 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     });
 
     const { rerender } = render(
-      <SwarmMiniTreeMod manifest={manifest} region="sidebar" slot="sidebar.mod-dock" data={BASE_DATA} onAction={vi.fn()} />
+      <AgentRadarMod manifest={manifest} region="sidebar" slot="sidebar.mod-dock" data={BASE_DATA} onAction={vi.fn()} />
     );
 
-    expect(screen.getByTestId('swarm-mini-tree-sidebar')).toBeTruthy();
-    expect(screen.getByTestId('swarm-attention-coord-1').textContent).toContain('1 alert');
-    expect(screen.getByTestId('swarm-node-worker-1').textContent).toContain('gemini-pro');
-    expect(screen.getByTestId('swarm-node-worker-1').textContent).toContain('42s');
+    expect(screen.getByTestId('agent-radar-sidebar')).toBeTruthy();
+    expect(screen.getByTestId('agent-radar-attention-coord-1').textContent).toContain('1 alert');
+    expect(screen.getByTestId('agent-radar-node-worker-1').textContent).toContain('gemini-pro');
+    expect(screen.getByTestId('agent-radar-node-worker-1').textContent).toContain('42s');
     expect(
-      screen.getByTestId('swarm-node-coord-1').querySelector('[data-testid="pack-character-avatar"]')
+      screen.getByTestId('agent-radar-node-coord-1').querySelector('[data-testid="pack-character-avatar"]')
     ).toHaveAttribute('data-pack-archetype', 'alpha');
     expect(
-      screen.getByTestId('swarm-node-worker-1').querySelector('[data-testid="pack-character-avatar"]')
+      screen.getByTestId('agent-radar-node-worker-1').querySelector('[data-testid="pack-character-avatar"]')
     ).toHaveAttribute('data-pack-archetype', 'scout');
 
-    fireEvent.click(screen.getByTestId('swarm-node-worker-1'));
+    fireEvent.click(screen.getByTestId('agent-radar-node-worker-1'));
     expect(capturedIntents[0]?.intent).toEqual({ type: 'agent.focus', agentId: 'worker-1', threadId: 'th-1' });
-    fireEvent.click(screen.getByTestId('swarm-thread-worker-1'));
+    fireEvent.click(screen.getByTestId('agent-radar-thread-worker-1'));
     expect(capturedIntents[1]?.intent).toEqual({ type: 'thread.focus', threadId: 'th-1' });
 
     rerender(
-      <SwarmMiniTreeMod manifest={manifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
+      <AgentRadarMod manifest={manifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
     );
-    expect(screen.getByTestId('swarm-mini-tree-dock')).toBeTruthy();
+    expect(screen.getByTestId('agent-radar-dock')).toBeTruthy();
     expect(
-      screen.getByTestId('swarm-node-coord-1').querySelector('[data-testid="pack-character-avatar"]')
+      screen.getByTestId('agent-radar-node-coord-1').querySelector('[data-testid="pack-character-avatar"]')
     ).toHaveAttribute('data-pack-archetype', 'alpha');
     expect(
-      screen.getByTestId('swarm-node-worker-1').querySelector('[data-testid="pack-character-avatar"]')
+      screen.getByTestId('agent-radar-node-worker-1').querySelector('[data-testid="pack-character-avatar"]')
     ).toHaveAttribute('data-pack-archetype', 'scout');
   });
 
@@ -301,10 +302,10 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     expect(await screen.findByText('Copied')).toBeTruthy();
   });
 
-  it('switches ApprovalsTriageMod, SwarmMiniTreeMod, and LocalPortsWatcherMod copy live between en and es', async () => {
-    const [approvalsManifest, swarmManifest, portsManifest] = await Promise.all([
+  it('switches ApprovalsTriageMod, AgentRadarMod, and LocalPortsWatcherMod copy live between en and es', async () => {
+    const [approvalsManifest, radarManifest, portsManifest] = await Promise.all([
       loadValidatedManifest('approvals-triage'),
-      loadValidatedManifest('swarm-mini-tree'),
+      loadValidatedManifest('agent-radar'),
       loadValidatedManifest('local-ports-watcher'),
     ]);
 
@@ -332,14 +333,14 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     render(
       <div>
         <ApprovalsTriageMod manifest={approvalsManifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
-        <SwarmMiniTreeMod manifest={swarmManifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
+        <AgentRadarMod manifest={radarManifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
         <LocalPortsWatcherMod manifest={portsManifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
       </div>
     );
 
     expect(screen.getByText('Approvals Triage')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
-    expect(screen.getByText('Swarm Mini Tree')).toBeInTheDocument();
+    expect(screen.getByText('Agent Radar')).toBeInTheDocument();
     expect(screen.getByText('1 alert')).toBeInTheDocument();
     expect(screen.getByText('Local Ports')).toBeInTheDocument();
     expect(screen.getByText('Detected')).toBeInTheDocument();
@@ -350,7 +351,7 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
 
     expect(screen.getByText('Cola de Aprobaciones')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Aprobar' })).toBeInTheDocument();
-    expect(screen.getByText('Árbol de Subagentes')).toBeInTheDocument();
+    expect(screen.getByText('Radar de Agentes')).toBeInTheDocument();
     expect(screen.getByText('1 alerta')).toBeInTheDocument();
     expect(screen.getByText('Monitor de Puertos Locales')).toBeInTheDocument();
     expect(screen.getByText('Detectado')).toBeInTheDocument();

@@ -24,7 +24,7 @@
       "bottomBand": "none",
       "workspaceCompanion": "agent-board-left",
       "frameWorkspace": false,
-      "recommendedMods": ["approvals-triage", "agent-trail"],
+      "recommendedMods": ["approvals-triage", "agent-radar"],
       "accent": "#818cf8",
       "surface": "#0b1120",
       "ink": "#e2e8f0",
@@ -73,7 +73,7 @@
       "companionRatioPct": 46,
       "frameWorkspace": false
     },
-    "recommendedMods": ["approvals-triage", "agent-trail"],
+    "recommendedMods": ["approvals-triage", "agent-radar"],
     "defaultDockPanels": ["diffs", "files", "show"]
   },
   "options": [

@@ -1,0 +1,27 @@
+{
+  "name": "chrome-devtools",
+  "displayName": "Chrome DevTools",
+  "version": "1.0.0",
+  "category": "developer",
+  "description": "Inspect live DOM, network requests, performance traces, and Core Web Vitals directly through Chrome DevTools MCP.",
+  "author": "Chrome DevTools",
+  "homepage": "https://developer.chrome.com/docs/devtools",
+  "repository": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.svg",
+  "keywords": [
+    "chrome",
+    "devtools",
+    "performance",
+    "lcp",
+    "network",
+    "debugging",
+    "stdio",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Profile LCP and layout shifts on the active page using Chrome DevTools.",
+    "Inspect failed API calls and response headers on localhost."
+  ],
+  "configSchema": []
+}

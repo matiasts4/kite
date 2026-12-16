@@ -235,6 +235,7 @@ describe('modSchema', () => {
     expect(MOD_EXTENSION_SLOTS).toContain('thread-row.badge');
     expect(MOD_EXTENSION_SLOTS).toContain('composer.toolbar');
     expect(MOD_EXTENSION_SLOTS).toContain('command-palette.commands');
+    expect(MOD_EXTENSION_SLOTS).toContain('titlebar.pill');
     expect(MOD_DATA_SLICE_KEYS).toEqual([
       'quotas',
       'oddSpecs',
@@ -246,10 +247,13 @@ describe('modSchema', () => {
       'threads',
       'ports',
       'session',
+      'mcp',
+      'context',
     ]);
     expect(normalizeModRegion('sidebar.top-bar')).toBe('sidebar');
     expect(normalizeModRegion('bottom-drawer')).toBe('right-dock');
     expect(normalizeModRegion('composer.toolbar')).toBe('status-bar');
+    expect(normalizeModRegion('titlebar.pill')).toBe('status-bar');
 
     const v2Payload = {
       schemaVersion: 2,

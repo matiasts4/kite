@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 2,
+  "id": "mcp-hub",
+  "name": "MCP Hub",
+  "version": "1.0.0",
+  "description": "Compact TitleBar pill and popover showing active MCP servers, real tool counts, live connection tests, and quick custom MCP setup.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "extension",
+  "runtimeKind": "declarative",
+  "tags": ["mcp", "plugins", "tools", "titlebar", "mini-mod"],
+  "iconName": "puzzle",
+  "allowedRegions": ["status-bar", "right-dock"],
+  "defaultRegion": "status-bar",
+  "allowedSlots": ["titlebar.pill", "status-bar", "right-dock"],
+  "defaultSlots": ["titlebar.pill"],
+  "dataSources": ["mcp"],
+  "dataSlices": ["mcp"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "showOnlyIssues",
+      "label": "Highlight issues first",
+      "description": "Pin servers with missing credentials or connection errors to the top of the popover.",
+      "kind": "boolean",
+      "defaultValue": false,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "mcp-hub-pill",
+      "kind": "status-pill",
+      "label": "MCP servers",
+      "dataKey": "mcp.readyCount",
+      "secondaryDataKey": "mcp.totalCount",
+      "tone": "accent",
+      "toneRules": [
+        { "when": { "key": "mcp.errorCount", "op": "gt", "value": 0 }, "tone": "danger" },
+        { "when": { "key": "mcp.needsConfigCount", "op": "gt", "value": 0 }, "tone": "warn" },
+        { "when": { "key": "mcp.readyCount", "op": "gt", "value": 0 }, "tone": "ok" }
+      ],
+      "intent": { "type": "settings.open", "tab": "plugins" },
+      "actionLabel": "Plugins",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "mcp-hub-servers",
+      "kind": "item-list",
+      "label": "Configured MCPs",
+      "itemsSource": "mcp",
+      "maxItems": 6,
+      "tone": "neutral",
+      "intent": { "type": "settings.open", "tab": "plugins" },
+      "actionLabel": "Manage",
+      "compactInStatusBar": false,
+      "slots": ["titlebar.pill", "right-dock"]
+    }
+  ]
+}

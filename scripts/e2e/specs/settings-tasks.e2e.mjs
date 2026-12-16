@@ -1055,44 +1055,31 @@ export async function run(ctx) {
       await page.setViewportSize({ width: 1366, height: 840 });
       await page.waitForTimeout(160);
 
-      // 2. Catalog tab: declarative installable modules (Google Stitch, GitHub, etc.)
-      const catalogTabBtn = pane.getByRole('tab', { name: /^(Catalog|Catálogo)$/i });
-      await assertVisibleAndClickableRect(catalogTabBtn, 'Plugins Catalog tab');
-      await catalogTabBtn.click();
+      // 2. Verify streamlined Settings -> Plugins deep-links (Explore in Marketplace + Add Custom MCP)
+      //    and zero duplicate Catalog tab inside Settings.
+      const exploreMktBtn = pane.locator('[data-testid="plugins-explore-marketplace-btn"]');
+      await assertVisibleAndClickableRect(exploreMktBtn, 'Settings Plugins Explore in Marketplace button');
+      const addCustomBtn = pane.locator('[data-testid="plugins-add-custom-mcp-btn"]');
+      await assertVisibleAndClickableRect(addCustomBtn, 'Settings Plugins Add Custom MCP button');
 
-      const stitchCard = pane
-        .locator('article.plugin-catalog__card', { hasText: /Google Stitch/i })
-        .first();
-      await stitchCard.waitFor({ state: 'visible', timeout: 10_000 });
-      const catalogCardsCount = await pane.locator('article.plugin-catalog__card').count();
-      if (catalogCardsCount < 20) {
-        throw new Error(`Expected >= 20 installable catalog modules, got ${catalogCardsCount}`);
-      }
-      await assertNoHorizontalOverflow(page, 'Settings Plugins Catalog (1366x840)', [
-        '.application-settings-pane',
-        '.plugin-catalog',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '04e-settings-plugins-catalog-1366x840');
-
-      await stitchCard.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(100);
-      const installBtn = stitchCard.getByRole('button', { name: /^(Install|Instalar)$/i });
-      await assertVisibleAndClickableRect(installBtn, 'Google Stitch Catalog Install button');
-
-      // Install optional Google Stitch pack from local official catalog, verify InstalledPluginDrawer
-      // renders generic configSchema + MCP test probe, then uninstall cleanly to preserve sandbox parity.
-      await installBtn.click();
-      await stitchCard
-        .getByRole('button', { name: /^(Installed|Instalado)$/i })
-        .waitFor({ state: 'visible', timeout: 12_000 });
-
-      const installedTabBtn = pane.getByRole('tab', {
-        name: /^(Installed|Instalados)\s*\(/i,
+      // Install Google Stitch from local official catalog via IPC to exercise Settings inline config view,
+      // generic configSchema + MCP test probe + Back/Forward nav, then uninstall cleanly.
+      await page.evaluate(async () => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        const catalog = await invoke('plugin_catalog_fetch', { request: {} });
+        const entries = Array.isArray(catalog?.entries) ? catalog.entries : [];
+        const stitch = entries.find((e) => e.id === 'google-stitch' || /Google Stitch/i.test(e.displayName || ''));
+        if (!stitch) {
+          throw new Error(`Google Stitch not found in local catalog (${entries.length} entries)`);
+        }
+        await invoke('plugin_catalog_install', {
+          request: {
+            sourceId: stitch.sourceId,
+            entryId: stitch.id,
+          },
+        });
+        window.dispatchEvent(new CustomEvent('kite:plugins-updated'));
       });
-      await installedTabBtn.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(100);
-      await assertVisibleAndClickableRect(installedTabBtn, 'Plugins Installed tab');
-      await installedTabBtn.click();
 
       const installedStitchCard = pane
         .locator('article.installed-plugin-card', { hasText: /Google Stitch/i })
@@ -1269,7 +1256,7 @@ export async function run(ctx) {
       els
         .map((el) => (el.textContent || '').trim())
         .filter((txt) =>
-          /^(Apps|Focus timer|Focus Timer|Focus Timer & Sprints|Focus Timer y Sprints|Scratchpad|Workspace Pinboard|Tablero del Workspace|Bomb Sprint|KiteVerse|KiteVerse \(Showcase\))$/i.test(
+          /^(Apps|Focus timer|Focus Timer|Focus Timer & Sprints|Focus Timer y Sprints|Scratchpad|Workspace Scratchpad|Workspace Pinboard|Tablero del Workspace|Bomb Sprint|KiteVerse|KiteVerse \(Showcase\))$/i.test(
             txt
           )
         )
@@ -1440,13 +1427,13 @@ export async function run(ctx) {
     },
     {
       id: 'scratchpad',
-      label: /^(Workspace Pinboard|Tablero del Workspace)$/,
+      label: /^(Workspace Scratchpad|Workspace Pinboard|Tablero del Workspace)$/,
       testId: 'mod-scratchpad',
       shot: '06f-dock-mod-scratchpad-1366x840',
     },
     {
       id: 'approvals-triage',
-      label: /^(Approvals Triage|Cola de Aprobaciones)$/,
+      label: /^(Approvals Queue|Approvals Triage|Cola de Aprobaciones)$/,
       testId: 'approvals-triage-dock',
       shot: '06g-dock-mod-approvals-triage-1366x840',
     },
@@ -1606,6 +1593,65 @@ export async function run(ctx) {
 
   const marketplaceView = page.locator('[data-testid="marketplace-view"]');
   await marketplaceView.waitFor({ state: 'visible', timeout: 10_000 });
+
+  // 8a-plugins. Unified 5-pillar Marketplace defaults to Plugins & MCPs (19 curated verified plugins + brand logos + guided setup)
+  const mktPluginsPillarBtn = marketplaceView.locator('[data-testid="marketplace-pillar-plugins"]');
+  await mktPluginsPillarBtn.waitFor({ state: 'visible', timeout: 8_000 });
+  const mktStitchCard = marketplaceView
+    .locator('article.plugin-catalog__card', { hasText: /Google Stitch/i })
+    .first();
+  await mktStitchCard.waitFor({ state: 'visible', timeout: 15_000 });
+  const mktPluginCardsCount = await marketplaceView.locator('article.plugin-catalog__card').count();
+  if (mktPluginCardsCount < 19) {
+    throw new Error(`Expected >= 19 verified curated plugins in Marketplace Plugins & MCPs, got ${mktPluginCardsCount}`);
+  }
+  await assertVisibleAndClickableRect(
+    marketplaceView.locator('[data-testid="catalog-add-custom-mcp-btn"]'),
+    'Marketplace + Add Custom MCP button'
+  );
+  await assertNoHorizontalOverflow(page, 'MarketplaceView Plugins & MCPs (1366x840)', [
+    '.titlebar',
+    '[data-testid="marketplace-view"]',
+    '.plugin-catalog',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09-marketplace-plugins-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'MarketplaceView Plugins & MCPs compact (960x680)', [
+    '.titlebar',
+    '[data-testid="marketplace-view"]',
+    '.plugin-catalog',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09-marketplace-plugins-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(160);
+
+  // Install Google Stitch from Marketplace -> verify guided setup modal auto-opens for missing STITCH_API_KEY
+  await mktStitchCard.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(100);
+  const mktStitchInstallBtn = mktStitchCard.getByRole('button', { name: /^(Install|Instalar)$/i });
+  await assertVisibleAndClickableRect(mktStitchInstallBtn, 'Marketplace Google Stitch Install button');
+  await mktStitchInstallBtn.click();
+  const guidedSetupModal = page.locator('[data-testid="plugin-setup-modal"]');
+  await guidedSetupModal.waitFor({ state: 'visible', timeout: 12_000 });
+  await captureArtifactScreenshot(page, artifactsDir, '09-marketplace-plugin-guided-setup-1366x840');
+  await page.keyboard.press('Escape');
+  await guidedSetupModal.waitFor({ state: 'hidden', timeout: 6_000 });
+  await page.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    await invoke('plugin_runtime_uninstall', { request: { dirId: 'google-stitch' } }).catch(() => {});
+    window.dispatchEvent(new CustomEvent('kite:plugins-updated'));
+  });
+  await page.waitForTimeout(160);
+
+  // Switch to Layouts pillar
+  const mktLayoutsTabInitial = marketplaceView.locator('[data-testid="marketplace-pillar-layouts"]');
+  await mktLayoutsTabInitial.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(100);
+  await assertVisibleAndClickableRect(mktLayoutsTabInitial, 'Marketplace Layouts pillar tab');
+  await mktLayoutsTabInitial.click();
+
   const mktLayoutsGrid = marketplaceView.locator('[data-testid="marketplace-layouts-grid"]');
   await mktLayoutsGrid.waitFor({ state: 'visible', timeout: 18_000 });
 
@@ -1732,7 +1778,7 @@ export async function run(ctx) {
   const mktModsGrid = marketplaceView.locator('[data-testid="marketplace-mods-grid"]');
   await mktModsGrid.waitFor({ state: 'visible', timeout: 18_000 });
 
-  for (const newModId of ['scripts-runner', 'prompt-deck', 'agent-trail']) {
+  for (const newModId of ['agent-radar', 'context-radar', 'local-ports-watcher', 'mcp-hub', 'prompt-deck', 'scripts-runner']) {
     const modTile = mktModsGrid.locator(`[data-testid="marketplace-mod-tile-${newModId}"]`);
     await modTile.waitFor({ state: 'visible', timeout: 12_000 });
     await modTile.scrollIntoViewIfNeeded();
@@ -1859,13 +1905,13 @@ export async function run(ctx) {
   await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
   await page.waitForTimeout(120);
 
-  const agentTrailTrigger = mktModsGrid
-    .locator('[data-testid="marketplace-mod-tile-agent-trail"] .mkt-tile__trigger')
+  const agentRadarTrigger = mktModsGrid
+    .locator('[data-testid="marketplace-mod-tile-agent-radar"] .mkt-tile__trigger')
     .first();
-  await agentTrailTrigger.scrollIntoViewIfNeeded();
+  await agentRadarTrigger.scrollIntoViewIfNeeded();
   await page.waitForTimeout(120);
-  await assertVisibleAndClickableRect(agentTrailTrigger, 'Marketplace agent-trail tile');
-  await agentTrailTrigger.click();
+  await assertVisibleAndClickableRect(agentRadarTrigger, 'Marketplace agent-radar tile');
+  await agentRadarTrigger.click();
 
   await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
   await mktDetailModal.locator('[data-testid="gallery-detail-inspector-mod"]').waitFor({
@@ -1876,7 +1922,7 @@ export async function run(ctx) {
     page,
     '[data-testid="gallery-quick-preview-modal"]',
     'img[data-testid="mod-real-preview-img"]',
-    'Marketplace Detail Modal Mod (agent-trail) real image (09e)'
+    'Marketplace Detail Modal Mod (agent-radar) real image (09e)'
   );
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod (1366x840)', [
@@ -1885,6 +1931,54 @@ export async function run(ctx) {
   await captureArtifactScreenshot(page, artifactsDir, '09e-marketplace-detail-mod-1366x840');
   await page.keyboard.press('Escape');
   await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.waitForTimeout(140);
+
+  // 8c-minimods. Install & enable mcp-hub Mini-Mod in titlebar.pill -> verify TitleBar pill + compact popover at 1366x840 & 960x680
+  const mcpHubTrigger = mktModsGrid
+    .locator('[data-testid="marketplace-mod-tile-mcp-hub"] .mkt-tile__trigger')
+    .first();
+  await mcpHubTrigger.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(120);
+  await assertVisibleAndClickableRect(mcpHubTrigger, 'Marketplace mcp-hub tile');
+  await mcpHubTrigger.click();
+  await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
+  const mcpHubActionBtn = mktDetailModal
+    .locator('[data-testid="gallery-preview-action-install-enable"], [data-testid="gallery-preview-action-toggle"]')
+    .first();
+  await assertVisibleAndClickableRect(mcpHubActionBtn, 'Marketplace mcp-hub install/enable button');
+  await mcpHubActionBtn.click();
+  await page.keyboard.press('Escape');
+  await mktDetailModal.waitFor({ state: 'hidden', timeout: 6_000 });
+
+  const mcpHubPill = page.locator('[data-testid="titlebar-mod-pill-mcp-hub"]');
+  await mcpHubPill.waitFor({ state: 'visible', timeout: 10_000 });
+  await assertVisibleAndClickableRect(mcpHubPill, 'TitleBar mcp-hub mini-mod pill');
+  await mcpHubPill.click();
+  const mcpHubPopover = page.locator('[data-testid="titlebar-mod-popover-mcp-hub"]');
+  await mcpHubPopover.waitFor({ state: 'visible', timeout: 8_000 });
+  await assertNoHorizontalOverflow(page, 'TitleBar mcp-hub Mini-Mod popover (1366x840)', [
+    '.titlebar',
+    '[data-testid="titlebar-mod-popover-mcp-hub"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09j-titlebar-minimod-mcp-hub-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'TitleBar mcp-hub Mini-Mod popover compact (960x680)', [
+    '.titlebar',
+    '[data-testid="titlebar-mod-popover-mcp-hub"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09k-titlebar-minimod-mcp-hub-960x680');
+  await page.keyboard.press('Escape');
+  await mcpHubPopover.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(140);
+  await page.evaluate(async () => {
+    localStorage.removeItem('kite.regionModsState.v1');
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    await invoke('uninstall_mod_pack', { id: 'mcp-hub' }).catch(() => {});
+    window.dispatchEvent(new CustomEvent('kite:region-mods-changed'));
+  });
   await page.waitForTimeout(140);
 
   // 8d. Install & apply live rebuilt layout (board) -> verify AgentBoardBand + live workspace -> restore default cleanly

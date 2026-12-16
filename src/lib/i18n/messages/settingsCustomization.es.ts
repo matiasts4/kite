@@ -437,6 +437,7 @@ export const settingsCustomizationEs: { readonly [K in keyof typeof settingsCust
     filterSidebar: 'Barra lateral',
     filterStatusBar: 'Estado',
     filterComposer: 'Composer',
+    filterTitlebar: 'Barra superior',
 
     // Mod Categories & Runtime
     catTelemetry: 'Telemetría',
@@ -461,6 +462,7 @@ export const settingsCustomizationEs: { readonly [K in keyof typeof settingsCust
     slotAgentBadge: 'Insignia en agentes',
     slotComposerToolbar: 'Barra del compositor',
     slotCommandPalette: 'Paleta de comandos',
+    slotTitlebarPill: 'Píldora en barra superior',
     slotCompactDock: 'Dock',
     slotCompactBottomDrawer: 'Drawer inferior',
     slotCompactSidebar: 'Barra lateral',
@@ -473,6 +475,7 @@ export const settingsCustomizationEs: { readonly [K in keyof typeof settingsCust
     slotCompactAgentBadge: 'En agentes',
     slotCompactComposer: 'Compositor',
     slotCompactPalette: 'Paleta',
+    slotCompactTitlebarPill: 'Barra superior',
 
     // Mod Data Sources
     srcAgents: 'Agentes',
@@ -488,6 +491,8 @@ export const settingsCustomizationEs: { readonly [K in keyof typeof settingsCust
     srcAsks: 'Aprobaciones',
     srcPorts: 'Puertos locales',
     srcSession: 'Sesión',
+    srcMcp: 'MCP',
+    srcContext: 'Contexto',
 
     // ModGalleryCards
     officialBadge: 'Oficial',

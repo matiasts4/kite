@@ -152,6 +152,7 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
 
   const [pillar, setPillar] = useState<GalleryPillar>(initialPillar);
   const [subTabByPillar, setSubTabByPillar] = useState<Record<GalleryPillar, GallerySubTab>>({
+    plugins: initialSubTab,
     layouts: initialSubTab,
     mods: initialSubTab,
     characters: initialSubTab,
@@ -683,7 +684,7 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
         const manifest = await loadInstalledModForRuntime(dto.id);
         if (manifest) {
           registerInstalledMod(manifest);
-          if (enableAfter) enableRegionMod(manifest.id, manifest.defaultRegion);
+          if (enableAfter) enableRegionMod(manifest.id);
         } else {
           setActionError(`El mod "${dto.name}" se instaló pero su manifiesto no superó la validación.`);
         }
@@ -862,7 +863,9 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
       setPillar(next);
       setActionError(null);
       setQuickPreview(null);
-      if (next === 'mods') {
+      if (next === 'plugins') {
+        return;
+      } else if (next === 'mods') {
         ensureModsHydrated();
         if (modCatalog === null && !modCatalogLoading) void loadModCatalog();
       } else if (next === 'characters') {
@@ -939,7 +942,9 @@ export function useGalleryMarketplaceState(options: UseGalleryMarketplaceStateOp
     setActionError(null);
     setFailedImages({});
     clearGalleryPreviewImageCache();
-    if (pillar === 'layouts') {
+    if (pillar === 'plugins') {
+      return;
+    } else if (pillar === 'layouts') {
       void refreshInstalledLayouts();
       void loadLayoutCatalog();
     } else if (pillar === 'characters') {

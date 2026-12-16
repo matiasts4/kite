@@ -50,9 +50,9 @@ const HIGH_UTILITY_RENDERER_SPECS: ReadonlyArray<{
       import('./widgets/ApprovalsTriageMod').then((m) => ({ default: m.ApprovalsTriageMod })),
   },
   {
-    id: 'swarm-mini-tree',
+    id: 'agent-radar',
     load: () =>
-      import('./widgets/SwarmMiniTreeMod').then((m) => ({ default: m.SwarmMiniTreeMod })),
+      import('./widgets/AgentRadarMod').then((m) => ({ default: m.AgentRadarMod })),
   },
   {
     id: 'local-ports-watcher',
@@ -83,10 +83,17 @@ const HIGH_UTILITY_RENDERER_SPECS: ReadonlyArray<{
       })),
   },
   {
-    id: 'agent-trail',
+    id: 'mcp-hub',
     load: () =>
-      import('./widgets/AgentTrailMod').then((m) => ({
-        default: m.AgentTrailMod,
+      import('./widgets/McpHubMiniMod').then((m) => ({
+        default: m.McpHubMiniMod,
+      })),
+  },
+  {
+    id: 'context-radar',
+    load: () =>
+      import('./widgets/ContextRadarMiniMod').then((m) => ({
+        default: m.ContextRadarMiniMod,
       })),
   },
 ];

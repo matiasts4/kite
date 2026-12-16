@@ -133,6 +133,10 @@ describe('DeclarativeModRenderer (S4)', () => {
       'tasks.completedCount': '9',
       'session.elapsedLabel': '18m',
       'skills.totalCount': '12',
+      'mcp.readyCount': '0',
+      'mcp.totalCount': '0',
+      'context.occupancyPct': '0%',
+      'context.savedPct': '0%',
     };
 
     for (const [key, val] of Object.entries(expected) as Array<[ModDataKey, string]>) {

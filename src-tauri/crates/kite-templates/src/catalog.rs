@@ -530,7 +530,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/board.json",
       "downloadSizeBytes": 3880,
-      "sha256": "c727ec2f3bdf2381c39d247cf991a67ecb0f8433e50b0422b57b57e1f99cdc72",
+      "sha256": "6cc25b25e991e469d7671559a1592794362e594c7e88e2312b924b24a93ff772",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/board.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/board.webp"
@@ -554,7 +554,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "frameWorkspace": false,
         "recommendedMods": [
           "approvals-triage",
-          "agent-trail"
+          "agent-radar"
         ],
         "accent": "#818cf8",
         "surface": "#0b1120",
@@ -593,8 +593,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/mission.json",
-      "downloadSizeBytes": 3881,
-      "sha256": "12b23d7a422f745383b42ae297ae5fda48982123713d64798d4bac015e1e8046",
+      "downloadSizeBytes": 3879,
+      "sha256": "fb87bf61d6c471de937ccd5ff12470048849b66b90401469754663842b6353b2",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/mission.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/mission.webp"
@@ -617,8 +617,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "workspaceCompanion": "mission-array-right",
         "frameWorkspace": false,
         "recommendedMods": [
-          "swarm-mini-tree",
-          "session-radar"
+          "agent-radar",
+          "approvals-triage"
         ],
         "accent": "#34d399",
         "surface": "#060d0a",
@@ -657,8 +657,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/plans.json",
-      "downloadSizeBytes": 3705,
-      "sha256": "36c24c7ee7d4fb284c487f9439da52e06dfc2a2d9217c2622976b3c54885b0da",
+      "downloadSizeBytes": 3685,
+      "sha256": "3129ceb39f76494bfd791a6ee4bbdccfaeb4cba70a43cb9443ce20f7e3aee368",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp"
@@ -681,8 +681,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "workspaceCompanion": "plans-split",
         "frameWorkspace": false,
         "recommendedMods": [
-          "git-worktree-pulse",
-          "quality-gate-pulse"
+          "git-timeline",
+          "scripts-runner"
         ],
         "accent": "#e07a5f",
         "surface": "#12100e",
@@ -721,8 +721,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/review.json",
-      "downloadSizeBytes": 3777,
-      "sha256": "c078dadde121e49222da329b3f080dafe16b38a9ecc3cdfdbb2c545e4a598291",
+      "downloadSizeBytes": 3769,
+      "sha256": "634e09384ddad58e832d971073996a89e20c688a9d637d43e186550d94e8c607",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/review.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/review.webp"
@@ -746,7 +746,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "frameWorkspace": false,
         "recommendedMods": [
           "git-timeline",
-          "quality-gate-pulse",
+          "scripts-runner",
           "prompt-deck"
         ],
         "accent": "#f59e0b",
@@ -786,8 +786,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/threads.json",
-      "downloadSizeBytes": 4092,
-      "sha256": "454e89cfac233a0cf87af20d297446e8f0f757822b7c40492aa97b068507fc79",
+      "downloadSizeBytes": 4080,
+      "sha256": "f7bca92ae3ee04f365f51f448f6c513a9a186514d05006f03e3e90f8a1ef55f3",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp"
@@ -812,7 +812,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "frameWorkspace": false,
         "recommendedMods": [
           "approvals-triage",
-          "git-worktree-pulse"
+          "git-timeline"
         ],
         "accent": "#60a5fa",
         "surface": "#0b0d12",
@@ -916,8 +916,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/zen.json",
-      "downloadSizeBytes": 3727,
-      "sha256": "8ba18c6647da3630beffcd3401a4f9f56a4aecfeb6ca43856c9ae70aaf0c8a9f",
+      "downloadSizeBytes": 3669,
+      "sha256": "0aa9d57021a7d87fb37eb4a2d3aff84fcbfd038a6bf3515af331927fc41353c5",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp"
@@ -940,8 +940,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "workspaceCompanion": "zen-rail-left",
         "frameWorkspace": false,
         "recommendedMods": [
-          "focus-timer",
-          "context-cost-meter"
+          "focus-timer"
         ],
         "accent": "#a78bfa",
         "surface": "#0e1018",

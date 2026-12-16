@@ -11,8 +11,10 @@ use crate::plugin_runtime::types::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,9 @@ pub const OFFICIAL_CATALOG_SOURCE_ID: &str = "kite-official";
 pub const OFFICIAL_CATALOG_SOURCE_NAME: &str = "Kite Official Extensions";
 pub const OFFICIAL_CATALOG_REMOTE_URL: &str = "https://templates.kitecode.dev/v1/plugins-catalog.json";
 const OFFICIAL_CATALOG_URL_ENV: &str = "KITE_PLUGIN_CATALOG_URL";
+pub const BUNDLED_OFFLINE_PLUGINS_CATALOG_JSON: &str =
+    include_str!("bundled_plugins_catalog.json");
+const MAX_INLINE_LOGO_DATA_URI_BYTES: usize = 32 * 1024;
 
 fn default_true() -> bool {
     true
@@ -78,6 +83,20 @@ pub struct PluginCatalogEntry {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_schema: Vec<PluginConfigFieldSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_data_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub requires_config: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +113,8 @@ pub struct PluginCatalogFetchResult {
     pub sources: Vec<PluginCatalogSource>,
     pub entries: Vec<PluginCatalogEntry>,
     pub errors: Vec<PluginCatalogFetchError>,
+    #[serde(default)]
+    pub offline_fallback: bool,
 }
 
 struct TempZipFile {
@@ -646,6 +667,44 @@ fn parse_feed_entry(
 
     let install_location = resolve_local_install_location(&raw_location, install_kind, feed_base_dir);
 
+    let logo_url = non_empty_str(obj.get("logoUrl"))
+        .or_else(|| non_empty_str(obj.get("logo_url")))
+        .filter(|u| !u.contains(['\0', '\r', '\n']));
+    let logo_data_uri = non_empty_str(obj.get("logoDataUri"))
+        .or_else(|| non_empty_str(obj.get("logo_data_uri")))
+        .filter(|u| {
+            u.starts_with("data:image/")
+                && u.len() <= MAX_INLINE_LOGO_DATA_URI_BYTES
+                && !u.contains(['\0', '\r', '\n'])
+        });
+    let transport = non_empty_str(obj.get("transport"))
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "http" | "stdio" | "mixed" | "none"));
+    let mut seen_caps = HashSet::new();
+    let capabilities = obj
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty() && seen_caps.insert(s.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let requires_config = obj
+        .get("requiresConfig")
+        .or_else(|| obj.get("requires_config"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| config_schema.iter().any(|f| f.required));
+    let sha256 = non_empty_str(obj.get("sha256"))
+        .filter(|s| !s.contains(['\0', '\r', '\n']))
+        .map(|s| s.to_ascii_lowercase());
+    let download_size_bytes = obj
+        .get("downloadSizeBytes")
+        .or_else(|| obj.get("download_size_bytes"))
+        .and_then(Value::as_u64);
+
     Some(PluginCatalogEntry {
         id,
         source_id: source.id.clone(),
@@ -667,12 +726,22 @@ fn parse_feed_entry(
         update_available: false,
         category,
         config_schema,
+        logo_url,
+        logo_data_uri,
+        transport,
+        capabilities,
+        requires_config,
+        sha256,
+        download_size_bytes,
     })
 }
 
-fn fetch_single_source(source: &PluginCatalogSource) -> Result<Vec<PluginCatalogEntry>, String> {
-    let (raw, feed_base_dir) = load_feed_text(&source.url)?;
-    let val = parse_jsonc_value(&raw)
+fn parse_feed_text(
+    source: &PluginCatalogSource,
+    raw: &str,
+    feed_base_dir: Option<&Path>,
+) -> Result<Vec<PluginCatalogEntry>, String> {
+    let val = parse_jsonc_value(raw)
         .map_err(|err| format!("Invalid JSON in catalog feed: {err}"))?;
     let obj = val
         .as_object()
@@ -694,11 +763,22 @@ fn fetch_single_source(source: &PluginCatalogSource) -> Result<Vec<PluginCatalog
 
     let mut parsed = Vec::with_capacity(items.len());
     for item in items {
-        if let Some(entry) = parse_feed_entry(source, item, feed_base_dir.as_deref()) {
+        if let Some(entry) = parse_feed_entry(source, item, feed_base_dir) {
             parsed.push(entry);
         }
     }
     Ok(parsed)
+}
+
+pub fn parse_bundled_offline_catalog(
+    source: &PluginCatalogSource,
+) -> Result<Vec<PluginCatalogEntry>, String> {
+    parse_feed_text(source, BUNDLED_OFFLINE_PLUGINS_CATALOG_JSON, None)
+}
+
+fn fetch_single_source(source: &PluginCatalogSource) -> Result<Vec<PluginCatalogEntry>, String> {
+    let (raw, feed_base_dir) = load_feed_text(&source.url)?;
+    parse_feed_text(source, &raw, feed_base_dir.as_deref())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -834,6 +914,53 @@ fn apply_installed_parity(entry: &mut PluginCatalogEntry, installed: &[Discovere
     }
 }
 
+fn fetch_sources_with_parity(
+    sources: Vec<PluginCatalogSource>,
+    installed: &[DiscoveredPlugin],
+) -> PluginCatalogFetchResult {
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+    let mut offline_fallback = false;
+
+    for source in &sources {
+        if !source.enabled {
+            continue;
+        }
+        match fetch_single_source(source) {
+            Ok(mut fetched) => {
+                for entry in &mut fetched {
+                    apply_installed_parity(entry, installed);
+                }
+                entries.extend(fetched);
+            }
+            Err(message) => {
+                if source.id.eq_ignore_ascii_case(OFFICIAL_CATALOG_SOURCE_ID) {
+                    if let Ok(mut fallback_entries) = parse_bundled_offline_catalog(source) {
+                        for entry in &mut fallback_entries {
+                            apply_installed_parity(entry, installed);
+                        }
+                        entries.extend(fallback_entries);
+                        offline_fallback = true;
+                        continue;
+                    }
+                }
+                errors.push(PluginCatalogFetchError {
+                    source_id: source.id.clone(),
+                    source_name: source.name.clone(),
+                    message,
+                });
+            }
+        }
+    }
+
+    PluginCatalogFetchResult {
+        sources,
+        entries,
+        errors,
+        offline_fallback,
+    }
+}
+
 pub fn fetch_catalog_at(
     app_dir: &Path,
     home_dir: Option<&Path>,
@@ -842,72 +969,14 @@ pub fn fetch_catalog_at(
 ) -> Result<PluginCatalogFetchResult, String> {
     let sources = list_catalog_sources_at(app_dir)?;
     let installed = discover_plugins_at(app_dir, home_dir, workspace_dir, settings);
-
-    let mut entries = Vec::new();
-    let mut errors = Vec::new();
-
-    for source in &sources {
-        if !source.enabled {
-            continue;
-        }
-        match fetch_single_source(source) {
-            Ok(mut fetched) => {
-                for entry in &mut fetched {
-                    apply_installed_parity(entry, &installed);
-                }
-                entries.extend(fetched);
-            }
-            Err(message) => {
-                errors.push(PluginCatalogFetchError {
-                    source_id: source.id.clone(),
-                    source_name: source.name.clone(),
-                    message,
-                });
-            }
-        }
-    }
-
-    Ok(PluginCatalogFetchResult {
-        sources,
-        entries,
-        errors,
-    })
+    Ok(fetch_sources_with_parity(sources, &installed))
 }
 
 pub fn fetch_catalog(workspace_dir: Option<&Path>) -> Result<PluginCatalogFetchResult, String> {
     let app_dir = roaming_app_dir();
     let sources = effective_catalog_sources_at(&app_dir, workspace_dir)?;
     let installed = discover_plugins(workspace_dir);
-
-    let mut entries = Vec::new();
-    let mut errors = Vec::new();
-
-    for source in &sources {
-        if !source.enabled {
-            continue;
-        }
-        match fetch_single_source(source) {
-            Ok(mut fetched) => {
-                for entry in &mut fetched {
-                    apply_installed_parity(entry, &installed);
-                }
-                entries.extend(fetched);
-            }
-            Err(message) => {
-                errors.push(PluginCatalogFetchError {
-                    source_id: source.id.clone(),
-                    source_name: source.name.clone(),
-                    message,
-                });
-            }
-        }
-    }
-
-    Ok(PluginCatalogFetchResult {
-        sources,
-        entries,
-        errors,
-    })
+    Ok(fetch_sources_with_parity(sources, &installed))
 }
 
 fn find_catalog_entry(
@@ -932,7 +1001,13 @@ fn find_catalog_entry(
         return Err(format!("Catalog source '{}' is disabled.", source.name));
     }
 
-    let entries = fetch_single_source(source)?;
+    let entries = match fetch_single_source(source) {
+        Ok(list) => list,
+        Err(err) if source.id.eq_ignore_ascii_case(OFFICIAL_CATALOG_SOURCE_ID) => {
+            parse_bundled_offline_catalog(source).map_err(|_| err)?
+        }
+        Err(err) => return Err(err),
+    };
     entries
         .into_iter()
         .find(|e| e.id == trimmed_entry || e.id.eq_ignore_ascii_case(trimmed_entry))
@@ -942,6 +1017,38 @@ fn find_catalog_entry(
                 source.name
             )
         })
+}
+
+fn compute_sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn verify_archive_sha256(archive_path: &Path, expected: Option<&str>) -> Result<(), String> {
+    let Some(expected_raw) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let expected_lower = expected_raw.to_ascii_lowercase();
+    if expected_lower.len() != 64 || !expected_lower.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "Catalog entry declares invalid SHA-256 checksum '{expected_raw}'."
+        ));
+    }
+    let bytes = fs::read(archive_path)
+        .map_err(|err| format!("Failed reading archive for SHA-256 verification: {err}"))?;
+    let actual = compute_sha256_hex(&bytes);
+    if actual != expected_lower {
+        return Err(format!(
+            "Plugin archive SHA-256 checksum mismatch (expected {expected_lower}, got {actual}). Installation aborted."
+        ));
+    }
+    Ok(())
 }
 
 fn resolve_local_path_arg(raw: &str) -> Result<PathBuf, String> {
@@ -992,6 +1099,7 @@ pub fn install_catalog_entry_at(
         }
         PluginCatalogInstallKind::Archive => {
             let (archive_path, _guard) = prepare_archive_path(&entry.install_location)?;
+            verify_archive_sha256(&archive_path, entry.sha256.as_deref())?;
             install_from_archive_at(app_dir, &archive_path)
         }
     }?;
@@ -1044,6 +1152,7 @@ pub fn install_catalog_entry(
         }
         PluginCatalogInstallKind::Archive => {
             let (archive_path, _guard) = prepare_archive_path(&entry.install_location)?;
+            verify_archive_sha256(&archive_path, entry.sha256.as_deref())?;
             crate::plugin_runtime::install_archive_and_sync(&archive_path, workspace_dir)
         }
     }?;
@@ -1535,5 +1644,124 @@ mod tests {
             runtime_vals.get("LINEAR_API_KEY").map(String::as_str),
             Some("lin_api_legacy_secret")
         );
+    }
+
+    #[test]
+    fn bundled_offline_catalog_contains_verified_plugins_with_logos_and_sha256() {
+        let source = PluginCatalogSource {
+            id: OFFICIAL_CATALOG_SOURCE_ID.to_string(),
+            name: OFFICIAL_CATALOG_SOURCE_NAME.to_string(),
+            url: OFFICIAL_CATALOG_REMOTE_URL.to_string(),
+            enabled: true,
+        };
+        let entries =
+            parse_bundled_offline_catalog(&source).expect("bundled offline snapshot should parse");
+        assert!(
+            entries.len() >= 19,
+            "expected at least 19 verified plugins in bundled offline catalog, got {}",
+            entries.len()
+        );
+        for entry in &entries {
+            assert!(
+                entry.sha256.as_deref().is_some_and(|h| h.len() == 64),
+                "plugin '{}' must include a 64-hex sha256",
+                entry.id
+            );
+            assert!(
+                entry.logo_data_uri.is_some() || entry.logo_url.is_some(),
+                "plugin '{}' must include a brand logo",
+                entry.id
+            );
+            assert!(
+                entry.transport.is_some(),
+                "plugin '{}' must declare a transport",
+                entry.id
+            );
+        }
+    }
+
+    #[test]
+    fn official_source_falls_back_to_bundled_offline_catalog_when_unreachable() {
+        let tmp = TempTestDir::new("offline-fallback");
+        let app_dir = tmp.path.join("roaming");
+        save_catalog_sources_at(
+            &app_dir,
+            vec![PluginCatalogSource {
+                id: OFFICIAL_CATALOG_SOURCE_ID.to_string(),
+                name: OFFICIAL_CATALOG_SOURCE_NAME.to_string(),
+                url: tmp
+                    .path
+                    .join("does-not-exist-catalog.json")
+                    .to_string_lossy()
+                    .into_owned(),
+                enabled: true,
+            }],
+        )
+        .unwrap();
+
+        let settings = PluginRuntimeSettings {
+            enable_shared_system_roots: false,
+            extra_plugin_dirs: Vec::new(),
+            auto_start_ui_sidecars: false,
+        };
+        let result = fetch_catalog_at(&app_dir, None, None, &settings)
+            .expect("fetch should succeed via offline fallback");
+        assert!(result.offline_fallback);
+        assert!(result.errors.is_empty());
+        assert!(result.entries.len() >= 19);
+        assert!(result.entries.iter().any(|e| e.id == "google-stitch"));
+        assert!(result.entries.iter().any(|e| e.id == "github"));
+    }
+
+    #[test]
+    fn archive_install_enforces_sha256_integrity_check() {
+        let tmp = TempTestDir::new("sha256-check");
+        let app_dir = tmp.path.join("roaming");
+        let fake_zip = tmp.path.join("broken.zip");
+        fs::write(&fake_zip, b"not-even-a-zip-but-has-hash").unwrap();
+
+        let bad_hash = "0".repeat(64);
+        let err = verify_archive_sha256(&fake_zip, Some(&bad_hash))
+            .expect_err("mismatched sha256 must fail loudly");
+        assert!(err.contains("SHA-256 checksum mismatch"));
+
+        let malformed_err = verify_archive_sha256(&fake_zip, Some("not-a-valid-sha"))
+            .expect_err("malformed sha256 must fail loudly");
+        assert!(malformed_err.contains("invalid SHA-256"));
+
+        let expected = compute_sha256_hex(b"not-even-a-zip-but-has-hash");
+        verify_archive_sha256(&fake_zip, Some(&expected))
+            .expect("matching sha256 should succeed");
+
+        // End-to-end catalog install aborts before extraction when sha256 mismatches.
+        let feed_path = tmp.path.join("sha-feed.json");
+        let feed = serde_json::json!({
+            "schemaVersion": 1,
+            "plugins": [{
+                "id": "tampered-plugin",
+                "name": "tampered-plugin",
+                "displayName": "Tampered",
+                "description": "Tampered bundle test",
+                "version": "1.0.0",
+                "installKind": "archive",
+                "installLocation": fake_zip.to_string_lossy(),
+                "sha256": bad_hash
+            }]
+        });
+        fs::write(&feed_path, serde_json::to_string_pretty(&feed).unwrap()).unwrap();
+        save_catalog_sources_at(
+            &app_dir,
+            vec![PluginCatalogSource {
+                id: "sha-feed".to_string(),
+                name: "SHA Feed".to_string(),
+                url: feed_path.to_string_lossy().into_owned(),
+                enabled: true,
+            }],
+        )
+        .unwrap();
+
+        let install_err = install_catalog_entry_at(&app_dir, "sha-feed", "tampered-plugin")
+            .expect_err("tampered archive install must be aborted");
+        assert!(install_err.contains("SHA-256 checksum mismatch"));
     }
 }

@@ -7,8 +7,8 @@ use crate::remote::preview_proxy::{
     extract_preview_cookie, handle_preview_bootstrap, is_reserved_control_path, proxy_http_request,
     PreviewSessionStore, MAX_PROXY_BODY_BYTES, PREVIEW_BOOTSTRAP_PATH,
 };
-use crate::remote::rpc::{dispatch_frame_with_options, RpcContext};
-use futures_util::{SinkExt, StreamExt};
+use crate::remote::rpc::RpcContext;
+use crate::remote::ws_transport;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -19,18 +19,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{Response as HttpResponse, StatusCode};
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
-use tokio_tungstenite::tungstenite::Message;
 
-const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_PAIR_BODY_BYTES: usize = 64 * 1024;
 const MAX_ATTACHMENT_BODY_BYTES: usize = 15 * 1024 * 1024;
 const MAX_ATTACHMENT_DECODED_BYTES: usize = 10 * 1024 * 1024;
-const HEARTBEAT_SECS: u64 = 25;
 const ENDPOINT_WATCHER_INTERVAL_SECS: u64 = 15;
 const MAX_IN_FLIGHT_RPCS: usize = 16;
 const RATE_LIMIT_FREE_ATTEMPTS: u32 = 3;
@@ -572,115 +567,18 @@ async fn handle_ws_connection(
         device_id: device.id.clone(),
         preview_sessions,
     });
-    let rpc_sem = Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_RPCS));
-    let (mut ws_tx, mut ws_rx) = ws_stream.split();
-    if let Some(manifest) = staged_manifest {
-        let (seq, ts) = events.next_seq_and_ts();
-        let push = crate::remote::events::RemotePushEvent {
-            event: "mobile.update_available".to_string(),
-            seq,
-            ts,
-            thread_id: None,
-            payload: crate::remote::mobile_update::manifest_to_wire_json(&manifest),
-        };
-        if ws_tx.send(Message::Text(push.to_wire_json())).await.is_err() {
-            return;
-        }
-    }
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-    let mut event_rx = events.subscribe_events();
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(HEARTBEAT_SECS));
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    heartbeat.tick().await;
-
-    loop {
-        tokio::select! {
-            msg = ws_rx.next() => match msg {
-                Some(Ok(Message::Text(txt))) => {
-                    let permit = match Arc::clone(&rpc_sem).try_acquire_owned() {
-                        Ok(p) => p,
-                        Err(_) => {
-                            let req_id = serde_json::from_str::<Value>(&txt)
-                                .ok()
-                                .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
-                                .unwrap_or_default();
-                            let err = crate::remote::rpc::err_frame(
-                                &req_id,
-                                crate::remote::rpc::RpcError::new("rate_limited", "Too many concurrent RPC requests."),
-                            );
-                            let _ = out_tx.send(err);
-                            continue;
-                        }
-                    };
-                    let ctx_c = Arc::clone(&ctx);
-                    let out_tx_c = out_tx.clone();
-                    tokio::spawn(async move {
-                        let _permit = permit;
-                        if let Some(reply) = dispatch_frame_with_options(&ctx_c, &txt, update_only).await {
-                            let _ = out_tx_c.send(reply);
-                        }
-                    });
-                }
-                Some(Ok(Message::Ping(data))) => {
-                    if ws_tx.send(Message::Pong(data)).await.is_err() { break; }
-                }
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                _ => {}
-            },
-            out = out_rx.recv() => match out {
-                Some(txt) => if ws_tx.send(Message::Text(txt)).await.is_err() { break; },
-                None => break,
-            },
-            ev = event_rx.recv() => match ev {
-                Ok(push) => {
-                    if update_only && push.event != "mobile.update_available" {
-                        continue;
-                    }
-                    if let Some(ref tid) = push.thread_id {
-                        if !subscribed_threads.lock().unwrap_or_else(|e| e.into_inner()).contains(tid) {
-                            continue;
-                        }
-                    }
-                    if ws_tx.send(Message::Text(push.to_wire_json())).await.is_err() { break; }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    let (seq, ts) = events.next_seq_and_ts();
-                    let notice = json!({
-                        "type": "event",
-                        "event": "gateway.resync_required",
-                        "seq": seq,
-                        "ts": ts,
-                        "payload": { "skipped": skipped },
-                    })
-                    .to_string();
-                    if ws_tx.send(Message::Text(notice)).await.is_err() { break; }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            },
-            _ = kill_rx.changed() => {
-                if *kill_rx.borrow() {
-                    let _ = ws_tx.send(Message::Close(Some(CloseFrame {
-                        code: CloseCode::Policy,
-                        reason: "Device revoked".into(),
-                    }))).await;
-                    break;
-                }
-            }
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    let _ = ws_tx.send(Message::Close(Some(CloseFrame {
-                        code: CloseCode::Away,
-                        reason: "Gateway shutting down".into(),
-                    }))).await;
-                    break;
-                }
-            }
-            _ = heartbeat.tick() => {
-                let ping = json!({ "type": "ping", "ts": crate::remote::auth::now_unix_ms() }).to_string();
-                if ws_tx.send(Message::Text(ping)).await.is_err() { break; }
-            }
-        }
-    }
+    ws_transport::run_server_ws_loop(
+        ws_stream,
+        ctx,
+        events,
+        subscribed_threads,
+        staged_manifest,
+        update_only,
+        kill_rx,
+        shutdown_rx,
+        MAX_IN_FLIGHT_RPCS,
+    )
+    .await;
 }
 
 #[derive(Deserialize)]
@@ -770,28 +668,18 @@ async fn read_http_body(
         return read_chunked_http_body(stream, initial_body, max_bytes).await;
     }
     let expected = content_len.unwrap_or(0);
-    if expected > max_bytes || initial_body.len() > max_bytes {
-        return Err(HttpBodyError::TooLarge);
-    }
-    let mut body = initial_body;
-    let mut tmp = [0u8; 8192];
-    while body.len() < expected {
-        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp)).await
-        else {
-            return Err(HttpBodyError::Io);
-        };
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-        if body.len() > max_bytes {
-            return Err(HttpBodyError::TooLarge);
-        }
-    }
-    if expected > 0 && body.len() > expected {
-        body.truncate(expected);
-    }
-    Ok(body)
+    ws_transport::read_http_body_bounded(
+        stream,
+        initial_body,
+        expected,
+        max_bytes,
+        ws_transport::HTTP_BODY_READ_TIMEOUT,
+    )
+    .await
+    .map_err(|code| match code {
+        413 => HttpBodyError::TooLarge,
+        _ => HttpBodyError::Io,
+    })
 }
 
 async fn read_chunked_http_body(
@@ -873,27 +761,15 @@ async fn handle_http_connection(
     rate_limiter: Arc<IpRateLimiter>,
     peer_ip: Option<IpAddr>,
 ) {
-    let mut buf = Vec::with_capacity(2048);
-    let mut tmp = [0u8; 2048];
-    let header_end: usize;
-    let sep_len: usize;
-    loop {
-        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp)).await else {
-            return;
+    let (buf, header_end, sep_len) =
+        match ws_transport::read_http_head_bounded(&mut stream, ws_transport::HTTP_MAX_HEADER_BYTES).await {
+            Ok(Some(res)) => res,
+            Ok(None) => return,
+            Err(_) => {
+                let _ = write_http(&mut stream, 431, "Request Header Fields Too Large", Some(json!({ "error": "Headers too large" }))).await;
+                return;
+            }
         };
-        if n == 0 { return; }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
-            header_end = pos; sep_len = 4; break;
-        }
-        if let Some(pos) = find_subslice(&buf, b"\n\n") {
-            header_end = pos; sep_len = 2; break;
-        }
-        if buf.len() > MAX_HEADER_BYTES {
-            let _ = write_http(&mut stream, 431, "Request Header Fields Too Large", Some(json!({ "error": "Headers too large" }))).await;
-            return;
-        }
-    }
 
     let head_str = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = head_str.lines();
@@ -1013,15 +889,33 @@ async fn handle_http_connection(
                 .await;
                 return;
             }
-            let body = match read_http_body(
-                &mut stream,
-                initial_body,
-                content_len,
-                is_chunked,
-                MAX_ATTACHMENT_BODY_BYTES,
-            )
-            .await
-            {
+            let Ok(_upload_permit) = ws_transport::media_upload_semaphore().clone().acquire_owned().await else {
+                return;
+            };
+            let body_res = if is_chunked {
+                read_http_body(
+                    &mut stream,
+                    initial_body,
+                    content_len,
+                    true,
+                    MAX_ATTACHMENT_BODY_BYTES,
+                )
+                .await
+            } else {
+                ws_transport::read_http_body_bounded(
+                    &mut stream,
+                    initial_body,
+                    content_len.unwrap_or(0),
+                    MAX_ATTACHMENT_BODY_BYTES,
+                    ws_transport::HTTP_MEDIA_UPLOAD_TIMEOUT,
+                )
+                .await
+                .map_err(|code| match code {
+                    413 => HttpBodyError::TooLarge,
+                    _ => HttpBodyError::Io,
+                })
+            };
+            let body = match body_res {
                 Ok(b) => b,
                 Err(HttpBodyError::TooLarge) => {
                     let _ = write_http(

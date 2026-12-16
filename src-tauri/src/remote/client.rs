@@ -22,13 +22,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
 use tokio_tungstenite::tungstenite::Message;
+use crate::remote::ws_transport::{
+    self, ClientLiveness, EventReplayCursor, WS_KEEPALIVE_INTERVAL,
+};
 use uuid::Uuid;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_PAIRING_PORT: u16 = 17420;
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(45);
 const EVENT_REFRESH_DEBOUNCE: Duration = Duration::from_secs(2);
 const RECONNECT_BACKOFF_SCHEDULE: [u64; 6] = [2, 4, 8, 15, 30, 60];
 
@@ -268,6 +270,15 @@ pub fn notify_desktop_estop_activated(reason: Option<String>, activated_by: Opti
 pub fn reconnect_backoff_secs(attempt: u32) -> u64 {
     let idx = (attempt as usize).min(RECONNECT_BACKOFF_SCHEDULE.len() - 1);
     RECONNECT_BACKOFF_SCHEDULE[idx]
+}
+
+fn reconnect_backoff_duration(attempt: u32) -> Duration {
+    let entropy = Uuid::new_v4().as_u128() as u64;
+    Duration::from_millis(ws_transport::jittered_backoff_ms(
+        attempt as usize,
+        &RECONNECT_BACKOFF_SCHEDULE,
+        entropy,
+    ))
 }
 
 impl RemoteNodeStore {
@@ -2943,6 +2954,7 @@ async fn run_persistent_session(
 ) {
     let mut attempt: u32 = 0;
     let mut needs_bootstrap_on_connect = false;
+    let mut replay_cursor = EventReplayCursor::new();
 
     loop {
         if *shutdown_rx.borrow() || !store.is_session_active(&node_id, session_token) {
@@ -2978,7 +2990,7 @@ async fn run_persistent_session(
                 }
                 Err(SessionProbeError::Other(msg)) => {
                     store.mark_reconnecting_for_session(&node_id, session_token, Some(msg));
-                    let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                    let delay = reconnect_backoff_duration(attempt);
                     attempt = attempt.saturating_add(1);
                     if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
                         break;
@@ -3024,7 +3036,7 @@ async fn run_persistent_session(
                     session_token,
                     Some(format!("Remote WebSocket connection error: {err}")),
                 );
-                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                let delay = reconnect_backoff_duration(attempt);
                 attempt = attempt.saturating_add(1);
                 if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
                     break;
@@ -3038,7 +3050,7 @@ async fn run_persistent_session(
                     session_token,
                     Some("Timed out connecting to remote node WebSocket.".to_string()),
                 );
-                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                let delay = reconnect_backoff_duration(attempt);
                 attempt = attempt.saturating_add(1);
                 if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
                     break;
@@ -3047,24 +3059,19 @@ async fn run_persistent_session(
             }
         };
 
-        attempt = 0;
+        let connected_at = Instant::now();
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
 
         if let Some((estop_reason, estop_by)) = store.pending_estop_params(&node_id) {
             let estop_id = "estop-sync-1";
             let estop_req = json!({
-                "type": "req",
-                "id": estop_id,
-                "method": "system.estop.activate",
-                "params": {
-                    "reason": estop_reason,
-                    "activatedBy": estop_by.unwrap_or_else(|| "desktop".to_string()),
-                }
+                "type": "req", "id": estop_id, "method": "system.estop.activate",
+                "params": { "reason": estop_reason, "activatedBy": estop_by.unwrap_or_else(|| "desktop".to_string()) }
             })
             .to_string();
             if ws_tx.send(Message::Text(estop_req)).await.is_err() {
                 needs_bootstrap_on_connect = true;
-                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                let delay = reconnect_backoff_duration(attempt);
                 attempt = attempt.saturating_add(1);
                 store.mark_reconnecting_for_session(&node_id, session_token, None);
                 if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
@@ -3100,7 +3107,7 @@ async fn run_persistent_session(
                 store.emit_nodes_changed();
             } else {
                 needs_bootstrap_on_connect = true;
-                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                let delay = reconnect_backoff_duration(attempt);
                 attempt = attempt.saturating_add(1);
                 store.mark_reconnecting_for_session(&node_id, session_token, None);
                 if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
@@ -3110,9 +3117,10 @@ async fn run_persistent_session(
             }
         }
 
-        let mut hb_interval = tokio::time::interval(HEARTBEAT_INTERVAL);
+        let mut hb_interval = tokio::time::interval(WS_KEEPALIVE_INTERVAL);
         hb_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         hb_interval.tick().await;
+        let mut liveness = ClientLiveness::new(Instant::now());
 
         let mut memory_sync_interval = tokio::time::interval(MEMORY_SYNC_PERIODIC_INTERVAL);
         memory_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -3125,6 +3133,7 @@ async fn run_persistent_session(
         let mut pending_rpcs: HashMap<String, oneshot::Sender<Result<Value, String>>> =
             HashMap::new();
         let mut bootstrap_in_flight: Option<String> = None;
+        let mut replay_in_flight_id: Option<String> = None;
         let mut last_bootstrap_sent_at: Option<Instant> = None;
         let mut pending_refresh_at: Option<tokio::time::Instant> = None;
         let mut refresh_queued_after_bootstrap = false;
@@ -3132,17 +3141,12 @@ async fn run_persistent_session(
         if needs_bootstrap_on_connect {
             hb_seq = hb_seq.saturating_add(1);
             let ping_id = format!("hb-{hb_seq}");
-            let ping_req = json!({
-                "type": "req",
-                "id": ping_id,
-                "method": "system.ping",
-                "params": {}
-            })
-            .to_string();
+            let ping_req = json!({ "type": "req", "id": ping_id, "method": "system.ping", "params": {} }).to_string();
             pending_pings.insert(ping_id, Instant::now());
+            liveness.record_ping_sent(Instant::now());
             if ws_tx.send(Message::Text(ping_req)).await.is_err() {
                 needs_bootstrap_on_connect = true;
-                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                let delay = reconnect_backoff_duration(attempt);
                 attempt = attempt.saturating_add(1);
                 store.mark_reconnecting_for_session(&node_id, session_token, None);
                 if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
@@ -3152,19 +3156,20 @@ async fn run_persistent_session(
             }
 
             boot_seq = boot_seq.saturating_add(1);
-            let boot_id = format!("boot-sync-{boot_seq}");
-            let boot_req = json!({
-                "type": "req",
-                "id": boot_id,
-                "method": "system.bootstrap",
-                "params": {}
-            })
-            .to_string();
-            bootstrap_in_flight = Some(boot_id);
-            last_bootstrap_sent_at = Some(Instant::now());
-            if ws_tx.send(Message::Text(boot_req)).await.is_err() {
+            let sync_req = if replay_cursor.last_seq > 0 {
+                let replay_id = format!("replay-sync-{boot_seq}");
+                let req = replay_cursor.build_replay_request(&replay_id);
+                replay_in_flight_id = Some(replay_id);
+                req
+            } else {
+                let boot_id = format!("boot-sync-{boot_seq}");
+                bootstrap_in_flight = Some(boot_id.clone());
+                last_bootstrap_sent_at = Some(Instant::now());
+                json!({ "type": "req", "id": boot_id, "method": "system.bootstrap", "params": {} }).to_string()
+            };
+            if ws_tx.send(Message::Text(sync_req)).await.is_err() {
                 needs_bootstrap_on_connect = true;
-                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                let delay = reconnect_backoff_duration(attempt);
                 attempt = attempt.saturating_add(1);
                 store.mark_reconnecting_for_session(&node_id, session_token, None);
                 if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
@@ -3223,16 +3228,14 @@ async fn run_persistent_session(
                     pending_rpcs.insert(id, cmd.reply_tx);
                 }
                 _ = hb_interval.tick() => {
+                    if liveness.is_timed_out(Instant::now()) {
+                        break;
+                    }
                     hb_seq = hb_seq.saturating_add(1);
                     let ping_id = format!("hb-{hb_seq}");
-                    let ping_req = json!({
-                        "type": "req",
-                        "id": ping_id,
-                        "method": "system.ping",
-                        "params": {}
-                    })
-                    .to_string();
+                    let ping_req = json!({ "type": "req", "id": ping_id, "method": "system.ping", "params": {} }).to_string();
                     pending_pings.insert(ping_id, Instant::now());
+                    liveness.record_ping_sent(Instant::now());
                     if ws_tx.send(Message::Text(ping_req)).await.is_err() {
                         break;
                     }
@@ -3252,13 +3255,7 @@ async fn run_persistent_session(
                         refresh_queued_after_bootstrap = false;
                         boot_seq = boot_seq.saturating_add(1);
                         let boot_id = format!("boot-sync-{boot_seq}");
-                        let boot_req = json!({
-                            "type": "req",
-                            "id": boot_id,
-                            "method": "system.bootstrap",
-                            "params": {}
-                        })
-                        .to_string();
+                        let boot_req = json!({ "type": "req", "id": boot_id, "method": "system.bootstrap", "params": {} }).to_string();
                         bootstrap_in_flight = Some(boot_id);
                         last_bootstrap_sent_at = Some(Instant::now());
                         if ws_tx.send(Message::Text(boot_req)).await.is_err() {
@@ -3277,6 +3274,7 @@ async fn run_persistent_session(
                     };
                     match frame {
                         Message::Text(txt) => {
+                            liveness.record_heard(Instant::now());
                             let Ok(val) = serde_json::from_str::<Value>(&txt) else {
                                 continue;
                             };
@@ -3307,34 +3305,36 @@ async fn run_persistent_session(
                                                 });
                                             }
                                         }
+                                    } else if replay_in_flight_id.as_deref() == Some(id) {
+                                        replay_in_flight_id = None;
+                                        replay_cursor.mark_replay_finished();
+                                        let resync = !ok || val.get("result").and_then(|r| r.get("resyncRequired")).and_then(Value::as_bool) == Some(true);
+                                        if !resync {
+                                            if let Some(result) = val.get("result") {
+                                                for (event, seq, ts, payload) in replay_cursor.extract_replay_batch(result) {
+                                                    let envelope = RemoteNodeEventEnvelope { node_id: node_id.clone(), event, seq, ts, payload };
+                                                    crate::host_events::emit_gui_event("remote:node-event", &envelope);
+                                                }
+                                            }
+                                        } else if bootstrap_in_flight.is_none() {
+                                            boot_seq = boot_seq.saturating_add(1);
+                                            let boot_id = format!("boot-sync-{boot_seq}");
+                                            let boot_req = json!({ "type": "req", "id": boot_id, "method": "system.bootstrap", "params": {} }).to_string();
+                                            bootstrap_in_flight = Some(boot_id);
+                                            last_bootstrap_sent_at = Some(Instant::now());
+                                            if ws_tx.send(Message::Text(boot_req)).await.is_err() { break; }
+                                        }
                                     } else if bootstrap_in_flight.as_deref() == Some(id) {
                                         bootstrap_in_flight = None;
                                         if ok {
                                             if let Some(result) = val.get("result") {
-                                                let workspace_count = result
-                                                    .get("workspaces")
-                                                    .and_then(Value::as_array)
-                                                    .map(|a| a.len())
-                                                    .unwrap_or(0);
-                                                let agent_count = result
-                                                    .get("agents")
-                                                    .and_then(Value::as_array)
-                                                    .map(|a| a.len())
-                                                    .unwrap_or(0);
-                                                let live_run_count = result
-                                                    .get("liveRuns")
-                                                    .and_then(Value::as_array)
-                                                    .map(|a| a.len())
-                                                    .unwrap_or(0);
-                                                let pending_approval_count = result
-                                                    .get("pendingApprovals")
-                                                    .and_then(Value::as_array)
-                                                    .map(|a| a.len())
-                                                    .unwrap_or(0);
-                                                let supports_context_mirror =
-                                                    parse_supports_context_mirror(result);
-                                                let supports_memory_sync =
-                                                    parse_supports_memory_sync(result);
+                                                let arr_len = |k: &str| result.get(k).and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+                                                let workspace_count = arr_len("workspaces");
+                                                let agent_count = arr_len("agents");
+                                                let live_run_count = arr_len("liveRuns");
+                                                let pending_approval_count = arr_len("pendingApprovals");
+                                                let supports_context_mirror = parse_supports_context_mirror(result);
+                                                let supports_memory_sync = parse_supports_memory_sync(result);
                                                 let became_connected = store.apply_session_bootstrap(
                                                     &node_id,
                                                     session_token,
@@ -3349,33 +3349,17 @@ async fn run_persistent_session(
                                                     supports_context_mirror,
                                                     supports_memory_sync,
                                                 );
-                                                if became_connected
-                                                    && store.outbox_count(&node_id) > 0
-                                                {
-                                                    let store_c = store.clone();
-                                                    let node_id_c = node_id.clone();
-                                                    spawn_background(async move {
-                                                        let _ =
-                                                            store_c.flush_node_outbox(&node_id_c).await;
-                                                    });
+                                                if became_connected && store.outbox_count(&node_id) > 0 {
+                                                    let (s, id) = (store.clone(), node_id.clone());
+                                                    spawn_background(async move { let _ = s.flush_node_outbox(&id).await; });
                                                 }
                                                 if became_connected && supports_context_mirror {
-                                                    let store_m = store.clone();
-                                                    let node_id_m = node_id.clone();
-                                                    spawn_background(async move {
-                                                        let _ = store_m
-                                                            .sync_context_mirror_on_connect(node_id_m)
-                                                            .await;
-                                                    });
+                                                    let (s, id) = (store.clone(), node_id.clone());
+                                                    spawn_background(async move { let _ = s.sync_context_mirror_on_connect(id).await; });
                                                 }
                                                 if became_connected && supports_memory_sync {
-                                                    let store_mem = store.clone();
-                                                    let node_id_mem = node_id.clone();
-                                                    spawn_background(async move {
-                                                        let _ = store_mem
-                                                            .sync_memory_bidirectional_for_node(&node_id_mem)
-                                                            .await;
-                                                    });
+                                                    let (s, id) = (store.clone(), node_id.clone());
+                                                    spawn_background(async move { let _ = s.sync_memory_bidirectional_for_node(&id).await; });
                                                 }
                                             }
                                         }
@@ -3400,14 +3384,24 @@ async fn run_persistent_session(
                                 }
                                 Some("event") => {
                                     let event_name = val.get("event").and_then(Value::as_str).unwrap_or("");
+                                    let ev_seq = val.get("seq").and_then(Value::as_u64);
+                                    if let Some(s) = ev_seq { replay_cursor.record_event_seq(s); }
                                     let envelope = RemoteNodeEventEnvelope {
                                         node_id: node_id.clone(),
                                         event: event_name.to_string(),
-                                        seq: val.get("seq").and_then(Value::as_u64),
+                                        seq: ev_seq,
                                         ts: val.get("ts").and_then(Value::as_u64),
                                         payload: val.get("payload").cloned().unwrap_or(Value::Null),
                                     };
                                     crate::host_events::emit_gui_event("remote:node-event", &envelope);
+                                    if EventReplayCursor::needs_resync_from_event(event_name) && bootstrap_in_flight.is_none() {
+                                        boot_seq = boot_seq.saturating_add(1);
+                                        let boot_id = format!("boot-sync-{boot_seq}");
+                                        let boot_req = json!({ "type": "req", "id": boot_id, "method": "system.bootstrap", "params": {} }).to_string();
+                                        bootstrap_in_flight = Some(boot_id);
+                                        last_bootstrap_sent_at = Some(Instant::now());
+                                        if ws_tx.send(Message::Text(boot_req)).await.is_err() { break; }
+                                    }
                                     if event_name == "estop_changed" {
                                         if let Some(active) = envelope.payload.get("active").and_then(Value::as_bool) {
                                             store.mark_estop_state(&node_id, active);
@@ -3420,13 +3414,7 @@ async fn run_persistent_session(
                                         if bootstrap_in_flight.is_none() && cooldown_elapsed {
                                             boot_seq = boot_seq.saturating_add(1);
                                             let boot_id = format!("boot-sync-{boot_seq}");
-                                            let boot_req = json!({
-                                                "type": "req",
-                                                "id": boot_id,
-                                                "method": "system.bootstrap",
-                                                "params": {}
-                                            })
-                                            .to_string();
+                                            let boot_req = json!({ "type": "req", "id": boot_id, "method": "system.bootstrap", "params": {} }).to_string();
                                             bootstrap_in_flight = Some(boot_id);
                                             last_bootstrap_sent_at = Some(Instant::now());
                                             pending_refresh_at = None;
@@ -3445,9 +3433,13 @@ async fn run_persistent_session(
                             }
                         }
                         Message::Ping(payload) => {
+                            liveness.record_heard(Instant::now());
                             if ws_tx.send(Message::Pong(payload)).await.is_err() {
                                 break;
                             }
+                        }
+                        Message::Binary(_) | Message::Pong(_) => {
+                            liveness.record_heard(Instant::now());
                         }
                         Message::Close(_) => {
                             break;
@@ -3467,8 +3459,11 @@ async fn run_persistent_session(
         if disconnect_exit || *shutdown_rx.borrow() || !store.is_session_active(&node_id, session_token) {
             break;
         }
+        if ws_transport::should_reset_backoff(connected_at) {
+            attempt = 0;
+        }
         needs_bootstrap_on_connect = true;
-        let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+        let delay = reconnect_backoff_duration(attempt);
         attempt = attempt.saturating_add(1);
         store.mark_reconnecting_for_session(&node_id, session_token, None);
         if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {

@@ -17,8 +17,11 @@ pub mod tailscale;
 pub mod terminal;
 pub mod thread_transfer;
 pub mod voice;
+pub mod ws_transport;
 #[cfg(test)]
 pub mod tests;
+#[cfg(test)]
+mod ws_transport_tests;
 
 pub use client::{
     remote_node_add, remote_node_bootstrap, remote_node_clone_workspace, remote_node_connect,

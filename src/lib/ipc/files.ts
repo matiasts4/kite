@@ -150,6 +150,8 @@ export async function deleteFilesEntry(
 export interface WorkspaceEntriesResponse {
   schemaVersion: number;
   workspaceId: string;
+  rootPath?: string;
+  rootName?: string;
   topLevelFolders: string[];
   folders: string[];
   files: string[];

@@ -1622,10 +1622,10 @@ pub fn close_files_resource(request: Option<Value>) -> Value {
     close_files(resource_id)
 }
 
-const WORKSPACE_ENTRIES_MAX_DEPTH: usize = 8;
-const WORKSPACE_ENTRIES_MAX_VISITED: usize = 8000;
-const WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS: usize = 800;
-const WORKSPACE_ENTRIES_DEFAULT_MAX_FILES: usize = 1500;
+const WORKSPACE_ENTRIES_MAX_DEPTH: usize = 10;
+const WORKSPACE_ENTRIES_MAX_VISITED: usize = 15_000;
+const WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS: usize = 2000;
+const WORKSPACE_ENTRIES_DEFAULT_MAX_FILES: usize = 4000;
 
 fn should_skip_workspace_index_dir(name: &str) -> bool {
     matches!(
@@ -1753,21 +1753,34 @@ pub fn list_workspace_entries(request: Option<Value>) -> Result<Value, FilesErro
     let max_folders = req
         .and_then(|r| r.get("maxFolders"))
         .and_then(|v| v.as_u64())
-        .map(|n| (n as usize).clamp(1, 2000))
+        .map(|n| (n as usize).clamp(1, 5000))
         .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS);
     let max_files = req
         .and_then(|r| r.get("maxFiles"))
         .and_then(|v| v.as_u64())
-        .map(|n| (n as usize).clamp(1, 4000))
+        .map(|n| (n as usize).clamp(1, 10_000))
         .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FILES);
 
     let root = workspace_root(workspace_id)?;
+    let root_path_norm = root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("//?/")
+        .trim_end_matches('/')
+        .to_string();
+    let root_name = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
     let (top_level_folders, folders, files, truncated) =
         list_workspace_entries_for_root(&root, max_folders, max_files);
 
     Ok(json!({
         "schemaVersion": 1,
         "workspaceId": workspace_id,
+        "rootPath": root_path_norm,
+        "rootName": root_name,
         "topLevelFolders": top_level_folders,
         "folders": folders,
         "files": files,

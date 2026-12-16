@@ -3,22 +3,39 @@ import { isTauriEnvironment } from './ipc/core';
 import { listWorkspaceEntries, type WorkspaceEntriesResponse } from './ipc/files';
 
 export interface WorkspaceEntriesSnapshot {
+  loaded: boolean;
+  rootPath: string;
+  rootNameLower: string;
   topLevelFolders: readonly string[];
   topLevelFolderSet: ReadonlySet<string>;
   folders: readonly string[];
   folderSet: ReadonlySet<string>;
+  /** Multi-segment relative suffixes of real folders (e.g. `components/views`, `views/files`). */
+  folderSuffixSet: ReadonlySet<string>;
   files: readonly string[];
+  fileSet: ReadonlySet<string>;
+  /** Multi-segment relative suffixes of real files (e.g. `views/filesview.tsx`). */
+  fileSuffixSet: ReadonlySet<string>;
+  /** Basenames of real files (e.g. `filesview.tsx`, `readme.md`). */
+  fileBasenameSet: ReadonlySet<string>;
   truncated: boolean;
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set<string>();
 
 export const EMPTY_WORKSPACE_ENTRIES: WorkspaceEntriesSnapshot = {
+  loaded: false,
+  rootPath: '',
+  rootNameLower: '',
   topLevelFolders: [],
   topLevelFolderSet: EMPTY_SET,
   folders: [],
   folderSet: EMPTY_SET,
+  folderSuffixSet: EMPTY_SET,
   files: [],
+  fileSet: EMPTY_SET,
+  fileSuffixSet: EMPTY_SET,
+  fileBasenameSet: EMPTY_SET,
   truncated: false,
 };
 
@@ -32,7 +49,30 @@ const cache = new Map<string, CacheRecord>();
 const inflight = new Map<string, Promise<WorkspaceEntriesSnapshot>>();
 const listeners = new Map<string, Set<() => void>>();
 
+function normalizeRootPath(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/\/\?\//, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+function addMultiSegmentSuffixes(normPath: string, target: Set<string>): void {
+  let slashIdx = normPath.indexOf('/');
+  while (slashIdx !== -1) {
+    const suffix = normPath.slice(slashIdx + 1);
+    if (suffix.includes('/')) {
+      target.add(suffix);
+    }
+    slashIdx = normPath.indexOf('/', slashIdx + 1);
+  }
+}
+
 function buildSnapshot(data: {
+  rootPath?: string;
+  rootName?: string;
   topLevelFolders?: readonly string[];
   folders?: readonly string[];
   files?: readonly string[];
@@ -41,29 +81,58 @@ function buildSnapshot(data: {
   const topLevelFolders = data.topLevelFolders ? [...data.topLevelFolders] : [];
   const folders = data.folders ? [...data.folders] : [];
   const files = data.files ? [...data.files] : [];
+  const rootPath = normalizeRootPath(data.rootPath);
+  const derivedRootName =
+    data.rootName?.trim() || (rootPath ? rootPath.split('/').pop() || '' : '');
+  const rootNameLower = derivedRootName.toLowerCase();
 
   const topLevelFolderSet = new Set<string>();
   for (const name of topLevelFolders) {
     const norm = name.trim().toLowerCase();
     if (norm) topLevelFolderSet.add(norm);
   }
+
   const folderSet = new Set<string>();
+  const folderSuffixSet = new Set<string>();
   for (const rel of folders) {
     const norm = rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
-    if (norm) {
-      folderSet.add(norm);
-      if (!norm.includes('/')) {
-        topLevelFolderSet.add(norm);
-      }
+    if (!norm) continue;
+    folderSet.add(norm);
+    if (!norm.includes('/')) {
+      topLevelFolderSet.add(norm);
+    } else {
+      addMultiSegmentSuffixes(norm, folderSuffixSet);
+    }
+  }
+
+  const fileSet = new Set<string>();
+  const fileSuffixSet = new Set<string>();
+  const fileBasenameSet = new Set<string>();
+  for (const rel of files) {
+    const norm = rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (!norm) continue;
+    fileSet.add(norm);
+    const lastSlash = norm.lastIndexOf('/');
+    const base = lastSlash >= 0 ? norm.slice(lastSlash + 1) : norm;
+    if (base) fileBasenameSet.add(base);
+    if (lastSlash >= 0) {
+      addMultiSegmentSuffixes(norm, fileSuffixSet);
     }
   }
 
   return {
+    loaded: true,
+    rootPath,
+    rootNameLower,
     topLevelFolders,
     topLevelFolderSet,
     folders,
     folderSet,
+    folderSuffixSet,
     files,
+    fileSet,
+    fileSuffixSet,
+    fileBasenameSet,
     truncated: Boolean(data.truncated),
   };
 }
@@ -82,6 +151,8 @@ export function getCachedWorkspaceEntries(workspaceId?: string | null): Workspac
 export function seedWorkspaceEntriesCache(
   workspaceId: string,
   data: {
+    rootPath?: string;
+    rootName?: string;
     topLevelFolders?: readonly string[];
     folders?: readonly string[];
     files?: readonly string[];

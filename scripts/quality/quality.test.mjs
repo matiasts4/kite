@@ -12,6 +12,13 @@ import {
   verifySignatureContent,
 } from '../release-channel.mjs';
 import {
+  assertPublicSigningPolicy,
+  buildSignToolArgs,
+  parseAuthenticodeCheckOutput,
+  resolveWindowsSigningConfig,
+  verifyAuthenticodeSignature,
+} from '../release-signing.mjs';
+import {
   discoverReleaseScanTargets,
   parseMpCmdRunOutput,
   scanFilesWithDefender,
@@ -1878,4 +1885,145 @@ test('verify-defender parses MpCmdRun threat output, discovers release targets, 
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test('release-signing resolves Trusted Signing, Thumbprint, PFX, and custom backends without leaking secrets', () => {
+  const unsigned = resolveWindowsSigningConfig({}, []);
+  assert.equal(unsigned.enabled, false);
+  assert.equal(unsigned.mode, 'none');
+
+  // Public Windows release blocks unsigned by default, permits explicit --allow-unsigned-public
+  assert.throws(
+    () => assertPublicSigningPolicy({ channel: 'public', signingConfig: unsigned, platform: 'win32' }),
+    /require Authenticode code signing/i,
+  );
+  const overrideUnsigned = assertPublicSigningPolicy({
+    channel: 'public',
+    signingConfig: unsigned,
+    allowUnsignedPublic: true,
+    platform: 'win32',
+  });
+  assert.equal(overrideUnsigned.allowed, true);
+  assert.match(overrideUnsigned.warning, /SmartScreen/);
+  assert.equal(
+    assertPublicSigningPolicy({ channel: 'local', signingConfig: unsigned, platform: 'win32' }).allowed,
+    true,
+  );
+
+  // Microsoft Trusted Signing validation + args
+  assert.throws(
+    () => resolveWindowsSigningConfig({ KITE_TRUSTED_SIGNING_ACCOUNT: 'kite-acct' }, []),
+    /missing: KITE_TRUSTED_SIGNING_ENDPOINT, KITE_TRUSTED_SIGNING_PROFILE/,
+  );
+  assert.throws(
+    () =>
+      resolveWindowsSigningConfig(
+        {
+          KITE_TRUSTED_SIGNING_ENDPOINT: 'http://insecure.example.com',
+          KITE_TRUSTED_SIGNING_ACCOUNT: 'kite-acct',
+          KITE_TRUSTED_SIGNING_PROFILE: 'kite-prof',
+        },
+        [],
+      ),
+    /must use https:\/\//,
+  );
+  const tsCfg = resolveWindowsSigningConfig(
+    {
+      KITE_TRUSTED_SIGNING_ENDPOINT: 'https://eus.codesigning.azure.net/',
+      KITE_TRUSTED_SIGNING_ACCOUNT: 'kite-acct',
+      KITE_TRUSTED_SIGNING_PROFILE: 'kite-public',
+    },
+    [],
+    { scriptPath: 'C:\\repo\\scripts\\release-signing.mjs', nodeExecPath: 'node.exe' },
+  );
+  assert.equal(tsCfg.enabled, true);
+  assert.equal(tsCfg.mode, 'trusted-signing');
+  assert.equal(tsCfg.timestampUrl, 'http://timestamp.acs.microsoft.com');
+  assert.ok(tsCfg.signCommand.includes('--sign-file "%1"'));
+  const tsArgs = buildSignToolArgs(tsCfg, 'C:\\repo\\kite.exe', {
+    dlibPath: 'C:\\sdk\\Azure.CodeSigning.Dlib.dll',
+    metadataPath: 'C:\\tmp\\meta.json',
+  });
+  assert.ok(tsArgs.includes('/dlib'));
+  assert.ok(tsArgs.includes('/dmdf'));
+  assert.ok(tsArgs.includes('SHA256'));
+
+  // Thumbprint validation + args
+  assert.throws(
+    () => resolveWindowsSigningConfig({ KITE_WIN_CERT_THUMBPRINT: 'not-hex!' }, []),
+    /40-character SHA-1 or 64-character SHA-256/,
+  );
+  const sha1 = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const thumbCfg = resolveWindowsSigningConfig({ KITE_WIN_CERT_THUMBPRINT: sha1 }, []);
+  assert.equal(thumbCfg.mode, 'thumbprint');
+  assert.equal(thumbCfg.thumbprint, sha1.toUpperCase());
+  const thumbArgs = buildSignToolArgs(thumbCfg, 'C:\\repo\\kite.exe');
+  assert.ok(thumbArgs.includes('/sha1'));
+  assert.ok(thumbArgs.includes(sha1.toUpperCase()));
+
+  // PFX password must NEVER appear in Tauri override signCommand
+  const pfxCfg = resolveWindowsSigningConfig(
+    {
+      KITE_WIN_PFX_PATH: 'C:\\certs\\kite.pfx',
+      KITE_WIN_PFX_PASSWORD: 'SUPER_SECRET_PASSWORD_123',
+    },
+    [],
+    { scriptPath: 'C:\\repo\\scripts\\release-signing.mjs', nodeExecPath: 'node.exe' },
+  );
+  assert.equal(pfxCfg.mode, 'pfx');
+  assert.equal(pfxCfg.signCommand.includes('SUPER_SECRET_PASSWORD_123'), false);
+  const override = buildTauriBuildOverrideConfig({
+    channel: 'public',
+    publicEndpoint: 'https://releases.kitecode.dev/studio/latest.json',
+    windowsSignCommand: pfxCfg.signCommand,
+  });
+  assert.equal(JSON.stringify(override).includes('SUPER_SECRET_PASSWORD_123'), false);
+  assert.equal(override.bundle.windows.signCommand, pfxCfg.signCommand);
+
+  // Custom sign command requires %1 placeholder and skips bump arg cleanly
+  assert.throws(
+    () => resolveWindowsSigningConfig({ KITE_WIN_SIGN_COMMAND: 'my-signer.exe' }, []),
+    /%1/,
+  );
+  const customCfg = resolveWindowsSigningConfig({}, ['--sign-command', 'custom-sign.exe "%1"']);
+  assert.equal(customCfg.mode, 'custom');
+  assert.equal(extractReleaseBumpArg(['--sign-command', 'custom-sign.exe "%1"', 'minor']), 'minor');
+
+  // Authenticode PowerShell output parser
+  const validSig = parseAuthenticodeCheckOutput(
+    JSON.stringify({
+      Status: 'Valid',
+      StatusMessage: 'Signature verified.',
+      Subject: 'CN=Kite Code',
+      Thumbprint: 'ABCDEF1234',
+      Timestamped: true,
+    }),
+  );
+  assert.equal(validSig.valid, true);
+  assert.equal(validSig.subject, 'CN=Kite Code');
+  assert.equal(validSig.timestamped, true);
+
+  const unsignedSig = parseAuthenticodeCheckOutput(
+    JSON.stringify({ Status: 'NotSigned', StatusMessage: 'Not digitally signed', Subject: null, Timestamped: false }),
+  );
+  assert.equal(unsignedSig.valid, false);
+  assert.equal(unsignedSig.status, 'NotSigned');
+
+  // Verify PowerShell script emitted by verifyAuthenticodeSignature has valid hashtable syntax (no @{;)
+  let capturedCmd = '';
+  const stubbed = verifyAuthenticodeSignature("C:\\tmp\\o'reilly\\kite.exe", {
+    execFile: (_bin, args) => {
+      capturedCmd = args.join(' ');
+      return JSON.stringify({
+        Status: 'Valid',
+        StatusMessage: 'OK',
+        Subject: 'CN=Kite Code',
+        Thumbprint: '1234',
+        Timestamped: true,
+      });
+    },
+  });
+  assert.equal(stubbed.valid, true);
+  assert.equal(capturedCmd.includes('@{;'), false);
+  assert.equal(capturedCmd.includes("o''reilly"), true);
 });

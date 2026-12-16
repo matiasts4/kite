@@ -13,6 +13,7 @@ const VALUE_FLAGS = new Set([
   'title',
   'notes',
   'notes-file',
+  'sign-command',
 ]);
 
 /**
@@ -150,8 +151,14 @@ export function parseReleaseChannelOptions(argv = [], env = process.env) {
 /**
  * Builds a temporary Tauri v2 `--config` override object without mutating `src-tauri/tauri.conf.json`.
  */
-export function buildTauriBuildOverrideConfig({ channel = 'local', publicEndpoint = null, skipFrontend = false } = {}) {
-  if (channel === 'local' && !skipFrontend) {
+export function buildTauriBuildOverrideConfig({
+  channel = 'local',
+  publicEndpoint = null,
+  skipFrontend = false,
+  windowsSignCommand = null,
+} = {}) {
+  const trimmedSignCmd = typeof windowsSignCommand === 'string' ? windowsSignCommand.trim() : '';
+  if (channel === 'local' && !skipFrontend && !trimmedSignCmd) {
     return null;
   }
 
@@ -169,6 +176,14 @@ export function buildTauriBuildOverrideConfig({ channel = 'local', publicEndpoin
   if (skipFrontend) {
     override.build = {
       beforeBuildCommand: '',
+    };
+  }
+
+  if (trimmedSignCmd) {
+    override.bundle = {
+      windows: {
+        signCommand: trimmedSignCmd,
+      },
     };
   }
 

@@ -129,6 +129,10 @@ Before executing matching work, read the full `SKILL.md` file rather than guessi
 | Skill | Trigger / When to Load | Path |
 | :--- | :--- | :--- |
 | `odd-workflow` | ODD specs, task sizing, `Risk:` lines, RED/GREEN test-first workflow, requirement sync | [`.agents/skills/odd-workflow/SKILL.md`](.agents/skills/odd-workflow/SKILL.md) |
+| `grill-to-odd` | Pre-ODD ideation, grilling with behavior options + tradeoffs, vertical tracer-bullet slicing | [`.agents/skills/grill-to-odd/SKILL.md`](.agents/skills/grill-to-odd/SKILL.md) |
+| `systematic-debugging` | Repro-first root-cause debugging, tight feedback loops, Rule of Three architecture brake | [`.agents/skills/systematic-debugging/SKILL.md`](.agents/skills/systematic-debugging/SKILL.md) |
+| `simplify-code` | Pre-review 4-angle diff cleanup (`Reuse`, `Quality`, `Efficiency`, `Altitude`) by risk tier | [`.agents/skills/simplify-code/SKILL.md`](.agents/skills/simplify-code/SKILL.md) |
+| `exploratory-qa` | Live zero-noise dogfooding over Kite Desktop CDP or Kite Browser with visual/log evidence | [`.agents/skills/exploratory-qa/SKILL.md`](.agents/skills/exploratory-qa/SKILL.md) |
 | `work-unit-commits` | Splitting changes into commits, Conventional Commits, PR slices, clean commit hygiene | [`.agents/skills/work-unit-commits/SKILL.md`](.agents/skills/work-unit-commits/SKILL.md) |
 | `judgment-day` | Explicit adversarial/dual review (`judgment day`, `juzgar`, blind pre-release diff audit) | [`.agents/skills/judgment-day/SKILL.md`](.agents/skills/judgment-day/SKILL.md) |
 | `port-from-product` | Feature parity requests (`copy from`, `match`, `parity`, `port`) and full surface inventories | [`.agents/skills/port-from-product/SKILL.md`](.agents/skills/port-from-product/SKILL.md) |

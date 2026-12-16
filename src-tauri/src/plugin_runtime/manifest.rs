@@ -1,5 +1,9 @@
 //! Clean-room bundle manifest, sidecar, MCP config, skill, rule, agent, and hook parser.
 
+pub use super::audit::{
+    audit_plugin_manifest_summary, is_sensitive_secret_key, parse_ui_contributions,
+    redact_plugin_secret_values, MAX_UI_CONTRIBUTIONS,
+};
 use crate::agent_mind::skills::parse_skill_frontmatter;
 use crate::dispatch::role::{normalize_agent_slug, parse_role};
 use crate::plugin_runtime::types::{
@@ -19,22 +23,10 @@ pub const MAX_CONFIG_SCHEMA_FIELDS: usize = 32;
 
 const MANIFEST_CANDIDATES: &[(&[&str], PluginManifestFormat)] = &[
     (&["plugin.json"], PluginManifestFormat::Native),
-    (
-        &[".antigravity-plugin", "plugin.json"],
-        PluginManifestFormat::LegacyManifest,
-    ),
-    (
-        &[".gemini-plugin", "plugin.json"],
-        PluginManifestFormat::LegacyManifest,
-    ),
-    (
-        &[".claude-plugin", "plugin.json"],
-        PluginManifestFormat::Claude,
-    ),
-    (
-        &[".cursor-plugin", "plugin.json"],
-        PluginManifestFormat::Cursor,
-    ),
+    (&[".antigravity-plugin", "plugin.json"], PluginManifestFormat::LegacyManifest),
+    (&[".gemini-plugin", "plugin.json"], PluginManifestFormat::LegacyManifest),
+    (&[".claude-plugin", "plugin.json"], PluginManifestFormat::Claude),
+    (&[".cursor-plugin", "plugin.json"], PluginManifestFormat::Cursor),
     (&["gemini-extension.json"], PluginManifestFormat::GeminiExtension),
 ];
 
@@ -310,7 +302,7 @@ fn validate_existing_inside_root(canonical_root: &Path, target: &Path) -> Option
     }
 }
 
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
+pub(super) fn non_empty_str(val: Option<&Value>) -> Option<String> {
     val.and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1606,6 +1598,7 @@ pub fn parse_plugin_bundle_with_dir_id_and_config(
         config_schema,
         missing_required_config,
         capabilities,
+        ui_contributions: parse_ui_contributions(&manifest_val),
     })
 }
 

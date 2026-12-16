@@ -615,6 +615,7 @@ mod tests {
             config_schema: Vec::new(),
             missing_required_config: Vec::new(),
             capabilities: crate::plugin_runtime::types::PluginCapabilities::default(),
+            ui_contributions: Vec::new(),
         }
     }
 

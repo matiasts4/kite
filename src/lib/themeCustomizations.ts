@@ -544,9 +544,9 @@ export const VISUAL_THEME_PACKS: readonly VisualThemePack[] = [
     id: 'catppuccin-latte',
     name: 'Catppuccin Latte',
     mode: 'light',
-    blurb: 'Acentos pastel sobre crema suave con horizonte solar cálido',
+    blurb: 'Acentos pastel sobre crema suave con legibilidad diurna',
     badge: 'Escena',
-    defaultBackdrop: 'solar-horizon',
+    defaultBackdrop: 'none',
     defaultFigure: 'argos-presence',
     defaultTranslucent: true,
     defaultGrain: false,
@@ -1374,6 +1374,86 @@ export function writeThemeCustomizations(state: KiteThemeCustomizations): void {
   }
 }
 
+function parseHexColorRgb(color: string): [number, number, number] | null {
+  const trimmed = color.trim();
+  const shortHex = /^#([0-9a-fA-F]{3})$/.exec(trimmed);
+  if (shortHex) {
+    const h = shortHex[1];
+    return [
+      parseInt(h[0] + h[0], 16),
+      parseInt(h[1] + h[1], 16),
+      parseInt(h[2] + h[2], 16),
+    ];
+  }
+  const fullHex = /^#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$/.exec(trimmed);
+  if (fullHex) {
+    const h = fullHex[1];
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
+  }
+  return null;
+}
+
+function channelLinear(value: number): number {
+  const s = value / 255;
+  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(rgb: [number, number, number]): number {
+  return (
+    0.2126 * channelLinear(rgb[0]) +
+    0.7152 * channelLinear(rgb[1]) +
+    0.0722 * channelLinear(rgb[2])
+  );
+}
+
+function wcagContrastRatio(a: [number, number, number], b: [number, number, number]): number {
+  const l1 = relativeLuminance(a);
+  const l2 = relativeLuminance(b);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+export function pickContrastOnColor(bgColor: string): '#ffffff' | '#0f172a' {
+  const rgb = parseHexColorRgb(bgColor);
+  if (!rgb) return '#ffffff';
+  const whiteContrast = wcagContrastRatio(rgb, [255, 255, 255]);
+  const darkContrast = wcagContrastRatio(rgb, [15, 23, 42]);
+  return darkContrast > whiteContrast ? '#0f172a' : '#ffffff';
+}
+
+export function resolveModeSafeSurfaceOverride(
+  surface: string | null,
+  mode: ResolvedThemeMode
+): string | null {
+  if (!surface) return null;
+  const rgb = parseHexColorRgb(surface);
+  if (!rgb) return surface;
+  const lum = relativeLuminance(rgb);
+  if (mode === 'light') {
+    return lum >= 0.4 ? surface : null;
+  }
+  return lum <= 0.45 ? surface : null;
+}
+
+export function resolveModeSafeInkOverride(
+  ink: string | null,
+  mode: ResolvedThemeMode
+): string | null {
+  if (!ink) return null;
+  const rgb = parseHexColorRgb(ink);
+  if (!rgb) return ink;
+  const lum = relativeLuminance(rgb);
+  if (mode === 'light') {
+    return lum <= 0.45 ? ink : null;
+  }
+  return lum >= 0.25 ? ink : null;
+}
+
 export function applyThemeCustomizationsToDocument(state: KiteThemeCustomizations): {
   resolvedMode: ResolvedThemeMode;
   activePalette: string;
@@ -1432,21 +1512,26 @@ export function applyThemeCustomizationsToDocument(state: KiteThemeCustomization
   setThemeVar('--theme-backdrop-dim', `${state.backdrop.dimming}%`);
   setThemeVar('--theme-backdrop-blur', `${state.backdrop.blur}px`);
 
-  // Theme Pack base tokens for new packs (`aurora-studio`, `ember-editorial`, `warm-atelier`)
-  // and custom overrides
+  // Theme Pack base tokens for custom packs (`aurora-studio`, `ember-editorial`, `warm-atelier`)
+  // and mode-safe custom overrides (prevents dark surface/light ink overrides from breaking light mode and vice versa)
   const isCustomPack =
     activePalette === 'aurora-studio' ||
     activePalette === 'ember-editorial' ||
     activePalette === 'warm-atelier';
 
+  const safeSurfaceOverride = resolveModeSafeSurfaceOverride(
+    state.overrides.surface,
+    resolvedMode
+  );
+  const safeInkOverride = resolveModeSafeInkOverride(state.overrides.ink, resolvedMode);
+
   const effectiveBackground =
-    state.overrides.surface ?? (isCustomPack ? pack.tokens.background : null);
+    safeSurfaceOverride ?? (isCustomPack ? pack.tokens.background : null);
   const effectiveSidebar =
-    state.overrides.surface ?? (isCustomPack ? pack.tokens.sidebar : null);
-  const effectiveInk =
-    state.overrides.ink ?? (isCustomPack ? pack.tokens.textPrimary : null);
+    safeSurfaceOverride ?? (isCustomPack ? pack.tokens.sidebar : null);
+  const effectiveInk = safeInkOverride ?? (isCustomPack ? pack.tokens.textPrimary : null);
   const effectiveSecondaryInk =
-    !state.overrides.ink && isCustomPack ? pack.tokens.textSecondary : null;
+    !safeInkOverride && isCustomPack ? pack.tokens.textSecondary : null;
 
   if (effectiveBackground) {
     setThemeVar('--background', effectiveBackground);
@@ -1454,8 +1539,8 @@ export function applyThemeCustomizationsToDocument(state: KiteThemeCustomization
     removeThemeVar('--background');
   }
 
-  if (state.overrides.surface) {
-    const customSurface = state.overrides.surface;
+  if (safeSurfaceOverride) {
+    const customSurface = safeSurfaceOverride;
     setThemeVar('--pane', customSurface);
     setThemeVar(
       '--composer',
@@ -1499,26 +1584,61 @@ export function applyThemeCustomizationsToDocument(state: KiteThemeCustomization
 
   if (state.overrides.accent) {
     const customAccent = state.overrides.accent;
+    const accentOnFill = pickContrastOnColor(customAccent);
     setThemeVar('--accent', customAccent);
     setThemeVar('--accent-fill', customAccent);
     setThemeVar(
       '--accent-fill-hover',
-      `color-mix(in srgb, ${customAccent} 86%, #ffffff)`
+      resolvedMode === 'light'
+        ? `color-mix(in srgb, ${customAccent} 86%, #000000)`
+        : `color-mix(in srgb, ${customAccent} 86%, #ffffff)`
     );
+    setThemeVar(
+      '--accent-fill-active',
+      resolvedMode === 'light'
+        ? `color-mix(in srgb, ${customAccent} 74%, #000000)`
+        : `color-mix(in srgb, ${customAccent} 82%, #000000)`
+    );
+    setThemeVar('--accent-on-fill', accentOnFill);
+    setThemeVar('--accent-ink', accentOnFill);
     setThemeVar(
       '--accent-tint',
       `color-mix(in srgb, ${customAccent} 15%, transparent)`
+    );
+    setThemeVar(
+      '--accent-fill-ring',
+      `color-mix(in srgb, ${customAccent} 38%, transparent)`
+    );
+    setThemeVar(
+      '--focus-ring',
+      `color-mix(in srgb, ${customAccent} 55%, transparent)`
+    );
+    setThemeVar(
+      '--selection-fill',
+      `color-mix(in srgb, ${customAccent} 30%, transparent)`
     );
   } else if (isCustomPack) {
     setThemeVar('--accent', pack.tokens.accent);
     removeThemeVar('--accent-fill');
     removeThemeVar('--accent-fill-hover');
+    removeThemeVar('--accent-fill-active');
+    removeThemeVar('--accent-on-fill');
+    removeThemeVar('--accent-ink');
     removeThemeVar('--accent-tint');
+    removeThemeVar('--accent-fill-ring');
+    removeThemeVar('--focus-ring');
+    removeThemeVar('--selection-fill');
   } else {
     removeThemeVar('--accent');
     removeThemeVar('--accent-fill');
     removeThemeVar('--accent-fill-hover');
+    removeThemeVar('--accent-fill-active');
+    removeThemeVar('--accent-on-fill');
+    removeThemeVar('--accent-ink');
     removeThemeVar('--accent-tint');
+    removeThemeVar('--accent-fill-ring');
+    removeThemeVar('--focus-ring');
+    removeThemeVar('--selection-fill');
   }
 
   // Diff semantic colors & daltonized override
@@ -1549,8 +1669,8 @@ export function applyThemeCustomizationsToDocument(state: KiteThemeCustomization
   }
 
   // Terminal tokens
-  const termBg = state.overrides.surface ?? pack.tokens.terminalBg;
-  const termFg = state.overrides.ink ?? pack.tokens.terminalFg;
+  const termBg = safeSurfaceOverride ?? pack.tokens.terminalBg;
+  const termFg = safeInkOverride ?? pack.tokens.terminalFg;
   const termCursor = state.overrides.accent ?? pack.tokens.terminalCursor;
   setThemeVar('--terminal-canvas', termBg);
   setThemeVar('--terminal-fg', termFg);

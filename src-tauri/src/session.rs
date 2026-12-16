@@ -1,6 +1,7 @@
 use crate::logger::log_trace;
 use crate::persist::{agents, app_state_get, app_state_set, workspaces, AgentProfile, Workspace};
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -155,16 +156,60 @@ fn bootstrap_preferences() -> serde_json::Value {
     })
 }
 
-#[tauri::command]
-pub fn save_theme_preferences(preferences: Option<serde_json::Value>) -> serde_json::Value {
+pub fn resolve_persisted_appearance_mode() -> String {
+    app_state_get("themeCustomizations")
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|v| v.get("appearanceMode").and_then(|m| m.as_str()).map(|s| s.to_string()))
+        .unwrap_or_else(|| "dark".to_string())
+}
+
+pub fn window_bg_rgba_for_appearance(appearance_mode: &str) -> (u8, u8, u8, u8) {
+    if appearance_mode == "light" {
+        (0xF8, 0xFA, 0xFC, 0xFF)
+    } else {
+        (0x14, 0x14, 0x14, 0xFF)
+    }
+}
+
+pub fn apply_native_window_theme(window: &tauri::WebviewWindow, appearance_mode: &str) {
+    let tauri_theme = match appearance_mode {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    let _ = window.set_theme(tauri_theme);
+    let (r, g, b, a) = window_bg_rgba_for_appearance(appearance_mode);
+    crate::window::set_webview_default_background_color(window, r, g, b, a);
+}
+
+fn save_theme_preferences_inner(preferences: Option<serde_json::Value>) -> (serde_json::Value, Option<String>) {
     if let Some(pref) = preferences {
+        let appearance = pref
+            .get("appearanceMode")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         if let Ok(serialized) = serde_json::to_string(&pref) {
             app_state_set("themeCustomizations", &serialized);
             crate::remote::gallery_sync::publish_desktop_appearance_changed();
-            return serde_json::json!({ "ok": true });
+            return (serde_json::json!({ "ok": true }), appearance);
         }
     }
-    serde_json::json!({ "ok": false })
+    (serde_json::json!({ "ok": false }), None)
+}
+
+#[tauri::command]
+pub fn save_theme_preferences(
+    app: tauri::AppHandle,
+    preferences: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let (response, appearance) = save_theme_preferences_inner(preferences);
+    if let Some(mode) = appearance.as_deref() {
+        if let Some(window) = app.get_webview_window("main") {
+            apply_native_window_theme(&window, mode);
+        }
+    }
+    response
 }
 
 pub fn bootstrap_sync() -> BootstrapResponse {
@@ -221,11 +266,19 @@ mod tests {
             "darkThemeId": "aurora-studio",
             "lightThemeId": "warm-atelier"
         });
-        let res = save_theme_preferences(Some(payload));
+        let (res, appearance) = save_theme_preferences_inner(Some(payload));
         assert_eq!(res.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(appearance.as_deref(), Some("dark"));
 
         let prefs = bootstrap_preferences();
         assert_eq!(prefs.get("darkTheme").and_then(|v| v.as_str()), Some("aurora-studio"));
         assert_eq!(prefs.get("lightTheme").and_then(|v| v.as_str()), Some("warm-atelier"));
+    }
+
+    #[test]
+    fn window_bg_rgba_for_appearance_returns_light_or_dark_surface() {
+        assert_eq!(window_bg_rgba_for_appearance("light"), (0xF8, 0xFA, 0xFC, 0xFF));
+        assert_eq!(window_bg_rgba_for_appearance("dark"), (0x14, 0x14, 0x14, 0xFF));
+        assert_eq!(window_bg_rgba_for_appearance("system"), (0x14, 0x14, 0x14, 0xFF));
     }
 }

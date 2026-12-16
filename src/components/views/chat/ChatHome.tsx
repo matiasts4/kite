@@ -131,7 +131,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
             title={t('providerSelectionTitle')}
             onClick={() => setActiveDropdown((prev) => (prev === 'provider' ? null : 'provider'))}
           >
-            <CpuIcon size={14} style={{ color: 'var(--brand-purple)' }} />
+            <CpuIcon size={14} style={{ color: 'var(--accent)' }} />
             <span>{t('automaticProvider', { provider: providerMeta.label })}</span>
             <ChevronDownIcon size={10} style={{ color: 'var(--text-secondary)' }} />
           </button>

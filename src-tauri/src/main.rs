@@ -652,7 +652,8 @@ fn main() {
                 } else if cfg!(debug_assertions) {
                     let _ = w.set_title("Kite Code (Dev)");
                 }
-                crate::window::set_webview_default_background_color(&w, 0x14, 0x14, 0x14, 0xFF);
+                let initial_appearance = session::resolve_persisted_appearance_mode();
+                session::apply_native_window_theme(&w, &initial_appearance);
                 if crate::window::is_background_window_mode() {
                     let _ = crate::window::reveal_main_window_once(&w);
                 }

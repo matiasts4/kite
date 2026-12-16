@@ -33,6 +33,7 @@ import { modAllowsDock } from '../../lib/mods/modRegistry';
 import { useRegionModsForSlot } from '../../lib/mods/useRegionMods';
 import type { AgentProfile } from '../../types';
 import { Icon } from '../ui/Icon';
+import { BrandLogo } from '../ui/BrandLogo';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import './commandPalette.css';
@@ -44,6 +45,7 @@ export interface CommandPaletteItem {
   category: string;
   isSpawn?: boolean;
   shortcutId?: string;
+  engineId?: string;
   iconUrl?: string | null;
   glyph?: React.ReactNode;
   keywords?: string[];
@@ -132,6 +134,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         subtitle: t('paletteSpawnSubtitle', { vendor: engine.vendor }),
         category: t('paletteCategorySpawn'),
         isSpawn: true,
+        engineId: engine.wireId,
         iconUrl: engineLogo(engine.wireId),
         keywords: [
           engine.wireId,
@@ -615,7 +618,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 >
                   <div className="command-palette-item__label-group">
                     <div className="command-palette-item__icon-container">
-                      {item.iconUrl ? (
+                      {item.engineId ? (
+                        <BrandLogo engine={item.engineId} size={18} />
+                      ) : item.iconUrl ? (
                         <img
                           src={item.iconUrl}
                           alt=""

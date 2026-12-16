@@ -220,4 +220,21 @@ describe('terminal theme sync', () => {
     expect(clears[0].h).toBe(16);
     expect(fills.some((f) => f.style === theme.bg)).toBe(false);
   });
+
+  it('ignores dark-only surface and light-only ink overrides when rendering Light Mode terminal', () => {
+    const lightWithDarkOverrides = sanitizeThemeCustomizations({
+      ...DEFAULT_THEME_CUSTOMIZATIONS,
+      appearanceMode: 'light',
+      lightThemeId: 'github-light',
+      overrides: {
+        ...DEFAULT_THEME_CUSTOMIZATIONS.overrides,
+        surface: '#0b0e14',
+        ink: '#f8fafc',
+      },
+    });
+    const theme = resolveTerminalCanvasTheme(lightWithDarkOverrides);
+    expect(theme.mode).toBe('light');
+    expect(theme.bg).toBe('#f6f8fa');
+    expect(theme.fg).toBe('#1f2328');
+  });
 });

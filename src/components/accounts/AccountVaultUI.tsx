@@ -147,7 +147,7 @@ export const AccountSwitchErrorActions: React.FC<AccountSwitchErrorActionsProps>
               ? {
                   ...compactBase,
                   background: 'var(--accent)',
-                  color: '#fff',
+                  color: 'var(--accent-on-fill, #fff)',
                   border: 'none',
                   opacity: closingProcesses ? 0.7 : 1,
                 }
@@ -167,7 +167,7 @@ export const AccountSwitchErrorActions: React.FC<AccountSwitchErrorActionsProps>
               ? {
                   ...compactBase,
                   background: 'var(--accent)',
-                  color: '#fff',
+                  color: 'var(--accent-on-fill, #fff)',
                   border: 'none',
                 }
               : undefined

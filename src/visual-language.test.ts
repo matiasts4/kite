@@ -138,7 +138,7 @@ describe('Visual Language & Settings CSS contracts', () => {
     expect(settingsCss).toMatch(/\.ui-segmented__item\s*\{[^}]*height:\s*var\(--vl-control-sm,\s*26px\)/);
   });
 
-  it('positions chat-thread-layout for AnimatePresence popLayout and disables legacy chunks.css tail/composer transitions', () => {
+  it('positions chat-thread-layout for AnimatePresence popLayout and removes legacy chunks.css tail/composer transitions', () => {
     const chatCoreCss = fs.readFileSync(
       path.resolve('src/components/views/chat/styles/chat-core.css'),
       'utf8'
@@ -147,12 +147,21 @@ describe('Visual Language & Settings CSS contracts', () => {
       path.resolve('src/components/views/agents/agent-surface.css'),
       'utf8'
     );
+    const chunksCss = fs.readFileSync(path.resolve('src/chunks.css'), 'utf8');
     expect(chatCoreCss).toMatch(/\.chat-thread-layout\{[^}]*position:relative/);
     expect(chatCoreCss).not.toContain('.chat-thread-layout__tail{transition:flex-grow');
+    expect(chunksCss).not.toContain('.chat-thread-layout__tail{transition:flex-grow');
+    expect(chunksCss).not.toMatch(/\.chat-thread-layout__composer\{[^}]*transition:padding/);
     expect(chatCoreCss).toContain('.chat-thread-layout > .chat-thread-layout__composer--thread');
     expect(chatCoreCss).toMatch(/\.chat-thread-layout__tail[\s\S]*transition:\s*none;/);
     expect(chatCoreCss).toMatch(/\.chat-thread-layout__composer[\s\S]*transition:\s*none;/);
+    expect(chatCoreCss).toMatch(/@keyframes\s+chat-activity-enter\b/);
     expect(agentSurfaceCss).toMatch(/\.chat-thread-layout__composer\s*\{[^}]*transition:\s*none;/);
+    expect(agentSurfaceCss).toMatch(/\.chat-thread-layout__tail\s*\{[^}]*transition:\s*none;/);
+    // Agent Chat draft composer keeps identical padding-top so inner composer never jumps +8px on frame 0
+    expect(agentSurfaceCss).not.toMatch(
+      /\.chat-thread-layout--draft\s+\.chat-thread-layout__composer\s*\{\s*padding:\s*0\s+var\(--space-6\)\s*;/
+    );
   });
 
   it('keeps main thread and workspace panes flush with zero border-radius even when wrapped by LayoutShellComposer', () => {
@@ -172,5 +181,82 @@ describe('Visual Language & Settings CSS contracts', () => {
     expect(shellVariantsCss).not.toContain('.workspace-shell > .main-pane');
     expect(indexCss).not.toContain('.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .main-pane');
     expect(layoutComposerCss).toMatch(/\.lsc-workspace-slot--framed\s*>\s*\.lsc-workspace-slot__body\s*\{[^}]*border-radius:\s*0;/);
+  });
+
+  it('enforces the unified modal geometry standard anchored to the Settings modal ceiling across Sheet, Modal, and standalone dialogs', () => {
+    const primitivesCss = fs.readFileSync(path.resolve('src/components/ui/primitives.css'), 'utf8');
+    const workspacesCss = fs.readFileSync(path.resolve('src/components/views/workspaces.css'), 'utf8');
+    const quotasCss = fs.readFileSync(path.resolve('src/components/views/settings/quotas-tab.css'), 'utf8');
+    const campaignsCss = fs.readFileSync(path.resolve('src/components/views/campaigns/campaigns.css'), 'utf8');
+    const agentSurfaceCss = fs.readFileSync(path.resolve('src/components/views/agents/agent-surface.css'), 'utf8');
+    const agentHubCss = fs.readFileSync(path.resolve('src/components/views/agents/agent-hub.css'), 'utf8');
+    const notifCss = fs.readFileSync(path.resolve('src/components/views/notifications.css'), 'utf8');
+    const gqpCss = fs.readFileSync(path.resolve('src/components/views/settings/gallery-quick-preview.css'), 'utf8');
+    const shortcutCss = fs.readFileSync(path.resolve('src/components/modals/shortcutModal.css'), 'utf8');
+
+    expect(visualLanguageCss).toContain('--modal-max-width: min(1140px, calc(100vw - 48px));');
+    expect(visualLanguageCss).toContain('--modal-max-height: min(800px, calc(100vh - 56px), 88vh);');
+    expect(visualLanguageCss).toContain('--modal-width-compact:');
+    expect(visualLanguageCss).toContain('--modal-width-standard:');
+    expect(visualLanguageCss).toContain('--modal-width-wide:');
+    expect(visualLanguageCss).toContain('--modal-width-shell: var(--modal-max-width);');
+
+    expect(settingsCss).toMatch(/\.settings-modal-window\.settings-view\s*\{[^}]*var\(--modal-width-shell/);
+    expect(workspacesCss).toMatch(/\.ui-sheet\s*\{[^}]*var\(--modal-max-width[^}]*var\(--modal-max-height/s);
+    expect(primitivesCss).toMatch(/\.kite-modal\s*\{[^}]*var\(--modal-max-width[^}]*var\(--modal-max-height/s);
+    expect(quotasCss).toMatch(/\.qt-modal-container\s*\{[^}]*var\(--modal-width-standard[^}]*var\(--modal-max-height/s);
+    expect(campaignsCss).toMatch(/\.campaigns-modal\s*\{[^}]*var\(--modal-width-standard[^}]*var\(--modal-max-height/s);
+    expect(agentSurfaceCss).toMatch(/\.agent-modal-dialog\s*\{[^}]*var\(--modal-width-standard[^}]*var\(--modal-max-height/s);
+    expect(agentHubCss).toMatch(/\.agent-proposal-modal\s*\{[^}]*var\(--modal-width-wide[^}]*var\(--modal-max-height/s);
+    expect(notifCss).toMatch(/\.notif-modal-dialog\s*\{[^}]*var\(--modal-width-standard[^}]*var\(--modal-max-height/s);
+    expect(gqpCss).toMatch(/\.gqp-dialog\s*\{[^}]*var\(--modal-width-shell[^}]*var\(--modal-max-height/s);
+    expect(shortcutCss).toMatch(/\.shortcut-modal-card\s*\{[^}]*var\(--modal-width-compact[^}]*var\(--modal-max-height/s);
+  });
+
+  it('enforces Light Mode parity contracts across titlebar chrome, glass floors, color-scheme, backdrop veil, agents isolation, and settings theme previews', () => {
+    const indexCss = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+    const agentsCss = fs.readFileSync(path.resolve('src/components/views/agents.css'), 'utf8');
+    const themeVisualsCss = fs.readFileSync(
+      path.resolve('src/components/theme/theme-visuals.css'),
+      'utf8'
+    );
+
+    // color-scheme: light explicitly set when data-theme='light'
+    expect(indexCss).toMatch(/html\[data-theme='light'\]\s*\{[^}]*color-scheme:\s*light/);
+
+    // TitleBar receives explicit --glass-titlebar-bg in both solid and frosted glass modes
+    expect(visualLanguageCss).toContain('--glass-titlebar-bg:');
+    expect(visualLanguageCss).toMatch(/body\.kite-app \.titlebar\s*\{[^}]*background:\s*var\(--glass-titlebar-bg\)/);
+    expect(visualLanguageCss).toMatch(/html\[data-surface-glass='true'\] body\.kite-app \.titlebar\s*\{[^}]*background:\s*var\(--glass-titlebar-bg\)/);
+
+    // Light-mode glass opacity floors and stadium/composer button light adaptations exist
+    expect(visualLanguageCss).toMatch(/html\[data-surface-glass='true'\]\[data-theme='light'\][^{]*\{[\s\S]*--glass-titlebar-bg:[\s\S]*--glass-island-bg:[\s\S]*--glass-code-bg:[\s\S]*--glass-terminal-bg:/);
+    expect(visualLanguageCss).toMatch(/html\[data-theme='light'\] body\.kite-app \.stadium-btn--primary\s*\{/);
+    expect(visualLanguageCss).toMatch(/html\[data-theme='light'\] body\.kite-app \.chat-composer__send\s*\{/);
+    expect(visualLanguageCss).toContain("[data-theme='light'][data-palette='kite-light']");
+    expect(visualLanguageCss).toMatch(/\[data-palette='warm-atelier'\][\s\S]*--status-running:[\s\S]*--code-keyword:/);
+
+    // Legacy semantic aliases reconciled so no undefined CSS vars silently collapse
+    for (const token of ['--text-muted:', '--bg:', '--line:', '--status-error:', '--danger-text:', '--on-accent:']) {
+      expect(visualLanguageCss).toContain(token);
+    }
+
+    // Daylight veil protects Light Mode legibility over dark wallpapers
+    expect(themeVisualsCss).toMatch(/html\[data-theme='light'\]\s+\.stage-backdrop--stage\s+\.stage-backdrop__canvas::after/);
+
+    // agents.css must NOT clobber :root with dark palette variables
+    expect(agentsCss).not.toMatch(/:root\s*,\s*\[data-theme="dark"\]/);
+
+    // Settings dark theme preview cards must use their own scoped --sidebar-fill / --pane rather than inherited --glass-elevated-bg
+    const richPreviewRailMatch = settingsCss.match(
+      /\.theme-preview--rich\[data-surface-glass='true'\]\s*>\s*\.theme-preview__rail\s*\{[^}]*\}/
+    );
+    const richPreviewPaneMatch = settingsCss.match(
+      /\.theme-preview--rich\[data-surface-glass='true'\]\s*>\s*\.theme-preview__pane\s*\{[^}]*\}/
+    );
+    expect(richPreviewRailMatch?.[0]).toContain('var(--sidebar-fill');
+    expect(richPreviewRailMatch?.[0]).not.toContain('var(--glass-elevated-bg');
+    expect(richPreviewPaneMatch?.[0]).toContain('var(--pane');
+    expect(richPreviewPaneMatch?.[0]).not.toContain('var(--glass-elevated-bg');
   });
 });

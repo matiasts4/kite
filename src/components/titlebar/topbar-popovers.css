@@ -54,6 +54,24 @@ html[data-theme='light'] .tp-popover {
     0 6px 16px -8px rgba(15, 23, 42, 0.12);
 }
 
+html[data-theme='light'] .tp-popover__header {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--vl-surface-raised, #ffffff) 75%, transparent) 0%,
+    transparent 100%
+  );
+}
+
+html[data-theme='light'] .tp-footer {
+  background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
+}
+
+html[data-theme='light'] .tp-btn:not(.tp-btn--primary) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Popover Header & Emblem                                                    */
 /* -------------------------------------------------------------------------- */

@@ -301,4 +301,26 @@ describe('CommandPaletteModal', () => {
       window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpen);
     }
   });
+
+  it('renders theme-aware BrandLogo dark/light asset pairs for engine spawn entries instead of dark-only URLs', () => {
+    const { container } = render(
+      <CommandPaletteModal
+        isOpen={true}
+        onClose={vi.fn()}
+        platform="windows"
+      />
+    );
+
+    const lightLogos = Array.from(
+      container.querySelectorAll('img.brand-logo--light')
+    ) as HTMLImageElement[];
+    const darkLogos = Array.from(
+      container.querySelectorAll('img.brand-logo--dark')
+    ) as HTMLImageElement[];
+
+    expect(lightLogos.length).toBeGreaterThanOrEqual(3);
+    expect(darkLogos.length).toBeGreaterThanOrEqual(3);
+    expect(lightLogos.every((img) => img.getAttribute('src')?.includes('-onLight.png'))).toBe(true);
+    expect(darkLogos.every((img) => img.getAttribute('src')?.includes('-onDark.png'))).toBe(true);
+  });
 });

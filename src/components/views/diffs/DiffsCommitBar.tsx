@@ -128,9 +128,9 @@ export const DiffsCommitBar: React.FC<DiffsCommitBarProps> = ({
             justifyContent: 'space-between',
             padding: '6px 10px',
             borderRadius: 'var(--vl-radius-xs, 4px)',
-            background: 'rgba(244, 63, 94, 0.15)',
-            border: '1px solid rgba(244, 63, 94, 0.3)',
-            color: '#fecdd3',
+            background: 'var(--danger-fill, rgba(244, 63, 94, 0.15))',
+            border: '1px solid color-mix(in srgb, var(--status-failed) 30%, transparent)',
+            color: 'var(--danger-ink, var(--status-failed))',
             fontSize: '11px',
           }}
         >

@@ -26,6 +26,9 @@ import {
   readThemeCustomizations,
   writeThemeCustomizations,
   applyThemeCustomizationsToDocument,
+  pickContrastOnColor,
+  resolveModeSafeInkOverride,
+  resolveModeSafeSurfaceOverride,
   exportThemeString,
   importThemePayload,
   sanitizeCustomImageUrl,
@@ -65,7 +68,7 @@ describe('themeCustomizations engine', () => {
     expect(getThemePackById('dracula').defaultBackdrop).toBe('aurora-mesh');
     expect(getThemePackById('github-light').defaultBackdrop).toBe('none');
     expect(getThemePackById('solarized-light').defaultBackdrop).toBe('none');
-    expect(getThemePackById('catppuccin-latte').defaultBackdrop).toBe('solar-horizon');
+    expect(getThemePackById('catppuccin-latte').defaultBackdrop).toBe('none');
 
     const allowedBackdrops = new Set(['aurora-mesh', 'alpine-dusk', 'solar-horizon', 'none']);
     for (const pack of VISUAL_THEME_PACKS) {
@@ -476,5 +479,60 @@ describe('themeCustomizations engine', () => {
       expect(imported.state.figure.character).toBe('argos-pack-arctic');
       expect(imported.state.figure.color).toBe('#2dd4bf');
     }
+  });
+
+  it('guards custom surface/ink overrides by mode polarity and computes WCAG-safe light/dark accent tokens with clean reset', () => {
+    expect(pickContrastOnColor('#facc15')).toBe('#0f172a');
+    expect(pickContrastOnColor('#2563eb')).toBe('#ffffff');
+    expect(resolveModeSafeSurfaceOverride('#11131a', 'dark')).toBe('#11131a');
+    expect(resolveModeSafeSurfaceOverride('#11131a', 'light')).toBeNull();
+    expect(resolveModeSafeSurfaceOverride('#f8fafc', 'light')).toBe('#f8fafc');
+    expect(resolveModeSafeSurfaceOverride('#f8fafc', 'dark')).toBeNull();
+    expect(resolveModeSafeInkOverride('#f4f6fb', 'dark')).toBe('#f4f6fb');
+    expect(resolveModeSafeInkOverride('#f4f6fb', 'light')).toBeNull();
+    expect(resolveModeSafeInkOverride('#0f172a', 'light')).toBe('#0f172a');
+    expect(resolveModeSafeInkOverride('#0f172a', 'dark')).toBeNull();
+
+    // Dark custom surface/ink must NOT leak into Light Mode; light accent hover must darken (#000000) and pick contrast-safe ink
+    const switchedToLight = sanitizeThemeCustomizations({
+      ...DEFAULT_THEME_CUSTOMIZATIONS,
+      appearanceMode: 'light',
+      lightThemeId: 'kite-light',
+      overrides: {
+        ...DEFAULT_THEME_CUSTOMIZATIONS.overrides,
+        surface: '#11131a',
+        ink: '#f4f6fb',
+        accent: '#facc15',
+      },
+    });
+    applyThemeCustomizationsToDocument(switchedToLight);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(document.documentElement.style.getPropertyValue('--background')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--pane')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--text-primary')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--accent-fill-hover')).toContain('#000000');
+    expect(document.documentElement.style.getPropertyValue('--accent-fill-active')).toContain('#000000');
+    expect(document.documentElement.style.getPropertyValue('--accent-on-fill')).toBe('#0f172a');
+    expect(document.documentElement.style.getPropertyValue('--accent-ink')).toBe('#0f172a');
+    expect(document.documentElement.style.getPropertyValue('--focus-ring')).toContain('color-mix');
+    expect(document.documentElement.style.getPropertyValue('--selection-fill')).toContain('color-mix');
+    expect(document.documentElement.style.getPropertyValue('--accent-fill-ring')).toContain('color-mix');
+
+    // Resetting overrides clears every inline accent token cleanly
+    applyThemeCustomizationsToDocument(
+      sanitizeThemeCustomizations({
+        ...switchedToLight,
+        overrides: { ...DEFAULT_THEME_CUSTOMIZATIONS.overrides },
+      })
+    );
+    expect(document.documentElement.style.getPropertyValue('--accent')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--accent-fill')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--accent-fill-hover')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--accent-fill-active')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--accent-on-fill')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--accent-ink')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--focus-ring')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--selection-fill')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--accent-fill-ring')).toBe('');
   });
 });

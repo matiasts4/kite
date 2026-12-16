@@ -12,6 +12,7 @@ import {
   MessageSquare,
   PanelLeft,
   PanelLeftClose,
+  Plus,
   RefreshCw,
   Server,
   Settings2,
@@ -98,6 +99,7 @@ export interface RemoteWorkspaceHeaderProps {
   onSelectNode: (nodeId: string) => void;
   onSwitchTab: (tab: RemoteWorkspaceTab) => void;
   onToggleRail?: () => void;
+  onNewThread?: () => void;
   onSyncConfig: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onManageNodes: () => void;
@@ -129,6 +131,7 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   onSelectNode,
   onSwitchTab,
   onToggleRail,
+  onNewThread,
   onSyncConfig,
   onRefresh,
   onManageNodes,
@@ -213,13 +216,18 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
             aria-label={railCollapsed ? t('toggleRailExpand') : t('toggleRailCollapse')}
             aria-pressed={!railCollapsed}
             title={railCollapsed ? t('toggleRailExpand') : t('toggleRailCollapse')}
-            className="remote-ws__chrome-btn remote-ws__chrome-btn--icon"
+            className={
+              railCollapsed
+                ? 'remote-ws__chrome-btn remote-ws__rail-toggle'
+                : 'remote-ws__chrome-btn remote-ws__rail-toggle is-active'
+            }
           >
             {railCollapsed ? (
               <PanelLeft size={14} strokeWidth={1.6} aria-hidden="true" />
             ) : (
               <PanelLeftClose size={14} strokeWidth={1.6} aria-hidden="true" />
             )}
+            <span className="remote-ws__action-label">{t('workspacesRailTitle')}</span>
           </button>
         )}
 
@@ -641,6 +649,20 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
       </div>
 
       <div className="remote-ws__header-actions">
+        {onNewThread && (
+          <button
+            type="button"
+            onClick={onNewThread}
+            data-testid="remote-header-new-thread-btn"
+            title={t('newThreadButton')}
+            aria-label={t('newThreadButton')}
+            className="remote-ws__chrome-btn remote-ws__header-new-btn"
+          >
+            <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span className="remote-ws__action-label">{t('newThreadButton')}</span>
+          </button>
+        )}
+
         <button
           type="button"
           disabled={!effectiveNodeId || isSyncBusy}

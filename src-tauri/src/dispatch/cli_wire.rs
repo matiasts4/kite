@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 #[path = "hook.rs"]
 pub mod hook;
-#[path = "mcp.rs"]
+#[path = "mcp/mod.rs"]
 pub mod mcp;
 
 pub fn app_data_folder() -> &'static str {

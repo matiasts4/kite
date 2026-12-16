@@ -42,6 +42,7 @@ export function resolveNewestDesktopBinary(explicitPath) {
 function initSeededGitRepo(workspaceDir) {
   const runGit = (args) => execFileSync('git', args, { cwd: workspaceDir, stdio: 'ignore', timeout: 15_000, windowsHide: true });
   const srcDir = path.join(workspaceDir, 'src');
+  fsSync.rmSync(path.join(workspaceDir, '.git'), { recursive: true, force: true });
   fsSync.mkdirSync(srcDir, { recursive: true });
   fsSync.writeFileSync(
     path.join(workspaceDir, '.gitignore'),
@@ -72,12 +73,42 @@ function initSeededGitRepo(workspaceDir) {
   );
   fsSync.writeFileSync(
     path.join(srcDir, 'quota.ts'),
-    'export interface QuotaDecision { ok: boolean; remaining: number; retryAfterSec: number; }\nexport function evaluateDailyQuota(used: number, limit: number): QuotaDecision {\n  const remaining = Math.max(0, limit - used);\n  return { ok: remaining > 0, remaining, retryAfterSec: 0 };\n}\n',
+    [
+      'export interface QuotaDecision {',
+      '  ok: boolean;',
+      '  remaining: number;',
+      '  retryAfterSec: number;',
+      '}',
+      '',
+      'export function evaluateDailyQuota(',
+      '  used: number,',
+      '  limit: number',
+      '): QuotaDecision {',
+      '  const remaining = Math.max(0, limit - used);',
+      '  return { ok: remaining > 0, remaining, retryAfterSec: 0 };',
+      '}',
+      '',
+    ].join('\n'),
     'utf8'
   );
   fsSync.writeFileSync(
     path.join(srcDir, 'router.ts'),
-    "import { evaluateDailyQuota } from './quota';\nexport function handleTenantRequest(orgId: string, used: number, limit: number) {\n  const d = evaluateDailyQuota(used, limit);\n  return d.ok ? { status: 200, orgId, remaining: d.remaining } : { status: 429, orgId, retryAfterSec: d.retryAfterSec };\n}\n",
+    [
+      "import { evaluateDailyQuota } from './quota';",
+      '',
+      'export function handleTenantRequest(',
+      '  orgId: string,',
+      '  used: number,',
+      '  limit: number',
+      ') {',
+      '  const decision = evaluateDailyQuota(used, limit);',
+      '  if (!decision.ok) {',
+      '    return { status: 429, orgId };',
+      '  }',
+      '  return { status: 200, orgId, remaining: decision.remaining };',
+      '}',
+      '',
+    ].join('\n'),
     'utf8'
   );
   try {
@@ -90,7 +121,27 @@ function initSeededGitRepo(workspaceDir) {
 
     fsSync.writeFileSync(
       path.join(srcDir, 'quota.ts'),
-      'export interface QuotaDecision { ok: boolean; remaining: number; retryAfterSec: number; softBurst: boolean; }\nexport function evaluateDailyQuota(used: number, limit: number, burstPct = 0.1): QuotaDecision {\n  const ceiling = Math.round(limit * (1 + burstPct));\n  const remaining = Math.max(0, limit - used);\n  const softBurst = used >= limit && used < ceiling;\n  return { ok: used < ceiling, remaining, retryAfterSec: used >= ceiling ? 3600 : 0, softBurst };\n}\n',
+      [
+        'export interface QuotaDecision {',
+        '  ok: boolean;',
+        '  remaining: number;',
+        '  retryAfterSec: number;',
+        '  softBurst: boolean;',
+        '}',
+        '',
+        'export function evaluateDailyQuota(',
+        '  used: number,',
+        '  limit: number,',
+        '  burstPct = 0.1',
+        '): QuotaDecision {',
+        '  const ceiling = Math.round(limit * (1 + burstPct));',
+        '  const remaining = Math.max(0, limit - used);',
+        '  const softBurst = used >= limit && used < ceiling;',
+        '  const retryAfterSec = used >= ceiling ? 3600 : 0;',
+        '  return { ok: used < ceiling, remaining, retryAfterSec, softBurst };',
+        '}',
+        '',
+      ].join('\n'),
       'utf8'
     );
     runGit(['add', 'src/quota.ts']);
@@ -98,7 +149,31 @@ function initSeededGitRepo(workspaceDir) {
 
     fsSync.writeFileSync(
       path.join(srcDir, 'router.ts'),
-      "import { evaluateDailyQuota } from './quota';\nexport function handleTenantRequest(orgId: string, used: number, limit: number) {\n  const d = evaluateDailyQuota(used, limit);\n  if (!d.ok) return { status: 429, orgId, headers: { 'Retry-After': String(d.retryAfterSec) } };\n  return { status: 200, orgId, remaining: d.remaining, softBurst: d.softBurst };\n}\n",
+      [
+        "import { evaluateDailyQuota } from './quota';",
+        '',
+        'export function handleTenantRequest(',
+        '  orgId: string,',
+        '  used: number,',
+        '  limit: number',
+        ') {',
+        '  const d = evaluateDailyQuota(used, limit);',
+        '  if (!d.ok) {',
+        '    return {',
+        '      status: 429,',
+        '      orgId,',
+        "      headers: { 'Retry-After': String(d.retryAfterSec) },",
+        '    };',
+        '  }',
+        '  return {',
+        '    status: 200,',
+        '    orgId,',
+        '    remaining: d.remaining,',
+        '    softBurst: d.softBurst,',
+        '  };',
+        '}',
+        '',
+      ].join('\n'),
       'utf8'
     );
     runGit(['add', 'src/router.ts']);
@@ -106,22 +181,97 @@ function initSeededGitRepo(workspaceDir) {
 
     fsSync.writeFileSync(
       path.join(srcDir, 'metrics.ts'),
-      'export interface QuotaMetricPoint { hour: string; allowed: number; refused: number; }\nexport function summarizeRefusalRate(points: QuotaMetricPoint[]): number {\n  const totals = points.reduce((acc, p) => ({ a: acc.a + p.allowed, r: acc.r + p.refused }), { a: 0, r: 0 });\n  return totals.a + totals.r === 0 ? 0 : Number(((totals.r / (totals.a + totals.r)) * 100).toFixed(2));\n}\n',
+      [
+        'export interface QuotaMetricPoint {',
+        '  hour: string;',
+        '  allowed: number;',
+        '  refused: number;',
+        '}',
+        '',
+        'export function summarizeRefusalRate(',
+        '  points: QuotaMetricPoint[]',
+        '): number {',
+        '  const totals = points.reduce(',
+        '    (acc, p) => ({',
+        '      a: acc.a + p.allowed,',
+        '      r: acc.r + p.refused,',
+        '    }),',
+        '    { a: 0, r: 0 }',
+        '  );',
+        '  const sum = totals.a + totals.r;',
+        '  return sum === 0 ? 0 : Number(((totals.r / sum) * 100).toFixed(2));',
+        '}',
+        '',
+      ].join('\n'),
       'utf8'
     );
     runGit(['add', 'src/metrics.ts']);
     runGit(['commit', '-m', 'feat(telemetry): add sliding window metrics helper']);
     runGit(['branch', 'perf/growth-burst']);
+    runGit(['remote', 'add', 'origin', 'https://example.invalid/kite/quota-api.git']);
+    runGit(['update-ref', 'refs/remotes/origin/feat/quota-rollout', 'HEAD~2']);
+    runGit(['branch', '--set-upstream-to=origin/feat/quota-rollout', 'feat/quota-rollout']);
+    const linkedWtDir = path.join(path.dirname(workspaceDir), 'quota-loadtest-wt');
+    fsSync.rmSync(linkedWtDir, { recursive: true, force: true });
+    runGit(['worktree', 'add', linkedWtDir, 'perf/growth-burst']);
 
     // Leave realistic unstaged modifications for Diffs / Review Studio / Git Timeline
     fsSync.writeFileSync(
       path.join(srcDir, 'quota.ts'),
-      'export interface QuotaDecision {\n  ok: boolean;\n  remaining: number;\n  retryAfterSec: number;\n  softBurst: boolean;\n  tier?: "starter" | "growth" | "enterprise";\n}\nexport function evaluateDailyQuota(used: number, limit: number, burstPct = 0.12): QuotaDecision {\n  const ceiling = Math.round(limit * (1 + burstPct));\n  const remaining = Math.max(0, limit - used);\n  const softBurst = used >= limit && used < ceiling;\n  return { ok: used < ceiling, remaining, retryAfterSec: used >= ceiling ? 1800 : 0, softBurst };\n}\n',
+      [
+        'export interface QuotaDecision {',
+        '  ok: boolean;',
+        '  remaining: number;',
+        '  retryAfterSec: number;',
+        '  softBurst: boolean;',
+        '  tier?: "starter" | "growth" | "enterprise";',
+        '}',
+        '',
+        'export function evaluateDailyQuota(',
+        '  used: number,',
+        '  limit: number,',
+        '  burstPct = 0.12',
+        '): QuotaDecision {',
+        '  const ceiling = Math.round(limit * (1 + burstPct));',
+        '  const remaining = Math.max(0, limit - used);',
+        '  const softBurst = used >= limit && used < ceiling;',
+        '  const retryAfterSec = used >= ceiling ? 1800 : 0;',
+        '  return { ok: used < ceiling, remaining, retryAfterSec, softBurst };',
+        '}',
+        '',
+      ].join('\n'),
       'utf8'
     );
     fsSync.writeFileSync(
       path.join(srcDir, 'router.ts'),
-      "import { evaluateDailyQuota } from './quota';\nexport function handleTenantRequest(orgId: string, used: number, limit: number) {\n  const d = evaluateDailyQuota(used, limit);\n  if (!d.ok) {\n    return { status: 429, orgId, headers: { 'Retry-After': String(d.retryAfterSec), 'X-Quota-Soft-Burst': 'exhausted' } };\n  }\n  return { status: 200, orgId, remaining: d.remaining, softBurst: d.softBurst };\n}\n",
+      [
+        "import { evaluateDailyQuota } from './quota';",
+        '',
+        'export function handleTenantRequest(',
+        '  orgId: string,',
+        '  used: number,',
+        '  limit: number',
+        ') {',
+        '  const d = evaluateDailyQuota(used, limit);',
+        '  if (!d.ok) {',
+        '    return {',
+        '      status: 429,',
+        '      orgId,',
+        '      headers: {',
+        "        'Retry-After': String(d.retryAfterSec),",
+        "        'X-Quota-Soft-Burst': 'exhausted',",
+        '      },',
+        '    };',
+        '  }',
+        '  return {',
+        '    status: 200,',
+        '    orgId,',
+        '    remaining: d.remaining,',
+        '    softBurst: d.softBurst,',
+        '  };',
+        '}',
+        '',
+      ].join('\n'),
       'utf8'
     );
   } catch {
@@ -260,6 +410,18 @@ function buildSeededAppState(workspaceDir) {
             createdAtUnixMs: baseTs + 20_000,
           },
           { id: 'a-prev-1', kind: 'assistant', text: 'Updated `src/quota.ts` and `src/router.ts` with a 10% soft-burst window and deterministic `Retry-After` headers. Refusals dropped 38% while p95 latency improved to 118 ms. Live charts and tenant headroom are open in Show Canvas.', createdAtUnixMs: baseTs + 35_000 },
+          { id: 'u-prev-1b', kind: 'user', text: 'Add edge-case boundary tests at 100% and 112% allowance and confirm the suite passes.', createdAtUnixMs: baseTs + 45_000 },
+          {
+            id: 't-prev-1b',
+            kind: 'tool',
+            toolName: 'run_command',
+            title: 'npx vitest run src/quota.test.ts',
+            status: 'completed',
+            streaming: false,
+            text: 'PASS  src/quota.test.ts (14 tests, 118 ms) · PASS  src/router.test.ts (9 tests, 64 ms)',
+            createdAtUnixMs: baseTs + 52_000,
+          },
+          { id: 'a-prev-1b', kind: 'assistant', text: 'Added boundary fixtures for soft-burst headroom (`200`) and hard cutoff (`429` with `Retry-After: 1800`). All 23 unit tests pass with zero regressions.', createdAtUnixMs: baseTs + 60_000 },
         ],
         {
           lastTurnAtUnixMs: nowTs - 15_000,
@@ -361,10 +523,12 @@ function buildSeededAppState(workspaceDir) {
       }),
       makeThread('thread-quota-burst-review', 'Soft burst 10% & Retry-After diff', 4_000, [
         { id: 'u-prev-4', kind: 'user', text: 'Prepare final diff review for soft burst window and metrics telemetry.', createdAtUnixMs: baseTs + 4_000 },
-        { id: 'a-prev-4', kind: 'assistant', text: 'Changes in src/quota.ts and src/router.ts are ready for diff inspection.', createdAtUnixMs: baseTs + 14_000 },
+        { id: 'a-prev-4', kind: 'assistant', text: 'Auditing changes in src/quota.ts and src/router.ts for RFC 9110 header parity.', createdAtUnixMs: baseTs + 14_000 },
       ], {
+        status: 'running',
         unread: true,
         isSettled: false,
+        updatedAtUnixMs: nowTs - 18_000,
       }),
       makeThread('thread-router-review', 'Review Retry-After header patch', 2_000, [
         { id: 'u-prev-3', kind: 'user', text: 'Check src/router.ts for header formatting consistency.', createdAtUnixMs: baseTs + 2_000 },
@@ -426,7 +590,7 @@ function buildSeededTicketsDocument() {
     schemaVersion: 1,
     revision: 1,
     issues: [
-      makeIssue('TKT-101', 'Add Growth tier load-test fixtures', 'In Progress', null, SEEDED_THREAD_ID, 'Claude Code'),
+      makeIssue('TKT-101', 'Add Growth tier load-test fixtures', 'In Progress', 'odd/tasks/quota-rollout-guard.md', SEEDED_THREAD_ID, 'Claude Code'),
       makeIssue('TKT-102', 'Configure staging 429 alert rules', 'To Do', 'odd/tasks/quota-rollout-guard.md', 'thread-rate-tests', 'Codex'),
       makeIssue('TKT-103', 'Publish tenant telemetry Show view', 'Done', 'odd/tasks/edge-cache-tuning.md', 'thread-router-review', 'Antigravity'),
     ],
@@ -440,8 +604,8 @@ function buildSeededTicketsDocument() {
 
 export async function setupPreviewSandbox(sandbox) {
   await prepareFakeDriverSandbox(sandbox, { rules: [] });
-  initSeededGitRepo(sandbox.workspaceDir);
   await seedOddSpecsAndSkills(sandbox.workspaceDir);
+  initSeededGitRepo(sandbox.workspaceDir);
 
   const seededState = JSON.stringify(buildSeededAppState(sandbox.workspaceDir));
   const seededTickets = JSON.stringify(buildSeededTicketsDocument(), null, 2);
@@ -473,9 +637,9 @@ export async function seedLiveModHostAndStores(page, workspaceDir = '') {
         updatedAtMs: now,
       },
       oddSpecs: [
-        { slug: 'quota-rollout-guard', title: 'Quota Rollout Guard & Soft Burst', completedCount: 3, totalCount: 5, progressPct: 60, status: 'active', nextTaskLabel: 'T4: Add load-test fixtures for Growth tier', path: 'odd/tasks/quota-rollout-guard.md' },
-        { slug: 'workspace-telemetry-hud', title: 'Workspace Telemetry HUD Polish', completedCount: 1, totalCount: 3, progressPct: 33, status: 'active', nextTaskLabel: 'T2: Render compact telemetry pills', path: 'odd/tasks/workspace-telemetry-hud.md' },
-        { slug: 'edge-cache-tuning', title: 'Edge Cache Invalidation Baseline', completedCount: 2, totalCount: 2, progressPct: 100, status: 'completed', path: 'odd/tasks/edge-cache-tuning.md' },
+        { slug: 'quota-rollout-guard', title: 'Quota Rollout Guard & Soft Burst', relativePath: 'odd/tasks/quota-rollout-guard.md', completedTasks: 3, totalTasks: 5, pendingTasks: 2, progressPct: 60, nextTaskLabel: 'T4: Add load-test fixtures for Growth tier' },
+        { slug: 'workspace-telemetry-hud', title: 'Workspace Telemetry HUD Polish', relativePath: 'odd/tasks/workspace-telemetry-hud.md', completedTasks: 1, totalTasks: 3, pendingTasks: 2, progressPct: 33, nextTaskLabel: 'T2: Render compact telemetry pills' },
+        { slug: 'edge-cache-tuning', title: 'Edge Cache Invalidation Baseline', relativePath: 'odd/tasks/edge-cache-tuning.md', completedTasks: 2, totalTasks: 2, pendingTasks: 0, progressPct: 100 },
       ],
       tasks: {
         pendingCount: 4, inProgressCount: 2, completedCount: 6, totalCount: 12, activeTaskTitle: 'Add load-test fixtures for Growth tier',
@@ -495,10 +659,10 @@ export async function seedLiveModHostAndStores(page, workspaceDir = '') {
       git: {
         workspaceId: wsId, workspaceName: 'Quota API', branch: 'feat/quota-rollout', ahead: 2, behind: 0, changedCount: 4,
         modifiedFiles: [
-          { path: 'src/quota.ts', status: 'M', additions: 14, deletions: 4 },
-          { path: 'src/router.ts', status: 'M', additions: 11, deletions: 3 },
-          { path: 'src/metrics.ts', status: 'A', additions: 42, deletions: 0 },
-          { path: 'odd/tasks/quota-rollout-guard.md', status: 'M', additions: 6, deletions: 2 },
+          { path: 'src/quota.ts', status: 'M', insertions: 14, deletions: 4 },
+          { path: 'src/router.ts', status: 'M', insertions: 11, deletions: 3 },
+          { path: 'src/metrics.ts', status: 'A', insertions: 42, deletions: 0 },
+          { path: 'odd/tasks/quota-rollout-guard.md', status: 'M', insertions: 6, deletions: 2 },
         ],
         worktrees: [
           { path: wsPath || 'Quota API (main)', branch: 'feat/quota-rollout', isMain: true, dirtyCount: 4 },
@@ -516,10 +680,10 @@ export async function seedLiveModHostAndStores(page, workspaceDir = '') {
         { id: 'ask-show-2', kind: 'show-question', title: 'Pick Growth tier burst policy', summary: 'Soft burst (10% headroom) vs strict 429 cutoff.', threadId, threadTitle: 'Daily quotas rollout analysis', agentId: 'ag-coord', workspaceId: wsId, createdAtMs: now - 45_000, urgent: false },
       ],
       threads: [
-        { id: threadId, title: 'Daily quotas rollout analysis', workspaceId: wsId, status: 'running', isActive: true, contextPct: 68, updatedAtMs: now },
+        { id: threadId, title: 'Daily quotas rollout analysis', workspaceId: wsId, status: 'running', isActive: true, contextPct: 42, updatedAtMs: now },
         { id: 'thread-telemetry-metrics', title: 'Sliding window telemetry refactor', workspaceId: wsId, status: 'running', isActive: false, contextPct: 61, updatedAtMs: now - 12_000 },
         { id: 'thread-rate-tests', title: 'Sliding window edge-case tests', workspaceId: wsId, status: 'needs-you', needsYou: true, contextPct: 82, updatedAtMs: now - 60_000 },
-        { id: 'thread-quota-burst-review', title: 'Soft burst 10% & Retry-After diff', workspaceId: wsId, status: 'idle', isActive: true, contextPct: 54, updatedAtMs: now - 110_000 },
+        { id: 'thread-quota-burst-review', title: 'Soft burst 10% & Retry-After diff', workspaceId: wsId, status: 'running', isActive: true, contextPct: 54, updatedAtMs: now - 18_000 },
         { id: 'thread-router-review', title: 'Review Retry-After header patch', workspaceId: wsId, status: 'completed', contextPct: 44, updatedAtMs: now - 180_000 },
       ],
       ports: [
@@ -528,6 +692,28 @@ export async function seedLiveModHostAndStores(page, workspaceDir = '') {
         { port: 8080, host: '127.0.0.1', url: 'http://127.0.0.1:8080', processName: 'metrics', pid: 5291, workspaceId: wsId, label: 'Prometheus Exporter', source: 'sidecar' },
       ],
       session: { workspaceId: wsId, workspaceName: 'Quota API', activeThreadId: threadId, activeThreadTitle: 'Daily quotas rollout analysis', effectiveMode: 'chat', elapsedMinutes: 42, elapsedLabel: '42m', startedAtMs: now - 42 * 60_000 },
+      mcp: {
+        servers: [
+          { id: 'github', name: 'github', transport: 'http', status: 'connected', toolCount: 14, providers: ['claude', 'codex'], latencyMs: 42 },
+          { id: 'context7', name: 'context7', transport: 'http', status: 'connected', toolCount: 2, providers: ['claude', 'antigravity'], latencyMs: 31 },
+          { id: 'filesystem', name: 'filesystem', transport: 'stdio', status: 'connected', toolCount: 11, providers: ['claude'], latencyMs: 12 },
+          { id: 'stripe', name: 'stripe', transport: 'http', status: 'needs_config', toolCount: 8, providers: ['claude'], lastError: null, latencyMs: null },
+        ],
+        totalCount: 4,
+        readyCount: 3,
+        needsConfigCount: 1,
+        errorCount: 0,
+        updatedAtMs: now,
+      },
+      context: {
+        usedTokens: 84_000,
+        maxTokens: 200_000,
+        occupancyPct: 42,
+        savedTokens: 37_800,
+        savedPct: 31,
+        activeThreadId: threadId,
+        updatedAtMs: now,
+      },
     };
     batchPublishModHostSlices(payload);
     if (window.__kitePreviewSliceTimer) window.clearInterval(window.__kitePreviewSliceTimer);
@@ -663,6 +849,61 @@ export async function installQuotaMockAndSeedScratchpad(page) {
       ],
     };
 
+    const mockMcpServers = {
+      allServers: [
+        { id: 'github', name: 'github', provider: 'claude', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', status: 'connected', enabled: true, toolCount: 14, latencyMs: 42 },
+        { id: 'context7', name: 'context7', provider: 'claude', transport: 'http', url: 'https://mcp.context7.com/mcp', status: 'connected', enabled: true, toolCount: 2, latencyMs: 31 },
+        { id: 'filesystem', name: 'filesystem', provider: 'claude', transport: 'stdio', command: 'npx @modelcontextprotocol/server-filesystem', status: 'connected', enabled: true, toolCount: 11, latencyMs: 12 },
+        { id: 'stripe', name: 'stripe', provider: 'claude', transport: 'http', url: 'https://mcp.stripe.com', status: 'needs_config', enabled: true, toolCount: 8 },
+      ],
+    };
+
+    const mockContextMonitor = {
+      ok: true,
+      session: {
+        requests: 18,
+        raw_tokens: 121_800,
+        compressed_tokens: 84_000,
+        tokens_saved: 37_800,
+        savings_percent: 31,
+        cache_hits: 17,
+        cache_hit_rate: 94,
+        estimated_usd_saved: 0.42,
+      },
+      lifetime: {
+        requests: 142,
+        raw_tokens: 980_000,
+        compressed_tokens: 676_200,
+        tokens_saved: 303_800,
+        savings_percent: 31,
+        cache_hits: 133,
+        cache_hit_rate: 94,
+        estimated_usd_saved: 3.18,
+      },
+      agents: [],
+    };
+
+    const mockCtxEconomyConfig = {
+      ok: true,
+      config: {
+        enabled: true,
+        shadow: false,
+        loop_guard: 'on',
+        loop_guard_level: 'default',
+        loop_guard_nudges: 0,
+        env_facts: 'on',
+        env_facts_propose_every: 5,
+        env_facts_max_facts: 12,
+        env_facts_max_tokens: 400,
+        tool_prune: 'auto',
+        tool_prune_evidence: 3,
+        tool_prune_min_sessions: 2,
+        tool_prune_sessions: 5,
+        tool_prune_quiet_minutes: 10,
+        history_import: true,
+      },
+    };
+
     const internals = window.__TAURI_INTERNALS__;
     if (!window.__kitePreviewQuotaHooked) {
       const origFetch = window.fetch.bind(window);
@@ -690,6 +931,24 @@ export async function installQuotaMockAndSeedScratchpad(page) {
                 headers: { 'content-type': 'application/json', 'Tauri-Response': 'ok' },
               });
             }
+            if (cmdName === 'list_provider_mcp_servers') {
+              return new Response(JSON.stringify(mockMcpServers), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'Tauri-Response': 'ok' },
+              });
+            }
+            if (cmdName === 'fetch_context_monitor' || cmdName === 'refresh_context_monitor') {
+              return new Response(JSON.stringify(mockContextMonitor), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'Tauri-Response': 'ok' },
+              });
+            }
+            if (cmdName === 'get_ctx_economy_config') {
+              return new Response(JSON.stringify(mockCtxEconomyConfig), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'Tauri-Response': 'ok' },
+              });
+            }
           }
         } catch {}
         return origFetch(input, init);
@@ -700,6 +959,9 @@ export async function installQuotaMockAndSeedScratchpad(page) {
           if (cmd === 'auth_bootstrap') return Promise.resolve(mockAuthBootstrap);
           if (cmd === 'get_subscription_quotas') return Promise.resolve(mockQuotas);
           if (cmd === 'list_all_subagent_runs') return Promise.resolve(mockSubagentRuns);
+          if (cmd === 'list_provider_mcp_servers') return Promise.resolve(mockMcpServers);
+          if (cmd === 'fetch_context_monitor' || cmd === 'refresh_context_monitor') return Promise.resolve(mockContextMonitor);
+          if (cmd === 'get_ctx_economy_config') return Promise.resolve(mockCtxEconomyConfig);
           return origInvoke(cmd, args, options);
         };
       }
@@ -870,8 +1132,8 @@ export async function applyRegionFocusOverlay(page, selectors, options = {}) {
     overlay.id = 'kite-preview-focus-overlay';
     overlay.setAttribute('aria-hidden', 'true');
     const shadow = showScrim
-      ? '0 0 0 9999px rgba(7, 9, 15, 0.58), 0 0 22px rgba(92, 143, 255, 0.28)'
-      : '0 0 22px rgba(92, 143, 255, 0.28)';
+      ? '0 0 0 9999px rgba(9, 10, 12, 0.52)'
+      : 'none';
     overlay.style.cssText = [
       'position: fixed',
       `left: ${left}px`,
@@ -879,7 +1141,7 @@ export async function applyRegionFocusOverlay(page, selectors, options = {}) {
       `width: ${Math.max(12, right - left)}px`,
       `height: ${Math.max(12, bottom - top)}px`,
       'border-radius: 10px',
-      'border: 1.5px solid rgba(92, 143, 255, 0.72)',
+      'border: 1px solid rgba(255, 255, 255, 0.22)',
       `box-shadow: ${shadow}`,
       'pointer-events: none',
       'z-index: 99999',
@@ -1077,19 +1339,37 @@ export async function computeRegionClip(page, mode, selector) {
     if (m === 'right-dock' || m === 'right-dock-tall') {
       const dock =
         (typeof sel === 'string' && document.querySelector(sel)) ||
+        document.querySelector('[data-testid="app-browser-sidebar"] .app-browser-sidebar__page') ||
         document.querySelector('[data-testid="app-browser-sidebar"]');
       const dr = dock ? dock.getBoundingClientRect() : null;
       if (dr && dr.width >= 200 && dr.height >= 160) {
-        let w = Math.min(Math.round(dr.width), vw - Math.max(0, Math.round(dr.left)));
+        let w = Math.min(640, Math.round(dr.width), vw - Math.max(0, Math.round(dr.left)));
         let h = Math.round((w * 10) / 16);
         if (h > dr.height) {
           h = Math.round(dr.height);
-          w = Math.min(Math.round(dr.width), Math.round((h * 16) / 10));
+          w = Math.min(640, Math.round(dr.width), Math.round((h * 16) / 10));
         }
         const x = Math.max(Math.round(dr.left), vw - w);
         return clamp(x, dr.top, w, h);
       }
       return { x: 0, y: 0, width: vw, height: vh };
+    }
+
+    const computeHorizontalBandClip = (tr, padX, resolveY, fallbackX = vw / 2) => {
+      const minW = tr ? Math.ceil(tr.width + padX) : 640;
+      const clipW = Math.min(vw, Math.max(640, minW));
+      const clipH = Math.min(vh, Math.round((clipW * 10) / 16));
+      let x = tr ? tr.left + tr.width / 2 - clipW / 2 : fallbackX - clipW / 2;
+      if (tr) {
+        if (x > tr.left - 28) x = tr.left - 28;
+        if (x + clipW < tr.right + 28) x = tr.right + 28 - clipW;
+      }
+      return clamp(x, resolveY(clipH), clipW, clipH);
+    };
+
+    if (m === 'titlebar') {
+      const tr = queryUnionBox(sel || ['.titlebar-mod-popover', '[data-testid="titlebar-mod-pills"]']);
+      return computeHorizontalBandClip(tr, 64, () => 0, vw);
     }
 
     if (m === 'bottom-drawer') {
@@ -1120,31 +1400,16 @@ export async function computeRegionClip(page, mode, selector) {
 
     if (m === 'status-bar') {
       const tr = queryUnionBox(sel || '[data-testid="workspace-status-bar"]');
-      const minW = tr ? Math.ceil(tr.width + 72) : 640;
-      const clipW = Math.min(vw, Math.max(640, minW));
-      const clipH = Math.min(vh, Math.round((clipW * 10) / 16));
-      let x = tr ? tr.left + tr.width / 2 - clipW / 2 : vw / 2 - clipW / 2;
-      if (tr) {
-        if (x > tr.left - 28) x = tr.left - 28;
-        if (x + clipW < tr.right + 28) x = tr.right + 28 - clipW;
-      }
-      return clamp(x, vh - clipH, clipW, clipH);
+      return computeHorizontalBandClip(tr, 72, (clipH) => vh - clipH);
     }
 
     if (m === 'composer') {
       const tr = queryUnionBox(sel || '[data-testid="composer-mod-toolbar"]');
       const composerBox = queryUnionBox('.chat-composer, [data-testid="chat-composer"]');
-      const minW = tr ? Math.ceil(tr.width + 64) : 640;
-      const clipW = Math.min(vw, Math.max(640, minW));
-      const clipH = Math.min(vh, Math.round((clipW * 10) / 16));
-      let x = tr ? tr.left + tr.width / 2 - clipW / 2 : vw / 2 - clipW / 2;
-      if (tr) {
-        if (x > tr.left - 28) x = tr.left - 28;
-        if (x + clipW < tr.right + 28) x = tr.right + 28 - clipW;
-      }
       const targetBottom = composerBox ? composerBox.bottom + 24 : vh;
-      const y = Math.min(vh - clipH, Math.round(targetBottom - clipH));
-      return clamp(x, y, clipW, clipH);
+      return computeHorizontalBandClip(tr, 64, (clipH) =>
+        Math.min(vh - clipH, Math.round(targetBottom - clipH))
+      );
     }
 
     return { x: 0, y: 0, width: vw, height: vh };

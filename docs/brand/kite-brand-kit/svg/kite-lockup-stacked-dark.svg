@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 420" width="420" height="420" role="img" aria-labelledby="title">
+  <title id="title">Kite logo (stacked dark)</title>
+  <g id="symbol" transform="translate(116, 26) scale(0.73)">
+    <path fill="#3B82F6" d="M224 32 C146 32 76 62 28 120 C58 118 80 124 98 134 C114 126 132 116 146 110 L224 32 Z"/>
+    <path fill="#1D4ED8" d="M224 32 L146 110 C140 124 130 142 122 158 C132 176 138 198 136 228 C194 180 224 110 224 32 Z"/>
+  </g>
+  <g id="wordmark" transform="translate(88, 224) scale(0.72)" fill="#FAFAFA">
+    <path d="M0 60 H24 V112 L76 60 H108 L58 110 L108 196 H80 L42 130 L24 148 V196 H0 Z"/>
+    <path d="M124 58 H148 V82 H124 Z M124 96 H148 V196 H124 Z"/>
+    <path d="M180 68 H204 V96 H228 V117 H204 V166 A10 10 0 0 0 214 176 H228 V198 H212 A32 32 0 0 1 180 166 V117 H164 V96 H180 Z"/>
+    <path fill-rule="evenodd" d="M290 94 C319 94 339 114 339 146 V154 H265 C266 170 277 178 293 178 C304 178 312 173 317 166 L335 178 C326 191 311 198 291 198 C261 198 241 177 241 146 C241 115 261 94 290 94 Z M265 136 H315 C314 121 304 113 290 113 C277 113 267 121 265 136 Z"/>
+  </g>
+</svg>

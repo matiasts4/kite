@@ -264,6 +264,7 @@ export function resolveEffectiveLayoutStructure(
     : 'hidden';
 
   let shellComposition = normalizeShellComposition(targetManifest?.layout?.shellComposition);
+  let surfaceTree = targetManifest?.layout?.surfaceTree;
 
   const activeOptions = resolveLayoutOptionValues(targetManifest);
 
@@ -308,6 +309,9 @@ export function resolveEffectiveLayoutStructure(
       }
       if (patch.shellComposition) {
         shellComposition = mergeShellComposition(shellComposition, patch.shellComposition);
+      }
+      if (patch.surfaceTree) {
+        surfaceTree = patch.surfaceTree;
       }
     }
   }
@@ -357,6 +361,7 @@ export function resolveEffectiveLayoutStructure(
     resizeOverrides,
     ...(shellComposition ? { shellComposition } : {}),
     ...(targetManifest?.layout?.regions ? { regions: targetManifest.layout.regions } : {}),
+    ...(surfaceTree ? { surfaceTree } : {}),
   };
 }
 

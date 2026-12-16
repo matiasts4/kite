@@ -4,9 +4,11 @@ import {
   KNOWN_DOCK_PANEL_IDS,
   KITE_TEMPLATE_JSON_SCHEMA,
   MAX_TEMPLATE_MANIFEST_BYTES,
+  collectSurfaceTreeTargets,
   sanitizeTemplateManifest,
   validateTemplateManifest,
   type KiteTemplateManifest,
+  type LayoutSurfaceTreeNode,
 } from './templateSchema';
 import { buildGalleryQuickPreviewItems } from '../../components/views/settings/buildGalleryQuickPreviewItems';
 
@@ -387,13 +389,13 @@ describe('templateSchema (S1)', () => {
     expect(catalogItems[0]?.kind).toBe('layout');
   });
 
-  it('exports a deterministic KITE_TEMPLATE_JSON_SCHEMA v2-compatible contract', () => {
+  it('exports a deterministic KITE_TEMPLATE_JSON_SCHEMA v3-compatible contract', () => {
     expect(KITE_TEMPLATE_JSON_SCHEMA.$schema).toMatch(/json-schema\.org/);
     expect(KITE_TEMPLATE_JSON_SCHEMA.type).toBe('object');
     expect(KITE_TEMPLATE_JSON_SCHEMA.additionalProperties).toBe(false);
     expect(KITE_TEMPLATE_JSON_SCHEMA.required).toContain('schemaVersion');
     expect(KITE_TEMPLATE_JSON_SCHEMA.required).toContain('iconProfile');
-    expect(KITE_TEMPLATE_JSON_SCHEMA.properties.schemaVersion.enum).toEqual([1, 2]);
+    expect(KITE_TEMPLATE_JSON_SCHEMA.properties.schemaVersion.enum).toEqual([1, 2, 3]);
   });
 
   it('validates structural layout fields (stagePreset, visibility, statusBar, proportions, recommendedMods, regions)', () => {
@@ -688,8 +690,9 @@ describe('templateSchema (S1)', () => {
     expect(validRes.manifest.themeDefaults?.uiFont).toBe('Inter');
     expect(validRes.manifest.assets?.thumbnail).toBe('thumb.png');
 
-    // Reject schemaVersion 3.
-    expect(validateTemplateManifest({ ...v2Manifest, schemaVersion: 3 }).ok).toBe(false);
+    // Reject schemaVersion 4 (while v3 is supported).
+    expect(validateTemplateManifest({ ...v2Manifest, schemaVersion: 3 }).ok).toBe(true);
+    expect(validateTemplateManifest({ ...v2Manifest, schemaVersion: 4 } as unknown as KiteTemplateManifest).ok).toBe(false);
 
     // Reject > 3 options.
     expect(
@@ -749,5 +752,192 @@ describe('templateSchema (S1)', () => {
         },
       }).ok
     ).toBe(false);
+  });
+
+  it('validates Template Schema v3 surfaceTree and enforces depth, node count, workspace, and target invariants', () => {
+    const validTree: LayoutSurfaceTreeNode = {
+      kind: 'row',
+      id: 'root-row',
+      gapPx: 8,
+      chrome: 'canvas',
+      children: [
+        {
+          kind: 'surface',
+          id: 'files-pane',
+          surface: 'files',
+          title: 'Explorer',
+          size: { px: 320 },
+          minPx: 220,
+          maxPx: 640,
+          resizable: true,
+          props: { showHidden: false, tabLimit: 8 },
+          paneHeader: { visible: true, revealOnHover: true },
+        },
+        {
+          kind: 'column',
+          id: 'main-col',
+          size: { weight: 2 },
+          children: [
+            {
+              kind: 'surface',
+              id: 'primary-stage',
+              surface: 'workspace',
+              size: { weight: 1 },
+            },
+            {
+              kind: 'stack',
+              id: 'aux-stack',
+              activeId: 'diffs-tab',
+              stateKey: 'workbench.aux.tab',
+              size: { px: 240 },
+              children: [
+                { kind: 'surface', id: 'diffs-tab', surface: 'diffs' },
+                { kind: 'surface', id: 'mod-tab', surface: 'mod:git-radar' },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const v3Manifest = makeValidCustomManifest({
+      schemaVersion: 3,
+      layout: {
+        sidebarPosition: 'left',
+        dockPosition: 'right',
+        defaultDockPanels: ['agents'],
+        surfaceTree: validTree,
+      },
+    });
+
+    const validRes = validateTemplateManifest(v3Manifest);
+    expect(validRes.ok).toBe(true);
+    if (!validRes.ok) return;
+    expect(validRes.manifest.schemaVersion).toBe(3);
+    expect(validRes.manifest.layout.surfaceTree).toEqual(validTree);
+    expect(collectSurfaceTreeTargets(validTree)).toEqual([
+      'files',
+      'workspace',
+      'diffs',
+      'mod:git-radar',
+    ]);
+    expect(KITE_TEMPLATE_JSON_SCHEMA.properties.schemaVersion.enum).toEqual([1, 2, 3]);
+
+    const sanitized = sanitizeTemplateManifest(v3Manifest);
+    expect(sanitized.layout.surfaceTree).toEqual(validTree);
+
+    // Reject missing workspace surface.
+    const noWorkspace = structuredClone(v3Manifest);
+    (noWorkspace.layout.surfaceTree as { children: Array<{ children?: Array<{ surface?: string }> }> })
+      .children[1].children![0].surface = 'browser';
+    expect(validateTemplateManifest(noWorkspace).ok).toBe(false);
+
+    // Reject duplicate workspace surface.
+    const dupWorkspace = structuredClone(v3Manifest);
+    (dupWorkspace.layout.surfaceTree as { children: Array<{ surface?: string }> }).children[0].surface =
+      'workspace';
+    expect(validateTemplateManifest(dupWorkspace).ok).toBe(false);
+
+    // Reject duplicate node id.
+    const dupId = structuredClone(v3Manifest);
+    (dupId.layout.surfaceTree as { children: Array<{ children?: Array<{ id?: string }> }> })
+      .children[1].children![0].id = 'files-pane';
+    expect(validateTemplateManifest(dupId).ok).toBe(false);
+
+    // Reject invalid surface target.
+    const badTarget = structuredClone(v3Manifest);
+    (badTarget.layout.surfaceTree as { children: Array<{ surface?: string }> }).children[0].surface =
+      'unknown:foo';
+    expect(validateTemplateManifest(badTarget).ok).toBe(false);
+
+    // Reject Stack activeId mismatch.
+    const badStack = structuredClone(v3Manifest);
+    (
+      badStack.layout.surfaceTree as {
+        children: Array<{ children?: Array<{ activeId?: string }> }>;
+      }
+    ).children[1].children![1].activeId = 'missing';
+    expect(validateTemplateManifest(badStack).ok).toBe(false);
+
+    // Reject depth > 5.
+    const deepManifest = makeValidCustomManifest({
+      schemaVersion: 3,
+      layout: {
+        sidebarPosition: 'left',
+        dockPosition: 'right',
+        defaultDockPanels: ['agents'],
+        surfaceTree: {
+          kind: 'row',
+          id: 'd1',
+          children: [
+            {
+              kind: 'column',
+              id: 'd2',
+              children: [
+                {
+                  kind: 'row',
+                  id: 'd3',
+                  children: [
+                    {
+                      kind: 'column',
+                      id: 'd4',
+                      children: [
+                        {
+                          kind: 'row',
+                          id: 'd5',
+                          children: [{ kind: 'surface', id: 'd6', surface: 'workspace' }],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(validateTemplateManifest(deepManifest).ok).toBe(false);
+
+    // Reject > 24 nodes.
+    const tooManyManifest = makeValidCustomManifest({
+      schemaVersion: 3,
+      layout: {
+        sidebarPosition: 'left',
+        dockPosition: 'right',
+        defaultDockPanels: ['agents'],
+        surfaceTree: {
+          kind: 'row',
+          id: 'root',
+          children: [
+            { kind: 'surface', id: 'ws', surface: 'workspace' },
+            ...Array.from({ length: 24 }, (_, i) => ({
+              kind: 'surface' as const,
+              id: `s-${i}`,
+              surface: 'files',
+            })),
+          ],
+        },
+      },
+    });
+    expect(validateTemplateManifest(tooManyManifest).ok).toBe(false);
+
+    // Reject prototype pollution key in props.
+    const protoProp = structuredClone(v3Manifest);
+    (
+      protoProp.layout.surfaceTree as {
+        children: Array<{ props?: Record<string, unknown> }>;
+      }
+    ).children[0].props = JSON.parse('{"__proto__":"bad"}');
+    expect(validateTemplateManifest(protoProp).ok).toBe(false);
+
+    // Reject unsafe injection in props.
+    const injectionProp = structuredClone(v3Manifest);
+    (
+      injectionProp.layout.surfaceTree as {
+        children: Array<{ props?: Record<string, unknown> }>;
+      }
+    ).children[0].props = { label: '<script>alert(1)</script>' };
+    expect(validateTemplateManifest(injectionProp).ok).toBe(false);
   });
 });

@@ -34,12 +34,15 @@ import {
   type TemplateShellComposition,
   type TemplateSlotsConfig,
 } from './surfaceSlotTypes';
+import type { LayoutSurfaceTreeNode } from './surfaceTreeTypes';
 
 export * from './surfaceSlotTypes';
+export * from './surfaceTreeTypes';
 
 export const TEMPLATE_SCHEMA_VERSION = 1 as const;
 export const TEMPLATE_SCHEMA_VERSION_V2 = 2 as const;
-export const SUPPORTED_TEMPLATE_SCHEMA_VERSIONS = [1, 2] as const;
+export const TEMPLATE_SCHEMA_VERSION_V3 = 3 as const;
+export const SUPPORTED_TEMPLATE_SCHEMA_VERSIONS = [1, 2, 3] as const;
 export type TemplateSchemaVersion = (typeof SUPPORTED_TEMPLATE_SCHEMA_VERSIONS)[number];
 export const MAX_TEMPLATE_MANIFEST_BYTES = 128 * 1024;
 export const MAX_TEMPLATE_OPTIONS = 3 as const;
@@ -202,6 +205,7 @@ export interface TemplateLayoutConfig {
   recommendedMods?: string[];
   shellComposition?: TemplateShellComposition;
   regions?: TemplateLayoutRegionsTree;
+  surfaceTree?: LayoutSurfaceTreeNode;
   defaultDockPanels: string[];
 }
 
@@ -340,7 +344,7 @@ export const KITE_TEMPLATE_JSON_SCHEMA = {
     'layout',
   ],
   properties: {
-    schemaVersion: { type: 'integer', enum: [1, 2] },
+    schemaVersion: { type: 'integer', enum: [1, 2, 3] },
     id: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}$' },
     name: { type: 'string', minLength: 1, maxLength: 64 },
     version: { type: 'string', pattern: '^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$' },
@@ -515,6 +519,7 @@ export const KITE_TEMPLATE_JSON_SCHEMA = {
           uniqueItems: true,
           items: { type: 'string' },
         },
+        surfaceTree: { type: 'object' },
       },
     },
     options: {

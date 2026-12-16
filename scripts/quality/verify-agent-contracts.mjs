@@ -18,9 +18,9 @@ export const DEFAULT_PATHS = {
 };
 
 export const CONTRACT_TRIGGER_PATTERNS = [
-  'src-tauri/src/dispatch/mcp.rs',
+  'src-tauri/src/dispatch/mcp.rs', 'src-tauri/src/dispatch/mcp/**',
   'src-tauri/src/agent_mind/**',
-  'src-tauri/src/routines.rs',
+  'src-tauri/src/routines.rs', 'src-tauri/src/routines/**',
   'src-tauri/src/estop.rs',
 ];
 

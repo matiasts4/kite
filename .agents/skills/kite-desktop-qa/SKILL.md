@@ -32,7 +32,7 @@ Load this skill before running, extending, or debugging desktop UI, IPC streamin
 | Verify subagents, swarms, errors | Run `npm run verify:desktop:e2e -- --spec orchestration`. |
 | Verify compact/standard geometry | Run `npm run verify:desktop:e2e -- --spec ui-layout`. |
 | Prove assertions reject real bugs | Run `--sabotage=overlay` on `desktop-smoke` and `--sabotage=ipc-drop` on `thread-streaming`. |
-| Change touches `src-tauri/` | Rebuild debug binary with `cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin kite-code` so it serves live Vite (`127.0.0.1:1420`) rather than embedded `dist/`. |
+| Change touches `src-tauri/` | Rebuild debug binary with `cargo build --manifest-path src-tauri/Cargo.toml --bin kite-code` (default features are already `[]`; never pass `--no-default-features`) so it serves live Vite (`127.0.0.1:1420`) rather than embedded `dist/`. |
 
 ## Execution Steps
 

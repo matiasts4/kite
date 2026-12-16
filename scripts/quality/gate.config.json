@@ -5,16 +5,43 @@
     "rustMainPath": "src-tauri/src/main.rs",
     "rustSrcDir": "src-tauri/src",
     "tsSrcDir": "src",
-    "invokeCallers": ["invokeCommand", "invokeFlatCommand", "invoke", "tauriInvoke"],
-    "ignorePrefixes": ["plugin:"],
+    "invokeCallers": [
+      "invokeCommand",
+      "invokeFlatCommand",
+      "invoke",
+      "tauriInvoke"
+    ],
+    "ignorePrefixes": [
+      "plugin:"
+    ],
     "ignoreCommands": [],
     "payloadCheckSeverity": "error",
     "legacyBaseline": [
-      { "file": "src/components/views/WorkspacesView.tsx", "command": "list_manual_worktrees", "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView." },
-      { "file": "src/components/views/WorkspacesView.tsx", "command": "create_manual_worktree", "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView." },
-      { "file": "src/components/views/WorkspacesView.tsx", "command": "recover_manual_worktree", "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView." },
-      { "file": "src/components/views/WorkspacesView.tsx", "command": "remove_manual_worktree", "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView." },
-      { "file": "src/lib/headroomMonitor.ts", "command": "fetch_headroom_monitor", "reason": "Pre-existing deprecated headroom monitor command unregistered from main.rs." }
+      {
+        "file": "src/components/views/WorkspacesView.tsx",
+        "command": "list_manual_worktrees",
+        "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView."
+      },
+      {
+        "file": "src/components/views/WorkspacesView.tsx",
+        "command": "create_manual_worktree",
+        "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView."
+      },
+      {
+        "file": "src/components/views/WorkspacesView.tsx",
+        "command": "recover_manual_worktree",
+        "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView."
+      },
+      {
+        "file": "src/components/views/WorkspacesView.tsx",
+        "command": "remove_manual_worktree",
+        "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView."
+      },
+      {
+        "file": "src/lib/headroomMonitor.ts",
+        "command": "fetch_headroom_monitor",
+        "reason": "Pre-existing deprecated headroom monitor command unregistered from main.rs."
+      }
     ]
   },
   "design": {
@@ -39,9 +66,24 @@
         "id": "no-arbitrary-css-radius",
         "enabled": true,
         "severity": "error",
-        "include": ["src/**/*.css"],
+        "include": [
+          "src/**/*.css"
+        ],
         "exclude": [],
-        "forbiddenPx": [2, 3, 5, 7, 9, 10, 11, 13, 15, 16, 18, 20],
+        "forbiddenPx": [
+          2,
+          3,
+          5,
+          7,
+          9,
+          10,
+          11,
+          13,
+          15,
+          16,
+          18,
+          20
+        ],
         "message": "Arbitrary pixel border-radius violates AGENTS.md §1 4-tier radius contract.",
         "fixHint": "Use var(--vl-radius-xs|sm), var(--control-radius), var(--card-radius), var(--dialog-radius), var(--pill-radius), or calc(var(--control-radius) - 1px) for optical nesting."
       },
@@ -49,7 +91,9 @@
         "id": "no-tailwind-arbitrary-radius",
         "enabled": true,
         "severity": "error",
-        "include": ["src/**/*.tsx"],
+        "include": [
+          "src/**/*.tsx"
+        ],
         "exclude": [],
         "message": "Arbitrary Tailwind rounded-[Npx] violates AGENTS.md §1 radius contract.",
         "fixHint": "Use rounded-xs, rounded-sm, rounded-control/rounded-md, rounded-card/rounded-lg, rounded-dialog/rounded-xl, or rounded-full."
@@ -58,10 +102,26 @@
         "id": "no-arbitrary-control-height",
         "enabled": true,
         "severity": "warn",
-        "include": ["src/**/*.css"],
+        "include": [
+          "src/**/*.css"
+        ],
         "exclude": [],
-        "forbiddenPx": [20, 22, 24, 30, 34],
-        "selectorKeywords": ["button", "btn", "input", "field", "select", "trigger", "control"],
+        "forbiddenPx": [
+          20,
+          22,
+          24,
+          30,
+          34
+        ],
+        "selectorKeywords": [
+          "button",
+          "btn",
+          "input",
+          "field",
+          "select",
+          "trigger",
+          "control"
+        ],
         "message": "Ad-hoc control height diverges from AGENTS.md §2 3-tier control height standard (26/28px, 32px, 38px).",
         "fixHint": "Use var(--vl-control-sm) (26px), var(--control-row) (28px), var(--vl-control-md) (32px), or var(--vl-control-lg) (38px)."
       },
@@ -69,8 +129,12 @@
         "id": "no-hardcoded-hex-colors",
         "enabled": true,
         "severity": "warn",
-        "include": ["src/**/*.css"],
-        "exclude": ["src/styles/themes/**"],
+        "include": [
+          "src/**/*.css"
+        ],
+        "exclude": [
+          "src/styles/themes/**"
+        ],
         "message": "Hardcoded hex color bypasses Kite theme and visual-language surface tokens.",
         "fixHint": "Use semantic CSS custom properties (--vl-surface-*, --vl-stroke*, --accent, --text-*, etc.)."
       },
@@ -78,7 +142,9 @@
         "id": "no-raw-html-select",
         "enabled": true,
         "severity": "error",
-        "include": ["src/components/views/**/*.tsx"],
+        "include": [
+          "src/components/views/**/*.tsx"
+        ],
         "exclude": [],
         "message": "Raw HTML <select> breaks visual consistency and modal layering across Kite views.",
         "fixHint": "Use SelectMenu from src/components/ui/SelectMenu.tsx (or annotate with /* kite-design-ok: <reason> expires=YYYY-MM-DD */ if a native picker is strictly required)."
@@ -87,7 +153,9 @@
         "id": "no-silent-ipc-catch",
         "enabled": true,
         "severity": "error",
-        "include": ["src/components/**/*.tsx"],
+        "include": [
+          "src/components/**/*.tsx"
+        ],
         "exclude": [],
         "message": "Empty catch block around an IPC call silently swallows backend failures and causes invisible UI bugs.",
         "fixHint": "Surface an explicit error state/toast or log a structured console.warn with context before falling back."
@@ -96,29 +164,327 @@
         "id": "no-static-inline-style",
         "enabled": true,
         "severity": "warn",
-        "include": ["src/components/**/*.tsx"],
+        "include": [
+          "src/components/**/*.tsx"
+        ],
         "exclude": [],
-        "forbiddenProps": ["borderRadius", "backgroundColor", "background", "color", "fontSize", "padding", "border"],
+        "forbiddenProps": [
+          "borderRadius",
+          "backgroundColor",
+          "background",
+          "color",
+          "fontSize",
+          "padding",
+          "border"
+        ],
         "message": "Static hardcoded visual properties in inline style={{}} bypass Kite CSS tokens.",
         "fixHint": "Move static styles to a stylesheet using design tokens; reserve inline style={{}} for dynamic computed values or CSS variables ('--*')."
       },
       {
-        "id": "max-new-file-lines",
+        "id": "max-file-lines",
         "enabled": true,
-        "severity": "warn",
-        "onlyAddedFiles": true,
-        "include": ["src/**/*.{ts,tsx,css}"],
-        "exclude": [],
-        "warnLines": 600,
+        "severity": "error",
+        "include": [
+          "src/**/*.{ts,tsx,css}",
+          "src-tauri/src/**/*.rs",
+          "src-tauri/crates/*/src/**/*.rs",
+          "scripts/**/*.{mjs,js,ts}"
+        ],
+        "exclude": [
+          "**/*.test.{ts,tsx,mjs}",
+          "**/*.spec.{ts,tsx}",
+          "**/*_tests.rs",
+          "**/tests.rs",
+          "**/tests/**/*.rs",
+          "src/bundle.css",
+          "src/chunks.css"
+        ],
+        "warnLines": 750,
         "errorLines": 1000,
-        "message": "Newly created file exceeds maintainable module size threshold.",
-        "fixHint": "Decompose into cohesive sub-modules, hooks, or domain stylesheets before growing a monolith."
+        "message": "File exceeds maintainable module size threshold (<= 1,000 lines).",
+        "fixHint": "Decompose into cohesive submodules, hooks, or domain stylesheets (<= 1,000 lines); for Rust modules, move #[cfg(test)] suites into sibling tests.rs / *_tests.rs.",
+        "legacyFileLineBaselines": {
+          "scripts/e2e/specs/agents-routines.e2e.mjs": 1510,
+          "scripts/e2e/specs/browser-agent.e2e.mjs": 1098,
+          "scripts/e2e/specs/settings-tasks.e2e.mjs": 2102,
+          "scripts/pixelfx/bake-kite-anime.mjs": 2362,
+          "scripts/pixelfx/bake-kite-bots.mjs": 2065,
+          "scripts/pixelfx/bake-kite-characters.mjs": 2080,
+          "scripts/pixelfx/bake-kite-kittens.mjs": 1940,
+          "scripts/pixelfx/bake-kite-owls.mjs": 2003,
+          "scripts/pixelfx/bake-kite-pokemon.mjs": 2674,
+          "scripts/pixelfx/bake-kite-prowl.mjs": 2043,
+          "scripts/pixelfx/bake-kite-spirits.mjs": 2265,
+          "scripts/pixelfx/lib/character-auras.mjs": 1977,
+          "scripts/quality/verify-agent-contracts.mjs": 2241,
+          "scripts/quality/verify-design.mjs": 1208,
+          "scripts/templates/capture-gallery-helpers.mjs": 1418,
+          "scripts/templates/capture-gallery-previews.mjs": 1080,
+          "src-tauri/crates/kite-acp/src/stream.rs": 1060,
+          "src-tauri/crates/kite-browser-core/src/cdp_dom.rs": 2299,
+          "src-tauri/crates/kite-browser-core/src/policy.rs": 1872,
+          "src-tauri/crates/kite-cli-core/src/ctx_cli.rs": 5115,
+          "src-tauri/crates/kite-cli-core/src/memory_cli.rs": 2434,
+          "src-tauri/crates/kite-cli-core/src/sensitive_guard.rs": 2572,
+          "src-tauri/crates/kite-ctx-qa/src/android_cache.rs": 1368,
+          "src-tauri/crates/kite-ctx/src/benchmark.rs": 2050,
+          "src-tauri/crates/kite-ctx/src/browser_cache.rs": 2082,
+          "src-tauri/crates/kite-ctx/src/cache_ledger.rs": 1334,
+          "src-tauri/crates/kite-ctx/src/doctor.rs": 1122,
+          "src-tauri/crates/kite-ctx/src/economy_config.rs": 1197,
+          "src-tauri/crates/kite-ctx/src/env_facts/families.rs": 1042,
+          "src-tauri/crates/kite-ctx/src/env_facts/fold.rs": 1067,
+          "src-tauri/crates/kite-ctx/src/fold_engine.rs": 1646,
+          "src-tauri/crates/kite-ctx/src/harness/adapters.rs": 1582,
+          "src-tauri/crates/kite-ctx/src/hooks.rs": 3767,
+          "src-tauri/crates/kite-ctx/src/ledger.rs": 1220,
+          "src-tauri/crates/kite-ctx/src/lib.rs": 1733,
+          "src-tauri/crates/kite-ctx/src/loop_guard/turn.rs": 1181,
+          "src-tauri/crates/kite-ctx/src/lossless.rs": 1124,
+          "src-tauri/crates/kite-ctx/src/mcp_proxy.rs": 1176,
+          "src-tauri/crates/kite-ctx/src/memory_mcp.rs": 1986,
+          "src-tauri/crates/kite-ctx/src/output_budget.rs": 1199,
+          "src-tauri/crates/kite-ctx/src/project_memory/delta_sync.rs": 1013,
+          "src-tauri/crates/kite-ctx/src/project_memory/observations.rs": 1746,
+          "src-tauri/crates/kite-ctx/src/read_cache.rs": 2110,
+          "src-tauri/crates/kite-ctx/src/shared_ctx.rs": 1717,
+          "src-tauri/crates/kite-ctx/src/smart_digest.rs": 1883,
+          "src-tauri/crates/kite-ctx/src/snapshot.rs": 1461,
+          "src-tauri/crates/kite-ctx/src/store.rs": 1884,
+          "src-tauri/crates/kite-ctx/src/tool_prune/evidence.rs": 1028,
+          "src-tauri/crates/kite-ctx/src/tool_prune/host_writer.rs": 1153,
+          "src-tauri/crates/kite-ctx/src/tools/batch_search.rs": 2934,
+          "src-tauri/crates/kite-ctx/src/tools/outline_slices.rs": 1755,
+          "src-tauri/crates/kite-ctx/src/tools/run_checks.rs": 3071,
+          "src-tauri/crates/kite-ctx/src/trace/mod.rs": 1002,
+          "src-tauri/crates/kite-ctx/src/web_fetch.rs": 1489,
+          "src-tauri/crates/kite-ctx/src/workspace_cache.rs": 1715,
+          "src-tauri/crates/kite-exec/src/lib.rs": 2370,
+          "src-tauri/crates/kite-show/src/store.rs": 1159,
+          "src-tauri/crates/kite-show/src/validation.rs": 1304,
+          "src-tauri/crates/kite-templates/src/catalog.rs": 1230,
+          "src-tauri/crates/kite-templates/src/character_store.rs": 1105,
+          "src-tauri/crates/kite-templates/src/mod_catalog.rs": 1097,
+          "src-tauri/crates/kite-templates/src/mod_schema.rs": 1519,
+          "src-tauri/crates/kite-templates/src/schema.rs": 1602,
+          "src-tauri/crates/kite-templates/src/store.rs": 1473,
+          "src-tauri/src/account_switcher/auto_switch.rs": 1639,
+          "src-tauri/src/account_switcher/commands.rs": 3156,
+          "src-tauri/src/account_switcher/storage.rs": 1405,
+          "src-tauri/src/acp/accounts.rs": 1174,
+          "src-tauri/src/agent_campaigns/debate.rs": 1744,
+          "src-tauri/src/agent_campaigns/mod.rs": 2473,
+          "src-tauri/src/agent_campaigns/runner.rs": 2783,
+          "src-tauri/src/agent_groups.rs": 1767,
+          "src-tauri/src/agent_items.rs": 3209,
+          "src-tauri/src/agent_maintenance.rs": 1745,
+          "src-tauri/src/agent_mind/home.rs": 1272,
+          "src-tauri/src/agent_mind/intent_backlog.rs": 1243,
+          "src-tauri/src/agent_mind/knowledge.rs": 1023,
+          "src-tauri/src/agent_mind/learning.rs": 2750,
+          "src-tauri/src/agent_mind/memory.rs": 4039,
+          "src-tauri/src/agent_mind/review_loop.rs": 1810,
+          "src-tauri/src/agent_mind/skills.rs": 2796,
+          "src-tauri/src/agent_playbooks.rs": 1547,
+          "src-tauri/src/agent_reconcile.rs": 7635,
+          "src-tauri/src/agent_suggestions.rs": 2716,
+          "src-tauri/src/agent_templates.rs": 4629,
+          "src-tauri/src/agents.rs": 6180,
+          "src-tauri/src/android_qa.rs": 3759,
+          "src-tauri/src/argos_brief.rs": 1476,
+          "src-tauri/src/audio_ducking.rs": 1072,
+          "src-tauri/src/autonomy.rs": 1157,
+          "src-tauri/src/background_tasks/mod.rs": 3509,
+          "src-tauri/src/background_tasks/process.rs": 1055,
+          "src-tauri/src/browser.rs": 6087,
+          "src-tauri/src/chat/acp_engine/dialect.rs": 1027,
+          "src-tauri/src/chat/acp_engine/pool.rs": 1929,
+          "src-tauri/src/chat/acp_engine/transport.rs": 1674,
+          "src-tauri/src/chat/checkpoints.rs": 2447,
+          "src-tauri/src/chat/models/providers.rs": 1213,
+          "src-tauri/src/chat/persistent/antigravity_acp.rs": 6322,
+          "src-tauri/src/chat/persistent/claude_stream.rs": 2006,
+          "src-tauri/src/chat/persistent/codex_app_server.rs": 2676,
+          "src-tauri/src/chat/persistent/grok.rs": 1107,
+          "src-tauri/src/chat/persistent/grok_pool.rs": 2689,
+          "src-tauri/src/chat/persistent/jsonl_rpc.rs": 1115,
+          "src-tauri/src/chat/persistent/opencode.rs": 1189,
+          "src-tauri/src/chat/persistent/opencode_pool.rs": 1132,
+          "src-tauri/src/chat/persistent/pi_rpc.rs": 2557,
+          "src-tauri/src/chat/recipe.rs": 1128,
+          "src-tauri/src/chat/runtime/antigravity_fallback.rs": 5271,
+          "src-tauri/src/chat/runtime/pipeline.rs": 4026,
+          "src-tauri/src/chat/runtime/settle.rs": 2954,
+          "src-tauri/src/chat/runtime/spawn.rs": 3392,
+          "src-tauri/src/chat/runtime/stream_json.rs": 1602,
+          "src-tauri/src/chat/runtime/turn.rs": 3829,
+          "src-tauri/src/chat/search_fts.rs": 1346,
+          "src-tauri/src/chat/session/manager.rs": 1028,
+          "src-tauri/src/chat/subagents/antigravity.rs": 2239,
+          "src-tauri/src/chat/subagents/dedup.rs": 2554,
+          "src-tauri/src/chat/subagents/lifecycle.rs": 1817,
+          "src-tauri/src/chat/subagents/record.rs": 1552,
+          "src-tauri/src/chat/subagents/spawn.rs": 1048,
+          "src-tauri/src/chat/subagents/worktree.rs": 2310,
+          "src-tauri/src/chat/swarm/actions.rs": 1548,
+          "src-tauri/src/chat/swarm/state.rs": 1073,
+          "src-tauri/src/chat/swarm/telemetry.rs": 1274,
+          "src-tauri/src/chat/threads.rs": 3177,
+          "src-tauri/src/chat/title_gen.rs": 4734,
+          "src-tauri/src/chat_commands/subagents_ui.rs": 1439,
+          "src-tauri/src/chat_commands/threads_cmd.rs": 1955,
+          "src-tauri/src/chat_commands/turns_cmd.rs": 1353,
+          "src-tauri/src/context_monitor.rs": 1262,
+          "src-tauri/src/core_daemon/server.rs": 1060,
+          "src-tauri/src/ctx_bridge.rs": 3945,
+          "src-tauri/src/dispatch/cli/agent_tools.rs": 2616,
+          "src-tauri/src/dispatch/cli/install.rs": 2878,
+          "src-tauri/src/dispatch/cli/parse_cmd.rs": 5255,
+          "src-tauri/src/dispatch/cli_wire.rs": 1353,
+          "src-tauri/src/dispatch/hook.rs": 3240,
+          "src-tauri/src/dispatch/mcp_http.rs": 3200,
+          "src-tauri/src/dispatch/mcp_hub.rs": 3115,
+          "src-tauri/src/dispatch/role.rs": 1145,
+          "src-tauri/src/dispatch_wire/protocol.rs": 1064,
+          "src-tauri/src/dispatch_wire/server.rs": 5441,
+          "src-tauri/src/files.rs": 2250,
+          "src-tauri/src/git.rs": 2298,
+          "src-tauri/src/local_autopilot.rs": 1537,
+          "src-tauri/src/main.rs": 1526,
+          "src-tauri/src/mandates.rs": 2125,
+          "src-tauri/src/native_agent/loop_engine.rs": 2623,
+          "src-tauri/src/native_agent/mcp_client.rs": 1817,
+          "src-tauri/src/native_agent/transport.rs": 1091,
+          "src-tauri/src/notifications.rs": 2744,
+          "src-tauri/src/odd_tasks.rs": 1838,
+          "src-tauri/src/operator_runtime.rs": 1475,
+          "src-tauri/src/operator_warm_agy.rs": 1210,
+          "src-tauri/src/persist.rs": 3673,
+          "src-tauri/src/plugin_runtime/catalog.rs": 1768,
+          "src-tauri/src/plugin_runtime/hooks.rs": 2048,
+          "src-tauri/src/plugin_runtime/manifest.rs": 2058,
+          "src-tauri/src/plugin_runtime/mcp_apps.rs": 1891,
+          "src-tauri/src/plugin_runtime/mcp_bridge.rs": 1537,
+          "src-tauri/src/plugin_runtime/mod.rs": 1275,
+          "src-tauri/src/plugin_runtime/proxy.rs": 1987,
+          "src-tauri/src/plugin_runtime/registry.rs": 2714,
+          "src-tauri/src/plugin_runtime/scheduler.rs": 1001,
+          "src-tauri/src/plugin_runtime/sidecar.rs": 2137,
+          "src-tauri/src/plugins.rs": 1021,
+          "src-tauri/src/quota/service.rs": 1043,
+          "src-tauri/src/remote/budgets.rs": 1012,
+          "src-tauri/src/remote/client.rs": 6677,
+          "src-tauri/src/remote/config_sync.rs": 4630,
+          "src-tauri/src/remote/context_mirror.rs": 1741,
+          "src-tauri/src/remote/events.rs": 1753,
+          "src-tauri/src/remote/file_preview.rs": 1011,
+          "src-tauri/src/remote/host_profile.rs": 1128,
+          "src-tauri/src/remote/memory_sync.rs": 1045,
+          "src-tauri/src/remote/rpc.rs": 3978,
+          "src-tauri/src/remote/server.rs": 3125,
+          "src-tauri/src/remote/thread_transfer.rs": 2088,
+          "src-tauri/src/remote/voice.rs": 3083,
+          "src-tauri/src/roadmap.rs": 1045,
+          "src-tauri/src/routines_safety.rs": 1215,
+          "src-tauri/src/subagent_settings.rs": 2124,
+          "src-tauri/src/terminal/commands.rs": 1042,
+          "src-tauri/src/terminal/launcher.rs": 1645,
+          "src-tauri/src/terminal/lifecycle.rs": 1181,
+          "src-tauri/src/terminal/quiesce.rs": 1309,
+          "src-tauri/src/usage_ledger.rs": 1907,
+          "src-tauri/src/voice_audio/capture.rs": 1024,
+          "src-tauri/src/voice_audio/stt_ws.rs": 1425,
+          "src-tauri/src/voice_realtime.rs": 3408,
+          "src-tauri/src/workspaces.rs": 1063,
+          "src/App.tsx": 2696,
+          "src/components/ArgosStrip.tsx": 2841,
+          "src/components/Sidebar.tsx": 1673,
+          "src/components/app/useAppGlobalEvents.ts": 1362,
+          "src/components/argosFloat.css": 1024,
+          "src/components/mods/DeclarativeModRenderer.tsx": 1074,
+          "src/components/mods/apps/ScratchpadMod.tsx": 1017,
+          "src/components/mods/show/ShowPanel.tsx": 1093,
+          "src/components/sidebar/SidebarAgentsBand.tsx": 1055,
+          "src/components/sidebar/ThreadRoster.tsx": 2923,
+          "src/components/sidebar/WorkspaceRoster.tsx": 1023,
+          "src/components/sidebar/sidebar-pro.css": 2141,
+          "src/components/telemetry/telemetry-popover.css": 1359,
+          "src/components/ui/primitives.css": 1203,
+          "src/components/views/AgentsView.tsx": 2199,
+          "src/components/views/BrowserView.tsx": 1072,
+          "src/components/views/FilesView.tsx": 1841,
+          "src/components/views/RoutinesView.tsx": 1248,
+          "src/components/views/SettingsView.tsx": 1394,
+          "src/components/views/agents/AgentAutoPilot.tsx": 1235,
+          "src/components/views/agents/AgentChatShell.tsx": 2177,
+          "src/components/views/agents/AgentControlPanel.tsx": 1384,
+          "src/components/views/agents/AgentCreatePane.tsx": 1014,
+          "src/components/views/agents/AgentItemsPanel.tsx": 1050,
+          "src/components/views/agents/AgentMemoryTab.tsx": 2234,
+          "src/components/views/agents/AgentProactiveBriefing.tsx": 1307,
+          "src/components/views/agents/AgentSettingsTab.tsx": 1173,
+          "src/components/views/agents/AgentSkillsTab.tsx": 1915,
+          "src/components/views/agents/agent-hub.css": 2005,
+          "src/components/views/agents/agent-surface.css": 1880,
+          "src/components/views/agents/agentTemplatesCatalog.ts": 2182,
+          "src/components/views/browser/browserSurfaceSession.ts": 1044,
+          "src/components/views/chat/ChatComposer.tsx": 1958,
+          "src/components/views/chat/ChatItemRow.tsx": 1373,
+          "src/components/views/chat/MarkdownMessage.tsx": 1080,
+          "src/components/views/chat/SingleThreadPane.tsx": 2055,
+          "src/components/views/chat/ThreadGrid.tsx": 1006,
+          "src/components/views/chat/composer/ModelPickerPopover.tsx": 1293,
+          "src/components/views/chat/composer/composer.css": 3254,
+          "src/components/views/chat/hooks/useChatGridPersistence.ts": 1356,
+          "src/components/views/chat/styles/chat-core.css": 1449,
+          "src/components/views/diffs/diffs.css": 1068,
+          "src/components/views/files.css": 2110,
+          "src/components/views/marketplace/useGalleryMarketplaceState.ts": 1102,
+          "src/components/views/modals/usageDashboard.css": 1007,
+          "src/components/views/notifications.css": 1238,
+          "src/components/views/panels/project-roadmap-panel.css": 1355,
+          "src/components/views/routines/RoutineEditorDrawer.tsx": 2424,
+          "src/components/views/settings.css": 2953,
+          "src/components/views/settings/CustomizationsTab.tsx": 1656,
+          "src/components/views/settings/GalleryModPreviewStage.tsx": 1063,
+          "src/components/views/settings/ModGalleryCards.tsx": 1056,
+          "src/components/views/settings/QuotasTab.tsx": 1104,
+          "src/components/views/settings/RemoteTab.tsx": 2260,
+          "src/components/views/settings/SubagentsTab.tsx": 1968,
+          "src/components/views/settings/TemplateMarketplaceSection.tsx": 1009,
+          "src/components/views/settings/quotas-tab.css": 1748,
+          "src/components/views/subagents/SwarmOverviewTab.tsx": 1032,
+          "src/components/views/subagents/inspector.css": 1268,
+          "src/hooks/useRemoteNodeSession.ts": 1434,
+          "src/lib/accounts/accountVaultStore.ts": 1558,
+          "src/lib/changelogData.ts": 2307,
+          "src/lib/i18n/messages/agentConfigSkills.ts": 1042,
+          "src/lib/i18n/messages/modsPrimary.ts": 1067,
+          "src/lib/ipc/chat.ts": 1314,
+          "src/lib/ipc/remote.ts": 1850,
+          "src/lib/operator/appOperatorController.ts": 1012,
+          "src/lib/operator/contract.ts": 1671,
+          "src/lib/operator/executor/actions/peekWorkspace.ts": 2011,
+          "src/lib/operator/index.ts": 1330,
+          "src/lib/operator/planner/directorUiIntent.ts": 1081,
+          "src/lib/operator/runLedger.ts": 1058,
+          "src/lib/operator/ttsNarrator.ts": 2677,
+          "src/lib/operator/voice/realtimeBridge.ts": 1145,
+          "src/lib/operator/voice/voiceSessionStore.ts": 1875,
+          "src/lib/operator/voice/zedVoice.ts": 2019,
+          "src/lib/remote/remoteNodeStore.ts": 1545,
+          "src/lib/templates/templateSchema.ts": 1066,
+          "src/lib/terminalRegistry.ts": 1304
+        }
       },
       {
         "id": "no-unhidden-rust-command",
         "enabled": true,
         "severity": "error",
-        "include": ["src-tauri/**/*.rs", "crates/**/*.rs"],
+        "include": [
+          "src-tauri/**/*.rs",
+          "crates/**/*.rs"
+        ],
         "exclude": [],
         "message": "Raw Rust Command::new(...) without CREATE_NO_WINDOW flashes an external console window on Windows during tests and agent runs.",
         "fixHint": "Use crate::hidden_exec::hidden_command(...) (kite-code), kite_ctx::hidden_command(...) (kite-ctx), crate::git::run_git(...), or apply .creation_flags(0x0800_0000) under #[cfg(windows)]."
@@ -127,8 +493,14 @@
         "id": "no-unhidden-node-spawn",
         "enabled": true,
         "severity": "error",
-        "include": ["scripts/**/*.{mjs,js,ts}", "video/scripts/**/*.{mjs,js,ts}", ".kite/sanitizer/**/*.{mjs,js}"],
-        "exclude": ["scripts/quality/quality.test.mjs"],
+        "include": [
+          "scripts/**/*.{mjs,js,ts}",
+          "video/scripts/**/*.{mjs,js,ts}",
+          ".kite/sanitizer/**/*.{mjs,js}"
+        ],
+        "exclude": [
+          "scripts/quality/quality.test.mjs"
+        ],
         "message": "Node child_process call without windowsHide: true flashes an external console window on Windows.",
         "fixHint": "Pass windowsHide: true in the child_process options object (and env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true' when invoking agy.exe)."
       },
@@ -136,8 +508,13 @@
         "id": "no-noncompositor-infinite-animation",
         "enabled": true,
         "severity": "error",
-        "include": ["src/**/*.css"],
-        "exclude": ["src/bundle.css", "src/chunks.css"],
+        "include": [
+          "src/**/*.css"
+        ],
+        "exclude": [
+          "src/bundle.css",
+          "src/chunks.css"
+        ],
         "forbiddenProps": [
           "background-position",
           "box-shadow",
@@ -154,8 +531,13 @@
         "id": "no-svg-fillbox-infinite-transform",
         "enabled": true,
         "severity": "error",
-        "include": ["src/**/*.css"],
-        "exclude": ["src/bundle.css", "src/chunks.css"],
+        "include": [
+          "src/**/*.css"
+        ],
+        "exclude": [
+          "src/bundle.css",
+          "src/chunks.css"
+        ],
         "message": "SVG child transform animation with transform-box: fill-box cannot be GPU-composited in Chromium/Blink and forces continuous full-document layouts.",
         "fixHint": "Replace with pure HTML <span> compositor elements, animate opacity only on SVG children, or rotate the outer <svg> without transform-box: fill-box."
       }
@@ -169,15 +551,41 @@
     "profiles": {
       "fast": {
         "description": "Tier 1 (micro / non-visual) and Builder inner loop: IPC contracts, diff design lint, sanitizer, quality tests, TypeScript, and affected Vitest + Cargo suites (0 E2E).",
-        "stages": ["ipc", "design", "sanitizer", "quality-tests", "tsc", "vitest", "cargo"]
+        "stages": [
+          "ipc",
+          "design",
+          "sanitizer",
+          "quality-tests",
+          "tsc",
+          "vitest",
+          "cargo"
+        ]
       },
       "standard": {
         "description": "Tier 2 (scoped visual with --tier scoped --spec) and Tier 3 (large feature/structural UI or IPC) gate: fast checks + affected Desktop CDP E2E + handoff report.",
-        "stages": ["ipc", "design", "sanitizer", "quality-tests", "tsc", "vitest", "cargo", "e2e"]
+        "stages": [
+          "ipc",
+          "design",
+          "sanitizer",
+          "quality-tests",
+          "tsc",
+          "vitest",
+          "cargo",
+          "e2e"
+        ]
       },
       "full": {
         "description": "Manual milestone / pre-major audit only: full Vitest suite, full Cargo workspace, full Desktop CDP E2E suite. Do NOT run for routine patch builds or releases.",
-        "stages": ["ipc", "design", "sanitizer", "quality-tests", "tsc", "vitest-all", "cargo-all", "e2e-all"]
+        "stages": [
+          "ipc",
+          "design",
+          "sanitizer",
+          "quality-tests",
+          "tsc",
+          "vitest-all",
+          "cargo-all",
+          "e2e-all"
+        ]
       }
     },
     "areaMapping": [
@@ -192,9 +600,18 @@
           "src-tauri/src/chat/**",
           "src-tauri/src/chat_commands/**"
         ],
-        "vitestPaths": ["src/components/views/chat", "src/components/sidebar/ThreadRoster.test.tsx"],
-        "cargoFilters": ["--bin kite-code chat::"],
-        "e2eSpecs": ["thread-streaming", "thread-search-titles", "ui-layout"],
+        "vitestPaths": [
+          "src/components/views/chat",
+          "src/components/sidebar/ThreadRoster.test.tsx"
+        ],
+        "cargoFilters": [
+          "--bin kite-code chat::"
+        ],
+        "e2eSpecs": [
+          "thread-streaming",
+          "thread-search-titles",
+          "ui-layout"
+        ],
         "visualReview": true
       },
       {
@@ -206,9 +623,18 @@
           "src-tauri/src/dispatch/**",
           "src-tauri/src/dispatch_wire/**"
         ],
-        "vitestPaths": ["src/components/views/subagents", "src/components/RightDock.test.tsx"],
-        "cargoFilters": ["--bin kite-code dispatch::", "--bin kite-code dispatch_wire::"],
-        "e2eSpecs": ["orchestration", "ui-layout"],
+        "vitestPaths": [
+          "src/components/views/subagents",
+          "src/components/RightDock.test.tsx"
+        ],
+        "cargoFilters": [
+          "--bin kite-code dispatch::",
+          "--bin kite-code dispatch_wire::"
+        ],
+        "e2eSpecs": [
+          "orchestration",
+          "ui-layout"
+        ],
         "visualReview": true
       },
       {
@@ -228,7 +654,13 @@
           "src-tauri/src/audio_ducking.rs",
           "src-tauri/src/operator_runtime.rs"
         ],
-        "vitestPaths": ["src/lib/operator", "src/components/views/voice", "src/components/views/settings/argos", "src/components/views/settings/ArgosTab.test.tsx", "src/components/views/chat/ThreadVoiceMode.test.tsx"],
+        "vitestPaths": [
+          "src/lib/operator",
+          "src/components/views/voice",
+          "src/components/views/settings/argos",
+          "src/components/views/settings/ArgosTab.test.tsx",
+          "src/components/views/chat/ThreadVoiceMode.test.tsx"
+        ],
         "cargoFilters": [
           "--bin kite-code voice_audio",
           "--bin kite-code voice_realtime",
@@ -236,7 +668,9 @@
           "--bin kite-code audio_ducking",
           "--bin kite-code operator_runtime"
         ],
-        "e2eSpecs": ["voice-mode"],
+        "e2eSpecs": [
+          "voice-mode"
+        ],
         "visualReview": true
       },
       {
@@ -251,9 +685,14 @@
           "src-tauri/src/agent_mind/**",
           "src-tauri/src/agent_playbooks.rs",
           "src-tauri/src/routines.rs",
+          "src-tauri/src/routines/**",
           "src-tauri/src/local_autopilot.rs"
         ],
-        "vitestPaths": ["src/components/views/agents", "src/components/views/routines", "src/components/sidebar/AgentRoster.test.tsx"],
+        "vitestPaths": [
+          "src/components/views/agents",
+          "src/components/views/routines",
+          "src/components/sidebar/AgentRoster.test.tsx"
+        ],
         "cargoFilters": [
           "--bin kite-code agents",
           "--bin kite-code agent_mind",
@@ -261,7 +700,9 @@
           "--bin kite-code routines",
           "--bin kite-code local_autopilot"
         ],
-        "e2eSpecs": ["agents-routines"],
+        "e2eSpecs": [
+          "agents-routines"
+        ],
         "visualReview": true
       },
       {
@@ -273,9 +714,17 @@
           "src-tauri/src/agent_campaigns/**",
           "scripts/e2e/specs/campaigns.e2e.mjs"
         ],
-        "vitestPaths": ["src/components/views/campaigns", "src/components/views/agents/AgentTemplatesGallery.test.tsx", "src/components/sidebar/SidebarQuickNav.test.tsx"],
-        "cargoFilters": ["--bin kite-code agent_campaigns::"],
-        "e2eSpecs": ["campaigns"],
+        "vitestPaths": [
+          "src/components/views/campaigns",
+          "src/components/views/agents/AgentTemplatesGallery.test.tsx",
+          "src/components/sidebar/SidebarQuickNav.test.tsx"
+        ],
+        "cargoFilters": [
+          "--bin kite-code agent_campaigns::"
+        ],
+        "e2eSpecs": [
+          "campaigns"
+        ],
         "visualReview": true
       },
       {
@@ -287,9 +736,15 @@
           "src/components/Sidebar.tsx",
           "src/visual-language.css"
         ],
-        "vitestPaths": ["src/components/TitleBar.test.tsx", "src/components/Sidebar.test.tsx"],
+        "vitestPaths": [
+          "src/components/TitleBar.test.tsx",
+          "src/components/Sidebar.test.tsx"
+        ],
         "cargoFilters": [],
-        "e2eSpecs": ["desktop-smoke", "ui-layout"],
+        "e2eSpecs": [
+          "desktop-smoke",
+          "ui-layout"
+        ],
         "visualReview": true
       },
       {
@@ -297,9 +752,13 @@
         "patterns": [
           "src/components/ui/**"
         ],
-        "vitestPaths": ["src/components/ui"],
+        "vitestPaths": [
+          "src/components/ui"
+        ],
         "cargoFilters": [],
-        "e2eSpecs": ["ui-kit"],
+        "e2eSpecs": [
+          "ui-kit"
+        ],
         "visualReview": true
       },
       {
@@ -315,9 +774,14 @@
           "src/components/views/settings/ArgosTab*",
           "src/components/views/settings/ZedTab*"
         ],
-        "vitestPaths": ["src/components/views/settings", "src/components/theme"],
+        "vitestPaths": [
+          "src/components/views/settings",
+          "src/components/theme"
+        ],
         "cargoFilters": [],
-        "e2eSpecs": ["settings-tasks"],
+        "e2eSpecs": [
+          "settings-tasks"
+        ],
         "visualReview": true
       },
       {
@@ -334,8 +798,14 @@
           "src/components/quota/ProviderConnectionPanel.test.tsx",
           "src/lib/agentUpdates.test.ts"
         ],
-        "cargoFilters": ["--bin kite-code agent_maintenance::tests", "-p kite-cli-core"],
-        "e2eSpecs": ["topbar-popovers", "settings-tasks"],
+        "cargoFilters": [
+          "--bin kite-code agent_maintenance::tests",
+          "-p kite-cli-core"
+        ],
+        "e2eSpecs": [
+          "topbar-popovers",
+          "settings-tasks"
+        ],
         "visualReview": true
       },
       {
@@ -347,9 +817,17 @@
           "src-tauri/src/tickets/**",
           "src-tauri/crates/kite-tickets/**"
         ],
-        "vitestPaths": ["src/components/views/tickets"],
-        "cargoFilters": ["-p kite-tickets", "--bin kite-code tickets::", "--bin kite-code local_tasks"],
-        "e2eSpecs": ["settings-tasks"],
+        "vitestPaths": [
+          "src/components/views/tickets"
+        ],
+        "cargoFilters": [
+          "-p kite-tickets",
+          "--bin kite-code tickets::",
+          "--bin kite-code local_tasks"
+        ],
+        "e2eSpecs": [
+          "settings-tasks"
+        ],
         "visualReview": true
       },
       {
@@ -363,9 +841,16 @@
           "src/components/views/diffs/**",
           "src/components/code/**"
         ],
-        "vitestPaths": ["src/components/views/files", "src/components/views/diffs"],
-        "cargoFilters": ["--bin kite-code files::"],
-        "e2eSpecs": ["code-diffs"],
+        "vitestPaths": [
+          "src/components/views/files",
+          "src/components/views/diffs"
+        ],
+        "cargoFilters": [
+          "--bin kite-code files::"
+        ],
+        "e2eSpecs": [
+          "code-diffs"
+        ],
         "visualReview": true
       },
       {
@@ -376,9 +861,16 @@
           "src/lib/ipc/remote.ts",
           "src/components/views/settings/RemoteTab*"
         ],
-        "vitestPaths": ["src/lib/remote", "src/components/views/settings/RemoteTab.test.tsx"],
-        "cargoFilters": ["--bin kite-code remote::"],
-        "e2eSpecs": ["settings-tasks"],
+        "vitestPaths": [
+          "src/lib/remote",
+          "src/components/views/settings/RemoteTab.test.tsx"
+        ],
+        "cargoFilters": [
+          "--bin kite-code remote::"
+        ],
+        "e2eSpecs": [
+          "settings-tasks"
+        ],
         "visualReview": true
       },
       {
@@ -390,16 +882,22 @@
           "src/lib/ipc/browser.ts",
           "src-tauri/src/browser.rs",
           "src-tauri/src/browser_cdp.rs",
+          "src-tauri/src/browser_cdp/**",
           "src-tauri/crates/kite-browser-core/**",
           "src-tauri/crates/kite-ctx/src/browser_*.rs"
         ],
-        "vitestPaths": ["src/components/views/BrowserView.test.tsx", "src/components/RightDock.test.tsx"],
+        "vitestPaths": [
+          "src/components/views/BrowserView.test.tsx",
+          "src/components/RightDock.test.tsx"
+        ],
         "cargoFilters": [
           "-p kite-browser-core",
           "--bin kite-code browser::",
           "--bin kite-code browser_cdp::"
         ],
-        "e2eSpecs": ["browser-agent"],
+        "e2eSpecs": [
+          "browser-agent"
+        ],
         "visualReview": true
       },
       {
@@ -420,8 +918,14 @@
           "src/components/mods/RegionModHost.test.tsx",
           "src/components/RightDock.test.tsx"
         ],
-        "cargoFilters": ["-p kite-show", "--bin kite-code show_canvas::"],
-        "e2eSpecs": ["show-canvas", "settings-tasks"],
+        "cargoFilters": [
+          "-p kite-show",
+          "--bin kite-code show_canvas::"
+        ],
+        "e2eSpecs": [
+          "show-canvas",
+          "settings-tasks"
+        ],
         "visualReview": true
       },
       {
@@ -445,8 +949,15 @@
           "src/components/mods/RegionModHost.test.tsx",
           "src/lib/ipc/workspaceMods.test.ts"
         ],
-        "cargoFilters": ["-p kite-templates", "--bin kite-code template_catalog", "--bin kite-code workspace_mods_ipc"],
-        "e2eSpecs": ["settings-tasks", "ui-layout"],
+        "cargoFilters": [
+          "-p kite-templates",
+          "--bin kite-code template_catalog",
+          "--bin kite-code workspace_mods_ipc"
+        ],
+        "e2eSpecs": [
+          "settings-tasks",
+          "ui-layout"
+        ],
         "visualReview": true
       },
       {

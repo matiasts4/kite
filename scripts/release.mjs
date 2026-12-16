@@ -28,6 +28,13 @@ import {
   parseReleaseChannelOptions,
   verifySignatureContent,
 } from './release-channel.mjs';
+import {
+  assertPublicSigningPolicy,
+  resolveWindowsSigningConfig,
+  signWindowsBinary,
+  verifyAuthenticodeSignature,
+} from './release-signing.mjs';
+import { scanFilesWithDefender } from './quality/verify-defender.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -223,6 +230,21 @@ try {
 const channel = channelOpts.channel;
 const feedBase = channelOpts.feedBase;
 
+let signingConfig;
+try {
+  signingConfig = resolveWindowsSigningConfig(process.env, args);
+  const policy = assertPublicSigningPolicy({
+    channel,
+    signingConfig,
+    allowUnsignedPublic: has('allow-unsigned-public'),
+  });
+  if (policy.warning) {
+    console.log(`\x1b[33m⚠ ${policy.warning}\x1b[0m`);
+  }
+} catch (err) {
+  fail(err instanceof Error ? err.message : String(err));
+}
+
 const keyPath = path.join(os.homedir(), '.tauri', 'kite.key');
 if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
   if (!fs.existsSync(keyPath)) fail(`Falta la clave de firma (${keyPath}). Genera una con: npx tauri signer generate`);
@@ -254,7 +276,7 @@ const destLabel = dryRun
     : channel === 'public'
       ? `public (${channelOpts.publicEndpoint})`
       : `feed local ${feedBase}`;
-console.log(`Versión: ${pkg.version} → ${next} | productos: ${selected.join(', ')} | canal: ${channel} | destino: ${destLabel}`);
+console.log(`Versión: ${pkg.version} → ${next} | productos: ${selected.join(', ')} | canal: ${channel} | destino: ${destLabel} | Authenticode: ${signingConfig.label}`);
 
 // Guardar originales antes de cualquier modificación
 saveOriginals();
@@ -429,6 +451,7 @@ for (const key of selected) {
       channel,
       publicEndpoint: channelOpts.publicEndpoint,
       skipFrontend,
+      windowsSignCommand: signingConfig.enabled ? signingConfig.signCommand : null,
     });
     if (overrideConfig) {
       overrideConfigPath = path.join(os.tmpdir(), `kite-tauri-override-${process.pid}-${key}.json`);
@@ -436,6 +459,9 @@ for (const key of selected) {
       extraArgs.push('--config', `"${overrideConfigPath}"`);
       if (channel === 'public') {
         console.log(`🌐 Override temporal de updater (--channel public): ${channelOpts.publicEndpoint}`);
+      }
+      if (signingConfig.enabled) {
+        console.log(`🔏 Firma Authenticode activa (${signingConfig.label})`);
       }
     }
     run(`npx tauri build --bundles nsis --features custom-protocol --ci ${extraArgs.join(' ')}`);
@@ -467,7 +493,43 @@ for (const key of selected) {
   const ext = path.extname(artifact) === '.zip' ? '.nsis.zip' : path.extname(artifact);
   const assetName = `${prod.file}_${next}_x64-setup${ext}`; // sin espacios
   fs.mkdirSync(outDir, { recursive: true });
-  fs.copyFileSync(path.join(bundleDir, artifact), path.join(outDir, assetName));
+  const assetOutPath = path.join(outDir, assetName);
+  fs.copyFileSync(path.join(bundleDir, artifact), assetOutPath);
+  if (signingConfig.enabled && process.platform === 'win32') {
+    const verifyTargets = [
+      path.join(root, 'src-tauri', 'target', 'release', 'kite-code.exe'),
+      ...(assetOutPath.endsWith('.exe') ? [assetOutPath] : []),
+    ].filter((p) => fs.existsSync(p));
+    for (const signedPath of verifyTargets) {
+      let sigCheck;
+      try {
+        sigCheck = verifyAuthenticodeSignature(signedPath);
+      } catch (err) {
+        fail(`Error verificando firma Authenticode de ${path.basename(signedPath)}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!sigCheck.valid) {
+        fail(`Firma Authenticode inválida en ${path.basename(signedPath)}: ${sigCheck.status} (${sigCheck.statusMessage})`);
+      }
+      console.log(`✔ Authenticode válido: ${path.basename(signedPath)} (${sigCheck.subject || 'verified'}${sigCheck.timestamped ? ', timestamped' : ''})`);
+    }
+  }
+  if (!has('skip-av-scan') && process.platform === 'win32') {
+    const avTargets = [
+      path.join(root, 'src-tauri', 'target', 'release', 'kite-code.exe'),
+      ...(assetOutPath.endsWith('.exe') ? [assetOutPath] : []),
+    ].filter((p) => fs.existsSync(p));
+    const avReport = scanFilesWithDefender(avTargets);
+    if (!avReport.ok) {
+      const flagged = avReport.results
+        .filter((r) => !r.clean)
+        .map((r) => `${path.basename(r.file)} (${r.summary})`)
+        .join('; ');
+      fail(`Windows Defender marcó artefacto(s) de release: ${flagged}. Corrige la detección o usa --skip-av-scan bajo tu responsabilidad.`);
+    }
+    if (!avReport.skipped) {
+      console.log(`✔ Windows Defender limpio (${avReport.scanned} binario(s) verificados)`);
+    }
+  }
   let signature;
   try {
     signature = verifySignatureContent(fs.readFileSync(sigSrc, 'utf8'), assetName);
@@ -587,6 +649,11 @@ if (channel === 'public') {
         channel: 'public',
         updaterEndpoint: channelOpts.publicEndpoint,
         assetBaseUrl: channelOpts.publicAssetBase,
+        authenticode: {
+          enabled: signingConfig.enabled,
+          mode: signingConfig.mode,
+          label: signingConfig.label,
+        },
         generatedAt: new Date().toISOString(),
         artifacts: built.map((b) => ({
           product: b.key,
@@ -670,6 +737,24 @@ if (!has('no-kite-cli')) {
     run('cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin kite');
     const cliSrc = path.join(root, 'src-tauri', 'target', 'release', process.platform === 'win32' ? 'kite.exe' : 'kite');
     if (fs.existsSync(cliSrc)) {
+      if (signingConfig.enabled && process.platform === 'win32') {
+        signWindowsBinary(cliSrc, signingConfig);
+        const cliSig = verifyAuthenticodeSignature(cliSrc);
+        if (!cliSig.valid) {
+          throw new Error(`Firma Authenticode inválida en kite.exe (${cliSig.status})`);
+        }
+        console.log(`✔ Authenticode válido en kite.exe (${cliSig.subject || 'verified'})`);
+      }
+      if (!has('skip-av-scan') && process.platform === 'win32') {
+        const cliAv = scanFilesWithDefender([cliSrc]);
+        if (!cliAv.ok) {
+          const summary = cliAv.results.filter((r) => !r.clean).map((r) => r.summary).join(', ');
+          throw new Error(`Windows Defender marcó kite.exe (${summary}); omitiendo sincronización a AppData/LocalAppData`);
+        }
+        if (!cliAv.skipped) {
+          console.log('✔ Windows Defender limpio en kite.exe');
+        }
+      }
       const syncTargets = [];
       if (process.env.LOCALAPPDATA) {
         const localDir = path.join(process.env.LOCALAPPDATA, 'Kite Code');

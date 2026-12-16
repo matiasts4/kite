@@ -63,8 +63,55 @@ Por defecto utiliza `--base-url=https://templates.kitecode.dev/v1` y escribe la 
 2. Definir `KITE_PUBLIC_UPDATER_ENDPOINT=https://github.com/<owner>/<repo>/releases/latest/download/latest.json`
 3. `npm run release -- patch --channel=public --github`
 
-## Clave de firma
+## Clave de firma del updater (Minisign)
 `~/.tauri/kite.key` (sin contraseña). **Respaldarla**: sin ella las apps instaladas no actualizan.
+
+> **Importante:** La clave Minisign solo autentica el manifiesto `latest.json` dentro del updater de Tauri; Windows SmartScreen y Microsoft Defender **no** la reconocen como firma de editor. Para distribución pública en Windows es obligatorio firmar con **Authenticode** (sección siguiente).
+
+## Firma Authenticode en Windows (SmartScreen y Antivirus)
+
+`scripts/release.mjs` y `scripts/release-signing.mjs` inyectan `bundle.windows.signCommand` mediante un `--config` temporal (sin modificar `src-tauri/tauri.conf.json` ni guardar contraseñas en disco), firman `kite-code.exe`, el instalador NSIS y `kite.exe`, y validan las firmas con `Get-AuthenticodeSignature`.
+
+En `--channel public` sobre Windows, el release **aborta por defecto** si no hay un backend Authenticode configurado (para pruebas internas sin firma, pasar explícitamente `--allow-unsigned-public`).
+
+### Backends soportados (en orden de prioridad)
+
+1. **Comando personalizado** (`KITE_WIN_SIGN_COMMAND` o `--sign-command="..."`): debe incluir el marcador `%1` que Tauri reemplaza por cada binario.
+2. **Microsoft Trusted Signing (recomendado para lanzamientos públicos)** — reputación inmediata en SmartScreen con sello de tiempo RFC 3161 (`http://timestamp.acs.microsoft.com`):
+   ```powershell
+   $env:KITE_TRUSTED_SIGNING_ENDPOINT = "https://eus.codesigning.azure.net"
+   $env:KITE_TRUSTED_SIGNING_ACCOUNT  = "<tu-cuenta-trusted-signing>"
+   $env:KITE_TRUSTED_SIGNING_PROFILE  = "<tu-perfil-public-trust>"
+   # Opcional si Azure.CodeSigning.Dlib.dll no está en la ruta estándar de ClientTools/NuGet:
+   # $env:KITE_TRUSTED_SIGNING_DLIB   = "C:\ruta\Azure.CodeSigning.Dlib.dll"
+   npm run release -- patch --channel=public
+   ```
+3. **Almacén de certificados de Windows (EV/OV/HSM)** — SHA-256 + timestamp RFC 3161 (`http://timestamp.digicert.com` por defecto, personalizable con `KITE_WIN_TIMESTAMP_URL`):
+   ```powershell
+   $env:KITE_WIN_CERT_THUMBPRINT = "<SHA1-o-SHA256-hex>"
+   # Opcional si el certificado está en LocalMachine:
+   # $env:KITE_WIN_CERT_MACHINE_STORE = "1"
+   ```
+4. **Certificado PFX / PKCS#12**:
+   ```powershell
+   $env:KITE_WIN_PFX_PATH     = "C:\ruta\segura\kite-signing.pfx"
+   $env:KITE_WIN_PFX_PASSWORD = "<secret>" # leído solo desde env, nunca escrito a archivos temporales
+   ```
+
+## Verificación pre-release con Windows Defender (`verify:defender`)
+
+Antes de sincronizar o publicar binarios en Windows, el pipeline ejecuta `MpCmdRun.exe -Scan -ScanType 3 -DisableRemediation` sobre `kite-code.exe`, `kite.exe` y el instalador NSIS más reciente para detectar falsos positivos ML (`Bearfoos!ml`, `Wacatac!ml`, etc.) antes de que lleguen a los usuarios:
+
+```bash
+npm run verify:defender
+node scripts/quality/verify-defender.mjs --strict --json
+```
+
+En `scripts/release.mjs` este chequeo corre automáticamente (solo se puede omitir con `--skip-av-scan`).
+
+### Si un falso positivo reaparece en una release pública
+1. Confirmar que todos los `.exe` están firmados con Authenticode (`node scripts/release-signing.mjs --verify-file <ruta.exe>`).
+2. Enviar el instalador o binario afectado en [Microsoft Security Intelligence — Submit a file for malware analysis](https://www.microsoft.com/en-us/wdsi/filesubmission) seleccionando **Software developer** e indicando que el archivo es un falso positivo firmado.
 
 ## Primer uso
 Instalar una vez a mano un build que ya incluya el updater; desde ahí es automático.

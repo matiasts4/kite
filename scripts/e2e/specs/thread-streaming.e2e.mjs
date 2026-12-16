@@ -42,7 +42,7 @@ const SCENARIO = {
       promptIncludes: 'E2E slow switch stream',
       steps: [
         { delayMs: 250, textDelta: 'SWITCH_A_MID ' },
-        { delayMs: 2600, textDelta: 'SWITCH_A_COMPLETE' },
+        { delayMs: 4500, textDelta: 'SWITCH_A_COMPLETE' },
       ],
     },
     {
@@ -448,7 +448,7 @@ export async function run(ctx) {
   }
 
   // Finished threads in Settled sort newest-completed first (`resolveThreadCompletedTimestamp`):
-  // Thread A ("E2E slow switch stream", 2600ms tail) finishes after Thread B ("E2E fast switch B", 100ms),
+  // Thread A ("E2E slow switch stream", 4500ms tail) finishes after Thread B ("E2E fast switch B", 100ms),
   // so Thread A must sit above Thread B in the expanded Settled shelf.
   const settledTitles = await page
     .locator('.chat-rail__band--settled .chat-thread-row .chat-thread-row__title')

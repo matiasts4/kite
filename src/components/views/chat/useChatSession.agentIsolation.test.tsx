@@ -414,4 +414,103 @@ describe('useChatSession agent vs thread isolation', () => {
       .map((i) => i.text);
     expect(userTexts).toEqual(['Earlier message', 'Edited message v2']);
   });
+
+  it('keeps optimistic agent draft prompt visible across materialization while start_agent_chat_turn is pending', async () => {
+    let resolveTurn!: (val: unknown) => void;
+    const pendingTurn = new Promise((resolve) => {
+      resolveTurn = resolve;
+    });
+    let loadAgentCalls = 0;
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const a = args as Record<string, any> | undefined;
+      if (cmd === 'list_agent_chat_summaries') return { summaries: [] };
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'create_agent_chat') {
+        return {
+          id: 'agent-real-draft-1',
+          title: 'New Chat',
+          provider: 'antigravity',
+          mode: 'acceptEdits',
+          profileId: 'ship-guard',
+          status: 'idle',
+          items: [],
+        };
+      }
+      if (cmd === 'load_agent_chat_thread') {
+        loadAgentCalls += 1;
+        return {
+          id: a?.threadId || 'agent-real-draft-1',
+          title: 'New Chat',
+          provider: 'antigravity',
+          mode: 'acceptEdits',
+          profileId: 'ship-guard',
+          status: 'idle',
+          items: [],
+        };
+      }
+      if (cmd === 'start_agent_chat_turn') return pendingTurn;
+      if (cmd === 'poll_chat_turn') return { cursor: 0, finished: true, items: [], status: 'idle' };
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'reorder_agent_chat_tabs') return null;
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        agentId: 'ship-guard',
+        agentEngine: 'antigravity',
+        threadId: null,
+        agents: [SHIP_GUARD],
+      })
+    );
+
+    let draftId = '';
+    await act(async () => {
+      draftId = (await result.current.handleCreateNewThread()) || '';
+    });
+    expect(draftId.startsWith('draft-')).toBe(true);
+
+    let sendPromise!: Promise<boolean>;
+    await act(async () => {
+      sendPromise = result.current.handleSendPrompt(draftId, 'Never disappear in agent draft');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(result.current.focusedThreadId).toBe('agent-real-draft-1');
+    });
+
+    // While start_agent_chat_turn is pending, stale reconciler must NOT overwrite the optimistic prompt.
+    expect(loadAgentCalls).toBe(0);
+    expect(result.current.threadsMap['agent-real-draft-1']?.status).toBe('running');
+    expect(
+      result.current.threadsMap['agent-real-draft-1']?.items.some(
+        (i) => i.kind === 'user' && i.text === 'Never disappear in agent draft',
+      ),
+    ).toBe(true);
+
+    await act(async () => {
+      resolveTurn({
+        schemaVersion: 1,
+        runId: 'agent-run-draft-1',
+        thread: {
+          id: 'agent-real-draft-1',
+          title: 'Never disappear in agent draft',
+          provider: 'antigravity',
+          mode: 'acceptEdits',
+          profileId: 'ship-guard',
+          status: 'running',
+          items: [
+            { id: 'u-agent-1', kind: 'user', text: 'Never disappear in agent draft' },
+            { id: 'a-agent-1', kind: 'assistant', text: '', streaming: true },
+          ],
+        },
+      });
+      await sendPromise;
+    });
+  });
 });

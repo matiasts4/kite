@@ -3065,4 +3065,457 @@ describe('useChatSession split view', () => {
     expect(rollbackResult.current.attachmentsMap[draftKey]).toEqual([att]);
     window.removeEventListener('kite:thread-materialized', onMaterialized);
   });
+
+  it('keeps optimistic draft user prompt visible while start_chat_turn is pending even if liveRuns already checked and load_chat_thread returns empty idle thread', async () => {
+    let resolveStartTurn!: (res: unknown) => void;
+    const startTurnPromise = new Promise((resolve) => {
+      resolveStartTurn = resolve;
+    });
+    let loadThreadCalls = 0;
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, unknown>;
+      if (cmd === 'list_chat_summaries') return { summaries: [] };
+      if (cmd === 'load_thread_grid') return { grid: null };
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'create_general_chat') {
+        return {
+          id: 't-draft-race-1',
+          title: 'New Chat',
+          provider: 'antigravity',
+          mode: 'fullAccess',
+          status: 'idle',
+          workspaceId: 'ws-1',
+          items: [],
+        };
+      }
+      if (cmd === 'load_chat_thread' && params.threadId === 't-draft-race-1') {
+        loadThreadCalls += 1;
+        return {
+          id: 't-draft-race-1',
+          title: 'New Chat',
+          provider: 'antigravity',
+          mode: 'fullAccess',
+          status: 'idle',
+          workspaceId: 'ws-1',
+          items: [],
+        };
+      }
+      if (cmd === 'start_chat_turn') {
+        return startTurnPromise;
+      }
+      if (cmd === 'read_chat_turn_updates') {
+        return { schemaVersion: 1, runId: 'run-draft-race-1', nextSequence: 1, events: [], finished: false };
+      }
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.isLoadingInitial).toBe(false);
+    });
+    // Ensure initial checkLiveRuns completed so hasCheckedLiveRuns is true (matches live desktop app).
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let draftId = '';
+    await act(async () => {
+      draftId = (await result.current.handleCreateNewThread('ws-1')) || '';
+    });
+    act(() => {
+      result.current.setPromptMap((prev) => ({ ...prev, [draftId]: 'Keep my draft prompt visible' }));
+    });
+
+    let sendPromise!: Promise<boolean>;
+    await act(async () => {
+      sendPromise = result.current.handleSendPrompt(draftId);
+      // Let create_general_chat + gridThreadIds update + effects flush while start_chat_turn stays pending.
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.focusedThreadId).toBe('t-draft-race-1');
+    expect(loadThreadCalls).toBe(0);
+    expect(result.current.isRunning['t-draft-race-1']).toBe(true);
+    expect(result.current.threadsMap['t-draft-race-1']?.status).toBe('running');
+    expect(result.current.threadsMap['t-draft-race-1']?.items).toHaveLength(1);
+    expect(result.current.threadsMap['t-draft-race-1']?.items?.[0]).toMatchObject({
+      kind: 'user',
+      text: 'Keep my draft prompt visible',
+    });
+    const optimisticId = result.current.threadsMap['t-draft-race-1']!.items![0]!.id;
+
+    await act(async () => {
+      resolveStartTurn({
+        schemaVersion: 1,
+        runId: 'run-draft-race-1',
+        thread: {
+          id: 't-draft-race-1',
+          title: 'Keep my draft prompt visible',
+          provider: 'antigravity',
+          mode: 'fullAccess',
+          status: 'running',
+          workspaceId: 'ws-1',
+          items: [
+            { id: optimisticId, kind: 'user', text: 'Keep my draft prompt visible' },
+            { id: 'a-draft-race-1', kind: 'assistant', text: '', streaming: true },
+          ],
+        },
+      });
+      await sendPromise;
+    });
+
+    expect(result.current.threadsMap['t-draft-race-1']?.items?.[0]?.id).toBe(optimisticId);
+  });
+
+  it('keeps optimistic agent home prompt visible while start_agent_chat_turn is pending even if load_agent_chat_thread returns empty idle thread', async () => {
+    let resolveStartTurn!: (res: unknown) => void;
+    const startTurnPromise = new Promise((resolve) => {
+      resolveStartTurn = resolve;
+    });
+    let loadAgentThreadCalls = 0;
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, unknown>;
+      if (cmd === 'list_agent_chat_summaries') return { summaries: [] };
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'create_agent_chat') {
+        return {
+          id: 'agent-race-real-1',
+          title: 'New Agent Chat',
+          provider: 'antigravity',
+          mode: 'acceptEdits',
+          profileId: 'agent-race',
+          status: 'idle',
+          workspaceId: 'ws-kite',
+          items: [],
+        };
+      }
+      if (cmd === 'load_agent_chat_thread' && params.threadId === 'agent-race-real-1') {
+        loadAgentThreadCalls += 1;
+        return {
+          id: 'agent-race-real-1',
+          title: 'New Agent Chat',
+          provider: 'antigravity',
+          mode: 'acceptEdits',
+          profileId: 'agent-race',
+          status: 'idle',
+          workspaceId: 'ws-kite',
+          items: [],
+        };
+      }
+      if (cmd === 'start_agent_chat_turn') {
+        return startTurnPromise;
+      }
+      if (cmd === 'read_agent_chat_turn_updates') {
+        return { schemaVersion: 1, runId: 'run-agent-race-1', nextSequence: 1, events: [], finished: false };
+      }
+      return null;
+    });
+
+    const agents = [
+      { id: 'agent-race', name: 'Race Agent', engine: 'antigravity', defaultMode: 'acceptEdits', workspaceId: 'ws-kite' },
+    ];
+    const { result } = renderHook(() =>
+      useChatSession({
+        agentId: 'agent-race',
+        agentEngine: 'antigravity',
+        agents,
+        workspaceId: 'ws-kite',
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.isLoadingInitial).toBe(false);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let startPromise!: Promise<void>;
+    await act(async () => {
+      startPromise = result.current.handleStartThreadFromHome('Keep my agent prompt visible');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.focusedThreadId).toBe('agent-race-real-1');
+    expect(loadAgentThreadCalls).toBe(0);
+    expect(result.current.isRunning['agent-race-real-1']).toBe(true);
+    expect(result.current.threadsMap['agent-race-real-1']?.status).toBe('running');
+    expect(result.current.threadsMap['agent-race-real-1']?.items).toHaveLength(1);
+    expect(result.current.threadsMap['agent-race-real-1']?.items?.[0]).toMatchObject({
+      kind: 'user',
+      text: 'Keep my agent prompt visible',
+    });
+    const optimisticId = result.current.threadsMap['agent-race-real-1']!.items![0]!.id;
+
+    await act(async () => {
+      resolveStartTurn({
+        schemaVersion: 1,
+        runId: 'run-agent-race-1',
+        thread: {
+          id: 'agent-race-real-1',
+          title: 'Keep my agent prompt visible',
+          provider: 'antigravity',
+          mode: 'acceptEdits',
+          profileId: 'agent-race',
+          status: 'running',
+          workspaceId: 'ws-kite',
+          items: [
+            { id: optimisticId, kind: 'user', text: 'Keep my agent prompt visible' },
+            { id: 'a-agent-race-1', kind: 'assistant', text: '', streaming: true },
+          ],
+        },
+      });
+      await startPromise;
+    });
+
+    expect(result.current.threadsMap['agent-race-real-1']?.items?.[0]?.id).toBe(optimisticId);
+  });
+
+  it('keeps optimistic follow-up prompt in an active thread when stale reconcileThread or liveRuns tick resolves during in-flight start_chat_turn', async () => {
+    const preSendThread = {
+      id: 't-active-race-1',
+      title: 'Existing Thread',
+      provider: 'antigravity',
+      mode: 'fullAccess',
+      status: 'idle',
+      workspaceId: 'ws-1',
+      items: [
+        { id: 'u-prev-1', kind: 'user', text: 'Turn 1' },
+        { id: 'a-prev-1', kind: 'assistant', text: 'Reply 1' },
+      ],
+    };
+
+    let resolveStaleLoad!: (thread: unknown) => void;
+    let deferNextLoad = false;
+    let resolveStartTurn!: (res: unknown) => void;
+    const startTurnPromise = new Promise((resolve) => {
+      resolveStartTurn = resolve;
+    });
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, unknown>;
+      if (cmd === 'list_chat_summaries') return { summaries: [preSendThread] };
+      if (cmd === 'load_thread_grid') {
+        return {
+          grid: {
+            schemaVersion: 2,
+            threadIds: ['t-active-race-1'],
+            focusedThreadId: 't-active-race-1',
+          },
+        };
+      }
+      if (cmd === 'load_chat_thread' && params.threadId === 't-active-race-1') {
+        if (deferNextLoad) {
+          deferNextLoad = false;
+          return new Promise((resolve) => {
+            resolveStaleLoad = resolve;
+          });
+        }
+        return preSendThread;
+      }
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'start_chat_turn') {
+        return startTurnPromise;
+      }
+      if (cmd === 'read_chat_turn_updates') {
+        return { schemaVersion: 1, runId: 'run-active-race-2', nextSequence: 1, events: [], finished: false };
+      }
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        threadId: 't-active-race-1',
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.threadsMap['t-active-race-1']?.items).toHaveLength(2);
+    });
+
+    // Start a pre-send reconcileThread (e.g. from previous turn settlement) that will resolve late.
+    deferNextLoad = true;
+    let staleReconcilePromise!: Promise<void>;
+    act(() => {
+      staleReconcilePromise = result.current.reconcileThread('t-active-race-1');
+    });
+
+    // User immediately sends follow-up turn while start_chat_turn is slow/pending.
+    act(() => {
+      result.current.setPromptMap((prev) => ({ ...prev, 't-active-race-1': 'Second turn must never vanish' }));
+    });
+    let sendPromise!: Promise<boolean>;
+    act(() => {
+      sendPromise = result.current.handleSendPrompt('t-active-race-1');
+    });
+
+    expect(result.current.threadsMap['t-active-race-1']?.items).toHaveLength(3);
+    const followUpId = result.current.threadsMap['t-active-race-1']!.items![2]!.id;
+
+    // Late stale reconcile resolves with old 2-item idle snapshot, and a fresh reconcileThread fires mid-send.
+    await act(async () => {
+      resolveStaleLoad(preSendThread);
+      await staleReconcilePromise;
+      await result.current.reconcileThread('t-active-race-1');
+    });
+
+    expect(result.current.isRunning['t-active-race-1']).toBe(true);
+    expect(result.current.threadsMap['t-active-race-1']?.status).toBe('running');
+    expect(result.current.threadsMap['t-active-race-1']?.items).toHaveLength(3);
+    expect(result.current.threadsMap['t-active-race-1']?.items?.[2]).toMatchObject({
+      id: followUpId,
+      kind: 'user',
+      text: 'Second turn must never vanish',
+    });
+
+    await act(async () => {
+      resolveStartTurn({
+        schemaVersion: 1,
+        runId: 'run-active-race-2',
+        thread: {
+          ...preSendThread,
+          status: 'running',
+          items: [
+            ...preSendThread.items,
+            { id: followUpId, kind: 'user', text: 'Second turn must never vanish' },
+            { id: 'a-active-race-2', kind: 'assistant', text: '', streaming: true },
+          ],
+        },
+      });
+      await sendPromise;
+    });
+
+    expect(result.current.threadsMap['t-active-race-1']?.items?.[2]?.id).toBe(followUpId);
+  });
+
+  it('keeps optimistic follow-up prompt when late switchToThread load resolves during in-flight start_chat_turn', async () => {
+    const cachedThread = {
+      id: 't-switch-race-1',
+      title: 'Cached Thread',
+      provider: 'antigravity',
+      mode: 'fullAccess',
+      status: 'idle',
+      workspaceId: 'ws-1',
+      items: [
+        { id: 'u-sw-1', kind: 'user', text: 'First question' },
+        { id: 'a-sw-1', kind: 'assistant', text: 'First answer' },
+      ],
+    };
+    localStorage.setItem('kite.chat.thread.t-switch-race-1', JSON.stringify(cachedThread));
+
+    let resolveSwitchLoad!: (thread: unknown) => void;
+    let resolveStartTurn!: (res: unknown) => void;
+    const startTurnPromise = new Promise((resolve) => {
+      resolveStartTurn = resolve;
+    });
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, unknown>;
+      if (cmd === 'list_chat_summaries') return { summaries: [cachedThread] };
+      if (cmd === 'load_thread_grid') return { grid: null };
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'load_chat_thread' && params.threadId === 't-switch-race-1') {
+        return new Promise((resolve) => {
+          resolveSwitchLoad = resolve;
+        });
+      }
+      if (cmd === 'start_chat_turn') {
+        return startTurnPromise;
+      }
+      if (cmd === 'read_chat_turn_updates') {
+        return { schemaVersion: 1, runId: 'run-sw-2', nextSequence: 1, events: [], finished: false };
+      }
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.isLoadingInitial).toBe(false);
+    });
+
+    // Switch to cached thread (renders immediately while load_chat_thread is still pending).
+    let switchPromise!: Promise<void>;
+    act(() => {
+      switchPromise = result.current.handleLoadThread('t-switch-race-1');
+    });
+    expect(result.current.threadsMap['t-switch-race-1']?.items).toHaveLength(2);
+
+    // User immediately sends follow-up while load_chat_thread AND start_chat_turn are in flight.
+    act(() => {
+      result.current.setPromptMap((prev) => ({ ...prev, 't-switch-race-1': 'Immediate follow-up' }));
+    });
+    let sendPromise!: Promise<boolean>;
+    act(() => {
+      sendPromise = result.current.handleSendPrompt('t-switch-race-1');
+    });
+    expect(result.current.threadsMap['t-switch-race-1']?.items).toHaveLength(3);
+    const followUpId = result.current.threadsMap['t-switch-race-1']!.items![2]!.id;
+
+    // Stale switch load resolves with old 2-item idle snapshot — must NOT erase followUpId!
+    await act(async () => {
+      resolveSwitchLoad(cachedThread);
+      await switchPromise;
+    });
+
+    expect(result.current.isRunning['t-switch-race-1']).toBe(true);
+    expect(result.current.threadsMap['t-switch-race-1']?.items).toHaveLength(3);
+    expect(result.current.threadsMap['t-switch-race-1']?.items?.[2]?.id).toBe(followUpId);
+
+    await act(async () => {
+      resolveStartTurn({
+        schemaVersion: 1,
+        runId: 'run-sw-2',
+        thread: {
+          ...cachedThread,
+          status: 'running',
+          items: [
+            ...cachedThread.items,
+            { id: followUpId, kind: 'user', text: 'Immediate follow-up' },
+            { id: 'a-sw-2', kind: 'assistant', text: '', streaming: true },
+          ],
+        },
+      });
+      await sendPromise;
+    });
+
+    expect(result.current.threadsMap['t-switch-race-1']?.items?.[2]?.id).toBe(followUpId);
+  });
 });

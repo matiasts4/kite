@@ -603,4 +603,134 @@ describe('useChatTurnActions', () => {
     );
     agentView.unmount();
   });
+
+  it('tracks inFlightSendsRef synchronously, attaches poller before notifyThreadsChanged, and never regresses newer streamed items', async () => {
+    let resolveStart!: (val: unknown) => void;
+    const startPromise = new Promise((resolve) => {
+      resolveStart = resolve;
+    });
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd) => {
+      if (cmd === 'start_chat_turn') return startPromise;
+      if (cmd === 'poll_chat_turn') return { cursor: 0, finished: true, items: [], status: 'idle' };
+      return null;
+    });
+
+    const baseThread: ExtendedChatThread = {
+      id: 't-order',
+      provider: 'claude',
+      mode: 'fullAccess',
+      status: 'idle',
+      items: [],
+    } as unknown as ExtendedChatThread;
+
+    let threadsMap: Record<string, ExtendedChatThread> = { 't-order': baseThread };
+    const threadsMapRef = { current: threadsMap };
+    const setThreadsMap = vi.fn((updater) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+      threadsMapRef.current = threadsMap;
+    });
+    const activePollRunsRef = { current: new Set<string>() };
+    const activePollThreadsRef = { current: new Map<string, string>() };
+    const inFlightSendsRef = { current: new Map<string, { sendSeq: number; userItemId: string }>() };
+    const sendSeqRef = { current: {} as Record<string, number> };
+    const events: string[] = [];
+    const notifyThreadsChanged = vi.fn(() => {
+      events.push(
+        `notify:poller=${activePollThreadsRef.current.get('t-order') ?? 'none'}:inFlight=${inFlightSendsRef.current.has('t-order')}`,
+      );
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useChatTurnActions({
+        agentId: null,
+        threadsMap,
+        threadsMapRef,
+        setThreadsMap,
+        promptMap: { 't-order': 'Preserve my prompt' },
+        setPromptMap: vi.fn(),
+        attachmentsMap: {},
+        writeAttachments: vi.fn(),
+        threadWithResolvedBinding: (t) => t,
+        notifyThreadsChanged,
+        isMountedRef: { current: true },
+        activePollRunsRef,
+        activePollThreadsRef,
+        inFlightSendsRef,
+        sendSeqRef,
+      })
+    );
+
+    let sendPromise!: Promise<boolean>;
+    act(() => {
+      sendPromise = result.current.handleSendPrompt('t-order');
+    });
+
+    // In-flight ownership & optimistic thread snapshot must be set synchronously on frame 0.
+    expect(inFlightSendsRef.current.has('t-order')).toBe(true);
+    expect(sendSeqRef.current['t-order']).toBe(1);
+    expect(threadsMapRef.current['t-order']?.status).toBe('running');
+    const userItemId = inFlightSendsRef.current.get('t-order')!.userItemId;
+
+    // Simulate a live poller already streaming richer assistant delta before start_chat_turn returns.
+    activePollThreadsRef.current.set('t-order', 'run-order-1');
+    threadsMap = {
+      't-order': {
+        ...threadsMap['t-order'],
+        status: 'running',
+        items: [
+          {
+            id: userItemId,
+            kind: 'user',
+            title: null,
+            text: 'Preserve my prompt',
+            detail: null,
+            status: 'completed',
+            streaming: false,
+            exitCode: null,
+            createdAtUnixMs: 1,
+            attachments: [],
+          },
+          {
+            id: 'a-live-1',
+            kind: 'assistant',
+            title: null,
+            text: 'Already streamed rich delta',
+            detail: null,
+            status: 'running',
+            streaming: true,
+            exitCode: null,
+            createdAtUnixMs: 2,
+            attachments: [],
+          },
+        ],
+      },
+    };
+    threadsMapRef.current = threadsMap;
+
+    await act(async () => {
+      resolveStart({
+        schemaVersion: 1,
+        runId: 'run-order-1',
+        thread: {
+          ...baseThread,
+          status: 'running',
+          items: [
+            { id: userItemId, kind: 'user', text: 'Preserve my prompt' },
+            { id: 'a-live-1', kind: 'assistant', text: '', streaming: true },
+          ],
+        },
+      });
+      await sendPromise;
+    });
+
+    // Poller must already be attached before notifyThreadsChanged fires, and in-flight cleared.
+    expect(events).toEqual(['notify:poller=run-order-1:inFlight=false']);
+    expect(inFlightSendsRef.current.has('t-order')).toBe(false);
+    // Richer streamed assistant text must NOT be clobbered by stale empty assistant item from start_chat_turn.
+    expect(threadsMap['t-order'].items.find((i) => i.id === 'a-live-1')?.text).toBe(
+      'Already streamed rich delta',
+    );
+    unmount();
+  });
 });

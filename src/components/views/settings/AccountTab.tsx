@@ -213,22 +213,22 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         {acc.displayName}
                       </span>
                       {acc.planName && (
-                        <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '4px', background: 'var(--bg-muted, rgba(255,255,255,0.08))', color: 'var(--text-secondary)' }}>
+                        <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '4px', background: 'var(--chip-fill)', color: 'var(--text-secondary)' }}>
                           {acc.planName}
                         </span>
                       )}
                       {isAuth ? (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', border: '1px solid rgba(34, 197, 94, 0.3)' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'var(--running-tint)', color: 'var(--running-text, var(--status-running))', border: '1px solid var(--block-stroke)' }}>
                           <CheckIcon size={11} strokeWidth={2.5} />
                           <span>{t('accountActiveSession')}</span>
                         </span>
                       ) : isInstalled ? (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'rgba(234, 179, 8, 0.15)', color: '#facc15', border: '1px solid rgba(234, 179, 8, 0.3)' }}>
-                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#facc15', display: 'inline-block' }} />
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'var(--warning-tint)', color: 'var(--warning-text, var(--warning))', border: '1px solid var(--block-stroke)' }}>
+                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--warning-text, var(--warning))', display: 'inline-block' }} />
                           <span>{t('accountCliInstalled')}</span>
                         </span>
                       ) : (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'rgba(148, 163, 184, 0.1)', color: 'var(--text-secondary)', border: '1px solid rgba(148, 163, 184, 0.2)' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'var(--chip-fill)', color: 'var(--text-secondary)', border: '1px solid var(--block-stroke)' }}>
                           <XIcon size={11} strokeWidth={2.5} />
                           <span>{t('accountNotInstalled')}</span>
                         </span>

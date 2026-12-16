@@ -444,9 +444,9 @@
 }
 
 .ui-sheet {
-  width: min(var(--sheet-width, 640px), calc(100vw - 32px));
-  max-width: none;
-  max-height: calc(100vh - 32px);
+  width: min(var(--sheet-width, var(--modal-width-standard, 760px)), var(--modal-max-width, calc(100vw - 48px)));
+  max-width: var(--modal-max-width, min(1140px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
   border: 1px solid var(--glass-border, var(--panel-stroke));
   border-radius: var(--dialog-radius, var(--radius-panel, 14px));
   background: var(--glass-modal-bg, var(--glass-overlay-bg, var(--pane)));
@@ -507,7 +507,7 @@
   border-radius: var(--control-radius, 8px);
   background: var(--accent, #1f6feb);
   border: 0;
-  color: #ffffff;
+  color: var(--accent-on-fill, #ffffff);
   font-size: var(--text-row, 12px);
   font-weight: 500;
   display: inline-flex;

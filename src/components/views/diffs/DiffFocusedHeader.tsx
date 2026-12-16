@@ -273,10 +273,10 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
             alignItems: 'center',
             justifyContent: 'space-between',
             padding: '8px 12px',
-            background: 'rgba(244, 63, 94, 0.12)',
-            borderBottom: '1px solid rgba(244, 63, 94, 0.25)',
+            background: 'var(--danger-fill, rgba(244, 63, 94, 0.12))',
+            borderBottom: '1px solid color-mix(in srgb, var(--status-failed) 28%, transparent)',
             fontSize: '11.5px',
-            color: '#fecdd3',
+            color: 'var(--danger-ink, var(--status-failed))',
           }}
         >
           <span>
@@ -294,7 +294,7 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
             <button
               type="button"
               className="diffs-text-btn"
-              style={{ color: '#f43f5e', fontWeight: 600 }}
+              style={{ color: 'var(--status-failed)', fontWeight: 600 }}
               onClick={() => {
                 setShowDiscardConfirm(false);
                 void onDiscardChanges(activeSelectedFile);

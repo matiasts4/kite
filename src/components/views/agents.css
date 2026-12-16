@@ -7,9 +7,7 @@
 @import './agents-skills.css';
 @import './agents-settings.css';
 
-:root,
-[data-theme="dark"],
-[data-palette="kite-dark"] {
+.agent-pane {
   --column-agent: 680px;
   --space-1: 4px;
   --space-2: 8px;
@@ -58,8 +56,11 @@
   --shadow-press: inset 0 2px 4px rgba(0, 0, 0, 0.3);
   --disabled-opacity: 0.45;
   --memory-used: 0%;
+}
 
-  /* Dark Theme Colors */
+:where([data-theme="dark"]) .agent-pane,
+:where([data-palette="kite-dark"]) .agent-pane {
+  /* Dark Theme Fallback Colors */
   --pane: #0d1117;
   --block-fill: #161b22;
   --block-stroke: #30363d;
@@ -239,11 +240,11 @@
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #1f6feb 0%, #388bfd 100%);
+  background: linear-gradient(135deg, var(--accent-fill, #1f6feb) 0%, var(--accent-fill-hover, #388bfd) 100%);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
+  color: var(--accent-on-fill, #ffffff);
   font-weight: var(--weight-semibold, 600);
   font-size: 13px;
   flex: none;

@@ -50,13 +50,13 @@ const STEP_STATUS_META: Record<
   },
   done: {
     labelKey: 'draftStepDone',
-    bg: 'rgba(16, 185, 129, 0.16)',
-    color: '#34d399',
+    bg: 'var(--running-tint, rgba(16, 185, 129, 0.16))',
+    color: 'var(--running-text, var(--status-running))',
   },
   failed: {
     labelKey: 'draftStepFailed',
-    bg: 'rgba(239, 68, 68, 0.16)',
-    color: '#f87171',
+    bg: 'var(--danger-fill, rgba(239, 68, 68, 0.16))',
+    color: 'var(--danger-ink, var(--status-failed))',
   },
   skipped: {
     labelKey: 'draftStepSkipped',
@@ -202,8 +202,8 @@ export const ConsultativeDraftCard: React.FC<ConsultativeDraftCardProps> = ({
                 fontWeight: 600,
                 padding: '2px 7px',
                 borderRadius: 'var(--vl-radius-sm, 6px)',
-                background: 'rgba(16, 185, 129, 0.14)',
-                color: '#34d399',
+                background: 'var(--running-tint, rgba(16, 185, 129, 0.14))',
+                color: 'var(--running-text, var(--status-running))',
               }}
             >
               ODD

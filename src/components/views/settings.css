@@ -2092,9 +2092,14 @@ html[data-motion='reduce'] .settings-modal-window.settings-view {
   z-index: 1;
 }
 
-.theme-preview--rich[data-surface-glass='true'] > .theme-preview__rail,
+.theme-preview--rich[data-surface-glass='true'] > .theme-preview__rail {
+  background: color-mix(in srgb, var(--sidebar-fill, #171717) 82%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 .theme-preview--rich[data-surface-glass='true'] > .theme-preview__pane {
-  background: var(--glass-elevated-bg, color-mix(in srgb, var(--pane, #141414) 76%, transparent));
+  background: color-mix(in srgb, var(--pane, #141414) 82%, transparent);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -2719,6 +2724,79 @@ html[data-motion='reduce'] .settings-modal-window.settings-view {
     rgba(16, 19, 27, 0.98) 100%
   );
   border: 1px solid color-mix(in srgb, var(--accent) 36%, rgba(255, 255, 255, 0.18));
+}
+
+html[data-theme='light'] .zed-figure-preview--argos-emblem {
+  background: radial-gradient(
+    circle at 46% 42%,
+    color-mix(in srgb, var(--accent) 26%, var(--block-fill)) 0%,
+    var(--pane) 76%
+  );
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--block-stroke));
+}
+
+html[data-theme='light'] .zed-figure-preview--optical-aperture {
+  background: radial-gradient(
+    circle at 50% 50%,
+    var(--accent) 0%,
+    color-mix(in srgb, var(--accent) 18%, var(--pane)) 36%,
+    var(--block-fill) 76%,
+    var(--pane) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--block-stroke));
+}
+
+html[data-theme='light'] .zed-figure-preview--dot-matrix {
+  background:
+    radial-gradient(circle, var(--accent) 22%, transparent 28%) 0 0 / 9px 9px,
+    var(--pane);
+  border-color: var(--block-stroke);
+}
+
+html[data-theme='light'] .zed-figure-preview--radial-scope {
+  background: radial-gradient(
+    circle at 50% 50%,
+    var(--pane) 52%,
+    color-mix(in srgb, var(--accent) 78%, transparent) 58%,
+    var(--block-fill) 64%
+  );
+  border-color: var(--block-stroke);
+}
+
+html[data-theme='light'] .zed-figure-preview--particle-swarm {
+  background: radial-gradient(
+    circle at 46% 44%,
+    color-mix(in srgb, var(--accent) 72%, var(--pane)) 0%,
+    color-mix(in srgb, var(--accent) 24%, transparent) 44%,
+    transparent 74%
+  );
+}
+
+html[data-theme='light'] .zed-figure-preview--acoustic-ribbons {
+  background: linear-gradient(
+    170deg,
+    transparent 32%,
+    color-mix(in srgb, var(--accent) 75%, var(--pane)) 50%,
+    transparent 68%
+  );
+}
+
+html[data-theme='light'] .zed-figure-preview--ink-flux {
+  background: radial-gradient(
+    circle at 38% 36%,
+    color-mix(in srgb, var(--accent) 34%, var(--block-fill)) 0%,
+    var(--pane) 78%
+  );
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--block-stroke));
+}
+
+html[data-theme='light'] .zed-figure-preview--visor-monolith {
+  background: linear-gradient(
+    180deg,
+    var(--block-fill) 0%,
+    var(--pane) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--block-stroke));
 }
 
 .customizations-inline-actions {

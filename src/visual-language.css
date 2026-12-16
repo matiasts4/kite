@@ -6,11 +6,39 @@
   --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-display: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --text-tertiary: var(--text-faint, #6e6e6e);
+  --text-muted: var(--text-secondary, #a1a1a1);
+  --bg: var(--background, #0a0a0a);
+  --bg-muted: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  --sidebar: var(--sidebar-fill, #1e1e1f);
+  --line: var(--vl-stroke, rgba(255, 255, 255, 0.12));
+  --border-subtle: var(--block-stroke, rgba(255, 255, 255, 0.08));
+  --success: var(--status-running, #4ade80);
+  --success-text: var(--running-text, #4ade80);
+  --success-tint: var(--running-tint, rgba(74, 222, 128, 0.14));
+  --status-done: var(--status-running, #4ade80);
+  --status-ok: var(--status-running, #4ade80);
+  --status-warn: var(--warning, #fbbf24);
+  --status-error: var(--status-failed, #ff6568);
+  --status-danger: var(--status-failed, #ff6568);
+  --danger: var(--status-failed, #ff6568);
+  --danger-text: var(--danger-ink, #ff8a8c);
+  --danger-tint: var(--danger-fill, rgba(255, 101, 104, 0.16));
+  --error-text: var(--danger-ink, #ff8a8c);
+  --on-accent: var(--accent-on-fill, #ffffff);
+  --scrollbar-thumb-hover: var(--control-stroke-hover, rgba(255, 255, 255, 0.24));
   --control-radius: 8px;
   --card-radius: 12px;
   --dialog-radius: 14px;
   --chip-radius: 6px;
   --pill-radius: 9999px;
+
+  /* Canonical Modal Geometry Standard (capped at Settings shell envelope) */
+  --modal-max-width: min(1140px, calc(100vw - 48px));
+  --modal-max-height: min(800px, calc(100vh - 56px), 88vh);
+  --modal-width-compact: min(540px, calc(100vw - 48px));
+  --modal-width-standard: min(760px, calc(100vw - 48px));
+  --modal-width-wide: min(960px, calc(100vw - 48px));
+  --modal-width-shell: var(--modal-max-width);
 }
 
 body.kite-app {
@@ -61,6 +89,14 @@ body.kite-app {
   --vl-control-md: 32px;
   --vl-control-lg: 38px;
 
+  /* Canonical Modal Geometry Standard (capped at Settings shell envelope) */
+  --modal-max-width: min(1140px, calc(100vw - 48px));
+  --modal-max-height: min(800px, calc(100vh - 56px), 88vh);
+  --modal-width-compact: min(540px, calc(100vw - 48px));
+  --modal-width-standard: min(760px, calc(100vw - 48px));
+  --modal-width-wide: min(960px, calc(100vw - 48px));
+  --modal-width-shell: var(--modal-max-width);
+
   --vl-stroke: color-mix(in srgb, var(--text-primary) 12%, transparent);
   --vl-stroke-strong: color-mix(in srgb, var(--text-primary) 22%, transparent);
   --shell-seam: color-mix(in srgb, var(--text-primary) 5.5%, transparent);
@@ -71,6 +107,7 @@ body.kite-app {
   --vl-surface-overlay: var(--glass-overlay-bg);
 
   /* 4-Tier Semantic Glass Surface Tokens (solid defaults when glass is off) */
+  --glass-titlebar-bg: var(--background, #0a0a0a);
   --glass-island-bg: var(--pane, #141414);
   --glass-sidebar-bg: var(--sidebar-fill, var(--pane, #141414));
   --glass-nested-bg: var(--pane, #141414);
@@ -98,11 +135,34 @@ body.kite-app {
   --glass-highlight: var(--vl-inset);
   --glass-shadow: var(--vl-shadow-card);
 
-  /* Orphaned legacy surface aliases reconciled onto active theme tiers */
+  /* Orphaned legacy surface & semantic aliases reconciled onto active theme tiers */
   --surface: var(--glass-nested-bg);
   --surface-raised: var(--glass-elevated-bg);
   --surface-elevated: var(--glass-elevated-bg);
+  --surface-overlay: var(--glass-overlay-bg);
+  --surface-hover: var(--hover-fill);
+  --surface-card: var(--glass-elevated-bg);
   --popover: var(--glass-overlay-bg);
+  --text-muted: var(--text-secondary);
+  --bg: var(--background);
+  --bg-muted: var(--chip-fill);
+  --sidebar: var(--sidebar-fill);
+  --line: var(--vl-stroke);
+  --border-subtle: var(--block-stroke);
+  --success: var(--status-running);
+  --success-text: var(--running-text);
+  --success-tint: var(--running-tint);
+  --status-done: var(--status-running);
+  --status-ok: var(--status-running);
+  --status-warn: var(--warning);
+  --status-error: var(--status-failed);
+  --status-danger: var(--status-failed);
+  --danger: var(--status-failed);
+  --danger-text: var(--danger-ink);
+  --danger-tint: var(--danger-fill);
+  --error-text: var(--danger-ink);
+  --on-accent: var(--accent-on-fill);
+  --scrollbar-thumb-hover: var(--control-stroke-hover);
 
   --vl-inset: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 6%, transparent);
   --vl-inset-field: inset 0 1px 2px rgba(0, 0, 0, 0.38);
@@ -180,8 +240,14 @@ html[data-theme='light'] body.kite-app {
   --glass-card-border: color-mix(in srgb, var(--text-primary) 10%, transparent);
   --glass-card-border-hover: color-mix(in srgb, var(--text-primary) 18%, transparent);
   --glass-inner-border: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  --shell-seam: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  --glass-field-bg: color-mix(in srgb, var(--background, #e5e5e5) 34%, #ffffff);
+  --shell-seam: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --glass-titlebar-bg: color-mix(in srgb, var(--pane, #ffffff) 62%, var(--background, #f1f5f9));
+  --glass-field-bg: color-mix(in srgb, var(--background, #f1f5f9) 34%, #ffffff);
+  --glass-modal-scrim: rgba(15, 23, 42, 0.46);
+}
+
+body.kite-app .titlebar {
+  background: var(--glass-titlebar-bg);
 }
 
 /* Selection --------------------------------------------------------------- */
@@ -1032,6 +1098,74 @@ body.kite-app .chat-composer__send:not(:disabled):hover {
   color: #ffffff;
 }
 
+/* Light-mode adaptations for global stadium & composer send buttons */
+html[data-theme='light'] body.kite-app .stadium-btn--primary {
+  background: var(--accent-fill, #2563eb);
+  border-color: color-mix(in srgb, var(--accent-fill, #2563eb) 85%, #000000);
+  color: var(--accent-on-fill, #ffffff);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--accent-fill, #2563eb) 22%, transparent);
+}
+
+html[data-theme='light'] body.kite-app .stadium-btn--primary:hover:not(:disabled) {
+  background: var(--accent-fill-hover, #1d4ed8);
+  border-color: color-mix(in srgb, var(--accent-fill-hover, #1d4ed8) 85%, #000000);
+  color: var(--accent-on-fill, #ffffff);
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--accent-fill, #2563eb) 28%, transparent);
+}
+
+html[data-theme='light'] body.kite-app .stadium-btn--secondary {
+  background: var(--composer, #ffffff);
+  border-color: var(--control-stroke, rgba(15, 23, 42, 0.16));
+  color: var(--text-primary, #0f172a);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+html[data-theme='light'] body.kite-app .stadium-btn--secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--composer, #ffffff) 92%, var(--text-primary) 8%);
+  border-color: var(--control-stroke-hover, rgba(15, 23, 42, 0.26));
+  color: var(--text-primary, #0f172a);
+}
+
+html[data-theme='light'] body.kite-app .stadium-btn--stone {
+  background: var(--composer, #ffffff);
+  border-color: var(--vl-stroke-strong, rgba(15, 23, 42, 0.2));
+  color: var(--text-primary, #0f172a);
+  box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.16);
+}
+
+html[data-theme='light'] body.kite-app .stadium-btn--stone:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--composer, #ffffff) 94%, var(--accent) 6%);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--vl-stroke-strong));
+  color: var(--text-primary, #0f172a);
+  box-shadow: 0 8px 18px -6px rgba(15, 23, 42, 0.22);
+}
+
+html[data-theme='light'] body.kite-app .stadium-circle-btn {
+  background: var(--composer, #ffffff);
+  border-color: var(--control-stroke, rgba(15, 23, 42, 0.16));
+  color: var(--text-primary, #0f172a);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme='light'] body.kite-app .stadium-circle-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--composer, #ffffff) 92%, var(--text-primary) 8%);
+  border-color: var(--control-stroke-hover, rgba(15, 23, 42, 0.28));
+  color: var(--text-primary, #0f172a);
+}
+
+html[data-theme='light'] body.kite-app .chat-composer__send {
+  background: var(--accent-fill, #2563eb);
+  border-color: color-mix(in srgb, var(--accent-fill, #2563eb) 85%, #000000);
+  color: var(--accent-on-fill, #ffffff);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--accent-fill, #2563eb) 22%, transparent);
+}
+
+html[data-theme='light'] body.kite-app .chat-composer__send:not(:disabled):hover {
+  background: var(--accent-fill-hover, #1d4ed8);
+  border-color: color-mix(in srgb, var(--accent-fill-hover, #1d4ed8) 85%, #000000);
+  color: var(--accent-on-fill, #ffffff);
+}
+
 /* Lateral Panels & View Controls Standardization -------------------------- */
 
 body.kite-app .tickets-search {
@@ -1333,6 +1467,23 @@ body.kite-app .workspace-pane-item__engine {
   --accent-fill-active: #9a4429;
 }
 
+[data-theme='light'][data-palette='kite-light'] {
+  --background: #f1f5f9;
+  --pane: #ffffff;
+  --composer: #ffffff;
+  --sidebar-fill: #f6f8fb;
+  --menu-plate: #ffffff;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-faint: #64748b;
+  --accent: #2563eb;
+  --accent-fill: #2563eb;
+  --accent-fill-hover: #1d4ed8;
+  --accent-fill-active: #1e40af;
+  --accent-on-fill: #ffffff;
+  --terminal-canvas: #f8fafc;
+}
+
 [data-palette='warm-atelier'] {
   --background: #faf8f4;
   --pane: #fffdf9;
@@ -1341,11 +1492,42 @@ body.kite-app .workspace-pane-item__engine {
   --menu-plate: #ffffff;
   --text-primary: #1f1c18;
   --text-secondary: #665f54;
-  --text-faint: #8c8273;
+  --text-faint: #7c7365;
   --accent: #c86446;
   --accent-fill: #c86446;
   --accent-fill-hover: #b55336;
   --accent-fill-active: #984228;
+  --accent-on-fill: #ffffff;
+  --status-running: #15803d;
+  --status-idle: #7c7365;
+  --status-failed: #b91c1c;
+  --warning: #b45309;
+  --warning-text: #8a3f07;
+  --running-text: #166534;
+  --danger-ink: #991b1b;
+  --terminal-canvas: #f7f4ec;
+  --code-plain: #1f1c18;
+  --code-comment: #6d665b;
+  --code-keyword: #b5452a;
+  --code-type: #8c5a0e;
+  --code-string: #1e6e3e;
+  --code-number: #a54508;
+  --code-attribute: #1d6b68;
+  --code-punctuation: #665f54;
+  --code-gutter: #9e9587;
+  --code-gutter-active: #3a342c;
+}
+
+[data-theme='light'][data-palette='catppuccin-latte'] {
+  --sidebar-fill: #e6e9ef;
+}
+
+[data-theme='light'][data-palette='solarized-light'] {
+  --sidebar-fill: #eee8d5;
+}
+
+[data-theme='light'][data-palette='github-light'] {
+  --sidebar-fill: #f6f8fa;
 }
 
 body.kite-app .app-frame > .workspace-shell {
@@ -1517,6 +1699,11 @@ html[data-contrast-custom='true'] body.kite-app {
 
 html[data-surface-glass='true'],
 html[data-surface-glass='true'] body.kite-app {
+  --glass-titlebar-bg: color-mix(
+    in srgb,
+    var(--sidebar-fill, var(--background, #0a0a0a)) clamp(68%, calc(var(--theme-surface-opacity, 56%) + 20%), 90%),
+    transparent
+  );
   --glass-island-bg: color-mix(
     in srgb,
     var(--pane, #141414) var(--theme-surface-opacity, 56%),
@@ -1629,6 +1816,51 @@ html[data-surface-glass='true'] body.kite-app {
 
 html[data-surface-glass='true'][data-theme='light'],
 html[data-surface-glass='true'][data-theme='light'] body.kite-app {
+  --glass-titlebar-bg: color-mix(
+    in srgb,
+    var(--pane, #ffffff) clamp(86%, calc(var(--theme-surface-opacity, 56%) + 34%), 96%),
+    transparent
+  );
+  --glass-island-bg: color-mix(
+    in srgb,
+    var(--pane, #ffffff) clamp(78%, calc(var(--theme-surface-opacity, 56%) + 26%), 95%),
+    transparent
+  );
+  --glass-sidebar-bg: color-mix(
+    in srgb,
+    var(--sidebar-fill, var(--pane, #f8fafc)) clamp(80%, calc(var(--theme-surface-opacity, 56%) + 28%), 95%),
+    transparent
+  );
+  --glass-sticky-bg: color-mix(
+    in srgb,
+    var(--sidebar-fill, var(--pane, #f8fafc)) clamp(86%, calc(var(--theme-surface-opacity, 56%) + 32%), 96%),
+    transparent
+  );
+  --glass-sticky-pane-bg: color-mix(
+    in srgb,
+    var(--pane, #ffffff) clamp(86%, calc(var(--theme-surface-opacity, 56%) + 32%), 96%),
+    transparent
+  );
+  --glass-composer-bg: color-mix(
+    in srgb,
+    var(--composer, #ffffff) clamp(86%, calc(var(--theme-surface-opacity, 56%) + 32%), 97%),
+    transparent
+  );
+  --glass-composer-strip-bg: color-mix(
+    in srgb,
+    var(--pane, #ffffff) clamp(82%, calc(var(--theme-surface-opacity, 56%) + 28%), 95%),
+    transparent
+  );
+  --glass-code-bg: color-mix(
+    in srgb,
+    var(--terminal-canvas, #f8fafc) clamp(80%, calc(var(--theme-surface-opacity, 56%) + 28%), 95%),
+    transparent
+  );
+  --glass-terminal-bg: color-mix(
+    in srgb,
+    var(--terminal-canvas, #f8fafc) clamp(80%, calc(var(--theme-surface-opacity, 56%) + 28%), 95%),
+    transparent
+  );
   --glass-border: color-mix(
     in srgb,
     var(--text-primary) clamp(9%, calc(6% + var(--theme-contrast, 50) * 0.14%), 22%),
@@ -1647,37 +1879,37 @@ html[data-surface-glass='true'][data-theme='light'] body.kite-app {
   --glass-inner-border: color-mix(in srgb, var(--text-primary) 9%, transparent);
   --glass-elevated-bg: color-mix(
     in srgb,
-    var(--composer, #ffffff) clamp(68%, calc(var(--theme-surface-opacity, 56%) + 18%), 92%),
+    var(--composer, #ffffff) clamp(76%, calc(var(--theme-surface-opacity, 56%) + 24%), 94%),
     transparent
   );
   --glass-popover-bg: color-mix(
     in srgb,
-    var(--menu-plate, #ffffff) clamp(90%, calc(var(--theme-surface-opacity, 56%) + 38%), 97%),
+    var(--menu-plate, #ffffff) clamp(92%, calc(var(--theme-surface-opacity, 56%) + 38%), 98%),
     transparent
   );
   --glass-field-bg: color-mix(
     in srgb,
     var(--background, #eceae4) 32%,
-    rgba(255, 255, 255, 0.8)
+    rgba(255, 255, 255, 0.86)
   );
   --glass-subagent-card-bg: color-mix(
     in srgb,
     color-mix(in srgb, var(--composer, #ffffff) 82%, var(--pane, #fffdf9))
-      clamp(72%, calc(var(--theme-surface-opacity, 56%) + 22%), 90%),
+      clamp(78%, calc(var(--theme-surface-opacity, 56%) + 26%), 94%),
     transparent
   );
   --glass-subagent-card-hover-bg: color-mix(
     in srgb,
     color-mix(in srgb, var(--composer, #ffffff) 90%, var(--text-primary) 4%)
-      clamp(78%, calc(var(--theme-surface-opacity, 56%) + 28%), 94%),
+      clamp(84%, calc(var(--theme-surface-opacity, 56%) + 30%), 96%),
     transparent
   );
-  --glass-highlight: inset 0 1px 0 color-mix(in srgb, #ffffff 45%, transparent);
+  --glass-highlight: inset 0 1px 0 color-mix(in srgb, #ffffff 55%, transparent);
   --glass-shadow:
-    inset 0 1px 0 color-mix(in srgb, #ffffff 45%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 55%, transparent),
     0 18px 42px -18px rgba(15, 23, 42, 0.2);
-  --glass-backdrop-scrim: rgba(15, 23, 42, 0.28);
-  --glass-modal-scrim: rgba(15, 23, 42, 0.42);
+  --glass-backdrop-scrim: rgba(15, 23, 42, 0.34);
+  --glass-modal-scrim: rgba(15, 23, 42, 0.52);
 }
 
 /* Reusable semantic glass utility classes for components & views */
@@ -1725,6 +1957,12 @@ body.kite-app .glass-overlay {
 }
 
 /* Top-level Translucent Tinted Glass Surfaces layered over pre-blurred StageBackdrop */
+html[data-surface-glass='true'] body.kite-app .titlebar {
+  background: var(--glass-titlebar-bg) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+}
+
 html[data-surface-glass='true'] body.kite-app .app-frame > .workspace-shell {
   border-top-color: color-mix(in srgb, var(--glass-border) 55%, transparent);
 }
@@ -2009,12 +2247,18 @@ body.kite-app dialog.ui-sheet.ticket-sheet {
 }
 
 body.kite-app dialog.ui-sheet.ticket-sheet .ui-sheet__form {
-  max-height: calc(100vh - 80px);
+  max-height: calc(var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh)) - 48px);
 }
 
 body.kite-app dialog.ui-sheet.ticket-sheet .ui-sheet__body {
   overflow-y: auto;
   min-height: 0;
+}
+
+body.kite-app .whats-new {
+  width: var(--modal-width-standard, min(760px, calc(100vw - 48px)));
+  max-width: var(--modal-max-width, min(1140px, calc(100vw - 48px)));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
 }
 
 body.kite-app dialog.ui-sheet .select-menu,
@@ -2093,7 +2337,7 @@ html[data-layout-template]:not([data-layout-template='default']) {
 /* Surface translucency override for non-default templates */
 html[data-layout-template]:not([data-layout-template='default'])[data-tpl-surface-glass='false'] {
   --glass-island-bg: var(--pane);
-  --glass-sidebar-bg: var(--sidebar);
+  --glass-sidebar-bg: var(--sidebar-fill);
   --glass-elevated-bg: var(--surface-raised);
   --glass-blur: 0px;
 }
@@ -2121,9 +2365,9 @@ html[data-layout-template]:not([data-layout-template='default'])[data-surface-st
 
 /* Crisp architectural borders */
 html[data-layout-template]:not([data-layout-template='default'])[data-border-style='crisp'] {
-  --glass-border: color-mix(in srgb, var(--accent) 34%, var(--line));
-  --glass-card-border: color-mix(in srgb, var(--accent) 26%, var(--line));
-  --glass-inner-border: color-mix(in srgb, var(--accent) 22%, var(--line));
+  --glass-border: color-mix(in srgb, var(--accent) 34%, var(--vl-stroke));
+  --glass-card-border: color-mix(in srgb, var(--accent) 26%, var(--vl-stroke));
+  --glass-inner-border: color-mix(in srgb, var(--accent) 22%, var(--vl-stroke));
 }
 
 html[data-layout-template]:not([data-layout-template='default'])[data-border-style='crisp']
@@ -2189,6 +2433,12 @@ html[data-layout-template]:not([data-layout-template='default'])[data-border-sty
   --glass-shadow: 0 18px 44px -16px color-mix(in srgb, var(--accent) 28%, rgba(0, 0, 0, 0.65));
 }
 
+html[data-theme='light'][data-layout-template]:not([data-layout-template='default'])[data-border-style='soft-glass'] {
+  --glass-border: color-mix(in srgb, var(--accent) 28%, color-mix(in srgb, var(--text-primary) 14%, transparent));
+  --glass-card-border: color-mix(in srgb, var(--accent) 22%, color-mix(in srgb, var(--text-primary) 12%, transparent));
+  --glass-shadow: 0 14px 36px -14px color-mix(in srgb, var(--accent) 18%, rgba(15, 23, 42, 0.22));
+}
+
 html[data-layout-template]:not([data-layout-template='default'])[data-border-style='soft-glass']
   body.kite-app
   .sidebar,
@@ -2200,6 +2450,20 @@ html[data-layout-template]:not([data-layout-template='default'])[data-border-sty
   .app-browser-sidebar {
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--accent) 32%, rgba(255, 255, 255, 0.2)),
+    var(--glass-shadow);
+}
+
+html[data-theme='light'][data-layout-template]:not([data-layout-template='default'])[data-border-style='soft-glass']
+  body.kite-app
+  .sidebar,
+html[data-theme='light'][data-layout-template]:not([data-layout-template='default'])[data-border-style='soft-glass']
+  body.kite-app
+  .pane,
+html[data-theme='light'][data-layout-template]:not([data-layout-template='default'])[data-border-style='soft-glass']
+  body.kite-app
+  .app-browser-sidebar {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
     var(--glass-shadow);
 }
 

@@ -155,6 +155,12 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose })
     let animationFrameId: number;
     let width = (canvas.width = canvas.parentElement?.clientWidth || 540);
     let height = (canvas.height = 136);
+    let isLightTheme = document.documentElement.getAttribute('data-theme') === 'light';
+
+    const handleThemeChange = () => {
+      isLightTheme = document.documentElement.getAttribute('data-theme') === 'light';
+    };
+    window.addEventListener('kite:theme-changed', handleThemeChange);
 
     const particles: Array<{ x: number; y: number; r: number; dx: number; dy: number; alpha: number }> = [];
     for (let i = 0; i < 40; i++) {
@@ -172,15 +178,22 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose })
       ctx.clearRect(0, 0, width, height);
 
       const gradient = ctx.createRadialGradient(width * 0.7, height * 0.5, 5, width * 0.7, height * 0.5, width * 0.6);
-      gradient.addColorStop(0, 'rgba(59, 130, 246, 0.18)');
-      gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      if (isLightTheme) {
+        gradient.addColorStop(0, 'rgba(37, 99, 235, 0.12)');
+        gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      } else {
+        gradient.addColorStop(0, 'rgba(59, 130, 246, 0.18)');
+        gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      }
       ctx.fillStyle = gradient;
       ctx.fillRect(0, 0, width, height);
 
       for (const p of particles) {
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(147, 197, 253, ${p.alpha})`;
+        ctx.fillStyle = isLightTheme
+          ? `rgba(37, 99, 235, ${p.alpha * 0.42})`
+          : `rgba(147, 197, 253, ${p.alpha})`;
         ctx.fill();
 
         p.x += p.dx;
@@ -206,6 +219,7 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose })
     return () => {
       cancelAnimationFrame(animationFrameId);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('kite:theme-changed', handleThemeChange);
     };
   }, [isOpen]);
 

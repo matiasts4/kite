@@ -17,6 +17,10 @@
   color-scheme: dark;
 }
 
+html[data-theme='light'] {
+  color-scheme: light;
+}
+
 /* Maintain sidebar toggle button in static position beside brand lockup regardless of sidebar state */
 .titlebar {
   grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
@@ -196,12 +200,14 @@ html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
   margin-top: 0;
 }
 
-/* Grip centered precisely over the 1px hairline seam between main pane and right dock */
+/* Grip centered precisely over the 1px hairline seam between main pane and right dock.
+   Aside has a 1px border-left, so its padding box begins at L+1; left: -5px with width: 8px
+   centers the grip on L so the 2px active drag line ([L-1, L+1)) never overlaps the child WebView2 anchor at L+1. */
 .app-browser-sidebar__grip {
   position: absolute !important;
   top: 0 !important;
   bottom: 0 !important;
-  left: -4px !important;
+  left: -5px !important;
   width: 8px !important;
   z-index: 50 !important;
   box-sizing: border-box !important;
@@ -394,19 +400,19 @@ html, body, #root {
   padding: 0;
   flex: none;
   cursor: pointer;
-  background: rgba(92, 143, 255, 0.12);
+  background: var(--accent-tint, color-mix(in srgb, var(--accent, #5c8fff) 14%, transparent));
   color: var(--accent, #5c8fff);
-  border: 1px solid rgba(92, 143, 255, 0.28);
+  border: 1px solid color-mix(in srgb, var(--accent, #5c8fff) 32%, transparent);
   transition: all 0.16s cubic-bezier(0.2, 0, 0, 1);
   outline: none;
 }
 
 .update-circular-btn:hover {
-  background: rgba(92, 143, 255, 0.22);
-  border-color: rgba(92, 143, 255, 0.45);
-  color: #ffffff;
+  background: var(--accent-fill, var(--accent, #2a62ea));
+  border-color: var(--accent-fill, var(--accent, #2a62ea));
+  color: var(--accent-on-fill, #ffffff);
   transform: scale(1.05);
-  box-shadow: 0 0 10px rgba(92, 143, 255, 0.35);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent, #5c8fff) 35%, transparent);
 }
 
 .update-circular-btn:active {
@@ -414,16 +420,16 @@ html, body, #root {
 }
 
 .update-circular-btn--ready {
-  background: rgba(52, 199, 89, 0.14);
-  color: #34c759;
-  border-color: rgba(52, 199, 89, 0.35);
+  background: var(--running-tint, color-mix(in srgb, var(--status-running, #34c759) 14%, transparent));
+  color: var(--running-text, var(--status-running, #34c759));
+  border-color: color-mix(in srgb, var(--status-running, #34c759) 35%, transparent);
 }
 
 .update-circular-btn--ready:hover {
-  background: rgba(52, 199, 89, 0.25);
-  border-color: rgba(52, 199, 89, 0.5);
-  color: #ffffff;
-  box-shadow: 0 0 10px rgba(52, 199, 89, 0.35);
+  background: var(--status-running, #15803d);
+  border-color: var(--status-running, #15803d);
+  color: var(--accent-on-fill, #ffffff);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--status-running, #34c759) 35%, transparent);
 }
 
 .update-circular-btn__dot {
@@ -434,14 +440,14 @@ html, body, #root {
   height: 7px;
   border-radius: 50%;
   background: var(--accent, #5c8fff);
-  box-shadow: 0 0 6px rgba(92, 143, 255, 0.9);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent, #5c8fff) 85%, transparent);
   animation: update-dot-pulse 2s infinite ease-in-out;
   pointer-events: none;
 }
 
 .update-circular-btn--ready .update-circular-btn__dot {
-  background: #34c759;
-  box-shadow: 0 0 6px rgba(52, 199, 89, 0.9);
+  background: var(--status-running, #34c759);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--status-running, #34c759) 85%, transparent);
   animation: update-dot-pulse-ready 2s infinite ease-in-out;
 }
 

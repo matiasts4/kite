@@ -100,7 +100,7 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
 
   return (
     <div
-      className="mt-3 flex flex-col gap-2 rounded-card border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3 text-sm shadow-sm"
+      className="mt-3 flex flex-col gap-2 rounded-card border border-[var(--block-stroke)] bg-[var(--surface-elevated)] p-3 text-sm shadow-sm"
       role="region"
       aria-label={t('reflectionRegionAria')}
     >
@@ -140,7 +140,7 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
         </div>
       </div>
       {error && (
-        <p className="text-xs text-[var(--status-error)]" role="alert">
+        <p className="text-xs text-[var(--danger-ink,var(--status-failed))]" role="alert">
           {error}
         </p>
       )}

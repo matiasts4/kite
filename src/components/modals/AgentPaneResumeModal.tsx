@@ -179,7 +179,7 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
         </div>
 
         {loading ? (
-          <div style={{ padding: '24px 0', textAlign: 'center', color: '#888', fontSize: '13px' }}>
+          <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '13px' }}>
             {t('loadingConversations')}
           </div>
         ) : conversations.length === 0 ? (

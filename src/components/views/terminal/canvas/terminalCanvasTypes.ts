@@ -4,6 +4,8 @@ import {
   getThemePackById,
   readThemeCustomizations,
   resolveEffectiveBackdropPreset,
+  resolveModeSafeInkOverride,
+  resolveModeSafeSurfaceOverride,
   resolveThemeMode,
   type KiteThemeCustomizations,
   type ResolvedThemeMode,
@@ -268,8 +270,10 @@ export function resolveTerminalCanvasTheme(
   const effectiveBackdrop = resolveEffectiveBackdropPreset(state, pack);
   const transparentBg = state.surface.translucent || effectiveBackdrop !== 'none';
 
-  const bg = state.overrides.surface ?? pack.tokens.terminalBg;
-  const fg = state.overrides.ink ?? pack.tokens.terminalFg;
+  const bg =
+    resolveModeSafeSurfaceOverride(state.overrides.surface, mode) ?? pack.tokens.terminalBg;
+  const fg =
+    resolveModeSafeInkOverride(state.overrides.ink, mode) ?? pack.tokens.terminalFg;
   const cursor = state.overrides.accent ?? pack.tokens.terminalCursor;
   const bgRgb = parseCssHexToRgb(bg, mode === 'light' ? [248, 250, 252] : [10, 10, 10]);
   const fgRgb = parseCssHexToRgb(fg, mode === 'light' ? [15, 23, 42] : [250, 250, 250]);

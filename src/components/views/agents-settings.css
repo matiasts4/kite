@@ -76,8 +76,12 @@
 }
 
 .agent-settings__swatch--active {
-  border-color: #ffffff;
+  border-color: var(--text-primary, #f0f6fc);
   transform: scale(1.15);
+}
+
+html[data-theme='light'] .agent-settings__swatch--active {
+  box-shadow: 0 0 0 1px var(--block-stroke);
 }
 
 .agent-settings__danger-zone {
@@ -121,7 +125,7 @@
 
 .agent-settings__danger-btn:hover {
   background: var(--danger-fill-hover, #f85149);
-  color: #ffffff;
+  color: var(--accent-on-fill, #ffffff);
 }
 
 .agent-settings__footer {
@@ -176,7 +180,7 @@
 
 .primary-button {
   background: var(--accent-fill, #1f6feb);
-  color: #ffffff;
+  color: var(--accent-on-fill, #ffffff);
   border: 1px solid transparent;
 }
 

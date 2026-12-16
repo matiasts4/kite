@@ -1,9 +1,18 @@
+import { isValidSharedKey, setShared } from '../extensions/extensionSharedBus';
 import { dispatchPanelCommand } from '../panels/panelCommands';
 import {
+  MOD_OVERLAY_ANCHORS,
+  MOD_OVERLAY_KINDS,
+  MOD_OVERLAY_MAX_HEIGHT_PX,
+  MOD_OVERLAY_MAX_WIDTH_PX,
+  MOD_OVERLAY_MIN_HEIGHT_PX,
+  MOD_OVERLAY_MIN_WIDTH_PX,
   MOD_PARAM_INTENT_TYPES,
   MOD_WIDGET_ACTIONS,
   type ModIntent,
   type ModIntentTemplate,
+  type ModOverlayAnchor,
+  type ModOverlayKind,
   type ModParameterizedIntent,
   type ModWidgetAction,
 } from './modTypes';
@@ -19,6 +28,8 @@ export const MOD_RESOLVE_APPROVAL_EVENT = 'kite:resolve-approval';
 export const MOD_OPEN_STAGE_EVENT = 'kite:open-stage';
 export const MOD_OPEN_SETTINGS_EVENT = 'kite:open-settings';
 export const MOD_RUN_COMMAND_EVENT = 'kite:mod-command-run';
+export const MOD_OVERLAY_OPEN_EVENT = 'kite:mod-overlay-open';
+export const MOD_OVERLAY_CLOSE_EVENT = 'kite:mod-overlay-close';
 
 export interface DispatchModIntentOptions {
   /** Must be explicitly `true` for high-trust intents such as `approval.resolve`. */
@@ -260,6 +271,115 @@ export function validateAndNormalizeModIntent(input: ModIntent | unknown): Norma
       }
       return { ok: true, intent: { type: 'command.run', commandId: input.commandId, ...(safeArgs ? { args: safeArgs } : {}) } };
     }
+    case 'overlay.open': {
+      const modId =
+        typeof input.modId === 'string' && SLUG_RE.test(input.modId) ? input.modId : undefined;
+      const pluginSidecarId = safeId(input.pluginSidecarId);
+      const mcpServerName =
+        typeof input.mcpServerName === 'string' &&
+        input.mcpServerName.trim().length > 0 &&
+        input.mcpServerName.trim().length <= 64 &&
+        !CONTROL_CHAR_RE.test(input.mcpServerName)
+          ? input.mcpServerName.trim()
+          : undefined;
+      if (!modId && !pluginSidecarId && !mcpServerName) {
+        return fail('unsafe-payload', 'overlay.open requires modId, pluginSidecarId, or mcpServerName');
+      }
+      const viewPath = isSafeRelativeFilePath(input.viewPath) ? input.viewPath.trim() : undefined;
+      const mcpResourceUri =
+        typeof input.mcpResourceUri === 'string' &&
+        input.mcpResourceUri.trim().length > 0 &&
+        input.mcpResourceUri.trim().length <= 256 &&
+        !CONTROL_CHAR_RE.test(input.mcpResourceUri) &&
+        !/^(?:javascript|vbscript|data\s*:\s*text\/html):/i.test(input.mcpResourceUri.trim())
+          ? input.mcpResourceUri.trim()
+          : undefined;
+      const mcpToolName =
+        typeof input.mcpToolName === 'string' &&
+        input.mcpToolName.trim().length > 0 &&
+        input.mcpToolName.trim().length <= 64 &&
+        !CONTROL_CHAR_RE.test(input.mcpToolName)
+          ? input.mcpToolName.trim()
+          : undefined;
+      const title =
+        typeof input.title === 'string' &&
+        input.title.trim().length > 0 &&
+        input.title.trim().length <= 80 &&
+        !CONTROL_CHAR_RE.test(input.title) &&
+        !/[<>]/.test(input.title)
+          ? input.title.trim()
+          : undefined;
+      const rawOverlayKind = input.overlayKind ?? input.kind;
+      const kind =
+        typeof rawOverlayKind === 'string' &&
+        (MOD_OVERLAY_KINDS as readonly string[]).includes(rawOverlayKind)
+          ? (rawOverlayKind as ModOverlayKind)
+          : undefined;
+      const anchor =
+        typeof input.anchor === 'string' &&
+        (MOD_OVERLAY_ANCHORS as readonly string[]).includes(input.anchor)
+          ? (input.anchor as ModOverlayAnchor)
+          : undefined;
+      const widthPx =
+        typeof input.widthPx === 'number' &&
+        Number.isFinite(input.widthPx) &&
+        input.widthPx >= MOD_OVERLAY_MIN_WIDTH_PX &&
+        input.widthPx <= MOD_OVERLAY_MAX_WIDTH_PX
+          ? Math.round(input.widthPx)
+          : undefined;
+      const heightPx =
+        typeof input.heightPx === 'number' &&
+        Number.isFinite(input.heightPx) &&
+        input.heightPx >= MOD_OVERLAY_MIN_HEIGHT_PX &&
+        input.heightPx <= MOD_OVERLAY_MAX_HEIGHT_PX
+          ? Math.round(input.heightPx)
+          : undefined;
+      const closeOnBackdrop =
+        typeof input.closeOnBackdrop === 'boolean' ? input.closeOnBackdrop : undefined;
+      return {
+        ok: true,
+        intent: {
+          type: 'overlay.open',
+          ...(modId ? { modId } : {}),
+          ...(pluginSidecarId ? { pluginSidecarId } : {}),
+          ...(viewPath ? { viewPath } : {}),
+          ...(mcpServerName ? { mcpServerName } : {}),
+          ...(mcpResourceUri ? { mcpResourceUri } : {}),
+          ...(mcpToolName ? { mcpToolName } : {}),
+          ...(title ? { title } : {}),
+          ...(kind ? { kind } : {}),
+          ...(widthPx !== undefined ? { widthPx } : {}),
+          ...(heightPx !== undefined ? { heightPx } : {}),
+          ...(anchor ? { anchor } : {}),
+          ...(closeOnBackdrop !== undefined ? { closeOnBackdrop } : {}),
+        },
+      };
+    }
+    case 'overlay.close': {
+      const overlayId = safeId(input.overlayId);
+      return {
+        ok: true,
+        intent: {
+          type: 'overlay.close',
+          ...(overlayId ? { overlayId } : {}),
+        },
+      };
+    }
+    case 'shared.set': {
+      if (typeof input.key !== 'string' || !isValidSharedKey(input.key)) {
+        return fail('unsafe-payload', 'shared.set requires a valid shared state key');
+      }
+      const val = input.value;
+      const isValidPrimitive =
+        val === null ||
+        typeof val === 'boolean' ||
+        (typeof val === 'number' && Number.isFinite(val)) ||
+        (typeof val === 'string' && val.length <= 4096 && !/\x00/.test(val));
+      if (!isValidPrimitive) {
+        return fail('unsafe-payload', 'shared.set value must be string, finite number, boolean, or null');
+      }
+      return { ok: true, intent: { type: 'shared.set', key: input.key, value: val } };
+    }
     default:
       return fail('disallowed-intent', 'Disallowed mod intent');
   }
@@ -364,6 +484,21 @@ export function dispatchModIntent(
       eventName = MOD_RUN_COMMAND_EVENT;
       emitWindowEvent(eventName, { commandId: intent.commandId, args: intent.args, sourceModId });
       break;
+    case 'overlay.open':
+      eventName = MOD_OVERLAY_OPEN_EVENT;
+      emitWindowEvent(eventName, { ...intent, sourceModId });
+      break;
+    case 'overlay.close':
+      eventName = MOD_OVERLAY_CLOSE_EVENT;
+      emitWindowEvent(eventName, { overlayId: intent.overlayId, sourceModId });
+      break;
+    case 'shared.set': {
+      const setRes = setShared(intent.key, intent.value);
+      if (!setRes.ok) {
+        return fail('unsafe-payload', setRes.error);
+      }
+      break;
+    }
   }
 
   emitWindowEvent(MOD_INTENT_EVENT, {

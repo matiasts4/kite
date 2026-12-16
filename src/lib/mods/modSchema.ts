@@ -1,4 +1,5 @@
 import { validateAndNormalizeModIntent } from './modIntentDispatcher';
+import { validateModOverlaySpec, validateModPaletteCommands } from './modSchemaV3';
 import {
   GALLERY_PREVIEW_VARIANTS,
   MAX_MOD_CONFIG_FIELDS,
@@ -60,8 +61,8 @@ const TOP_LEVEL_KEYS = new Set([
   'schemaVersion', 'id', 'name', 'version', 'description', 'author', 'minKiteVersion',
   'category', 'runtimeKind', 'tags', 'iconName', 'allowedRegions', 'defaultRegion',
   'allowedSlots', 'defaultSlots', 'dataSources', 'dataSlices', 'widgets', 'sandboxRef',
-  'configSchema', 'defaultScope', 'previewImageUrl', 'previewImages', 'previewImageSha256',
-  'hasBuiltInPanel',
+  'configSchema', 'defaultScope', 'overlay', 'paletteCommands', 'previewImageUrl',
+  'previewImages', 'previewImageSha256', 'hasBuiltInPanel',
 ]);
 const PREVIEW_VARIANT_KEY_SET = new Set<string>(GALLERY_PREVIEW_VARIANTS);
 const TRUSTED_PREVIEW_HOST_SET = new Set<string>(TRUSTED_GALLERY_PREVIEW_HOSTS);
@@ -857,6 +858,9 @@ export function validateModManifest(input: unknown, rawByteLength?: number): Mod
   const widgets = validateWidgets(input.widgets, runtimeKind, errors);
   const sandboxRef = validateSandboxRef(input.sandboxRef, runtimeKind, errors);
   const configSchema = validateConfigSchema(input.configSchema, errors);
+  const v3Helpers = { isPlainObject, isEnumValue, isSafeString, checkObjectKeys, validateWidgetIntent };
+  const overlay = validateModOverlaySpec(input.overlay, errors, v3Helpers);
+  const paletteCommands = validateModPaletteCommands(input.paletteCommands, errors, v3Helpers);
 
   if (errors.length > 0 || !runtimeKind || !schemaVersion) return { ok: false, errors };
 
@@ -884,6 +888,8 @@ export function validateModManifest(input: unknown, rawByteLength?: number): Mod
       ...(sandboxRef ? { sandboxRef } : {}),
       ...(configSchema && configSchema.length > 0 ? { configSchema } : {}),
       ...(defaultScope ? { defaultScope } : {}),
+      ...(overlay ? { overlay } : {}),
+      ...(paletteCommands && paletteCommands.length > 0 ? { paletteCommands } : {}),
       ...(previewImageUrl ? { previewImageUrl } : {}),
       ...(previewImages !== undefined ? { previewImages } : {}),
       ...(previewImageSha256 ? { previewImageSha256 } : {}),

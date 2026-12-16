@@ -1,0 +1,104 @@
+/* Kite Code — Mod & Plugin Overlay Host (AGENTS.md §1–§2: semantic tokens & radii only) */
+
+.kite-mod-overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  background: var(--glass-modal-scrim, var(--glass-backdrop-scrim, var(--scrim)));
+  display: flex;
+  padding: var(--space-4, 16px);
+  animation: ui-fade-in var(--duration-state, 0.18s) var(--ease-snappy, ease-out);
+}
+
+.kite-mod-overlay-backdrop--center {
+  align-items: center;
+  justify-content: center;
+}
+
+.kite-mod-overlay-backdrop--top {
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 64px;
+}
+
+.kite-mod-overlay-backdrop--right {
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding-top: 48px;
+}
+
+.kite-mod-overlay-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(var(--overlay-width, 560px), calc(100vw - 32px));
+  height: min(var(--overlay-height, 440px), calc(100vh - 96px));
+  max-width: 100%;
+  max-height: 100%;
+  background: var(--glass-modal-bg, var(--glass-overlay-bg, var(--menu-plate)));
+  -webkit-backdrop-filter: var(--glass-overlay-blur);
+  backdrop-filter: var(--glass-overlay-blur);
+  border: 1px solid var(--glass-border, var(--panel-stroke));
+  border-radius: var(--dialog-radius, var(--vl-radius-xl, 14px));
+  box-shadow: var(--glass-shadow, var(--shadow-sheet));
+  overflow: hidden;
+}
+
+.kite-mod-overlay-panel--popup {
+  border-radius: var(--card-radius, var(--vl-radius-lg, 12px));
+}
+
+.kite-mod-overlay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border-bottom: 1px solid var(--separator, var(--vl-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+  flex: 0 0 auto;
+}
+
+.kite-mod-overlay-title {
+  margin: 0;
+  font-size: var(--text-body, 13px);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kite-mod-overlay-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color var(--duration-ink, 0.12s) ease, color var(--duration-ink, 0.12s) ease;
+}
+
+.kite-mod-overlay-close:hover {
+  background: var(--selected-fill);
+  color: var(--text-primary);
+}
+
+.kite-mod-overlay-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.kite-mod-overlay-fallback {
+  padding: var(--space-4, 16px);
+  font-size: var(--text-caption, 12px);
+  color: var(--text-secondary);
+}

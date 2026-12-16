@@ -1,11 +1,10 @@
 //! Parallel build/lint/test runner (`kite_run_checks`) with Windows native exec optimizations.
 
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -31,9 +30,7 @@ const MAX_SECTION_NAME_BYTES: usize = 120;
 const HEAVY_LOCK_POLL_MS: u64 = 150;
 const HEAVY_LOCK_MAX_WAIT_SEC: u64 = 120;
 const HEAVY_LOCK_STALE_SEC: u64 = 600;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DAG_OUT_MAX_BYTES: usize = 16_384;
 
 const SHELL_METACHARS: &[char] = &[
     '|', '&', ';', '>', '<', '`', '$', '(', ')', '\n', '\r', '\0',
@@ -127,12 +124,20 @@ const WINDOWS_SHIM_BINS: &[&str] = &[
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct CheckCommandItem {
     #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
     pub name: Option<String>,
     pub command: String,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
     pub timeout_sec: Option<u64>,
+    #[serde(default)]
+    pub after: Vec<String>,
+    #[serde(default)]
+    pub after_any: Vec<String>,
+    #[serde(default)]
+    pub reserve_output_bytes: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -150,6 +155,8 @@ pub struct RunChecksRequest {
     pub max_bytes: Option<usize>,
     #[serde(default)]
     pub fresh: Option<bool>,
+    #[serde(default)]
+    pub fail_fast: Option<bool>,
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
@@ -443,33 +450,6 @@ pub fn try_parse_direct_allowlisted_exec(command: &str) -> Option<(String, Vec<S
     Some((prog, tokens))
 }
 
-fn decode_console_bytes(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-    let decoded = match std::str::from_utf8(bytes) {
-        Ok(valid) => valid.to_string(),
-        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
-    };
-    decoded.strip_prefix('\u{feff}').unwrap_or(&decoded).to_string()
-}
-
-fn kill_process_tree(child: &mut Child) {
-    #[cfg(windows)]
-    {
-        let pid = child.id();
-        let mut kill_cmd = crate::hidden_command("taskkill.exe");
-        kill_cmd
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = kill_cmd.status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 fn is_swarm_or_thread_mode_env() -> bool {
     let swarm_member = std::env::var("KITE_SWARM_MEMBER")
         .map(|v| !v.trim().is_empty())
@@ -713,10 +693,13 @@ struct RawExecution {
     cmd_tokens: Vec<String>,
     exit_code: i32,
     timed_out: bool,
+    skipped: bool,
     elapsed_ms: u64,
     stdout: String,
     stderr: String,
     raw_full: String,
+    reaped_helpers: usize,
+    lossy_replacements: usize,
 }
 
 fn combine_raw_streams(stdout: &str, stderr: &str) -> String {
@@ -728,57 +711,28 @@ fn combine_raw_streams(stdout: &str, stderr: &str) -> String {
     }
 }
 
-fn build_command_process(effective_cmd: &str, cwd: Option<&str>) -> (Command, Vec<String>) {
-    let mut cmd = if let Some((prog, args)) = try_parse_direct_allowlisted_exec(effective_cmd) {
-        let mut c = crate::hidden_command(&prog);
-        c.args(&args);
-        let mut tokens = Vec::with_capacity(1 + args.len());
-        tokens.push(prog);
-        tokens.extend(args);
-        (c, tokens)
-    } else {
-        let tokens = split_command_tokens(effective_cmd)
-            .unwrap_or_else(|| vec![effective_cmd.to_string()]);
-        #[cfg(windows)]
-        let c = {
-            use std::os::windows::process::CommandExt;
-            let mut shell = crate::hidden_command("cmd");
-            shell.arg("/d").arg("/s").arg("/c");
-            shell.raw_arg(format!("\"{effective_cmd}\""));
-            shell
-        };
-        #[cfg(not(windows))]
-        let c = {
-            let mut shell = crate::hidden_command("sh");
-            shell.arg("-c").arg(effective_cmd);
-            shell
-        };
-        (c, tokens)
-    };
-
-    cmd.0
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .env("NO_COLOR", "1")
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.0.creation_flags(CREATE_NO_WINDOW);
+fn skipped_execution(item: &CheckCommandItem, reason: String) -> RawExecution {
+    let name = item
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| item.command.trim())
+        .to_string();
+    RawExecution {
+        name,
+        command: item.command.clone(),
+        cmd_tokens: Vec::new(),
+        exit_code: -1,
+        timed_out: false,
+        skipped: true,
+        elapsed_ms: 0,
+        stdout: String::new(),
+        stderr: reason.clone(),
+        raw_full: reason,
+        reaped_helpers: 0,
+        lossy_replacements: 0,
     }
-
-    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = Path::new(dir);
-        if p.exists() {
-            cmd.0.current_dir(p);
-        }
-    }
-
-    cmd
 }
 
 fn run_single_command(
@@ -786,6 +740,8 @@ fn run_single_command(
     default_cwd: Option<&str>,
     default_timeout_sec: u64,
     shared_deadline: Instant,
+    extra_env: &[(String, String)],
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> RawExecution {
     let start = Instant::now();
     let name = item
@@ -801,6 +757,10 @@ fn run_single_command(
         .unwrap_or(default_timeout_sec)
         .clamp(1, MAX_TIMEOUT_SEC);
 
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return skipped_execution(item, "skipped: cancelled by fail_fast".to_string());
+    }
+
     let now = Instant::now();
     if now >= shared_deadline {
         let msg = "skipped: shared 150s call budget exhausted".to_string();
@@ -810,10 +770,13 @@ fn run_single_command(
             cmd_tokens: Vec::new(),
             exit_code: -1,
             timed_out: true,
+            skipped: false,
             elapsed_ms: 0,
             stdout: String::new(),
             stderr: msg.clone(),
             raw_full: msg,
+            reaped_helpers: 0,
+            lossy_replacements: 0,
         };
     }
 
@@ -841,6 +804,10 @@ fn run_single_command(
         None
     };
 
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return skipped_execution(item, "skipped: cancelled by fail_fast".to_string());
+    }
+
     let now = Instant::now();
     if now >= shared_deadline {
         let msg = "skipped: shared 150s call budget exhausted".to_string();
@@ -850,19 +817,64 @@ fn run_single_command(
             cmd_tokens: Vec::new(),
             exit_code: -1,
             timed_out: true,
+            skipped: false,
             elapsed_ms: 0,
             stdout: String::new(),
             stderr: msg.clone(),
             raw_full: msg,
+            reaped_helpers: 0,
+            lossy_replacements: 0,
         };
     }
 
-    let cmd_deadline = (now + Duration::from_secs(item_timeout)).min(shared_deadline);
+    let remaining_shared = shared_deadline.saturating_duration_since(now);
+    let timeout = Duration::from_secs(item_timeout).min(remaining_shared);
 
-    let (mut proc_cmd, cmd_tokens) = build_command_process(&effective_cmd, effective_cwd);
+    let cwd_path: Option<PathBuf> = effective_cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.exists());
 
-    let mut child = match proc_cmd.spawn() {
-        Ok(c) => c,
+    let mut env_pairs: Vec<(&str, &str)> = Vec::with_capacity(4 + extra_env.len());
+    env_pairs.push(("GIT_TERMINAL_PROMPT", "0"));
+    env_pairs.push(("GCM_INTERACTIVE", "never"));
+    env_pairs.push(("NO_COLOR", "1"));
+    env_pairs.push(("AGY_CLI_DISABLE_AUTO_UPDATE", "true"));
+    for (k, v) in extra_env {
+        env_pairs.push((k.as_str(), v.as_str()));
+    }
+
+    let (exec_res, cmd_tokens) =
+        if let Some((prog, args)) = try_parse_direct_allowlisted_exec(&effective_cmd) {
+            let mut tokens = Vec::with_capacity(1 + args.len());
+            tokens.push(prog.clone());
+            tokens.extend(args.iter().cloned());
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let res = kite_exec::run_in_dir_with_env(
+                Path::new(&prog),
+                &arg_refs,
+                cwd_path.as_deref(),
+                &env_pairs,
+                timeout,
+                cancel,
+            );
+            (res, tokens)
+        } else {
+            let tokens = split_command_tokens(&effective_cmd)
+                .unwrap_or_else(|| vec![effective_cmd.clone()]);
+            let res = kite_exec::run_shell_command_with_env(
+                &effective_cmd,
+                cwd_path.as_deref(),
+                &env_pairs,
+                timeout,
+                cancel,
+            );
+            (res, tokens)
+        };
+
+    let out = match exec_res {
+        Ok(o) => o,
         Err(err) => {
             let msg = format!("failed to spawn command: {err}");
             return RawExecution {
@@ -871,68 +883,44 @@ fn run_single_command(
                 cmd_tokens,
                 exit_code: -1,
                 timed_out: false,
+                skipped: false,
                 elapsed_ms: start.elapsed().as_millis() as u64,
                 stdout: String::new(),
                 stderr: msg.clone(),
                 raw_full: msg,
+                reaped_helpers: 0,
+                lossy_replacements: 0,
             };
         }
     };
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let stdout_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let stderr_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let mut timed_out = false;
-    let exit_code = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.code().unwrap_or(-1),
-            Ok(None) => {
-                if Instant::now() >= cmd_deadline {
-                    timed_out = true;
-                    kill_process_tree(&mut child);
-                    break -1;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                kill_process_tree(&mut child);
-                break -1;
-            }
-        }
-    };
-
-    let stdout_bytes = stdout_handle.join().unwrap_or_default();
-    let stderr_bytes = stderr_handle.join().unwrap_or_default();
-    let stdout = decode_console_bytes(&stdout_bytes);
-    let stderr = decode_console_bytes(&stderr_bytes);
-    let raw_full = combine_raw_streams(&stdout, &stderr);
+    let pref = kite_exec::fallback_preference_from_env();
+    let stdout_dec = kite_exec::decode_bytes_smart(&out.stdout, pref);
+    let stderr_dec = kite_exec::decode_bytes_smart(&out.stderr, pref);
+    let lossy_replacements = stdout_dec.invalid_sequences + stderr_dec.invalid_sequences;
+    let stdout = stdout_dec.text;
+    let stderr = stderr_dec.text;
+    let mut raw_full = combine_raw_streams(&stdout, &stderr);
+    let was_cancelled = !out.timed_out
+        && out.code.is_none()
+        && cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    if was_cancelled && raw_full.trim().is_empty() {
+        raw_full = "cancelled by fail_fast".to_string();
+    }
 
     RawExecution {
         name,
         command: item.command.clone(),
         cmd_tokens,
-        exit_code,
-        timed_out,
+        exit_code: out.code.unwrap_or(-1),
+        timed_out: out.timed_out,
+        skipped: false,
         elapsed_ms: start.elapsed().as_millis() as u64,
         stdout,
         stderr,
         raw_full,
+        reaped_helpers: out.reaped_helpers,
+        lossy_replacements,
     }
 }
 
@@ -960,9 +948,13 @@ fn format_section_label_fields(
     name: &str,
     exit_code: i32,
     timed_out: bool,
+    skipped: bool,
     elapsed_ms: u64,
+    reaped_helpers: usize,
 ) -> String {
-    let status = if timed_out {
+    let status = if skipped {
+        "SKIP".to_string()
+    } else if timed_out {
         "TIMEOUT".to_string()
     } else if exit_code == 0 {
         "PASS".to_string()
@@ -970,7 +962,11 @@ fn format_section_label_fields(
         format!("FAIL exit={exit_code}")
     };
     let short_name = slice_utf8_prefix(name, MAX_SECTION_NAME_BYTES);
-    format!("[{status}] {short_name} ({elapsed_ms} ms)\n")
+    if reaped_helpers > 0 {
+        format!("[{status}] {short_name} ({elapsed_ms} ms, reaped {reaped_helpers} helpers)\n")
+    } else {
+        format!("[{status}] {short_name} ({elapsed_ms} ms)\n")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -992,7 +988,12 @@ enum CommandSlot {
 }
 
 fn is_non_deterministic_timeout_or_invalid(exec: &RawExecution) -> bool {
-    if exec.timed_out || exec.exit_code < 0 || exec.cmd_tokens.is_empty() || exec.command.trim().is_empty() {
+    if exec.skipped
+        || exec.timed_out
+        || exec.exit_code < 0
+        || exec.cmd_tokens.is_empty()
+        || exec.command.trim().is_empty()
+    {
         return true;
     }
     if exec.exit_code != 0 {
@@ -1007,6 +1008,257 @@ fn is_non_deterministic_timeout_or_invalid(exec: &RawExecution) -> bool {
         }
     }
     false
+}
+
+struct DagPlan {
+    deps: Vec<Vec<(usize, String, bool)>>,
+    depended_on: Vec<bool>,
+}
+
+fn validate_check_dag(items: &[CheckCommandItem]) -> Result<DagPlan, String> {
+    let mut id_to_idx: HashMap<String, usize> = HashMap::with_capacity(items.len());
+    let mut declared_ids: Vec<Option<String>> = Vec::with_capacity(items.len());
+
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(raw_id) = item.id.as_deref() {
+            if raw_id.is_empty() || !raw_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(format!(
+                    "invalid check DAG: invalid job id '{raw_id}' (must match [A-Za-z0-9_]+)"
+                ));
+            }
+            let key = raw_id.to_ascii_lowercase();
+            if let Some(&prev_idx) = id_to_idx.get(&key) {
+                return Err(format!(
+                    "invalid check DAG: duplicate job id '{raw_id}' (conflicts with job #{prev_idx})"
+                ));
+            }
+            id_to_idx.insert(key, idx);
+            declared_ids.push(Some(raw_id.to_string()));
+        } else {
+            declared_ids.push(None);
+        }
+    }
+
+    let mut deps: Vec<Vec<(usize, String, bool)>> = vec![Vec::new(); items.len()];
+    let mut depended_on = vec![false; items.len()];
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
+    let mut in_degree: Vec<usize> = vec![0; items.len()];
+
+    for (idx, item) in items.iter().enumerate() {
+        let job_label = item
+            .id
+            .as_deref()
+            .or(item.name.as_deref())
+            .unwrap_or(&item.command);
+        let mut edge_hard: HashMap<usize, bool> = HashMap::new();
+        for dep_raw in &item.after {
+            let key = dep_raw.trim().to_ascii_lowercase();
+            let Some(&dep_idx) = id_to_idx.get(&key) else {
+                return Err(format!(
+                    "invalid check DAG: job '{job_label}' references unknown dependency '{dep_raw}'"
+                ));
+            };
+            if dep_idx == idx {
+                return Err(format!(
+                    "invalid check DAG: dependency cycle detected (job '{job_label}' depends on itself)"
+                ));
+            }
+            edge_hard.insert(dep_idx, true);
+        }
+        for dep_raw in &item.after_any {
+            let key = dep_raw.trim().to_ascii_lowercase();
+            let Some(&dep_idx) = id_to_idx.get(&key) else {
+                return Err(format!(
+                    "invalid check DAG: job '{job_label}' references unknown dependency '{dep_raw}'"
+                ));
+            };
+            if dep_idx == idx {
+                return Err(format!(
+                    "invalid check DAG: dependency cycle detected (job '{job_label}' depends on itself)"
+                ));
+            }
+            edge_hard.entry(dep_idx).or_insert(false);
+        }
+        for (dep_idx, is_hard) in edge_hard {
+            let dep_id = declared_ids[dep_idx].clone().unwrap_or_default();
+            deps[idx].push((dep_idx, dep_id, is_hard));
+            depended_on[dep_idx] = true;
+            adj[dep_idx].push(idx);
+            in_degree[idx] += 1;
+        }
+    }
+
+    let mut queue = VecDeque::new();
+    for (idx, &deg) in in_degree.iter().enumerate() {
+        if deg == 0 {
+            queue.push_back(idx);
+        }
+    }
+    let mut visited = 0usize;
+    while let Some(u) = queue.pop_front() {
+        visited += 1;
+        for &v in &adj[u] {
+            in_degree[v] -= 1;
+            if in_degree[v] == 0 {
+                queue.push_back(v);
+            }
+        }
+    }
+    if visited != items.len() {
+        let stuck: Vec<String> = in_degree
+            .iter()
+            .enumerate()
+            .filter(|(_, &deg)| deg > 0)
+            .map(|(i, _)| {
+                items[i]
+                    .id
+                    .as_deref()
+                    .or(items[i].name.as_deref())
+                    .unwrap_or(&items[i].command)
+                    .to_string()
+            })
+            .collect();
+        return Err(format!(
+            "invalid check DAG: dependency cycle detected involving: {}",
+            stuck.join(", ")
+        ));
+    }
+
+    Ok(DagPlan { deps, depended_on })
+}
+
+struct TempDagFilesGuard {
+    paths: Mutex<Vec<PathBuf>>,
+}
+
+impl TempDagFilesGuard {
+    fn new() -> Self {
+        Self {
+            paths: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn create_file(&self, dep_id: &str, job_idx: usize, content: &str) -> std::io::Result<PathBuf> {
+        static FILE_SEQ: AtomicUsize = AtomicUsize::new(0);
+        let seq = FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!(
+            "kite-ctx-dag-{pid}-{seq}-{job_idx}-{dep_id}.out"
+        ));
+        std::fs::write(&path, content.as_bytes())?;
+        if let Ok(mut guard) = self.paths.lock() {
+            guard.push(path.clone());
+        }
+        Ok(path)
+    }
+}
+
+impl Drop for TempDagFilesGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.paths.lock() {
+            for p in guard.drain(..) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+enum JobState {
+    Pending,
+    Running,
+    Cached { exit_code: i32 },
+    Executed(RawExecution),
+    Skipped { reason: String },
+}
+
+struct SchedulerState {
+    jobs: Vec<JobState>,
+    fail_fast_triggered: bool,
+}
+
+enum NextAction {
+    Run {
+        idx: usize,
+        extra_env: Vec<(String, String)>,
+    },
+    Done,
+}
+
+fn is_standalone_search_command(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let first_stage = trimmed.split('|').next().unwrap_or(trimmed).trim();
+    let Some((prog, _)) = next_token_with_rest(first_stage) else {
+        return false;
+    };
+    let bin = normalize_bin_name(&prog);
+    bin == "rg" || bin == "grep"
+}
+
+fn collect_batch_notes(items: &[CheckCommandItem], total_lossy: usize) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(warn) = kite_exec::format_lossy_warning(total_lossy) {
+        notes.push(warn);
+    }
+    let mut saw_curl = false;
+    let mut saw_search = false;
+    for item in items {
+        let effective = unwrap_trivial_windows_powershell(&item.command)
+            .unwrap_or_else(|| item.command.trim().to_string());
+        let lower = effective.to_ascii_lowercase();
+        if !saw_curl
+            && (has_command_word(&lower, "curl") || has_command_word(&lower, "invoke-webrequest"))
+        {
+            saw_curl = true;
+        }
+        if !saw_search && is_standalone_search_command(&effective) {
+            saw_search = true;
+        }
+    }
+    if saw_curl {
+        notes.push("tip: prefer kite_web_fetch for cached web docs".to_string());
+    }
+    if saw_search {
+        notes.push("tip: prefer kite_batch_search for cached search".to_string());
+    }
+    notes
+}
+
+fn fit_check_sections(
+    pairs: &[(String, String)],
+    reservations: &[Option<usize>],
+    sections_budget: usize,
+    head_ratio: f64,
+) -> Vec<(String, String)> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    if reservations.iter().any(|r| r.is_some()) {
+        let label_bytes: usize = pairs.iter().map(|(label, _)| label.len()).sum();
+        let body_budget = sections_budget.saturating_sub(label_bytes);
+        let needs: Vec<usize> = pairs.iter().map(|(_, body)| body.len()).collect();
+        let budgets = crate::output_budget::fit_sections_with_reservations(
+            &needs,
+            reservations,
+            body_budget,
+        );
+        pairs
+            .iter()
+            .zip(budgets)
+            .map(|((label, body), budget)| {
+                let fitted = if body.len() <= budget {
+                    body.clone()
+                } else {
+                    truncate_utf8_head_tail(body, budget, head_ratio, None)
+                };
+                (label.clone(), fitted)
+            })
+            .collect()
+    } else {
+        fit_sections_to_byte_budget(pairs, sections_budget, head_ratio)
+    }
 }
 
 /// Execute up to 12 independent non-interactive shell commands in a bounded worker pool,
@@ -1038,6 +1290,32 @@ pub fn execute_run_checks(
 
     let capped_len = req.commands.len().min(MAX_COMMANDS);
     let items = &req.commands[..capped_len];
+    let dag = match validate_check_dag(items) {
+        Ok(d) => d,
+        Err(err_msg) => {
+            let raw_text = format!(
+                "Checks: 0 passed, {} failed ({} total)\n{err_msg}",
+                items.len(),
+                items.len()
+            );
+            let text = if raw_text.len() > max_bytes {
+                truncate_utf8_head_tail(&raw_text, max_bytes, FAILURE_HEAD_RATIO, None)
+            } else {
+                raw_text
+            };
+            let delivered_bytes = text.len();
+            return RunChecksResponse {
+                text,
+                passed: 0,
+                failed: items.len(),
+                results: Vec::new(),
+                raw_bytes: 0,
+                delivered_bytes,
+                elapsed_ms: overall_start.elapsed().as_millis() as u64,
+            };
+        }
+    };
+
     let default_concurrency = resolve_default_concurrency(is_swarm_or_thread_mode_env());
     let concurrency = req
         .concurrency
@@ -1054,19 +1332,28 @@ pub fn execute_run_checks(
         .map(|m| m.trim().eq_ignore_ascii_case("full"))
         .unwrap_or(false);
     let fresh = req.fresh.unwrap_or(false);
+    let fail_fast = req.fail_fast.unwrap_or(false);
     let default_cwd = req.cwd.as_deref();
     let shared_deadline = overall_start + Duration::from_secs(SHARED_CALL_BUDGET_SEC);
+
+    let has_dag_inputs: Vec<bool> = items
+        .iter()
+        .map(|it| !it.after.is_empty() || !it.after_any.is_empty())
+        .collect();
 
     let mut fp_memo: HashMap<PathBuf, Option<(String, String, String)>> = HashMap::new();
     let mut per_cmd_cache_ctx: Vec<Option<(String, String, String)>> = Vec::with_capacity(items.len());
     let mut cached_slots: Vec<Option<CachedCheckCommand>> = vec![None; items.len()];
-    let mut miss_indices: Vec<usize> = Vec::new();
+    let mut miss_count = 0usize;
     let mut cache_hit_count = 0usize;
 
     for (idx, item) in items.iter().enumerate() {
         let effective_cmd = unwrap_trivial_windows_powershell(&item.command)
             .unwrap_or_else(|| item.command.trim().to_string());
-        let ctx_opt = if engine.is_some() && !effective_cmd.trim().is_empty() {
+        let ctx_opt = if engine.is_some()
+            && !effective_cmd.trim().is_empty()
+            && !has_dag_inputs[idx]
+        {
             let effective_cwd = item.cwd.as_deref().or(default_cwd);
             let fp_dir = effective_cwd
                 .map(str::trim)
@@ -1098,7 +1385,7 @@ pub fn execute_run_checks(
             None
         };
 
-        if !fresh {
+        if !fresh && !has_dag_inputs[idx] && !dag.depended_on[idx] {
             if let (Some(eng), Some((ws_root, fingerprint, canonical_args))) = (engine, &ctx_opt) {
                 if let Ok(Some(entry)) = eng.shared().get_tool_cache(
                     ws_root,
@@ -1119,42 +1406,214 @@ pub fn execute_run_checks(
         }
 
         per_cmd_cache_ctx.push(ctx_opt);
-        miss_indices.push(idx);
+        miss_count += 1;
     }
 
-    let exec_slots: Vec<Mutex<Option<RawExecution>>> =
-        (0..items.len()).map(|_| Mutex::new(None)).collect();
+    let initial_jobs: Vec<JobState> = cached_slots
+        .iter()
+        .map(|c| match c {
+            Some(cached) => JobState::Cached {
+                exit_code: cached.exit_code,
+            },
+            None => JobState::Pending,
+        })
+        .collect();
 
-    if !miss_indices.is_empty() {
-        let next_miss = AtomicUsize::new(0);
-        let worker_count = concurrency.min(miss_indices.len());
+    let temp_dag_files = TempDagFilesGuard::new();
+    let sched_lock = Mutex::new(SchedulerState {
+        jobs: initial_jobs,
+        fail_fast_triggered: false,
+    });
+    let sched_cvar = Condvar::new();
+    let fail_fast_cancel = std::sync::Arc::new(AtomicBool::new(false));
+
+    if miss_count > 0 {
+        let worker_count = concurrency.min(miss_count);
         std::thread::scope(|scope| {
             for _ in 0..worker_count {
                 scope.spawn(|| loop {
-                    let pos = next_miss.fetch_add(1, Ordering::Relaxed);
-                    if pos >= miss_indices.len() {
+                    let action = {
+                        let mut state = sched_lock.lock().unwrap();
+                        loop {
+                            let mut progressed = true;
+                            while progressed {
+                                progressed = false;
+                                for idx in 0..items.len() {
+                                    if !matches!(state.jobs[idx], JobState::Pending) {
+                                        continue;
+                                    }
+                                    let mut skip_reason: Option<String> = None;
+                                    for (dep_idx, dep_id, is_hard) in &dag.deps[idx] {
+                                        if !*is_hard {
+                                            continue;
+                                        }
+                                        match &state.jobs[*dep_idx] {
+                                            JobState::Executed(e)
+                                                if e.skipped || e.timed_out || e.exit_code != 0 =>
+                                            {
+                                                skip_reason = Some(format!(
+                                                    "skipped: dependency '{dep_id}' failed"
+                                                ));
+                                                break;
+                                            }
+                                            JobState::Skipped { .. } => {
+                                                skip_reason = Some(format!(
+                                                    "skipped: dependency '{dep_id}' failed"
+                                                ));
+                                                break;
+                                            }
+                                            JobState::Cached { exit_code } if *exit_code != 0 => {
+                                                skip_reason = Some(format!(
+                                                    "skipped: dependency '{dep_id}' failed"
+                                                ));
+                                                break;
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    if skip_reason.is_none()
+                                        && fail_fast
+                                        && state.fail_fast_triggered
+                                        && items[idx].after_any.is_empty()
+                                    {
+                                        skip_reason =
+                                            Some("skipped: cancelled by fail_fast".to_string());
+                                    }
+                                    if let Some(reason) = skip_reason {
+                                        state.jobs[idx] = JobState::Skipped { reason };
+                                        progressed = true;
+                                    }
+                                }
+                            }
+
+                            let mut ready_idx: Option<usize> = None;
+                            let mut any_running = false;
+                            let mut any_pending = false;
+                            for idx in 0..items.len() {
+                                match &state.jobs[idx] {
+                                    JobState::Running => any_running = true,
+                                    JobState::Pending => {
+                                        any_pending = true;
+                                        if ready_idx.is_none() {
+                                            let deps_satisfied = dag.deps[idx].iter().all(
+                                                |(dep_idx, _, is_hard)| match &state.jobs[*dep_idx] {
+                                                    JobState::Executed(e) => {
+                                                        if *is_hard {
+                                                            !e.skipped
+                                                                && !e.timed_out
+                                                                && e.exit_code == 0
+                                                        } else {
+                                                            true
+                                                        }
+                                                    }
+                                                    JobState::Skipped { .. } => !*is_hard,
+                                                    JobState::Cached { exit_code } => {
+                                                        if *is_hard {
+                                                            *exit_code == 0
+                                                        } else {
+                                                            true
+                                                        }
+                                                    }
+                                                    JobState::Pending | JobState::Running => false,
+                                                },
+                                            );
+                                            if deps_satisfied {
+                                                ready_idx = Some(idx);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+
+                            if let Some(idx) = ready_idx {
+                                let effective_cmd_lower =
+                                    unwrap_trivial_windows_powershell(&items[idx].command)
+                                        .unwrap_or_else(|| items[idx].command.trim().to_string())
+                                        .to_ascii_lowercase();
+                                let raw_cmd_lower = items[idx].command.to_ascii_lowercase();
+                                let mut extra_env = Vec::new();
+                                for (dep_idx, dep_id, _) in &dag.deps[idx] {
+                                    let dep_stdout = match &state.jobs[*dep_idx] {
+                                        JobState::Executed(e) if !e.skipped => e.stdout.as_str(),
+                                        _ => "",
+                                    };
+                                    let trimmed_out = slice_utf8_prefix(
+                                        dep_stdout.trim(),
+                                        DAG_OUT_MAX_BYTES,
+                                    )
+                                    .to_string();
+                                    extra_env.push((format!("OUT_{dep_id}"), trimmed_out));
+
+                                    let file_needle =
+                                        format!("file_{}", dep_id.to_ascii_lowercase());
+                                    if effective_cmd_lower.contains(&file_needle)
+                                        || raw_cmd_lower.contains(&file_needle)
+                                    {
+                                        if let Ok(path) =
+                                            temp_dag_files.create_file(dep_id, idx, dep_stdout)
+                                        {
+                                            extra_env.push((
+                                                format!("FILE_{dep_id}"),
+                                                path.to_string_lossy().into_owned(),
+                                            ));
+                                        }
+                                    }
+                                }
+                                state.jobs[idx] = JobState::Running;
+                                break NextAction::Run { idx, extra_env };
+                            }
+
+                            if !any_pending && !any_running {
+                                sched_cvar.notify_all();
+                                break NextAction::Done;
+                            }
+
+                            if !any_running {
+                                break NextAction::Done;
+                            }
+
+                            state = sched_cvar.wait(state).unwrap();
+                        }
+                    };
+
+                    let NextAction::Run { idx, extra_env } = action else {
                         break;
-                    }
-                    let idx = miss_indices[pos];
+                    };
+                    let cancel_flag = if fail_fast && items[idx].after_any.is_empty() {
+                        Some(&fail_fast_cancel)
+                    } else {
+                        None
+                    };
                     let exec = run_single_command(
                         &items[idx],
                         default_cwd,
                         default_timeout_sec,
                         shared_deadline,
+                        &extra_env,
+                        cancel_flag,
                     );
-                    if let Ok(mut guard) = exec_slots[idx].lock() {
-                        *guard = Some(exec);
+                    let failed_this = exec.skipped || exec.timed_out || exec.exit_code != 0;
+                    {
+                        let mut state = sched_lock.lock().unwrap();
+                        if fail_fast && failed_this {
+                            state.fail_fast_triggered = true;
+                            fail_fast_cancel.store(true, Ordering::Relaxed);
+                        }
+                        state.jobs[idx] = JobState::Executed(exec);
+                        sched_cvar.notify_all();
                     }
                 });
             }
         });
     }
 
+    let final_jobs = sched_lock.into_inner().map(|s| s.jobs).unwrap_or_default();
     let slots: Vec<CommandSlot> = cached_slots
         .into_iter()
-        .zip(exec_slots)
+        .zip(final_jobs)
         .enumerate()
-        .map(|(i, (cached_opt, exec_mutex))| {
+        .map(|(i, (cached_opt, job_state))| {
             if let Some(cached) = cached_opt {
                 let name = items[i]
                     .name
@@ -1169,19 +1628,11 @@ pub fn execute_run_checks(
                     cached,
                 }
             } else {
-                let exec = exec_mutex.into_inner().ok().flatten().unwrap_or_else(|| {
-                    RawExecution {
-                        name: items[i].command.clone(),
-                        command: items[i].command.clone(),
-                        cmd_tokens: Vec::new(),
-                        exit_code: -1,
-                        timed_out: false,
-                        elapsed_ms: 0,
-                        stdout: String::new(),
-                        stderr: "worker failed".to_string(),
-                        raw_full: "worker failed".to_string(),
-                    }
-                });
+                let exec = match job_state {
+                    JobState::Executed(e) => e,
+                    JobState::Skipped { reason } => skipped_execution(&items[i], reason),
+                    _ => skipped_execution(&items[i], "worker failed".to_string()),
+                };
                 CommandSlot::Executed(exec)
             }
         })
@@ -1191,7 +1642,7 @@ pub fn execute_run_checks(
         .iter()
         .filter(|s| match s {
             CommandSlot::Cached { cached, .. } => cached.exit_code == 0,
-            CommandSlot::Executed(e) => !e.timed_out && e.exit_code == 0,
+            CommandSlot::Executed(e) => !e.skipped && !e.timed_out && e.exit_code == 0,
         })
         .count();
     let failed = slots.len() - passed;
@@ -1199,7 +1650,20 @@ pub fn execute_run_checks(
         .iter()
         .map(|s| match s {
             CommandSlot::Cached { cached, .. } => cached.raw_bytes,
-            CommandSlot::Executed(e) => e.raw_full.len(),
+            CommandSlot::Executed(e) => {
+                if e.skipped {
+                    0
+                } else {
+                    e.raw_full.len()
+                }
+            }
+        })
+        .sum();
+    let total_lossy: usize = slots
+        .iter()
+        .map(|s| match s {
+            CommandSlot::Cached { .. } => 0,
+            CommandSlot::Executed(e) => e.lossy_replacements,
         })
         .sum();
 
@@ -1214,6 +1678,8 @@ pub fn execute_run_checks(
                     name,
                     cached.exit_code,
                     false,
+                    false,
+                    0,
                     0,
                 ));
                 candidates.push(cached.output.clone());
@@ -1224,8 +1690,14 @@ pub fn execute_run_checks(
                     &exec.name,
                     exec.exit_code,
                     exec.timed_out,
+                    exec.skipped,
                     exec.elapsed_ms,
+                    exec.reaped_helpers,
                 ));
+                if exec.skipped {
+                    candidates.push(exec.raw_full.clone());
+                    continue;
+                }
                 let item_passed = !exec.timed_out && exec.exit_code == 0;
                 let filtered = filter_command_output(
                     &exec.cmd_tokens,
@@ -1288,20 +1760,28 @@ pub fn execute_run_checks(
         "Checks: {passed} passed, {failed} failed ({} total, {elapsed_ms} ms){truncated_note}\n",
         slots.len()
     );
+    let notes = collect_batch_notes(items, total_lossy);
+    let footer = if notes.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", notes.join("\n"))
+    };
     let sep_bytes = slots.len().saturating_sub(1);
-    let sections_budget = max_bytes.saturating_sub(header.len() + sep_bytes);
+    let sections_budget = max_bytes.saturating_sub(header.len() + sep_bytes + footer.len());
     let head_ratio = if failed > 0 && !is_full_mode {
         FAILURE_HEAD_RATIO
     } else {
         GENERAL_HEAD_RATIO
     };
+    let reservations: Vec<Option<usize>> = items.iter().map(|it| it.reserve_output_bytes).collect();
 
     let initial_pairs: Vec<(String, String)> = labels
         .iter()
         .cloned()
         .zip(candidates.iter().cloned())
         .collect();
-    let initial_fitted = fit_sections_to_byte_budget(&initial_pairs, sections_budget, head_ratio);
+    let initial_fitted =
+        fit_check_sections(&initial_pairs, &reservations, sections_budget, head_ratio);
 
     let mut spilled_any = false;
 
@@ -1310,7 +1790,7 @@ pub fn execute_run_checks(
             let CommandSlot::Executed(exec) = slot else {
                 continue;
             };
-            if exec.raw_full.trim().is_empty() {
+            if exec.skipped || exec.raw_full.trim().is_empty() {
                 continue;
             }
             let fitted_body = &initial_fitted[idx].1;
@@ -1343,7 +1823,7 @@ pub fn execute_run_checks(
             let CommandSlot::Executed(exec) = slot else {
                 continue;
             };
-            if is_non_deterministic_timeout_or_invalid(exec) {
+            if has_dag_inputs[idx] || is_non_deterministic_timeout_or_invalid(exec) {
                 continue;
             }
             if let Some((ws_root, fingerprint, canonical_args)) = &per_cmd_cache_ctx[idx] {
@@ -1377,7 +1857,7 @@ pub fn execute_run_checks(
             .cloned()
             .zip(candidates.iter().cloned())
             .collect();
-        fit_sections_to_byte_budget(&pairs, sections_budget, head_ratio)
+        fit_check_sections(&pairs, &reservations, sections_budget, head_ratio)
     } else {
         initial_fitted
     };
@@ -1405,13 +1885,14 @@ pub fn execute_run_checks(
                 });
             }
             CommandSlot::Executed(exec) => {
+                let raw_bytes = if exec.skipped { 0 } else { exec.raw_full.len() };
                 results.push(CheckCommandResult {
                     name: exec.name,
                     command: exec.command,
                     exit_code: exec.exit_code,
                     timed_out: exec.timed_out,
                     elapsed_ms: exec.elapsed_ms,
-                    raw_bytes: exec.raw_full.len(),
+                    raw_bytes,
                     output: body,
                     ccr_hash: ccr_hashes[idx].clone(),
                 });
@@ -1419,10 +1900,11 @@ pub fn execute_run_checks(
         }
     }
 
-    let mut text = format!("{header}{}", rendered_sections.join("\n"));
+    let mut text = format!("{header}{}{footer}", rendered_sections.join("\n"));
     if text.len() > max_bytes {
         text = truncate_utf8_head_tail(&text, max_bytes, head_ratio, None);
     }
+    drop(temp_dag_files);
     let delivered_bytes = text.len();
 
     if let Some(eng) = engine {
@@ -2245,5 +2727,344 @@ mod tests {
         assert!(recovered.path.is_some(), "stale lock should be cleaned up");
         drop(recovered);
         assert!(!lock_path.exists());
+    }
+
+    #[test]
+    fn execute_run_checks_dag_passes_out_and_file_env_and_cleans_temp_files() {
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let step1_cmd = shell_print_and_exit_cmd(&["alpha-dag-out", "second-line"], 0);
+        let step2_cmd = if cfg!(windows) {
+            r#"powershell -NoProfile -Command "Write-Output ('OUT=' + $env:OUT_step1); Write-Output ('FILE_PATH=' + $env:FILE_step1); Write-Output ('FILE_TEXT=' + (Get-Content -Raw -Path $env:FILE_step1).Trim())""#.to_string()
+        } else {
+            r#"printf 'OUT=%s\nFILE_PATH=%s\nFILE_TEXT=%s\n' "$OUT_step1" "$FILE_step1" "$(cat "$FILE_step1")""#.to_string()
+        };
+
+        let req = RunChecksRequest {
+            output_mode: Some("full".to_string()),
+            commands: vec![
+                CheckCommandItem {
+                    id: Some("step1".to_string()),
+                    name: Some("produce".to_string()),
+                    command: step1_cmd,
+                    ..Default::default()
+                },
+                CheckCommandItem {
+                    id: Some("step2".to_string()),
+                    name: Some("consume".to_string()),
+                    command: step2_cmd,
+                    after: vec!["STEP1".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let res = execute_run_checks(Some(&engine), &req);
+        assert_eq!(res.passed, 2, "unexpected text: {}", res.text);
+        assert_eq!(res.failed, 0);
+        let out2 = &res.results[1].output;
+        assert!(out2.contains("OUT=alpha-dag-out"), "got: {out2:?}");
+        assert!(out2.contains("second-line"), "got: {out2:?}");
+        let file_path = out2
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("FILE_PATH="))
+            .map(str::trim)
+            .expect("downstream should print FILE_step1 path");
+        assert!(!file_path.is_empty());
+        assert!(
+            !Path::new(file_path).exists(),
+            "RAII guard must delete temp DAG file {file_path:?} after execute_run_checks returns"
+        );
+    }
+
+    #[test]
+    fn execute_run_checks_dag_after_skips_downstream_on_failure_while_after_any_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let skipped_marker = dir.path().join("skipped.log");
+        let cleanup_marker = dir.path().join("cleanup.log");
+
+        let req = RunChecksRequest {
+            output_mode: Some("full".to_string()),
+            commands: vec![
+                CheckCommandItem {
+                    id: Some("build".to_string()),
+                    name: Some("build".to_string()),
+                    command: shell_print_and_exit_cmd(&["error: compile failed"], 1),
+                    ..Default::default()
+                },
+                CheckCommandItem {
+                    id: Some("test".to_string()),
+                    name: Some("test".to_string()),
+                    command: shell_append_print_and_exit_cmd(&skipped_marker, "RAN", &["should-skip"], 0),
+                    after: vec!["build".to_string()],
+                    ..Default::default()
+                },
+                CheckCommandItem {
+                    id: Some("cleanup".to_string()),
+                    name: Some("cleanup".to_string()),
+                    command: shell_append_print_and_exit_cmd(&cleanup_marker, "CLEAN", &["cleanup-ok"], 0),
+                    after_any: vec!["build".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let res = execute_run_checks(None, &req);
+        assert_eq!(res.passed, 1, "expected only cleanup to pass: {}", res.text);
+        assert_eq!(res.failed, 2);
+        assert_eq!(res.results[1].exit_code, -1);
+        assert!(res.results[1].output.contains("skipped: dependency 'build' failed"));
+        assert!(!skipped_marker.exists(), "after-dependent job must not execute");
+        assert_eq!(res.results[2].exit_code, 0);
+        assert!(cleanup_marker.exists(), "after_any cleanup job must still execute");
+    }
+
+    #[test]
+    fn execute_run_checks_dag_rejects_cycles_duplicate_ids_and_unknown_deps() {
+        let cycle_res = execute_run_checks(
+            None,
+            &RunChecksRequest {
+                commands: vec![
+                    CheckCommandItem {
+                        id: Some("a".to_string()),
+                        command: "echo a".to_string(),
+                        after: vec!["b".to_string()],
+                        ..Default::default()
+                    },
+                    CheckCommandItem {
+                        id: Some("b".to_string()),
+                        command: "echo b".to_string(),
+                        after_any: vec!["a".to_string()],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        assert_eq!(cycle_res.passed, 0);
+        assert!(cycle_res.failed > 0);
+        assert!(cycle_res.text.contains("cycle"), "got: {}", cycle_res.text);
+
+        let dup_res = execute_run_checks(
+            None,
+            &RunChecksRequest {
+                commands: vec![
+                    CheckCommandItem {
+                        id: Some("Build".to_string()),
+                        command: "echo 1".to_string(),
+                        ..Default::default()
+                    },
+                    CheckCommandItem {
+                        id: Some("build".to_string()),
+                        command: "echo 2".to_string(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        assert_eq!(dup_res.passed, 0);
+        assert!(dup_res.failed > 0);
+        assert!(dup_res.text.contains("duplicate"), "got: {}", dup_res.text);
+
+        let unknown_res = execute_run_checks(
+            None,
+            &RunChecksRequest {
+                commands: vec![CheckCommandItem {
+                    id: Some("x".to_string()),
+                    command: "echo x".to_string(),
+                    after: vec!["missing_dep".to_string()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(unknown_res.passed, 0);
+        assert!(unknown_res.failed > 0);
+        assert!(unknown_res.text.contains("unknown dependency"), "got: {}", unknown_res.text);
+
+        let bad_id_res = execute_run_checks(
+            None,
+            &RunChecksRequest {
+                commands: vec![CheckCommandItem {
+                    id: Some("bad-id".to_string()),
+                    command: "echo bad".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(bad_id_res.passed, 0);
+        assert!(bad_id_res.failed > 0);
+        assert!(bad_id_res.text.contains("invalid job id"), "got: {}", bad_id_res.text);
+    }
+
+    #[test]
+    fn execute_run_checks_fail_fast_skips_unstarted_jobs_and_runs_after_any() {
+        let dir = tempfile::tempdir().unwrap();
+        let sibling_marker = dir.path().join("sibling.log");
+        let cleanup_marker = dir.path().join("cleanup.log");
+
+        let res = execute_run_checks(
+            None,
+            &RunChecksRequest {
+                concurrency: Some(1),
+                fail_fast: Some(true),
+                commands: vec![
+                    CheckCommandItem {
+                        id: Some("first".to_string()),
+                        name: Some("first-fail".to_string()),
+                        command: shell_print_and_exit_cmd(&["error: boom"], 2),
+                        ..Default::default()
+                    },
+                    CheckCommandItem {
+                        id: Some("second".to_string()),
+                        name: Some("unstarted-sibling".to_string()),
+                        command: shell_append_print_and_exit_cmd(&sibling_marker, "SIB", &["ok"], 0),
+                        ..Default::default()
+                    },
+                    CheckCommandItem {
+                        id: Some("third".to_string()),
+                        name: Some("cleanup".to_string()),
+                        command: shell_append_print_and_exit_cmd(&cleanup_marker, "CLN", &["done"], 0),
+                        after_any: vec!["first".to_string()],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(res.passed, 1, "expected cleanup to pass: {}", res.text);
+        assert_eq!(res.failed, 2);
+        assert!(res.results[1].output.contains("fail_fast"));
+        assert!(!sibling_marker.exists(), "fail_fast must skip unstarted sibling");
+        assert!(cleanup_marker.exists(), "after_any cleanup must still run under fail_fast");
+    }
+
+    #[test]
+    fn execute_run_checks_reserve_output_bytes_protects_reserved_section() {
+        let big_noise_cmd = if cfg!(windows) {
+            "powershell -NoProfile -Command \"1..120 | ForEach-Object { Write-Output ('NOISE-ROW-' + $_ + '-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') }\"".to_string()
+        } else {
+            "i=1; while [ $i -le 120 ]; do printf 'NOISE-ROW-%d-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\\n' $i; i=$((i+1)); done".to_string()
+        };
+        let reserved_payload = format!("RESERVED_CRITICAL_START_{}_END", "K".repeat(180));
+        let reserved_cmd = shell_print_and_exit_cmd(&[&reserved_payload], 0);
+
+        let res = execute_run_checks(
+            None,
+            &RunChecksRequest {
+                output_mode: Some("full".to_string()),
+                max_bytes: Some(900),
+                commands: vec![
+                    CheckCommandItem {
+                        name: Some("noisy".to_string()),
+                        command: big_noise_cmd,
+                        ..Default::default()
+                    },
+                    CheckCommandItem {
+                        name: Some("important".to_string()),
+                        command: reserved_cmd,
+                        reserve_output_bytes: Some(450),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(res.passed, 2);
+        assert!(res.text.len() <= 900, "text exceeded budget: {}", res.text.len());
+        assert!(
+            res.results[1].output.contains(&reserved_payload),
+            "reserved section was truncated: {:?}",
+            res.results[1].output
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn execute_run_checks_reaps_windows_orphan_grandchild_without_hanging() {
+        let cmd = r#"powershell -NoProfile -Command "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c ping -n 10 127.0.0.1 >nul' -PassThru -WindowStyle Hidden; Write-Output ('orphan-parent-done:' + $p.Id)""#.to_string();
+        let res = execute_run_checks(
+            None,
+            &RunChecksRequest {
+                output_mode: Some("full".to_string()),
+                timeout_sec: Some(15),
+                commands: vec![CheckCommandItem {
+                    name: Some("orphan-test".to_string()),
+                    command: cmd,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(res.passed, 1, "unexpected failure: {}", res.text);
+        assert!(
+            res.elapsed_ms < 6_000,
+            "run_checks hung waiting on orphan grandchild: {} ms",
+            res.elapsed_ms
+        );
+        assert!(
+            res.text.contains("reaped ") && res.text.contains("helpers"),
+            "expected 'reaped N helpers' in header: {}",
+            res.text
+        );
+    }
+
+    #[test]
+    fn execute_run_checks_decodes_non_utf8_and_emits_coaching_tips() {
+        let utf16_cmd = if cfg!(windows) {
+            "powershell -NoProfile -Command \"[Console]::OpenStandardOutput().Write([byte[]](0xFF,0xFE,0x68,0x00,0x69,0x00,0x2D,0x00,0x31,0x00,0x36,0x00), 0, 12)\"".to_string()
+        } else {
+            "printf '\\377\\376h\\000i\\000-\\0001\\0006\\000'".to_string()
+        };
+        let res_u16 = execute_run_checks(
+            None,
+            &RunChecksRequest {
+                output_mode: Some("full".to_string()),
+                commands: vec![CheckCommandItem {
+                    name: Some("utf16".to_string()),
+                    command: utf16_cmd,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_u16.passed, 1);
+        assert_eq!(res_u16.results[0].output.trim(), "hi-16");
+
+        // Coaching tips helper checks standalone vs piped search and curl/Invoke-WebRequest
+        let notes = collect_batch_notes(
+            &[
+                CheckCommandItem {
+                    command: "curl https://example.com".to_string(),
+                    ..Default::default()
+                },
+                CheckCommandItem {
+                    command: "rg pattern src".to_string(),
+                    ..Default::default()
+                },
+            ],
+            2,
+        );
+        assert!(notes.iter().any(|n| n.contains("2 invalid byte sequence(s)")));
+        assert!(notes.iter().any(|n| n == "tip: prefer kite_web_fetch for cached web docs"));
+        assert!(notes.iter().any(|n| n == "tip: prefer kite_batch_search for cached search"));
+
+        let piped_notes = collect_batch_notes(
+            &[CheckCommandItem {
+                command: "cargo test | rg pattern".to_string(),
+                ..Default::default()
+            }],
+            0,
+        );
+        assert!(
+            piped_notes.is_empty(),
+            "piped rg filter must not trigger standalone search tip: {piped_notes:?}"
+        );
     }
 }

@@ -564,6 +564,56 @@ fn record_fresh_outline_read_with_ccr(
     (rec, ccr_hash)
 }
 
+fn read_text_cached_smart(
+    cache: &crate::workspace_cache::WorkspaceCache,
+    path: &Path,
+) -> std::io::Result<String> {
+    let bytes = match cache.read_file_cached(path) {
+        Ok(b) => b,
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound || !path.exists() {
+                return Err(err);
+            }
+            std::sync::Arc::new(std::fs::read(path)?)
+        }
+    };
+    let decoded = kite_exec::decode_bytes_smart(&bytes, kite_exec::fallback_preference_from_env());
+    if decoded.is_binary {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file appears to contain binary NUL bytes",
+        ));
+    }
+    Ok(decoded.text)
+}
+
+fn read_cached_content_with_telemetry(
+    engine: &ContextEngine,
+    meta: &TelemetryMeta<'_>,
+    canonical_path: &str,
+    full_text: &str,
+    mode: ReadMode,
+    fresh: bool,
+) -> crate::Result<crate::read_cache::ReadResult> {
+    let start = Instant::now();
+    let res = engine
+        .reads()
+        .read_content(meta.session_id, canonical_path, full_text, mode, fresh)?;
+    engine.ledger().record(&LedgerEventInput {
+        session_id: meta.session_id.to_string(),
+        agent: meta.agent.to_string(),
+        provider: meta.provider.to_string(),
+        model: meta.model.to_string(),
+        category: "read".to_string(),
+        command_or_tool: format!("read:{}", res.mode),
+        raw_tokens: res.raw_tokens,
+        compressed_tokens: res.delivered_tokens,
+        cache_hit: res.deduplicated,
+        overhead_ms: start.elapsed().as_millis() as u64,
+    })?;
+    Ok(res)
+}
+
 fn process_outline_path(
     engine: Option<&ContextEngine>,
     cwd: Option<&str>,
@@ -574,7 +624,7 @@ fn process_outline_path(
     counters: &mut ExecutionCounters,
 ) {
     let resolved = resolve_path(cwd, display_path);
-    let full_text = match std::fs::read_to_string(&resolved) {
+    let full_text = match read_text_cached_smart(crate::workspace_cache::global(), &resolved) {
         Ok(text) => text,
         Err(err) => {
             sections.push((
@@ -765,7 +815,7 @@ fn process_slice_spec(
     }
 
     let resolved = resolve_path(cwd, display_path);
-    let full_text = match std::fs::read_to_string(&resolved) {
+    let full_text = match read_text_cached_smart(crate::workspace_cache::global(), &resolved) {
         Ok(text) => text,
         Err(err) => {
             sections.push((
@@ -812,14 +862,13 @@ fn process_slice_spec(
 
         let mut fresh_rec: Option<FreshReadRecord> = None;
         let body = if !meta.fresh && has_modified_prior_read(eng, meta.session_id, &canonical, &file_sha) {
-            match eng.read_file_with_telemetry(
-                meta.session_id,
-                &resolved,
+            match read_cached_content_with_telemetry(
+                eng,
+                meta,
+                &canonical,
+                &full_text,
                 ReadMode::Diff,
                 false,
-                meta.agent,
-                meta.provider,
-                meta.model,
             ) {
                 Ok(res) if res.delta_diff => {
                     counters.diff_deltas += 1;
@@ -852,14 +901,13 @@ fn process_slice_spec(
                 Err(err) => format!("[error: {err}]"),
             }
         } else {
-            match eng.read_file_with_telemetry(
-                meta.session_id,
-                &resolved,
+            match read_cached_content_with_telemetry(
+                eng,
+                meta,
+                &canonical,
+                &full_text,
                 ReadMode::Lines(start_line, end_line),
                 meta.fresh,
-                meta.agent,
-                meta.provider,
-                meta.model,
             ) {
                 Ok(res) => {
                     if res.deduplicated {
@@ -1567,6 +1615,8 @@ mod tests {
             "pub struct Service {\n    pub id: u64,\n}\n\npub fn handle_v2(x: u64) -> u64 {\n    x + 2\n}\n",
         )
         .unwrap();
+        // Ensure same-length writes inside the same NTFS mtime tick invalidate RAM cache cleanly.
+        crate::workspace_cache::global().invalidate_file_mutation(&rs_path, false);
         reset_outline_parse_count();
         let res_c = execute_outline(
             Some(&engine),
@@ -1613,6 +1663,91 @@ mod tests {
             })
             .unwrap();
         assert_eq!(default_rows, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_read_and_non_utf8_outline_and_slice_decoding() {
+        let dir = temp_workspace("cached_non_utf8");
+
+        // UTF-16 LE BOM source file
+        let utf16_path = dir.join("utf16_widget.rs");
+        let utf16_src = "pub struct Utf16Widget {\n    pub id: u32,\n}\n\npub fn render_utf16() -> u32 {\n    7\n}\n";
+        let mut utf16_bytes = vec![0xFF, 0xFE];
+        for unit in utf16_src.encode_utf16() {
+            utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&utf16_path, &utf16_bytes).unwrap();
+
+        // Non-UTF-8 single-byte encoded comment (0xE9 / 0x97) followed by valid Rust code
+        let legacy_path = dir.join("legacy_cp1252.rs");
+        let mut legacy_bytes = b"// caf\xE9 \x97 note\n".to_vec();
+        legacy_bytes.extend_from_slice(b"pub fn legacy_handler() -> bool {\n    true\n}\n");
+        std::fs::write(&legacy_path, &legacy_bytes).unwrap();
+
+        // 1. Verify WorkspaceCache hit behavior on read_text_cached_smart
+        let cache = crate::workspace_cache::WorkspaceCache::with_capacity(
+            true,
+            crate::workspace_cache::MAX_CACHE_CONTENT_BYTES,
+        );
+        let first = read_text_cached_smart(&cache, &utf16_path).unwrap();
+        assert!(first.contains("pub fn render_utf16()"));
+        assert_eq!(cache.stats().content_misses, 1);
+        assert_eq!(cache.stats().content_hits, 0);
+
+        let second = read_text_cached_smart(&cache, &utf16_path).unwrap();
+        assert_eq!(second, first);
+        assert_eq!(cache.stats().content_hits, 1);
+
+        // 2. Verify execute_outline and execute_read_slices decode both UTF-16 and legacy bytes
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let cwd = Some(dir.to_string_lossy().into_owned());
+
+        let out_res = execute_outline(
+            Some(&engine),
+            &OutlineRequest {
+                cwd: cwd.clone(),
+                paths: vec!["utf16_widget.rs".to_string(), "legacy_cp1252.rs".to_string()],
+                session_id: Some("sess-non-utf8".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_res.files_processed, 2);
+        assert!(out_res.text.contains("pub struct Utf16Widget"), "{}", out_res.text);
+        assert!(out_res.text.contains("pub fn render_utf16"), "{}", out_res.text);
+        assert!(out_res.text.contains("pub fn legacy_handler"), "{}", out_res.text);
+        assert!(!out_res.text.contains("[error:"), "{}", out_res.text);
+
+        let slice_res = execute_read_slices(
+            Some(&engine),
+            &ReadSlicesRequest {
+                cwd: cwd.clone(),
+                line_ranges: Some(vec![
+                    "utf16_widget.rs:5-7".to_string(),
+                    "legacy_cp1252.rs:2-4".to_string(),
+                ]),
+                session_id: Some("sess-non-utf8".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(slice_res.files_processed, 2);
+        assert!(slice_res.text.contains("pub fn render_utf16()"), "{}", slice_res.text);
+        assert!(slice_res.text.contains("pub fn legacy_handler()"), "{}", slice_res.text);
+        assert!(!slice_res.text.contains("[error:"), "{}", slice_res.text);
+
+        // Repeat slice hits ReadCache stub cleanly
+        let slice_repeat = execute_read_slices(
+            Some(&engine),
+            &ReadSlicesRequest {
+                cwd,
+                line_ranges: Some(vec!["utf16_widget.rs:5-7".to_string()]),
+                session_id: Some("sess-non-utf8".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(slice_repeat.cache_hits, 1);
+        assert!(slice_repeat.text.contains("Unchanged since read #"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

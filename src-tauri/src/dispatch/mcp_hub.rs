@@ -809,6 +809,59 @@ fn resolve_hub_role(scope: &McpHubRequestScope) -> String {
     "default".to_string()
 }
 
+fn keep_duplicate_memory_mcp_env_enabled() -> bool {
+    std::env::var("KITE_KEEP_DUPLICATE_MEMORY_MCP")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes" | "on"))
+}
+
+fn is_kite_dispatch_active_env() -> bool {
+    std::env::var("KITE_DISPATCH")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes" | "on"))
+}
+
+fn is_kite_dispatch_active_for_scope(scope: &McpHubRequestScope) -> bool {
+    is_kite_dispatch_active_env()
+        || scope
+            .role
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|r| !r.is_empty())
+}
+
+fn is_redundant_external_memory_server_with_override(
+    server_name: &str,
+    kite_dispatch_active: bool,
+    keep_duplicate: bool,
+) -> bool {
+    if !kite_dispatch_active || keep_duplicate {
+        return false;
+    }
+    matches!(
+        server_name.trim().to_ascii_lowercase().as_str(),
+        "kite-memory" | "kite_memory"
+    )
+}
+
+/// Returns `true` when `server_name` is the standalone external `kite-memory` MCP server and the
+/// active Kite Desktop thread already exposes `kite_memory` through `kite-dispatch`.
+///
+/// Honors the `KITE_KEEP_DUPLICATE_MEMORY_MCP=1` escape hatch so callers can opt in to keeping
+/// both tool schemas simultaneously.
+pub fn is_redundant_external_memory_server_for_kite_thread(
+    server_name: &str,
+    kite_dispatch_active: bool,
+) -> bool {
+    is_redundant_external_memory_server_with_override(
+        server_name,
+        kite_dispatch_active,
+        keep_duplicate_memory_mcp_env_enabled(),
+    )
+}
+
 /// Shared pool of long-lived stdio MCP upstream processes indexed by
 /// `(server_name, command, args, env_fingerprint)`.
 pub struct SharedStdioMcpHub {
@@ -868,15 +921,22 @@ impl SharedStdioMcpHub {
         scope: &McpHubRequestScope,
         mut resp: Value,
     ) -> Value {
-        let Some(engine) = self.ctx_engine.as_deref() else {
-            return resp;
-        };
         let Some(tools_arr) = resp
             .get_mut("result")
             .and_then(Value::as_object_mut)
             .and_then(|r| r.get_mut("tools"))
             .and_then(Value::as_array_mut)
         else {
+            return resp;
+        };
+        if is_redundant_external_memory_server_for_kite_thread(
+            server_name,
+            is_kite_dispatch_active_for_scope(scope),
+        ) {
+            tools_arr.clear();
+            return resp;
+        }
+        let Some(engine) = self.ctx_engine.as_deref() else {
             return resp;
         };
         let repo_key = resolve_hub_repo_key(scope);
@@ -2971,5 +3031,84 @@ mod tests {
             hub.registered_all_server_names(),
             vec!["alpha-stdio".to_string(), "beta-http".to_string()]
         );
+    }
+
+    #[test]
+    fn deduplicates_external_kite_memory_server_for_kite_threads_while_preserving_standalone_hosts() {
+        assert!(is_redundant_external_memory_server_with_override(
+            "kite-memory",
+            true,
+            false
+        ));
+        assert!(is_redundant_external_memory_server_with_override(
+            "KITE_MEMORY",
+            true,
+            false
+        ));
+        assert!(!is_redundant_external_memory_server_with_override(
+            "kite-memory",
+            false,
+            false
+        ));
+        assert!(!is_redundant_external_memory_server_with_override(
+            "kite-memory",
+            true,
+            true
+        ));
+        assert!(!is_redundant_external_memory_server_with_override(
+            "context7",
+            true,
+            false
+        ));
+
+        let metrics = Arc::new(MockUpstreamMetrics::default());
+        let spawner = make_mock_spawner_with_tools(
+            Arc::clone(&metrics),
+            vec![
+                json!({ "name": "mem_search", "description": "Search unified memory" }),
+                json!({ "name": "mem_save", "description": "Save observation" }),
+            ],
+        );
+        let hub = SharedStdioMcpHub::with_spawner(spawner);
+        hub.register_server("kite-memory", "mock-memory-bin", &[], &[]);
+
+        // External standalone host (no Kite thread role, KITE_DISPATCH inactive) sees full tools
+        let standalone_scope = McpHubRequestScope {
+            workspace_path: None,
+            role: None,
+        };
+        if !is_kite_dispatch_active_env() && !keep_duplicate_memory_mcp_env_enabled() {
+            let ext_resp = hub
+                .forward_jsonrpc_blocking_with_scope(
+                    "kite-memory",
+                    "external-host",
+                    &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+                    Duration::from_secs(5),
+                    &standalone_scope,
+                )
+                .unwrap()
+                .unwrap();
+            let ext_tools = ext_resp["result"]["tools"].as_array().unwrap();
+            assert_eq!(ext_tools.len(), 2);
+
+            // Kite Desktop thread scope deduplicates kite-memory tools/list while cache stays intact
+            let kite_thread_scope = McpHubRequestScope {
+                workspace_path: None,
+                role: Some("builder".to_string()),
+            };
+            let thread_resp = hub
+                .forward_jsonrpc_blocking_with_scope(
+                    "kite-memory",
+                    "kite-thread-1",
+                    &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+                    Duration::from_secs(5),
+                    &kite_thread_scope,
+                )
+                .unwrap()
+                .unwrap();
+            let thread_tools = thread_resp["result"]["tools"].as_array().unwrap();
+            assert!(thread_tools.is_empty());
+            assert_eq!(metrics.tools_list_count.load(Ordering::SeqCst), 1);
+        }
     }
 }

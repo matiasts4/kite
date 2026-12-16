@@ -1,5 +1,9 @@
 //! Per-turn loop-guard state machine (`TurnGuard`) and SQLite persistence (`LoopGuardStore`).
 
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -11,8 +15,252 @@ use crate::loop_guard::rules::{assess_abort, nudge_text, scaled_thresholds, Loop
 use crate::loop_guard::shell_edits::{shell_edit_targets, shell_revert_targets};
 use crate::loop_guard::state::{normalize_basename, SpiralState};
 use crate::loop_guard::verify_parse::{exit_status_covers, is_verify_command, runner_verdict};
+use crate::project_memory::{ObservationSummary, ProjectMemoryStore, SearchObservationsFilter};
 use crate::store::{now_unix_secs, ContextStore};
 use crate::trace::{CanonicalToolKind, NormalizedToolCall};
+
+const MAX_SPIRAL_QUERY_KEYWORDS: usize = 6;
+const MAX_PRECEDENT_HINT_CHARS: usize = 180;
+const MAX_ENRICHED_NUDGE_CHARS: usize = 1_200;
+
+fn spiral_hex_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b0x[0-9a-f]+\b|\berr#[0-9a-f]+\b").expect("valid spiral_hex_re")
+    })
+}
+
+fn spiral_win_path_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"[A-Za-z]:\\[^\s:'"()\[\],;]+"#).expect("valid spiral_win_path_re")
+    })
+}
+
+fn spiral_posix_path_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?:/[A-Za-z0-9_.\-@]+)+/?"#).expect("valid spiral_posix_path_re")
+    })
+}
+
+fn is_pure_hex_or_digits(token: &str) -> bool {
+    if token.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    token.len() >= 8 && token.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_noise_keyword(lower: &str) -> bool {
+    matches!(
+        lower,
+        "cmd"
+            | "err"
+            | "error"
+            | "files"
+            | "args"
+            | "run"
+            | "run_command"
+            | "edit_file"
+            | "write_file"
+            | "read_file"
+            | "bash"
+            | "shell"
+            | "powershell"
+            | "pwsh"
+            | "the"
+            | "and"
+            | "for"
+            | "with"
+            | "from"
+            | "this"
+            | "that"
+            | "into"
+            | "true"
+            | "false"
+            | "none"
+            | "null"
+            | "src"
+            | "lib"
+            | "mod"
+            | "main"
+            | "index"
+    )
+}
+
+fn collect_clean_keywords(raw: &str, out: &mut Vec<String>, seen: &mut BTreeSet<String>) {
+    if out.len() >= MAX_SPIRAL_QUERY_KEYWORDS {
+        return;
+    }
+    let sanitized = crate::memory_guard::scan_and_sanitize_memory_text(raw);
+    if sanitized.blocked {
+        return;
+    }
+    let s1 = spiral_hex_re().replace_all(&sanitized.sanitized_text, " ");
+    let s2 = spiral_win_path_re().replace_all(&s1, " ");
+    let s3 = spiral_posix_path_re().replace_all(&s2, " ");
+
+    for part in s3.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if out.len() >= MAX_SPIRAL_QUERY_KEYWORDS {
+            break;
+        }
+        let lower = part.to_ascii_lowercase();
+        if lower.len() < 3 || lower.len() > 32 {
+            continue;
+        }
+        if is_pure_hex_or_digits(&lower) || is_noise_keyword(&lower) || lower.contains("redacted") {
+            continue;
+        }
+        if seen.insert(lower.clone()) {
+            out.push(lower);
+        }
+    }
+}
+
+fn extract_spiral_keywords(st: &SpiralState) -> Vec<String> {
+    let mut keywords = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    // 1. Prioritize failing recent entries (cmd=`...` / files=[...]) most-recent-first.
+    for entry in st.recent.iter().rev() {
+        if keywords.len() >= MAX_SPIRAL_QUERY_KEYWORDS {
+            break;
+        }
+        if entry.contains(" err#") || entry.ends_with(" err") {
+            if let Some(start) = entry.find("cmd=`") {
+                let after = &entry[start + 5..];
+                if let Some(end) = after.find('`') {
+                    collect_clean_keywords(&after[..end], &mut keywords, &mut seen);
+                }
+            }
+            collect_clean_keywords(entry, &mut keywords, &mut seen);
+        }
+    }
+
+    // 2. Non-hex fail_sigs keys (e.g. semantic failure labels).
+    for sig in st.fail_sigs.keys() {
+        if keywords.len() >= MAX_SPIRAL_QUERY_KEYWORDS {
+            break;
+        }
+        collect_clean_keywords(sig, &mut keywords, &mut seen);
+    }
+
+    // 3. Recently edited file basenames (stripped of extension).
+    for base in st.edit_order.iter().rev() {
+        if keywords.len() >= MAX_SPIRAL_QUERY_KEYWORDS {
+            break;
+        }
+        let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
+        collect_clean_keywords(stem, &mut keywords, &mut seen);
+    }
+
+    // 4. Fallback to any recent entries if still empty.
+    if keywords.is_empty() {
+        for entry in st.recent.iter().rev() {
+            if keywords.len() >= MAX_SPIRAL_QUERY_KEYWORDS {
+                break;
+            }
+            collect_clean_keywords(entry, &mut keywords, &mut seen);
+        }
+    }
+
+    keywords
+}
+
+fn clip_chars_ellipsis(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 3 {
+        return text.chars().take(max_chars).collect();
+    }
+    let prefix: String = text.chars().take(max_chars - 3).collect();
+    format!("{prefix}...")
+}
+
+fn collapse_single_line(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Query [`ProjectMemoryStore`] for concise historical precedents (`bugfix`, `lesson`, or
+/// `decision`) relevant to the current failing [`SpiralState`].
+pub fn lookup_memory_precedents_for_spiral(
+    store: &ContextStore,
+    project_key: &str,
+    st: &SpiralState,
+    max_items: usize,
+) -> Vec<String> {
+    let pk = project_key.trim();
+    let capped_max = max_items.min(2);
+    if pk.is_empty() || capped_max == 0 {
+        return Vec::new();
+    }
+
+    let keywords = extract_spiral_keywords(st);
+    if keywords.is_empty() {
+        return Vec::new();
+    }
+    let query = keywords.join(" ");
+
+    let pm = ProjectMemoryStore::new(store.clone());
+    let mut hits: Vec<ObservationSummary> = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+
+    for obs_type in ["bugfix", "lesson", "decision"] {
+        if hits.len() >= capped_max {
+            break;
+        }
+        let remaining = capped_max - hits.len();
+        let filter = SearchObservationsFilter {
+            project_key: Some(pk.to_string()),
+            all_projects: false,
+            query: Some(query.clone()),
+            scope: None,
+            obs_type: Some(obs_type.to_string()),
+            status: None,
+            match_mode: "any".to_string(),
+            include_superseded: false,
+            limit: remaining,
+        };
+        if let Ok(found) = pm.search_observations_filtered(filter) {
+            for item in found {
+                if seen_ids.insert(item.id) {
+                    hits.push(item);
+                    if hits.len() >= capped_max {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut formatted = Vec::with_capacity(hits.len());
+    for obs in hits {
+        let title_scan = crate::memory_guard::scan_and_sanitize_memory_text(&obs.title);
+        let summary_scan = crate::memory_guard::scan_and_sanitize_memory_text(&obs.summary);
+        if title_scan.blocked || summary_scan.blocked {
+            continue;
+        }
+        let clean_title = collapse_single_line(&title_scan.sanitized_text);
+        let clean_summary = collapse_single_line(&summary_scan.sanitized_text);
+        if clean_title.is_empty() {
+            continue;
+        }
+        let line = if clean_summary.is_empty() {
+            format!("Prior memory (#{} [{}] {})", obs.id, obs.obs_type, clean_title)
+        } else {
+            format!(
+                "Prior memory (#{} [{}] {}): {}",
+                obs.id, obs.obs_type, clean_title, clean_summary
+            )
+        };
+        formatted.push(clip_chars_ellipsis(&line, MAX_PRECEDENT_HINT_CHARS));
+    }
+    formatted
+}
 
 /// Persistent per-session turn-guard state stored in `turn_guard_state`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -600,9 +848,42 @@ impl LoopGuardStore {
     ) -> Result<Option<LoopDecision>> {
         let envelope = load_envelope(&self.store, &guard.repo_key, &guard.host)?
             .and_then(|t| t.current_envelope());
-        let decision = guard.fold_call(call, failed_override, cfg, envelope, judge_verdict);
+        let mut decision = guard.fold_call(call, failed_override, cfg, envelope, judge_verdict);
 
-        if let Some(ref dec) = decision {
+        if let Some(ref mut dec) = decision {
+            if !cfg.shadow {
+                if let LoopDecision::Nudge { ref mut text, .. } = dec {
+                    // `TurnGuard::fold_call` invokes `after_nudge()` which resets `guard.st`,
+                    // so read `guard.whole` when the segment state has already been cleared.
+                    let spiral_ref =
+                        if guard.st.recent.is_empty() && guard.st.fail_sigs.is_empty() {
+                            &guard.whole
+                        } else {
+                            &guard.st
+                        };
+                    let hints = lookup_memory_precedents_for_spiral(
+                        &self.store,
+                        &guard.repo_key,
+                        spiral_ref,
+                        2,
+                    );
+                    if !hints.is_empty() {
+                        let section = format!(
+                            "\nRelevant past fixes:\n{}",
+                            hints
+                                .iter()
+                                .map(|h| format!("- {h}"))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        );
+                        text.push_str(&section);
+                        if text.chars().count() > MAX_ENRICHED_NUDGE_CHARS {
+                            *text = clip_chars_ellipsis(text, MAX_ENRICHED_NUDGE_CHARS);
+                        }
+                    }
+                }
+            }
+
             let (kind, reason) = match dec {
                 LoopDecision::Nudge { reason, .. } => ("nudge", reason.as_str()),
                 LoopDecision::Abort { reason, .. } => ("abort", reason.as_str()),
@@ -818,5 +1099,82 @@ mod tests {
 
         assert!(lg_store.clear_turn("sess-sql").expect("clear"));
         assert!(lg_store.load_turn("sess-sql").expect("load after clear").is_none());
+    }
+
+    #[test]
+    fn nudge_enriches_with_matching_project_memory_bugfix_precedent() {
+        let store = ContextStore::open_in_memory().expect("in-memory");
+        let pm = ProjectMemoryStore::new(store.clone());
+        let seeded = pm
+            .save_observation(crate::project_memory::SaveObservationInput {
+                project_key: "repo-mem".to_string(),
+                scope: "project".to_string(),
+                obs_type: "bugfix".to_string(),
+                topic_key: Some("bugfix/cargo-linker".to_string()),
+                title: "Fix cargo test linker mismatch on Windows".to_string(),
+                content: "Use rust-lld from .cargo/config.toml instead of wrapping cargo with vcvars64."
+                    .to_string(),
+                source_kind: "manual".to_string(),
+                source_ref: String::new(),
+                source_agent: None,
+                session_id: None,
+                pinned: false,
+                status: None,
+            })
+            .expect("seed bugfix");
+
+        let lg_store = LoopGuardStore::new(store.clone());
+        let mut guard = TurnGuard::new("sess-mem", "claude", "repo-mem");
+        let cfg = EconomyConfig {
+            loop_guard_level: LoopGuardLevel::Aggressive,
+            loop_guard_nudges: 1,
+            shadow: false,
+            ..Default::default()
+        };
+
+        let mut nudge_decision = None;
+        for i in 0..12 {
+            let call = if i % 2 == 0 {
+                edit_call("src/linker.rs")
+            } else {
+                failing_test_call()
+            };
+            if let Some(dec) = lg_store
+                .fold_and_persist(&mut guard, &call, None, &cfg, None)
+                .expect("fold")
+            {
+                nudge_decision = Some(dec);
+                break;
+            }
+        }
+
+        let Some(LoopDecision::Nudge { text, .. }) = nudge_decision else {
+            panic!("expected LoopDecision::Nudge");
+        };
+        assert!(text.contains("Relevant past fixes:"), "missing section: {text}");
+        assert!(
+            text.contains(&format!("#{}", seeded.observation.id)),
+            "expected precedent observation id in nudge: {text}"
+        );
+        assert!(
+            text.contains("[bugfix]"),
+            "expected obs_type tag in nudge: {text}"
+        );
+        assert!(
+            text.chars().count() <= MAX_ENRICHED_NUDGE_CHARS,
+            "nudge exceeded cap: {}",
+            text.chars().count()
+        );
+
+        // Direct lookup respects caps and strips paths/hex/digits.
+        let mut st = SpiralState::default();
+        st.push_recent(
+            r#"run_command cmd=`cargo test C:\Users\alice\repo\src\a.rs 0xdeadbeef 42` test err#abcdef1234"#,
+        );
+        let hints = lookup_memory_precedents_for_spiral(&store, "repo-mem", &st, 5);
+        assert!(!hints.is_empty());
+        assert!(hints.len() <= 2);
+        assert!(hints[0].contains(&format!("#{}", seeded.observation.id)));
+        assert!(hints[0].chars().count() <= MAX_PRECEDENT_HINT_CHARS);
     }
 }

@@ -756,6 +756,20 @@ pub fn export_argos_context_mirror() -> Result<ArgosContextMirrorPayload, String
     )
 }
 
+/// Export an `ArgosContextMirrorPayload` (preserving `schemaVersion: 2`) while omitting
+/// redundant `projectMemoryDigest` entries when the peer supports bidirectional delta sync
+/// (`memory_sync.*`), preventing mirror/delta-sync duplication loops.
+pub fn export_argos_context_mirror_for_peer(
+    peer_supports_memory_sync: bool,
+) -> Result<ArgosContextMirrorPayload, String> {
+    let mut payload = export_argos_context_mirror()?;
+    if peer_supports_memory_sync && !payload.project_memory_digest.is_empty() {
+        payload.project_memory_digest.clear();
+        payload.checksum = compute_mirror_canonical_checksum(&payload);
+    }
+    Ok(payload)
+}
+
 pub fn primary_context_mirror_exists(roaming_dir: &Path) -> bool { roaming_dir.join(MIRROR_FILE_NAME).is_file() }
 
 pub fn load_stored_context_mirror_at(roaming_dir: &Path) -> Option<StoredContextMirror> {
@@ -1082,6 +1096,14 @@ pub fn apply_incoming_context_mirror_at(
         let pm = engine.project_memory();
         for entry in &payload.project_memory_digest {
             let topic = entry.topic_key.clone().filter(|s| !s.trim().is_empty()).or_else(|| Some(format!("primary-mirror:{}", entry.title)));
+            if let Some(ref tk) = topic {
+                if let Ok(Some(existing)) = pm.find_by_topic_key(&entry.project_key, tk) {
+                    if existing.source_kind != "primary_mirror" {
+                        // Preserve canonical native/delta-synced observations over legacy mirror snapshots.
+                        continue;
+                    }
+                }
+            }
             let _ = pm.save_observation(SaveObservationInput {
                 project_key: entry.project_key.clone(), scope: entry.scope.clone(), obs_type: entry.obs_type.clone(),
                 topic_key: topic, title: entry.title.clone(), content: entry.content.clone(),

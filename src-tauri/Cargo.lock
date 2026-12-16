@@ -2360,15 +2360,22 @@ dependencies = [
 name = "kite-ctx"
 version = "0.3.0"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
+ "encoding_rs",
  "hex",
+ "kite-exec",
+ "memchr",
+ "parking_lot",
  "png 0.17.16",
  "regex",
+ "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

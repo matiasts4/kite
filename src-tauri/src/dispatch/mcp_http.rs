@@ -1049,6 +1049,53 @@ struct ResolvedMcpHttpCallHeaders {
     multiplexed: bool,
     tool_subset: Option<Vec<String>>,
     role: Option<String>,
+    client_name: Option<String>,
+}
+
+static HTTP_SESSION_CLIENT_NAMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn http_session_client_names() -> &'static Mutex<HashMap<String, String>> {
+    HTTP_SESSION_CLIENT_NAMES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn extract_initialize_client_name(body: &Value) -> Option<String> {
+    if body.get("method").and_then(Value::as_str) != Some("initialize") {
+        return None;
+    }
+    body.get("params")
+        .and_then(|p| p.get("clientInfo"))
+        .and_then(|c| c.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn record_http_session_client_name(session_key: &str, client_name: &str) {
+    let key = session_key.trim();
+    let val = client_name.trim();
+    if key.is_empty() || val.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = http_session_client_names().lock() {
+        if guard.len() >= 256 && !guard.contains_key(key) {
+            if let Some(evict_key) = guard.keys().next().cloned() {
+                guard.remove(&evict_key);
+            }
+        }
+        guard.insert(key.to_string(), val.to_string());
+    }
+}
+
+fn lookup_http_session_client_name(session_key: &str) -> Option<String> {
+    let key = session_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    http_session_client_names()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(key).cloned())
 }
 
 fn strip_thread_prefix(raw: &str) -> Option<String> {
@@ -1161,6 +1208,14 @@ fn resolve_mcp_http_call_headers(
         .as_deref()
         .and_then(crate::dispatch::mcp::tool_subset_for_role)
         .map(|tools| tools.iter().map(|s| (*s).to_string()).collect());
+    let client_name = headers
+        .get("x-kite-client-name")
+        .or_else(|| headers.get("x-kite-client"))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| query_param_value(target, "client"))
+        .map(str::to_string);
     ResolvedMcpHttpCallHeaders {
         from_override,
         workspace_id_override,
@@ -1171,6 +1226,7 @@ fn resolve_mcp_http_call_headers(
         multiplexed,
         tool_subset,
         role: effective_role,
+        client_name,
     }
 }
 
@@ -1279,6 +1335,100 @@ async fn dispatch_http_request(
         .await;
     }
 
+    if path == "/mcp/memory" {
+        if req.method != "POST" {
+            return write_json_response(
+                stream,
+                405,
+                "Method Not Allowed",
+                &[("Allow", "POST")],
+                &json!({ "error": "method_not_allowed" }),
+                keep_alive,
+            )
+            .await;
+        }
+        let body: Value = match serde_json::from_slice(&req.body) {
+            Ok(v) => v,
+            Err(err) => {
+                return write_json_response(
+                    stream,
+                    400,
+                    "Bad Request",
+                    &[],
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": { "code": -32700, "message": format!("Parse error: {err}") }
+                    }),
+                    keep_alive,
+                )
+                .await;
+            }
+        };
+        let resolved_headers = resolve_mcp_http_call_headers(&req.target, &req.headers);
+        let default_cwd = resolved_headers
+            .workspace_path_override
+            .or_else(|| req.headers.get("x-kite-cwd").cloned())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let resp_opt = tokio::task::spawn_blocking(move || -> Result<Option<Value>, String> {
+            let engine = kite_ctx::ContextEngine::open_default().map_err(|e| e.to_string())?;
+            Ok(kite_ctx::handle_memory_mcp_request(
+                &engine,
+                &default_cwd,
+                &body,
+            ))
+        })
+        .await;
+        match resp_opt {
+            Ok(Ok(Some(resp))) => {
+                return write_json_response(stream, 200, "OK", &[], &resp, keep_alive).await;
+            }
+            Ok(Ok(None)) => {
+                return write_json_response(
+                    stream,
+                    202,
+                    "Accepted",
+                    &[],
+                    &json!({ "ok": true }),
+                    keep_alive,
+                )
+                .await;
+            }
+            Ok(Err(err)) => {
+                return write_json_response(
+                    stream,
+                    500,
+                    "Internal Server Error",
+                    &[],
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": { "code": -32603, "message": err }
+                    }),
+                    keep_alive,
+                )
+                .await;
+            }
+            Err(err) => {
+                return write_json_response(
+                    stream,
+                    500,
+                    "Internal Server Error",
+                    &[],
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": { "code": -32603, "message": format!("task join error: {err}") }
+                    }),
+                    keep_alive,
+                )
+                .await;
+            }
+        }
+    }
+
     if path == "/mcp" {
         if req.method != "POST" {
             return write_json_response(
@@ -1310,7 +1460,19 @@ async fn dispatch_http_request(
             }
         };
 
-        let resolved_headers = resolve_mcp_http_call_headers(&req.target, &req.headers);
+        let mut resolved_headers = resolve_mcp_http_call_headers(&req.target, &req.headers);
+        let client_session_key = resolved_headers
+            .session_id
+            .clone()
+            .unwrap_or_else(|| format!("http-conn-{conn_id}"));
+        if let Some(init_client) = extract_initialize_client_name(&body) {
+            record_http_session_client_name(&client_session_key, &init_client);
+            if resolved_headers.client_name.is_none() {
+                resolved_headers.client_name = Some(init_client);
+            }
+        } else if resolved_headers.client_name.is_none() {
+            resolved_headers.client_name = lookup_http_session_client_name(&client_session_key);
+        }
 
         if body.get("method").and_then(Value::as_str) == Some("tools/call") {
             if let Some(id_val) = body.get("id").cloned() {
@@ -1347,6 +1509,7 @@ async fn dispatch_http_request(
                             tool_subset: resolved_headers.tool_subset.clone(),
                             allow_learning_mutations: false,
                             role: resolved_headers.role.clone(),
+                            client_name: resolved_headers.client_name.clone(),
                         };
                         if let Err(reason) = crate::dispatch::mcp::check_http_mcp_tool_call_allowed(
                             "kite_swarm",
@@ -1463,6 +1626,7 @@ async fn dispatch_http_request(
                 tool_subset: resolved_headers.tool_subset,
                 allow_learning_mutations: false,
                 role: resolved_headers.role,
+                client_name: resolved_headers.client_name,
             };
             let runner = |argv: &[String]| {
                 crate::dispatch::cli_wire::execute_cli_captured_with_options(

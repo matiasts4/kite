@@ -1,10 +1,12 @@
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use parking_lot::RwLock;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,6 +22,11 @@ use crate::tokens::{estimate_tokens, sha256_hex};
 
 pub const DEFAULT_SHARED_TTL_SECS: i64 = 3600;
 const DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS: u64 = 2_000;
+const GIT_FINGERPRINT_MEMO_TTL: Duration = Duration::from_secs(30);
+const MAX_GIT_FINGERPRINT_MEMO_ENTRIES: usize = 64;
+const SMALL_REPO_SNAPSHOT_MAX_FILES: usize = 32;
+const SMALL_REPO_SNAPSHOT_MAX_DIRS: usize = 16;
+const SMALL_REPO_SNAPSHOT_MAX_BYTES: u64 = 128 * 1024;
 const MAX_GIT_STATUS_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DIRTY_FILE_CONTENT_HASH_BYTES: u64 = 64 * 1024;
 const MAX_TOTAL_DIRTY_CONTENT_HASH_BYTES: u64 = 2 * 1024 * 1024;
@@ -739,17 +746,384 @@ pub fn normalize_cwd_relative_to_worktree(cwd: &Path) -> String {
     strip_toplevel_prefix(&norm_cwd, &norm_top).unwrap_or(norm_cwd)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct FileMetaSig {
+    exists: bool,
+    len: u64,
+    mtime_nanos: u128,
+}
+
+impl FileMetaSig {
+    fn read(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => Self {
+                exists: true,
+                len: meta.len(),
+                mtime_nanos: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0),
+            },
+            Err(_) => Self {
+                exists: false,
+                len: 0,
+                mtime_nanos: 0,
+            },
+        }
+    }
+}
+
+#[derive(Clone)]
+struct GitMetaSignature {
+    head_path: PathBuf,
+    head_sig: FileMetaSig,
+    head_bytes: Option<Vec<u8>>,
+    index_path: PathBuf,
+    index_sig: FileMetaSig,
+    resolved_ref_path: Option<PathBuf>,
+    resolved_ref_sig: Option<FileMetaSig>,
+    resolved_ref_bytes: Option<Vec<u8>>,
+    packed_refs_path: PathBuf,
+    packed_refs_sig: FileMetaSig,
+}
+
+impl GitMetaSignature {
+    fn capture(toplevel_path: &Path) -> Option<Self> {
+        let dot_git = toplevel_path.join(".git");
+        let (git_dir, common_dir) = if dot_git.is_dir() {
+            (dot_git.clone(), dot_git)
+        } else if dot_git.is_file() {
+            let raw = std::fs::read_to_string(&dot_git).ok()?;
+            let gitdir_raw = raw
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("gitdir:"))?
+                .trim();
+            let raw_path = PathBuf::from(gitdir_raw);
+            let git_dir = if raw_path.is_absolute() {
+                raw_path
+            } else {
+                toplevel_path.join(raw_path)
+            };
+            let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+                .ok()
+                .map(|c| {
+                    let trimmed = c.trim();
+                    let p = PathBuf::from(trimmed);
+                    if p.is_absolute() {
+                        p
+                    } else {
+                        git_dir.join(p)
+                    }
+                })
+                .unwrap_or_else(|| git_dir.clone());
+            (git_dir, common_dir)
+        } else {
+            return None;
+        };
+
+        let head_path = git_dir.join("HEAD");
+        let head_sig = FileMetaSig::read(&head_path);
+        let head_bytes = read_small_bytes(&head_path, 512);
+        let index_path = git_dir.join("index");
+        let index_sig = FileMetaSig::read(&index_path);
+        let packed_refs_path = common_dir.join("packed-refs");
+        let packed_refs_sig = FileMetaSig::read(&packed_refs_path);
+
+        let resolved_ref_path = head_bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| s.trim().strip_prefix("ref:"))
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(|rel| {
+                let local = git_dir.join(rel);
+                if local.exists() || common_dir == git_dir {
+                    local
+                } else {
+                    common_dir.join(rel)
+                }
+            });
+        let resolved_ref_sig = resolved_ref_path.as_deref().map(FileMetaSig::read);
+        let resolved_ref_bytes = resolved_ref_path
+            .as_deref()
+            .and_then(|p| read_small_bytes(p, 512));
+
+        Some(Self {
+            head_path,
+            head_sig,
+            head_bytes,
+            index_path,
+            index_sig,
+            resolved_ref_path,
+            resolved_ref_sig,
+            resolved_ref_bytes,
+            packed_refs_path,
+            packed_refs_sig,
+        })
+    }
+
+    fn matches_current(&self) -> bool {
+        if FileMetaSig::read(&self.head_path) != self.head_sig {
+            return false;
+        }
+        if read_small_bytes(&self.head_path, 512) != self.head_bytes {
+            return false;
+        }
+        if FileMetaSig::read(&self.index_path) != self.index_sig {
+            return false;
+        }
+        if FileMetaSig::read(&self.packed_refs_path) != self.packed_refs_sig {
+            return false;
+        }
+        if let Some(ref ref_path) = self.resolved_ref_path {
+            if Some(FileMetaSig::read(ref_path)) != self.resolved_ref_sig {
+                return false;
+            }
+            if read_small_bytes(ref_path, 512) != self.resolved_ref_bytes {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn read_small_bytes(path: &Path, max_len: u64) -> Option<Vec<u8>> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > max_len {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+#[derive(Clone)]
+struct SmallRepoFileSig {
+    path: PathBuf,
+    len: u64,
+    mtime_nanos: u128,
+    sha256: [u8; 32],
+}
+
+#[derive(Clone)]
+struct SmallRepoSnapshot {
+    files: Vec<SmallRepoFileSig>,
+    dirs: Vec<(PathBuf, u128, usize)>,
+}
+
+impl SmallRepoSnapshot {
+    fn capture(toplevel_path: &Path) -> Option<Self> {
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        let mut total_bytes = 0u64;
+        let mut stack = vec![toplevel_path.to_path_buf()];
+
+        while let Some(dir) = stack.pop() {
+            if dirs.len() >= SMALL_REPO_SNAPSHOT_MAX_DIRS {
+                return None;
+            }
+            let dir_mtime = FileMetaSig::read(&dir).mtime_nanos;
+            let rd = std::fs::read_dir(&dir).ok()?;
+            let mut child_count = 0usize;
+            for entry in rd.flatten() {
+                let name = entry.file_name();
+                if name.to_str().is_some_and(|s| s == ".git") {
+                    continue;
+                }
+                child_count += 1;
+                let ft = entry.file_type().ok()?;
+                let path = entry.path();
+                if ft.is_dir() {
+                    stack.push(path);
+                } else if ft.is_file() {
+                    if files.len() >= SMALL_REPO_SNAPSHOT_MAX_FILES {
+                        return None;
+                    }
+                    let meta = entry.metadata().ok()?;
+                    let len = meta.len();
+                    if len > MAX_DIRTY_FILE_CONTENT_HASH_BYTES {
+                        return None;
+                    }
+                    total_bytes = total_bytes.saturating_add(len);
+                    if total_bytes > SMALL_REPO_SNAPSHOT_MAX_BYTES {
+                        return None;
+                    }
+                    let mtime_nanos = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let bytes = std::fs::read(&path).ok()?;
+                    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+                    files.push(SmallRepoFileSig {
+                        path,
+                        len,
+                        mtime_nanos,
+                        sha256: digest,
+                    });
+                } else {
+                    return None;
+                }
+            }
+            dirs.push((dir, dir_mtime, child_count));
+        }
+
+        Some(Self { files, dirs })
+    }
+
+    fn matches_current(&self) -> bool {
+        for (dir, expected_mtime, expected_count) in &self.dirs {
+            let sig = FileMetaSig::read(dir);
+            if !sig.exists || sig.mtime_nanos != *expected_mtime {
+                return false;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return false;
+            };
+            let count = rd
+                .flatten()
+                .filter(|e| !e.file_name().to_str().is_some_and(|s| s == ".git"))
+                .count();
+            if count != *expected_count {
+                return false;
+            }
+        }
+        for f in &self.files {
+            let sig = FileMetaSig::read(&f.path);
+            if !sig.exists || sig.len != f.len || sig.mtime_nanos != f.mtime_nanos {
+                return false;
+            }
+            if f.len <= 8192 {
+                let Ok(bytes) = std::fs::read(&f.path) else {
+                    return false;
+                };
+                let digest: [u8; 32] = Sha256::digest(&bytes).into();
+                if digest != f.sha256 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone)]
+struct MemoizedGitFingerprint {
+    canonical_root: String,
+    fingerprint: String,
+    watcher_epoch: (u64, u64, u64),
+    git_sig: GitMetaSignature,
+    small_snapshot: Option<SmallRepoSnapshot>,
+    cached_at: Instant,
+}
+
+static GIT_FINGERPRINT_MEMO: OnceLock<RwLock<HashMap<String, MemoizedGitFingerprint>>> =
+    OnceLock::new();
+
+fn git_fingerprint_memo() -> &'static RwLock<HashMap<String, MemoizedGitFingerprint>> {
+    GIT_FINGERPRINT_MEMO.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static FINGERPRINT_MEMO_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FINGERPRINT_GIT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_fingerprint_memo_counters() {
+    FINGERPRINT_MEMO_HITS.with(|c| c.set(0));
+    FINGERPRINT_GIT_RUNS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn fingerprint_memo_counters() -> (usize, usize) {
+    (
+        FINGERPRINT_MEMO_HITS.with(|c| c.get()),
+        FINGERPRINT_GIT_RUNS.with(|c| c.get()),
+    )
+}
+
 /// Compute `(canonical_git_root, tree_fingerprint)` for a git working tree under `cwd`.
 ///
 /// Resolves `canonical_git_root` via `git rev-parse --git-common-dir` (shared across main
 /// and linked worktrees) while computing `HEAD` and dirty/untracked file hashes against
 /// the actual worktree toplevel so dirty edits in one worktree never collide with another.
+/// Memoizes results in-process when `workspace_cache::global()` has an active watcher
+/// matching `(watcher_id, tree_epoch, mutation_seq)` + `.git/HEAD`/`.git/index` signatures.
 /// Returns `None` for non-git directories or if `git` fails/times out.
 pub fn resolve_workspace_tree_fingerprint(cwd: &Path) -> Option<(String, String)> {
     if !cwd.exists() {
         return None;
     }
     let work_dir = if cwd.is_file() { cwd.parent()? } else { cwd };
+    let maybe_git = std::env::var_os("GIT_DIR").is_some()
+        || std::env::var_os("GIT_WORK_TREE").is_some()
+        || work_dir.ancestors().any(|a| a.join(".git").exists());
+    if !maybe_git {
+        return None;
+    }
+    let memo_key = canonical_workspace_root(work_dir);
+    let cache = crate::workspace_cache::global();
+    let watcher_epoch = cache.watcher_epoch_for(work_dir);
+
+    if let Some(cur_epoch) = watcher_epoch {
+        let memo = git_fingerprint_memo().read();
+        if let Some(entry) = memo.get(&memo_key) {
+            if entry.watcher_epoch == cur_epoch
+                && entry.cached_at.elapsed() < GIT_FINGERPRINT_MEMO_TTL
+                && entry.git_sig.matches_current()
+                && entry
+                    .small_snapshot
+                    .as_ref()
+                    .map_or(true, SmallRepoSnapshot::matches_current)
+            {
+                #[cfg(test)]
+                FINGERPRINT_MEMO_HITS.with(|c| c.set(c.get() + 1));
+                return Some((entry.canonical_root.clone(), entry.fingerprint.clone()));
+            }
+        }
+    }
+
+    let (canonical_root, fingerprint, toplevel_path) =
+        resolve_workspace_tree_fingerprint_uncached(work_dir)?;
+
+    if let Some(cur_epoch) = watcher_epoch {
+        if cache.watcher_epoch_for(work_dir) == Some(cur_epoch) {
+            if let Some(git_sig) = GitMetaSignature::capture(&toplevel_path) {
+                let small_snapshot = SmallRepoSnapshot::capture(&toplevel_path);
+                let mut memo = git_fingerprint_memo().write();
+                if memo.len() >= MAX_GIT_FINGERPRINT_MEMO_ENTRIES {
+                    memo.retain(|_, v| v.cached_at.elapsed() < GIT_FINGERPRINT_MEMO_TTL);
+                    if memo.len() >= MAX_GIT_FINGERPRINT_MEMO_ENTRIES {
+                        memo.clear();
+                    }
+                }
+                memo.insert(
+                    memo_key,
+                    MemoizedGitFingerprint {
+                        canonical_root: canonical_root.clone(),
+                        fingerprint: fingerprint.clone(),
+                        watcher_epoch: cur_epoch,
+                        git_sig,
+                        small_snapshot,
+                        cached_at: Instant::now(),
+                    },
+                );
+            }
+        }
+    }
+
+    Some((canonical_root, fingerprint))
+}
+
+fn resolve_workspace_tree_fingerprint_uncached(
+    work_dir: &Path,
+) -> Option<(String, String, PathBuf)> {
+    #[cfg(test)]
+    FINGERPRINT_GIT_RUNS.with(|c| c.set(c.get() + 1));
+
     let toplevel_bytes = run_git_bounded(
         work_dir,
         &["rev-parse", "--show-toplevel"],
@@ -879,7 +1253,7 @@ pub fn resolve_workspace_tree_fingerprint(cwd: &Path) -> Option<(String, String)
         hasher.update(b"\0");
     }
 
-    Some((canonical_root, hex::encode(hasher.finalize())))
+    Some((canonical_root, hex::encode(hasher.finalize()), toplevel_path))
 }
 
 /// Compute a workspace tree + dirty/untracked file SHA-256 fingerprint for `cwd`.
@@ -1258,5 +1632,85 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+    }
+
+    #[test]
+    fn resolve_workspace_tree_fingerprint_memoizes_and_invalidates_on_edit_commit_and_cache_bump() {
+        let repo = init_temp_git_repo();
+        let root = repo.path();
+
+        // 1. Cold call runs git; immediate second call hits memoization with zero git spawns.
+        reset_fingerprint_memo_counters();
+        let (ws1, fp1) = resolve_workspace_tree_fingerprint(root).unwrap();
+        let (hits_1, runs_1) = fingerprint_memo_counters();
+        assert_eq!(hits_1, 0);
+        assert_eq!(runs_1, 1);
+
+        reset_fingerprint_memo_counters();
+        let (ws2, fp2) = resolve_workspace_tree_fingerprint(root).unwrap();
+        let (hits_2, runs_2) = fingerprint_memo_counters();
+        assert_eq!((ws1.as_str(), fp1.as_str()), (ws2.as_str(), fp2.as_str()));
+        if crate::workspace_cache::global()
+            .watcher_epoch_for(root)
+            .is_some()
+        {
+            assert_eq!(hits_2, 1, "warm lookup must hit memoization cache");
+            assert_eq!(runs_2, 0, "warm lookup must spawn zero git processes");
+        }
+
+        // 2. Explicit workspace_cache invalidation bumps mutation_seq and invalidates memo entry.
+        crate::workspace_cache::global()
+            .invalidate_file_mutation(&root.join("tracked.rs"), false);
+        reset_fingerprint_memo_counters();
+        let (_, fp_after_bump) = resolve_workspace_tree_fingerprint(root).unwrap();
+        let (hits_bump, runs_bump) = fingerprint_memo_counters();
+        assert_eq!(hits_bump, 0);
+        assert_eq!(runs_bump, 1);
+        assert_eq!(fp_after_bump, fp1);
+
+        // 3. Editing a file invalidates immediately and updates fingerprint.
+        std::fs::write(root.join("tracked.rs"), "pub fn base() -> i32 { 42 }\n").unwrap();
+        reset_fingerprint_memo_counters();
+        let (_, fp_edited) = resolve_workspace_tree_fingerprint(root).unwrap();
+        let (hits_edit, runs_edit) = fingerprint_memo_counters();
+        assert_eq!(hits_edit, 0);
+        assert_eq!(runs_edit, 1);
+        assert_ne!(fp_edited, fp1);
+
+        // Repeat dirty lookup hits memo cache again.
+        reset_fingerprint_memo_counters();
+        let (_, fp_edited_2) = resolve_workspace_tree_fingerprint(root).unwrap();
+        assert_eq!(fp_edited_2, fp_edited);
+        if crate::workspace_cache::global()
+            .watcher_epoch_for(root)
+            .is_some()
+        {
+            assert_eq!(fingerprint_memo_counters(), (1, 0));
+        }
+
+        // 4. `git add` + `git commit` invalidates via .git/index & .git/HEAD/ref immediately.
+        for args in [
+            vec!["add", "tracked.rs"],
+            vec!["commit", "-m", "update tracked"],
+        ] {
+            let st = crate::hidden_command("git")
+                .args(&args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {:?} failed", args);
+        }
+        reset_fingerprint_memo_counters();
+        let (_, fp_committed) = resolve_workspace_tree_fingerprint(root).unwrap();
+        let (hits_commit, runs_commit) = fingerprint_memo_counters();
+        assert_eq!(hits_commit, 0);
+        assert_eq!(runs_commit, 1);
+        assert_ne!(fp_committed, fp_edited);
+        assert_ne!(fp_committed, fp1);
+
+        crate::workspace_cache::global().unwatch_root(root);
     }
 }

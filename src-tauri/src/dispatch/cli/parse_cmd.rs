@@ -3685,6 +3685,10 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
             let mut label = None;
             let mut wake_policy = None;
             let mut batch_group = None;
+            let mut wait_for = None;
+            let mut wait_ms = None;
+            let mut timeout_ms = None;
+            let mut max_chars = None;
             let mut positionals: Vec<String> = Vec::new();
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
@@ -3708,6 +3712,40 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                     }
                     "--batch-group" => {
                         batch_group = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--wait-for" => {
+                        wait_for = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--wait-ms" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| agent_bad_args("Invalid `--wait-ms` positive integer."))?;
+                        wait_ms = Some(parsed);
+                    }
+                    "--timeout-ms" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| {
+                                agent_bad_args("Invalid `--timeout-ms` positive integer.")
+                            })?;
+                        timeout_ms = Some(parsed);
+                    }
+                    "--max-chars" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| {
+                                agent_bad_args("Invalid `--max-chars` positive integer.")
+                            })?;
+                        max_chars = Some(parsed);
                     }
                     "--approved" => {}
                     "--" if inline_val.is_none() => {
@@ -3738,6 +3776,10 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 label: clean_opt_string(label),
                 wake_policy,
                 batch_group: clean_opt_string(batch_group),
+                wait_for: clean_opt_string(wait_for),
+                wait_ms,
+                timeout_ms,
+                max_chars,
             })
         }
         ("bg-task" | "bg_task", "list") => {
@@ -3778,6 +3820,9 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
         ("bg-task" | "bg_task", "read") => {
             let mut task_id = None;
             let mut max_chars = None;
+            let mut wait_for = None;
+            let mut wait_ms = None;
+            let mut timeout_ms = None;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
@@ -3792,6 +3837,29 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                             .filter(|&n| n > 0)
                             .ok_or_else(|| agent_bad_args("Invalid `--max-chars` positive integer."))?;
                         max_chars = Some(parsed);
+                    }
+                    "--wait-for" => {
+                        wait_for = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--wait-ms" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| agent_bad_args("Invalid `--wait-ms` positive integer."))?;
+                        wait_ms = Some(parsed);
+                    }
+                    "--timeout-ms" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| {
+                                agent_bad_args("Invalid `--timeout-ms` positive integer.")
+                            })?;
+                        timeout_ms = Some(parsed);
                     }
                     "--approved" => {}
                     _ if next.starts_with('-') => {
@@ -3811,7 +3879,100 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| agent_bad_args("`agent bg-task read` requires `--task-id`."))?;
-            Ok(AgentCommand::BgTaskRead { task_id, max_chars })
+            Ok(AgentCommand::BgTaskRead {
+                task_id,
+                max_chars,
+                wait_for: clean_opt_string(wait_for),
+                wait_ms,
+                timeout_ms,
+            })
+        }
+        ("bg-task" | "bg_task", "write") => {
+            let mut task_id = None;
+            let mut input = None;
+            let mut wait_for = None;
+            let mut wait_ms = None;
+            let mut timeout_ms = None;
+            let mut max_chars = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--task-id" | "--id" => {
+                        task_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--input" | "--text" => {
+                        let val = match inline_val {
+                            Some(v) => v.to_string(),
+                            None => items
+                                .next()
+                                .ok_or_else(|| agent_bad_args(format!("Missing value for `{flag}`.")))?
+                                .to_string(),
+                        };
+                        input = Some(val);
+                    }
+                    "--wait-for" => {
+                        wait_for = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--wait-ms" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| agent_bad_args("Invalid `--wait-ms` positive integer."))?;
+                        wait_ms = Some(parsed);
+                    }
+                    "--timeout-ms" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| {
+                                agent_bad_args("Invalid `--timeout-ms` positive integer.")
+                            })?;
+                        timeout_ms = Some(parsed);
+                    }
+                    "--max-chars" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| {
+                                agent_bad_args("Invalid `--max-chars` positive integer.")
+                            })?;
+                        max_chars = Some(parsed);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent bg-task write`."
+                        )));
+                    }
+                    other if task_id.is_none() => task_id = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent bg-task write`."
+                        )));
+                    }
+                }
+            }
+            let task_id = task_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent bg-task write` requires `--task-id`."))?;
+            let input = input
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent bg-task write` requires non-empty `--input`."))?;
+            Ok(AgentCommand::BgTaskWrite {
+                task_id,
+                input,
+                wait_for: clean_opt_string(wait_for),
+                wait_ms,
+                timeout_ms,
+                max_chars,
+            })
         }
         ("bg-task" | "bg_task", "stop") => {
             let mut task_id = None;
@@ -4597,6 +4758,43 @@ mod swarm_parse_tests {
                 label: Some("Cargo tests".to_string()),
                 wake_policy: Some("on_all".to_string()),
                 batch_group: Some("ci".to_string()),
+                wait_for: None,
+                wait_ms: None,
+                timeout_ms: None,
+                max_chars: None,
+            }
+        );
+
+        let bg_run_wait = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "run",
+            "--command",
+            "npm run dev",
+            "--wait-for",
+            "port:5173",
+            "--wait-ms",
+            "250",
+            "--timeout-ms",
+            "5000",
+            "--max-chars",
+            "4096",
+        ]))
+        .expect("bg-task run --wait-for");
+        assert_eq!(
+            bg_run_wait,
+            AgentCommand::BgTaskRun {
+                command: "npm run dev".to_string(),
+                cwd: None,
+                label: None,
+                wake_policy: None,
+                batch_group: None,
+                wait_for: Some("port:5173".to_string()),
+                wait_ms: Some(250),
+                timeout_ms: Some(5000),
+                max_chars: Some(4096),
             }
         );
 
@@ -4627,6 +4825,12 @@ mod swarm_parse_tests {
             "bg-1",
             "--max-chars",
             "4096",
+            "--wait-for",
+            "READY",
+            "--wait-ms",
+            "100",
+            "--timeout-ms",
+            "2000",
         ]))
         .expect("bg-task read");
         assert_eq!(
@@ -4634,6 +4838,41 @@ mod swarm_parse_tests {
             AgentCommand::BgTaskRead {
                 task_id: "bg-1".to_string(),
                 max_chars: Some(4096),
+                wait_for: Some("READY".to_string()),
+                wait_ms: Some(100),
+                timeout_ms: Some(2000),
+            }
+        );
+
+        let bg_write = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "write",
+            "--task-id",
+            "bg-1",
+            "--input",
+            "yes\n",
+            "--wait-for",
+            "Done",
+            "--wait-ms",
+            "150",
+            "--timeout-ms",
+            "3000",
+            "--max-chars",
+            "2048",
+        ]))
+        .expect("bg-task write");
+        assert_eq!(
+            bg_write,
+            AgentCommand::BgTaskWrite {
+                task_id: "bg-1".to_string(),
+                input: "yes\n".to_string(),
+                wait_for: Some("Done".to_string()),
+                wait_ms: Some(150),
+                timeout_ms: Some(3000),
+                max_chars: Some(2048),
             }
         );
 

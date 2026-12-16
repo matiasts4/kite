@@ -1,13 +1,16 @@
 //! Concurrent multi-query search (`kite_batch_search`) with optional `.codegraph` support.
 
-use std::collections::BTreeSet;
-use std::io::Read;
+use std::collections::{BTreeSet, VecDeque};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use aho_corasick::AhoCorasick;
+use memchr::memmem::Finder;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +20,7 @@ use crate::output_budget::{
     GENERAL_HEAD_RATIO,
 };
 use crate::tokens::estimate_tokens;
+use crate::workspace_cache::{self, CachedFileEntry, SearchReadResult, TreeLookup, WorkspaceCache};
 use crate::ContextEngine;
 
 pub const MAX_BATCH_QUERIES: usize = 20;
@@ -518,7 +522,11 @@ fn execute_text_or_regex(target: &Path, item: &SearchQueryItem, is_regex: bool) 
         return ("Empty search pattern.".to_string(), false);
     }
     let sort_mtime = item.sort_by.as_deref() == Some("mtime");
-    // When sorting by mtime in content mode, pure-Rust or rg --sortr modified handles it.
+    let cache = workspace_cache::global();
+    if cache.is_enabled() && (target.is_dir() || target.is_file()) {
+        return (search_text_or_regex_with_cache(cache, target, item, is_regex), false);
+    }
+    // When RAM cache is disabled, fall back to rg -> pure-Rust.
     match try_ripgrep(target, item, is_regex, sort_mtime) {
         Ok(out) => (out, false),
         Err(RgFallback::NotAvailable) => (search_text_or_regex_rust(target, item, is_regex), false),
@@ -647,21 +655,350 @@ fn try_ripgrep(
     Ok(out)
 }
 
-fn search_text_or_regex_rust(target: &Path, item: &SearchQueryItem, is_regex: bool) -> String {
+enum CompiledPatternMatcher {
+    LiteralExact {
+        finder: Finder<'static>,
+        has_newline: bool,
+    },
+    LiteralAsciiInsensitive {
+        ac: AhoCorasick,
+        has_newline: bool,
+    },
+    Regex {
+        re: Regex,
+        allow_whole_prefilter: bool,
+    },
+}
+
+impl CompiledPatternMatcher {
+    fn compile(
+        pattern: &str,
+        is_regex: bool,
+        case_sensitive: bool,
+        multiline: bool,
+    ) -> Result<Self, String> {
+        if !is_regex && !multiline {
+            let has_newline = pattern.contains('\n') || pattern.contains('\r');
+            if case_sensitive {
+                return Ok(Self::LiteralExact {
+                    finder: Finder::new(pattern.as_bytes()).into_owned(),
+                    has_newline,
+                });
+            }
+            if pattern.is_ascii() {
+                if let Ok(ac) = AhoCorasick::builder()
+                    .ascii_case_insensitive(true)
+                    .build([pattern])
+                {
+                    return Ok(Self::LiteralAsciiInsensitive { ac, has_newline });
+                }
+            }
+        }
+
+        let pat = if is_regex {
+            pattern.to_string()
+        } else {
+            regex::escape(pattern)
+        };
+        let re = RegexBuilder::new(&pat)
+            .case_insensitive(!case_sensitive)
+            .multi_line(multiline)
+            .dot_matches_new_line(multiline)
+            .build()
+            .map_err(|_| format!("Invalid regex pattern: {pattern}"))?;
+        let allow_whole_prefilter = !multiline
+            && !pattern.contains('^')
+            && !pattern.contains('$')
+            && !pattern.contains("\\A")
+            && !pattern.contains("\\z")
+            && !pattern.contains("\\Z");
+        Ok(Self::Regex {
+            re,
+            allow_whole_prefilter,
+        })
+    }
+
+    fn may_match_whole_text(&self, text: &str) -> bool {
+        match self {
+            Self::LiteralExact {
+                finder,
+                has_newline,
+            } => !has_newline && finder.find(text.as_bytes()).is_some(),
+            Self::LiteralAsciiInsensitive { ac, has_newline } => {
+                !has_newline && ac.is_match(text.as_bytes())
+            }
+            Self::Regex {
+                re,
+                allow_whole_prefilter,
+            } => !allow_whole_prefilter || re.is_match(text),
+        }
+    }
+
+    fn is_exact_whole_text(&self) -> bool {
+        matches!(
+            self,
+            Self::LiteralExact { .. } | Self::LiteralAsciiInsensitive { .. }
+        )
+    }
+
+    fn is_match_line(&self, line: &str) -> bool {
+        match self {
+            Self::LiteralExact {
+                finder,
+                has_newline,
+            } => !has_newline && finder.find(line.as_bytes()).is_some(),
+            Self::LiteralAsciiInsensitive { ac, has_newline } => {
+                !has_newline && ac.is_match(line.as_bytes())
+            }
+            Self::Regex { re, .. } => re.is_match(line),
+        }
+    }
+
+    fn as_regex(&self) -> Option<&Regex> {
+        match self {
+            Self::Regex { re, .. } => Some(re),
+            _ => None,
+        }
+    }
+}
+
+fn search_decoded_text(
+    rel_path: &str,
+    text: &str,
+    matcher: &CompiledPatternMatcher,
+    mode: &str,
+    multiline: bool,
+    ctx: usize,
+    max_results: usize,
+    out_lines: &mut Vec<String>,
+) {
+    if multiline {
+        let Some(re) = matcher.as_regex() else {
+            return;
+        };
+        match mode {
+            "files_with_matches" => {
+                if re.is_match(text) {
+                    out_lines.push(rel_path.to_string());
+                }
+            }
+            "count" => {
+                let count = re.find_iter(text).count();
+                if count > 0 {
+                    out_lines.push(format!("{rel_path}:{count}"));
+                }
+            }
+            _ => {
+                for m in re.find_iter(text) {
+                    if out_lines.len() >= max_results {
+                        break;
+                    }
+                    let line_no = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+                    let snippet = m.as_str().replace('\n', "\\n");
+                    out_lines.push(format!("{rel_path}:{line_no}:{snippet}"));
+                }
+            }
+        }
+        return;
+    }
+
+    if !matcher.may_match_whole_text(text) {
+        return;
+    }
+
+    match mode {
+        "files_with_matches" => {
+            if matcher.is_exact_whole_text() || text.lines().any(|l| matcher.is_match_line(l)) {
+                out_lines.push(rel_path.to_string());
+            }
+        }
+        "count" => {
+            let count = text.lines().filter(|l| matcher.is_match_line(l)).count();
+            if count > 0 {
+                out_lines.push(format!("{rel_path}:{count}"));
+            }
+        }
+        _ => {
+            let lines: Vec<&str> = text.lines().collect();
+            let mut emitted = BTreeSet::new();
+            for (idx, line) in lines.iter().enumerate() {
+                if out_lines.len() >= max_results {
+                    break;
+                }
+                if matcher.is_match_line(line) {
+                    let start = idx.saturating_sub(ctx);
+                    let end = (idx + ctx).min(lines.len().saturating_sub(1));
+                    for k in start..=end {
+                        if out_lines.len() >= max_results {
+                            break;
+                        }
+                        if emitted.insert(k) {
+                            let sep = if k == idx { ':' } else { '-' };
+                            out_lines.push(format!("{rel_path}{sep}{}{sep}{}", k + 1, lines[k]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn stream_search_from_disk(
+    file: &FileCandidate,
+    matcher: &CompiledPatternMatcher,
+    mode: &str,
+    multiline: bool,
+    ctx: usize,
+    max_results: usize,
+    fallback: kite_exec::FallbackPreference,
+    out_lines: &mut Vec<String>,
+) {
+    let Ok(meta) = std::fs::metadata(&file.abs_path) else {
+        return;
+    };
+    if meta.len() > MAX_FILE_READ_BYTES {
+        return;
+    }
+    let Ok(mut f) = File::open(&file.abs_path) else {
+        return;
+    };
+    let mut head = [0u8; 8192];
+    let Ok(n) = f.read(&mut head) else {
+        return;
+    };
+    let head_slice = &head[..n];
+    if workspace_cache::is_binary_sample(head_slice) {
+        return;
+    }
+
+    let is_utf16_bom = head_slice.starts_with(&[0xFF, 0xFE]) || head_slice.starts_with(&[0xFE, 0xFF]);
+    if multiline || is_utf16_bom {
+        drop(f);
+        let Ok(bytes) = std::fs::read(&file.abs_path) else {
+            return;
+        };
+        let decoded = kite_exec::decode_bytes_smart(&bytes, fallback);
+        if decoded.is_binary {
+            return;
+        }
+        search_decoded_text(
+            &file.rel_path,
+            &decoded.text,
+            matcher,
+            mode,
+            multiline,
+            ctx,
+            max_results,
+            out_lines,
+        );
+        return;
+    }
+
+    drop(f);
+    let Ok(stream_file) = File::open(&file.abs_path) else {
+        return;
+    };
+    let mut reader = BufReader::with_capacity(64 * 1024, stream_file);
+    let mut raw_line = Vec::with_capacity(256);
+    let mut line_idx = 0usize;
+    let mut match_count = 0usize;
+    let mut ring: VecDeque<(usize, String)> = VecDeque::with_capacity(ctx);
+    let mut after_remaining = 0usize;
+    let mut last_emitted: Option<usize> = None;
+
+    loop {
+        if out_lines.len() >= max_results {
+            break;
+        }
+        raw_line.clear();
+        let Ok(read_n) = reader.read_until(b'\n', &mut raw_line) else {
+            break;
+        };
+        if read_n == 0 {
+            break;
+        }
+        if raw_line.ends_with(b"\n") {
+            raw_line.pop();
+        }
+        if raw_line.ends_with(b"\r") {
+            raw_line.pop();
+        }
+        let line_slice = if line_idx == 0 {
+            raw_line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw_line)
+        } else {
+            &raw_line
+        };
+        if workspace_cache::is_binary_sample(&line_slice[..line_slice.len().min(8192)]) {
+            return;
+        }
+        let decoded = kite_exec::decode_bytes_smart(line_slice, fallback);
+        if decoded.is_binary {
+            return;
+        }
+        let line = decoded.text;
+        let matched = matcher.is_match_line(&line);
+
+        match mode {
+            "files_with_matches" => {
+                if matched {
+                    out_lines.push(file.rel_path.clone());
+                    return;
+                }
+            }
+            "count" => {
+                if matched {
+                    match_count += 1;
+                }
+            }
+            _ => {
+                if matched {
+                    while let Some((prev_idx, prev_line)) = ring.pop_front() {
+                        if out_lines.len() >= max_results {
+                            break;
+                        }
+                        if last_emitted.map_or(true, |last| prev_idx > last) {
+                            out_lines.push(format!("{}-{}-{}", file.rel_path, prev_idx + 1, prev_line));
+                            last_emitted = Some(prev_idx);
+                        }
+                    }
+                    if out_lines.len() < max_results {
+                        out_lines.push(format!("{}:{}:{}", file.rel_path, line_idx + 1, line));
+                        last_emitted = Some(line_idx);
+                    }
+                    after_remaining = ctx;
+                } else if after_remaining > 0 {
+                    if out_lines.len() < max_results {
+                        out_lines.push(format!("{}-{}-{}", file.rel_path, line_idx + 1, line));
+                        last_emitted = Some(line_idx);
+                    }
+                    after_remaining -= 1;
+                } else if ctx > 0 {
+                    if ring.len() == ctx {
+                        ring.pop_front();
+                    }
+                    ring.push_back((line_idx, line));
+                }
+            }
+        }
+        line_idx += 1;
+    }
+
+    if mode == "count" && match_count > 0 && out_lines.len() < max_results {
+        out_lines.push(format!("{}:{match_count}", file.rel_path));
+    }
+}
+
+fn search_text_or_regex_with_cache(
+    cache: &WorkspaceCache,
+    target: &Path,
+    item: &SearchQueryItem,
+    is_regex: bool,
+) -> String {
     let case_sensitive = item.case_sensitive.unwrap_or(true);
     let multiline = item.multiline.unwrap_or(false);
-    let pat = if is_regex {
-        item.pattern.clone()
-    } else {
-        regex::escape(&item.pattern)
-    };
-    let Ok(re) = RegexBuilder::new(&pat)
-        .case_insensitive(!case_sensitive)
-        .multi_line(multiline)
-        .dot_matches_new_line(multiline)
-        .build()
-    else {
-        return format!("Invalid regex pattern: {}", item.pattern);
+    let matcher = match CompiledPatternMatcher::compile(&item.pattern, is_regex, case_sensitive, multiline) {
+        Ok(m) => m,
+        Err(err) => return err,
     };
 
     let mode = item.output_mode.as_deref().unwrap_or("content");
@@ -671,6 +1008,81 @@ fn search_text_or_regex_rust(target: &Path, item: &SearchQueryItem, is_regex: bo
         .unwrap_or(DEFAULT_MAX_RESULTS)
         .clamp(1, 500);
     let ctx = item.context_lines.unwrap_or(0).min(20);
+    let fallback = kite_exec::fallback_preference_from_env();
+
+    let mut files = collect_candidate_files_with_cache(
+        cache,
+        target,
+        item.glob.as_deref(),
+        item.file_type.as_deref(),
+        case_sensitive,
+        MAX_WALK_FILES,
+        sort_mtime,
+    );
+    sort_candidates(&mut files, sort_mtime);
+
+    let mut out_lines: Vec<String> = Vec::new();
+    for file in &files {
+        if out_lines.len() >= max_results {
+            break;
+        }
+        match cache.read_for_search(&file.abs_path) {
+            Ok(SearchReadResult::SkipBinary) => continue,
+            Ok(SearchReadResult::Bytes(bytes)) => {
+                let decoded = kite_exec::decode_bytes_smart(&bytes, fallback);
+                if decoded.is_binary {
+                    continue;
+                }
+                search_decoded_text(
+                    &file.rel_path,
+                    &decoded.text,
+                    &matcher,
+                    mode,
+                    multiline,
+                    ctx,
+                    max_results,
+                    &mut out_lines,
+                );
+            }
+            Ok(SearchReadResult::StreamFromDisk) => {
+                stream_search_from_disk(
+                    file,
+                    &matcher,
+                    mode,
+                    multiline,
+                    ctx,
+                    max_results,
+                    fallback,
+                    &mut out_lines,
+                );
+            }
+            Err(_) => continue,
+        }
+    }
+
+    if out_lines.is_empty() {
+        "(no matches)".to_string()
+    } else {
+        out_lines.join("\n")
+    }
+}
+
+fn search_text_or_regex_rust(target: &Path, item: &SearchQueryItem, is_regex: bool) -> String {
+    let case_sensitive = item.case_sensitive.unwrap_or(true);
+    let multiline = item.multiline.unwrap_or(false);
+    let matcher = match CompiledPatternMatcher::compile(&item.pattern, is_regex, case_sensitive, multiline) {
+        Ok(m) => m,
+        Err(err) => return err,
+    };
+
+    let mode = item.output_mode.as_deref().unwrap_or("content");
+    let sort_mtime = item.sort_by.as_deref() == Some("mtime");
+    let max_results = item
+        .max_results
+        .unwrap_or(DEFAULT_MAX_RESULTS)
+        .clamp(1, 500);
+    let ctx = item.context_lines.unwrap_or(0).min(20);
+    let fallback = kite_exec::fallback_preference_from_env();
 
     let mut files = collect_candidate_files(
         target,
@@ -678,6 +1090,7 @@ fn search_text_or_regex_rust(target: &Path, item: &SearchQueryItem, is_regex: bo
         item.file_type.as_deref(),
         case_sensitive,
         MAX_WALK_FILES,
+        sort_mtime,
     );
     sort_candidates(&mut files, sort_mtime);
 
@@ -695,68 +1108,24 @@ fn search_text_or_regex_rust(target: &Path, item: &SearchQueryItem, is_regex: bo
         let Ok(bytes) = std::fs::read(&file.abs_path) else {
             continue;
         };
-        if bytes.iter().take(4096).any(|&b| b == 0) {
+        if workspace_cache::is_binary_sample(&bytes[..bytes.len().min(8192)]) {
             continue;
         }
-        let Ok(text) = std::str::from_utf8(&bytes) else {
+        let decoded = kite_exec::decode_bytes_smart(&bytes, fallback);
+        if decoded.is_binary {
             continue;
-        };
+        }
 
-        match mode {
-            "files_with_matches" => {
-                if re.is_match(text) {
-                    out_lines.push(file.rel_path.clone());
-                }
-            }
-            "count" => {
-                let count = if multiline {
-                    re.find_iter(text).count()
-                } else {
-                    text.lines().filter(|l| re.is_match(l)).count()
-                };
-                if count > 0 {
-                    out_lines.push(format!("{}:{count}", file.rel_path));
-                }
-            }
-            _ => {
-                if multiline {
-                    for m in re.find_iter(text) {
-                        if out_lines.len() >= max_results {
-                            break;
-                        }
-                        let line_no = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
-                        let snippet = m.as_str().replace('\n', "\\n");
-                        out_lines.push(format!("{}:{line_no}:{snippet}", file.rel_path));
-                    }
-                } else {
-                    let lines: Vec<&str> = text.lines().collect();
-                    let mut emitted = BTreeSet::new();
-                    for (idx, line) in lines.iter().enumerate() {
-                        if out_lines.len() >= max_results {
-                            break;
-                        }
-                        if re.is_match(line) {
-                            let start = idx.saturating_sub(ctx);
-                            let end = (idx + ctx).min(lines.len().saturating_sub(1));
-                            for k in start..=end {
-                                if out_lines.len() >= max_results {
-                                    break;
-                                }
-                                if emitted.insert(k) {
-                                    let sep = if k == idx { ':' } else { '-' };
-                                    out_lines.push(format!(
-                                        "{}{sep}{}{sep}{}",
-                                        file.rel_path,
-                                        k + 1,
-                                        lines[k]
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        search_decoded_text(
+            &file.rel_path,
+            &decoded.text,
+            &matcher,
+            mode,
+            multiline,
+            ctx,
+            max_results,
+            &mut out_lines,
+        );
     }
 
     if out_lines.is_empty() {
@@ -780,12 +1149,14 @@ fn execute_glob_query(target: &Path, item: &SearchQueryItem) -> String {
         return format!("Invalid glob pattern: {}", item.pattern);
     }
 
-    let mut files = collect_candidate_files(
+    let mut files = collect_candidate_files_with_cache(
+        workspace_cache::global(),
         target,
         None,
         item.file_type.as_deref(),
         case_sensitive,
         MAX_WALK_FILES,
+        sort_mtime,
     );
     files.retain(|f| matchers.iter().any(|re| re.is_match(&f.rel_path)));
     sort_candidates(&mut files, sort_mtime);
@@ -820,12 +1191,14 @@ fn execute_fuzzy_query(target: &Path, item: &SearchQueryItem) -> String {
         .map(|t| t.to_ascii_lowercase())
         .collect();
 
-    let files = collect_candidate_files(
+    let files = collect_candidate_files_with_cache(
+        workspace_cache::global(),
         target,
         item.glob.as_deref(),
         item.file_type.as_deref(),
         false,
         MAX_WALK_FILES,
+        false,
     );
 
     let mut scored: Vec<(i64, String)> = files
@@ -1493,12 +1866,181 @@ fn is_skipped_dir(name: &str) -> bool {
     SKIP_DIRS.iter().any(|d| d.eq_ignore_ascii_case(name))
 }
 
+fn walk_directory_entries(root: &Path, max_files: usize) -> Vec<CachedFileEntry> {
+    let mut entries = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if entries.len() >= max_files {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if entries.len() >= max_files {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if ft.is_dir() {
+                if !is_skipped_dir(&name) {
+                    stack.push(path);
+                }
+            } else if ft.is_file() {
+                let rel_path = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let ext_lower = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                entries.push(CachedFileEntry {
+                    abs_path: path,
+                    rel_path,
+                    file_name: name,
+                    ext_lower,
+                    is_dir: false,
+                    is_file: true,
+                    is_symlink: ft.is_symlink(),
+                });
+            }
+        }
+    }
+    entries
+}
+
+fn get_or_build_tree_entries(cache: &WorkspaceCache, root: &Path) -> Arc<Vec<CachedFileEntry>> {
+    match cache.get_or_lead_tree(root, false, false, None, None) {
+        TreeLookup::Hit(rec) => Arc::clone(&rec.entries),
+        TreeLookup::Lead(guard) => {
+            if let Some((watcher, start_epoch)) = cache.begin_watched_walk(root) {
+                let entries = walk_directory_entries(root, MAX_WALK_FILES);
+                let rec = cache.put_tree(
+                    root,
+                    false,
+                    false,
+                    None,
+                    entries,
+                    0,
+                    &watcher,
+                    start_epoch,
+                );
+                drop(guard);
+                Arc::clone(&rec.entries)
+            } else {
+                drop(guard);
+                Arc::new(walk_directory_entries(root, MAX_WALK_FILES))
+            }
+        }
+        TreeLookup::Bypass => Arc::new(walk_directory_entries(root, MAX_WALK_FILES)),
+    }
+}
+
+fn filter_entries_to_candidates(
+    entries: &[CachedFileEntry],
+    glob_matchers: &[Regex],
+    type_exts: Option<&[&str]>,
+    max_files: usize,
+    need_mtime: bool,
+) -> Vec<FileCandidate> {
+    let mut out = Vec::new();
+    for entry in entries {
+        if out.len() >= max_files {
+            break;
+        }
+        if !entry.is_file {
+            continue;
+        }
+        if !matches_file_type(&entry.abs_path, type_exts) {
+            continue;
+        }
+        if !glob_matchers.is_empty() && !glob_matchers.iter().any(|re| re.is_match(&entry.rel_path)) {
+            continue;
+        }
+        let mtime = if need_mtime {
+            std::fs::metadata(&entry.abs_path)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        } else {
+            SystemTime::UNIX_EPOCH
+        };
+        out.push(FileCandidate {
+            rel_path: entry.rel_path.clone(),
+            abs_path: entry.abs_path.clone(),
+            mtime,
+        });
+    }
+    out
+}
+
+fn collect_candidate_files_with_cache(
+    cache: &WorkspaceCache,
+    root: &Path,
+    glob_filter: Option<&str>,
+    file_type: Option<&str>,
+    case_sensitive: bool,
+    max_files: usize,
+    need_mtime: bool,
+) -> Vec<FileCandidate> {
+    let glob_matchers = glob_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|g| compile_glob_matchers(&expand_llm_glob_patterns(g, true), case_sensitive))
+        .unwrap_or_default();
+    let type_exts = file_type.and_then(file_type_extensions);
+
+    if root.is_file() {
+        let rel = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+            .to_string();
+        if matches_file_type(root, type_exts)
+            && (glob_matchers.is_empty() || glob_matchers.iter().any(|re| re.is_match(&rel)))
+        {
+            let mtime = if need_mtime {
+                std::fs::metadata(root)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(SystemTime::UNIX_EPOCH)
+            } else {
+                SystemTime::UNIX_EPOCH
+            };
+            return vec![FileCandidate {
+                rel_path: rel,
+                abs_path: root.to_path_buf(),
+                mtime,
+            }];
+        }
+        return Vec::new();
+    }
+
+    if cache.is_enabled() {
+        let entries = get_or_build_tree_entries(cache, root);
+        return filter_entries_to_candidates(
+            &entries,
+            &glob_matchers,
+            type_exts,
+            max_files,
+            need_mtime,
+        );
+    }
+
+    collect_candidate_files(root, glob_filter, file_type, case_sensitive, max_files, need_mtime)
+}
+
 fn collect_candidate_files(
     root: &Path,
     glob_filter: Option<&str>,
     file_type: Option<&str>,
     case_sensitive: bool,
     max_files: usize,
+    need_mtime: bool,
 ) -> Vec<FileCandidate> {
     let glob_matchers = glob_filter
         .map(str::trim)
@@ -1514,9 +2056,13 @@ fn collect_candidate_files(
             .and_then(|n| n.to_str())
             .unwrap_or("file")
             .to_string();
-        let mtime = std::fs::metadata(root)
-            .and_then(|m| m.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let mtime = if need_mtime {
+            std::fs::metadata(root)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        } else {
+            SystemTime::UNIX_EPOCH
+        };
         if matches_file_type(root, type_exts)
             && (glob_matchers.is_empty() || glob_matchers.iter().any(|re| re.is_match(&rel)))
         {
@@ -1562,10 +2108,14 @@ fn collect_candidate_files(
                 if !glob_matchers.is_empty() && !glob_matchers.iter().any(|re| re.is_match(&rel)) {
                     continue;
                 }
-                let mtime = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                let mtime = if need_mtime {
+                    entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(SystemTime::UNIX_EPOCH)
+                } else {
+                    SystemTime::UNIX_EPOCH
+                };
                 out.push(FileCandidate {
                     rel_path: rel,
                     abs_path: path,
@@ -1981,11 +2531,13 @@ mod tests {
         assert!(res_fresh.text.contains("unique_needle_v1"));
 
         // 4. Dirty tracked edit immediately invalidates workspace fingerprint -> misses cache.
+        let alpha_path = root.join("src/alpha.rs");
         fs::write(
-            root.join("src/alpha.rs"),
+            &alpha_path,
             "pub fn unique_needle_v2() -> usize {\n    99\n}\n",
         )
         .unwrap();
+        crate::workspace_cache::global().invalidate_file_mutation(&alpha_path, false);
         reset_batch_search_exec_count();
         let res_c = execute_batch_search(
             Some(&engine),
@@ -2001,11 +2553,13 @@ mod tests {
         assert!(!res_c.text.contains("unique_needle_v1"));
 
         // 5. Creating an untracked file immediately invalidates workspace fingerprint too.
+        let untracked_path = root.join("src/untracked_beta.rs");
         fs::write(
-            root.join("src/untracked_beta.rs"),
+            &untracked_path,
             "pub fn unique_needle_untracked() {}\n",
         )
         .unwrap();
+        crate::workspace_cache::global().invalidate_file_mutation(&untracked_path, true);
         reset_batch_search_exec_count();
         let res_d = execute_batch_search(
             Some(&engine),
@@ -2024,7 +2578,9 @@ mod tests {
         for i in 0..250 {
             big.push_str(&format!("big_cache_needle_{i:03} payload line\n"));
         }
-        fs::write(root.join("src/big.txt"), &big).unwrap();
+        let big_path = root.join("src/big.txt");
+        fs::write(&big_path, &big).unwrap();
+        crate::workspace_cache::global().invalidate_file_mutation(&big_path, true);
         let mut q_big = make_query("text", "big_cache_needle_");
         q_big.max_results = Some(250);
         let big_req_a = BatchSearchRequest {
@@ -2193,12 +2749,14 @@ mod tests {
                                 command: "git rev-parse --short HEAD".to_string(),
                                 cwd: None,
                                 timeout_sec: Some(10),
+                                ..Default::default()
                             },
                             CheckCommandItem {
                                 name: Some("status".to_string()),
                                 command: "git status --short".to_string(),
                                 cwd: None,
                                 timeout_sec: Some(10),
+                                ..Default::default()
                             },
                         ],
                         concurrency: Some(2),
@@ -2210,6 +2768,7 @@ mod tests {
                         agent: Some("bench".to_string()),
                         provider: Some("antigravity".to_string()),
                         model: Some("bench".to_string()),
+                        ..Default::default()
                     },
                 );
                 if chk_res.failed != 0 || chk_res.passed != 2 {
@@ -2268,5 +2827,107 @@ mod tests {
         assert_eq!(total_errors, 0);
         assert!(b_med < a_med, "shared tool_cache B ({b_med:.2}ms) should beat cold A ({a_med:.2}ms)");
         assert!(tok_med > 0.0);
+    }
+
+    #[test]
+    fn in_process_cache_search_hits_workspace_cache_handles_encodings_streaming_and_mutations() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+
+        let rs_file = root.join("src/engine.rs");
+        fs::write(
+            &rs_file,
+            "header\npub fn alpha_Signal_One() -> usize {\n  let x = 1;\n  x\n}\nfooter\n",
+        )
+        .unwrap();
+
+        // UTF-16 LE BOM file (contains NUL bytes in UTF-16 encoding, must NOT be skipped as binary)
+        let utf16_file = root.join("src/legacy_utf16.txt");
+        let mut utf16_bytes = vec![0xFF, 0xFE];
+        for unit in "line_one\nalpha_signal_utf16 found here\n".encode_utf16() {
+            utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(&utf16_file, &utf16_bytes).unwrap();
+
+        // >512 KB file -> StreamFromDisk path (with context lines)
+        let large_file = root.join("src/large.log");
+        let mut large_body = String::with_capacity(620 * 1024);
+        for i in 0..9_000 {
+            if i == 4_500 {
+                large_body.push_str("ctx_before_stream\nalpha_signal_stream_hit\nctx_after_stream\n");
+            } else {
+                large_body.push_str("ordinary padding log entry number 0123456789abcdef0123456789\n");
+            }
+        }
+        fs::write(&large_file, &large_body).unwrap();
+
+        // Binary file -> SkipBinary sentinel
+        fs::write(root.join("src/blob.bin"), b"BIN\x00\x01alpha_signal_hidden").unwrap();
+
+        let cache = WorkspaceCache::with_capacity(true, workspace_cache::MAX_CACHE_CONTENT_BYTES);
+
+        // 1. Cold pass populates tree + content caches (2 small text files + 1 binary sentinel; large streams from disk)
+        let mut q_lit = make_query("text", "alpha_signal_");
+        q_lit.case_sensitive = Some(false);
+        q_lit.context_lines = Some(1);
+        let cold_out = search_text_or_regex_with_cache(&cache, root, &q_lit, false);
+        assert!(cold_out.contains("src/engine.rs:2:pub fn alpha_Signal_One()"));
+        assert!(cold_out.contains("src/engine.rs-1-header"));
+        assert!(cold_out.contains("src/legacy_utf16.txt:2:alpha_signal_utf16 found here"));
+        assert!(cold_out.contains("src/large.log-4501-ctx_before_stream"));
+        assert!(cold_out.contains("src/large.log:4502:alpha_signal_stream_hit"));
+        assert!(cold_out.contains("src/large.log-4503-ctx_after_stream"));
+        assert!(!cold_out.contains("blob.bin"));
+
+        let st_after_cold = cache.stats();
+        assert!(st_after_cold.content_misses >= 3);
+
+        // 2. Warm regex + multiline + glob pass hits both tree cache and content cache
+        let mut q_multi = make_query("regex", r"alpha_Signal_One\(\)[^{]*\{\s+let x = 1;");
+        q_multi.multiline = Some(true);
+        q_multi.glob = Some("*.rs".to_string());
+        let warm_multi = search_text_or_regex_with_cache(&cache, root, &q_multi, true);
+        assert!(warm_multi.contains("src/engine.rs:2:"));
+
+        let mut q_files = make_query("text", "alpha_signal_");
+        q_files.case_sensitive = Some(false);
+        q_files.output_mode = Some("files_with_matches".to_string());
+        let warm_files = search_text_or_regex_with_cache(&cache, root, &q_files, false);
+        assert!(warm_files.contains("src/engine.rs"));
+        assert!(warm_files.contains("src/legacy_utf16.txt"));
+        assert!(warm_files.contains("src/large.log"));
+
+        let st_after_warm = cache.stats();
+        #[cfg(windows)]
+        assert!(
+            st_after_warm.tree_hits > st_after_cold.tree_hits,
+            "expected warm searches to hit cached tree: before={} after={}",
+            st_after_cold.tree_hits,
+            st_after_warm.tree_hits
+        );
+        assert!(
+            st_after_warm.content_hits > st_after_cold.content_hits,
+            "expected warm searches to hit cached file contents: before={} after={}",
+            st_after_cold.content_hits,
+            st_after_warm.content_hits
+        );
+
+        // 3. Mutate file and verify search immediately reflects updated contents
+        fs::write(
+            &rs_file,
+            "header\npub fn alpha_Signal_Two() -> usize {\n  2\n}\n",
+        )
+        .unwrap();
+        cache.invalidate_file_mutation(&rs_file, false);
+        let after_edit = search_text_or_regex_with_cache(&cache, root, &q_lit, false);
+        assert!(after_edit.contains("alpha_Signal_Two"));
+        assert!(!after_edit.contains("alpha_Signal_One"));
+
+        // 4. Single-file target works via read_for_search too
+        let single_out = search_text_or_regex_with_cache(&cache, &utf16_file, &q_lit, false);
+        assert!(single_out.contains("alpha_signal_utf16"));
+
+        cache.unwatch_root(root);
     }
 }

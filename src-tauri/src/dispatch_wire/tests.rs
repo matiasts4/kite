@@ -3500,6 +3500,24 @@ fn show_action_targets_gui_and_argv_envelope_upserts_and_lists() {
     assert_eq!(list_out["exit"], json!(0), "show list failed: {list_out:?}");
     let views = list_out["result"]["views"].as_array().expect("views array");
     assert!(views.iter().any(|v| v["pane"] == "wire-demo"));
+
+    // Multiplexed show call without correlated thread or explicit thread_id fails safely instead of leaking to default/session
+    let mux_fail = execute_argv_envelope(&json!({
+        "id": "test-show-mux-unresolved",
+        "from": "session:dock-term-show-leak",
+        "multiplexedDaemon": true,
+        "threadMode": true,
+        "argv": ["kite", "dispatch", "agent", "show", "upsert", "--payload", payload],
+    }));
+    assert_ne!(
+        mux_fail["exit"],
+        json!(0),
+        "unresolved multiplexed kite_show must fail cleanly instead of writing to default/session: {mux_fail:?}"
+    );
+    assert!(
+        mux_fail.to_string().contains("Unable to correlate multiplexed caller thread for kite_show"),
+        "expected correlation error message, got: {mux_fail:?}"
+    );
 }
 
 #[test]

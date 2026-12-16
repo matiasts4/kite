@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -9,11 +10,7 @@ const FOLD_MIN_BLOCK: usize = 3;
 const FOLD_MAX_BLOCK: usize = 64;
 const FOLD_MAX_CANDIDATES: usize = 8;
 const FOLD_MAX_LINES: usize = 20_000;
-
-fn ansi_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").unwrap())
-}
+const MAX_ESCAPE_STRING_SCAN_BYTES: usize = 4_096;
 
 fn data_uri_base64_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -120,21 +117,137 @@ fn is_line_erase_csi(seq: &str) -> bool {
     matches!(seq, "\x1b[K" | "\x1b[0K" | "\x1b[1K" | "\x1b[2K")
 }
 
-/// Remove non-semantic ANSI CSI/SGR escape sequences and collapse `\r`-overwritten
+/// Zero-copy fast-path ANSI escape stripper returning `Cow::Borrowed` when no `ESC` (`0x1b`)
+/// byte is present, and boundedly stripping CSI, OSC, DCS, APC, PM, SOS, and ISO-2022 sequences.
+pub fn strip_ansi_cow(input: &str) -> Cow<'_, str> {
+    strip_ansi_cow_impl(input, false)
+}
+
+fn strip_ansi_cow_impl(input: &str, preserve_line_erase: bool) -> Cow<'_, str> {
+    let bytes = input.as_bytes();
+    let Some(first_esc) = memchr::memchr(0x1b, bytes) else {
+        return Cow::Borrowed(input);
+    };
+
+    let mut out = String::with_capacity(input.len());
+    let mut last_copied = 0usize;
+    let mut i = first_esc;
+
+    loop {
+        if i > last_copied {
+            out.push_str(&input[last_copied..i]);
+        }
+        if i >= bytes.len() {
+            break;
+        }
+
+        // `bytes[i] == 0x1b`
+        if i + 1 >= bytes.len() {
+            // Trailing lone ESC at EOF.
+            break;
+        }
+
+        let next = bytes[i + 1];
+        let mut emitted_len = 0usize;
+        let advance_to = match next {
+            // CSI: ESC [ params/intermediates final
+            b'[' => {
+                let limit = (i + 256).min(bytes.len());
+                let mut j = i + 2;
+                while j < limit && (0x20..=0x3f).contains(&bytes[j]) {
+                    j += 1;
+                }
+                if j < limit && (0x40..=0x7e).contains(&bytes[j]) {
+                    let end = j + 1;
+                    if preserve_line_erase && is_line_erase_csi(&input[i..end]) {
+                        emitted_len = end - i;
+                    }
+                    end
+                } else {
+                    i + 2
+                }
+            }
+            // OSC: ESC ] ... (BEL or ST)
+            b']' => {
+                let limit = (i + MAX_ESCAPE_STRING_SCAN_BYTES).min(bytes.len());
+                let mut j = i + 2;
+                let mut end = i + 2;
+                while j < limit {
+                    if bytes[j] == 0x07 {
+                        end = j + 1;
+                        break;
+                    }
+                    if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
+                        end = j + 2;
+                        break;
+                    }
+                    if bytes[j] == b'\n' {
+                        break;
+                    }
+                    j += 1;
+                }
+                end
+            }
+            // DCS (P), SOS (X), PM (^), APC (_): ESC <ch> ... ST (ESC \)
+            b'P' | b'X' | b'^' | b'_' => {
+                let limit = (i + MAX_ESCAPE_STRING_SCAN_BYTES).min(bytes.len());
+                let mut j = i + 2;
+                let mut end = i + 2;
+                while j < limit {
+                    if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
+                        end = j + 2;
+                        break;
+                    }
+                    j += 1;
+                }
+                end
+            }
+            // ISO-2022 / nF escape sequences: ESC <0x20..=0x2f>+ <0x30..=0x7e>
+            0x20..=0x2f => {
+                let limit = (i + 16).min(bytes.len());
+                let mut j = i + 1;
+                while j < limit && (0x20..=0x2f).contains(&bytes[j]) {
+                    j += 1;
+                }
+                if j < limit && (0x30..=0x7e).contains(&bytes[j]) {
+                    j + 1
+                } else {
+                    i + 2
+                }
+            }
+            // Standard 2-byte Fp/Fe/Fs ESC sequences (ESC =, ESC >, ESC M, ESC 7, ESC 8, ESC c, etc.)
+            0x30..=0x7e => i + 2,
+            _ => i + 1,
+        };
+
+        if emitted_len > 0 {
+            out.push_str(&input[i..i + emitted_len]);
+        }
+        last_copied = advance_to;
+        match memchr::memchr(0x1b, &bytes[advance_to..]) {
+            Some(rel) => i = advance_to + rel,
+            None => {
+                out.push_str(&input[advance_to..]);
+                break;
+            }
+        }
+    }
+
+    Cow::Owned(out)
+}
+
+/// Remove non-semantic ANSI CSI/OSC/DCS/ISO-2022 escape sequences and collapse `\r`-overwritten
 /// terminal progress bars together with line-erase CSI sequences (`\x1b[2K`, `\x1b[K`,
 /// `\x1b[0K`, `\x1b[1K`) while preserving CRLF line endings cleanly.
 pub fn strip_ansi(text: &str) -> String {
-    if !text.contains('\x1b') && !text.contains('\r') {
-        return text.to_string();
-    }
-    let no_other_ansi = ansi_re().replace_all(text, |caps: &regex::Captures| {
-        let seq = &caps[0];
-        if is_line_erase_csi(seq) {
-            seq.to_string()
+    if !text.as_bytes().contains(&0x1b) {
+        return if text.as_bytes().contains(&b'\r') {
+            strip_carriage_return_progress(text)
         } else {
-            String::new()
-        }
-    });
+            text.to_string()
+        };
+    }
+    let no_other_ansi = strip_ansi_cow_impl(text, true);
     if !no_other_ansi.contains("\x1b[") {
         return strip_carriage_return_progress(&no_other_ansi);
     }
@@ -966,5 +1079,45 @@ src/components/telemetry/C.tsx:9:export const C = 3;
 
         let crlf_untouched = "alpha\r\nbeta\r\n";
         assert_eq!(strip_ansi(crlf_untouched), "alpha\r\nbeta\r\n");
+    }
+
+    #[test]
+    fn strip_ansi_cow_borrows_plain_text_and_strips_all_escape_families() {
+        let plain = "plain text with unicode 🚀 and CRLF\r\n";
+        let borrowed = strip_ansi_cow(plain);
+        assert!(matches!(borrowed, Cow::Borrowed(_)));
+        assert_eq!(borrowed.as_ref(), plain);
+
+        // CSI SGR + private mode
+        let csi = "\x1b[38;5;196mERR\x1b[0m \x1b[?25lhidden\x1b[?25h";
+        assert_eq!(strip_ansi_cow(csi).as_ref(), "ERR hidden");
+
+        // OSC 8 hyperlinks with BEL and ST terminators
+        let osc_bel = "\x1b]8;;https://example.com\x07click here\x1b]8;;\x07";
+        assert_eq!(strip_ansi_cow(osc_bel).as_ref(), "click here");
+        let osc_st = "\x1b]0;Window Title\x1b\\body";
+        assert_eq!(strip_ansi_cow(osc_st).as_ref(), "body");
+
+        // DCS, APC, PM, SOS
+        let ctrl_strings = concat!(
+            "A",
+            "\x1bP1$q\x1b\\",
+            "B",
+            "\x1b_G=1\x1b\\",
+            "C",
+            "\x1b^private\x1b\\",
+            "D",
+            "\x1bXsos\x1b\\",
+            "E"
+        );
+        assert_eq!(strip_ansi_cow(ctrl_strings).as_ref(), "ABCDE");
+
+        // ISO-2022 G0/G1 designation + 2-byte ESC
+        let iso = "\x1b(Bhello \x1b)0world\x1b=";
+        assert_eq!(strip_ansi_cow(iso).as_ref(), "hello world");
+
+        // Unterminated OSC stops at newline instead of swallowing subsequent lines
+        let unterminated = "\x1b]0;unclosed\nsafe line";
+        assert_eq!(strip_ansi_cow(unterminated).as_ref(), "0;unclosed\nsafe line");
     }
 }

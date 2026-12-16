@@ -104,6 +104,8 @@ fn run_ctx_cli_with_io_and_roaming_dir(
         "storage" => cmd_storage(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "bench-replay" => cmd_bench_replay(&args[1..]),
+        "memory-mcp" => crate::memory_cli::run_memory_mcp_cli(&args[1..]),
+        "memory" => crate::memory_cli::run_memory_cli(&args[1..]),
         other => {
             eprintln!("Unknown `kite ctx` subcommand: {other}");
             print_usage();
@@ -139,7 +141,7 @@ Subcommands:
   fold <run [--session <id>] [--transcript <path>] [--detached] | import-history [--dry-run | --status]> [--cwd <dir>] [--host <h>] [--json]
   config <show | set <k=v...> | unset <k...>> [--global] [--cwd <dir>] [--json]
   hook-event --agent <target> --event <name>
-  tool <search|outline|slice|check> [options...] (direct CLI mode for workers without MCP)
+  tool <search|outline|slice|check|fetch> [options...] (direct CLI mode for workers without MCP)
   kv-check [--file <path>]
   browser snapshot --url <url> [--tab <id>] [--session <id>] [--mode auto|diff|full|stub] [--fresh] [--file <json>]
   browser recipes --origin <origin> [--json]
@@ -152,7 +154,9 @@ Subcommands:
   cache-diff <dir> [--json]
   storage <backup|repair|gc> [--keep N] [--days N] [--dry-run] [--from FILE] [--dir DIR] [--json]
   export [session_id] [--full] [--jsonl] [--output FILE]
-  bench-replay [--json] [--out <dir>]"
+  bench-replay [--json] [--out <dir>]
+  memory-mcp [--cwd <dir>]
+  memory <current-project|context|search|get|save|update|timeline|judge|compare|review|consolidate|merge-projects|prompts|capture-passive|sessions|sync|import|doctor> [options]"
     );
 }
 
@@ -394,8 +398,12 @@ fn cmd_exec(args: &[String]) -> i32 {
     };
 
     let exit_code = output.code;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let fallback = kite_exec::fallback_preference_from_env();
+    let stdout_dec = kite_exec::decode_vec_smart(output.stdout, fallback);
+    let stderr_dec = kite_exec::decode_vec_smart(output.stderr, fallback);
+    let total_lossy = stdout_dec.invalid_sequences + stderr_dec.invalid_sequences;
+    let stdout = stdout_dec.text;
+    let stderr = stderr_dec.text;
 
     let Some(engine) = engine_opt else {
         if !stdout.is_empty() {
@@ -403,6 +411,9 @@ fn cmd_exec(args: &[String]) -> i32 {
         }
         if !stderr.is_empty() {
             eprint!("{stderr}");
+        }
+        if let Some(warn) = kite_exec::format_lossy_warning(total_lossy) {
+            eprintln!("{warn}");
         }
         return exit_code;
     };
@@ -435,6 +446,10 @@ fn cmd_exec(args: &[String]) -> i32 {
                 eprint!("{stderr}");
             }
         }
+    }
+
+    if let Some(warn) = kite_exec::format_lossy_warning(total_lossy) {
+        eprintln!("{warn}");
     }
 
     exit_code
@@ -517,6 +532,7 @@ fn spawn_child_command_with_heartbeat(
         });
 
         let wait_res = child.wait();
+        child.reap_descendants();
         let _ = done_tx.send(());
         let _ = hb_handle.join();
         let stdout = out_handle.join().unwrap_or_default();
@@ -2725,7 +2741,7 @@ fn cmd_hook_event(args: &[String], stdin_override: Option<&str>) -> i32 {
 
 fn cmd_tool(args: &[String]) -> i32 {
     let Some(sub) = args.first().map(String::as_str) else {
-        eprintln!("Usage: kite ctx tool <search|outline|slice|check> [options...]");
+        eprintln!("Usage: kite ctx tool <search|outline|slice|check|fetch> [options...]");
         return 2;
     };
     let rest = &args[1..];
@@ -2946,6 +2962,7 @@ fn cmd_tool(args: &[String]) -> i32 {
                         command: other.to_string(),
                         cwd: None,
                         timeout_sec: None,
+                        ..Default::default()
                     }),
                 }
                 i += 1;
@@ -2968,14 +2985,132 @@ fn cmd_tool(args: &[String]) -> i32 {
                     agent,
                     provider,
                     model,
+                    ..Default::default()
                 },
             );
             println!("{}", res.text);
             let _ = std::io::stdout().flush();
             if res.failed > 0 { 1 } else { 0 }
         }
+        "fetch" => {
+            let mut url: Option<String> = None;
+            let mut mode: Option<String> = None;
+            let mut query: Option<String> = None;
+            let mut section: Option<String> = None;
+            let mut find: Option<String> = None;
+            let mut lines: Option<String> = None;
+            let mut fresh = false;
+            let mut max_bytes: Option<usize> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--url" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--url requires a value");
+                            return 2;
+                        };
+                        url = Some(val.clone());
+                    }
+                    "--mode" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--mode requires a value");
+                            return 2;
+                        };
+                        mode = Some(val.clone());
+                    }
+                    "--query" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--query requires a value");
+                            return 2;
+                        };
+                        query = Some(val.clone());
+                    }
+                    "--section" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--section requires a value");
+                            return 2;
+                        };
+                        section = Some(val.clone());
+                    }
+                    "--find" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--find requires a value");
+                            return 2;
+                        };
+                        find = Some(val.clone());
+                    }
+                    "--lines" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--lines requires a value");
+                            return 2;
+                        };
+                        lines = Some(val.clone());
+                    }
+                    "--fresh" => fresh = true,
+                    "--max-bytes" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--max-bytes requires a value");
+                            return 2;
+                        };
+                        let Ok(parsed) = val.parse::<usize>() else {
+                            eprintln!("invalid --max-bytes value: {val}");
+                            return 2;
+                        };
+                        max_bytes = Some(parsed);
+                    }
+                    flag if flag.starts_with('-') => {
+                        eprintln!("Unknown option for `kite ctx tool fetch`: {flag}");
+                        return 2;
+                    }
+                    pos => {
+                        if url.is_none() {
+                            url = Some(pos.to_string());
+                        } else {
+                            eprintln!("Unexpected positional argument for `kite ctx tool fetch`: {pos}");
+                            return 2;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let Some(target_url) = url.filter(|u| !u.trim().is_empty()) else {
+                eprintln!(
+                    "Usage: kite ctx tool fetch <url> [--mode map|query|section|find|lines|raw] [--query <q>] [--section <s>] [--find <p>] [--lines <A-B>] [--fresh] [--max-bytes <n>]"
+                );
+                return 2;
+            };
+            let req = kite_ctx::web_fetch::WebFetchRequest {
+                url: target_url,
+                mode,
+                query,
+                section,
+                find,
+                lines,
+                fresh,
+                max_bytes,
+                allow_cidrs: None,
+            };
+            match kite_ctx::web_fetch::execute_web_fetch(engine.as_ref(), &req) {
+                Ok(res) => {
+                    println!("{}", res.text);
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    1
+                }
+            }
+        }
         other => {
-            eprintln!("Unknown `kite ctx tool` target: {other} (expected search|outline|slice|check)");
+            eprintln!("Unknown `kite ctx tool` target: {other} (expected search|outline|slice|check|fetch)");
             2
         }
     }
@@ -4868,5 +5003,112 @@ mod tests {
         } else {
             std::env::remove_var(kite_ctx::ENV_DB_PATH);
         }
+    }
+
+    #[test]
+    fn cli_tool_fetch_fetches_local_http_and_validates_usage() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let _guard = env_lock().lock().unwrap();
+        let dir = TestDir::new("ctx_cli_tool_fetch");
+        let db = dir.path().join("cli_fetch.db");
+        let prev_db = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        // Missing URL returns usage code 2
+        assert_eq!(run_ctx_cli_with_io(&["tool".into(), "fetch".into()], None), 2);
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["tool".into(), "fetch".into(), "http://127.0.0.1:1".into(), "--max-bytes".into(), "abc".into()],
+                None
+            ),
+            2
+        );
+
+        let body = "<html><body><main><h1>Kite Fetch CLI</h1><h2>Caching</h2><p>Cached web distillation works end to end.</p></main></body></html>";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{port}/guide");
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "tool".into(),
+                    "fetch".into(),
+                    url.clone(),
+                    "--mode".into(),
+                    "map".into(),
+                    "--fresh".into(),
+                    "--max-bytes".into(),
+                    "2000".into(),
+                ],
+                None
+            ),
+            0
+        );
+        server.join().unwrap();
+
+        // Warm cache hit succeeds even after local HTTP server has stopped
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "tool".into(),
+                    "fetch".into(),
+                    url,
+                    "--mode".into(),
+                    "query".into(),
+                    "--query".into(),
+                    "distillation".into(),
+                ],
+                None
+            ),
+            0
+        );
+
+        if let Some(prev) = prev_db {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, prev);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spawn_child_command_with_heartbeat_reaps_orphan_grandchild_without_hanging() {
+        let dir = TestDir::new("ctx_exec_orphan_reap");
+        let started = std::time::Instant::now();
+        let args = vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c ping -n 15 127.0.0.1 >nul' -PassThru -WindowStyle Hidden; Write-Output ('ctx-orphan-parent-done:' + $p.Id)".to_string(),
+        ];
+        let out = spawn_child_command_with_heartbeat("powershell.exe", &args, dir.path())
+            .expect("spawn_child_command_with_heartbeat should finish promptly");
+        let elapsed = started.elapsed();
+
+        assert_eq!(out.code, 0);
+        assert!(
+            elapsed < std::time::Duration::from_secs(6),
+            "kite ctx exec hung {elapsed:?} waiting on orphan grandchild stdout handle"
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("ctx-orphan-parent-done:"),
+            "unexpected stdout: {text:?}"
+        );
     }
 }

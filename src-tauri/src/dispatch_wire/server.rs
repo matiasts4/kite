@@ -1518,6 +1518,7 @@ fn agent_command_tool_meta(cmd: &cli::AgentCommand) -> (String, &'static str) {
         cli::AgentCommand::BgTaskRun { .. } => ("kite_bg_task".to_string(), "shell"),
         cli::AgentCommand::BgTaskList { .. }
         | cli::AgentCommand::BgTaskRead { .. }
+        | cli::AgentCommand::BgTaskWrite { .. }
         | cli::AgentCommand::BgTaskStop { .. }
         | cli::AgentCommand::BgTaskWatch { .. }
         | cli::AgentCommand::BgTaskUnwatch { .. } => ("kite_bg_task".to_string(), "thread"),
@@ -1598,6 +1599,9 @@ fn describe_agent_command(cmd: &cli::AgentCommand) -> String {
         cli::AgentCommand::BgTaskRead { task_id, .. } => {
             format!("kite_bg_task.read task={task_id}")
         }
+        cli::AgentCommand::BgTaskWrite { task_id, .. } => {
+            format!("kite_bg_task.write task={task_id}")
+        }
         cli::AgentCommand::BgTaskStop { task_id, .. } => {
             format!("kite_bg_task.stop task={task_id}")
         }
@@ -1674,6 +1678,7 @@ fn execute_agent_command(
         }
         cli::AgentCommand::BgTaskList { .. }
         | cli::AgentCommand::BgTaskRead { .. }
+        | cli::AgentCommand::BgTaskWrite { .. }
         | cli::AgentCommand::BgTaskStop { .. }
         | cli::AgentCommand::BgTaskWatch { .. }
         | cli::AgentCommand::BgTaskUnwatch { .. } => {
@@ -3182,6 +3187,10 @@ fn execute_agent_command_inner(
             label,
             wake_policy,
             batch_group,
+            wait_for,
+            wait_ms,
+            timeout_ms,
+            max_chars,
         } => {
             let owner_tid = request_thread_id(request)
                 .map(str::to_string)
@@ -3209,20 +3218,50 @@ fn execute_agent_command_inner(
                         .map(|p| p.to_string_lossy().to_string())
                 })
                 .unwrap_or_else(|| ".".to_string());
-            match crate::background_tasks::spawn_background_process(
-                &owner,
-                command,
-                &effective_cwd,
-                label.as_deref(),
-                wake_policy.as_deref(),
-                batch_group.as_deref(),
-            ) {
-                Ok(rec) => agent_ok_envelope(json!({
-                    "task": rec,
-                    "watched": true,
-                    "reactiveHint": "Running in background. End your turn to wake automatically when this process exits.",
-                })),
-                Err(err) => agent_error_envelope(id, err),
+            let wants_wait = wait_for.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || wait_ms.is_some_and(|ms| ms > 0);
+            if wants_wait {
+                match crate::background_tasks::spawn_background_process_with_wait(
+                    &owner,
+                    command,
+                    &effective_cwd,
+                    label.as_deref(),
+                    wake_policy.as_deref(),
+                    batch_group.as_deref(),
+                    wait_for.as_deref(),
+                    *wait_ms,
+                    *timeout_ms,
+                    max_chars.unwrap_or(8000),
+                ) {
+                    Ok((rec, wait_outcome)) => {
+                        let mut payload = json!({
+                            "task": rec,
+                            "watched": true,
+                            "reactiveHint": "Running in background. End your turn to wake automatically when this process exits.",
+                        });
+                        if let Some(outcome) = wait_outcome {
+                            payload["wait"] = json!(outcome);
+                        }
+                        agent_ok_envelope(payload)
+                    }
+                    Err(err) => agent_error_envelope(id, err),
+                }
+            } else {
+                match crate::background_tasks::spawn_background_process(
+                    &owner,
+                    command,
+                    &effective_cwd,
+                    label.as_deref(),
+                    wake_policy.as_deref(),
+                    batch_group.as_deref(),
+                ) {
+                    Ok(rec) => agent_ok_envelope(json!({
+                        "task": rec,
+                        "watched": true,
+                        "reactiveHint": "Running in background. End your turn to wake automatically when this process exits.",
+                    })),
+                    Err(err) => agent_error_envelope(id, err),
+                }
             }
         }
         cli::AgentCommand::BgTaskList { scope } => {
@@ -3237,10 +3276,51 @@ fn execute_agent_command_inner(
                 agent_ok_envelope(crate::background_tasks::list_all_tasks(50))
             }
         }
-        cli::AgentCommand::BgTaskRead { task_id, max_chars } => {
-            match crate::background_tasks::read_task_detail(
+        cli::AgentCommand::BgTaskRead {
+            task_id,
+            max_chars,
+            wait_for,
+            wait_ms,
+            timeout_ms,
+        } => {
+            let wants_wait = wait_for.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || wait_ms.is_some_and(|ms| ms > 0);
+            let res = if wants_wait {
+                crate::background_tasks::read_task_detail_with_wait(
+                    task_id,
+                    request_thread_id(request),
+                    max_chars.unwrap_or(8000),
+                    wait_for.as_deref(),
+                    *wait_ms,
+                    *timeout_ms,
+                )
+            } else {
+                crate::background_tasks::read_task_detail(
+                    task_id,
+                    request_thread_id(request),
+                    max_chars.unwrap_or(8000),
+                )
+            };
+            match res {
+                Ok(val) => agent_ok_envelope(val),
+                Err(err) => agent_error_envelope(id, err),
+            }
+        }
+        cli::AgentCommand::BgTaskWrite {
+            task_id,
+            input,
+            wait_for,
+            wait_ms,
+            timeout_ms,
+            max_chars,
+        } => {
+            match crate::background_tasks::write_task_stdin(
                 task_id,
                 request_thread_id(request),
+                input,
+                wait_for.as_deref(),
+                *wait_ms,
+                *timeout_ms,
                 max_chars.unwrap_or(8000),
             ) {
                 Ok(val) => agent_ok_envelope(val),
@@ -3391,6 +3471,7 @@ fn build_correlation_query_from_argv(
                 cli::AgentCommand::BgTaskRun { .. }
                 | cli::AgentCommand::BgTaskList { .. }
                 | cli::AgentCommand::BgTaskRead { .. }
+                | cli::AgentCommand::BgTaskWrite { .. }
                 | cli::AgentCommand::BgTaskStop { .. }
                 | cli::AgentCommand::BgTaskWatch { .. }
                 | cli::AgentCommand::BgTaskUnwatch { .. } => {
@@ -3417,6 +3498,9 @@ fn build_correlation_query_from_argv(
                 }
                 cli::AgentCommand::Tool(cli::AgentToolCommand::Android { .. }) => {
                     query.expected_tools.push("kite_android".to_string());
+                }
+                cli::AgentCommand::Tool(cli::AgentToolCommand::Show { .. }) => {
+                    query.expected_tools.push("kite_show".to_string());
                 }
                 _ => {}
             }
@@ -3587,6 +3671,30 @@ fn execute_argv_dispatch(request: &Value, id: &str, argv: &[String]) -> Value {
                     id,
                     "Unable to correlate multiplexed caller thread for dispatch; retry once the turn's tool call is active.",
                 );
+            }
+            if cli::is_agent_argv(argv) {
+                if let Ok(cli::AgentCommand::Tool(cli::AgentToolCommand::Show {
+                    ref payload_json,
+                    ..
+                })) = cli::parse_agent_args(argv)
+                {
+                    let has_explicit_tid = serde_json::from_str::<Value>(payload_json)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("threadId")
+                                .or_else(|| v.get("thread_id"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .map(str::to_string)
+                        })
+                        .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"));
+                    if !has_explicit_tid {
+                        return agent_error_envelope(
+                            id,
+                            "Unable to correlate multiplexed caller thread for kite_show; pass thread_id or retry once the turn's tool call is active.",
+                        );
+                    }
+                }
             }
         }
     }

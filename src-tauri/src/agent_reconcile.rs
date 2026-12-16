@@ -35,7 +35,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const AGENT_CONTRACT_VERSION: u32 = 13;
+/// Monotonic contract version for agent reconciliation & compiled prompt contracts.
+///
+/// v15: Teaches `kite_web_fetch` cached structural web docs (`mode="map"` -> `query`/`section`/`find`/`lines`)
+/// over `kite_browser` for non-interactive docs, `kite_run_checks` DAG dependencies (`id`, `after`,
+/// `after_any`, `fail_fast`, `reserve_output_bytes`), `kite_bg_task` interactive `write` stdin &
+/// `wait_for` (`regex` / `port:<N>`) readiness probes, and MCP `_meta.anthropic/alwaysLoad` eager loading.
+pub const AGENT_CONTRACT_VERSION: u32 = 15;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -3547,6 +3553,27 @@ pub fn reconcile_agents_at(
             }
             reconcile_ctx_v13_doctor(&ctx_store, &opts, &mut report)?;
         }
+        // Contract v14: Only inspect the host user home when running against the real app data dir
+        // so isolated temp-dir test runs never depend on the developer's local host configs.
+        if normalize_comparable_path(&app_data_dir.to_string_lossy())
+            == normalize_comparable_path(&crate::persist::roaming_app_dir().to_string_lossy())
+        {
+            if let (Ok(ctx_engine), Some(user_home)) = (
+                crate::context_monitor::shared_context_engine(),
+                resolve_user_home_dir(),
+            ) {
+                let ws_path = doctor_ws_roots
+                    .first()
+                    .map(PathBuf::as_path)
+                    .unwrap_or(user_home.as_path());
+                reconcile_memory_harness_v14_doctor(
+                    ctx_engine.as_ref(),
+                    &user_home,
+                    ws_path,
+                    &mut report,
+                )?;
+            }
+        }
     }
 
     if !opts.dry_run && (report.auto_applied_count > 0 || report.staged_count > 0) {
@@ -4009,6 +4036,89 @@ pub fn reconcile_ctx_v13_doctor(
             });
             report.auto_applied_count += 1;
         }
+    }
+
+    Ok(())
+}
+
+fn resolve_user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+}
+
+/// Runs read-only Agent Doctor diagnostics for Contract v14 unified memory and multi-host harness:
+/// - `memory_split_brain_external_mcp`: detects duplicate legacy external memory MCP/rules alongside Kite Unified Memory
+/// - `harness_rule_budget_warning`: flags connected host `always_on` rules exceeding `HOST_RULE_WARNING_BYTES` (24 KiB)
+/// - `memory_unresolved_conflicts`: warns when unresolved pending memory conflicts await judgment
+pub fn reconcile_memory_harness_v14_doctor(
+    engine: &kite_ctx::ContextEngine,
+    home: &Path,
+    workspace: &Path,
+    report: &mut ReconcileReport,
+) -> Result<(), String> {
+    let harness_report = kite_ctx::harness::run_harness_doctor(engine, home, workspace);
+
+    // 1. memory_split_brain_external_mcp (read-only)
+    if let Some(split_check) = harness_report
+        .checks
+        .iter()
+        .find(|c| c.name == "split_brain_external_memory" && c.status != "ok")
+    {
+        report.doctor_findings.push(DoctorFinding {
+            severity: "warning".to_string(),
+            code: "memory_split_brain_external_mcp".to_string(),
+            agent_id: None,
+            agent_name: None,
+            message: format!(
+                "Duplicate legacy external memory MCP/rules detected alongside Kite Unified Memory: {}.",
+                split_check.detail
+            ),
+            auto_fixable: false,
+        });
+    }
+
+    // 2. harness_rule_budget_warning (read-only)
+    for budget in &harness_report.rule_budgets {
+        if budget.total_bytes > kite_ctx::harness::HOST_RULE_WARNING_BYTES
+            || budget.warning
+            || budget.over_budget
+        {
+            report.doctor_findings.push(DoctorFinding {
+                severity: "warning".to_string(),
+                code: "harness_rule_budget_warning".to_string(),
+                agent_id: None,
+                agent_name: None,
+                message: format!(
+                    "Connected host `{}` always_on rules total {} bytes (warning threshold {} bytes); oversized rules risk silent truncation.",
+                    budget.host.display_name(),
+                    budget.total_bytes,
+                    kite_ctx::harness::HOST_RULE_WARNING_BYTES,
+                ),
+                auto_fixable: false,
+            });
+        }
+    }
+
+    // 3. memory_unresolved_conflicts (read-only)
+    let pending = engine
+        .project_memory()
+        .list_pending_judgments(None, 50)
+        .map_err(|e| format!("Failed querying pending memory judgments: {e}"))?;
+    if !pending.is_empty() {
+        report.doctor_findings.push(DoctorFinding {
+            severity: "warning".to_string(),
+            code: "memory_unresolved_conflicts".to_string(),
+            agent_id: None,
+            agent_name: None,
+            message: format!(
+                "{} unresolved project memory conflict(s) awaiting judgment; review via Unified Memory or `kite_memory(target=\"project\", action=\"list_conflicts\")`.",
+                pending.len()
+            ),
+            auto_fixable: false,
+        });
     }
 
     Ok(())
@@ -4552,7 +4662,7 @@ mod tests {
         let upgraded_meta = read_skills_meta(&agent_dir);
         let steward_meta = upgraded_meta.get("product-roadmap-steward").unwrap();
         assert_eq!(steward_meta.origin, "template");
-        assert_eq!(steward_meta.template_version, Some(2));
+        assert_eq!(steward_meta.template_version, Some(3));
         assert!(steward_meta.baseline_sha256.is_some());
         let ledger =
             kite_ctx::list_skill_ledger(&skills_dir, Some("product-roadmap-steward"), 5).unwrap();
@@ -4595,7 +4705,7 @@ mod tests {
         assert!(compiled_agents.contains("kite_skill"));
         let updated_prov = get_agent_provenance(&po_id);
         assert_eq!(updated_prov.template_id.as_deref(), Some("product-owner"));
-        assert_eq!(updated_prov.template_version, Some(7));
+        assert_eq!(updated_prov.template_version, Some(8));
         assert_eq!(updated_prov.reconciled_contract_version, Some(AGENT_CONTRACT_VERSION));
 
         // 8) Overlapping PO routine disabled (not deleted), active Chief of Staff routine backfilled
@@ -5158,7 +5268,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+        assert_eq!(AGENT_CONTRACT_VERSION, 15);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -5303,7 +5413,7 @@ mod tests {
 
     #[test]
     fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+        assert_eq!(AGENT_CONTRACT_VERSION, 15);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -5781,7 +5891,7 @@ mod tests {
     fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+        assert_eq!(AGENT_CONTRACT_VERSION, 15);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));
@@ -6223,7 +6333,7 @@ mod tests {
     fn doctor_v9_checks_shared_user_model_and_trust_budget_drift() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+        assert_eq!(AGENT_CONTRACT_VERSION, 15);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v9-{suffix}"));
@@ -6348,7 +6458,7 @@ mod tests {
 
     #[test]
     fn doctor_flags_orphaned_remote_node_id_on_agent_routine_and_campaign() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+        assert_eq!(AGENT_CONTRACT_VERSION, 15);
         let known: HashSet<String> = ["node-paired-1".to_string()].into_iter().collect();
 
         let make_agent = |id: &str, name: &str, default_node_id: Option<&str>| AgentProfile {
@@ -6413,7 +6523,7 @@ mod tests {
     fn reconcile_v11_disables_noisy_starter_look_around_routines_non_destructively() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+        assert_eq!(AGENT_CONTRACT_VERSION, 15);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v11-a-{suffix}"));
@@ -6689,7 +6799,7 @@ mod tests {
                 .find(|r| r.get("id").and_then(Value::as_str) == Some(unmod_rid.as_str()))
                 .unwrap();
             assert_eq!(unmod["routineMode"], "standard");
-            assert_eq!(unmod["templateRoutineVersion"], 6);
+            assert_eq!(unmod["templateRoutineVersion"], 7);
 
             let custom = rlist
                 .iter()
@@ -6822,7 +6932,7 @@ mod tests {
             Some(false)
         );
         let prov = get_agent_provenance(&aid);
-        assert_eq!(prov.template_version, Some(7));
+        assert_eq!(prov.template_version, Some(8));
         assert_eq!(prov.reconciled_contract_version, Some(AGENT_CONTRACT_VERSION));
 
         // User explicitly overrides back to "ask" + true after upgrade; reconcile must preserve!
@@ -7032,7 +7142,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(apply.contract_version, 13);
+        assert_eq!(apply.contract_version, AGENT_CONTRACT_VERSION);
 
         // 1) Noisy unmodified routine disabled, customized routine preserved.
         {
@@ -7131,7 +7241,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v13_ctx_doctor_detects_and_fixes_invalid_steering_and_orphaned_fold_state() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 13);
+        assert_eq!(AGENT_CONTRACT_VERSION, 15);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-v13-{}", Uuid::new_v4()));
         let store = kite_ctx::ContextStore::open(temp_root.join("ctx.db")).unwrap();
@@ -7256,6 +7366,270 @@ mod tests {
         reconcile_ctx_v13_doctor(&store, &dry_opts, &mut post_report).unwrap();
         assert!(post_report.doctor_findings.is_empty());
 
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn agent_contract_v14_doctor_detects_split_brain_rule_budget_and_memory_conflicts() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-doctor-v14-{suffix}"));
+        let fake_home = temp_root.join("home");
+        let fake_ws = temp_root.join("workspace");
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&fake_ws).unwrap();
+        fs::create_dir_all(&mind_root).unwrap();
+
+        // 1. Seed isolated external host config with:
+        //    - duplicate legacy external memory MCP alongside kite-memory
+        //    - oversized always_on rules directory exceeding HOST_RULE_WARNING_BYTES (24 KiB)
+        let host_cfg_dir = fake_home.join(".gemini").join("config");
+        let host_rules_dir = host_cfg_dir.join("rules");
+        fs::create_dir_all(&host_rules_dir).unwrap();
+        let mcp_path = host_cfg_dir.join("mcp_config.json");
+        let initial_mcp = serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "kite-memory": { "command": "kite", "args": ["ctx", "memory-mcp"] },
+                "external-memory": { "command": "memory-mcp", "args": [] }
+            }
+        }))
+        .unwrap();
+        fs::write(&mcp_path, &initial_mcp).unwrap();
+
+        let oversized_rule_path = host_rules_dir.join("oversized-custom.md");
+        let oversized_body = "x".repeat(kite_ctx::harness::HOST_RULE_WARNING_BYTES + 1024);
+        fs::write(&oversized_rule_path, &oversized_body).unwrap();
+
+        // 2. Seed isolated ContextEngine with a pending memory conflict (proposed relation).
+        let engine = kite_ctx::ContextEngine::open(temp_root.join("ctx.db")).unwrap();
+        let pm = engine.project_memory();
+        let project_key = kite_ctx::derive_project_key(&fake_ws);
+        let obs_a = pm
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".to_string(),
+                obs_type: "decision".to_string(),
+                topic_key: Some("architecture/cache".to_string()),
+                title: "Cache strategy A".to_string(),
+                content: "Keep prompt prefixes byte-identical across turns.".to_string(),
+                source_kind: "manual".to_string(),
+                source_ref: "docs/cache.md".to_string(),
+                source_agent: None,
+                session_id: None,
+                pinned: true,
+                status: None,
+            })
+            .unwrap()
+            .observation;
+        let obs_b = pm
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".to_string(),
+                obs_type: "decision".to_string(),
+                topic_key: Some("architecture/cache-alt".to_string()),
+                title: "Cache strategy B".to_string(),
+                content: "Draft note contradicting cache strategy A.".to_string(),
+                source_kind: "manual".to_string(),
+                source_ref: "docs/cache-alt.md".to_string(),
+                source_agent: None,
+                session_id: None,
+                pinned: false,
+                status: None,
+            })
+            .unwrap()
+            .observation;
+        let pending_rel = pm
+            .add_relation(
+                obs_a.id,
+                obs_b.id,
+                "conflicts_with",
+                "Divergent cache strategies",
+                "unit-test",
+                0.9,
+                "proposed",
+            )
+            .unwrap();
+
+        let make_report = |dry_run: bool| ReconcileReport {
+            contract_version: AGENT_CONTRACT_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            dry_run,
+            backup_path: None,
+            agents_checked: 0,
+            auto_applied_count: 0,
+            staged_count: 0,
+            odd_entries_purged: 0,
+            orphans_found: 0,
+            orphans_cleaned: 0,
+            actions: Vec::new(),
+            doctor_findings: Vec::new(),
+        };
+
+        // 3. Doctor detects all 3 findings strictly read-only without mutating disk.
+        let mut report = make_report(true);
+        reconcile_memory_harness_v14_doctor(&engine, &fake_home, &fake_ws, &mut report).unwrap();
+
+        assert!(
+            report
+                .doctor_findings
+                .iter()
+                .any(|f| f.code == "memory_split_brain_external_mcp"
+                    && !f.auto_fixable
+                    && f.severity == "warning"),
+            "expected memory_split_brain_external_mcp finding, got {:?}",
+            report.doctor_findings
+        );
+        assert!(
+            report
+                .doctor_findings
+                .iter()
+                .any(|f| f.code == "harness_rule_budget_warning"
+                    && !f.auto_fixable
+                    && f.severity == "warning"),
+            "expected harness_rule_budget_warning finding, got {:?}",
+            report.doctor_findings
+        );
+        assert!(
+            report
+                .doctor_findings
+                .iter()
+                .any(|f| f.code == "memory_unresolved_conflicts"
+                    && !f.auto_fixable
+                    && f.severity == "warning"),
+            "expected memory_unresolved_conflicts finding, got {:?}",
+            report.doctor_findings
+        );
+        assert_eq!(report.auto_applied_count, 0);
+        assert_eq!(fs::read_to_string(&mcp_path).unwrap(), initial_mcp);
+
+        // 4. After resolving all 3 conditions, Doctor reports zero findings.
+        fs::write(
+            &mcp_path,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "kite-memory": { "command": "kite", "args": ["ctx", "memory-mcp"] }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(&oversized_rule_path, "# Compact rule\n").unwrap();
+        pm.judge_relation(
+            pending_rel.id,
+            "not_conflict",
+            "confirmed",
+            "Resolved in unit test",
+            "unit-test",
+        )
+        .unwrap();
+
+        let mut clean_report = make_report(true);
+        reconcile_memory_harness_v14_doctor(&engine, &fake_home, &fake_ws, &mut clean_report)
+            .unwrap();
+        assert!(
+            clean_report.doctor_findings.is_empty(),
+            "expected zero v14 doctor findings after cleanup, got {:?}",
+            clean_report.doctor_findings
+        );
+
+        // 5. Verify 3-way reconciliation cleanly upgrades contract 14 -> 15 without clobbering
+        //    user-customized SOUL.md or user-disabled routines.
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+        let aid = Uuid::new_v4().to_string();
+        let argos_tpl = find_agent_template("argos").unwrap();
+        let custom_soul = "# Custom Argos Soul\nPreserve user voice.\n";
+        fs::create_dir_all(mind_root.join(&aid)).unwrap();
+        fs::write(mind_root.join(&aid).join("SOUL.md"), custom_soul).unwrap();
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: aid.clone(),
+                name: format!("Argos Custom {suffix}"),
+                engine: "antigravity".to_string(),
+                purpose: argos_tpl.brief.to_string(),
+                brief: argos_tpl.brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 100,
+                pinned: true,
+                order: 99,
+                memory_budget: Some(2800),
+                reflection_mode: Some("auto".to_string()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+                default_node_id: None,
+            });
+        }
+        set_agent_provenance(
+            &aid,
+            &AgentProvenance {
+                template_id: Some("argos".to_string()),
+                template_version: Some(6),
+                reconciled_contract_version: Some(14),
+            },
+        )
+        .unwrap();
+        let disabled_rid = format!("rt-argos-disabled-{suffix}");
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": disabled_rid,
+                "agentId": aid,
+                "name": "Argos Morning Brief",
+                "templateRoutineId": "argos-morning-brief",
+                "author": "template",
+                "enabled": false,
+                "prompt": argos_tpl.suggested_routines[1].prompt,
+                "cadence": { "kind": "cron", "expr": "0 9 * * 1-5" }
+            }));
+        }
+
+        let upgraded = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(upgraded.contract_version, 15);
+        assert_eq!(
+            get_agent_provenance(&aid).reconciled_contract_version,
+            Some(15)
+        );
+        // Custom SOUL.md preserved untouched on disk (staged instead of overwritten).
+        assert_eq!(
+            fs::read_to_string(mind_root.join(&aid).join("SOUL.md")).unwrap(),
+            custom_soul
+        );
+        // User-disabled routine remains disabled.
+        {
+            let rlist = routines().lock().unwrap();
+            let rt = rlist
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(disabled_rid.as_str()))
+                .unwrap();
+            assert_eq!(rt["enabled"], json!(false));
+        }
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
+        let _ = set_agent_provenance(&aid, &AgentProvenance::default());
         let _ = fs::remove_dir_all(&temp_root);
     }
 }

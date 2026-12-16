@@ -272,6 +272,7 @@ export interface RemoteNodeInfo {
   hostProfile?: HostProfile | null;
   pendingOutboxCount?: number;
   allowAutomations?: boolean;
+  supportsMemorySync?: boolean;
 }
 
 export type RemoteConfigSyncDirection = 'push' | 'pull' | 'merge';
@@ -358,6 +359,7 @@ export interface RemoteNodeBootstrapResult {
   hostProfile?: HostProfile | null;
   pendingOutboxCount?: number;
   allowAutomations?: boolean;
+  supportsMemorySync?: boolean;
 }
 
 export interface AddRemoteNodeInput {
@@ -574,6 +576,75 @@ export async function bootstrapRemoteNode(nodeId: string): Promise<RemoteNodeBoo
 export const REMOTE_NODES_CHANGED_EVENT = 'remote:nodes-changed';
 export const REMOTE_NODE_EVENT = 'remote:node-event';
 export const REMOTE_CONTEXT_MIRROR_UPDATED_EVENT = 'remote:context-mirror-updated';
+export const REMOTE_MEMORY_SYNC_UPDATED_EVENT = 'remote:memory-sync-updated';
+
+export interface RemoteMemorySyncCursorDto {
+  peerId: string;
+  direction: 'push' | 'pull' | string;
+  lastSeq: number;
+  lastSyncedAt: number;
+  lastError: string | null;
+}
+
+export interface RemoteMemoryEndpointSnippetDto {
+  endpointUrl: string;
+  restBaseUrl: string;
+  transport: string;
+  authHeader: string;
+  mcpConfigJson: string;
+}
+
+export interface RemoteMemorySyncNodeSummaryDto {
+  nodeId: string;
+  name: string;
+  status: RemoteNodeStatus | string;
+  supportsMemorySync: boolean;
+  remoteEndpointSnippet?: RemoteMemoryEndpointSnippetDto | null;
+}
+
+export interface BidirectionalMemorySyncReportDto {
+  nodeId: string;
+  localNodeId: string;
+  remoteNodeId: string | null;
+  supported: boolean;
+  pulledObservations: number;
+  pulledUpdatedObservations: number;
+  pulledConflicts: number;
+  pulledRelations: number;
+  pulledSessions: number;
+  pulledPrompts: number;
+  pushedObservations: number;
+  pushedUpdatedObservations: number;
+  pushedConflicts: number;
+  pushedRelations: number;
+  pushedSessions: number;
+  pushedPrompts: number;
+  pullPages: number;
+  pushPages: number;
+  lastPulledSeq: number;
+  lastPushedSeq: number;
+  syncedAtUnixSecs: number;
+  status: string;
+  error: string | null;
+}
+
+export interface RemoteMemorySyncStatusDto {
+  nodeId: string;
+  currentSeq: number;
+  cursors: RemoteMemorySyncCursorDto[];
+  pendingOutboundDeltas: number;
+  unresolvedConflicts: number;
+  lastSyncAt: number | null;
+  lastStatus: string;
+  lastError: string | null;
+  supportsMemorySync: boolean;
+  remoteEndpointSnippet?: RemoteMemoryEndpointSnippetDto | null;
+  peerId?: string;
+  connected?: boolean;
+  remote?: Record<string, unknown> | null;
+  nodes?: RemoteMemorySyncNodeSummaryDto[];
+  lastReport?: BidirectionalMemorySyncReportDto | null;
+}
 
 export interface ContextMirrorSyncStatus {
   nodeId: string;
@@ -1685,6 +1756,57 @@ export async function onRemoteContextMirrorUpdated(
     });
   } catch (err) {
     console.warn('[IPC] Failed to subscribe to remote:context-mirror-updated:', err);
+    return () => {};
+  }
+}
+
+/**
+ * Runs an immediate bidirectional memory delta sync (pull + push) with a connected paired remote node.
+ */
+export async function syncRemoteNodeMemory(
+  nodeId: string
+): Promise<BidirectionalMemorySyncReportDto> {
+  return invokeFlatCommand<BidirectionalMemorySyncReportDto>('remote_node_sync_memory', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'syncRemoteNodeMemory'),
+  });
+}
+
+/**
+ * Fetches bidirectional memory sync status, cursors, pending outbound deltas, unresolved conflicts,
+ * and credential-safe Streamable-HTTP MCP snippet for a specific remote node (or all paired nodes).
+ */
+export async function getRemoteNodeMemorySyncStatus(
+  nodeId?: string
+): Promise<RemoteMemorySyncStatusDto> {
+  const trimmed = nodeId?.trim();
+  return invokeFlatCommand<RemoteMemorySyncStatusDto>(
+    'remote_node_memory_sync_status',
+    trimmed ? { nodeId: trimmed } : {}
+  );
+}
+
+/**
+ * Subscribes to backend `remote:memory-sync-updated` push events inside Tauri.
+ * Returns a clean no-op unsubscriber outside Tauri (browser / Vitest).
+ */
+export async function onRemoteMemorySyncUpdated(
+  listener: (report: BidirectionalMemorySyncReportDto) => void
+): Promise<() => void> {
+  if (!isTauriEnvironment()) {
+    return () => {};
+  }
+  try {
+    return await listen<BidirectionalMemorySyncReportDto>(
+      REMOTE_MEMORY_SYNC_UPDATED_EVENT,
+      (event) => {
+        const raw = event.payload;
+        if (raw && typeof raw === 'object' && typeof raw.nodeId === 'string') {
+          listener(raw);
+        }
+      }
+    );
+  } catch (err) {
+    console.warn('[IPC] Failed to subscribe to remote:memory-sync-updated:', err);
     return () => {};
   }
 }

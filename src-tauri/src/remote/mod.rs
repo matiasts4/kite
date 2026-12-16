@@ -7,6 +7,7 @@ pub mod events;
 pub mod file_preview;
 pub mod gallery_sync;
 pub mod host_profile;
+pub mod memory_sync;
 pub mod mobile_update;
 pub mod preview_proxy;
 pub mod receipts;
@@ -23,13 +24,14 @@ pub use client::{
     remote_node_add, remote_node_bootstrap, remote_node_clone_workspace, remote_node_connect,
     remote_node_context_mirror_status, remote_node_disconnect, remote_node_fast_forward_workspace,
     remote_node_git_fetch, remote_node_git_pull, remote_node_list, remote_node_list_previews,
-    remote_node_pair, remote_node_pull_back_thread, remote_node_push_context_mirror,
-    remote_node_receipts_summary, remote_node_remove, remote_node_rename_thread,
-    remote_node_repo_freshness, remote_node_rpc, remote_node_set_auto_connect,
-    remote_node_sync_config, remote_node_transfer_thread, remote_node_update,
-    schedule_context_mirror_sync_debounced, shutdown_remote_node_sessions,
-    start_auto_connect_remote_nodes,
+    remote_node_memory_sync_status, remote_node_pair, remote_node_pull_back_thread,
+    remote_node_push_context_mirror, remote_node_receipts_summary, remote_node_remove,
+    remote_node_rename_thread, remote_node_repo_freshness, remote_node_rpc,
+    remote_node_set_auto_connect, remote_node_sync_config, remote_node_sync_memory,
+    remote_node_transfer_thread, remote_node_update, schedule_context_mirror_sync_debounced,
+    shutdown_remote_node_sessions, start_auto_connect_remote_nodes,
 };
+pub use memory_sync::schedule_memory_sync_debounced;
 
 use auth::{AuthStore, PairedDeviceInfo, PairingInfo};
 use events::RemoteEventBus;

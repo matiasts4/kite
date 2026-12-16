@@ -1,8 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { copyWorkspacePath, invokeFlatCommand, isTauriEnvironment } from '../ipc/core';
 import {
+  diagnoseProjectMemory,
   getProjectMemoryObservation,
+  gitSyncProjectMemory,
+  importProjectMemoryDb,
+  listProjectMemoryConflicts,
+  listProjectMemoryReviewQueue,
+  searchProjectMemoryFiltered,
+  syncProjectMemoryOdds,
+  type ProjectMemoryDoctorCheckDto,
+  type ProjectMemoryDoctorReportDto,
+  type ProjectMemoryGitSyncExportDto,
+  type ProjectMemoryGitSyncImportDto,
   type ProjectMemoryObservationDto,
+  type ProjectMemoryPendingJudgmentDto,
   type ProjectMemorySyncResultDto,
 } from '../ipc/projectMemory';
 import {
@@ -13,6 +25,7 @@ import {
   type RoadmapModuleDto,
 } from '../ipc/projectRoadmap';
 import { ODD_TRACKER_REFRESH_EVENT } from './oddTrackerData';
+import type { RemoteMirrorAndFreshnessState } from '../remote/remoteNodeStore';
 
 export const PROJECT_ROADMAP_REFRESH_EVENT = 'kite:project-roadmap-refresh';
 export const PROJECT_ROADMAP_SELECT_TAB_EVENT = 'kite:project-roadmap-select-tab';
@@ -206,6 +219,109 @@ export function formatOddSyncNotice(res: ProjectMemorySyncResultDto): string {
 }
 
 /**
+ * Builds an editable initial title and merged content seed from selected observations.
+ */
+export function buildConsolidationSeed(
+  observations: readonly ProjectMemoryObservationDto[]
+): { title: string; content: string; obsType: string; topicKey: string | null } {
+  const primary = observations[0];
+  const title = primary?.title?.trim() ?? '';
+  const content = observations
+    .map((obs) => `- ${obs.title.trim()}: ${(obs.content || obs.summary || '').trim()}`)
+    .join('\n');
+  const obsType = primary?.obsType?.trim() || 'decision';
+  const topicKey = primary?.topicKey?.trim() || null;
+  return { title, content, obsType, topicKey };
+}
+
+/**
+ * Returns non-ok checks from a memory doctor report for compact health signaling.
+ */
+export function getMemoryDoctorIssues(
+  report: ProjectMemoryDoctorReportDto | null | undefined
+): ProjectMemoryDoctorCheckDto[] {
+  if (!report || !Array.isArray(report.checks)) return [];
+  return report.checks.filter((check) => {
+    const normalized = check.status.trim().toLowerCase();
+    return normalized !== 'ok' && normalized !== 'pass' && normalized !== 'healthy';
+  });
+}
+
+export interface VpsMemorySyncSummary {
+  active: boolean;
+  nodeCount: number;
+  pushed: number;
+  pulled: number;
+  syncing: boolean;
+  hasError: boolean;
+  errorMessage: string | null;
+}
+
+/**
+ * Summarizes paired VPS bidirectional memory sync state from the reactive remote node store.
+ */
+export function summarizeVpsMemorySync(
+  mirrorState: Pick<
+    RemoteMirrorAndFreshnessState,
+    'memorySyncByNode' | 'memorySyncingByNode' | 'memorySyncErrorByNode'
+  >
+): VpsMemorySyncSummary {
+  const entries = Object.entries(mirrorState.memorySyncByNode ?? {}).filter(([, status]) => {
+    if (!status || status.supportsMemorySync === false) return false;
+    return status.connected !== false;
+  });
+  if (entries.length === 0) {
+    return {
+      active: false,
+      nodeCount: 0,
+      pushed: 0,
+      pulled: 0,
+      syncing: false,
+      hasError: false,
+      errorMessage: null,
+    };
+  }
+
+  let pushed = 0;
+  let pulled = 0;
+  let syncing = false;
+  let errorMessage: string | null = null;
+  for (const [nodeId, status] of entries) {
+    if (mirrorState.memorySyncingByNode?.[nodeId]) syncing = true;
+    const err = mirrorState.memorySyncErrorByNode?.[nodeId] ?? status.lastError ?? null;
+    if (err && !errorMessage) errorMessage = err;
+    const report = status.lastReport ?? null;
+    if (report) {
+      pushed +=
+        (report.pushedObservations ?? 0) +
+        (report.pushedUpdatedObservations ?? 0) +
+        (report.pushedRelations ?? 0) +
+        (report.pushedSessions ?? 0) +
+        (report.pushedPrompts ?? 0);
+      pulled +=
+        (report.pulledObservations ?? 0) +
+        (report.pulledUpdatedObservations ?? 0) +
+        (report.pulledRelations ?? 0) +
+        (report.pulledSessions ?? 0) +
+        (report.pulledPrompts ?? 0);
+    } else {
+      pushed += status.cursors?.find((c) => c.direction === 'push')?.lastSeq ?? 0;
+      pulled += status.cursors?.find((c) => c.direction === 'pull')?.lastSeq ?? 0;
+    }
+  }
+
+  return {
+    active: true,
+    nodeCount: entries.length,
+    pushed,
+    pulled,
+    syncing,
+    hasError: Boolean(errorMessage),
+    errorMessage,
+  };
+}
+
+/**
  * Lazily fetches observation detail, revision history, and `pm_relations` graph edges.
  */
 export async function loadProjectMemoryDetail(
@@ -334,5 +450,331 @@ export function useProjectRoadmapData(workspaceId?: string | null): {
     loading,
     error,
     refresh,
+  };
+}
+
+export type ProjectMemoryScopeTab = 'project' | 'personal' | 'all';
+export type ProjectMemoryCategoryFilter =
+  | 'all'
+  | 'decision'
+  | 'lesson'
+  | 'architecture'
+  | 'review'
+  | 'conflicts';
+
+/**
+ * Manages Project Memory observations, pending conflicts, health diagnostics, and lazy detail expansion.
+ */
+export function useProjectMemoryData(params: {
+  cwd?: string | null;
+  scopeTab: ProjectMemoryScopeTab;
+  category: ProjectMemoryCategoryFilter;
+  debouncedQuery: string;
+  queryErrorFallback: string;
+  detailErrorFallback: string;
+  onSynced?: () => void;
+}) {
+  const {
+    cwd,
+    scopeTab,
+    category,
+    debouncedQuery,
+    queryErrorFallback,
+    detailErrorFallback,
+    onSynced,
+  } = params;
+  const [observations, setObservations] = useState<ProjectMemoryObservationDto[]>([]);
+  const [conflicts, setConflicts] = useState<ProjectMemoryPendingJudgmentDto[]>([]);
+  const [doctorReport, setDoctorReport] = useState<ProjectMemoryDoctorReportDto | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [conflictsLoading, setConflictsLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [gitSyncing, setGitSyncing] = useState<'export' | 'import' | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [detailsById, setDetailsById] = useState<Record<string, ExpandedObsDetailState>>({});
+
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadConflictsAndHealth = useCallback(async () => {
+    if (mountedRef.current) setConflictsLoading(true);
+    try {
+      const [conflictRes, doctorRes] = await Promise.all([
+        listProjectMemoryConflicts(cwd, 50),
+        diagnoseProjectMemory(cwd),
+      ]);
+      if (!mountedRef.current) return;
+      setConflicts(Array.isArray(conflictRes?.judgments) ? conflictRes.judgments : []);
+      setDoctorReport(doctorRes ?? null);
+    } catch (err) {
+      console.warn('[useProjectMemoryData] Failed to load conflicts/doctor:', err);
+    } finally {
+      if (mountedRef.current) setConflictsLoading(false);
+    }
+  }, [cwd]);
+
+  const loadObservations = useCallback(
+    async (queryOverride?: string) => {
+      if (category === 'conflicts') {
+        await loadConflictsAndHealth();
+        return;
+      }
+      const activeQuery = queryOverride ?? debouncedQuery;
+      const seq = ++seqRef.current;
+      if (mountedRef.current) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        let rows: ProjectMemoryObservationDto[];
+        if (category === 'review') {
+          rows = await listProjectMemoryReviewQueue(cwd, 50);
+          if (scopeTab === 'personal') {
+            rows = rows.filter((item) => item.scope === 'personal');
+          } else if (scopeTab === 'project') {
+            rows = rows.filter((item) => item.scope !== 'personal');
+          }
+        } else {
+          const res = await searchProjectMemoryFiltered({
+            cwd,
+            query: activeQuery,
+            scope: scopeTab === 'all' ? null : scopeTab,
+            allProjects: scopeTab !== 'project',
+            obsType: category === 'all' ? null : category,
+            matchMode: 'all',
+            limit: 50,
+          });
+          rows = Array.isArray(res?.observations) ? res.observations : [];
+        }
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        const trimmed = activeQuery.trim().toLowerCase();
+        const filtered =
+          category === 'review' && trimmed
+            ? rows.filter((item) =>
+                [item.title, item.content, item.topicKey ?? ''].some((v) =>
+                  v.toLowerCase().includes(trimmed)
+                )
+              )
+            : rows;
+        setObservations(filtered);
+      } catch (err) {
+        console.warn('[useProjectMemoryData] Failed to load project memory:', err);
+        if (mountedRef.current && seq === seqRef.current) {
+          setError(extractErrorMessage(err, queryErrorFallback));
+        }
+      } finally {
+        if (mountedRef.current && seq === seqRef.current) setLoading(false);
+      }
+    },
+    [category, cwd, debouncedQuery, loadConflictsAndHealth, queryErrorFallback, scopeTab]
+  );
+
+  useEffect(() => {
+    void loadObservations();
+  }, [loadObservations]);
+
+  useEffect(() => {
+    void loadConflictsAndHealth();
+  }, [loadConflictsAndHealth]);
+
+  const toggleDetail = useCallback(
+    async (obs: ProjectMemoryObservationDto) => {
+      const key = String(obs.id);
+      const nextOpen = !expandedIds[key];
+      setExpandedIds((prev) => ({ ...prev, [key]: nextOpen }));
+      if (!nextOpen) return;
+      const existing = detailsById[key];
+      if (existing && !existing.error && (existing.observation || existing.loading)) return;
+      setDetailsById((prev) => ({
+        ...prev,
+        [key]: { loading: true, versions: [], relations: [] },
+      }));
+      try {
+        const detail = await loadProjectMemoryDetail(obs);
+        if (!mountedRef.current) return;
+        setDetailsById((prev) => ({ ...prev, [key]: { loading: false, ...detail } }));
+      } catch (err) {
+        console.warn('[useProjectMemoryData] Failed to load observation detail:', err);
+        if (!mountedRef.current) return;
+        setDetailsById((prev) => ({
+          ...prev,
+          [key]: {
+            loading: false,
+            error: extractErrorMessage(err, detailErrorFallback),
+            versions: [],
+            relations: [],
+          },
+        }));
+      }
+    },
+    [detailErrorFallback, detailsById, expandedIds]
+  );
+
+  const runObsAction = useCallback(
+    async (
+      id: string | number,
+      fallback: string,
+      fn: () => Promise<void>,
+      refreshRoadmap = false
+    ) => {
+      setBusyId(String(id));
+      setError(null);
+      try {
+        await fn();
+        await loadObservations();
+        if (refreshRoadmap) onSynced?.();
+      } catch (err) {
+        console.warn('[useProjectMemoryData] Action failed:', err);
+        if (mountedRef.current) setError(extractErrorMessage(err, fallback));
+      } finally {
+        if (mountedRef.current) setBusyId(null);
+      }
+    },
+    [loadObservations, onSynced]
+  );
+
+  const runSyncOdds = useCallback(
+    async (
+      activeQuery: string,
+      formatNotice: (res: ProjectMemorySyncResultDto) => string,
+      errorFallback: string
+    ) => {
+      setSyncing(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await syncProjectMemoryOdds(cwd, false);
+        if (mountedRef.current) setNotice(formatNotice(res));
+        await Promise.all([loadObservations(activeQuery), loadConflictsAndHealth()]);
+        onSynced?.();
+      } catch (err) {
+        console.warn('[useProjectMemoryData] Failed to sync ODDs:', err);
+        if (mountedRef.current) setError(extractErrorMessage(err, errorFallback));
+      } finally {
+        if (mountedRef.current) setSyncing(false);
+      }
+    },
+    [cwd, loadConflictsAndHealth, loadObservations, onSynced]
+  );
+
+  const runGitSync = useCallback(
+    async (
+      mode: 'export' | 'import',
+      messages: {
+        missingCwd: string;
+        exportNotice: (res: ProjectMemoryGitSyncExportDto) => string;
+        importNotice: (res: ProjectMemoryGitSyncImportDto) => string;
+        errorFallback: string;
+      }
+    ) => {
+      if (!cwd?.trim()) {
+        setError(messages.missingCwd);
+        return;
+      }
+      setGitSyncing(mode);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await gitSyncProjectMemory(mode, cwd);
+        if (mountedRef.current) {
+          setNotice(
+            mode === 'export'
+              ? messages.exportNotice(res as ProjectMemoryGitSyncExportDto)
+              : messages.importNotice(res as ProjectMemoryGitSyncImportDto)
+          );
+        }
+        if (mode === 'import') {
+          await Promise.all([loadObservations(), loadConflictsAndHealth()]);
+          onSynced?.();
+        }
+      } catch (err) {
+        console.warn(`[useProjectMemoryData] Git ${mode} failed:`, err);
+        if (mountedRef.current) setError(extractErrorMessage(err, messages.errorFallback));
+      } finally {
+        if (mountedRef.current) setGitSyncing(null);
+      }
+    },
+    [cwd, loadConflictsAndHealth, loadObservations, onSynced]
+  );
+
+  const runImportDb = useCallback(
+    async (
+      dbPath: string,
+      sourceProject: string,
+      messages: {
+        missingPath: string;
+        successNotice: (imported: number, skipped: number) => string;
+        errorFallback: string;
+      }
+    ): Promise<boolean> => {
+      if (!dbPath.trim()) {
+        setError(messages.missingPath);
+        return false;
+      }
+      setImporting(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await importProjectMemoryDb({
+          dbPath,
+          cwd,
+          sourceProject: sourceProject.trim() || null,
+        });
+        if (mountedRef.current) {
+          setNotice(
+            messages.successNotice(
+              res.importedObservations ?? res.importedCount ?? 0,
+              res.skippedObservations ?? res.skippedCount ?? 0
+            )
+          );
+        }
+        await Promise.all([loadObservations(), loadConflictsAndHealth()]);
+        onSynced?.();
+        return true;
+      } catch (err) {
+        console.warn('[useProjectMemoryData] Failed to import External SQLite DB:', err);
+        if (mountedRef.current) setError(extractErrorMessage(err, messages.errorFallback));
+        return false;
+      } finally {
+        if (mountedRef.current) setImporting(false);
+      }
+    },
+    [cwd, loadConflictsAndHealth, loadObservations, onSynced]
+  );
+
+  return {
+    observations,
+    conflicts,
+    doctorReport,
+    loading,
+    conflictsLoading,
+    busyId,
+    syncing,
+    gitSyncing,
+    importing,
+    notice,
+    setNotice,
+    error,
+    setError,
+    expandedIds,
+    detailsById,
+    loadObservations,
+    loadConflictsAndHealth,
+    toggleDetail,
+    runObsAction,
+    runSyncOdds,
+    runGitSync,
+    runImportDb,
   };
 }

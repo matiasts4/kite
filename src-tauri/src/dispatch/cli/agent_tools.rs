@@ -491,6 +491,14 @@ fn is_read_only_agent_tool_call(tool_name: &str, detail: &str) -> bool {
                 | "review_queue"
                 | "list_topics"
                 | "list_learned"
+                | "current_project"
+                | "timeline"
+                | "list_projects"
+                | "list_conflicts"
+                | "pending_judgments"
+                | "search_prompts"
+                | "suggest_topic_key"
+                | "doctor"
         );
     }
     matches!(
@@ -1487,18 +1495,24 @@ fn execute_agent_tool_inner(
         } => {
             let mut payload: Value = serde_json::from_str(payload_json)
                 .map_err(|e| format!("Invalid kite_show payload JSON: {e}"))?;
-            let caller_tid = caller_from
-                .trim()
-                .strip_prefix("thread:")
-                .unwrap_or(caller_from.trim())
-                .trim();
+            let raw_caller = caller_from.trim();
+            let caller_tid = if let Some(tid) = raw_caller.strip_prefix("thread:") {
+                tid.trim()
+            } else if !raw_caller.is_empty() && !raw_caller.contains(':') {
+                raw_caller
+            } else {
+                ""
+            };
             if let Some(obj) = payload.as_object_mut() {
-                let has_tid = obj
+                let existing_tid = obj
                     .get("threadId")
                     .or_else(|| obj.get("thread_id"))
                     .and_then(Value::as_str)
-                    .is_some_and(|s| !s.trim().is_empty());
-                if !has_tid {
+                    .map(str::trim)
+                    .unwrap_or("");
+                let has_real_tid =
+                    !existing_tid.is_empty() && !existing_tid.eq_ignore_ascii_case("default");
+                if !has_real_tid {
                     let tid = if caller_tid.is_empty() {
                         "default"
                     } else {
@@ -1526,10 +1540,12 @@ fn execute_agent_tool_inner(
                 "upsert" | "" => {
                     let res = crate::show_canvas::store::upsert_view(&payload)?;
                     let event_action = if res.updated { "updated" } else { "created" };
-                    crate::show_canvas::commands::emit_show_updated(
+                    crate::show_canvas::commands::emit_show_updated_meta(
                         &res.view.thread_id,
                         &res.view.pane,
                         event_action,
+                        Some(res.view.placement.as_str()),
+                        res.browser_url.as_deref(),
                     );
                     serde_json::to_value(res)
                         .map_err(|e| format!("Failed to serialize kite_show result: {e}"))
@@ -2128,9 +2144,25 @@ mod tests {
             "review_queue",
             "list_topics",
             "list_learned",
+            "current_project",
+            "timeline",
+            "list_projects",
+            "list_conflicts",
+            "pending_judgments",
+            "search_prompts",
+            "suggest_topic_key",
+            "doctor",
             "kite_memory.project_context project=auto max_chars=4000",
             "kite_memory.get_observation id=7 project=auto",
             "kite_memory.review_queue project=auto",
+            "kite_memory.current_project cwd=/repo",
+            "kite_memory.timeline id=7",
+            "kite_memory.list_projects",
+            "kite_memory.list_conflicts project=auto",
+            "kite_memory.pending_judgments project=auto",
+            "kite_memory.search_prompts query=deploy",
+            "kite_memory.suggest_topic_key title=cache",
+            "kite_memory.doctor project=auto",
         ] {
             assert!(
                 is_read_only_agent_tool_call("kite_memory", ro),
@@ -2141,16 +2173,44 @@ mod tests {
         for mutating in [
             "add",
             "save_observation",
+            "update_observation",
+            "delete_observation",
             "relate",
+            "judge",
+            "judge_many",
+            "compare",
             "pin",
             "mark_reviewed",
+            "consolidate",
+            "merge_projects",
+            "capture_passive",
+            "save_prompt",
+            "session_start",
             "session_summary",
+            "session_end",
+            "session_finalize",
+            "git_sync_export",
+            "git_sync_import",
             "forget_fact",
             "write_topic",
             "kite_memory.relate 1->2 (supersedes)",
             "kite_memory.pin id=1 pinned=true",
             "kite_memory.mark_reviewed id=1 project=auto",
             "kite_memory.session_summary project=auto session=s1",
+            "kite_memory.update_observation id=1",
+            "kite_memory.delete_observation id=1",
+            "kite_memory.judge judgment_id=rel-1",
+            "kite_memory.judge_many count=2",
+            "kite_memory.compare 1<->2",
+            "kite_memory.consolidate confirm=false",
+            "kite_memory.merge_projects to=kite",
+            "kite_memory.capture_passive",
+            "kite_memory.save_prompt",
+            "kite_memory.session_start",
+            "kite_memory.session_end",
+            "kite_memory.session_finalize",
+            "kite_memory.git_sync_export",
+            "kite_memory.git_sync_import",
         ] {
             assert!(
                 !is_read_only_agent_tool_call("kite_memory", mutating),

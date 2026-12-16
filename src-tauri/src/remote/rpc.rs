@@ -295,6 +295,9 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
     RpcMethodSpec { method: "context_mirror.push", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
     RpcMethodSpec { method: "context_mirror.status", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "context_mirror.drain_proposals", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "memory_sync.push_deltas", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "memory_sync.pull_deltas", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
+    RpcMethodSpec { method: "memory_sync.status", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "marketplace.characters.catalog", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "marketplace.characters.install", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
     RpcMethodSpec { method: "marketplace.characters.uninstall", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Admin },
@@ -423,6 +426,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_events_receipts_budgets(ctx, method, params).await
     } else if method.starts_with("context_mirror.") {
         handle_context_mirror_rpc(ctx, method, params).await
+    } else if method.starts_with("memory_sync.") {
+        handle_memory_sync_rpc(ctx, method, params).await
     } else if method == "mobile.update.check" || method.starts_with("mobile.") {
         crate::remote::mobile_update::handle_mobile_rpc(method, params).await
     } else {
@@ -1318,6 +1323,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
         "estop": crate::estop::get_estop_status_snapshot(),
         "appearance": crate::remote::gallery_sync::current_appearance_snapshot(),
         "protocolVersion": 3,
+        "supportsMemorySync": true,
         "capabilities": [
             "v2",
             "v3",
@@ -1329,7 +1335,8 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
             "hostProfile",
             "crossOsPorting",
             "eventReplay",
-            "contextMirror"
+            "contextMirror",
+            "memorySync"
         ],
         "voiceCapabilities": {
             "cloudSttConfigured": grok_stt_configured || openai_stt_configured,
@@ -2485,6 +2492,118 @@ async fn handle_context_mirror_rpc(
                 "proposals": proposals,
                 "count": count,
             }))
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
+    }
+}
+
+async fn handle_memory_sync_rpc(
+    ctx: &RpcContext,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    match method {
+        "memory_sync.push_deltas" => {
+            let raw_bytes = serde_json::to_vec(&params).map_err(|e| {
+                RpcError::invalid_params(format!("Invalid memory_sync.push_deltas payload: {e}"))
+            })?;
+            if raw_bytes.len() > crate::remote::memory_sync::MAX_MEMORY_SYNC_BODY_BYTES {
+                return Err(RpcError::invalid_params(format!(
+                    "Memory delta batch exceeds {} bytes limit (got {} bytes).",
+                    crate::remote::memory_sync::MAX_MEMORY_SYNC_BODY_BYTES,
+                    raw_bytes.len()
+                )));
+            }
+            let peer_id = opt_str(&params, "peerId")
+                .or_else(|| opt_str(&params, "peer_id"))
+                .unwrap_or_else(|| ctx.device_id.clone());
+            let batch_val = params.get("batch").cloned().unwrap_or(params);
+            let batch: kite_ctx::DeltaSyncBatch = serde_json::from_value(batch_val).map_err(|e| {
+                RpcError::invalid_params(format!("Invalid DeltaSyncBatch payload: {e}"))
+            })?;
+
+            let result = blocking(move || {
+                let engine = crate::context_monitor::shared_context_engine()
+                    .map_err(RpcError::internal)?;
+                crate::remote::memory_sync::handle_push_deltas(&engine, &peer_id, batch)
+                    .map_err(RpcError::internal)
+            })
+            .await??;
+
+            let mutated = result.applied_observations
+                + result.updated_observations
+                + result.applied_relations
+                + result.applied_sessions
+                + result.applied_prompts;
+            if mutated > 0 || result.conflict_observations > 0 {
+                ctx.events.publish(
+                    "memory_sync.updated",
+                    json!({
+                        "appliedObservations": result.applied_observations,
+                        "updatedObservations": result.updated_observations,
+                        "conflictObservations": result.conflict_observations,
+                        "appliedRelations": result.applied_relations,
+                        "appliedSessions": result.applied_sessions,
+                        "appliedPrompts": result.applied_prompts,
+                        "currentSeq": result.current_seq,
+                        "serverNodeId": result.server_node_id,
+                    }),
+                );
+            }
+            serde_json::to_value(result).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        "memory_sync.pull_deltas" => {
+            let peer_id = opt_str(&params, "peerId")
+                .or_else(|| opt_str(&params, "peer_id"))
+                .unwrap_or_else(|| ctx.device_id.clone());
+            let since_seq = params
+                .get("sinceSeq")
+                .or_else(|| params.get("since_seq"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .max(0);
+            let exclude_origin = opt_str(&params, "excludeOrigin")
+                .or_else(|| opt_str(&params, "exclude_origin"));
+            let max_bytes = params
+                .get("maxBytes")
+                .or_else(|| params.get("max_bytes"))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(crate::remote::memory_sync::DEFAULT_DELTA_BATCH_BYTES)
+                .min(crate::remote::memory_sync::MAX_DELTA_BATCH_BYTES);
+
+            let result = blocking(move || {
+                let engine = crate::context_monitor::shared_context_engine()
+                    .map_err(RpcError::internal)?;
+                crate::remote::memory_sync::handle_pull_deltas(
+                    &engine,
+                    &peer_id,
+                    since_seq,
+                    exclude_origin.as_deref(),
+                    max_bytes,
+                )
+                .map_err(RpcError::internal)
+            })
+            .await??;
+
+            serde_json::to_value(result).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        "memory_sync.status" => {
+            let peer_id = opt_str(&params, "peerId").or_else(|| opt_str(&params, "peer_id"));
+            let status = blocking(move || {
+                let engine = crate::context_monitor::shared_context_engine()
+                    .map_err(RpcError::internal)?;
+                crate::remote::memory_sync::get_local_memory_sync_status(
+                    &engine,
+                    peer_id.as_deref(),
+                )
+                .map_err(RpcError::internal)
+            })
+            .await??;
+            serde_json::to_value(status).map_err(|e| RpcError::internal(e.to_string()))
         }
         _ => Err(RpcError::new(
             "method_not_found",

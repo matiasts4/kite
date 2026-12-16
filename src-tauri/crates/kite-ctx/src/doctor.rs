@@ -30,10 +30,12 @@ pub struct DoctorReport {
 }
 
 /// Run diagnostic checks against the SQLite store, `SessionStart` snapshot generator,
-/// installed agent hooks/skills, Turn-0 prompt audit, and `kite` binary reachability.
+/// installed agent hooks/skills, Turn-0 prompt audit, `kite` binary reachability,
+/// unified project memory diagnostics, and read-only multi-host harness diagnostics.
 pub fn run_doctor(engine: &crate::ContextEngine, home: &Path, workspace: &Path) -> DoctorReport {
     let repo_key = derive_canonical_repo_key(workspace);
-    let checks = vec![
+    let project_key = crate::project_memory::derive_project_key(workspace);
+    let mut checks = vec![
         check_sqlite_store(engine),
         check_session_start_snapshot(workspace),
         check_agent_hooks(home, workspace),
@@ -44,7 +46,10 @@ pub fn run_doctor(engine: &crate::ContextEngine, home: &Path, workspace: &Path) 
         check_tool_prune_quiet_window(engine, &repo_key),
         check_loop_guard_and_overhead(engine, &repo_key),
         check_build_env_hygiene(workspace),
+        check_native_exec_and_cache(workspace),
     ];
+    checks.extend(check_project_memory_diagnostics(engine, &project_key));
+    checks.extend(check_harness_diagnostics(engine, home, workspace));
     let ok = checks.iter().all(|c| c.status != "fail");
 
     DoctorReport {
@@ -655,6 +660,152 @@ fn check_build_env_hygiene(workspace: &Path) -> DoctorCheck {
     }
 }
 
+fn check_native_exec_and_cache(workspace: &Path) -> DoctorCheck {
+    let started = Instant::now();
+    let fs_name = kite_exec::detect_volume_fs(workspace).unwrap_or_else(|| "unknown".to_string());
+    let cache = crate::workspace_cache::global();
+
+    let probe_started = Instant::now();
+    let st = cache.stats();
+    let mut probe_hit_us: Option<u128> = None;
+    if let Ok(entries) = std::fs::read_dir(workspace) {
+        for entry in entries.flatten().take(16) {
+            let path = entry.path();
+            if path.is_file() && entry.metadata().is_ok_and(|m| m.len() <= 64 * 1024) {
+                let probe_cache =
+                    crate::workspace_cache::WorkspaceCache::with_capacity(true, 128 * 1024);
+                if probe_cache.read_file_cached(&path).is_ok() {
+                    let t_hit = Instant::now();
+                    let _ = probe_cache.read_file_cached(&path);
+                    probe_hit_us = Some(t_hit.elapsed().as_micros());
+                }
+                break;
+            }
+        }
+    }
+    let probe_us = probe_hit_us.unwrap_or_else(|| probe_started.elapsed().as_micros());
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    let ram_kb = st.content_bytes / 1024;
+    let max_mb = st.max_content_bytes / (1024 * 1024);
+    let detail = format!(
+        "fs={fs_name}, ram_cache={}, watched_roots={}, trees={} (hits={} misses={}), files={} ({ram_kb} KB/{max_mb} MB, hits={} misses={}), probe={probe_us}us",
+        if st.enabled { "enabled" } else { "disabled" },
+        st.watched_roots,
+        st.cached_trees,
+        st.tree_hits,
+        st.tree_misses,
+        st.cached_files,
+        st.content_hits,
+        st.content_misses,
+    );
+
+    DoctorCheck {
+        name: "native_exec_and_cache".to_string(),
+        status: "ok".to_string(),
+        latency_ms,
+        detail,
+    }
+}
+
+fn check_project_memory_diagnostics(
+    engine: &crate::ContextEngine,
+    project_key: &str,
+) -> Vec<DoctorCheck> {
+    let started = Instant::now();
+    match engine.project_memory().diagnose_memory(Some(project_key)) {
+        Ok(report) => {
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let error_details: Vec<String> = report
+                .checks
+                .iter()
+                .filter(|c| c.status == "error")
+                .map(|c| format!("{}: {}", c.name, c.detail))
+                .collect();
+
+            let fts_check = if !error_details.is_empty() {
+                DoctorCheck {
+                    name: "memory_fts_parity".to_string(),
+                    status: "fail".to_string(),
+                    latency_ms,
+                    detail: error_details.join("; "),
+                }
+            } else {
+                DoctorCheck {
+                    name: "memory_fts_parity".to_string(),
+                    status: "ok".to_string(),
+                    latency_ms,
+                    detail: format!(
+                        "schema v{}, observations={}/{} fts5, prompts={}/{} fts5 (node={})",
+                        report.schema_version,
+                        report.observation_count,
+                        report.fts_observation_count,
+                        report.prompt_count,
+                        report.fts_prompt_count,
+                        report.node_id
+                    ),
+                }
+            };
+
+            let review_status = if report.pending_judgment_count > 0
+                || report.overdue_review_count > 0
+                || report.sync_cursor_lag > 0
+            {
+                "warn"
+            } else {
+                "ok"
+            };
+            let judgments_check = DoctorCheck {
+                name: "memory_judgments_and_reviews".to_string(),
+                status: review_status.to_string(),
+                latency_ms,
+                detail: format!(
+                    "{} pending judgment(s), {} overdue review(s), sync lag {} seq",
+                    report.pending_judgment_count,
+                    report.overdue_review_count,
+                    report.sync_cursor_lag
+                ),
+            };
+
+            vec![fts_check, judgments_check]
+        }
+        Err(err) => vec![DoctorCheck {
+            name: "memory_fts_parity".to_string(),
+            status: "fail".to_string(),
+            latency_ms: started.elapsed().as_millis() as u64,
+            detail: format!("project memory diagnostics failed: {err}"),
+        }],
+    }
+}
+
+fn check_harness_diagnostics(
+    engine: &crate::ContextEngine,
+    home: &Path,
+    workspace: &Path,
+) -> Vec<DoctorCheck> {
+    let report = crate::harness::run_harness_doctor(engine, home, workspace);
+    let mut out = Vec::new();
+    for (src_name, dst_name) in [
+        ("split_brain_external_memory", "harness_split_brain_memory"),
+        ("always_on_rule_budget", "harness_always_on_rule_budget"),
+        ("backup_store_health", "harness_backup_store"),
+    ] {
+        if let Some(c) = report.checks.iter().find(|c| c.name == src_name) {
+            let norm_status = match c.status.as_str() {
+                "error" => "fail",
+                other => other,
+            };
+            out.push(DoctorCheck {
+                name: dst_name.to_string(),
+                status: norm_status.to_string(),
+                latency_ms: c.latency_ms,
+                detail: c.detail.clone(),
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,7 +832,7 @@ mod tests {
 
         let report = run_doctor(&engine, &home, &ws);
         assert!(report.ok);
-        assert_eq!(report.checks.len(), 10);
+        assert_eq!(report.checks.len(), 16);
 
         let by_name = |name: &str| {
             report
@@ -701,6 +852,12 @@ mod tests {
         assert_eq!(by_name("tool_prune_quiet_window").status, "ok");
         assert_eq!(by_name("loop_guard_and_overhead").status, "ok");
         assert_eq!(by_name("build_env_hygiene").status, "ok");
+        assert_eq!(by_name("native_exec_and_cache").status, "ok");
+        assert_eq!(by_name("memory_fts_parity").status, "ok");
+        assert_eq!(by_name("memory_judgments_and_reviews").status, "ok");
+        assert_eq!(by_name("harness_split_brain_memory").status, "ok");
+        assert_eq!(by_name("harness_always_on_rule_budget").status, "ok");
+        assert_eq!(by_name("harness_backup_store").status, "ok");
 
         let rendered = format_doctor_text(&report);
         assert!(rendered.contains("sqlite_store"));
@@ -708,6 +865,7 @@ mod tests {
         assert!(rendered.contains("agent_hooks"));
         assert!(rendered.contains("prompt_audit"));
         assert!(rendered.contains("kite_binary"));
+        assert!(rendered.contains("native_exec_and_cache"));
     }
 
     #[test]
@@ -843,5 +1001,121 @@ mod tests {
             .unwrap();
         assert_eq!(hygiene2.status, "warn");
         assert!(hygiene2.detail.contains("array `rustflags = [...]`"));
+    }
+
+    #[test]
+    fn doctor_surfaces_memory_judgments_split_brain_external_mcp_and_rule_budget_warnings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("doctor-ws");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // Seed a legacy external memory MCP entry (split-brain) and an oversized always_on rule (>24 KiB, <=40 KiB).
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"mcpServers":{"external-memory":{"command":"mcp-memory","args":["serve"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(home.join(".claude").join("CLAUDE.md"), "r".repeat(26_000)).unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let project_key = crate::project_memory::derive_project_key(&ws);
+
+        // Seed two overlapping observations so a proposed pending judgment is created.
+        engine
+            .project_memory()
+            .save_observation(crate::project_memory::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".to_string(),
+                obs_type: "decision".to_string(),
+                topic_key: None,
+                title: "SQLite WAL mode configuration".to_string(),
+                content: "Configure SQLite WAL journal mode and busy timeout for store.".to_string(),
+                source_kind: "manual".to_string(),
+                source_ref: String::new(),
+                source_agent: None,
+                session_id: None,
+                pinned: false,
+                status: None,
+            })
+            .unwrap();
+        engine
+            .project_memory()
+            .save_observation(crate::project_memory::SaveObservationInput {
+                project_key,
+                scope: "project".to_string(),
+                obs_type: "decision".to_string(),
+                topic_key: None,
+                title: "SQLite WAL timeout tuning".to_string(),
+                content: "Tune SQLite WAL journal mode busy timeout to 5000ms.".to_string(),
+                source_kind: "manual".to_string(),
+                source_ref: String::new(),
+                source_agent: None,
+                session_id: None,
+                pinned: false,
+                status: None,
+            })
+            .unwrap();
+
+        let report = run_doctor(&engine, &home, &ws);
+        assert!(report.ok, "warnings alone must not fail doctor: {:?}", report.checks);
+
+        let by_name = |name: &str| {
+            report
+                .checks
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("missing check {name}"))
+        };
+
+        assert_eq!(by_name("memory_fts_parity").status, "ok");
+        assert_eq!(by_name("memory_judgments_and_reviews").status, "warn");
+        assert!(by_name("memory_judgments_and_reviews")
+            .detail
+            .contains("1 pending judgment(s)"));
+        assert_eq!(by_name("harness_split_brain_memory").status, "warn");
+        assert!(by_name("harness_split_brain_memory")
+            .detail
+            .contains("claude:external-memory"));
+        assert_eq!(by_name("harness_always_on_rule_budget").status, "warn");
+        assert!(by_name("harness_always_on_rule_budget")
+            .detail
+            .contains("24 KiB"));
+    }
+
+    #[test]
+    fn doctor_reports_native_exec_and_cache_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("probe_sample.rs"), "pub fn ok() -> bool { true }\n").unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let report = run_doctor(&engine, &home, &ws);
+        let check = report
+            .checks
+            .iter()
+            .find(|c| c.name == "native_exec_and_cache")
+            .expect("native_exec_and_cache check must be present");
+
+        assert_eq!(check.status, "ok");
+        assert!(check.detail.contains("fs="), "{}", check.detail);
+        assert!(check.detail.contains("ram_cache="), "{}", check.detail);
+        assert!(check.detail.contains("watched_roots="), "{}", check.detail);
+        assert!(check.detail.contains("probe="), "{}", check.detail);
+        assert!(check.detail.contains("us"), "{}", check.detail);
+        #[cfg(windows)]
+        assert!(
+            check.detail.contains("fs=NTFS") || check.detail.contains("fs=ReFS") || check.detail.contains("fs=FAT"),
+            "expected Windows volume fs name: {}",
+            check.detail
+        );
+
+        let rendered = format_doctor_text(&report);
+        assert!(rendered.contains("native_exec_and_cache"), "{rendered}");
+        assert!(rendered.contains("probe="), "{rendered}");
     }
 }

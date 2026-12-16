@@ -1157,7 +1157,12 @@ async fn handle_http_connection(
     }
 
     match (method.as_str(), path) {
-        ("OPTIONS", p) if is_reserved_control_path(p) || extract_preview_cookie(&raw_headers).is_none() => {
+        ("OPTIONS", p)
+            if is_reserved_control_path(p)
+                || p.starts_with("/api/v1/memory/")
+                || p == "/mcp/memory"
+                || extract_preview_cookie(&raw_headers).is_none() =>
+        {
             let _ = write_http_cors(&mut stream, 204, "No Content", None, cors_origin.as_deref()).await;
         }
         ("GET", "/api/v1/health") => {
@@ -1849,6 +1854,34 @@ async fn handle_http_connection(
             let _ = stream.flush().await;
             let _ = stream.shutdown().await;
         }
+        (
+            "GET",
+            "/api/v1/memory/context" | "/api/v1/memory/search" | "/api/v1/memory/doctor",
+        )
+        | (
+            "POST",
+            "/api/v1/memory/save"
+            | "/api/v1/memory/deltas/pull"
+            | "/api/v1/memory/deltas/push"
+            | "/mcp/memory",
+        ) => {
+            handle_http_memory_route(
+                &mut stream,
+                &auth,
+                &events,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                cors_origin.as_deref(),
+                method.as_str(),
+                path,
+                raw_query,
+                initial_body,
+                content_len,
+                is_chunked,
+            )
+            .await;
+        }
         ("POST", "/api/v1/pair") => {
             if let Some(retry_secs) = rate_limiter.check(peer_ip) {
                 let _ = write_http_cors(
@@ -1930,7 +1963,10 @@ async fn handle_http_connection(
             }
         }
         _ => {
-            if !is_reserved_control_path(path) {
+            if !is_reserved_control_path(path)
+                && !path.starts_with("/api/v1/memory/")
+                && path != "/mcp/memory"
+            {
                 if let Some(cookie_tok) = extract_preview_cookie(&raw_headers) {
                     if let Some(session) = preview_sessions.validate_token(&cookie_tok, &auth) {
                         let body = match read_http_body(
@@ -2040,6 +2076,770 @@ fn parse_query_u32(raw_query: &str, key: &str) -> Option<u32> {
             None
         }
     })
+}
+
+fn parse_query_usize(raw_query: &str, key: &str) -> Option<usize> {
+    raw_query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        if k == key {
+            let decoded = percent_decode(v.trim());
+            decoded.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+fn parse_query_bool(raw_query: &str, key: &str) -> Option<bool> {
+    let raw = parse_query_str(raw_query, key)?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Some(true),
+        "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn device_has_scope(device: &PairedDeviceInfo, required: &str) -> bool {
+    device
+        .scopes
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case("admin") || s.eq_ignore_ascii_case(required))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_http_memory_route(
+    stream: &mut TcpStream,
+    auth: &Arc<AuthStore>,
+    events: &Arc<RemoteEventBus>,
+    rate_limiter: &Arc<IpRateLimiter>,
+    peer_ip: Option<IpAddr>,
+    auth_header: Option<&str>,
+    cors_origin: Option<&str>,
+    method: &str,
+    path: &str,
+    raw_query: &str,
+    initial_body: Vec<u8>,
+    content_len: Option<usize>,
+    is_chunked: bool,
+) {
+    let Some(device) = verify_http_bearer_only(
+        stream,
+        auth,
+        rate_limiter,
+        peer_ip,
+        auth_header,
+        cors_origin,
+    )
+    .await
+    else {
+        return;
+    };
+
+    let required_scope = match (method, path) {
+        ("POST", "/api/v1/memory/save" | "/api/v1/memory/deltas/push") => "steer",
+        _ => "observe",
+    };
+    if !device_has_scope(&device, required_scope) {
+        let _ = write_http_cors(
+            stream,
+            403,
+            "Forbidden",
+            Some(json!({
+                "error": format!("Device lacks required '{required_scope}' scope for '{path}'."),
+                "code": "forbidden",
+            })),
+            cors_origin,
+        )
+        .await;
+        return;
+    }
+
+    match (method, path) {
+        ("GET", "/api/v1/memory/context") => {
+            let project_opt = parse_query_str(raw_query, "project")
+                .or_else(|| parse_query_str(raw_query, "projectKey"));
+            let cwd_opt = parse_query_str(raw_query, "cwd");
+            let include_personal = parse_query_bool(raw_query, "includePersonal").unwrap_or(true);
+            let max_chars = parse_query_usize(raw_query, "maxChars")
+                .unwrap_or(2400)
+                .clamp(1, 16_000);
+            let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                let pm = engine.project_memory();
+                let mut project = project_opt.unwrap_or_default();
+                if project.is_empty() {
+                    if let Some(cwd) = cwd_opt {
+                        if let Ok(resolved) = pm.resolve_project(Path::new(&cwd)) {
+                            if let Some(p) = resolved.project {
+                                project = p;
+                            }
+                        }
+                    }
+                }
+                let digest = pm
+                    .get_unified_context_digest(&project, include_personal, max_chars)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(digest).map_err(|e| e.to_string())
+            })
+            .await;
+            match res {
+                Ok(Ok(payload)) => {
+                    let _ = write_http_cors(stream, 200, "OK", Some(payload), cors_origin).await;
+                }
+                Ok(Err(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": msg, "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": "Memory context worker failed", "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+            }
+        }
+        ("GET", "/api/v1/memory/search") => {
+            let filter = kite_ctx::SearchObservationsFilter {
+                project_key: parse_query_str(raw_query, "project")
+                    .or_else(|| parse_query_str(raw_query, "projectKey")),
+                all_projects: parse_query_bool(raw_query, "allProjects").unwrap_or(false),
+                query: parse_query_str(raw_query, "query")
+                    .or_else(|| parse_query_str(raw_query, "q")),
+                scope: parse_query_str(raw_query, "scope"),
+                obs_type: parse_query_str(raw_query, "obsType")
+                    .or_else(|| parse_query_str(raw_query, "type")),
+                status: parse_query_str(raw_query, "status"),
+                match_mode: parse_query_str(raw_query, "matchMode")
+                    .unwrap_or_else(|| "all".to_string()),
+                include_superseded: parse_query_bool(raw_query, "includeSuperseded")
+                    .unwrap_or(false),
+                limit: parse_query_usize(raw_query, "limit")
+                    .unwrap_or(20)
+                    .clamp(1, 50),
+            };
+            let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                let items = engine
+                    .project_memory()
+                    .search_observations_filtered(filter)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "observations": items, "count": items.len() }))
+            })
+            .await;
+            match res {
+                Ok(Ok(payload)) => {
+                    let _ = write_http_cors(stream, 200, "OK", Some(payload), cors_origin).await;
+                }
+                Ok(Err(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": msg, "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": "Memory search worker failed", "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+            }
+        }
+        ("GET", "/api/v1/memory/doctor") => {
+            let project_opt = parse_query_str(raw_query, "project")
+                .or_else(|| parse_query_str(raw_query, "projectKey"));
+            let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                let report = engine
+                    .project_memory()
+                    .diagnose_memory(project_opt.as_deref())
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(report).map_err(|e| e.to_string())
+            })
+            .await;
+            match res {
+                Ok(Ok(payload)) => {
+                    let _ = write_http_cors(stream, 200, "OK", Some(payload), cors_origin).await;
+                }
+                Ok(Err(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": msg, "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": "Memory doctor worker failed", "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+            }
+        }
+        ("POST", "/api/v1/memory/save") => {
+            let body = match read_http_body(
+                stream,
+                initial_body,
+                content_len,
+                is_chunked,
+                crate::remote::memory_sync::MAX_MEMORY_SYNC_BODY_BYTES,
+            )
+            .await
+            {
+                Ok(b) => b,
+                Err(HttpBodyError::TooLarge) => {
+                    let _ = write_http_cors(
+                        stream,
+                        413,
+                        "Payload Too Large",
+                        Some(json!({ "error": "Memory payload exceeds 1 MiB limit", "code": "payload_too_large" })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Invalid(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        400,
+                        "Bad Request",
+                        Some(json!({ "error": msg, "code": "invalid_params" })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Io) => return,
+            };
+            let Ok(val) = serde_json::from_slice::<Value>(&body) else {
+                let _ = write_http_cors(
+                    stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "Malformed JSON payload", "code": "invalid_params" })),
+                    cors_origin,
+                )
+                .await;
+                return;
+            };
+            let pick_str = |keys: &[&str]| -> Option<String> {
+                for k in keys {
+                    if let Some(s) = val.get(*k).and_then(Value::as_str) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            return Some(t.to_string());
+                        }
+                    }
+                }
+                None
+            };
+            let raw_title = pick_str(&["title"]).unwrap_or_default();
+            let raw_content = pick_str(&["content"]).unwrap_or_default();
+            if raw_title.is_empty() && raw_content.is_empty() {
+                let _ = write_http_cors(
+                    stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "title or content is required", "code": "invalid_params" })),
+                    cors_origin,
+                )
+                .await;
+                return;
+            }
+            let title = match crate::remote::memory_sync::guard_and_scrub_text(&raw_title, "title") {
+                Ok(v) => v,
+                Err(msg) => {
+                    let _ = write_http_cors(
+                        stream,
+                        400,
+                        "Bad Request",
+                        Some(json!({ "error": msg, "code": "security_blocked" })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let content = match crate::remote::memory_sync::guard_and_scrub_text(&raw_content, "content") {
+                Ok(v) => v,
+                Err(msg) => {
+                    let _ = write_http_cors(
+                        stream,
+                        400,
+                        "Bad Request",
+                        Some(json!({ "error": msg, "code": "security_blocked" })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let capture_prompt = match pick_str(&["capturePrompt", "capture_prompt"]) {
+                Some(raw_p) => match crate::remote::memory_sync::guard_and_scrub_text(&raw_p, "capture_prompt") {
+                    Ok(v) => Some(v),
+                    Err(msg) => {
+                        let _ = write_http_cors(
+                            stream,
+                            400,
+                            "Bad Request",
+                            Some(json!({ "error": msg, "code": "security_blocked" })),
+                            cors_origin,
+                        )
+                        .await;
+                        return;
+                    }
+                },
+                None => None,
+            };
+            let scope = pick_str(&["scope"]).unwrap_or_else(|| "project".to_string());
+            let cwd = pick_str(&["cwd", "directory"]);
+            let mut project_key = pick_str(&["project", "projectKey", "project_key"]).unwrap_or_default();
+            if project_key.is_empty() && cwd.is_none() && scope.eq_ignore_ascii_case("personal") {
+                project_key = "personal".to_string();
+            }
+            let input = kite_ctx::SaveObservationExtInput {
+                base: kite_ctx::SaveObservationInput {
+                    project_key,
+                    scope,
+                    obs_type: pick_str(&["obsType", "obs_type", "type"])
+                        .unwrap_or_else(|| "discovery".to_string()),
+                    topic_key: pick_str(&["topicKey", "topic_key"]),
+                    title,
+                    content,
+                    source_kind: pick_str(&["sourceKind", "source_kind"])
+                        .unwrap_or_else(|| "remote_http".to_string()),
+                    source_ref: pick_str(&["sourceRef", "source_ref"]).unwrap_or_default(),
+                    source_agent: pick_str(&["sourceAgent", "source_agent"]),
+                    session_id: pick_str(&["sessionId", "session_id"]),
+                    pinned: val.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+                    status: pick_str(&["status"]),
+                },
+                cwd,
+                project_choice_reason: pick_str(&["projectChoiceReason", "project_choice_reason"]),
+                recovery_token: pick_str(&["recoveryToken", "recovery_token"]),
+                capture_prompt,
+            };
+            let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                let outcome = engine
+                    .project_memory()
+                    .save_observation_ext(input)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(outcome).map_err(|e| e.to_string())
+            })
+            .await;
+            match res {
+                Ok(Ok(payload)) => {
+                    events.publish("memory_sync.updated", json!({ "source": "http_save" }));
+                    let _ = write_http_cors(stream, 200, "OK", Some(payload), cors_origin).await;
+                }
+                Ok(Err(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        400,
+                        "Bad Request",
+                        Some(json!({ "error": msg, "code": "invalid_params" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": "Memory save worker failed", "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+            }
+        }
+        ("POST", "/api/v1/memory/deltas/pull") => {
+            let body = match read_http_body(
+                stream,
+                initial_body,
+                content_len,
+                is_chunked,
+                crate::remote::memory_sync::MAX_MEMORY_SYNC_BODY_BYTES,
+            )
+            .await
+            {
+                Ok(b) => b,
+                Err(HttpBodyError::TooLarge) => {
+                    let _ = write_http_cors(
+                        stream,
+                        413,
+                        "Payload Too Large",
+                        Some(json!({ "error": "Delta pull request exceeds 1 MiB limit", "code": "payload_too_large" })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Invalid(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        400,
+                        "Bad Request",
+                        Some(json!({ "error": msg, "code": "invalid_params" })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Io) => return,
+            };
+            let params: crate::remote::memory_sync::MemorySyncPullParams = if body.is_empty() {
+                Default::default()
+            } else {
+                match serde_json::from_slice(&body) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        let _ = write_http_cors(
+                            stream,
+                            400,
+                            "Bad Request",
+                            Some(json!({ "error": "Malformed JSON payload", "code": "invalid_params" })),
+                            cors_origin,
+                        )
+                        .await;
+                        return;
+                    }
+                }
+            };
+            let peer_id = params.peer_id.unwrap_or_else(|| device.id.clone());
+            let since_seq = params.since_seq.max(0);
+            let exclude_origin = params.exclude_origin;
+            let max_bytes = params
+                .max_bytes
+                .unwrap_or(crate::remote::memory_sync::DEFAULT_DELTA_BATCH_BYTES)
+                .min(crate::remote::memory_sync::MAX_DELTA_BATCH_BYTES);
+            let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                let pull = crate::remote::memory_sync::handle_pull_deltas(
+                    &engine,
+                    &peer_id,
+                    since_seq,
+                    exclude_origin.as_deref(),
+                    max_bytes,
+                )?;
+                serde_json::to_value(pull).map_err(|e| e.to_string())
+            })
+            .await;
+            match res {
+                Ok(Ok(payload)) => {
+                    let _ = write_http_cors(stream, 200, "OK", Some(payload), cors_origin).await;
+                }
+                Ok(Err(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": msg, "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": "Delta pull worker failed", "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+            }
+        }
+        ("POST", "/api/v1/memory/deltas/push") => {
+            let body = match read_http_body(
+                stream,
+                initial_body,
+                content_len,
+                is_chunked,
+                crate::remote::memory_sync::MAX_MEMORY_SYNC_BODY_BYTES,
+            )
+            .await
+            {
+                Ok(b) => b,
+                Err(HttpBodyError::TooLarge) => {
+                    let _ = write_http_cors(
+                        stream,
+                        413,
+                        "Payload Too Large",
+                        Some(json!({ "error": "Delta push batch exceeds 1 MiB limit", "code": "payload_too_large" })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Invalid(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        400,
+                        "Bad Request",
+                        Some(json!({ "error": msg, "code": "invalid_params" })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Io) => return,
+            };
+            let Ok(raw_val) = serde_json::from_slice::<Value>(&body) else {
+                let _ = write_http_cors(
+                    stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "Malformed JSON payload", "code": "invalid_params" })),
+                    cors_origin,
+                )
+                .await;
+                return;
+            };
+            let peer_id = raw_val
+                .get("peerId")
+                .or_else(|| raw_val.get("peer_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| device.id.clone());
+            let batch_val = raw_val.get("batch").cloned().unwrap_or(raw_val);
+            let Ok(batch) = serde_json::from_value::<kite_ctx::DeltaSyncBatch>(batch_val) else {
+                let _ = write_http_cors(
+                    stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({ "error": "Invalid DeltaSyncBatch payload", "code": "invalid_params" })),
+                    cors_origin,
+                )
+                .await;
+                return;
+            };
+            let res = tokio::task::spawn_blocking(move || -> Result<crate::remote::memory_sync::MemorySyncPushResult, String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                crate::remote::memory_sync::handle_push_deltas(&engine, &peer_id, batch)
+            })
+            .await;
+            match res {
+                Ok(Ok(push_res)) => {
+                    let mutated = push_res.applied_observations
+                        + push_res.updated_observations
+                        + push_res.applied_relations
+                        + push_res.applied_sessions
+                        + push_res.applied_prompts;
+                    if mutated > 0 || push_res.conflict_observations > 0 {
+                        events.publish(
+                            "memory_sync.updated",
+                            json!({
+                                "source": "http_deltas_push",
+                                "appliedObservations": push_res.applied_observations,
+                                "updatedObservations": push_res.updated_observations,
+                                "conflictObservations": push_res.conflict_observations,
+                                "currentSeq": push_res.current_seq,
+                                "serverNodeId": push_res.server_node_id,
+                            }),
+                        );
+                    }
+                    let payload = serde_json::to_value(push_res).unwrap_or_else(|_| json!({ "ok": true }));
+                    let _ = write_http_cors(stream, 200, "OK", Some(payload), cors_origin).await;
+                }
+                Ok(Err(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": msg, "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({ "error": "Delta push worker failed", "code": "internal_error" })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+            }
+        }
+        ("POST", "/mcp/memory") => {
+            let body = match read_http_body(
+                stream,
+                initial_body,
+                content_len,
+                is_chunked,
+                crate::remote::memory_sync::MAX_MEMORY_SYNC_BODY_BYTES,
+            )
+            .await
+            {
+                Ok(b) => b,
+                Err(HttpBodyError::TooLarge) => {
+                    let _ = write_http_cors(
+                        stream,
+                        413,
+                        "Payload Too Large",
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": { "code": -32600, "message": "MCP request exceeds 1 MiB limit" }
+                        })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Invalid(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        400,
+                        "Bad Request",
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": { "code": -32700, "message": msg }
+                        })),
+                        cors_origin,
+                    )
+                    .await;
+                    return;
+                }
+                Err(HttpBodyError::Io) => return,
+            };
+            let Ok(rpc_body) = serde_json::from_slice::<Value>(&body) else {
+                let _ = write_http_cors(
+                    stream,
+                    400,
+                    "Bad Request",
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": { "code": -32700, "message": "Parse error: invalid JSON" }
+                    })),
+                    cors_origin,
+                )
+                .await;
+                return;
+            };
+            let allow_writes = device_has_scope(&device, "steer");
+            let tool_name_opt = rpc_body
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str);
+            let is_write_call = rpc_body.get("method").and_then(Value::as_str) == Some("tools/call")
+                && match tool_name_opt {
+                    Some(
+                        "mem_save"
+                        | "mem_update"
+                        | "mem_judge"
+                        | "mem_compare"
+                        | "mem_pin"
+                        | "mem_unpin"
+                        | "mem_session_summary",
+                    ) => true,
+                    Some("mem_review") => rpc_body
+                        .get("params")
+                        .and_then(|p| p.get("arguments"))
+                        .and_then(|a| a.get("action"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|act| !act.trim().eq_ignore_ascii_case("list")),
+                    _ => false,
+                };
+            let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                Ok(crate::remote::memory_sync::handle_remote_memory_http_mcp(
+                    &engine,
+                    allow_writes,
+                    &rpc_body,
+                ))
+            })
+            .await;
+            match res {
+                Ok(Ok(reply)) => {
+                    if allow_writes
+                        && is_write_call
+                        && reply.get("error").is_none()
+                        && reply
+                            .get("result")
+                            .and_then(|r| r.get("isError"))
+                            .and_then(Value::as_bool)
+                            != Some(true)
+                    {
+                        events.publish("memory_sync.updated", json!({ "source": "http_mcp" }));
+                    }
+                    let _ = write_http_cors(stream, 200, "OK", Some(reply), cors_origin).await;
+                }
+                Ok(Err(msg)) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": { "code": -32603, "message": msg }
+                        })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_http_cors(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": { "code": -32603, "message": "Remote MCP memory worker failed" }
+                        })),
+                        cors_origin,
+                    )
+                    .await;
+                }
+            }
+        }
+        _ => {
+            let _ = write_http_cors(
+                stream,
+                404,
+                "Not Found",
+                Some(json!({ "error": "Not found" })),
+                cors_origin,
+            )
+            .await;
+        }
+    }
 }
 
 async fn verify_http_bearer_only(

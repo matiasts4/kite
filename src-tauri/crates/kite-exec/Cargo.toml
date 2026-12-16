@@ -5,3 +5,17 @@ edition = "2021"
 description = "Hidden-console and Job-Object subprocess execution for Kite Code"
 
 [dependencies]
+encoding_rs = "0.8"
+parking_lot = "0.12"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

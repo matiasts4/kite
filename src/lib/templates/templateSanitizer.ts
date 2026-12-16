@@ -47,6 +47,7 @@ import {
   type TemplateSpacingOverrides,
   type TemplateThemeDefaults,
   type ValidateTemplateOptions,
+  sanitizeSurfaceTree,
 } from './templateTypes';
 import {
   sanitizeBottomDrawer,
@@ -395,6 +396,7 @@ export function sanitizeTemplateManifest(
 
   const sanitizedBottomDrawer = sanitizeBottomDrawer(rawLayout.bottomDrawer, allowedPanels);
   const sanitizedShellComposition = sanitizeShellComposition(rawLayout.shellComposition);
+  const sanitizedSurfaceTree = sanitizeSurfaceTree(rawLayout.surfaceTree);
   const sanitizedOptions = sanitizeTemplateOptions(input.options, allowedPanels);
   const schemaVersion: TemplateSchemaVersion =
     typeof input.schemaVersion === 'number' &&
@@ -508,6 +510,7 @@ export function sanitizeTemplateManifest(
         : {}),
       ...(sanitizedShellComposition ? { shellComposition: sanitizedShellComposition } : {}),
       ...(sanitizedRegions ? { regions: sanitizedRegions } : {}),
+      ...(sanitizedSurfaceTree ? { surfaceTree: sanitizedSurfaceTree } : {}),
       defaultDockPanels:
         sanitizedPanels.length > 0
           ? sanitizedPanels

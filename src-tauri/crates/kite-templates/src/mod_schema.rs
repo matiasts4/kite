@@ -1,5 +1,9 @@
-//! Strict data-only `KiteModManifest` (schemaVersion: 1 | 2) parser and security validator.
+//! Strict data-only `KiteModManifest` (schemaVersion: 1 | 2 | 3) parser and security validator.
 
+pub use crate::mod_schema_v3::*;
+use crate::mod_schema_v3::{
+    validate_intent_object, validate_mod_overlay_spec, validate_mod_palette_commands,
+};
 use crate::schema::{
     contains_unsafe_injection, is_valid_strict_slug, validate_preview_image_ref,
     validate_preview_image_sha256, validate_preview_images_map, validate_safe_text,
@@ -11,7 +15,12 @@ use std::collections::{BTreeMap, HashSet};
 
 pub const MOD_SCHEMA_VERSION: u32 = 1;
 pub const MOD_SCHEMA_VERSION_V2: u32 = 2;
-pub const SUPPORTED_MOD_SCHEMA_VERSIONS: &[u32] = &[MOD_SCHEMA_VERSION, MOD_SCHEMA_VERSION_V2];
+pub const MOD_SCHEMA_VERSION_V3: u32 = 3;
+pub const SUPPORTED_MOD_SCHEMA_VERSIONS: &[u32] = &[
+    MOD_SCHEMA_VERSION,
+    MOD_SCHEMA_VERSION_V2,
+    MOD_SCHEMA_VERSION_V3,
+];
 pub const CURRENT_KITE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const MAX_MOD_MANIFEST_BYTES: usize = 64 * 1024;
@@ -77,7 +86,7 @@ pub const ALLOWED_MOD_ACTIONS: &[&str] = &[
     "settings.open:customizations",
 ];
 
-const ALLOWED_PANEL_TARGETS: &[&str] = &[
+pub(crate) const ALLOWED_PANEL_TARGETS: &[&str] = &[
     "agents",
     "diffs",
     "files",
@@ -91,9 +100,9 @@ const ALLOWED_PANEL_TARGETS: &[&str] = &[
     "terminal",
 ];
 
-const ALLOWED_STAGE_TARGETS: &[&str] = &["command-center", "plans-board", "default"];
+pub(crate) const ALLOWED_STAGE_TARGETS: &[&str] = &["command-center", "plans-board", "default"];
 
-const ALLOWED_HOST_COMMANDS: &[&str] = &[
+pub(crate) const ALLOWED_HOST_COMMANDS: &[&str] = &[
     "verify.gate",
     "git.refresh",
     "quotas.refresh",
@@ -103,7 +112,7 @@ const ALLOWED_HOST_COMMANDS: &[&str] = &[
     "diffs.refresh",
 ];
 
-const FORBIDDEN_OBJECT_KEYS: &[&str] = &["__proto__", "constructor", "prototype"];
+pub(crate) const FORBIDDEN_OBJECT_KEYS: &[&str] = &["__proto__", "constructor", "prototype"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -328,6 +337,12 @@ pub enum ModIntentKind {
     UrlOpenBrowser,
     #[serde(rename = "command.run")]
     CommandRun,
+    #[serde(rename = "overlay.open")]
+    OverlayOpen,
+    #[serde(rename = "overlay.close")]
+    OverlayClose,
+    #[serde(rename = "shared.set")]
+    SharedSet,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -375,6 +390,34 @@ pub struct ModIntentSpec {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_kind: Option<ModOverlayKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_px: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_px: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<ModOverlayAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_sidecar_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_resource_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_on_backdrop: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -543,6 +586,10 @@ pub struct KiteModManifest {
     pub preview_images: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_image_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<ModOverlaySpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette_commands: Vec<ModPaletteCommandSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -679,7 +726,7 @@ fn is_valid_semver_ident_list(raw: &str) -> bool {
     })
 }
 
-fn is_valid_ident_segment(seg: &str) -> bool {
+pub(crate) fn is_valid_ident_segment(seg: &str) -> bool {
     if seg.is_empty() || seg.len() > 32 || FORBIDDEN_OBJECT_KEYS.contains(&seg) {
         return false;
     }
@@ -736,7 +783,7 @@ fn strip_safe_item_placeholders(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn validate_safe_template_text(label: &str, raw: &str, max_len: usize) -> Result<(), String> {
+pub(crate) fn validate_safe_template_text(label: &str, raw: &str, max_len: usize) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > max_len {
         return Err(format!(
@@ -747,7 +794,7 @@ fn validate_safe_template_text(label: &str, raw: &str, max_len: usize) -> Result
     validate_safe_text(label, &stripped, max_len + 64, false)
 }
 
-fn validate_safe_browser_url(label: &str, raw: &str) -> Result<(), String> {
+pub(crate) fn validate_safe_browser_url(label: &str, raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 512 || trimmed.chars().any(char::is_whitespace) {
         return Err(format!("Mod field '{label}' must be a valid non-empty URL."));
@@ -783,7 +830,7 @@ fn validate_safe_browser_url(label: &str, raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_safe_relative_file_param(label: &str, raw: &str) -> Result<(), String> {
+pub(crate) fn validate_safe_relative_file_param(label: &str, raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 260 {
         return Err(format!("Mod field '{label}' must be a safe file path."));
@@ -801,167 +848,13 @@ fn validate_safe_relative_file_param(label: &str, raw: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn validate_safe_id_param(label: &str, raw: &str) -> Result<(), String> {
+pub(crate) fn validate_safe_id_param(label: &str, raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_whitespace) {
         return Err(format!("Mod field '{label}' must be a compact identifier."));
     }
     let stripped = strip_safe_item_placeholders(trimmed)?;
     validate_safe_text(label, &stripped, 192, false)
-}
-
-fn validate_intent_param_map(
-    label: &str,
-    map: &std::collections::BTreeMap<String, ModPrimitiveValue>,
-) -> Result<(), String> {
-    if map.len() > 12 {
-        return Err(format!("{label} exceeds maximum parameter count (12)."));
-    }
-    for (k, v) in map {
-        if !is_valid_ident_segment(k) {
-            return Err(format!("{label} contains invalid parameter key '{k}'."));
-        }
-        match v {
-            ModPrimitiveValue::Float(f) if !f.is_finite() => {
-                return Err(format!("{label}.{k} must be a finite number."));
-            }
-            ModPrimitiveValue::String(s) => {
-                validate_safe_template_text(&format!("{label}.{k}"), s, 280)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn validate_intent_object(label: &str, intent: &ModIntentSpec) -> Result<(), String> {
-    if let Some(lbl) = intent.label.as_deref() {
-        validate_safe_text(&format!("{label}.label"), lbl, 48, false)?;
-    }
-    if let Some(params) = &intent.params {
-        validate_intent_param_map(&format!("{label}.params"), params)?;
-        // Template-form intent (`{ type, params?, label? }`) validated via params map.
-        return Ok(());
-    }
-    if let Some(args) = &intent.args {
-        validate_intent_param_map(&format!("{label}.args"), args)?;
-    }
-    match intent.kind {
-        ModIntentKind::PanelOpen => {
-            let target = intent
-                .panel_id
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (panel.open) requires 'panelId' or 'target'."))?;
-            if !ALLOWED_PANEL_TARGETS.contains(&target) {
-                return Err(format!("{label} references disallowed panel target '{target}'."));
-            }
-        }
-        ModIntentKind::StageOpen => {
-            let target = intent
-                .stage_id
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (stage.open) requires 'stageId' or 'target'."))?;
-            if !ALLOWED_STAGE_TARGETS.contains(&target) {
-                return Err(format!("{label} references disallowed stage target '{target}'."));
-            }
-        }
-        ModIntentKind::SettingsOpen => {
-            let tab = intent
-                .tab
-                .as_deref()
-                .or(intent.target.as_deref())
-                .unwrap_or("customizations");
-            if !is_valid_strict_slug(tab) {
-                return Err(format!("{label} references invalid settings tab '{tab}'."));
-            }
-        }
-        ModIntentKind::PromptInsert => {
-            let text = intent
-                .text
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (prompt.insert) requires 'text'."))?;
-            validate_safe_template_text(&format!("{label}.text"), text, 280)?;
-        }
-        ModIntentKind::FileOpen => {
-            let path = intent
-                .path
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (file.open) requires 'path'."))?;
-            validate_safe_relative_file_param(&format!("{label}.path"), path)?;
-        }
-        ModIntentKind::ThreadFocus => {
-            let id = intent
-                .thread_id
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (thread.focus) requires 'threadId'."))?;
-            validate_safe_id_param(&format!("{label}.threadId"), id)?;
-        }
-        ModIntentKind::AgentFocus => {
-            let id = intent
-                .agent_id
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (agent.focus) requires 'agentId'."))?;
-            validate_safe_id_param(&format!("{label}.agentId"), id)?;
-        }
-        ModIntentKind::ApprovalResolve => {
-            if let Some(tid) = intent.thread_id.as_deref() {
-                validate_safe_id_param(&format!("{label}.threadId"), tid)?;
-            }
-            if let Some(aid) = intent.approval_id.as_deref() {
-                validate_safe_id_param(&format!("{label}.approvalId"), aid)?;
-            }
-            if let Some(rid) = intent.request_id.as_deref() {
-                validate_safe_id_param(&format!("{label}.requestId"), rid)?;
-            }
-            if let Some(decision) = intent.decision.as_deref() {
-                if decision != "allowOnce" && decision != "approve" && decision != "deny" {
-                    return Err(format!(
-                        "{label}.decision must be 'approve', 'allowOnce', or 'deny', got '{decision}'."
-                    ));
-                }
-            }
-        }
-        ModIntentKind::ModOpenDock => {
-            let mod_id = intent
-                .mod_id
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (mod.openDock) requires 'modId'."))?;
-            if mod_id == DEFAULT_TEMPLATE_ID || !is_valid_strict_slug(mod_id) {
-                validate_safe_id_param(&format!("{label}.modId"), mod_id)?;
-                if !mod_id.starts_with("{{item.") {
-                    return Err(format!("{label}.modId '{mod_id}' must be a valid mod slug."));
-                }
-            }
-        }
-        ModIntentKind::UrlOpenBrowser => {
-            let url = intent
-                .url
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (url.openBrowser) requires 'url'."))?;
-            validate_safe_browser_url(&format!("{label}.url"), url)?;
-        }
-        ModIntentKind::CommandRun => {
-            let cmd = intent
-                .command_id
-                .as_deref()
-                .or(intent.target.as_deref())
-                .ok_or_else(|| format!("{label} (command.run) requires 'commandId' or 'command'."))?;
-            if !ALLOWED_HOST_COMMANDS.contains(&cmd) {
-                return Err(format!(
-                    "{label}.commandId '{cmd}' is not in the safe host command allowlist."
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn validate_action_string(label: &str, raw: &str, allow_v2_intents: bool) -> Result<(), String> {
@@ -1184,7 +1077,7 @@ fn validate_config_schema(fields: &[ModConfigField]) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_sandbox_identifier(label: &str, raw: &str) -> Result<(), String> {
+pub(crate) fn validate_sandbox_identifier(label: &str, raw: &str) -> Result<(), String> {
     validate_safe_text(label, raw, 64, false)?;
     if raw != raw.trim()
         || raw.chars().any(char::is_whitespace)
@@ -1342,7 +1235,7 @@ pub fn validate_mod_regions_and_sources(
 pub fn validate_mod_manifest(manifest: &KiteModManifest) -> Result<(), String> {
     if !SUPPORTED_MOD_SCHEMA_VERSIONS.contains(&manifest.schema_version) {
         return Err(format!(
-            "Unsupported mod schemaVersion {} (expected 1 or 2).",
+            "Unsupported mod schemaVersion {} (expected 1, 2, or 3).",
             manifest.schema_version
         ));
     }
@@ -1495,6 +1388,12 @@ pub fn validate_mod_manifest(manifest: &KiteModManifest) -> Result<(), String> {
     }
     if let Some(sha) = manifest.preview_image_sha256.as_deref() {
         validate_preview_image_sha256("previewImageSha256", sha)?;
+    }
+    if let Some(overlay) = &manifest.overlay {
+        validate_mod_overlay_spec(overlay)?;
+    }
+    if !manifest.palette_commands.is_empty() {
+        validate_mod_palette_commands(&manifest.palette_commands)?;
     }
 
     Ok(())

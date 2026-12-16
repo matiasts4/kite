@@ -1,4 +1,8 @@
 import {
+  sanitizeSurfaceTree,
+  validateSurfaceTree,
+} from './surfaceTreeTypes';
+import {
   BOTTOM_DRAWER_HEIGHT_BOUNDS,
   BOTTOM_DRAWER_VISIBILITIES,
   LAYOUT_BOTTOM_BANDS,
@@ -42,6 +46,7 @@ const LAYOUT_PATCH_KEYS = new Set([
   'dockVisibility',
   'statusBar',
   'shellComposition',
+  'surfaceTree',
 ]);
 const OPTION_KEYS = new Set([
   'id',
@@ -312,6 +317,14 @@ export function validateLayoutPatch(
     const comp = validateShellComposition(raw.shellComposition, `${path}.shellComposition`, errors);
     if (comp) patch.shellComposition = comp;
   }
+  if (raw.surfaceTree !== undefined) {
+    const treeRes = validateSurfaceTree(raw.surfaceTree, `${path}.surfaceTree`);
+    if (!treeRes.ok) {
+      errors.push(...treeRes.errors);
+    } else {
+      patch.surfaceTree = treeRes.tree;
+    }
+  }
 
   return patch;
 }
@@ -539,6 +552,8 @@ export function sanitizeLayoutPatch(
   if (isEnumValue(raw.statusBar, STATUS_BAR_MODES)) patch.statusBar = raw.statusBar;
   const comp = sanitizeShellComposition(raw.shellComposition);
   if (comp) patch.shellComposition = comp;
+  const tree = sanitizeSurfaceTree(raw.surfaceTree);
+  if (tree) patch.surfaceTree = tree;
   return patch;
 }
 

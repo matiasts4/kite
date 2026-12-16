@@ -246,8 +246,8 @@ fn schema_accepts_valid_manifest_and_rejects_unknown_fields_and_injections() {
     assert!(parse_and_validate_manifest(&default_bytes, false).is_err());
     assert!(parse_and_validate_manifest(&default_bytes, true).is_ok());
 
-    // Wrong schemaVersion rejected (only 1 and 2 are supported).
-    for bad_schema_ver in [0, 3, 99] {
+    // Wrong schemaVersion rejected (only 1, 2, and 3 are supported).
+    for bad_schema_ver in [0, 4, 99] {
         let mut wrong_ver = sample_manifest_value("nord-slate", "1.0.0", false);
         wrong_ver["schemaVersion"] = json!(bad_schema_ver);
         assert!(
@@ -3024,5 +3024,259 @@ fn template_schema_validates_shell_composition_and_rejects_invalid_values() {
     assert!(
         parse_and_validate_manifest(&serde_json::to_vec(&unknown_key).unwrap(), false).is_err(),
         "expected unknown key in shellComposition to fail"
+    );
+}
+
+#[test]
+fn template_schema_v3_validates_surface_tree_and_enforces_invariants() {
+    let mut manifest = sample_manifest_value("workbench-v3", "3.0.0", false);
+    manifest["schemaVersion"] = json!(3);
+    manifest["layout"]["surfaceTree"] = json!({
+        "kind": "row",
+        "id": "root-row",
+        "gapPx": 8.0,
+        "chrome": "canvas",
+        "children": [
+            {
+                "kind": "surface",
+                "id": "files-pane",
+                "surface": "files",
+                "title": "Explorer",
+                "size": { "px": 320.0 },
+                "minPx": 220.0,
+                "maxPx": 640.0,
+                "resizable": true,
+                "props": { "showHidden": false, "tabLimit": 8 },
+                "paneHeader": { "visible": true, "revealOnHover": true }
+            },
+            {
+                "kind": "column",
+                "id": "main-col",
+                "size": { "weight": 2.0 },
+                "children": [
+                    {
+                        "kind": "surface",
+                        "id": "primary-stage",
+                        "surface": "workspace",
+                        "size": { "weight": 1.0 }
+                    },
+                    {
+                        "kind": "stack",
+                        "id": "aux-stack",
+                        "activeId": "diffs-tab",
+                        "stateKey": "workbench.aux.tab",
+                        "size": { "px": 240.0 },
+                        "children": [
+                            {
+                                "kind": "surface",
+                                "id": "diffs-tab",
+                                "surface": "diffs"
+                            },
+                            {
+                                "kind": "surface",
+                                "id": "mod-tab",
+                                "surface": "mod:git-radar"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+
+    let parsed = parse_and_validate_manifest(&serde_json::to_vec(&manifest).unwrap(), false)
+        .expect("valid v3 surfaceTree manifest should pass");
+    assert_eq!(parsed.schema_version, 3);
+    assert!(parsed.layout.surface_tree.is_some());
+
+    // Reject schemaVersion 4.
+    let mut bad_ver = manifest.clone();
+    bad_ver["schemaVersion"] = json!(4);
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&bad_ver).unwrap(), false).is_err());
+
+    // Reject missing workspace surface.
+    let mut no_ws = manifest.clone();
+    no_ws["layout"]["surfaceTree"]["children"][1]["children"][0]["surface"] = json!("browser");
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&no_ws).unwrap(), false).is_err());
+
+    // Reject duplicate workspace surface.
+    let mut dup_ws = manifest.clone();
+    dup_ws["layout"]["surfaceTree"]["children"][0]["surface"] = json!("workspace");
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&dup_ws).unwrap(), false).is_err());
+
+    // Reject duplicate node id.
+    let mut dup_id = manifest.clone();
+    dup_id["layout"]["surfaceTree"]["children"][1]["children"][0]["id"] = json!("files-pane");
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&dup_id).unwrap(), false).is_err());
+
+    // Reject invalid surface target.
+    let mut bad_surface = manifest.clone();
+    bad_surface["layout"]["surfaceTree"]["children"][0]["surface"] = json!("unknown:foo");
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&bad_surface).unwrap(), false).is_err());
+
+    // Reject Stack activeId mismatch.
+    let mut bad_stack = manifest.clone();
+    bad_stack["layout"]["surfaceTree"]["children"][1]["children"][1]["activeId"] = json!("missing");
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&bad_stack).unwrap(), false).is_err());
+
+    // Reject depth > 5.
+    let deep_tree = json!({
+        "kind": "row", "id": "d1", "children": [{
+            "kind": "column", "id": "d2", "children": [{
+                "kind": "row", "id": "d3", "children": [{
+                    "kind": "column", "id": "d4", "children": [{
+                        "kind": "row", "id": "d5", "children": [{
+                            "kind": "surface", "id": "d6", "surface": "workspace"
+                        }]
+                    }]
+                }]
+            }]
+        }]
+    });
+    let mut too_deep = manifest.clone();
+    too_deep["layout"]["surfaceTree"] = deep_tree;
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&too_deep).unwrap(), false).is_err());
+
+    // Reject > 24 nodes.
+    let mut many_children = vec![json!({ "kind": "surface", "id": "ws", "surface": "workspace" })];
+    for i in 0..24 {
+        many_children.push(json!({ "kind": "surface", "id": format!("s-{i}"), "surface": "files" }));
+    }
+    let mut too_many = manifest.clone();
+    too_many["layout"]["surfaceTree"] = json!({
+        "kind": "row", "id": "root", "children": many_children
+    });
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&too_many).unwrap(), false).is_err());
+
+    // Reject prototype pollution key in props.
+    let mut proto_prop = manifest.clone();
+    proto_prop["layout"]["surfaceTree"]["children"][0]["props"] = json!({ "__proto__": "bad" });
+    assert!(parse_and_validate_manifest(&serde_json::to_vec(&proto_prop).unwrap(), false).is_err());
+}
+
+#[test]
+fn mod_schema_v3_validates_overlay_palette_commands_and_new_intents() {
+    let valid_v3_mod = json!({
+        "schemaVersion": 3,
+        "id": "git-radar-v3",
+        "name": "Git Radar",
+        "version": "1.0.0",
+        "description": "Live git telemetry and quick overlay.",
+        "author": "Kite",
+        "minKiteVersion": "0.1.0",
+        "category": "telemetry",
+        "runtimeKind": "declarative",
+        "iconName": "radar",
+        "allowedRegions": ["right-dock"],
+        "defaultRegion": "right-dock",
+        "widgets": [
+            {
+                "id": "open-radar",
+                "kind": "action-bar",
+                "label": "Open Overlay",
+                "action": {
+                    "type": "overlay.open",
+                    "modId": "git-radar-v3",
+                    "overlayKind": "dialog",
+                    "widthPx": 540,
+                    "heightPx": 380,
+                    "anchor": "center"
+                }
+            },
+            {
+                "id": "set-filter",
+                "kind": "action-bar",
+                "label": "Filter",
+                "action": {
+                    "type": "shared.set",
+                    "key": "git.radar.filter",
+                    "value": { "branch": "main", "dirtyOnly": true }
+                }
+            }
+        ],
+        "overlay": {
+            "kind": "dialog",
+            "widthPx": 640,
+            "heightPx": 420,
+            "anchor": "center",
+            "closeOnBackdrop": true
+        },
+        "paletteCommands": [
+            {
+                "id": "toggle-radar-overlay",
+                "title": "Toggle Git Radar Overlay",
+                "subtitle": "Inspect repository status",
+                "keywords": ["git", "radar", "overlay"],
+                "intent": {
+                    "type": "overlay.open",
+                    "modId": "git-radar-v3"
+                }
+            },
+            {
+                "id": "close-radar-overlay",
+                "title": "Close Git Radar Overlay",
+                "intent": {
+                    "type": "overlay.close",
+                    "overlayId": "git-radar-v3"
+                }
+            }
+        ]
+    });
+
+    let parsed = crate::mod_schema::parse_and_validate_mod_manifest(
+        &serde_json::to_vec(&valid_v3_mod).unwrap(),
+    )
+    .expect("valid v3 mod manifest should pass");
+    assert_eq!(parsed.schema_version, 3);
+    assert!(parsed.overlay.is_some());
+    assert_eq!(parsed.palette_commands.len(), 2);
+
+    // Reject out-of-bounds overlay widthPx.
+    let mut bad_width = valid_v3_mod.clone();
+    bad_width["overlay"]["widthPx"] = json!(100);
+    assert!(
+        crate::mod_schema::parse_and_validate_mod_manifest(
+            &serde_json::to_vec(&bad_width).unwrap()
+        )
+        .is_err()
+    );
+
+    // Reject > 8 paletteCommands.
+    let mut too_many_cmds = valid_v3_mod.clone();
+    let cmds: Vec<Value> = (0..9)
+        .map(|i| {
+            json!({
+                "id": format!("cmd-{i}"),
+                "title": format!("Cmd {i}"),
+                "intent": { "type": "overlay.close" }
+            })
+        })
+        .collect();
+    too_many_cmds["paletteCommands"] = Value::Array(cmds);
+    assert!(
+        crate::mod_schema::parse_and_validate_mod_manifest(
+            &serde_json::to_vec(&too_many_cmds).unwrap()
+        )
+        .is_err()
+    );
+
+    // Reject prototype key in shared.set value.
+    let mut proto_shared = valid_v3_mod.clone();
+    proto_shared["widgets"][1]["action"]["value"] = json!({ "__proto__": { "polluted": true } });
+    assert!(
+        crate::mod_schema::parse_and_validate_mod_manifest(
+            &serde_json::to_vec(&proto_shared).unwrap()
+        )
+        .is_err()
+    );
+
+    // Reject invalid shared.set key.
+    let mut bad_key = valid_v3_mod.clone();
+    bad_key["widgets"][1]["action"]["key"] = json!("BAD KEY!");
+    assert!(
+        crate::mod_schema::parse_and_validate_mod_manifest(
+            &serde_json::to_vec(&bad_key).unwrap()
+        )
+        .is_err()
     );
 }

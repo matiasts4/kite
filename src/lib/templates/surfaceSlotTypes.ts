@@ -1,3 +1,5 @@
+import type { LayoutSurfaceTreeNode } from './surfaceTreeTypes';
+
 export const SUBAGENT_VISUALIZER_VARIANTS = [
   'default',
   'tactical-cards',
@@ -154,6 +156,7 @@ export interface TemplateLayoutPatch {
   dockVisibility?: RegionVisibility;
   statusBar?: StatusBarMode;
   shellComposition?: TemplateShellComposition;
+  surfaceTree?: LayoutSurfaceTreeNode;
 }
 
 export interface KiteTemplateOptionChoice {
@@ -179,11 +182,14 @@ export interface LayoutResizeOverrides {
   topBandHeightPx?: number;
   bottomBandHeightPx?: number;
   companionRatioPct?: number;
+  surfaceNodeSizes?: Record<string, number>;
 }
 
 export type LayoutResizeOverridePatch = Partial<
-  Record<keyof LayoutResizeOverrides, number | null | undefined>
->;
+  Record<Exclude<keyof LayoutResizeOverrides, 'surfaceNodeSizes'>, number | null | undefined>
+> & {
+  surfaceNodeSizes?: Record<string, number | null> | null;
+};
 
 export type LayoutScopeKind = 'global' | 'mode' | 'workspace';
 export type LayoutScopeMode = 'code' | 'chat';
@@ -248,4 +254,5 @@ export interface EffectiveLayoutStructure extends EffectiveShellLayout {
   resizeOverrides: LayoutResizeOverrides;
   shellComposition?: TemplateShellComposition;
   regions?: TemplateLayoutRegionsTree;
+  surfaceTree?: LayoutSurfaceTreeNode;
 }

@@ -70,13 +70,19 @@ function areLayoutStructuresEqual(
     prev.recommendedMods.join(',') === next.recommendedMods.join(',') &&
     shallowEqualRecord(prev.activeOptions, next.activeOptions) &&
     shallowEqualRecord(
-      prev.resizeOverrides as Record<string, unknown>,
-      next.resizeOverrides as Record<string, unknown>
+      (prev.resizeOverrides.surfaceNodeSizes ?? {}) as Record<string, unknown>,
+      (next.resizeOverrides.surfaceNodeSizes ?? {}) as Record<string, unknown>
+    ) &&
+    shallowEqualRecord(
+      { ...prev.resizeOverrides, surfaceNodeSizes: undefined } as Record<string, unknown>,
+      { ...next.resizeOverrides, surfaceNodeSizes: undefined } as Record<string, unknown>
     ) &&
     shallowEqualRecord(
       (prev.shellComposition ?? {}) as Record<string, unknown>,
       (next.shellComposition ?? {}) as Record<string, unknown>
-    )
+    ) &&
+    (prev.surfaceTree === next.surfaceTree ||
+      JSON.stringify(prev.surfaceTree ?? null) === JSON.stringify(next.surfaceTree ?? null))
   );
 }
 
@@ -144,12 +150,7 @@ export function useLayoutResizeOverrides(layoutId: string): LayoutResizeOverride
     const sync = () => {
       const next = getLayoutResizeOverrides(layoutId);
       setOverrides((prev) =>
-        shallowEqualRecord(
-          prev as Record<string, unknown>,
-          next as Record<string, unknown>
-        )
-          ? prev
-          : next
+        JSON.stringify(prev) === JSON.stringify(next) ? prev : next
       );
     };
     sync();

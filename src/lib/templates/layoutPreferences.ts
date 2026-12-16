@@ -77,12 +77,23 @@ function sanitizeWorkspaceKey(raw: unknown): string | null {
 }
 
 function clampResizeNumber(
-  key: keyof LayoutResizeOverrides,
+  key: Exclude<keyof LayoutResizeOverrides, 'surfaceNodeSizes'>,
   raw: unknown
 ): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
   const bounds = LAYOUT_RESIZE_OVERRIDE_BOUNDS[key];
   return Math.min(bounds.max, Math.max(bounds.min, Math.round(raw)));
+}
+
+function sanitizeSurfaceNodeSizes(raw: unknown): Record<string, number> | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const clean: Record<string, number> = {};
+  for (const [nodeId, val] of Object.entries(raw)) {
+    if (!sanitizeSlug(nodeId) || nodeId.length > 49) continue;
+    if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+    clean[nodeId] = Math.min(2400, Math.max(24, Math.round(val)));
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
 function readJsonRecord(storageKey: string): Record<string, unknown> {
@@ -224,6 +235,7 @@ function sanitizeResizeEntry(entry: unknown): LayoutResizeOverrides {
   const topBandHeightPx = clampResizeNumber('topBandHeightPx', entry.topBandHeightPx);
   const bottomBandHeightPx = clampResizeNumber('bottomBandHeightPx', entry.bottomBandHeightPx);
   const companionRatioPct = clampResizeNumber('companionRatioPct', entry.companionRatioPct);
+  const surfaceNodeSizes = sanitizeSurfaceNodeSizes(entry.surfaceNodeSizes);
   return {
     ...(sidebarWidthPx !== undefined ? { sidebarWidthPx } : {}),
     ...(sideDockWidthPx !== undefined ? { sideDockWidthPx } : {}),
@@ -231,6 +243,7 @@ function sanitizeResizeEntry(entry: unknown): LayoutResizeOverrides {
     ...(topBandHeightPx !== undefined ? { topBandHeightPx } : {}),
     ...(bottomBandHeightPx !== undefined ? { bottomBandHeightPx } : {}),
     ...(companionRatioPct !== undefined ? { companionRatioPct } : {}),
+    ...(surfaceNodeSizes ? { surfaceNodeSizes } : {}),
   };
 }
 
@@ -263,7 +276,7 @@ export function setLayoutResizeOverride(
 
   const all = readAllLayoutResizeOverrides();
   const next: LayoutResizeOverrides = { ...(all[cleanId] ?? {}) };
-  const keys: Array<keyof LayoutResizeOverrides> = [
+  const keys: Array<Exclude<keyof LayoutResizeOverrides, 'surfaceNodeSizes'>> = [
     'sidebarWidthPx',
     'sideDockWidthPx',
     'bottomDrawerHeightPx',
@@ -285,6 +298,28 @@ export function setLayoutResizeOverride(
     }
   }
 
+  if ('surfaceNodeSizes' in patch) {
+    const nodePatch = patch.surfaceNodeSizes;
+    if (nodePatch === null || nodePatch === undefined) {
+      delete next.surfaceNodeSizes;
+    } else if (isPlainRecord(nodePatch)) {
+      const merged: Record<string, number> = { ...(next.surfaceNodeSizes ?? {}) };
+      for (const [nodeId, rawVal] of Object.entries(nodePatch)) {
+        if (!sanitizeSlug(nodeId) || nodeId.length > 49) continue;
+        if (rawVal === null || rawVal === undefined) {
+          delete merged[nodeId];
+        } else if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+          merged[nodeId] = Math.min(2400, Math.max(24, Math.round(rawVal)));
+        }
+      }
+      if (Object.keys(merged).length > 0) {
+        next.surfaceNodeSizes = merged;
+      } else {
+        delete next.surfaceNodeSizes;
+      }
+    }
+  }
+
   if (Object.keys(next).length > 0) {
     all[cleanId] = next;
   } else {
@@ -294,6 +329,16 @@ export function setLayoutResizeOverride(
   writeJsonRecord(LAYOUT_RESIZE_OVERRIDES_STORAGE_KEY, all);
   emitPreferencesChanged({ kind: 'resize', layoutId: cleanId, overrides: { ...next } });
   return { ...next };
+}
+
+export function setLayoutSurfaceNodeSize(
+  layoutId: string,
+  nodeId: string,
+  sizePx: number | null
+): LayoutResizeOverrides {
+  return setLayoutResizeOverride(layoutId, {
+    surfaceNodeSizes: { [nodeId]: sizePx },
+  });
 }
 
 export function resetLayoutResizeOverrides(

@@ -1,70 +1,28 @@
+import { isDarkThemeId, isLightThemeId } from '../themeCustomizations';
 import {
-  isDarkThemeId,
-  isLightThemeId,
-} from '../themeCustomizations';
-import {
-  CHAT_COMPOSER_VARIANTS,
-  GALLERY_PREVIEW_VARIANTS,
-  KNOWN_DOCK_PANEL_IDS,
-  LAYOUT_PROPORTIONS_BOUNDS,
-  LAYOUT_REGION_DIRECTIONS,
-  LAYOUT_REGION_ROLES,
-  LAYOUT_REGION_WEIGHT_BOUNDS,
-  MAX_LAYOUT_REGIONS,
-  MAX_RECOMMENDED_MODS,
-  MAX_TEMPLATE_MANIFEST_BYTES,
-  MAX_TEMPLATE_TAGS,
-  normalizeDockPanelId,
-  QUOTAS_VISUALIZER_VARIANTS,
-  READING_MEASURES,
-  REGION_VISIBILITIES,
-  SIDEBAR_MODES,
-  SIDEBAR_VARIANTS,
-  SPACING_OVERRIDES_BOUNDS,
-  STAGE_ARRANGEMENTS,
-  STAGE_PRESETS,
-  STATUS_BAR_MODES,
-  SUBAGENT_VISUALIZER_VARIANTS,
-  SUPPORTED_TEMPLATE_SCHEMA_VERSIONS,
-  TEMPLATE_BORDER_STYLES,
-  TEMPLATE_DENSITIES,
-  TEMPLATE_DOCK_POSITIONS,
-  TEMPLATE_ICON_PROFILES,
-  TEMPLATE_PREVIEW_WIREFRAMES,
-  TEMPLATE_RADIUS_BOUNDS,
-  TEMPLATE_SHAPE_PROFILES,
-  TEMPLATE_SIDEBAR_POSITIONS,
-  TEMPLATE_SURFACE_STYLES,
-  TEMPLATE_TAB_STYLES,
-  TRUSTED_GALLERY_PREVIEW_HOSTS,
-  type GalleryPreviewImagesMap,
-  type GalleryPreviewVariant,
-  type ReadingMeasure,
-  type RegionVisibility,
-  type SidebarMode,
-  type SidebarVariant,
-  type StageArrangement,
-  type StagePreset,
-  type StatusBarMode,
-  type TemplateAssetsConfig,
-  type TemplateDensity,
-  type TemplateIconProfile,
-  type TemplateLayoutConfig,
-  type TemplateLayoutProportions,
-  type TemplateLayoutRegionItem,
-  type TemplateLayoutRegionsTree,
-  type TemplatePreviewDescriptor,
-  type TemplateRadiusOverrides,
-  type TemplateRadiusTier,
-  type TemplateSchemaVersion,
-  type TemplateShapesConfig,
-  type TemplateSlotsConfig,
-  type TemplateSpacingOverrides,
-  type TemplateSurfaceStyle,
-  type TemplateTabStyle,
-  type TemplateThemeDefaults,
+  CHAT_COMPOSER_VARIANTS, GALLERY_PREVIEW_VARIANTS, KNOWN_DOCK_PANEL_IDS,
+  LAYOUT_PROPORTIONS_BOUNDS, LAYOUT_REGION_DIRECTIONS, LAYOUT_REGION_ROLES,
+  LAYOUT_REGION_WEIGHT_BOUNDS, MAX_LAYOUT_REGIONS, MAX_RECOMMENDED_MODS,
+  MAX_TEMPLATE_MANIFEST_BYTES, MAX_TEMPLATE_TAGS, normalizeDockPanelId,
+  QUOTAS_VISUALIZER_VARIANTS, READING_MEASURES, REGION_VISIBILITIES,
+  SIDEBAR_MODES, SIDEBAR_VARIANTS, SPACING_OVERRIDES_BOUNDS,
+  STAGE_ARRANGEMENTS, STAGE_PRESETS, STATUS_BAR_MODES, SUBAGENT_VISUALIZER_VARIANTS,
+  SUPPORTED_TEMPLATE_SCHEMA_VERSIONS, TEMPLATE_BORDER_STYLES, TEMPLATE_DENSITIES,
+  TEMPLATE_DOCK_POSITIONS, TEMPLATE_ICON_PROFILES, TEMPLATE_PREVIEW_WIREFRAMES,
+  TEMPLATE_RADIUS_BOUNDS, TEMPLATE_SHAPE_PROFILES, TEMPLATE_SIDEBAR_POSITIONS,
+  TEMPLATE_SURFACE_STYLES, TEMPLATE_TAB_STYLES, TRUSTED_GALLERY_PREVIEW_HOSTS,
+  type GalleryPreviewImagesMap, type GalleryPreviewVariant, type ReadingMeasure,
+  type RegionVisibility, type SidebarMode, type SidebarVariant, type StageArrangement,
+  type StagePreset, type StatusBarMode, type TemplateAssetsConfig, type TemplateDensity,
+  type TemplateIconProfile, type TemplateLayoutConfig, type TemplateLayoutProportions,
+  type TemplateLayoutRegionItem, type TemplateLayoutRegionsTree, type TemplatePreviewDescriptor,
+  type TemplateRadiusOverrides, type TemplateRadiusTier, type TemplateSchemaVersion,
+  type TemplateShapesConfig, type TemplateSlotsConfig, type TemplateSpacingOverrides,
+  type TemplateSurfaceStyle, type TemplateTabStyle, type TemplateThemeDefaults,
   type TemplateValidationResult,
   type ValidateTemplateOptions,
+  validateSurfaceTree,
+  type LayoutSurfaceTreeNode,
 } from './templateTypes';
 import {
   validateBottomDrawer,
@@ -133,6 +91,7 @@ const LAYOUT_KEYS = new Set([
   'recommendedMods',
   'shellComposition',
   'regions',
+  'surfaceTree',
   'defaultDockPanels',
 ]);
 const PROPORTIONS_KEYS = new Set<keyof TemplateLayoutProportions>([
@@ -709,6 +668,16 @@ function validateLayout(
     });
   }
 
+  let surfaceTree: LayoutSurfaceTreeNode | undefined;
+  if (raw.surfaceTree !== undefined) {
+    const surfaceRes = validateSurfaceTree(raw.surfaceTree, 'layout.surfaceTree');
+    if (!surfaceRes.ok) {
+      errors.push(...surfaceRes.errors);
+    } else {
+      surfaceTree = surfaceRes.tree;
+    }
+  }
+
   return {
     sidebarPosition: isEnumValue(raw.sidebarPosition, TEMPLATE_SIDEBAR_POSITIONS)
       ? raw.sidebarPosition
@@ -732,6 +701,7 @@ function validateLayout(
       ? { shellComposition }
       : {}),
     ...(regions !== undefined ? { regions } : {}),
+    ...(surfaceTree !== undefined ? { surfaceTree } : {}),
     defaultDockPanels: panels,
   };
 }

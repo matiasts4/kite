@@ -1,13 +1,16 @@
-//! Strict data-only `KiteTemplateManifest` (schemaVersion: 1 | 2) parser and security validator.
+//! Strict data-only `KiteTemplateManifest` (schemaVersion: 1 | 2 | 3) parser and security validator.
 
+pub use crate::surface_tree::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 pub const TEMPLATE_SCHEMA_VERSION: u32 = 1;
 pub const TEMPLATE_SCHEMA_VERSION_V2: u32 = 2;
+pub const TEMPLATE_SCHEMA_VERSION_V3: u32 = 3;
 pub const SUPPORTED_TEMPLATE_SCHEMA_VERSIONS: &[u32] = &[
     TEMPLATE_SCHEMA_VERSION,
     TEMPLATE_SCHEMA_VERSION_V2,
+    TEMPLATE_SCHEMA_VERSION_V3,
 ];
 pub const MAX_MANIFEST_BYTES: usize = 128 * 1024;
 pub const DEFAULT_TEMPLATE_ID: &str = "default";
@@ -489,6 +492,8 @@ pub struct TemplateLayoutPatch {
     pub status_bar: Option<StatusBarVisibility>,
     #[serde(default)]
     pub shell_composition: Option<TemplateShellCompositionSpec>,
+    #[serde(default)]
+    pub surface_tree: Option<LayoutSurfaceTreeNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -549,6 +554,8 @@ pub struct TemplateLayoutSpec {
     pub regions: Option<TemplateRegionsSpec>,
     #[serde(default)]
     pub shell_composition: Option<TemplateShellCompositionSpec>,
+    #[serde(default)]
+    pub surface_tree: Option<LayoutSurfaceTreeNode>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -898,22 +905,6 @@ pub fn validate_preview_images_map(
     Ok(())
 }
 
-pub(crate) fn validate_bounded_f32(
-    label: &str,
-    val: Option<f32>,
-    min: f32,
-    max: f32,
-) -> Result<(), String> {
-    if let Some(v) = val {
-        if !v.is_finite() || v < min || v > max {
-            return Err(format!(
-                "Template numeric field '{label}' ({v}) is out of bounds [{min}, {max}]."
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn validate_recommended_mods_list(label: &str, mods: &[String]) -> Result<(), String> {
     if mods.len() > MAX_RECOMMENDED_MODS {
         return Err(format!(
@@ -1011,6 +1002,9 @@ fn validate_layout_patch(label: &str, patch: &TemplateLayoutPatch) -> Result<(),
     }
     if let Some(comp) = &patch.shell_composition {
         validate_shell_composition(&format!("{label}.shellComposition"), comp)?;
+    }
+    if let Some(tree) = &patch.surface_tree {
+        validate_surface_tree(&format!("{label}.surfaceTree"), tree)?;
     }
     Ok(())
 }
@@ -1117,7 +1111,7 @@ pub fn validate_manifest(
 ) -> Result<(), String> {
     if !SUPPORTED_TEMPLATE_SCHEMA_VERSIONS.contains(&manifest.schema_version) {
         return Err(format!(
-            "Unsupported template schemaVersion {} (expected 1 or 2).",
+            "Unsupported template schemaVersion {} (expected 1, 2, or 3).",
             manifest.schema_version
         ));
     }
@@ -1279,6 +1273,9 @@ pub fn validate_manifest(
     }
     if let Some(comp) = &manifest.layout.shell_composition {
         validate_shell_composition("layout.shellComposition", comp)?;
+    }
+    if let Some(surface_tree) = &manifest.layout.surface_tree {
+        validate_surface_tree("layout.surfaceTree", surface_tree)?;
     }
     if let Some(options) = manifest.options.as_deref() {
         validate_options(options)?;

@@ -554,8 +554,13 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       FALLBACK_AGENT_TEMPLATES.flatMap((tpl) => tpl.bundledSkills).map((skill) => [skill.id, skill])
     );
     expect(uniqueSkills.size).toBe(17);
+    const v3SkillIds = new Set([
+      'product-roadmap-steward',
+      'clean-diff-audit',
+      'project-guardian-audit',
+    ]);
     for (const skill of uniqueSkills.values()) {
-      expect(skill.version).toBe(skill.id === 'product-roadmap-steward' ? 3 : 2);
+      expect(skill.version).toBe(v3SkillIds.has(skill.id) ? 3 : 2);
       expect(skill.defaultEnabled).toBe(true);
       expect(skill.description.length).toBeLessThanOrEqual(80);
     }

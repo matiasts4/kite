@@ -985,7 +985,7 @@ pub(super) fn build_worker_initial_prompt(
     let read_only_block = if read_only {
         "Read-Only Boundary: Do NOT edit, create, or delete workspace files.\n\n"
     } else {
-        ""
+        "- Engineering hygiene: keep production files <= 1,000 lines; extract cohesive submodules/hooks or sibling *_tests.rs instead of growing monoliths, and never delete functionality arbitrarily.\n\n"
     };
     let fork_block = fork_digest
         .map(str::trim)

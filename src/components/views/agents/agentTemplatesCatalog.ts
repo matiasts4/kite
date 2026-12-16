@@ -34,7 +34,7 @@ const SKILL_MAP: Record<string, BundledSkillSummary> = {
     description: 'Audit diffs for correctness bugs, missing validation, and scope creep.',
     contextMode: 'inline',
     defaultEnabled: true,
-    version: 2,
+    version: 3,
   },
   'red-green-tdd': {
     id: 'red-green-tdd',
@@ -130,7 +130,7 @@ const SKILL_MAP: Record<string, BundledSkillSummary> = {
     description: 'Detect drift across docs, tests, hygiene, and active repo specs.',
     contextMode: 'inline',
     defaultEnabled: true,
-    version: 2,
+    version: 3,
   },
   'proactive-workspace-pulse': {
     id: 'proactive-workspace-pulse',

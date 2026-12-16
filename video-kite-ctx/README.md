@@ -1,33 +1,25 @@
-# kite-ctx HyperFrames Launch Film
+# kite-ctx Launch Film (HyperFrames v2)
 
-Deterministic HTML/CSS/GSAP motion-graphics launch video for standalone `kite-ctx`, rendered with **HyperFrames** (`1920x1080 @ 30fps`, H.264 CRF 16 + AAC stereo audio).
+Deterministic 1920x1080 @ 30fps (`48.0s`) HTML/CSS/GSAP launch video built with [HyperFrames](https://github.com/heygen-com/hyperframes) using modular nested sub-compositions (`compositions/act1-*.html` through `act5-*.html`), simulated live terminal and coding-agent thread flows, a soft 2-pass `loudnorm`-mastered ambient musical bed (`-24.5 LUFS` source, gentle `~-27.8 LUFS` final mix), restrained mechanical Foley, and real release benchmark telemetry hydrated directly from [`scripts/benchmarks/kite-ctx-compare/results/latest.json`](../scripts/benchmarks/kite-ctx-compare/results/latest.json).
 
-Every metric displayed on screen is hydrated directly from the real verified release benchmark JSON (`scripts/benchmarks/kite-ctx-compare/results/latest.json`) — zero fabricated numbers.
+## Modular Act Structure (`48.0s`)
 
-## Workflow
+| Act | Time | Composition | Live Demonstration |
+| :--- | :--- | :--- | :--- |
+| 1 | `0.0s – 10.5s` | `compositions/act1-pain.html` | Live unoptimized Claude Code thread + scrolling raw stdout terminal, context saturation surge, KV-cache drop, and compaction alert |
+| 2 | `10.5s – 18.0s` | `compositions/act2-switch.html` | Standalone terminal typing `kite-ctx setup --mode optimal` and streaming Tier 1 Plugins, Tier 2 Hooks, and Tier 3 Core MCP wiring |
+| 3 | `18.0s – 32.5s` | `compositions/act3-split-race.html` | Split-screen live race (**Vanilla** vs **+ kite-ctx**) with top VS scoreboard, live `<<ccr:HASH>>` lossless FTS5 drawer expansion, read dedup (`33 tok`), 1/N batch search, and `SmartCrusher` |
+| 4 | `32.5s – 41.5s` | `compositions/act4-proof.html` | Release benchmark telemetry inspector hydrated from 5-trial A/B runs (`-99.8%` to `-68.3%`), 4-workload replay (`-89.5%`, `$87.54 -> $9.17`), and honest `v0.2` wire-proxy roadmap |
+| 5 | `41.5s – 48.0s` | `compositions/act5-outro.html` | Live standalone install terminal (`install.sh` + `kite-ctx setup` + `bench-replay`), multi-channel install cards, Kite lockup, and clean fade to studio ground |
+
+## Reproducible Pipeline
 
 ```bash
-# 1. Refresh real release benchmarks (5 alternating A/B trials)
-node scripts/benchmarks/kite-ctx-compare/run.mjs --trials 5
-
-# 2. Sync offline fonts, logos, audio cues, and latest benchmark JSON
-npm --prefix video-kite-ctx run sync-data
-
-# 3. Preview interactively in HyperFrames Studio
-npm --prefix video-kite-ctx run preview
-
-# 4. Capture 6 keyframe stills + contact sheet for visual review
-npm --prefix video-kite-ctx run stills
-
-# 5. Render deterministic 1080p MP4 + extract post-render spot frames
-npm --prefix video-kite-ctx run render
+cd video-kite-ctx
+npm run sync-data   # Sync benchmark-data.js, offline Geist/JetBrains Mono fonts, logos, and Foley WAVs
+npm run audio       # Synthesize & 2-pass loudnorm master assets/audio/ambient-bed-v2.wav
+npm run lint        # Static HyperFrames timeline & media contract validation
+npm run check       # Headless layout, contrast, and motion audit
+npm run stills      # Render 8 keyframe PNGs + contact sheet into out/stills/
+npm run render      # Encode out/kite-ctx-launch.mp4 + ffprobe + loudnorm + 24-bit PCM zero-clip scan + spot frames
 ```
-
-## Scenes (45.0s)
-
-1. **00.0s – 07.5s · The Context Tax**: Live token saturation drain across repeated file reads, verbose shell logs, raw JSON payloads, and multi-turn searches.
-2. **07.5s – 16.0s · Host-Optimal Delivery**: One 13.7 MB zero-Tauri Rust binary wired with lowest token overhead per host (Tier 1 Native Plugins -> Tier 2 Lifecycle Hooks -> Tier 3 Compact MCP).
-3. **16.0s – 25.0s · Engine Components**: Shell filters + lossless Auto-CCR (`<<ccr:HASH>>`), `1/N` batch tools & read dedup, MCP proxy + 60m quiet-window tool pruning, zero-LLM env facts & adaptive loop guard.
-4. **25.0s – 34.0s · Real Release Benchmarks**: Animated before/after bars and 4-workload deterministic replay (`-89.5%` effective tokens & USD, `residual === 0`).
-5. **34.0s – 40.0s · Honest Comparison**: Architectural matrix vs single-purpose categories including the transparent v0.2 wire-proxy roadmap.
-6. **40.0s – 45.0s · Install in One Command**: Multi-channel installation (`install.sh`, `install.ps1`, Homebrew, npm, Claude Plugin) and `kite-ctx setup`.

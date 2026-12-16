@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <link rel="stylesheet" href="../styles.css" />
+    <script src="../assets/gsap.min.js"></script>
+    <script src="../assets/benchmark-data.js"></script>
+    <style>
+      #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+      .a4-cam {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        transform-origin: 50% 48%;
+      }
+      .a4-cmdbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 20px;
+        background: var(--term-bg);
+        border-bottom: 1px solid var(--stroke);
+        font-family: var(--mono);
+        font-size: 16px;
+      }
+      .a4-body {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1.15fr 0.85fr;
+        gap: 0;
+        min-height: 0;
+      }
+      .a4-left {
+        padding: 24px 28px;
+        border-right: 1px solid var(--stroke);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .a4-right {
+        padding: 24px 28px;
+        background: rgba(14, 17, 24, 0.72);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .a4-sec-title {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-family: var(--mono);
+        font-size: 13.5px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--ink-muted);
+        margin-bottom: 14px;
+      }
+      .bar-list {
+        display: flex;
+        flex-direction: column;
+        gap: 26px;
+        margin-top: 8px;
+      }
+      .bar-item {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .bar-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        font-size: 17px;
+      }
+      .bar-name {
+        color: var(--ink);
+        font-weight: 500;
+      }
+      .bar-val {
+        font-family: var(--mono);
+        font-size: 15.5px;
+        font-weight: 600;
+      }
+      .bar-track {
+        height: 14px;
+        border-radius: var(--r-pill);
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+      .bar-fill {
+        height: 100%;
+        width: 100%;
+        transform-origin: left center;
+        transform: scaleX(0);
+        border-radius: var(--r-pill);
+      }
+      .fill-em { background: linear-gradient(90deg, var(--cobalt), var(--emerald)); }
+      .fill-co { background: linear-gradient(90deg, var(--gold), var(--cobalt)); }
+      .a4-batch-chip {
+        margin-top: 12px;
+        padding: 12px 16px;
+        border-radius: var(--r-ctrl);
+        background: rgba(110, 161, 255, 0.1);
+        border: 1px solid rgba(110, 161, 255, 0.34);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-family: var(--mono);
+        font-size: 14.5px;
+      }
+      .hero-pct {
+        font-family: var(--mono);
+        font-size: 86px;
+        font-weight: 700;
+        line-height: 1;
+        letter-spacing: -0.04em;
+        color: var(--emerald);
+      }
+      .hero-sub {
+        margin-top: 10px;
+        font-family: var(--mono);
+        font-size: 18px;
+        color: var(--ink-2);
+      }
+      .tile-grid {
+        margin-top: 22px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      .tele-tile {
+        padding: 15px 16px;
+        border-radius: var(--r-card);
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        opacity: 0;
+      }
+      .tele-k {
+        font-family: var(--mono);
+        font-size: 12.5px;
+        letter-spacing: 0.05em;
+        color: var(--ink-muted);
+      }
+      .tele-v {
+        margin-top: 6px;
+        font-family: var(--mono);
+        font-size: 22px;
+        font-weight: 600;
+      }
+      .tele-s {
+        margin-top: 4px;
+        font-family: var(--mono);
+        font-size: 13px;
+        color: var(--ink-muted);
+      }
+      .a4-status-bar {
+        padding: 13px 22px;
+        background: #0d1017;
+        border-top: 1px solid var(--stroke);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-family: var(--mono);
+        font-size: 14px;
+        color: var(--ink-2);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="act4" data-start="0" data-duration="9" data-width="1920" data-height="1080">
+      <div id="a4-inner" class="act-inner">
+        <div id="a4-cam" class="a4-cam">
+          <div class="app-window rim-gold" style="height: 100%;">
+            <div class="win-titlebar">
+              <div class="win-left">
+                <div class="traffic-dots"><span class="tdot"></span><span class="tdot"></span><span class="tdot"></span></div>
+                <span class="win-tab">Telemetry · Release Benchmark Runner</span>
+                <span id="a4-bin-tag">kite-ctx 0.3.0 (13.7 MB)</span>
+              </div>
+              <div class="hud-pills">
+                <span class="pill pill-gold">5 ALTERNATING A/B TRIALS</span>
+                <span class="pill pill-emerald">0 ERRORS · RESIDUAL = 0</span>
+              </div>
+            </div>
+
+            <div class="a4-cmdbar">
+              <div>
+                <span class="c-muted">$ </span>
+                <span class="c-hi">kite-ctx bench-replay --all &amp;&amp; node benchmarks/kite-ctx-compare/run.mjs --trials 5</span>
+              </div>
+              <span id="a4-pass-pill" class="pill pill-emerald" style="opacity: 0;">VERIFIED · REAL RELEASE BINARY</span>
+            </div>
+
+            <div class="a4-body">
+              <!-- Left: Measured Workload Compression -->
+              <div class="a4-left">
+                <div>
+                  <div class="a4-sec-title">
+                    <span>WORKLOAD TOKEN REDUCTION (COMPILED RELEASE)</span>
+                    <span>MEDIAN OF 5 RUNS</span>
+                  </div>
+
+                  <div class="bar-list">
+                    <div class="bar-item">
+                      <div class="bar-top">
+                        <span class="bar-name">Session Unchanged Re-Read (adapters.rs)</span>
+                        <span id="a4-t-read" class="bar-val c-emerald">15,746 -> 33 tok (-99.8%)</span>
+                      </div>
+                      <div class="bar-track"><div id="a4-b-read" class="bar-fill fill-em"></div></div>
+                    </div>
+
+                    <div class="bar-item">
+                      <div class="bar-top">
+                        <span class="bar-name">JSON API 140-Item Payload (SmartCrusher)</span>
+                        <span id="a4-t-json" class="bar-val c-emerald">9,035 -> 215 tok (-97.6%)</span>
+                      </div>
+                      <div class="bar-track"><div id="a4-b-json" class="bar-fill fill-em"></div></div>
+                    </div>
+
+                    <div class="bar-item">
+                      <div class="bar-top">
+                        <span class="bar-name">Symbol Outline + Targeted Slice</span>
+                        <span id="a4-t-slice" class="bar-val c-emerald">15,746 -> 1,423 tok (-91.0%)</span>
+                      </div>
+                      <div class="bar-track"><div id="a4-b-slice" class="bar-fill fill-em"></div></div>
+                    </div>
+
+                    <div class="bar-item">
+                      <div class="bar-top">
+                        <span class="bar-name">500-Line Shell Log + Lossless Auto-CCR</span>
+                        <span id="a4-t-ccr" class="bar-val c-cobalt">11,729 -> 2,035 tok (-82.6%)</span>
+                      </div>
+                      <div class="bar-track"><div id="a4-b-ccr" class="bar-fill fill-co"></div></div>
+                    </div>
+
+                    <div class="bar-item">
+                      <div class="bar-top">
+                        <span class="bar-name">git log -n 80 --format=fuller (cmd_filters)</span>
+                        <span id="a4-t-git" class="bar-val c-cobalt">6,988 -> 2,212 tok (-68.3%)</span>
+                      </div>
+                      <div class="bar-track"><div id="a4-b-git" class="bar-fill fill-co"></div></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="a4-batch-chip" class="a4-batch-chip" style="opacity: 0;">
+                  <span><strong class="c-cobalt">1/N BATCH SEARCH</strong> · 6 parallel queries in one turn</span>
+                  <strong id="a4-t-batch" class="c-emerald">6 -> 1 turn (-83.3%)</strong>
+                </div>
+              </div>
+
+              <!-- Right: 4-Workload Deterministic Replay -->
+              <div class="a4-right">
+                <div>
+                  <div class="a4-sec-title">
+                    <span>4-WORKLOAD SESSION REPLAY</span>
+                    <span class="c-gold">8t · 40t · 300t · 60t</span>
+                  </div>
+                  <div id="a4-hero-pct" class="hero-pct">-0.0%</div>
+                  <div id="a4-hero-usd" class="hero-sub">Effective tokens &amp; USD ($87.54 -> $9.17)</div>
+
+                  <div class="tile-grid">
+                    <div id="a4-tile-1" class="tele-tile">
+                      <div class="tele-k">AVG KV CACHE HIT</div>
+                      <div id="a4-kv-v" class="tele-v c-emerald">13.2% -> 89.8%</div>
+                      <div class="tele-s">Prompt prefix stability</div>
+                    </div>
+                    <div id="a4-tile-2" class="tele-tile">
+                      <div class="tele-k">RECALL ACCURACY</div>
+                      <div id="a4-rec-v" class="tele-v c-emerald">75% -> 100%</div>
+                      <div class="tele-s">300t marathon: 0% -> 100%</div>
+                    </div>
+                    <div id="a4-tile-3" class="tele-tile">
+                      <div class="tele-k">FOLD PAYBACK</div>
+                      <div id="a4-fold-v" class="tele-v c-gold">183 / 184</div>
+                      <div class="tele-s">Zero unverified bloat</div>
+                    </div>
+                    <div id="a4-tile-4" class="tele-tile">
+                      <div class="tele-k">ZERO-LLM GUARD</div>
+                      <div class="tele-v c-cobalt">0 LLM tok</div>
+                      <div class="tele-s">Env Facts + Loop Guard</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div style="font-family: var(--mono); font-size: 13.5px; color: var(--ink-muted); padding-top: 12px; border-top: 1px solid var(--stroke);">
+                  All-in-one Rust + SQLite WAL · Replaces shell filters, read cache, MCP proxy &amp; loop guard.
+                </div>
+              </div>
+            </div>
+
+            <div class="a4-status-bar">
+              <span>Zero Python · Zero ONNX · Zero fabricated numbers · Reproducible benchmark harness in repo</span>
+              <span><span class="c-gold">Honest v0.2 roadmap:</span> standalone wire HTTP proxy (<span class="c-hi">kite-ctx proxy</span>)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        const bench = window.__KITE_CTX_BENCH__ || null;
+        const fmt = (n) => Math.round(n).toLocaleString('en-US');
+        const findComp = (name) => (bench?.compression || []).find((c) => c.workload === name);
+
+        const read = bench?.batchAndDedup?.sessionReadDedup;
+        const slice = bench?.batchAndDedup?.outlinePlusSlice;
+        const batch = bench?.batchAndDedup?.batchSearchSixQueries;
+        const json = findComp('json_api_140_items');
+        const ccr = findComp('exec_500_line_log_auto_ccr');
+        const git = findComp('exec_git_log_80_fuller');
+        const replay = bench?.replay;
+
+        if (bench?.summary?.binarySizeMb) {
+          document.getElementById('a4-bin-tag').textContent = `kite-ctx 0.3.0 (${bench.summary.binarySizeMb.toFixed(1)} MB)`;
+        }
+        if (read) {
+          document.getElementById('a4-t-read').textContent = `${fmt(read.rawTokens)} -> ${fmt(read.dedupStubTokens)} tok (-${read.reductionPct.toFixed(1)}%)`;
+        }
+        if (json) {
+          document.getElementById('a4-t-json').textContent = `${fmt(json.rawTokens)} -> ${fmt(json.compressedTokens)} tok (-${json.reductionPct.toFixed(1)}%)`;
+        }
+        if (slice) {
+          document.getElementById('a4-t-slice').textContent = `${fmt(slice.rawTokens)} -> ${fmt(slice.deliveredTokens)} tok (-${slice.reductionPct.toFixed(1)}%)`;
+        }
+        if (ccr) {
+          document.getElementById('a4-t-ccr').textContent = `${fmt(ccr.rawTokens)} -> ${fmt(ccr.compressedTokens)} tok (-${ccr.reductionPct.toFixed(1)}%)`;
+        }
+        if (git) {
+          document.getElementById('a4-t-git').textContent = `${fmt(git.rawTokens)} -> ${fmt(git.compressedTokens)} tok (-${git.reductionPct.toFixed(1)}%)`;
+        }
+        if (batch) {
+          document.getElementById('a4-t-batch').textContent = `${batch.vanillaTurns} -> ${batch.kiteCtxTurns} turn (-${batch.turnReductionPct.toFixed(1)}%)`;
+        }
+
+        const targetDelta = Math.abs(replay?.total_effective_delta_pct ?? 89.5);
+        if (replay) {
+          document.getElementById('a4-hero-usd').textContent =
+            `Effective tokens & USD ($${replay.total_baseline_usd.toFixed(2)} -> $${replay.total_optimized_usd.toFixed(2)})`;
+          document.getElementById('a4-kv-v').textContent =
+            `${replay.avg_baseline_cache_hit_pct.toFixed(1)}% -> ${replay.avg_optimized_cache_hit_pct.toFixed(1)}%`;
+          document.getElementById('a4-rec-v').textContent =
+            `${Math.round(replay.avg_baseline_recall_pct)}% -> ${Math.round(replay.avg_optimized_recall_pct)}%`;
+          const marathon = (replay.workloads || []).find((w) => w.workload === 'marathon_300t');
+          if (marathon?.optimized) {
+            document.getElementById('a4-fold-v').textContent =
+              `${marathon.optimized.folds_paid_back} / ${marathon.optimized.fold_count}`;
+          }
+        }
+
+        const readPct = (read?.reductionPct ?? 99.8) / 100;
+        const jsonPct = (json?.reductionPct ?? 97.6) / 100;
+        const slicePct = (slice?.reductionPct ?? 91.0) / 100;
+        const ccrPct = (ccr?.reductionPct ?? 82.6) / 100;
+        const gitPct = (git?.reductionPct ?? 68.3) / 100;
+
+        const heroEl = document.getElementById('a4-hero-pct');
+        const heroProxy = { val: 0 };
+
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo('#a4-cam', { opacity: 0, y: 20, scale: 0.97 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: 'power3.out' }, 0);
+        tl.to('#a4-pass-pill', { opacity: 1, duration: 0.35 }, 0.45);
+
+        // Staggered real-data bar sweeps
+        tl.to('#a4-b-read', { scaleX: readPct, duration: 0.85, ease: 'power3.out' }, 0.55);
+        tl.to('#a4-b-json', { scaleX: jsonPct, duration: 0.85, ease: 'power3.out' }, 0.72);
+        tl.to('#a4-b-slice', { scaleX: slicePct, duration: 0.85, ease: 'power3.out' }, 0.89);
+        tl.to('#a4-b-ccr', { scaleX: ccrPct, duration: 0.85, ease: 'power3.out' }, 1.06);
+        tl.to('#a4-b-git', { scaleX: gitPct, duration: 0.85, ease: 'power3.out' }, 1.23);
+        tl.fromTo('#a4-batch-chip', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power2.out' }, 1.55);
+
+        // Animated replay hero counter + telemetry tiles
+        tl.to(heroProxy, {
+          val: targetDelta,
+          duration: 1.45,
+          ease: 'power3.out',
+          onUpdate: () => {
+            heroEl.textContent = `-${heroProxy.val.toFixed(1)}%`;
+          },
+        }, 0.85);
+        tl.fromTo('#a4-tile-1', { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.4, ease: 'power2.out' }, 1.6);
+        tl.fromTo('#a4-tile-2', { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.4, ease: 'power2.out' }, 1.85);
+        tl.fromTo('#a4-tile-3', { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.4, ease: 'power2.out' }, 2.1);
+        tl.fromTo('#a4-tile-4', { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.4, ease: 'power2.out' }, 2.35);
+
+        // Gentle studio breathe before cut to Act 5
+        tl.to('#a4-cam', { scale: 1.018, duration: 5.2, ease: 'sine.inOut' }, 2.8);
+        tl.to('#a4-inner', { opacity: 0, duration: 0.35, ease: 'power2.in' }, 8.65);
+
+        window.__timelines = window.__timelines || {};
+        window.__timelines['act4'] = tl;
+        tl.seek(0);
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <link rel="stylesheet" href="../styles.css" />
+    <script src="../assets/gsap.min.js"></script>
+    <script src="../assets/benchmark-data.js"></script>
+    <style>
+      #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+      .a1-cam {
+        width: 100%;
+        height: 100%;
+        transform-origin: 58% 48%;
+      }
+      .a1-shell {
+        height: 100%;
+        display: grid;
+        grid-template-columns: 1.05fr 0.95fr;
+        gap: 0;
+      }
+      .a1-thread {
+        padding: 20px 22px;
+        border-right: 1px solid var(--stroke);
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .a1-term {
+        padding: 20px 22px;
+        background: var(--term-bg);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .prompt-text {
+        font-size: 20px;
+        color: var(--ink);
+        font-weight: 500;
+        min-height: 30px;
+      }
+      .log-stream {
+        height: 520px;
+        overflow: hidden;
+        font-family: var(--mono);
+        font-size: 14px;
+        line-height: 1.52;
+        color: var(--ink-2);
+        border-radius: var(--r-ctrl);
+        background: #050608;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        padding: 14px 16px;
+        position: relative;
+      }
+      .log-inner {
+        position: relative;
+      }
+      .log-line-red { color: #fca5a5; font-weight: 600; }
+      .log-line-dim { color: #8c95a8; }
+      .alert-banner {
+        padding: 14px 18px;
+        border-radius: var(--r-card);
+        background: rgba(248, 113, 113, 0.14);
+        border: 1px solid rgba(248, 113, 113, 0.42);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-family: var(--mono);
+        font-size: 15px;
+        color: #fee2e2;
+        opacity: 0;
+      }
+      .hud-footer {
+        padding-top: 14px;
+        border-top: 1px solid var(--stroke);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .hud-stats {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 12px;
+      }
+      .hud-box {
+        padding: 12px 14px;
+        border-radius: var(--r-ctrl);
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+      }
+      .hud-box-k {
+        font-family: var(--mono);
+        font-size: 13px;
+        color: var(--ink-muted);
+      }
+      .hud-box-v {
+        margin-top: 4px;
+        font-family: var(--mono);
+        font-size: 24px;
+        font-weight: 600;
+      }
+      .thesis-overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        pointer-events: none;
+        opacity: 0;
+      }
+      .thesis-pill {
+        padding: 28px 48px;
+        border-radius: var(--r-dialog);
+        background: linear-gradient(180deg, #131722 0%, #0b0d13 100%);
+        border: 1px solid rgba(226, 192, 134, 0.45);
+        box-shadow: 0 32px 80px rgba(0, 0, 0, 0.92);
+        font-size: 46px;
+        font-weight: 650;
+        letter-spacing: -0.03em;
+        color: var(--ink);
+        text-align: center;
+      }
+      .thesis-sub {
+        font-family: var(--mono);
+        font-size: 20px;
+        color: var(--ink-muted);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="act1" data-start="0" data-duration="10.5" data-width="1920" data-height="1080">
+      <div id="a1-inner" class="act-inner">
+        <div id="a1-cam" class="a1-cam">
+          <div class="app-window rim-red" style="height: 100%;">
+            <div class="win-titlebar">
+              <div class="win-left">
+                <div class="traffic-dots"><span class="tdot"></span><span class="tdot"></span><span class="tdot"></span></div>
+                <span class="win-tab">Claude Code · Session #42</span>
+                <span>~/workspace/api-core</span>
+              </div>
+              <div class="hud-pills">
+                <span id="a1-kv-pill" class="pill pill-muted">KV CACHE: 29.9%</span>
+                <span id="a1-tok-pill" class="pill pill-red">4,200 / 200,000 tok</span>
+              </div>
+            </div>
+
+            <div class="a1-shell">
+              <!-- Left: Realistic Coding Agent Thread -->
+              <div class="a1-thread">
+                <div class="thread-msg user-msg">
+                  <div class="msg-role"><span>USER PROMPT</span><span>Turn 1</span></div>
+                  <div class="prompt-text"><span id="a1-typed"></span><span id="a1-cursor" class="cursor-block"></span></div>
+                </div>
+
+                <div id="a1-t1" class="tool-card" style="opacity: 0;">
+                  <div class="tool-head">
+                    <span class="c-hi">Bash · git log -n 80 --format=fuller</span>
+                    <span class="c-amber">+6,988 tok raw</span>
+                  </div>
+                  <div class="tool-body">
+                    Dumping 80 full commit headers, author timestamps, and commit trailers directly into conversation history...
+                  </div>
+                </div>
+
+                <div id="a1-t2" class="tool-card" style="opacity: 0;">
+                  <div class="tool-head">
+                    <span class="c-hi">Read · harness/adapters.rs (2nd time in session)</span>
+                    <span class="c-red">+15,746 tok duplicated</span>
+                  </div>
+                  <div class="tool-body">
+                    Unchanged 1,550-line file re-read verbatim. No session SHA-256 deduplication active.
+                  </div>
+                </div>
+
+                <div id="a1-t3" class="tool-card" style="opacity: 0;">
+                  <div class="tool-head">
+                    <span class="c-hi">Bash · node run-diagnostics.mjs + 6x grep</span>
+                    <span class="c-red">+20,764 tok · 6 turns</span>
+                  </div>
+                  <div class="tool-body">
+                    500 raw diagnostic lines + 140-item JSON API dump + 6 sequential search round-trips.
+                  </div>
+                </div>
+
+                <div id="a1-alert" class="alert-banner">
+                  <span>AUTO-COMPACTION TRIGGERED · Early constraints dropped</span>
+                  <strong class="c-red">0% MARATHON RECALL</strong>
+                </div>
+              </div>
+
+              <!-- Right: Live Scrolling Terminal + Saturation HUD -->
+              <div class="a1-term">
+                <div>
+                  <div class="msg-role" style="margin-bottom: 10px;">
+                    <span>RAW STDOUT STREAM (UNFILTERED)</span>
+                    <span class="c-red">NO HOOKS · NO CCR</span>
+                  </div>
+                  <div class="log-stream" data-layout-allow-overflow>
+                    <div id="a1-log-inner" class="log-inner" data-layout-allow-overflow></div>
+                  </div>
+                </div>
+
+                <div class="hud-footer">
+                  <div style="display: flex; justify-content: space-between; font-family: var(--mono); font-size: 14px;">
+                    <span class="c-muted">CONTEXT WINDOW SATURATION</span>
+                    <span id="a1-sat-pct" class="c-red">2.1%</span>
+                  </div>
+                  <div class="meter-bar"><div id="a1-sat-fill" class="meter-fill meter-red"></div></div>
+                  <div class="hud-stats">
+                    <div class="hud-box">
+                      <div class="hud-box-k">SESSION COST (REPLAY)</div>
+                      <div id="a1-cost" class="hud-box-v c-red">$0.84</div>
+                    </div>
+                    <div class="hud-box">
+                      <div class="hud-box-k">AVG KV CACHE HIT</div>
+                      <div id="a1-kv" class="hud-box-v c-amber">29.9%</div>
+                    </div>
+                    <div class="hud-box">
+                      <div class="hud-box-k">WASTED CONTEXT</div>
+                      <div id="a1-waste" class="hud-box-v c-red">89.5%</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="a1-thesis" class="thesis-overlay">
+          <div class="eyebrow">THE HIDDEN CONTEXT BOTTLENECK</div>
+          <div class="thesis-pill">
+            Your agent isn't slow.<br /><span class="c-gold">Your context window is drowning.</span>
+          </div>
+          <div id="a1-thesis-sub" class="thesis-sub">89.5% wasted tokens · 13.2% KV cache hit · 0% marathon recall</div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        const bench = window.__KITE_CTX_BENCH__ || null;
+        const baseUsd = bench?.replay?.total_baseline_usd ?? 87.54;
+        const baseCache = bench?.replay?.avg_baseline_cache_hit_pct ?? 13.2;
+        const wastePct = Math.abs(bench?.summary?.replayEffectiveDeltaPct ?? 89.5);
+
+        // Populate realistic scrolling terminal stdout lines
+        const logInner = document.getElementById('a1-log-inner');
+        const lines = [
+          '<div class="log-line-dim">$ git log -n 80 --format=fuller --no-patch</div>',
+          '<div>commit 9046aa4c1e9f8b2d (HEAD -> main)</div>',
+          '<div class="log-line-dim">AuthorDate: Wed Dec 16 14:12:04 2026 -0300</div>',
+          '<div>commit bb216e5a774011ef · chore: sync generated previews</div>',
+          '<div class="log-line-dim">... 78 more verbose commit blocks (6,988 tokens) ...</div>',
+          '<div class="log-line-dim" style="margin-top:8px;">$ read_file src-tauri/crates/kite-ctx/src/harness/adapters.rs</div>',
+          '<div>0001: //! 8-host configuration adapters...</div>',
+          '<div>0002: use std::collections::BTreeMap;</div>',
+          '<div class="log-line-red">WARN: Duplicate verbatim read (15,746 tokens re-billed)</div>',
+          '<div class="log-line-dim" style="margin-top:8px;">$ node run-diagnostics.mjs --verbose</div>',
+        ];
+        for (let i = 1; i <= 26; i += 1) {
+          if (i === 18) {
+            lines.push('<div class="log-line-red">line_347: subsystem=runtime status=CCR_NEEDLE_8842_CRITICAL</div>');
+          } else {
+            lines.push(`<div class="log-line-dim">line_${i * 19}: subsystem=runtime status=ok detail=verbose_diagnostic_record</div>`);
+          }
+        }
+        lines.push('<div class="log-line-red" style="margin-top:8px;">JSON API response: 140 objects · 36,140 bytes raw (9,035 tok)</div>');
+        lines.push('<div class="log-line-red">ERROR: Context pressure critical (176,400 / 200,000 tok)</div>');
+        logInner.innerHTML = lines.join('');
+
+        const promptFull = 'Audit flaky tests, inspect git history, and patch adapters.rs';
+        const typedEl = document.getElementById('a1-typed');
+        const tokPill = document.getElementById('a1-tok-pill');
+        const kvPill = document.getElementById('a1-kv-pill');
+        const satPct = document.getElementById('a1-sat-pct');
+        const costEl = document.getElementById('a1-cost');
+        const kvEl = document.getElementById('a1-kv');
+        document.getElementById('a1-waste').textContent = `${wastePct.toFixed(1)}%`;
+        document.getElementById('a1-thesis-sub').textContent =
+          `${wastePct.toFixed(1)}% wasted tokens · ${baseCache.toFixed(1)}% avg KV cache hit · 0% 300-turn marathon recall`;
+
+        const tl = gsap.timeline({ paused: true });
+
+        // Smooth establishing settle + subtle focal push-in onto live action
+        tl.fromTo('#a1-cam', { opacity: 0, scale: 0.96, y: 18 }, { opacity: 1, scale: 1, y: 0, duration: 0.55, ease: 'power3.out' }, 0);
+        tl.to('#a1-cam', { scale: 1.032, x: -10, y: -6, duration: 5.0, ease: 'sine.inOut' }, 2.2);
+        // Cleanly clear workspace before editorial thesis lands (zero overlap)
+        tl.to('#a1-cam', { opacity: 0, scale: 0.96, x: 0, y: 0, duration: 0.45, ease: 'power2.in' }, 7.35);
+
+        // Character-by-character typing (0.3s - 2.1s)
+        const typeProxy = { n: 0 };
+        tl.to(typeProxy, {
+          n: promptFull.length,
+          duration: 1.8,
+          ease: 'none',
+          onUpdate: () => {
+            typedEl.textContent = promptFull.slice(0, Math.round(typeProxy.n));
+          },
+        }, 0.3);
+        tl.set('#a1-cursor', { opacity: 0 }, 2.25);
+
+        // Tool cards fire sequentially as raw stdout scrolls rapidly
+        tl.fromTo('#a1-t1', { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.4, ease: 'power2.out' }, 2.2);
+        tl.fromTo('#a1-t2', { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.4, ease: 'power2.out' }, 3.5);
+        tl.fromTo('#a1-t3', { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.4, ease: 'power2.out' }, 4.75);
+        tl.fromTo('#a1-alert', { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power2.out' }, 5.85);
+
+        // Live terminal stdout scroll
+        tl.to('#a1-log-inner', { y: -335, duration: 4.8, ease: 'power1.inOut' }, 2.4);
+
+        // Live token / cache / cost saturation counters
+        const hudProxy = { tok: 4200, cost: 0.84, kv: 29.9 };
+        tl.to(hudProxy, {
+          tok: 176400,
+          cost: baseUsd,
+          kv: baseCache,
+          duration: 4.8,
+          ease: 'power2.inOut',
+          onUpdate: () => {
+            const tVal = Math.round(hudProxy.tok);
+            const pct = (tVal / 200000) * 100;
+            tokPill.textContent = `${tVal.toLocaleString('en-US')} / 200,000 tok`;
+            satPct.textContent = `${pct.toFixed(1)}%`;
+            costEl.textContent = `$${hudProxy.cost.toFixed(2)}`;
+            kvEl.textContent = `${hudProxy.kv.toFixed(1)}%`;
+            kvPill.textContent = hudProxy.kv < 18 ? `KV CACHE MISS · ${hudProxy.kv.toFixed(1)}%` : `KV CACHE: ${hudProxy.kv.toFixed(1)}%`;
+            kvPill.className = hudProxy.kv < 18 ? 'pill pill-red' : 'pill pill-muted';
+          },
+        }, 2.3);
+        tl.to('#a1-sat-fill', { scaleX: 0.882, duration: 4.8, ease: 'power2.inOut' }, 2.3);
+
+        // Editorial punchline card before transition to Act 2 (clean unoccluded beat)
+        tl.fromTo('#a1-thesis', { opacity: 0, y: 20, scale: 0.98 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: 'power3.out' }, 7.85);
+        tl.to('#a1-inner', { opacity: 0, duration: 0.35, ease: 'power2.in' }, 10.15);
+
+        window.__timelines = window.__timelines || {};
+        window.__timelines['act1'] = tl;
+        tl.seek(0);
+      })();
+    </script>
+  </body>
+</html>

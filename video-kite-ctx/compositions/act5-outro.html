@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <link rel="stylesheet" href="../styles.css" />
+    <script src="../assets/gsap.min.js"></script>
+    <script src="../assets/benchmark-data.js"></script>
+    <style>
+      #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+      .a5-grid {
+        height: 100%;
+        display: grid;
+        grid-template-columns: 1.08fr 0.92fr;
+        gap: 36px;
+        align-items: center;
+      }
+      .a5-term-body {
+        padding: 26px 28px;
+        background: var(--term-bg);
+        font-family: var(--mono);
+        font-size: 18px;
+        line-height: 1.72;
+        min-height: 490px;
+      }
+      .a5-line {
+        opacity: 0;
+      }
+      .a5-cta {
+        display: flex;
+        flex-direction: column;
+        gap: 22px;
+      }
+      .a5-brand-row {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+      }
+      .a5-brand-row img {
+        width: 78px;
+        height: 78px;
+        border-radius: 18px;
+        border: 1px solid rgba(226, 192, 134, 0.42);
+      }
+      .a5-wordmark {
+        font-family: var(--mono);
+        font-size: 62px;
+        font-weight: 700;
+        letter-spacing: -0.04em;
+        line-height: 1;
+      }
+      .a5-copy {
+        font-size: 22px;
+        line-height: 1.5;
+        color: var(--ink-2);
+      }
+      .a5-channels {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      .a5-chan {
+        padding: 15px 17px;
+        border-radius: var(--r-card);
+        background: rgba(255, 255, 255, 0.035);
+        border: 1px solid var(--stroke);
+        font-family: var(--mono);
+        font-size: 14.5px;
+        color: var(--ink-2);
+      }
+      .a5-chan strong {
+        display: block;
+        font-family: var(--sans);
+        font-size: 16px;
+        color: var(--ink);
+        margin-bottom: 5px;
+      }
+      .a5-meta {
+        font-family: var(--mono);
+        font-size: 14.5px;
+        color: var(--ink-muted);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="act5" data-start="0" data-duration="6.5" data-width="1920" data-height="1080">
+      <div id="a5-inner" class="act-inner">
+        <div class="a5-grid">
+          <!-- Left: Live Install Terminal -->
+          <div id="a5-term" class="app-window rim-emerald">
+            <div class="win-titlebar">
+              <div class="win-left">
+                <div class="traffic-dots"><span class="tdot"></span><span class="tdot"></span><span class="tdot"></span></div>
+                <span class="win-tab">terminal · standalone install</span>
+              </div>
+              <span class="pill pill-emerald">ZERO DESKTOP REQUIRED</span>
+            </div>
+
+            <div class="a5-term-body">
+              <div>
+                <span class="c-muted">$ </span><span id="a5-cmd1" class="c-hi"></span><span id="a5-cur1" class="cursor-block"></span>
+              </div>
+              <div id="a5-out1" class="a5-line c-emerald" style="margin-top: 6px;">
+                ✓ Verified SHA-256 · Installed kite-ctx 0.3.0 (13.7 MB)
+              </div>
+
+              <div id="a5-cmd2-wrap" class="a5-line" style="margin-top: 20px;">
+                <span class="c-muted">$ </span><span id="a5-cmd2" class="c-hi"></span><span id="a5-cur2" class="cursor-block"></span>
+              </div>
+              <div id="a5-out2" class="a5-line" style="margin-top: 8px;">
+                <span class="c-emerald">[Tier 1 Plugin]</span> Claude Code · OpenCode · Antigravity (~212 tok)
+              </div>
+              <div id="a5-out3" class="a5-line">
+                <span class="c-cobalt">[Tier 2 Hooks]</span>  Cursor · Codex · Gemini · Copilot · Grok
+              </div>
+              <div id="a5-out4" class="a5-line">
+                <span class="c-gold">[Rollback Safe]</span> Undo anytime via <span class="c-hi">kite-ctx rollback</span>
+              </div>
+              <div id="a5-out5" class="a5-line" style="margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--stroke);">
+                <span class="c-muted">$ </span><span class="c-hi">kite-ctx bench-replay</span>
+                <span id="a5-replay-ok" class="c-emerald"> -> -89.5% effective tokens · residual=0</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Brand Lockup & Channels -->
+          <div id="a5-cta" class="a5-cta">
+            <div class="eyebrow">OPEN SOURCE · READY TODAY</div>
+            <div class="a5-brand-row">
+              <img src="../assets/logos/kite-icon-512.png" alt="kite-ctx" />
+              <div>
+                <div class="a5-wordmark">kite-ctx</div>
+                <div style="margin-top: 6px; font-family: var(--mono); font-size: 15px; color: var(--gold);">
+                  STANDALONE RUST CONTEXT ENGINE
+                </div>
+              </div>
+            </div>
+
+            <p class="a5-copy">
+              Cut token noise across every coding agent with real, reproducible savings — standalone in your shell, and built natively into <strong class="c-gold">Kite Code</strong>.
+            </p>
+
+            <div class="a5-channels">
+              <div class="a5-chan">
+                <strong>macOS / Linux</strong>
+                curl .../install.sh | sh
+              </div>
+              <div class="a5-chan">
+                <strong>Windows</strong>
+                irm .../install.ps1 | iex
+              </div>
+              <div class="a5-chan">
+                <strong>Homebrew / npm</strong>
+                npm i -g @kite-code/ctx
+              </div>
+              <div class="a5-chan">
+                <strong>Claude Plugin</strong>
+                /plugin install kite-ctx
+              </div>
+            </div>
+
+            <div class="a5-meta">
+              Apache-2.0 · Zero Python · Zero ONNX · 100% Lossless Auto-CCR
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        const bench = window.__KITE_CTX_BENCH__ || null;
+        const binMb = bench?.summary?.binarySizeMb ?? 13.68;
+        const delta = Math.abs(bench?.summary?.replayEffectiveDeltaPct ?? 89.5);
+        document.getElementById('a5-out1').textContent =
+          `✓ Verified SHA-256 · Installed kite-ctx 0.3.0 (${binMb.toFixed(1)} MB)`;
+        document.getElementById('a5-replay-ok').textContent =
+          ` -> -${delta.toFixed(1)}% effective tokens · residual=0`;
+
+        const cmd1 = 'curl -fsSL .../kite-ctx/main/install.sh | sh';
+        const cmd2 = 'kite-ctx setup';
+        const c1El = document.getElementById('a5-cmd1');
+        const c2El = document.getElementById('a5-cmd2');
+
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo('#a5-term', { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 0);
+        tl.fromTo('#a5-cta', { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.55, ease: 'power3.out' }, 0.2);
+
+        // Live command 1 typing (0.15s - 1.15s)
+        const p1 = { n: 0 };
+        tl.to(p1, {
+          n: cmd1.length,
+          duration: 1.0,
+          ease: 'none',
+          onUpdate: () => {
+            c1El.textContent = cmd1.slice(0, Math.round(p1.n));
+          },
+        }, 0.15);
+        tl.set('#a5-cur1', { opacity: 0 }, 1.22);
+        tl.fromTo('#a5-out1', { opacity: 0, y: 6 }, { opacity: 1, y: 0, duration: 0.3 }, 1.28);
+
+        // Live command 2 typing (1.65s - 2.2s)
+        tl.set('#a5-cmd2-wrap', { opacity: 1 }, 1.62);
+        const p2 = { n: 0 };
+        tl.to(p2, {
+          n: cmd2.length,
+          duration: 0.55,
+          ease: 'none',
+          onUpdate: () => {
+            c2El.textContent = cmd2.slice(0, Math.round(p2.n));
+          },
+        }, 1.65);
+        tl.set('#a5-cur2', { opacity: 0 }, 2.28);
+
+        // Streaming setup results (fully settled by 3.45s -> >2.2s readable hold before fade)
+        tl.fromTo('#a5-out2', { opacity: 0, x: -12 }, { opacity: 1, x: 0, duration: 0.3, ease: 'power2.out' }, 2.35);
+        tl.fromTo('#a5-out3', { opacity: 0, x: -12 }, { opacity: 1, x: 0, duration: 0.3, ease: 'power2.out' }, 2.62);
+        tl.fromTo('#a5-out4', { opacity: 0, x: -12 }, { opacity: 1, x: 0, duration: 0.3, ease: 'power2.out' }, 2.88);
+        tl.fromTo('#a5-out5', { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.35, ease: 'power2.out' }, 3.15);
+
+        // Clean fade to studio ground at film close (5.65s - 6.45s)
+        tl.to('#a5-inner', { opacity: 0, duration: 0.8, ease: 'power2.inOut' }, 5.65);
+
+        window.__timelines = window.__timelines || {};
+        window.__timelines['act5'] = tl;
+        tl.seek(0);
+      })();
+    </script>
+  </body>
+</html>

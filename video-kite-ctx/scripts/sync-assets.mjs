@@ -68,10 +68,21 @@ function main() {
     copyIfExists(path.join(brandSrc, 'logos', logo), path.join(ASSETS, 'logos', logo));
   }
 
-  // 4. Studio mastered audio bed + mechanical Foley SFX
+  // 4. Tactile mechanical Foley SFX (paired with dedicated calm ambient-bed-v2.wav)
   const audioSrc = path.join(REPO_ROOT, 'video', 'public', 'audio');
-  copyIfExists(path.join(audioSrc, 'v11-score-bed.wav'), path.join(ASSETS, 'audio', 'score-bed.wav'));
-  for (const sfx of ['air-wipe.wav', 'chime-resolve.wav', 'pill-detent.wav', 'sub-impact.wav', 'click-1.wav']) {
+  for (const sfx of [
+    'air-wipe.wav',
+    'chime-resolve.wav',
+    'pill-detent.wav',
+    'sub-impact.wav',
+    'click-1.wav',
+    'click-2.wav',
+    'click-3.wav',
+    'key-1.wav',
+    'key-2.wav',
+    'key-3.wav',
+    'key-4.wav',
+  ]) {
     copyIfExists(path.join(audioSrc, 'sfx', sfx), path.join(ASSETS, 'audio', sfx));
   }
 

@@ -394,6 +394,10 @@ describe('RemoteNodeWorkspaceView', () => {
     expect(screen.getByTestId('remote-active-status-badge')).toHaveTextContent('Connected');
     expect(screen.getByTestId('remote-active-latency')).toHaveTextContent('24 ms');
     expect(screen.getByTestId('remote-active-branch-badge')).toHaveTextContent('feat/remote');
+    // Rail is collapsed by default to prevent double-sidebar clash; expand via header toggle
+    expect(screen.queryByTestId('remote-left-rail')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('remote-rail-toggle-btn'));
+    expect(screen.getByTestId('remote-left-rail')).toBeInTheDocument();
     expect(screen.getByTestId('remote-thread-row-th-1')).toHaveTextContent('3 files');
     expect(screen.getByTestId('thread-approval-badge-th-1')).toBeInTheDocument();
     expect(screen.getByTestId('remote-thread-item-item-1')).toHaveTextContent('Check build status');
@@ -441,7 +445,9 @@ describe('RemoteNodeWorkspaceView', () => {
 
     render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
 
-    await user.click(screen.getByTestId('remote-new-thread-btn'));
+    // Quick + New Thread button in header expands the rail and opens the thread creator
+    await user.click(screen.getByTestId('remote-header-new-thread-btn'));
+    expect(screen.getByTestId('remote-left-rail')).toBeInTheDocument();
     expect(screen.getByTestId('remote-new-thread-creator')).toBeInTheDocument();
 
     await user.click(screen.getByTestId('creator-workspace-ws-2'));
@@ -670,12 +676,12 @@ describe('RemoteNodeWorkspaceView', () => {
 
     render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
 
-    // Collapsible rail toggle hides & restores left rail
-    expect(screen.getByTestId('remote-left-rail')).toBeInTheDocument();
-    await user.click(screen.getByTestId('remote-rail-toggle-btn'));
+    // Collapsible rail starts collapsed by default; toggle expands & collapses left rail
     expect(screen.queryByTestId('remote-left-rail')).not.toBeInTheDocument();
     await user.click(screen.getByTestId('remote-rail-toggle-btn'));
     expect(screen.getByTestId('remote-left-rail')).toBeInTheDocument();
+    await user.click(screen.getByTestId('remote-rail-toggle-btn'));
+    expect(screen.queryByTestId('remote-left-rail')).not.toBeInTheDocument();
 
     // Branch menu lists all remote branches and shows upstream ahead/behind
     expect(screen.getByTestId('remote-active-branch-badge')).toHaveTextContent('↑2↓1');
@@ -896,7 +902,8 @@ describe('RemoteNodeWorkspaceView', () => {
       'remote-pull/th-1'
     );
 
-    // Clone on node panel in left rail
+    // Clone on node panel in left rail (expand rail first)
+    await user.click(screen.getByTestId('remote-rail-toggle-btn'));
     await user.click(screen.getByTestId('remote-clone-toggle-btn'));
     expect(screen.getByTestId('remote-clone-panel')).toBeInTheDocument();
     await user.type(

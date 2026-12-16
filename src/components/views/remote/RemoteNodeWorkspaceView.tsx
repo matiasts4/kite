@@ -65,7 +65,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
   const [activeTab, setActiveTab] = useState<RemoteWorkspaceTab>(initialTab);
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [creatorWorkspaceSeed, setCreatorWorkspaceSeed] = useState<string | undefined>(undefined);
-  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(true);
 
   useEffect(() => {
     const trimmed = nodeId.trim();
@@ -204,6 +204,13 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
     setActiveTab(nextTab);
   };
 
+  const handleOpenNewThread = () => {
+    setRailCollapsed(false);
+    setCreatorWorkspaceSeed(undefined);
+    setCreatorOpen(true);
+    setActiveTab('thread');
+  };
+
   const handleOpenThreadFromApproval = (threadId: string) => {
     setActiveTab('thread');
     void session.selectThread(threadId);
@@ -304,6 +311,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         onSelectNode={handleSelectNode}
         onSwitchTab={handleSwitchTab}
         onToggleRail={() => setRailCollapsed((prev) => !prev)}
+        onNewThread={handleOpenNewThread}
         onSyncConfig={handleSyncConfig}
         onRefresh={handleRefreshAll}
         onManageNodes={() => openSettingsTab('remote')}
@@ -508,10 +516,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               onPullBackThread={session.pullBackActiveThread}
               onRenameThread={session.renameThread}
               onOpenOverview={() => setActiveTab('overview')}
-              onOpenNewThread={() => {
-                setRailCollapsed(false);
-                setCreatorOpen(true);
-              }}
+              onOpenNewThread={handleOpenNewThread}
               t={t}
             />
           )}

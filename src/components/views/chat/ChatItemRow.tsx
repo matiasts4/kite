@@ -9,6 +9,7 @@ import { tweens } from '../../../motion/standard/tokens';
 import {
   AlertCircleIcon,
   FileCodeIcon,
+  FolderIcon,
   CheckIcon,
   CopyIcon,
   MicIcon,
@@ -30,7 +31,9 @@ import { SwarmActivityCard } from './SwarmActivityCard';
 import { ActivityGlyph } from './activityGlyph';
 import { AttachmentPreviewThumb } from './attachmentPreview';
 import { formatBytes, type AutonomousActionLedgerEntry } from './types';
-import { MarkdownMessage } from './MarkdownMessage';
+import { MarkdownMessage, renderInteractiveUserText } from './MarkdownMessage';
+import { openFileInRightDock } from '../../../lib/filePreviewNav';
+import { useWorkspaceEntries } from '../../../lib/workspaceEntriesCache';
 import { QuotaHandoffBanner } from '../../chat/QuotaHandoffBanner';
 import {
   citationTextFromNodes,
@@ -46,6 +49,7 @@ import {
 } from './browserContextChip';
 import { BrowserContextPills } from './composer/BrowserContextPills';
 import {
+  extractShowCanvasPayload,
   groupTranscriptRows,
   isHeartbeatOkText,
   isHiddenNoteItem,
@@ -322,19 +326,18 @@ const KNOWN_SHOW_BLOCK_TYPES = new Set<string>([
   'log',
   'choice',
   'confirm',
+  'prototype',
 ]);
 
 function resolveInlineShowCard(item: ChatItemWithMcpApp, locale: AppLocale): InlineShowCardMeta | null {
-  if (item.kind !== 'tool' && item.kind !== 'command') return null;
-  const rawName = `${item.toolName ?? ''} ${item.title ?? ''}`.toLowerCase();
-  if (!rawName.includes('kite_show')) return null;
+  const parsedInput = extractShowCanvasPayload(item);
+  if (!parsedInput) return null;
 
-  const parsedInput = tryParseJsonRecord(item.detail);
-  const pane = firstNonEmptyString(parsedInput?.pane) ?? 'show';
+  const pane = firstNonEmptyString(parsedInput.pane) ?? 'show';
   const title =
-    firstNonEmptyString(parsedInput?.title) ??
+    firstNonEmptyString(parsedInput.title) ??
     translate(chatViewCoreMessages, 'showCanvasFallback', undefined, locale);
-  const blocksRaw = Array.isArray(parsedInput?.blocks) ? parsedInput.blocks : [];
+  const blocksRaw = Array.isArray(parsedInput.blocks) ? parsedInput.blocks : [];
   const blockTypes: ShowBlockType[] = [];
   let hasPendingQuestion = false;
   for (const rawBlock of blocksRaw) {
@@ -435,6 +438,11 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   restoreCommandAvailable = true,
 }) => {
   const { locale, t } = useMessages(chatViewCoreMessages);
+  const effectiveWorkspaceId =
+    workspaceId || (item as { workspaceId?: string | null }).workspaceId || null;
+  const workspaceEntries = useWorkspaceEntries(
+    item.kind === 'user' ? effectiveWorkspaceId : null,
+  );
   const parsedSwarmCommand =
     item.kind === 'user' ? parseSwarmUserCommand(item.text) : null;
   const displayedUserText = parsedSwarmCommand
@@ -808,19 +816,57 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         {/* User Attachments */}
         {item.attachments && item.attachments.length > 0 && (
           <ul className="chat-attachments">
-            {(item.attachments as any[]).map((att, i) => (
-              <li key={i} className="chat-attachment">
-                <AttachmentPreviewThumb
-                  attachment={att}
-                  threadId={threadId}
-                  alt={att.displayName || t('attachment')}
-                  className="chat-attachment__thumb"
-                  fallback={<FileCodeIcon size={12} className="chat-attachment__icon" />}
-                />
-                <span>{att.displayName || t('attachment')}</span>
-                {att.byteSize && <small>{formatBytes(att.byteSize)}</small>}
-              </li>
-            ))}
+            {(item.attachments as any[]).map((att, i) => {
+              const isDir = Boolean(att.isDirectory);
+              const targetCandidate =
+                (typeof att.path === 'string' && att.path.trim()) ||
+                (typeof att.displayName === 'string' && att.displayName.trim()) ||
+                null;
+              const fallbackIcon = isDir ? (
+                <FolderIcon size={12} className="chat-attachment__icon chat-attachment__icon--folder" />
+              ) : (
+                <FileCodeIcon size={12} className="chat-attachment__icon" />
+              );
+              const content = (
+                <>
+                  <AttachmentPreviewThumb
+                    attachment={att}
+                    threadId={threadId}
+                    alt={att.displayName || t('attachment')}
+                    className="chat-attachment__thumb"
+                    fallback={fallbackIcon}
+                  />
+                  <span>{att.displayName || t('attachment')}</span>
+                  {att.byteSize && <small>{formatBytes(att.byteSize)}</small>}
+                </>
+              );
+              return (
+                <li
+                  key={i}
+                  className={isDir ? 'chat-attachment chat-attachment--folder' : 'chat-attachment'}
+                >
+                  {targetCandidate ? (
+                    <button
+                      type="button"
+                      className="chat-attachment__btn"
+                      data-path-kind={isDir ? 'folder' : 'file'}
+                      title={isDir ? t('clickOpenFolder') : t('clickOpenFile')}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        openFileInRightDock({
+                          candidate: targetCandidate,
+                          workspaceId: effectiveWorkspaceId,
+                        });
+                      }}
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    content
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
 
@@ -868,12 +914,26 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             {draftHasCitation(visibleUserProse)
               ? splitDraft(visibleUserProse).map((part, index) =>
                   part.kind === 'text' ? (
-                    <span key={`text-${index}`}>{part.text}</span>
+                    <span key={`text-${index}`}>
+                      {renderInteractiveUserText(
+                        part.text,
+                        `u-${index}`,
+                        effectiveWorkspaceId,
+                        locale,
+                        workspaceEntries,
+                      )}
+                    </span>
                   ) : (
                     <AssistantCitationChip key={`cite-${index}`} citation={part.citation} token={part.token} />
                   ),
                 )
-              : visibleUserProse}
+              : renderInteractiveUserText(
+                  visibleUserProse,
+                  'u-prose',
+                  effectiveWorkspaceId,
+                  locale,
+                  workspaceEntries,
+                )}
           </p>
         )}
         {isLong && (
@@ -978,7 +1038,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             {pinActionButton}
           </div>
         )}
-        <MarkdownMessage text={displayedAssistantText} workspaceId={(item as any).workspaceId || null} />
+        <MarkdownMessage text={displayedAssistantText} workspaceId={effectiveWorkspaceId} />
         {pinStatusFooter}
         </div>
       </motion.div>
@@ -1078,7 +1138,12 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
     if (inlineShowCard) {
       return (
         <div className="chat-work-entry-app">
-          <ChatWorkEntry item={item} running={item.streaming} enter={enter} />
+          <ChatWorkEntry
+            item={item}
+            workspaceId={effectiveWorkspaceId}
+            running={item.streaming}
+            enter={enter}
+          />
           <ShowInlineCard
             pane={inlineShowCard.pane}
             title={inlineShowCard.title}
@@ -1094,7 +1159,12 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
     if (inlineMcpApp) {
       return (
         <div className="chat-work-entry-app">
-          <ChatWorkEntry item={item} running={item.streaming} enter={enter} />
+          <ChatWorkEntry
+            item={item}
+            workspaceId={effectiveWorkspaceId}
+            running={item.streaming}
+            enter={enter}
+          />
           <McpAppFrame
             key={`chat-${item.id}`}
             mode="inline"
@@ -1110,7 +1180,14 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         </div>
       );
     }
-    return <ChatWorkEntry item={item} running={item.streaming} enter={enter} />;
+    return (
+      <ChatWorkEntry
+        item={item}
+        workspaceId={effectiveWorkspaceId}
+        running={item.streaming}
+        enter={enter}
+      />
+    );
   }
 
   // Error Row

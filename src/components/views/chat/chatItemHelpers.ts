@@ -493,10 +493,99 @@ function isSwarmItem(item: ChatItem): boolean {
   );
 }
 
-function isShowCanvasToolItem(item: ChatItem): boolean {
-  if (item.kind !== 'tool' && item.kind !== 'command') return false;
-  const rawName = `${item.toolName ?? ''} ${item.title ?? ''}`.toLowerCase();
-  return rawName.includes('kite_show');
+const STRICT_KITE_SHOW_TOOL_RE = /(?:^|[._:/\-\s·])kite_show$/i;
+const STRICT_KITE_SHOW_CMD_RE =
+  /^(?:(?:"[^"]*[\\/])?kite(?:\.exe)?"?)\s+(?:show\b|dispatch\s+agent\s+show\b)/i;
+
+function tryParseShowRecord(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function unwrapShowPayloadRecord(item: ChatItem): Record<string, unknown> | null {
+  const parsed = tryParseShowRecord(item.detail);
+  if (!parsed) return null;
+  const nestedArgs = parsed.Arguments ?? parsed.arguments;
+  if (nestedArgs && typeof nestedArgs === 'object' && !Array.isArray(nestedArgs)) {
+    return nestedArgs as Record<string, unknown>;
+  }
+  return parsed;
+}
+
+export function isFailedShowCanvasToolItem(item: ChatItem): boolean {
+  const status = (item.status ?? '').trim().toLowerCase();
+  if (
+    status === 'failed' ||
+    status === 'error' ||
+    status === 'denied' ||
+    status === 'canceled' ||
+    status === 'cancelled'
+  ) {
+    return true;
+  }
+  if (typeof item.exitCode === 'number' && item.exitCode !== 0) {
+    return true;
+  }
+  const textLower = (item.text ?? '').trim().toLowerCase();
+  if (
+    textLower.startsWith('permission denied:') ||
+    textLower.startsWith('at /') ||
+    textLower.startsWith('error:') ||
+    textLower.includes('unable to correlate multiplexed caller thread')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function extractShowCanvasPayload(item: ChatItem): Record<string, unknown> | null {
+  if (item.kind !== 'tool' && item.kind !== 'command') return null;
+  if (isFailedShowCanvasToolItem(item)) return null;
+
+  let isShowInvocation = false;
+  if (item.kind === 'tool') {
+    const toolName = (item.toolName ?? '').trim();
+    if (toolName) {
+      isShowInvocation = STRICT_KITE_SHOW_TOOL_RE.test(toolName);
+      if (!isShowInvocation && toolName.toLowerCase() === 'call_mcp_tool') {
+        const outer = tryParseShowRecord(item.detail);
+        const innerTool =
+          typeof outer?.ToolName === 'string'
+            ? outer.ToolName
+            : typeof outer?.toolName === 'string'
+              ? outer.toolName
+              : '';
+        isShowInvocation = STRICT_KITE_SHOW_TOOL_RE.test(innerTool.trim());
+      }
+    } else {
+      const title = (item.title ?? '').trim();
+      isShowInvocation = STRICT_KITE_SHOW_TOOL_RE.test(title);
+    }
+  } else {
+    const cmd = (item.title ?? item.detail ?? '').trim();
+    isShowInvocation = STRICT_KITE_SHOW_CMD_RE.test(cmd);
+  }
+
+  if (!isShowInvocation) return null;
+
+  const payload = unwrapShowPayloadRecord(item);
+  if (!payload) return null;
+  const hasPane = typeof payload.pane === 'string' && payload.pane.trim().length > 0;
+  const hasBlocks = Array.isArray(payload.blocks) && payload.blocks.length > 0;
+  if (!hasPane && !hasBlocks) return null;
+  return payload;
+}
+
+export function isShowCanvasToolItem(item: ChatItem): boolean {
+  return extractShowCanvasPayload(item) !== null;
 }
 
 function isUngroupedSubagentOrSwarm(item: ChatItem): boolean {

@@ -196,4 +196,54 @@ describe('mention chips', () => {
     expect(decodeMention(token)).toEqual(payload);
     expect(expandMentions(`Ask ${token} to audit`)).toBe('Ask [@Ship Guard](agent:ship-guard) to audit');
   });
+
+  it('supports @folder mention filtering, chip encoding, markdown expansion, and folder drag-drop payloads', () => {
+    const rows = filterMentionMenu('views', {
+      folders: ['src/components', 'src/components/views', 'docs'],
+      files: ['src/components/views/FilesView.tsx'],
+    });
+    expect(rows).toEqual([
+      {
+        kind: 'folder',
+        id: 'src/components/views',
+        label: 'src/components/views/',
+        menuLabel: 'src/components/views/',
+      },
+      {
+        kind: 'file',
+        id: 'src/components/views/FilesView.tsx',
+        label: 'src/components/views/FilesView.tsx',
+        menuLabel: 'src/components/views/FilesView.tsx',
+      },
+    ]);
+
+    const folderPayload = {
+      kind: 'folder' as const,
+      id: 'src/components/views',
+      label: 'src/components/views/',
+    };
+    const token = encodeMention(folderPayload);
+    expect(decodeMention(token)).toEqual(folderPayload);
+    expect(mentionChipLabel(folderPayload)).toBe('src/components/views/');
+    expect(expandMentions(`Inspect ${token} carefully`)).toBe(
+      'Inspect [src/components/views/](src/components/views/) carefully',
+    );
+
+    const droppedDir = mentionFromDrop(
+      FILE_MIME,
+      JSON.stringify({
+        workspaceId: 'ws-1',
+        resourceId: 'res-1',
+        entryId: 'dir-views',
+        relativePath: 'src/components/views',
+        kind: 'directory',
+        name: 'views',
+      }),
+    );
+    expect(droppedDir).toEqual({
+      kind: 'folder',
+      id: 'src/components/views',
+      label: 'src/components/views/',
+    });
+  });
 });

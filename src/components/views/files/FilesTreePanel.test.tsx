@@ -400,4 +400,52 @@ describe('FilesTreePanel Tests', () => {
 
     expect(screen.getByPlaceholderText('Filter files…')).toBeInTheDocument();
   });
+
+  it('allows dragging folders and files with relativePath and kind metadata for chat mentions', () => {
+    const folderChildren = new Map<string, FilesEntry[]>([
+      ['root', [{ entryId: 'd-src', displayName: 'src', kind: 'directory' }]],
+      [
+        'd-src',
+        [
+          { entryId: 'd-views', displayName: 'views', kind: 'directory' },
+          { entryId: 'f-app', displayName: 'App.tsx', kind: 'file' },
+        ],
+      ],
+    ]);
+
+    render(
+      <FilesTreePanel
+        rootEntry={rootEntry}
+        folderChildren={folderChildren}
+        expandedFolders={new Set(['root', 'd-src'])}
+        loadingFolders={new Set()}
+        activeFileId={null}
+        currentWsId="ws-1"
+        resourceId="res-1"
+        loading={false}
+        treeWidth={240}
+        onToggleFolder={vi.fn()}
+        onOpenFile={vi.fn()}
+        onSplitterPointerDown={vi.fn()}
+      />
+    );
+
+    const viewsBtn = screen.getByText('views').closest('button')!;
+    expect(viewsBtn).toHaveAttribute('draggable', 'true');
+    const setData = vi.fn();
+    fireEvent.dragStart(viewsBtn, {
+      dataTransfer: { setData, effectAllowed: '' },
+    });
+    expect(setData).toHaveBeenCalledWith(
+      'application/x-kite-files-entry',
+      JSON.stringify({
+        workspaceId: 'ws-1',
+        resourceId: 'res-1',
+        entryId: 'd-views',
+        relativePath: 'src/views',
+        kind: 'directory',
+        name: 'views',
+      })
+    );
+  });
 });

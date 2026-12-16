@@ -147,6 +147,27 @@ export async function deleteFilesEntry(
   });
 }
 
+export interface WorkspaceEntriesResponse {
+  schemaVersion: number;
+  workspaceId: string;
+  topLevelFolders: string[];
+  folders: string[];
+  files: string[];
+  truncated: boolean;
+}
+
+export async function listWorkspaceEntries(
+  workspaceId: string,
+  options?: { maxFolders?: number; maxFiles?: number }
+): Promise<WorkspaceEntriesResponse> {
+  return invokeCommand<WorkspaceEntriesResponse>('list_workspace_entries', {
+    supportedSchemaVersion: 1,
+    workspaceId,
+    ...(options?.maxFolders !== undefined ? { maxFolders: options.maxFolders } : {}),
+    ...(options?.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
+  });
+}
+
 export async function closeFilesResource(resourceId: string): Promise<{ closed: boolean }> {
   return invokeCommand<{ closed: boolean }>('close_files_resource', { resourceId });
 }

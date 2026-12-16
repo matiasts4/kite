@@ -361,4 +361,44 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
 
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
   });
+
+  it('consumes pending preview on live folder event, centers focused folder row, and clears folder focus when opening a file later', async () => {
+    setupMockFileSystem();
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    const { container } = render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    await screen.findByText('docs');
+
+    act(() => {
+      openFileInRightDock({
+        candidate: 'src/views',
+        workspaceId: 'ws-1',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('FilesView.tsx')).toBeInTheDocument();
+    });
+
+    const viewsRow = container.querySelector('.files-tree-row[data-relative-path="src/views"]')!;
+    expect(viewsRow).toHaveClass('files-tree-row--folder-focused');
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center' });
+    // Pending preview slot must already be consumed so re-renders never replay it
+    expect(consumePendingFilePreview()).toBeNull();
+
+    // Opening a file clears the previous folder focus highlight
+    fireEvent.click(screen.getByText('docs'));
+    const guideRow = await screen.findByText('guide.md');
+    fireEvent.click(guideRow);
+    await screen.findByRole('link', { name: 'Hero Image' });
+    expect(viewsRow).not.toHaveClass('files-tree-row--folder-focused');
+  });
 });

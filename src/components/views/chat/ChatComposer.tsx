@@ -111,6 +111,7 @@ import { normalizeWorkspaceBasename } from '../../../lib/remote/workspaceMatcher
 import type { UnregisteredWorkingDir } from '../../../lib/workspacePathLabel';
 import { usePromptHistory } from './composer/usePromptHistory';
 import { ChangedFilesCard, type ChangedFile } from './ChangedFilesCard';
+import { FileCodeIcon, FolderIcon } from './ChatIcons';
 import { ComposerModToolbar } from '../../mods/ComposerModToolbar';
 
 export {
@@ -190,6 +191,7 @@ export interface ChatComposerProps {
   }) => void;
   onSelectConnection?: (connectionId: string) => void;
   files?: string[];
+  folders?: string[];
   threads?: Array<{ id: string; title?: string }>;
   models?: string[];
   agents?: Array<{ id: string; name?: string; engine?: string }>;
@@ -272,6 +274,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onSelectConnection,
   onApprovalDecision,
   files = [],
+  folders = [],
   threads = [],
   models = [],
   agents = [],
@@ -1139,7 +1142,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const mentionQuery = mentionQueryAt(draftProse, draftCaret);
   const mentionKey = mentionQuery ? `${mentionQuery.start}:${mentionQuery.query}` : null;
   const mentionRows = mentionQuery
-    ? filterMentionMenu(mentionQuery.query, { files, threads, models, agents })
+    ? filterMentionMenu(mentionQuery.query, { files, folders, threads, models, agents })
     : [];
   const mentionOpen = Boolean(
     mentionQuery && mentionRows.length > 0 && dismissedMentionKey !== mentionKey
@@ -1556,6 +1559,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         {/* Attachment chips */}
         <ComposerAttachments
           attachments={attachments}
+          workspaceId={threadWorkspaceId}
           onRemoveAttachment={onRemoveAttachment}
         />
 
@@ -1580,6 +1584,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   type="button"
                   role="option"
                   aria-selected={isSelected}
+                  data-mention-kind={row.kind}
                   className={
                     isSelected
                       ? 'composer-command-menu__option composer-command-menu__option--active'
@@ -1589,7 +1594,22 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => pickMention(row)}
                 >
-                  {row.menuLabel}
+                  <span className="composer-command-menu__row">
+                    {row.kind === 'folder' ? (
+                      <FolderIcon
+                        size={13}
+                        className="composer-mention-icon composer-mention-icon--folder"
+                        aria-hidden="true"
+                      />
+                    ) : row.kind === 'file' ? (
+                      <FileCodeIcon
+                        size={13}
+                        className="composer-mention-icon composer-mention-icon--file"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span className="composer-mention-label">{row.menuLabel}</span>
+                  </span>
                 </button>
               );
             })}

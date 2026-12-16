@@ -17,7 +17,7 @@ const TOKEN_SOURCE = '\\u{E002}([A-Za-z0-9_-]+)\\u{E003}';
 const TOKEN_RE = new RegExp(TOKEN_SOURCE, 'gu');
 const TOKEN_EXACT_RE = new RegExp(`^${TOKEN_SOURCE}$`, 'u');
 
-export type MentionKind = 'file' | 'thread' | 'model' | 'terminal' | 'agent';
+export type MentionKind = 'file' | 'folder' | 'thread' | 'model' | 'terminal' | 'agent';
 
 export interface MentionPayload {
   kind: MentionKind;
@@ -28,7 +28,7 @@ export interface MentionPayload {
 }
 
 export interface MentionMenuRow {
-  kind: 'file' | 'thread' | 'model' | 'agent';
+  kind: 'file' | 'folder' | 'thread' | 'model' | 'agent';
   id: string;
   label: string;
   menuLabel: string;
@@ -36,6 +36,7 @@ export interface MentionMenuRow {
 
 export interface MentionSources {
   files?: readonly string[];
+  folders?: readonly string[];
   threads?: readonly { id: string; title?: string }[];
   models?: readonly string[];
   agents?: readonly { id: string; name?: string; engine?: string }[];
@@ -71,6 +72,7 @@ function base64UrlToBytes(value: string): Uint8Array {
 function isMentionKind(value: unknown): value is MentionKind {
   return (
     value === 'file' ||
+    value === 'folder' ||
     value === 'thread' ||
     value === 'model' ||
     value === 'terminal' ||
@@ -135,6 +137,10 @@ export function mentionChipLabel(mention: MentionPayload): string {
       endLine: mention.endLine ?? mention.startLine ?? 0,
     });
   }
+  if (mention.kind === 'folder') {
+    const raw = mention.label || mention.id;
+    return raw.endsWith('/') ? raw : `${raw}/`;
+  }
   if (mention.kind === 'agent') return `@${mention.label || mention.id}`;
   if (mention.kind === 'thread') return mention.id;
   return mention.label || mention.id;
@@ -189,6 +195,7 @@ export function mentionMarkdown(mention: MentionPayload): string {
 
 function mentionHref(mention: MentionPayload): string {
   if (mention.kind === 'file') return mention.id;
+  if (mention.kind === 'folder') return mention.id.endsWith('/') ? mention.id : `${mention.id}/`;
   if (mention.kind === 'thread') return `thread:${mention.id}`;
   if (mention.kind === 'model') return `model:${mention.id}`;
   if (mention.kind === 'agent') return `agent:${mention.id}`;
@@ -218,9 +225,27 @@ export function readMentionClipboard(data: DataTransfer): string | null {
   return kite && draftHasMention(kite) ? kite : null;
 }
 
+const MAX_PATH_MENTION_ROWS = 40;
+
+function pathMatchScore(value: string, needle: string): number {
+  if (!needle) return 0;
+  const lower = value.toLowerCase();
+  const base = lower.replace(/\/+$/, '').split('/').pop() ?? lower;
+  if (base === needle || lower === needle) return 0;
+  if (base.startsWith(needle)) return 1;
+  if (lower.startsWith(needle)) return 2;
+  if (base.includes(needle)) return 3;
+  return 4;
+}
+
 export function filterMentionMenu(query: string, sources: MentionSources = {}): MentionMenuRow[] {
-  const needle = query.trim().toLowerCase();
-  const matches = (value: string) => needle.length === 0 || value.toLowerCase().includes(needle);
+  const needle = query.trim().toLowerCase().replace(/^\/+/, '');
+  const needleNoSlash = needle.replace(/\/+$/, '');
+  const matches = (value: string) =>
+    needle.length === 0 ||
+    value.toLowerCase().includes(needle) ||
+    (needleNoSlash.length > 0 && value.toLowerCase().includes(needleNoSlash));
+
   const agents = (sources.agents ?? [])
     .filter((agent) => matches(agent.id) || matches(agent.name ?? ''))
     .map((agent) => {
@@ -232,9 +257,35 @@ export function filterMentionMenu(query: string, sources: MentionSources = {}): 
         menuLabel: `@${name}`,
       };
     });
-  const files = (sources.files ?? [])
-    .filter((file) => matches(file))
+
+  const matchedFolders = (sources.folders ?? [])
+    .map((folder) => folder.replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+    .filter((folder) => Boolean(folder) && matches(`${folder}/`));
+  const sortedFolders = needleNoSlash
+    ? [...matchedFolders].sort(
+        (a, b) => pathMatchScore(a, needleNoSlash) - pathMatchScore(b, needleNoSlash),
+      )
+    : matchedFolders;
+  const folders = sortedFolders.slice(0, MAX_PATH_MENTION_ROWS).map((folder) => {
+    const withSlash = `${folder}/`;
+    return {
+      kind: 'folder' as const,
+      id: folder,
+      label: withSlash,
+      menuLabel: withSlash,
+    };
+  });
+
+  const matchedFiles = (sources.files ?? []).filter((file) => matches(file));
+  const sortedFiles = needleNoSlash
+    ? [...matchedFiles].sort(
+        (a, b) => pathMatchScore(a, needleNoSlash) - pathMatchScore(b, needleNoSlash),
+      )
+    : matchedFiles;
+  const files = sortedFiles
+    .slice(0, MAX_PATH_MENTION_ROWS)
     .map((file) => ({ kind: 'file' as const, id: file, label: file, menuLabel: file }));
+
   const threads = (sources.threads ?? [])
     .filter((thread) => matches(thread.id) || matches(thread.title ?? ''))
     .map((thread) => ({
@@ -246,7 +297,7 @@ export function filterMentionMenu(query: string, sources: MentionSources = {}): 
   const models = (sources.models ?? [])
     .filter((model) => matches(model))
     .map((model) => ({ kind: 'model' as const, id: model, label: model, menuLabel: model }));
-  return [...agents, ...files, ...threads, ...models];
+  return [...agents, ...folders, ...files, ...threads, ...models];
 }
 
 export function mentionQueryAt(draft: string, caret: number): { start: number; query: string } | null {
@@ -313,10 +364,19 @@ function fileFromRaw(raw: string): MentionPayload | null {
         stringField(record, 'name') ||
         stringField(record, 'entryId');
       if (!path) return null;
+      const entryKind = stringField(record, 'kind').toLowerCase();
+      if (entryKind === 'directory' || entryKind === 'folder' || path.endsWith('/')) {
+        const cleanId = path.replace(/\\/g, '/').replace(/\/+$/, '');
+        return { kind: 'folder', id: cleanId, label: `${cleanId}/` };
+      }
       return { kind: 'file', id: path, label: path };
     }
   } catch {
     // A non-JSON payload is still a file id, never an @path string.
+  }
+  if (trimmed.endsWith('/')) {
+    const cleanId = trimmed.replace(/\/+$/, '');
+    return { kind: 'folder', id: cleanId, label: `${cleanId}/` };
   }
   return { kind: 'file', id: trimmed, label: trimmed };
 }

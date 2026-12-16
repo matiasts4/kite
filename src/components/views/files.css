@@ -1012,7 +1012,7 @@
 
 .markdown-preview-content ::selection {
   background: var(--accent-tint, rgba(59, 130, 246, 0.35));
-  color: #ffffff;
+  color: var(--accent-on-fill, #ffffff);
 }
 
 .markdown-preview-content button,
@@ -1854,7 +1854,7 @@
 }
 
 ._btnDanger:hover {
-  color: #ff7b72 !important;
+  color: var(--danger-ink, var(--status-failed)) !important;
   border-color: var(--status-failed) !important;
 }
 
@@ -2040,9 +2040,14 @@
 }
 
 .files-tree-row--folder-focused {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
   color: var(--text-primary);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.files-tree-row--folder-focused .files-tree-chevron {
+  color: var(--accent);
 }
 
 .files-tree-chevron {

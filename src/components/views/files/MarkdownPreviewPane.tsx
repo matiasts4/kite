@@ -577,9 +577,9 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
                 block.alertType === 'IMPORTANT' || block.alertType === 'WARNING'
                   ? 'var(--warning-text, #f59e0b)'
                   : block.alertType === 'TIP'
-                  ? 'var(--success-text, #10b981)'
+                  ? 'var(--running-text, #10b981)'
                   : block.alertType === 'CAUTION'
-                  ? 'var(--error-text, #ef4444)'
+                  ? 'var(--danger-ink, #ef4444)'
                   : 'var(--accent, #3b82f6)';
 
               return (

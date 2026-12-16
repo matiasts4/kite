@@ -60,8 +60,72 @@
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
-.md-inline-code--path { cursor: pointer; color: var(--accent); }
-.md-path { cursor: pointer; text-decoration: underline dotted var(--accent, #3b82f6); }
+.md-inline-code--path {
+  cursor: pointer;
+  color: var(--accent);
+  transition: background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+.md-inline-code--path:hover {
+  background: var(--accent-tint, var(--hover-fill));
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--block-stroke));
+}
+.md-path {
+  cursor: pointer;
+  text-decoration: underline dotted var(--accent);
+  text-underline-offset: 2px;
+}
+.md-path:hover {
+  color: var(--accent);
+}
+.md-path__folder-icon {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 3px;
+  color: var(--warning);
+  flex-shrink: 0;
+}
+.chat-user-path-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: var(--vl-radius-xs, 4px);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--block-stroke));
+  background: var(--accent-tint, var(--chip-fill));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.92em;
+  line-height: 1.4;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+.chat-user-path-link:hover {
+  background: var(--accent-tint-strong, var(--hover-fill));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--block-stroke));
+}
+.chat-attachment__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+}
+.chat-attachment__btn:hover {
+  color: var(--accent);
+}
+.chat-attachment__icon--folder {
+  color: var(--warning);
+}
 .md-sidecar-pill {
   display: inline-flex;
   align-items: center;

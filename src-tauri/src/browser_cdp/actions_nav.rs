@@ -1,0 +1,494 @@
+#[allow(unused_imports)]
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use kite_ctx::browser_cache::{
+    canonicalize_route, extract_origin, redact_sensitive_browser_text, AxNode, BrowserReadMode,
+    BrowserSnapshotInput, BrowserSnapshotOutcome,
+};
+use kite_ctx::browser_recipes::{
+    derive_param_slot_name, is_secret_locator, BrowserActionStep, BrowserRecipe,
+    BrowserRecipeStore, LocatorSpec, RecipeLookupResult,
+};
+use kite_ctx::{
+    compact_lossless, estimate_tokens, BrowserCostOpInput, ContentKind, ContextEngine,
+    ContextScope, LedgerEventInput, SmartCrusher,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::browser;
+use crate::browser_cdp_dom::{
+    build_controlled_input_fallback_script, build_element_picker_script, build_find_in_page_script,
+    build_fused_actionability_and_box_script, build_host_facts_receipt,
+    build_live_agent_cursor_script, build_live_agent_lock_script,
+    build_live_agent_persistence_script, build_live_agent_shield_passthrough_script,
+    build_som_overlay_script, compute_downscale_factor, deep_query_center_script,
+    deep_select_script, parse_actionability_result, parse_key_combo,
+    reconcile_ax_with_dom_geometry, structured_extract_script, DomInteractiveRect, JsDialogState,
+    SomBox, TabHostFacts, CLEAR_WEB_STORAGE_JS, HIDE_LIVE_AGENT_OVERLAY_FOR_CAPTURE_JS,
+    REACT_SAFE_CLEAR_AND_FOCUS_JS, READ_PAGE_SELECTION_JS, READ_PERFORMANCE_TIMING_JS,
+    READ_WEB_STORAGE_JS, REMOVE_ELEMENT_PICKER_JS, REMOVE_LIVE_AGENT_OVERLAY_JS,
+    REMOVE_SOM_OVERLAY_JS, SCAN_INTERACTIVE_GEOMETRY_JS, SHOW_LIVE_AGENT_OVERLAY_AFTER_CAPTURE_JS,
+};
+use tauri::Emitter;
+use crate::browser_discovery::{self, DiscoveredServer};
+use crate::browser_policy::{
+    self, cancel_pending_approval, enqueue_approval, evaluate_js_eval, evaluate_navigation_url,
+    is_session_approved, load_policy_from_disk, scrub_headers, scrub_text_secrets, ApprovalKind,
+    ApprovalResolution, PolicyDecision,
+};
+#[allow(unused_imports)]
+use super::*;
+
+// ============================================================================
+// Live WebView2 CDP Operations (Snapshot, Emulation, Screenshot, Act, Batch)
+// ============================================================================
+
+pub async fn set_viewport_emulation(
+    webview: &tauri::Webview,
+    width: u32,
+    height: u32,
+    mobile: bool,
+) -> Result<(), String> {
+    call_cdp(
+        webview,
+        "Emulation.setDeviceMetricsOverride",
+        json!({
+            "width": width.clamp(320, 3840),
+            "height": height.clamp(320, 2160),
+            "deviceScaleFactor": 0,
+            "mobile": mobile,
+        }),
+        4000,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub(super) async fn await_policy_approval(
+    app: Option<&tauri::AppHandle>,
+    kind: ApprovalKind,
+    url: &str,
+    rule_hint: &str,
+    reason: &str,
+    surface_id: Option<&str>,
+    thread_id: Option<&str>,
+    request: &Value,
+) -> Result<(), Value> {
+    if is_session_approved(kind, rule_hint) {
+        return Ok(());
+    }
+
+    let wait_for_approval = request
+        .get("waitForApproval")
+        .or_else(|| request.get("wait_for_approval"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let (meta, rx) = enqueue_approval(kind, url, rule_hint, reason, surface_id, thread_id);
+    if let Some(app_handle) = app {
+        let _ = tauri::Emitter::emit(app_handle, "browser:approval-requested", &meta);
+    }
+
+    if app.is_none() || !wait_for_approval {
+        if app.is_none() {
+            cancel_pending_approval(&meta.id);
+        }
+        return Err(json!({
+            "ok": false,
+            "requiresApproval": true,
+            "decision": "ask",
+            "approvalId": meta.id,
+            "kind": kind,
+            "reason": reason,
+            "ruleHint": rule_hint
+        }));
+    }
+
+    let timeout_ms = request
+        .get("approvalTimeoutMs")
+        .or_else(|| request.get("approval_timeout_ms"))
+        .and_then(Value::as_u64)
+        .unwrap_or(120_000)
+        .clamp(100, 300_000);
+
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
+        Ok(Ok(ApprovalResolution::AllowOnce)) | Ok(Ok(ApprovalResolution::AllowDomain)) => Ok(()),
+        Ok(Ok(ApprovalResolution::Deny)) => Err(json!({
+            "ok": false,
+            "blocked": true,
+            "decision": "deny",
+            "reason": format!("User denied browser action on {rule_hint}")
+        })),
+        Ok(Err(_)) | Err(_) => {
+            cancel_pending_approval(&meta.id);
+            Err(json!({
+                "ok": false,
+                "requiresApproval": true,
+                "timedOut": true,
+                "decision": "ask",
+                "approvalId": meta.id,
+                "reason": reason,
+                "ruleHint": rule_hint
+            }))
+        }
+    }
+}
+
+pub async fn wait_for_navigation_ready(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    target_url: &str,
+    wait_until: &str,
+    timeout_ms: u64,
+) -> bool {
+    let mode = wait_until.trim().to_ascii_lowercase();
+    if mode == "none" {
+        return true;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(200, 30_000));
+    let target_is_blank = target_url.trim().eq_ignore_ascii_case("about:blank");
+    let nav_state = nav_wait_state(surface_id);
+    let mut idle_since: Option<Instant> = None;
+
+    while Instant::now() < deadline {
+        if browser::is_agent_takeover_requested(surface_id) {
+            return false;
+        }
+        // Arm the Notify future BEFORE checking document.readyState so no CDP event is missed.
+        let notified = nav_state.notify.notified();
+        tokio::pin!(notified);
+
+        let eval = call_cdp(
+            webview,
+            "Runtime.evaluate",
+            json!({
+                "expression": "JSON.stringify({ ready: document.readyState || '', href: location.href || '' })",
+                "returnByValue": true
+            }),
+            2000,
+        )
+        .await;
+        let mut waiting_network_idle = false;
+        if let Ok(val) = eval {
+            if let Some(raw) = val
+                .get("result")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_str)
+            {
+                if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                    let ready = parsed
+                        .get("ready")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let href = parsed
+                        .get("href")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let loading_flag = browser::surface_loading_state(surface_id)
+                        .map(|(loading, _, _)| loading)
+                        .unwrap_or(false);
+                    let url_ready = target_is_blank || (!href.is_empty() && href != "about:blank");
+                    if url_ready {
+                        if mode == "domcontentloaded"
+                            && (ready == "interactive" || ready == "complete")
+                        {
+                            return true;
+                        }
+                        let doc_loaded = ready == "complete" && !loading_flag;
+                        if doc_loaded && mode != "networkidle" {
+                            return true;
+                        }
+                        if doc_loaded && mode == "networkidle" {
+                            let inflight_empty = telemetry_map()
+                                .lock()
+                                .ok()
+                                .and_then(|m| m.get(surface_id).map(|st| st.in_flight.is_empty()))
+                                .unwrap_or(true);
+                            if inflight_empty {
+                                let start = idle_since.get_or_insert_with(Instant::now);
+                                if start.elapsed() >= Duration::from_millis(350) {
+                                    return true;
+                                }
+                                waiting_network_idle = true;
+                            } else {
+                                idle_since = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if waiting_network_idle {
+            let step = remaining.min(Duration::from_millis(120));
+            tokio::time::sleep(step).await;
+        } else {
+            let step = remaining.min(Duration::from_millis(1500));
+            let _ = tokio::time::timeout(step, notified).await;
+        }
+    }
+    false
+}
+
+pub(super) async fn read_page_meta(webview: &tauri::Webview) -> (String, String) {
+    let eval = call_cdp(
+        webview,
+        "Runtime.evaluate",
+        json!({
+            "expression": "JSON.stringify({ url: location.href, title: document.title || '' })",
+            "returnByValue": true
+        }),
+        3000,
+    )
+    .await;
+    if let Ok(val) = eval {
+        if let Some(raw) = val
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_str)
+        {
+            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                let url = parsed
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let title = parsed
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                return (url, title);
+            }
+        }
+    }
+    (String::new(), String::new())
+}
+
+pub(super) async fn resolve_target_box(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    step: &Value,
+    prefix: &str,
+) -> Result<(f64, f64, Option<(f64, f64, f64, f64)>), String> {
+    resolve_target_box_with_options(webview, surface_id, step, prefix, true).await
+}
+
+pub(super) async fn resolve_target_box_with_options(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    step: &Value,
+    prefix: &str,
+    require_enabled: bool,
+) -> Result<(f64, f64, Option<(f64, f64, f64, f64)>), String> {
+    let x_key = if prefix.is_empty() { "x".to_string() } else { format!("{prefix}X") };
+    let y_key = if prefix.is_empty() { "y".to_string() } else { format!("{prefix}Y") };
+    if let (Some(x), Some(y)) = (
+        step.get(&x_key).and_then(Value::as_f64),
+        step.get(&y_key).and_then(Value::as_f64),
+    ) {
+        return Ok((x, y, None));
+    }
+
+    let ref_key = if prefix.is_empty() { "ref".to_string() } else { format!("{prefix}Ref") };
+    let ref_id_key = if prefix.is_empty() { "refId".to_string() } else { format!("{prefix}RefId") };
+    let sel_key = if prefix.is_empty() { "selector".to_string() } else { format!("{prefix}Selector") };
+
+    let ref_str = step
+        .get(&ref_key)
+        .or_else(|| step.get(&ref_id_key))
+        .and_then(Value::as_str);
+    let locator: Option<LocatorSpec> = if prefix.is_empty() {
+        step.get("locator")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+    } else {
+        None
+    };
+
+    let (backend_node_id, ref_css_fallback, ref_rect) = {
+        let map = ax_index_map().lock().unwrap();
+        map.get(surface_id)
+            .and_then(|idx| resolve_locator_in_index(idx, ref_str, locator.as_ref()))
+            .map(|r| (r.backend_dom_node_id, r.css_fallback.clone(), r.rect))
+            .unwrap_or((None, None, None))
+    };
+
+    let selector = step
+        .get(&sel_key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or(ref_css_fallback)
+        .or_else(|| locator.as_ref().and_then(|l| l.css_fallback.clone()));
+
+    if let Some(ref sel) = selector {
+        let expr = build_fused_actionability_and_box_script(sel, require_enabled, true);
+        let res = call_cdp(
+            webview,
+            "Runtime.evaluate",
+            json!({ "expression": expr, "returnByValue": true }),
+            4000,
+        )
+        .await?;
+        let val = res.get("result").and_then(|r| r.get("value")).unwrap_or(&Value::Null);
+        let actionability = parse_actionability_result(val);
+        if actionability.ok {
+            let rbox = if actionability.width > 0.0 && actionability.height > 0.0 {
+                Some((
+                    actionability.x - actionability.width / 2.0,
+                    actionability.y - actionability.height / 2.0,
+                    actionability.width,
+                    actionability.height,
+                ))
+            } else {
+                ref_rect
+            };
+            return Ok((actionability.x, actionability.y, rbox));
+        }
+        match actionability.reason.as_deref() {
+            Some("obscured_by") => {
+                return Err(format!(
+                    "obscured_by: target at ({:.0}, {:.0}) is obscured by {}",
+                    actionability.x,
+                    actionability.y,
+                    actionability.obscured_by.as_deref().unwrap_or("unknown")
+                ));
+            }
+            Some("element_disabled") => {
+                return Err("element_disabled: target element is disabled".to_string());
+            }
+            Some("not_visible") => {
+                return Err("not_visible: target element is not visible".to_string());
+            }
+            _ => {
+                if backend_node_id.is_none() {
+                    return Err(format!("Element not found for selector `{sel}`"));
+                }
+            }
+        }
+    }
+
+    if let Some(backend_id) = backend_node_id {
+        if let Ok(seq) = call_cdp_sequence_on_sta(
+            webview,
+            vec![
+                ("DOM.scrollIntoViewIfNeeded", json!({ "backendNodeId": backend_id })),
+                ("DOM.getBoxModel", json!({ "backendNodeId": backend_id })),
+            ],
+            3000,
+        )
+        .await
+        {
+            if let Some(Ok(box_res)) = seq.get(1) {
+                if let Some(quad) = box_res
+                    .get("model")
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                {
+                    if quad.len() >= 8 {
+                        let x0 = quad[0].as_f64().unwrap_or(0.0);
+                        let y0 = quad[1].as_f64().unwrap_or(0.0);
+                        let x2 = quad[4].as_f64().unwrap_or(x0);
+                        let y2 = quad[5].as_f64().unwrap_or(y0);
+                        let w = (x2 - x0).abs();
+                        let h = (y2 - y0).abs();
+                        return Ok(((x0 + x2) / 2.0, (y0 + y2) / 2.0, Some((x0, y0, w, h))));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((rx, ry, rw, rh)) = ref_rect {
+        if rw > 0.0 && rh > 0.0 {
+            return Ok((rx + rw / 2.0, ry + rh / 2.0, Some((rx, ry, rw, rh))));
+        }
+    }
+
+    Err("Target element not resolved: provide `ref`, `selector`, `locator`, or `(x, y)` coordinates.".to_string())
+}
+
+pub(super) async fn resolve_center_point(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    step: &Value,
+) -> Result<(f64, f64), String> {
+    let (x, y, _) = resolve_target_box(webview, surface_id, step, "").await?;
+    Ok((x, y))
+}
+
+pub(super) async fn dispatch_mouse_click_button(
+    webview: &tauri::Webview,
+    x: f64,
+    y: f64,
+    button: &str,
+    click_count: u32,
+) -> Result<(), String> {
+    let results = call_cdp_sequence_on_sta(
+        webview,
+        vec![
+            (
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseMoved", "x": x, "y": y }),
+            ),
+            (
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": click_count }),
+            ),
+            (
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count }),
+            ),
+        ],
+        3000,
+    )
+    .await?;
+    for res in results {
+        res?;
+    }
+    Ok(())
+}
+
+pub(super) async fn dispatch_mouse_click(webview: &tauri::Webview, x: f64, y: f64, click_count: u32) -> Result<(), String> {
+    dispatch_mouse_click_button(webview, x, y, "left", click_count).await
+}
+
+pub(super) async fn dispatch_key_press(webview: &tauri::Webview, key: &str) -> Result<(), String> {
+    let combo = parse_key_combo(key);
+    call_cdp(
+        webview,
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "keyDown",
+            "key": combo.key,
+            "code": combo.code,
+            "windowsVirtualKeyCode": combo.windows_virtual_key_code,
+            "modifiers": combo.modifiers
+        }),
+        3000,
+    )
+    .await?;
+    call_cdp(
+        webview,
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "keyUp",
+            "key": combo.key,
+            "code": combo.code,
+            "windowsVirtualKeyCode": combo.windows_virtual_key_code,
+            "modifiers": combo.modifiers
+        }),
+        3000,
+    )
+    .await?;
+    Ok(())
+}
+

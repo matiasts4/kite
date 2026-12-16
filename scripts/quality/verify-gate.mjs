@@ -17,9 +17,9 @@ const AGENT_CONTRACT_GATE_PATTERNS = [
   'src-tauri/src/agent_reconcile.rs',
   'src-tauri/src/agent_mind/**',
   'src-tauri/src/agents.rs',
-  'src-tauri/src/routines.rs',
+  'src-tauri/src/routines.rs', 'src-tauri/src/routines/**',
   'src-tauri/src/estop.rs',
-  'src-tauri/src/dispatch/mcp.rs',
+  'src-tauri/src/dispatch/mcp.rs', 'src-tauri/src/dispatch/mcp/**',
   'src/components/views/agents/agentTemplatesCatalog.ts',
   'src/components/views/agents/agentPresets.ts',
   'src/lib/ipc/agentTemplates.ts',
@@ -35,7 +35,7 @@ export function isTestFile(relPath) {
   return (
     /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(normalized) ||
     /(^|\/)__tests__\//.test(normalized) ||
-    /_tests?\.rs$/i.test(normalized)
+    /_tests?\.rs$/i.test(normalized) || /(^|\/)tests?\.rs$/i.test(normalized)
   );
 }
 

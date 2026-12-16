@@ -958,12 +958,39 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
       continue;
     }
 
-    if (rule.id === 'max-new-file-lines') {
+    if (rule.id === 'max-file-lines' || rule.id === 'max-new-file-lines') {
       const count = lines.length;
-      if (rule.errorLines && count > rule.errorLines) {
+      const baselines = rule.legacyFileLineBaselines;
+      const hasBaseline =
+        baselines &&
+        typeof baselines === 'object' &&
+        Object.prototype.hasOwnProperty.call(baselines, normalized);
+
+      if (hasBaseline) {
+        const baseline = baselines[normalized];
+        if (count > baseline) {
+          findings.push({
+            ruleId: rule.id,
+            severity: rule.severity || 'error',
+            file: normalized,
+            line: 1,
+            message: `Legacy mega-file grew from ${baseline} to ${count} lines; extract a cohesive submodule instead of appending.`,
+            fixHint: rule.fixHint,
+          });
+        } else if (rule.errorLines && count <= rule.errorLines) {
+          findings.push({
+            ruleId: rule.id,
+            severity: 'warn',
+            file: normalized,
+            line: 1,
+            message: `Graduated to <= ${rule.errorLines} lines (${count} lines); remove from legacyFileLineBaselines in scripts/quality/gate.config.json.`,
+            fixHint: `Remove '${normalized}' from legacyFileLineBaselines in scripts/quality/gate.config.json.`,
+          });
+        }
+      } else if (rule.errorLines && count > rule.errorLines) {
         findings.push({
           ruleId: rule.id,
-          severity: 'error',
+          severity: rule.severity || 'error',
           file: normalized,
           line: 1,
           message: `${rule.message} (${count} lines > hard limit ${rule.errorLines}).`,

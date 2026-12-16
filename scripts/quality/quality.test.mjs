@@ -345,12 +345,85 @@ test('verify-design validates escape-hatch reasons, rejects expired/invalid date
   }
 });
 
-test('verify-design enforces monolith warning only on newly added files and skips excluded theme files', () => {
-  const bigFile = Array.from({ length: 620 }, (_, i) => `export const x${i} = ${i};`).join('\n');
-  const existingFindings = lintFileContent('src/components/views/demo/Big.ts', bigFile, GATE_CONFIG.design, { isAdded: false });
-  const addedFindings = lintFileContent('src/components/views/demo/Big.ts', bigFile, GATE_CONFIG.design, { isAdded: true });
-  assert.equal(existingFindings.some((f) => f.ruleId === 'max-new-file-lines'), false);
-  assert.equal(addedFindings.some((f) => f.ruleId === 'max-new-file-lines'), true);
+test('verify-design enforces max-file-lines ratchet across TS/CSS/Rust/scripts and skips excluded files', () => {
+  const lines760 = Array.from({ length: 760 }, (_, i) => `export const x${i} = ${i};`).join('\n');
+  const warnFindings = lintFileContent('src/components/views/demo/Warn.ts', lines760, GATE_CONFIG.design, { isAdded: false });
+  assert.equal(warnFindings.some((f) => f.ruleId === 'max-file-lines' && f.severity === 'warn'), true);
+
+  const lines1001Ts = Array.from({ length: 1001 }, (_, i) => `export const x${i} = ${i};`).join('\n');
+  const errTs = lintFileContent('src/components/views/demo/TooBig.ts', lines1001Ts, GATE_CONFIG.design, { isAdded: false });
+  const errTsFinding = errTs.find((f) => f.ruleId === 'max-file-lines');
+  assert.equal(errTsFinding?.severity, 'error');
+  assert.ok(errTsFinding?.fixHint?.includes('Decompose into cohesive submodules'));
+
+  const lines1001Css = Array.from({ length: 1001 }, (_, i) => `.c${i} { opacity: 1; }`).join('\n');
+  const errCss = lintFileContent('src/components/views/demo/TooBig.css', lines1001Css, GATE_CONFIG.design, { isAdded: false });
+  assert.equal(errCss.some((f) => f.ruleId === 'max-file-lines' && f.severity === 'error'), true);
+
+  const lines1001Rs = Array.from({ length: 1001 }, (_, i) => `pub const X${i}: usize = ${i};`).join('\n');
+  const errRs = lintFileContent('src-tauri/src/demo/too_big.rs', lines1001Rs, GATE_CONFIG.design, { isAdded: false });
+  assert.equal(errRs.some((f) => f.ruleId === 'max-file-lines' && f.severity === 'error'), true);
+
+  // Excluded test files > 1000 lines must pass
+  assert.equal(
+    lintFileContent('src-tauri/src/demo/foo_tests.rs', lines1001Rs, GATE_CONFIG.design).some((f) => f.ruleId === 'max-file-lines'),
+    false,
+  );
+  assert.equal(
+    lintFileContent('src-tauri/src/demo/tests.rs', lines1001Rs, GATE_CONFIG.design).some((f) => f.ruleId === 'max-file-lines'),
+    false,
+  );
+  assert.equal(
+    lintFileContent('src/components/views/demo/TooBig.test.tsx', lines1001Ts, GATE_CONFIG.design).some((f) => f.ruleId === 'max-file-lines'),
+    false,
+  );
+
+  // Legacy baseline ratchet: <= baseline passes, baseline + 1 errors, <= 1000 emits graduation warning
+  const maxFileRule = GATE_CONFIG.design.rules.find((r) => r.id === 'max-file-lines');
+  const customDesign = {
+    ...GATE_CONFIG.design,
+    rules: [
+      {
+        ...maxFileRule,
+        legacyFileLineBaselines: {
+          'src/components/views/demo/LegacyMega.ts': 1200,
+        },
+      },
+    ],
+  };
+  const atBaseline = Array.from({ length: 1200 }, (_, i) => `export const x${i} = ${i};`).join('\n');
+  assert.equal(lintFileContent('src/components/views/demo/LegacyMega.ts', atBaseline, customDesign).length, 0);
+
+  const overBaseline = Array.from({ length: 1201 }, (_, i) => `export const x${i} = ${i};`).join('\n');
+  const ratchetErr = lintFileContent('src/components/views/demo/LegacyMega.ts', overBaseline, customDesign);
+  assert.equal(ratchetErr.length, 1);
+  assert.equal(ratchetErr[0].severity, 'error');
+  assert.ok(ratchetErr[0].message.includes('grew from 1200 to 1201'));
+
+  const graduated = Array.from({ length: 1000 }, (_, i) => `export const x${i} = ${i};`).join('\n');
+  const gradWarn = lintFileContent('src/components/views/demo/LegacyMega.ts', graduated, customDesign);
+  assert.equal(gradWarn.length, 1);
+  assert.equal(gradWarn[0].severity, 'warn');
+  assert.ok(gradWarn[0].message.includes('Graduated to <= 1000 lines'));
+
+  // Backwards compatibility: custom rule with onlyAddedFiles: true still skips non-added files
+  const legacyAddedConfig = {
+    excludePaths: [],
+    rules: [
+      {
+        id: 'max-new-file-lines',
+        enabled: true,
+        severity: 'warn',
+        onlyAddedFiles: true,
+        include: ['src/**/*.ts'],
+        warnLines: 600,
+        errorLines: 1000,
+        message: 'Legacy added-only rule.',
+      },
+    ],
+  };
+  assert.equal(lintFileContent('src/demo.ts', lines760, legacyAddedConfig, { isAdded: false }).length, 0);
+  assert.equal(lintFileContent('src/demo.ts', lines760, legacyAddedConfig, { isAdded: true }).length, 1);
 
   const root = createTempRepo({
     'src/visual-language.css': '.x { border-radius: 7px; color: #112233; }\n',

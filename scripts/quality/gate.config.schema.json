@@ -55,6 +55,10 @@
               "forbiddenProps": { "type": "array", "items": { "type": "string" } },
               "warnLines": { "type": "integer", "minimum": 1 },
               "errorLines": { "type": "integer", "minimum": 1 },
+              "legacyFileLineBaselines": {
+                "type": "object",
+                "additionalProperties": { "type": "integer", "minimum": 1 }
+              },
               "message": { "type": "string" },
               "fixHint": { "type": "string" }
             }

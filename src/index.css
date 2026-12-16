@@ -66,6 +66,7 @@ html[data-theme='light'] {
   min-height: 0;
   display: none;
   flex-direction: column;
+  contain: layout style;
 }
 
 .mode-layer:not(.mode-layer--visible) .workspace-tab-layer--active,

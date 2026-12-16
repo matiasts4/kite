@@ -22,6 +22,7 @@ import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome
 import '../sidebar/sidebar-layout-modes.css';
 
 export const STAGE_ARRANGEMENT_CHANGED_EVENT = 'kite:stage-arrangement-changed';
+export const MODE_LAYER_CHANGED_EVENT = 'kite:mode-layer-changed';
 const COMPACT_SPLIT_FOLD_WIDTH_PX = 960;
 
 const loadAgentsView = () =>
@@ -213,18 +214,25 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     }
   }, [isAgentSurfaceSelected, isCodeSurfaceSelected]);
 
+  const hasWarmedPrimaryRef = useRef<boolean>(false);
+
   useEffect(() => {
-    if (!isTauriEnvironment() || (loading && workspaces.length === 0 && agents.length === 0)) {
+    if (
+      hasWarmedPrimaryRef.current ||
+      !isTauriEnvironment() ||
+      (loading && workspaces.length === 0 && agents.length === 0)
+    ) {
       return;
     }
     let cancelled = false;
     const warmChunks = () => {
-      if (cancelled) return;
-      void loadAgentsView().catch(() => {});
-      void loadCodeWorkspace().catch(() => {});
-      void loadChatView().catch(() => {});
-      void loadRoutinesView().catch(() => {});
-      void loadCampaignsView().catch(() => {});
+      if (cancelled || hasWarmedPrimaryRef.current) return;
+      hasWarmedPrimaryRef.current = true;
+      if (isCodeSurfaceSelected) {
+        void loadChatView().catch(() => {});
+      } else {
+        void loadCodeWorkspace().catch(() => {});
+      }
     };
     const w = typeof window !== 'undefined'
       ? (window as Window & {
@@ -244,7 +252,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [loading, workspaces.length, agents.length]);
+  }, [loading, workspaces.length, agents.length, isCodeSurfaceSelected]);
 
   const selectedAgentIdRef = useRef(selectedAgentId);
   selectedAgentIdRef.current = selectedAgentId;
@@ -354,7 +362,18 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
 
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
-      window.dispatchEvent(new Event('resize'));
+      window.dispatchEvent(
+        new CustomEvent(MODE_LAYER_CHANGED_EVENT, {
+          detail: {
+            workMode,
+            effectiveThreadSurface,
+            routinesOpen,
+            campaignsOpen,
+            marketplaceOpen,
+            remoteWorkspaceOpen,
+          },
+        }),
+      );
     });
     return () => window.cancelAnimationFrame(rafId);
   }, [

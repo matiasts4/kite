@@ -410,10 +410,24 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
       setSurfaceLive(live);
       if (live) {
         if (wasHidden) {
-          cachedRectRef.current = null;
+          const prevRect = cachedRectRef.current;
+          const nextRect = el && el.isConnected ? el.getBoundingClientRect() : null;
+          const dimensionsUnchanged = Boolean(
+            prevRect &&
+            nextRect &&
+            Math.abs(prevRect.width - nextRect.width) < 0.5 &&
+            Math.abs(prevRect.height - nextRect.height) < 0.5 &&
+            appliedPtyColsRef.current > 0 &&
+            appliedPtyRowsRef.current > 0
+          );
           hasFullPaintRef.current = false;
           paintRowsRef.current = null;
-          syncGridAndResizePtyRef.current?.(false);
+          if (dimensionsUnchanged) {
+            cachedRectRef.current = nextRect;
+          } else {
+            cachedRectRef.current = null;
+            syncGridAndResizePtyRef.current?.(false);
+          }
           void invokeCommand('replenish_terminal_credit', { sessionId, amount: 1 }).catch((err) => {
             console.warn('[TerminalCanvasSurface] Failed to replenish credit on resume:', err);
           });

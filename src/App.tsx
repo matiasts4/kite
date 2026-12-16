@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense, lazy } from 'react';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar, WorkMode } from './components/Sidebar';
 import type { WorkspaceSessionTab, ChatThreadSummary } from './components/sidebar/types';
@@ -42,7 +42,6 @@ import { getLiveStageSnapshot, publishStageSnapshot, type LiveStageSnapshot } fr
 const RightDock = lazy(() => import('./components/RightDock').then((m) => ({ default: m.RightDock })));
 const SettingsView = lazy(() => import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView })));
 const ZedStripHost = lazy(() => import('./components/ZedStrip').then((m) => ({ default: m.ZedStripHost })));
-import { isValidWorkMode, normalizeWorkMode, readKitePref, readSavedWorkMode, writeSavedWorkMode } from './lib/kitePrefs';
 import type { ZedCallState } from './components/ZedStrip';
 import {
   shallowEqualVoiceSlice,
@@ -67,7 +66,7 @@ import { hideAllBrowserSurfaces } from './components/views/browser/browserSurfac
 import { useNotifications } from './lib/notifications/useNotifications';
 import { startTerminalNotificationBridge } from './lib/notifications/terminalNotificationBridge';
 import { Toaster } from './lib/toast';
-import { requestNewThread, resolveHeldThreadSelection } from './lib/newThreadRequest';
+import { requestNewThread } from './lib/newThreadRequest';
 import { isEphemeralDraftId } from './lib/ephemeralDraft';
 import './lib/sessionThreadActivity';
 import {
@@ -75,25 +74,19 @@ import {
   writeLastSelectedAgentThread,
 } from './components/views/chat/hooks/useChatGridPersistence';
 import { getPlatform } from './lib/shortcuts/shortcutsRegistry';
-import type { Workspace, AgentProfile, BootstrapResponse, ProviderSlashCommand } from './types';
+import type { Workspace, AgentProfile, ProviderSlashCommand } from './types';
 import type { AgentViewMode } from './components/views/AgentsView';
 import type { AgentsHubTab } from './components/views/agents/AgentsEnvironmentHub';
 import {
-  getBootstrap,
   getCampaignReviewDigest,
-  listChatSummaries,
-  listArchivedChats,
   markChatThreadRead,
   isTauriEnvironment,
-  getCreditsBalance,
-  getAuthBootstrap,
-  windowApi,
   type ChatThreadTitleUpdatedPayload,
 } from './lib/ipc';
 import { isBrowserTestLane } from './lib/browserTestLane';
-import { loadOperatorConfig, saveOperatorConfig } from './lib/operator/operatorConfig';
-import { APP_INTRO_MIN_MS, pulseZedOrb } from './motion/contract';
-import { AppIntro, releaseBootCover } from './motion/AppIntro';
+import { AppIntro } from './motion/AppIntro';
+import { useAppWorkMode } from './components/app/hooks/useAppWorkMode';
+import { useAppBootstrap } from './components/app/hooks/useAppBootstrap';
 
 import { useAppTheme } from './components/app/useAppTheme';
 import { useAppTemplate } from './components/app/useAppTemplate';
@@ -122,7 +115,6 @@ import {
   subscribePanelCommands,
 } from './lib/panels/panelCommands';
 import { StageBackdrop } from './components/theme/StageBackdrop';
-import { THEME_CUSTOMIZATIONS_STORAGE_KEY } from './lib/themeCustomizations';
 import { useAppShortcuts } from './components/app/useAppShortcuts';
 import { useAppGlobalEvents } from './components/app/useAppGlobalEvents';
 import { useAppSidebarHandlers } from './components/app/useAppSidebarHandlers';
@@ -141,7 +133,7 @@ import { THREAD_GRID_CHANGED_EVENT, requestThreadSplit, type ThreadGridChangedDe
 import { readCachedSavedGrid } from './components/views/chat/hooks/useChatGridPersistence';
 import { subscribeLiveChatRuns } from './lib/liveChatRunsStore';
 import { useBrowserOverlayOcclusion } from './lib/browserOcclusion';
-import { translate, useMessages } from './lib/i18n';
+import { useMessages } from './lib/i18n';
 import { appShellMessages } from './lib/i18n/messages/appShell';
 import { remoteWorkspaceMessages } from './lib/i18n/messages/remoteWorkspace';
 
@@ -154,85 +146,24 @@ export type ShellRoute =
 export const App: React.FC = () => {
   const { t } = useMessages(appShellMessages);
   const { t: tRemoteWorkspace } = useMessages(remoteWorkspaceMessages);
-  const hadSavedWorkModeRef = useRef<boolean>(readSavedWorkMode() !== null);
-  const initialModeState = React.useMemo(() => normalizeWorkMode(readSavedWorkMode()), []);
-  const [workMode, setWorkModeState] = useState<WorkMode>(() => initialModeState.workMode);
-  const [threadSurface, setThreadSurfaceState] = useState<'thread' | 'agent'>(
-    () => initialModeState.threadSurface
-  );
+  const {
+    hadSavedWorkModeRef,
+    workMode,
+    workModeRef,
+    setWorkMode,
+    threadSurface,
+    threadSurfaceRef,
+    setThreadSurface,
+    isViewingAgent,
+    hasOpenedChat,
+    setHasOpenedChat,
+  } = useAppWorkMode();
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
-
-  const workModeRef = useRef<WorkMode>(workMode);
-  workModeRef.current = workMode;
-  const threadSurfaceRef = useRef<'thread' | 'agent'>(threadSurface);
-  threadSurfaceRef.current = threadSurface;
-
-  const setThreadSurface = useCallback((surface: 'thread' | 'agent') => {
-    threadSurfaceRef.current = surface;
-    setThreadSurfaceState(surface);
-  }, []);
-
-  const setWorkMode = useCallback<React.Dispatch<React.SetStateAction<WorkMode>>>((next) => {
-    const resolved = typeof next === 'function' ? next(workModeRef.current) : next;
-    let nextWorkMode: 'code' | 'chat';
-    if (resolved === 'agent') {
-      threadSurfaceRef.current = 'agent';
-      setThreadSurfaceState('agent');
-      nextWorkMode = 'chat';
-    } else {
-      nextWorkMode = resolved;
-    }
-    workModeRef.current = nextWorkMode;
-    hadSavedWorkModeRef.current = true;
-    writeSavedWorkMode(nextWorkMode);
-    setWorkModeState(nextWorkMode);
-  }, []);
-
-  const isViewingAgent = workMode === 'chat' && threadSurface === 'agent';
   const {
     activeStage: activeWorkspaceStage,
     setActiveStage: setActiveWorkspaceStage,
     closeStage: closeWorkspaceStage,
   } = useWorkspaceStage();
-
-  const [hasOpenedChat, setHasOpenedChat] = useState<boolean>(
-    () => workMode === 'chat' && threadSurface === 'thread'
-  );
-  useEffect(() => {
-    if (!isTauriEnvironment()) return;
-    let raf1 = 0;
-    let raf2 = 0;
-    raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        void windowApi.ready().catch((err) => {
-          console.warn('[App] app_window_ready failed:', err);
-        });
-      });
-    });
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (workMode === 'chat' && threadSurface === 'thread') {
-      setHasOpenedChat(true);
-    }
-  }, [workMode, threadSurface]);
-
-  useEffect(() => {
-    writeSavedWorkMode(workMode === 'code' ? 'code' : 'chat');
-  }, [workMode]);
-
-  const skipModeAckRef = useRef(true);
-  useEffect(() => {
-    if (skipModeAckRef.current) {
-      skipModeAckRef.current = false;
-      return;
-    }
-    pulseZedOrb();
-  }, [workMode]);
 
   const [newSessionRequest, setNewSessionRequest] = useState(0);
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
@@ -665,16 +596,9 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const [accountName, setAccountName] = useState<string>('');
-  const [accountEmail, setAccountEmail] = useState<string>('');
-  const [accountTier, setAccountTier] = useState<string>('');
-  const [accountTierPaid, setAccountTierPaid] = useState<boolean>(false);
-  const [creditsLabel, setCreditsLabel] = useState<string>('');
-
   const [isUsageModalOpen, setIsUsageModalOpen] = useState<boolean>(false);
   const [isWhatsNewOpen, setIsWhatsNewOpen] = useState<boolean>(false);
   const [isArchivedChatsOpen, setIsArchivedChatsOpen] = useState<boolean>(false);
-  const [archivedCount, setArchivedCount] = useState<number>(0);
   const [isSshModalOpen, setIsSshModalOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const appPlatform = getPlatform();
@@ -755,34 +679,6 @@ export const App: React.FC = () => {
       window.removeEventListener(COMPANION_GLOBAL_HOTKEY_EVENT, handleWindowCompanionEvent);
     };
   }, []);
-  const [loading, setLoading] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('kite.cached_workspaces');
-      return !saved;
-    } catch {
-      return true;
-    }
-  });
-  const [bootstrapDone, setBootstrapDone] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const introStartRef = useRef(Date.now());
-  const [introDismissed, setIntroDismissed] = useState(() => isBrowserTestLane());
-  const bootReady = (bootstrapDone && !loading) || error != null;
-
-  useEffect(() => {
-    if (isBrowserTestLane()) return;
-    if (introDismissed || !bootReady) return;
-    const elapsed = Date.now() - introStartRef.current;
-    const wait = Math.max(0, APP_INTRO_MIN_MS - elapsed);
-    const timer = window.setTimeout(() => setIntroDismissed(true), wait);
-    return () => window.clearTimeout(timer);
-  }, [bootReady, introDismissed]);
-
-  useLayoutEffect(() => {
-    if (!introDismissed) return;
-    releaseBootCover();
-  }, [introDismissed]);
-
   // Kite Operator Assistant Bar state (floating top bar)
   // By default, the assistant does NOT appear as a floating pill upon application launch.
   // The user can toggle it at any time via TitleBar or Ctrl+Shift+K / Cmd+Shift+K.
@@ -817,174 +713,42 @@ export const App: React.FC = () => {
     setOperatorOpen((prev) => !prev);
   }, []);
 
-  const bootstrappedRef = useRef(false);
-
   const selectedAgentIdRef = useRef<string | null>(selectedAgentId);
   selectedAgentIdRef.current = selectedAgentId;
 
-  const loadThreads = useCallback(async () => {
-    if (!isTauriEnvironment()) return;
-    try {
-      const list = await listChatSummaries();
-      setThreads(list);
-      if (list.length > 0) {
-        setSelectedThreadId((prev) => resolveHeldThreadSelection(prev, list.map((t) => t.id)));
-      }
-      try {
-        const currentIsAgent =
-          workModeRef.current === 'chat' && threadSurfaceRef.current === 'agent';
-        const currentAgentId = selectedAgentIdRef.current;
-        const archived = await listArchivedChats(currentIsAgent ? currentAgentId : null);
-        setArchivedCount(Array.isArray(archived) ? archived.length : 0);
-      } catch {
-        setArchivedCount(0);
-      }
-    } catch (err) {
-      console.warn('Failed to load chat summaries:', err);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!isBrowserTestLane()) return;
-    setWorkMode('agent');
-    setOperatorOpen(true);
-    const antigravity = agents.find((a) => a.engine === 'antigravity');
-    if (antigravity) {
-      setSelectedAgentId(antigravity.id);
-    }
-    const opCfg = loadOperatorConfig();
-    if (opCfg.activeProvider !== 'local') {
-      saveOperatorConfig({ ...opCfg, activeProvider: 'local' });
-    }
-  }, [agents]);
-
-  const loadBootstrap = useCallback(async () => {
-    if (!isTauriEnvironment()) {
-      setLoading(false);
-      setBootstrapDone(true);
-      return;
-    }
-
-    try {
-      const data: BootstrapResponse = await getBootstrap();
-      setWorkspaces(data.workspaces || []);
-      setAgents(data.agents || []);
-      try {
-        localStorage.setItem('kite.cached_workspaces', JSON.stringify(data.workspaces || []));
-        localStorage.setItem('kite.cached_agents', JSON.stringify(data.agents || []));
-      } catch {}
-
-      if (data.preferences) {
-        if (
-          !bootstrappedRef.current &&
-          !hadSavedWorkModeRef.current &&
-          isValidWorkMode(data.preferences.workMode)
-        ) {
-          const normalizedPref = normalizeWorkMode(data.preferences.workMode);
-          setThreadSurface(normalizedPref.threadSurface);
-          setWorkMode(normalizedPref.workMode);
-        }
-        if (typeof data.preferences.sidebarVisible === 'boolean') {
-          setSidebarVisible(data.preferences.sidebarVisible);
-        }
-        if (data.preferences.themeCustomizations) {
-          const hasLocalCustomizations = Boolean(
-            localStorage.getItem(THEME_CUSTOMIZATIONS_STORAGE_KEY)
-          );
-          if (!hasLocalCustomizations) {
-            updateCustomizations(data.preferences.themeCustomizations);
-          }
-        } else if (data.preferences.appearance) {
-          const hasLocalTheme = Boolean(readKitePref('theme'));
-          if (!hasLocalTheme) {
-            const app = data.preferences.appearance === 'light' ? 'light' : 'dark';
-            const pal =
-              app === 'light'
-                ? data.preferences.lightTheme || 'kite-light'
-                : data.preferences.darkTheme || 'kite-dark';
-            applyTheme(app, pal);
-          }
-        }
-      }
-
-      if (data.workspaces && data.workspaces.length > 0) {
-        setSelectedWorkspaceId((prev) => {
-          if (prev && data.workspaces.some((w) => w.id === prev)) {
-            return prev;
-          }
-          const saved = localStorage.getItem('kite.selectedWorkspaceId');
-          if (saved && data.workspaces.some((w) => w.id === saved)) {
-            return saved;
-          }
-          return data.preferences?.selectedWorkspaceId && data.workspaces.some((w) => w.id === data.preferences.selectedWorkspaceId)
-            ? data.preferences.selectedWorkspaceId
-            : data.workspaces[0].id;
-        });
-      }
-      if (data.agents && data.agents.length > 0) {
-        setSelectedAgentId((prev) => prev || data.preferences?.selectedAgentId || data.agents[0].id);
-      }
-
-      // Reveal UI immediately with 0 latency
-      setLoading(false);
-      bootstrappedRef.current = true;
-      setBootstrapDone(true);
-      setError(null);
-
-      // Load identity, credits and threads asynchronously in background
-      void (async () => {
-        try {
-          const auth = await getAuthBootstrap();
-          if (auth?.user?.name) {
-            setAccountName(auth.user.name);
-          }
-          if (auth?.user?.email) {
-            setAccountEmail(auth.user.email);
-          }
-          if (auth?.subscriptionTier) {
-            setAccountTier(auth.subscriptionTier.toUpperCase());
-            setAccountTierPaid(auth.subscriptionTier !== 'free');
-          }
-        } catch (_) {}
-
-        try {
-          const creds = await getCreditsBalance();
-          if (creds && typeof creds.balance === 'number') {
-            setCreditsLabel(creds.balance.toLocaleString());
-          }
-        } catch (_) {}
-
-        void loadThreads();
-      })();
-    } catch (err: any) {
-      console.error('Failed to bootstrap Studio:', err);
-      setError(err?.message || translate(appShellMessages, 'backendConnectError'));
-      setLoading(false);
-      setBootstrapDone(true);
-    }
-  }, [applyTheme, loadThreads]);
-
-  useEffect(() => {
-    loadBootstrap();
-  }, [loadBootstrap]);
-
-  const archivedOwnerId = isViewingAgent ? selectedAgentId : null;
-  useEffect(() => {
-    if (!bootstrappedRef.current || !isTauriEnvironment()) return;
-    let cancelled = false;
-    void listArchivedChats(archivedOwnerId)
-      .then((archived) => {
-        if (!cancelled) {
-          setArchivedCount(Array.isArray(archived) ? archived.length : 0);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setArchivedCount(0);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [archivedOwnerId]);
+  const {
+    accountName,
+    accountEmail,
+    accountTier,
+    accountTierPaid,
+    creditsLabel,
+    archivedCount,
+    loading,
+    error,
+    introDismissed,
+    loadThreads,
+    loadBootstrap,
+  } = useAppBootstrap({
+    workModeRef,
+    threadSurfaceRef,
+    hadSavedWorkModeRef,
+    selectedAgentId,
+    selectedAgentIdRef,
+    isViewingAgent,
+    agents,
+    setWorkspaces,
+    setAgents,
+    setThreads,
+    setSelectedThreadId,
+    setSelectedWorkspaceId,
+    setSelectedAgentId,
+    setThreadSurface,
+    setWorkMode,
+    setSidebarVisible,
+    setOperatorOpen,
+    applyTheme,
+    updateCustomizations,
+  });
 
   const sidebarHandlers = useAppSidebarHandlers({
     setWorkspaces,
@@ -2368,6 +2132,23 @@ export const App: React.FC = () => {
                 ? workspaces.find((w) => w.id === selectedWorkspaceId)?.displayName || t('viewCode')
                 : threads.find((tItem) => tItem.id === selectedThreadId)?.title || t('viewThreads');
 
+  const handleTitleBarModeChange = useCallback(
+    (m: WorkMode) => {
+      setWorkMode(m);
+      React.startTransition(() => {
+        setSettingsOpen((prev) => (prev ? false : prev));
+        setRoutinesOpen((prev) => (prev ? false : prev));
+        setCampaignsOpen((prev) => (prev ? false : prev));
+        setMarketplaceOpen((prev) => (prev ? false : prev));
+        setRemoteWorkspaceTarget((prev) => (prev ? null : prev));
+        closeWorkspaceStage();
+      });
+    },
+    [setWorkMode, closeWorkspaceStage],
+  );
+  const handleToggleSidebar = useCallback(() => setSidebarVisible((v) => !v), []);
+  const handleOpenUsageModal = useCallback(() => setIsUsageModalOpen(true), []);
+
   return (
     <div
       className="zoom-viewport"
@@ -2399,17 +2180,9 @@ export const App: React.FC = () => {
         <TitleBar
           title="Kite"
           activeMode={workMode}
-          onModeChange={(m) => {
-            setWorkMode(m);
-            setSettingsOpen(false);
-            setRoutinesOpen(false);
-            setCampaignsOpen(false);
-            setMarketplaceOpen(false);
-            setRemoteWorkspaceTarget(null);
-            closeWorkspaceStage();
-          }}
+          onModeChange={handleTitleBarModeChange}
           sidebarVisible={sidebarVisible}
-          onToggleSidebar={() => setSidebarVisible((v) => !v)}
+          onToggleSidebar={handleToggleSidebar}
           sidebarPosition={layoutStructure.sidebarPosition}
           platform={appPlatform}
           browserVisible={
@@ -2437,7 +2210,7 @@ export const App: React.FC = () => {
               return true;
             });
           }}
-          onOpenUsage={() => setIsUsageModalOpen(true)}
+          onOpenUsage={handleOpenUsageModal}
         />
 
         <GuidedLoginBanner />

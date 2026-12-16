@@ -13,6 +13,8 @@ const mockRemoteTerminalStart = vi.fn();
 const mockRemoteTerminalWrite = vi.fn();
 const mockRemoteTerminalResize = vi.fn();
 const mockRemoteTerminalKill = vi.fn();
+const mockRemoteTerminalList = vi.fn();
+const mockRemoteTerminalAttach = vi.fn();
 const terminalEventListeners = new Set<(ev: RemoteNodeEventEnvelope) => void>();
 
 vi.mock('../../../hooks/useRemoteNodes', () => ({
@@ -44,6 +46,11 @@ vi.mock('../../../lib/ipc/remote', async (importOriginal) => {
     },
   };
 });
+
+vi.mock('../../../lib/ipc/remoteTerminal', () => ({
+  remoteTerminalList: (...args: unknown[]) => mockRemoteTerminalList(...args),
+  remoteTerminalAttach: (...args: unknown[]) => mockRemoteTerminalAttach(...args),
+}));
 
 // Keep UnifiedDiffView lightweight and deterministic in JSDOM unit tests.
 vi.mock('../chat/UnifiedDiffView', () => ({
@@ -350,6 +357,16 @@ describe('RemoteNodeWorkspaceView', () => {
     mockRemoteTerminalWrite.mockResolvedValue({ ok: true });
     mockRemoteTerminalResize.mockResolvedValue({ ok: true });
     mockRemoteTerminalKill.mockResolvedValue({ ok: true });
+    mockRemoteTerminalList.mockResolvedValue({ ok: true, terminals: [] });
+    mockRemoteTerminalAttach.mockResolvedValue({
+      ok: true,
+      sessionId: 'term-1',
+      cwd: '/srv/kite',
+      cols: 100,
+      rows: 28,
+      replay: '',
+      snapshotLines: [],
+    });
     resetAppLocaleForTests('en');
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -1030,5 +1047,59 @@ describe('RemoteNodeWorkspaceView', () => {
 
     await user.click(screen.getByTestId('remote-header-fast-forward-btn'));
     expect(mockFastForward).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto-attaches to an active remote terminal with replay hydration and updates CWD live on terminal.cwd', async () => {
+    mockUseRemoteNodes.mockReturnValue(makeNodesHook());
+    mockUseRemoteNodeSession.mockReturnValue(makeSession());
+    mockRemoteTerminalList.mockResolvedValueOnce({
+      ok: true,
+      terminals: [
+        {
+          sessionId: 'term-reattach-1',
+          workspaceId: 'ws-1',
+          cwd: '/srv/kite',
+          cols: 100,
+          rows: 28,
+        },
+      ],
+    });
+    mockRemoteTerminalAttach.mockResolvedValueOnce({
+      ok: true,
+      sessionId: 'term-reattach-1',
+      cwd: '/srv/kite',
+      cols: 100,
+      rows: 28,
+      replay: 'cached prompt$ ls\nREADME.md\n',
+      snapshotLines: [],
+    });
+
+    render(<RemoteNodeWorkspaceView nodeId="node-vps-1" initialTab="terminal" onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(mockRemoteTerminalList).toHaveBeenCalledWith('node-vps-1');
+      expect(mockRemoteTerminalAttach).toHaveBeenCalledWith('node-vps-1', 'term-reattach-1');
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('remote-terminal-output')).toHaveTextContent('cached prompt$ ls');
+      expect(screen.getByTestId('remote-terminal-output')).toHaveTextContent('README.md');
+    });
+    expect(screen.getByTestId('remote-terminal-status-badge')).toHaveAttribute('data-status', 'running');
+    expect(screen.getByTitle('/srv/kite')).toBeInTheDocument();
+
+    act(() => {
+      for (const listener of terminalEventListeners) {
+        listener({
+          nodeId: 'node-vps-1',
+          event: 'terminal.cwd',
+          payload: { sessionId: 'term-reattach-1', cwd: '/srv/kite/src-tauri' },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTitle('/srv/kite/src-tauri')).toBeInTheDocument();
+    });
   });
 });

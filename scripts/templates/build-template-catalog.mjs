@@ -31,7 +31,7 @@ const VALID_MOD_DATA_SLICES = new Set([
   'mcp', 'context',
 ]);
 const VALID_MOD_CONFIG_KINDS = new Set(['boolean', 'enum', 'number', 'string']);
-const ALLOWED_PREVIEW_VARIANTS = ['default', 'thread', 'code', 'right-dock', 'sidebar', 'status-bar', 'composer', 'context'];
+const ALLOWED_PREVIEW_VARIANTS = ['default', 'thread', 'code', 'right-dock', 'sidebar', 'status-bar', 'composer', 'titlebar', 'context'];
 const PREVIEW_EXTS = ['.webp', '.png'];
 const BUILTIN_LAYOUT_IDS = ['default'];
 const BUILTIN_MOD_IDS = ['show', 'odd-tracker', 'project-roadmap', 'quotas', 'skills'];
@@ -105,6 +105,7 @@ function discoverAndCopyPreviews(previewsDir, outPreviewsDir, kindPlural, id, ba
   if (!fs.existsSync(kindSrcDir)) return null;
 
   const previewImages = {};
+  const variantSha256 = {};
   const copiedFiles = [];
   let primaryUrl = null;
   let primarySha256 = null;
@@ -118,14 +119,16 @@ function discoverAndCopyPreviews(previewsDir, outPreviewsDir, kindPlural, id, ba
     const bytes = fs.readFileSync(found.fullPath);
     fs.writeFileSync(path.join(destDir, found.fileName), bytes);
 
+    const digest = sha256Hex(bytes);
     const relUrl = `previews/${kindPlural}/${found.fileName}`;
     const resolvedUrl = baseUrl ? `${baseUrl}/${relUrl}` : relUrl;
     previewImages[variant] = resolvedUrl;
+    variantSha256[variant] = digest;
     copiedFiles.push({ variant, fileName: found.fileName, bytes: bytes.length });
 
     if (variant === 'default' || primaryUrl === null) {
       primaryUrl = resolvedUrl;
-      primarySha256 = sha256Hex(bytes);
+      primarySha256 = digest;
     }
   }
 
@@ -134,6 +137,7 @@ function discoverAndCopyPreviews(previewsDir, outPreviewsDir, kindPlural, id, ba
     previewImageUrl: primaryUrl,
     previewImages,
     previewImageSha256: primarySha256,
+    variantSha256,
     copiedFiles,
   };
 }

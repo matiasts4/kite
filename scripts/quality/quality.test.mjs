@@ -24,6 +24,7 @@ import {
   scanFilesWithDefender,
 } from './verify-defender.mjs';
 import { exportCdnBundle } from '../templates/export-cdn-bundle.mjs';
+import { assertPreviewCoverage } from '../templates/layout-quality-checks.mjs';
 import { matchesAnyGlob, normalizeRelPath } from './git-diff-files.mjs';
 import {
   extractRegisteredHandlers,
@@ -1818,6 +1819,169 @@ test('verify-agent-contracts validates S6 consolidated team contract (argos, git
 
   const repoResult = verifyAgentContractsWorkspace(REPO_ROOT);
   assert.equal(repoResult.ok, true, `repo verify-agent-contracts failed: ${JSON.stringify(repoResult.errors)}`);
+});
+
+test('assertPreviewCoverage enforces cross-mod primary uniqueness, within-mod secondary uniqueness, and titlebar variant coverage under strictPreviews', () => {
+  const sha = (ch) => ch.repeat(64);
+  const baseLayouts = {
+    default: {
+      previewImages: { default: 'previews/layouts/default.webp' },
+      previewImageSha256: sha('0'),
+    },
+  };
+  const baseBuiltinMods = {
+    show: { previewImages: { default: 'previews/mods/show.webp' }, previewImageSha256: sha('1') },
+    'odd-tracker': { previewImages: { default: 'previews/mods/odd-tracker.webp' }, previewImageSha256: sha('2') },
+    'project-roadmap': { previewImages: { default: 'previews/mods/project-roadmap.webp' }, previewImageSha256: sha('3') },
+    quotas: { previewImages: { default: 'previews/mods/quotas.webp' }, previewImageSha256: sha('4') },
+    skills: { previewImages: { default: 'previews/mods/skills.webp' }, previewImageSha256: sha('5') },
+  };
+
+  // 1. Duplicate primary SHA-256 between two mods -> fails under strictPreviews: true
+  assert.throws(
+    () =>
+      assertPreviewCoverage({
+        templates: [],
+        mods: [
+          { id: 'context-radar', allowedRegions: ['status-bar'], defaultRegion: 'status-bar', defaultSlots: ['titlebar.pill'] },
+        ],
+        packagedPreviews: {
+          layouts: baseLayouts,
+          mods: {
+            ...baseBuiltinMods,
+            'context-radar': {
+              previewImages: {
+                default: 'previews/mods/context-radar.webp',
+                'status-bar': 'previews/mods/context-radar--status-bar.webp',
+                titlebar: 'previews/mods/context-radar--titlebar.webp',
+              },
+              previewImageSha256: sha('4'), // collides with quotas
+              variantSha256: {
+                default: sha('4'),
+                'status-bar': sha('a'),
+                titlebar: sha('4'),
+              },
+            },
+          },
+        },
+        strictPreviews: true,
+      }),
+    /shares identical primary previewImageSha256/,
+  );
+
+  // 2. Duplicate secondary variant (status-bar == default on a right-dock mod) -> fails under strictPreviews: true
+  assert.throws(
+    () =>
+      assertPreviewCoverage({
+        templates: [],
+        mods: [
+          { id: 'git-timeline', allowedRegions: ['right-dock', 'status-bar'], defaultRegion: 'right-dock' },
+        ],
+        packagedPreviews: {
+          layouts: baseLayouts,
+          mods: {
+            ...baseBuiltinMods,
+            'git-timeline': {
+              previewImages: {
+                default: 'previews/mods/git-timeline.webp',
+                'status-bar': 'previews/mods/git-timeline--status-bar.webp',
+              },
+              previewImageSha256: sha('6'),
+              variantSha256: {
+                default: sha('6'),
+                'status-bar': sha('6'),
+              },
+            },
+          },
+        },
+        strictPreviews: true,
+      }),
+    /secondary variant 'status-bar' is byte-identical to 'default'/,
+  );
+
+  // 3. Missing 'titlebar' variant on a titlebar.pill-default mod -> fails under strictPreviews: true
+  assert.throws(
+    () =>
+      assertPreviewCoverage({
+        templates: [],
+        mods: [
+          { id: 'mcp-hub', allowedRegions: ['status-bar'], defaultRegion: 'status-bar', defaultSlots: ['titlebar.pill'] },
+        ],
+        packagedPreviews: {
+          layouts: baseLayouts,
+          mods: {
+            ...baseBuiltinMods,
+            'mcp-hub': {
+              previewImages: {
+                default: 'previews/mods/mcp-hub.webp',
+                'status-bar': 'previews/mods/mcp-hub--status-bar.webp',
+              },
+              previewImageSha256: sha('7'),
+              variantSha256: {
+                default: sha('7'),
+                'status-bar': sha('8'),
+              },
+            },
+          },
+        },
+        strictPreviews: true,
+      }),
+    /missing 'titlebar' preview variant/,
+  );
+
+  // 4. Intentional primary aliases (composer == default on composer.toolbar-default mod, titlebar == default on titlebar.pill-default mod) -> passes
+  assert.doesNotThrow(() =>
+    assertPreviewCoverage({
+      templates: [],
+      mods: [
+        {
+          id: 'prompt-deck',
+          allowedRegions: ['status-bar'],
+          allowedSlots: ['composer.toolbar'],
+          defaultRegion: 'status-bar',
+          defaultSlots: ['composer.toolbar'],
+        },
+        {
+          id: 'mcp-hub',
+          allowedRegions: ['status-bar'],
+          allowedSlots: ['titlebar.pill', 'status-bar'],
+          defaultRegion: 'status-bar',
+          defaultSlots: ['titlebar.pill'],
+        },
+      ],
+      packagedPreviews: {
+        layouts: baseLayouts,
+        mods: {
+          ...baseBuiltinMods,
+          'prompt-deck': {
+            previewImages: {
+              default: 'previews/mods/prompt-deck.webp',
+              composer: 'previews/mods/prompt-deck--composer.webp',
+            },
+            previewImageSha256: sha('9'),
+            variantSha256: {
+              default: sha('9'),
+              composer: sha('9'),
+            },
+          },
+          'mcp-hub': {
+            previewImages: {
+              default: 'previews/mods/mcp-hub.webp',
+              titlebar: 'previews/mods/mcp-hub--titlebar.webp',
+              'status-bar': 'previews/mods/mcp-hub--status-bar.webp',
+            },
+            previewImageSha256: sha('a'),
+            variantSha256: {
+              default: sha('a'),
+              titlebar: sha('a'),
+              'status-bar': sha('b'),
+            },
+          },
+        },
+      },
+      strictPreviews: true,
+    }),
+  );
 });
 
 test('verify-defender parses MpCmdRun threat output, discovers release targets, and enforces strict vs non-Windows skips', () => {

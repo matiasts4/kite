@@ -135,6 +135,32 @@ describe('galleryPreviews IPC & useGalleryPreviewImage hook', () => {
         previewImages: { default: 'a.webp' },
       })
     ).toBe('default');
+    expect(
+      resolvePrimaryModPreviewVariant({
+        defaultRegion: 'status-bar',
+        defaultSlots: ['titlebar.pill'],
+        previewImages: { default: 'a.webp', titlebar: 't.webp', 'status-bar': 'sb.webp' },
+      })
+    ).toBe('titlebar');
+    expect(
+      resolvePrimaryModPreviewVariant({
+        defaultRegion: 'titlebar.pill',
+        previewImages: { default: 'a.webp', titlebar: 't.webp' },
+      })
+    ).toBe('titlebar');
+    expect(
+      resolvePrimaryModPreviewVariant({
+        defaultRegion: 'titlebar',
+        previewImages: { default: 'a.webp' },
+      })
+    ).toBe('default');
+    expect(
+      resolvePrimaryModPreviewVariant({
+        defaultRegion: 'status-bar',
+        allowedSlots: ['titlebar.pill', 'status-bar'],
+        previewImages: { default: 'a.webp', titlebar: 't.webp', 'status-bar': 'sb.webp' },
+      })
+    ).toBe('titlebar');
 
     const sha = 'A'.repeat(64);
     expect(

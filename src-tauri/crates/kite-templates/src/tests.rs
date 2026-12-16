@@ -2588,9 +2588,14 @@ fn gallery_preview_sha256_cache_validation_and_composer_context_variants() {
     assert!(offline_mismatch.is_none());
     assert!(!cached_path.exists(), "stale cache file should be removed on mismatch + offline");
 
-    // (e) "composer" and "context" variants accepted by schema & read_gallery_preview_image_at.
+    // (e) "composer", "titlebar", and "context" variants accepted by schema & read_gallery_preview_image_at.
     fs::write(
         dist_previews.join("mods").join("prompt-deck--composer.webp"),
+        &webp_v1,
+    )
+    .unwrap();
+    fs::write(
+        dist_previews.join("mods").join("mcp-hub--titlebar.webp"),
         &webp_v1,
     )
     .unwrap();
@@ -2612,6 +2617,19 @@ fn gallery_preview_sha256_cache_validation_and_composer_context_variants() {
     assert_eq!(composer_dto.variant, "composer");
     assert_eq!(composer_dto.source, "local-dist");
 
+    let titlebar_dto = read_gallery_preview_image_at(
+        &roots,
+        "mod",
+        "mcp-hub",
+        Some("titlebar"),
+        None,
+        None,
+    )
+    .unwrap()
+    .expect("titlebar variant resolves");
+    assert_eq!(titlebar_dto.variant, "titlebar");
+    assert_eq!(titlebar_dto.source, "local-dist");
+
     let context_dto = read_gallery_preview_image_at(
         &roots,
         "mod",
@@ -2629,6 +2647,7 @@ fn gallery_preview_sha256_cache_validation_and_composer_context_variants() {
     manifest["preview"]["previewImages"] = json!({
         "default": "https://templates.kitecode.dev/v1/previews/layouts/default.webp",
         "composer": "https://templates.kitecode.dev/v1/previews/mods/prompt-deck--composer.webp",
+        "titlebar": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/prompt-deck--context.webp"
     });
     assert!(parse_and_validate_manifest(&serde_json::to_vec(&manifest).unwrap(), false).is_ok());

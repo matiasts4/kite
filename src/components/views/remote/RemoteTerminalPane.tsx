@@ -18,6 +18,10 @@ import {
   type RemoteNodeEventEnvelope,
   type RemoteWorkspaceInfo,
 } from '../../../lib/ipc/remote';
+import {
+  remoteTerminalAttach,
+  remoteTerminalList,
+} from '../../../lib/ipc/remoteTerminal';
 import type { TranslateFn } from './remoteWorkspaceUtils';
 
 const MAX_TERMINAL_OUTPUT_CHARS = 200 * 1024;
@@ -110,7 +114,48 @@ export const RemoteTerminalPane: React.FC<RemoteTerminalPaneProps> = ({
     setCwdLabel(null);
     setTerminalError(null);
     setStatus(estopActive ? 'halted' : 'idle');
-  }, [nodeId]);
+
+    if (!nodeId.trim() || estopActive) return;
+    let cancelled = false;
+
+    void remoteTerminalList(nodeId)
+      .then(async (listRes) => {
+        if (cancelled || activeTerminalIdRef.current) return;
+        const terminals = Array.isArray(listRes?.terminals) ? listRes.terminals : [];
+        if (terminals.length === 0) return;
+        const preferred =
+          (terminalWorkspaceId
+            ? terminals.find((term) => term.workspaceId === terminalWorkspaceId)
+            : undefined) ?? terminals[0];
+        if (!preferred?.sessionId) return;
+
+        const attached = await remoteTerminalAttach(nodeId, preferred.sessionId);
+        if (cancelled || activeTerminalIdRef.current || !attached?.ok) return;
+
+        const resolvedId = attached.sessionId || preferred.sessionId;
+        activeTerminalIdRef.current = resolvedId;
+        setTerminalId(resolvedId);
+        setStatus('running');
+        setCwdLabel(attached.cwd ?? preferred.cwd ?? null);
+
+        const initialText =
+          typeof attached.replay === 'string' && attached.replay.length > 0
+            ? attached.replay
+            : Array.isArray(attached.snapshotLines) && attached.snapshotLines.length > 0
+              ? attached.snapshotLines.join('\n')
+              : '';
+        if (initialText) {
+          setOutput(appendBoundedOutput('', initialText));
+        }
+      })
+      .catch((err) => {
+        console.warn('[RemoteTerminalPane] Failed to list/attach remote terminal:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [estopActive, nodeId]);
 
   useEffect(() => {
     if (estopActive) {
@@ -151,6 +196,17 @@ export const RemoteTerminalPane: React.FC<RemoteTerminalPaneProps> = ({
               : '';
         if (chunk) {
           setOutput((prev) => appendBoundedOutput(prev, chunk));
+        }
+        return;
+      }
+
+      if (ev.event === 'terminal.cwd') {
+        const evTid = extractTerminalSessionId(payload);
+        if (!activeTerminalIdRef.current || (evTid && evTid !== activeTerminalIdRef.current)) {
+          return;
+        }
+        if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
+          setCwdLabel(payload.cwd.trim());
         }
         return;
       }

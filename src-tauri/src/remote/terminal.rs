@@ -1,17 +1,34 @@
 use crate::remote::events::RemoteEventBus;
-use crate::remote::rpc::{blocking, opt_str, req_str, RpcContext, RpcError};
+use crate::remote::rpc::{blocking, opt_str, RpcContext, RpcError};
+use crate::remote::terminal_sanitize::{
+    probe_process_cwd, AdaptiveCwdPoller, ReplayRing, TerminalOutputSanitizer,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const MAX_REMOTE_TERMINALS: usize = 8;
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_PTY_EVENT_CHUNK_BYTES: usize = 16 * 1024;
 
 struct RemoteTerminalEntry {
     events: Arc<RemoteEventBus>,
     seq: AtomicU64,
-    _device_id: String,
-    _workspace_id: Option<String>,
+    sanitizer: Mutex<TerminalOutputSanitizer>,
+    replay_ring: Mutex<ReplayRing>,
+    cwd_poller: Mutex<AdaptiveCwdPoller>,
+    controller_device_id: Mutex<String>,
+    root_pid: Mutex<Option<u32>>,
+    initial_cwd: String,
+    current_cwd: Mutex<String>,
+    workspace_id: Option<String>,
+    cols: AtomicU16,
+    rows: AtomicU16,
+    created_at_ms: i64,
 }
 
 static REMOTE_TERMINALS: OnceLock<Mutex<HashMap<String, Arc<RemoteTerminalEntry>>>> =
@@ -20,6 +37,13 @@ static ACTIVE_REMOTE_TERMINAL_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn registry() -> &'static Mutex<HashMap<String, Arc<RemoteTerminalEntry>>> {
     REMOTE_TERMINALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub fn active_remote_terminal_count() -> usize {
@@ -39,7 +63,11 @@ pub fn is_remote_terminal(session_id: &str) -> bool {
         .contains_key(session_id)
 }
 
-const MAX_PTY_EVENT_CHUNK_BYTES: usize = 16 * 1024;
+pub(crate) fn extract_session_id(params: &Value) -> Result<String, RpcError> {
+    opt_str(params, "sessionId")
+        .or_else(|| opt_str(params, "terminalId"))
+        .ok_or_else(|| RpcError::invalid_params("sessionId (or terminalId) is required."))
+}
 
 /// Called from `crate::terminal::lifecycle::spawn_pty_reader` whenever raw PTY bytes arrive.
 /// Uses an atomic fast-path so local-only sessions incur zero lock overhead.
@@ -54,7 +82,21 @@ pub fn on_pty_output(session_id: &str, bytes: &[u8]) {
     let Some(entry) = entry else {
         return;
     };
-    for chunk in bytes.chunks(MAX_PTY_EVENT_CHUNK_BYTES) {
+
+    let sanitized = {
+        let mut sanitizer = entry.sanitizer.lock().unwrap_or_else(|e| e.into_inner());
+        sanitizer.sanitize(bytes)
+    };
+    if sanitized.is_empty() {
+        return;
+    }
+
+    {
+        let mut ring = entry.replay_ring.lock().unwrap_or_else(|e| e.into_inner());
+        ring.push(&sanitized);
+    }
+
+    for chunk in sanitized.chunks(MAX_PTY_EVENT_CHUNK_BYTES) {
         let seq = entry.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let payload = match std::str::from_utf8(chunk) {
             Ok(utf8) => json!({
@@ -70,6 +112,38 @@ pub fn on_pty_output(session_id: &str, bytes: &[u8]) {
             }),
         };
         entry.events.publish("terminal.output", payload);
+    }
+
+    let now = Instant::now();
+    let should_probe = {
+        let mut poller = entry.cwd_poller.lock().unwrap_or_else(|e| e.into_inner());
+        poller.mark_output();
+        if poller.should_poll(now) {
+            poller.begin_poll(now);
+            true
+        } else {
+            false
+        }
+    };
+    if should_probe {
+        let pid = *entry.root_pid.lock().unwrap_or_else(|e| e.into_inner());
+        let probed = pid.and_then(probe_process_cwd);
+        let changed = {
+            let mut poller = entry.cwd_poller.lock().unwrap_or_else(|e| e.into_inner());
+            poller.finish_poll(probed.clone())
+        };
+        if changed {
+            if let Some(new_cwd) = probed {
+                *entry.current_cwd.lock().unwrap_or_else(|e| e.into_inner()) = new_cwd.clone();
+                entry.events.publish(
+                    "terminal.cwd",
+                    json!({
+                        "sessionId": session_id,
+                        "cwd": new_cwd,
+                    }),
+                );
+            }
+        }
     }
 }
 
@@ -191,6 +265,8 @@ pub async fn handle_terminal_rpc(
         "terminal.write" => handle_terminal_write(params).await,
         "terminal.resize" => handle_terminal_resize(params).await,
         "terminal.kill" => handle_terminal_kill(params).await,
+        "terminal.list" => handle_terminal_list().await,
+        "terminal.attach" => handle_terminal_attach(ctx, params).await,
         _ => Err(RpcError::new(
             "method_not_found",
             format!("Unknown terminal RPC method '{method}'."),
@@ -227,30 +303,41 @@ async fn handle_terminal_start(ctx: &RpcContext, params: Value) -> Result<Value,
     };
     let cwd_str = resolved_cwd.to_string_lossy().into_owned();
 
-    // Prevent remote clients from attaching to local-only desktop PTYs.
-    let inserted = {
+    let (entry_arc, inserted) = {
         let mut guard = registry().lock().unwrap_or_else(|e| e.into_inner());
-        let already_remote = guard.contains_key(&session_id);
-        if !already_remote && crate::terminal::has_local_terminal_instance(&session_id) {
-            return Err(RpcError::new(
-                "forbidden",
-                format!("Session '{session_id}' belongs to a local-only terminal."),
-            ));
-        }
-        if !already_remote {
-            guard.insert(
-                session_id.clone(),
-                Arc::new(RemoteTerminalEntry {
-                    events: Arc::clone(&ctx.events),
-                    seq: AtomicU64::new(0),
-                    _device_id: ctx.device_id.clone(),
-                    _workspace_id: workspace_id.clone(),
-                }),
-            );
-            ACTIVE_REMOTE_TERMINAL_COUNT.store(guard.len(), Ordering::Release);
-            true
+        if let Some(existing) = guard.get(&session_id) {
+            (Arc::clone(existing), false)
         } else {
-            false
+            if crate::terminal::has_local_terminal_instance(&session_id) {
+                return Err(RpcError::new(
+                    "forbidden",
+                    format!("Session '{session_id}' belongs to a local-only terminal."),
+                ));
+            }
+            if guard.len() >= MAX_REMOTE_TERMINALS {
+                return Err(RpcError::new(
+                    "terminal_limit_reached",
+                    format!("Maximum of {MAX_REMOTE_TERMINALS} active remote terminals reached."),
+                ));
+            }
+            let entry = Arc::new(RemoteTerminalEntry {
+                events: Arc::clone(&ctx.events),
+                seq: AtomicU64::new(0),
+                sanitizer: Mutex::new(TerminalOutputSanitizer::new()),
+                replay_ring: Mutex::new(ReplayRing::default()),
+                cwd_poller: Mutex::new(AdaptiveCwdPoller::new(cwd_str.clone())),
+                controller_device_id: Mutex::new(ctx.device_id.clone()),
+                root_pid: Mutex::new(None),
+                initial_cwd: cwd_str.clone(),
+                current_cwd: Mutex::new(cwd_str.clone()),
+                workspace_id: workspace_id.clone(),
+                cols: AtomicU16::new(cols),
+                rows: AtomicU16::new(rows),
+                created_at_ms: current_unix_ms(),
+            });
+            guard.insert(session_id.clone(), Arc::clone(&entry));
+            ACTIVE_REMOTE_TERMINAL_COUNT.store(guard.len(), Ordering::Release);
+            (entry, true)
         }
     };
 
@@ -262,7 +349,34 @@ async fn handle_terminal_start(ctx: &RpcContext, params: Value) -> Result<Value,
         "columns": cols,
         "rows": rows,
     });
-    let start_res = blocking(move || crate::terminal::start_terminal_local_sync(req)).await?;
+    let mut start_handle =
+        tokio::task::spawn_blocking(move || crate::terminal::start_terminal_local_sync(req));
+    let start_res = match tokio::time::timeout(START_TIMEOUT, &mut start_handle).await {
+        Ok(join_res) => join_res
+            .map_err(|e| RpcError::internal(format!("Blocking terminal start failed: {e}")))?,
+        Err(_) => {
+            if inserted {
+                let mut guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+                guard.remove(&session_id);
+                ACTIVE_REMOTE_TERMINAL_COUNT.store(guard.len(), Ordering::Release);
+            }
+            let orphan_sid = session_id.clone();
+            tokio::spawn(async move {
+                let _ = start_handle.await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::terminal::terminate_terminal_local_sync(json!({
+                        "sessionId": orphan_sid,
+                        "preserveState": false,
+                    }))
+                })
+                .await;
+            });
+            return Err(RpcError::new(
+                "terminal_start_timeout",
+                "Timed out starting remote terminal after 10s.",
+            ));
+        }
+    };
 
     if let Some(err_msg) = start_res.get("error").and_then(Value::as_str) {
         if inserted {
@@ -275,7 +389,14 @@ async fn handle_terminal_start(ctx: &RpcContext, params: Value) -> Result<Value,
         )));
     }
 
-    // Re-check ESTOP after spawn to close any race where ESTOP fired mid-spawn.
+    if let Some(pid) = start_res
+        .get("rootPid")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32)
+    {
+        *entry_arc.root_pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+    }
+
     if crate::estop::is_estop_active() {
         let _ = kill_all_remote_terminals("estop_activated");
         return Err(RpcError::new(
@@ -298,7 +419,7 @@ async fn handle_terminal_start(ctx: &RpcContext, params: Value) -> Result<Value,
 
 async fn handle_terminal_write(params: Value) -> Result<Value, RpcError> {
     check_estop_allows_terminal("terminal.write")?;
-    let session_id = req_str(&params, "sessionId")?;
+    let session_id = extract_session_id(&params)?;
     if !is_remote_terminal(&session_id) {
         return Err(RpcError::new(
             "not_found",
@@ -351,7 +472,7 @@ async fn handle_terminal_write(params: Value) -> Result<Value, RpcError> {
             let Some(inst) = inst else {
                 return Err(RpcError::new("not_found", "Session not found"));
             };
-            let res = if let Ok(mut writer) = inst.writer.lock() {
+            let write_res = if let Ok(mut writer) = inst.writer.lock() {
                 writer
                     .write_all(&bytes)
                     .map_err(|e| RpcError::new("terminal_write_failed", e.to_string()))?;
@@ -363,7 +484,7 @@ async fn handle_terminal_write(params: Value) -> Result<Value, RpcError> {
                     "Terminal writer unavailable",
                 ))
             };
-            res
+            write_res
         })
         .await??;
         return Ok(json!({
@@ -380,13 +501,17 @@ async fn handle_terminal_write(params: Value) -> Result<Value, RpcError> {
 
 async fn handle_terminal_resize(params: Value) -> Result<Value, RpcError> {
     check_estop_allows_terminal("terminal.resize")?;
-    let session_id = req_str(&params, "sessionId")?;
-    if !is_remote_terminal(&session_id) {
+    let session_id = extract_session_id(&params)?;
+    let entry = {
+        let guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(&session_id).cloned()
+    };
+    let Some(entry) = entry else {
         return Err(RpcError::new(
             "not_found",
             format!("Remote terminal session '{session_id}' not found."),
         ));
-    }
+    };
 
     let cols = params
         .get("cols")
@@ -423,6 +548,9 @@ async fn handle_terminal_resize(params: Value) -> Result<Value, RpcError> {
         return Err(RpcError::new("terminal_resize_failed", msg));
     }
 
+    entry.cols.store(cols_u16, Ordering::Relaxed);
+    entry.rows.store(rows_u16, Ordering::Relaxed);
+
     Ok(json!({
         "ok": true,
         "sessionId": session_id,
@@ -432,7 +560,7 @@ async fn handle_terminal_resize(params: Value) -> Result<Value, RpcError> {
 }
 
 async fn handle_terminal_kill(params: Value) -> Result<Value, RpcError> {
-    let session_id = req_str(&params, "sessionId")?;
+    let session_id = extract_session_id(&params)?;
     let entry = {
         let mut guard = registry().lock().unwrap_or_else(|e| e.into_inner());
         let removed = guard.remove(&session_id);
@@ -470,5 +598,144 @@ async fn handle_terminal_kill(params: Value) -> Result<Value, RpcError> {
         "ok": true,
         "sessionId": session_id,
         "terminated": res.get("terminated").and_then(Value::as_bool).unwrap_or(false),
+    }))
+}
+
+fn refresh_entry_cwd(entry: &RemoteTerminalEntry) -> String {
+    let pid = *entry.root_pid.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(probed) = pid.and_then(probe_process_cwd) {
+        if !probed.is_empty() {
+            *entry.current_cwd.lock().unwrap_or_else(|e| e.into_inner()) = probed.clone();
+            return probed;
+        }
+    }
+    let current = entry.current_cwd.lock().unwrap_or_else(|e| e.into_inner());
+    if current.is_empty() {
+        entry.initial_cwd.clone()
+    } else {
+        current.clone()
+    }
+}
+
+async fn handle_terminal_list() -> Result<Value, RpcError> {
+    let entries: Vec<(String, Arc<RemoteTerminalEntry>)> = {
+        let guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect()
+    };
+
+    let mut terminals = Vec::with_capacity(entries.len());
+    for (session_id, entry) in entries {
+        let cwd = refresh_entry_cwd(&entry);
+        let controller_device_id = entry
+            .controller_device_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let root_pid = *entry.root_pid.lock().unwrap_or_else(|e| e.into_inner());
+        terminals.push(json!({
+            "sessionId": session_id,
+            "workspaceId": entry.workspace_id,
+            "cwd": cwd,
+            "cols": entry.cols.load(Ordering::Relaxed),
+            "rows": entry.rows.load(Ordering::Relaxed),
+            "controllerDeviceId": controller_device_id,
+            "rootPid": root_pid,
+            "createdAtMs": entry.created_at_ms,
+        }));
+    }
+
+    Ok(json!({
+        "ok": true,
+        "terminals": terminals,
+    }))
+}
+
+async fn handle_terminal_attach(ctx: &RpcContext, params: Value) -> Result<Value, RpcError> {
+    check_estop_allows_terminal("terminal.attach")?;
+    let session_id = extract_session_id(&params)?;
+    let force = params.get("force").and_then(Value::as_bool).unwrap_or(false);
+
+    let entry = {
+        let guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(&session_id).cloned()
+    };
+    let Some(entry) = entry else {
+        return Err(RpcError::new(
+            "not_found",
+            format!("Remote terminal session '{session_id}' not found."),
+        ));
+    };
+
+    let controller_device_id = {
+        let mut ctrl = entry
+            .controller_device_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *ctrl != ctx.device_id && !force {
+            return Err(RpcError::new(
+                "terminal_busy",
+                format!("Remote terminal '{session_id}' is controlled by another device."),
+            ));
+        }
+        *ctrl = ctx.device_id.clone();
+        ctrl.clone()
+    };
+
+    {
+        let mut poller = entry.cwd_poller.lock().unwrap_or_else(|e| e.into_inner());
+        poller.on_focus_or_attach();
+    }
+    let cwd = refresh_entry_cwd(&entry);
+
+    let replay = {
+        let ring = entry.replay_ring.lock().unwrap_or_else(|e| e.into_inner());
+        ring.snapshot_utf8()
+    };
+
+    let sid = session_id.clone();
+    let snapshot_lines = blocking(move || {
+        let inst = {
+            let map = crate::terminal::get_terminals()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.get(&sid).cloned()
+        };
+        let Some(inst) = inst else {
+            return Vec::new();
+        };
+        let Ok(mut vt) = inst.vt_engine.lock() else {
+            return Vec::new();
+        };
+        match vt.get_snapshot_diff(0, false, None) {
+            crate::vt_engine::TerminalSnapshotPollResponse::Snapshot { snapshot, .. } => snapshot
+                .dirty_rows
+                .into_iter()
+                .map(|row| {
+                    let line: String = row
+                        .cells
+                        .into_iter()
+                        .filter(|c| c.width != 0)
+                        .map(|c| c.ch)
+                        .collect();
+                    line.trim_end().to_string()
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    })
+    .await?;
+
+    Ok(json!({
+        "ok": true,
+        "sessionId": session_id,
+        "cwd": cwd,
+        "cols": entry.cols.load(Ordering::Relaxed),
+        "rows": entry.rows.load(Ordering::Relaxed),
+        "replay": replay,
+        "snapshotLines": snapshot_lines,
+        "controllerDeviceId": controller_device_id,
     }))
 }

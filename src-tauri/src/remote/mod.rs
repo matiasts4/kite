@@ -15,11 +15,14 @@ pub mod rpc;
 pub mod server;
 pub mod tailscale;
 pub mod terminal;
+pub mod terminal_sanitize;
 pub mod thread_transfer;
 pub mod voice;
 pub mod ws_transport;
 #[cfg(test)]
 pub mod tests;
+#[cfg(test)]
+mod terminal_tests;
 #[cfg(test)]
 mod ws_transport_tests;
 

@@ -60,7 +60,10 @@ async function main() {
     target,
     compId,
     outPath,
-    '--image-format=png',
+    '--image-format=jpeg',
+    '--jpeg-quality=96',
+    '--gl=angle',
+    '--hardware-acceleration=if-possible',
     '--codec=h264',
     '--crf=15',
     '--pixel-format=yuv420p',
@@ -76,7 +79,7 @@ async function main() {
     args.push(`--browser-executable=${browserExe}`);
   }
 
-  console.log(`Rendering ${compId} -> ${outPath} (PNG lossless frames, bt709, concurrency=${concurrency})`);
+  console.log(`Rendering ${compId} -> ${outPath} (ANGLE GPU, q=96 JPEG frames, bt709, concurrency=${concurrency})`);
   await runNode(args);
 }
 

@@ -4,10 +4,34 @@ import manifestJson from '../public/captures/manifest.json';
 import { computeClipPlayback, VIDEO_FPS } from './config';
 
 export const AUDIO_FPS = VIDEO_FPS;
-export const AUDIO_TOTAL_FRAMES = 6048; // Exact 100.80s @ 60fps (42 bars @ 100 BPM)
-export const FREEZE_BRIDGE_FRAMES = 36; // 0.60s firstFrameSrc bridge before <OffthreadVideo> starts at t=0
+export const AUDIO_TOTAL_FRAMES = 5248; // Exact 87.467s @ 60fps (41 bars @ 112.5 BPM)
+export const FREEZE_BRIDGE_FRAMES = 32; // 0.533s firstFrameSrc bridge before <OffthreadVideo> starts at t=0
 
-type V10ClipKey =
+// Remotion 4 + FFmpeg AAC 48 kHz @ 60fps priming compensation (~1024-2048 samples = ~2.0 frames)
+const OUTPUT_AUDIO_OFFSET_F = 2.0;
+
+// Measured peak frame offset (at 60fps) within each 48 kHz SFX stem
+const PEAK_F: Record<string, number> = {
+  'audio/sfx/sub-impact.wav': 0.13,
+  'audio/sfx/air-wipe.wav': 13.24,
+  'audio/sfx/pill-detent.wav': 0.94,
+  'audio/sfx/orb-wake.wav': 2.48,
+  'audio/sfx/click-1.wav': 0.04,
+  'audio/sfx/click-2.wav': 0.01,
+  'audio/sfx/click-3.wav': 0.04,
+  'audio/sfx/key-1.wav': 0.05,
+  'audio/sfx/key-2.wav': 0.03,
+  'audio/sfx/key-3.wav': 0.04,
+  'audio/sfx/key-4.wav': 0.04,
+  'audio/sfx/chime-resolve.wav': 10.59,
+};
+
+function sfxFrom(targetPeakF: number, src: string, minFrame = 0): number {
+  const peakLag = PEAK_F[src] ?? 0;
+  return Math.max(minFrame, Math.round(targetPeakF - peakLag - OUTPUT_AUDIO_OFFSET_F));
+}
+
+type V11ClipKey =
   | '01-complex-thread.mp4'
   | '02-real-agy-code.mp4'
   | '03-subagents-expanded.mp4'
@@ -27,6 +51,8 @@ const KEY_FILES = [
   'audio/sfx/key-3.wav',
   'audio/sfx/key-4.wav',
 ] as const;
+
+const BURST_STAIRCASE = [0.92, 1.0, 0.85, 1.05, 0.9, 0.98] as const;
 
 interface CueEventRecord {
   type?: string;
@@ -70,7 +96,7 @@ interface PlaybackTiming {
 }
 
 interface SceneTimingSpec {
-  clip: V10ClipKey;
+  clip: V11ClipKey;
   sceneStart: number;
   liveStart: number;
   liveEnd: number;
@@ -87,49 +113,49 @@ export interface ScheduledSfxCue {
 
 const SAFE_MANIFEST = (manifestJson ?? {}) as unknown as SafeCaptureManifest;
 
-// Locked v10 100.80s (42 bars @ 100 BPM) timeline windows: every cut lands on exact Bar Beat 1
-const V10_SCENES = {
+// Locked v11 87.467s (41 bars @ 112.5 BPM) timeline windows: every cut lands on exact Bar Beat 1
+const V11_SCENES = {
   complexThread: {
-    clip: '01-complex-thread.mp4' as V10ClipKey,
-    sceneStart: 144, // Bar 1 (2.40s)
-    liveStart: 144 + FREEZE_BRIDGE_FRAMES, // 180
-    liveEnd: 1008, // Bar 7 (16.80s)
-    liveFrames: 1008 - (144 + FREEZE_BRIDGE_FRAMES), // 828 (13.80s)
+    clip: '01-complex-thread.mp4' as V11ClipKey,
+    sceneStart: 256, // Bar 2 (4.267s)
+    liveStart: 256 + FREEZE_BRIDGE_FRAMES, // 288
+    liveEnd: 896, // Bar 7 (14.933s)
+    liveFrames: 896 - (256 + FREEZE_BRIDGE_FRAMES), // 608 (10.133s)
   },
   agenticBrowser: {
-    clip: '06-agentic-browser.mp4' as V10ClipKey,
-    sceneStart: 1008, // Bar 7 (16.80s)
-    liveStart: 1008 + FREEZE_BRIDGE_FRAMES, // 1044
-    liveEnd: 1872, // Bar 13 (31.20s)
-    liveFrames: 1872 - (1008 + FREEZE_BRIDGE_FRAMES), // 828 (13.80s)
+    clip: '06-agentic-browser.mp4' as V11ClipKey,
+    sceneStart: 896, // Bar 7 (14.933s)
+    liveStart: 896 + FREEZE_BRIDGE_FRAMES, // 928
+    liveEnd: 1536, // Bar 12 (25.600s)
+    liveFrames: 1536 - (896 + FREEZE_BRIDGE_FRAMES), // 608 (10.133s)
   },
   subagentsExpanded: {
-    clip: '03-subagents-expanded.mp4' as V10ClipKey,
-    sceneStart: 1872, // Bar 13 (31.20s)
-    liveStart: 1872 + FREEZE_BRIDGE_FRAMES, // 1908
-    liveEnd: 2592, // Bar 18 (43.20s)
-    liveFrames: 2592 - (1872 + FREEZE_BRIDGE_FRAMES), // 684 (11.40s)
+    clip: '03-subagents-expanded.mp4' as V11ClipKey,
+    sceneStart: 1536, // Bar 12 (25.600s)
+    liveStart: 1536 + FREEZE_BRIDGE_FRAMES, // 1568
+    liveEnd: 2048, // Bar 16 (34.133s)
+    liveFrames: 2048 - (1536 + FREEZE_BRIDGE_FRAMES), // 480 (8.000s)
   },
   kiteswarmManada: {
-    clip: '04-kiteswarm-manada.mp4' as V10ClipKey,
-    sceneStart: 2736, // Bar 19 (45.60s)
-    liveStart: 2736 + FREEZE_BRIDGE_FRAMES, // 2772
-    liveEnd: 3600, // Bar 25 (60.00s)
-    liveFrames: 3600 - (2736 + FREEZE_BRIDGE_FRAMES), // 828 (13.80s)
+    clip: '04-kiteswarm-manada.mp4' as V11ClipKey,
+    sceneStart: 2176, // Bar 17 (36.267s)
+    liveStart: 2176 + FREEZE_BRIDGE_FRAMES, // 2208
+    liveEnd: 2816, // Bar 22 (46.933s)
+    liveFrames: 2816 - (2176 + FREEZE_BRIDGE_FRAMES), // 608 (10.133s)
   },
   agentsExecute: {
-    clip: '05-agents-execute.mp4' as V10ClipKey,
-    sceneStart: 3744, // Bar 26 (62.40s)
-    liveStart: 3744 + FREEZE_BRIDGE_FRAMES, // 3780
-    liveEnd: 4464, // Bar 31 (74.40s)
-    liveFrames: 4464 - (3744 + FREEZE_BRIDGE_FRAMES), // 684 (11.40s)
+    clip: '05-agents-execute.mp4' as V11ClipKey,
+    sceneStart: 3200, // Bar 25 (53.333s)
+    liveStart: 3200 + FREEZE_BRIDGE_FRAMES, // 3232
+    liveEnd: 3840, // Bar 30 (64.000s)
+    liveFrames: 3840 - (3200 + FREEZE_BRIDGE_FRAMES), // 608 (10.133s)
   },
   realAgyCode: {
-    clip: '02-real-agy-code.mp4' as V10ClipKey,
-    sceneStart: 4608, // Bar 32 (76.80s)
-    liveStart: 4608 + FREEZE_BRIDGE_FRAMES, // 4644
-    liveEnd: 5472, // Bar 38 (91.20s)
-    liveFrames: 5472 - (4608 + FREEZE_BRIDGE_FRAMES), // 828 (13.80s)
+    clip: '02-real-agy-code.mp4' as V11ClipKey,
+    sceneStart: 3968, // Bar 31 (66.133s)
+    liveStart: 3968 + FREEZE_BRIDGE_FRAMES, // 4000
+    liveEnd: 4608, // Bar 36 (76.800s)
+    liveFrames: 4608 - (3968 + FREEZE_BRIDGE_FRAMES), // 608 (10.133s)
   },
 } as const satisfies Record<string, SceneTimingSpec>;
 
@@ -139,24 +165,27 @@ const NATURAL_PLAYBACK_OPTIONS = {
   maxRate: 1.0,
 } as const;
 
-// Exact v10 100 BPM / 6048f macro visual & musical anchors (Beat 1 bar cuts + Beat 3 bridge detents)
-const V10_ANCHORS = {
-  openSubImpact: 0, // Bar 0 Beat 1 (0.00s)
-  wipeT1: 144, // Bar 1 Beat 1 (2.40s) -> Complex Thread
-  wipeT2: 1008, // Bar 7 Beat 1 (16.80s) -> Agentic Embedded Browser QA
-  wipeT3: 1872, // Bar 13 Beat 1 (31.20s) -> Subagents Expanded
-  wipeT4: 2592, // Bar 18 Beat 1 (43.20s) -> Swarm Bridge Breath 1
-  swarmIgnite: 2664, // Bar 18 Beat 3 (44.40s) -> Swarm tactile detent
-  manadaSubImpact: 2736, // Bar 19 Beat 1 (45.60s) -> La Manada hero climax
-  wipeT5: 2736, // Bar 19 Beat 1 (45.60s) -> KiteSwarm La Manada
-  wipeT6: 3600, // Bar 25 Beat 1 (60.00s) -> Agents Bridge Breath 2
-  agentsIgnite: 3672, // Bar 25 Beat 3 (61.20s) -> Specialists tactile detent
-  wipeT7: 3744, // Bar 26 Beat 1 (62.40s) -> Specialist Agents Execute
-  wipeT8: 4464, // Bar 31 Beat 1 (74.40s) -> Mode Switch Breath 3
-  modePillSnap: 4536, // Bar 31 Beat 3 (75.60s) -> Signature Code | Thread detent snap
-  wipeT9: 4608, // Bar 32 Beat 1 (76.80s) -> Code Mode
-  wipeT10: 5472, // Bar 38 Beat 1 (91.20s) -> Unified Closing
-  closingChime: 5760, // Bar 40 Beat 1 (96.00s) -> Warm open Dadd9 resolution
+// Exact v11 112.5 BPM / 5248f macro visual & musical anchors (Beat 1 bar cuts + Beat 3 bridge detents)
+const V11_ANCHORS = {
+  openSubImpact: 0, // Bar 0 Beat 1 (0.000s)
+  wipeT1: 256, // Bar 2 Beat 1 (4.267s) -> Scene02ComplexThread
+  wipeT2: 896, // Bar 7 Beat 1 (14.933s) -> Scene03AgenticBrowser
+  wipeT3: 1536, // Bar 12 Beat 1 (25.600s) -> Scene04SubagentsExpanded
+  wipeT4: 2048, // Bar 16 Beat 1 (34.133s) -> Scene05SwarmBridge
+  swarmIgnite: 2112, // Bar 16 Beat 3 (35.200s) -> Swarm tactile detent
+  wipeT5: 2176, // Bar 17 Beat 1 (36.267s) -> Scene06KiteSwarmPack
+  manadaSubImpact: 2176, // Bar 17 Beat 1 (36.267s) -> La Manada hero lift
+  wipeT6: 2816, // Bar 22 Beat 1 (46.933s) -> Scene07ArgosVoiceAndPacks
+  orbWake1: 2880, // Bar 22 Beat 3 (48.000s) -> Argos Voice Orb phase shift 1
+  orbWake2: 3008, // Bar 23 Beat 3 (50.133s) -> Argos Voice Orb phase shift 2
+  wipeT7: 3072, // Bar 24 Beat 1 (51.200s) -> Scene08AgentsBridge
+  agentsIgnite: 3136, // Bar 24 Beat 3 (52.267s) -> Specialists tactile detent
+  wipeT8: 3200, // Bar 25 Beat 1 (53.333s) -> Scene09AgentsExecute
+  wipeT9: 3840, // Bar 30 Beat 1 (64.000s) -> Scene10ModeSwitch
+  modePillSnap: 3904, // Bar 30 Beat 3 (65.067s) -> Signature Code | Thread detent snap
+  wipeT10: 3968, // Bar 31 Beat 1 (66.133s) -> Scene11RealAgyCode
+  wipeT11: 4608, // Bar 36 Beat 1 (76.800s) -> Scene12UnifiedClosing
+  closingChime: 4992, // Bar 39 Beat 1 (83.200s) -> Luminous open Dadd9 resolution
 } as const;
 
 function extractEventSeconds(ev: CueEventRecord): number | null {
@@ -190,7 +219,7 @@ function pushFiniteSeconds(target: number[], values?: number[]): void {
   }
 }
 
-function readClipCueTimes(clipKey: V10ClipKey): {
+function readClipCueTimes(clipKey: V11ClipKey): {
   clicks: number[];
   keys: number[];
   enters: number[];
@@ -242,8 +271,8 @@ function readClipCueTimes(clipKey: V10ClipKey): {
           : null;
 
     if (keys.length === 0 && typingStart !== null && typingEnd !== null && typingEnd > typingStart) {
-      const span = Math.min(4.2, typingEnd - typingStart);
-      const count = Math.max(10, Math.min(24, Math.round(span / 0.14)));
+      const span = Math.min(3.8, typingEnd - typingStart);
+      const count = Math.max(8, Math.min(20, Math.round(span / 0.14)));
       for (let i = 0; i < count; i += 1) {
         const jitter = ((i * 37) % 5) * 0.008;
         keys.push(typingStart + (i / Math.max(1, count - 1)) * span + jitter);
@@ -257,7 +286,7 @@ function readClipCueTimes(clipKey: V10ClipKey): {
   return { clicks, keys, enters };
 }
 
-function getSafePlayback(clipKey: V10ClipKey, liveFrames: number): PlaybackTiming {
+function getSafePlayback(clipKey: V11ClipKey, liveFrames: number): PlaybackTiming {
   const playback = computeClipPlayback(
     clipKey as Parameters<typeof computeClipPlayback>[0],
     liveFrames,
@@ -271,7 +300,7 @@ function getSafePlayback(clipKey: V10ClipKey, liveFrames: number): PlaybackTimin
 
 /**
  * Maps clip-local event seconds into exact global composition frames relative to liveStartFrame
- * (sceneStart + 36f Freeze-Frame Bridge) by inverting startFromFrame and playbackRate.
+ * (sceneStart + 32f Freeze-Frame Bridge) by inverting startFromFrame and playbackRate.
  */
 function mapClipTimesToFrames(
   seconds: number[],
@@ -331,13 +360,19 @@ function appendSceneInteractionCues(
   );
   const clickOffset = cfg.clickOffset ?? 0;
   const clickVolume = cfg.clickVolume ?? 0.24;
-  (clicks.length > 0 ? clicks : cfg.fallbackClicks).forEach((frame, idx) => {
+  const maxAllowedEnd = cfg.scene.liveEnd - 8;
+
+  (clicks.length > 0 ? clicks : cfg.fallbackClicks).forEach((targetFrame, idx) => {
+    const src = CLICK_FILES[(idx + clickOffset) % CLICK_FILES.length];
+    const from = Math.min(maxAllowedEnd, sfxFrom(targetFrame, src, cfg.scene.liveStart));
+    const dur = Math.min(8, cfg.scene.liveEnd - from);
+    if (dur <= 0) return;
     cues.push({
       id: `click-${cfg.tag}-${idx}`,
-      src: CLICK_FILES[(idx + clickOffset) % CLICK_FILES.length],
-      from: frame,
-      durationInFrames: 10,
-      volume: clickVolume,
+      src,
+      from,
+      durationInFrames: dur,
+      volume: Number((clickVolume * BURST_STAIRCASE[idx % BURST_STAIRCASE.length]).toFixed(3)),
     });
   });
 
@@ -351,7 +386,7 @@ function appendSceneInteractionCues(
     cfg.scene.liveEnd,
     playback,
     6,
-    cfg.maxKeys ?? 24,
+    cfg.maxKeys ?? 20,
   );
   const explicitEnters = mapClipTimesToFrames(
     ev.enters,
@@ -379,214 +414,246 @@ function appendSceneInteractionCues(
   const keyBaseVol = cfg.keyBaseVolume ?? 0.16;
   const enterVol = cfg.enterVolume ?? 0.26;
 
-  resolvedKeys.forEach((frame, idx) => {
+  resolvedKeys.forEach((targetFrame, idx) => {
     const isFallbackSend = explicitEnters.length === 0 && idx === resolvedKeys.length - 1;
+    const src = KEY_FILES[(idx + (clickOffset % 2)) % KEY_FILES.length];
+    const from = Math.min(maxAllowedEnd, sfxFrom(targetFrame, src, cfg.scene.liveStart));
+    const dur = Math.min(8, cfg.scene.liveEnd - from);
+    if (dur <= 0) return;
+    const staircase = BURST_STAIRCASE[idx % BURST_STAIRCASE.length];
     cues.push({
       id: `key-${cfg.tag}-${idx}`,
-      src: KEY_FILES[idx % KEY_FILES.length],
-      from: frame,
-      durationInFrames: 10,
-      volume: isFallbackSend ? enterVol : keyBaseVol + (idx % 3) * 0.015,
+      src,
+      from,
+      durationInFrames: dur,
+      volume: isFallbackSend ? enterVol : Number((keyBaseVol * staircase).toFixed(3)),
     });
   });
 
-  explicitEnters.forEach((frame, idx) => {
+  explicitEnters.forEach((targetFrame, idx) => {
+    const src = KEY_FILES[(resolvedKeys.length + idx + 3) % KEY_FILES.length];
+    const from = Math.min(maxAllowedEnd, sfxFrom(targetFrame, src, cfg.scene.liveStart));
+    const dur = Math.min(8, cfg.scene.liveEnd - from);
+    if (dur <= 0) return;
     cues.push({
       id: `enter-${cfg.tag}-${idx}`,
-      src: KEY_FILES[(resolvedKeys.length + idx + 3) % KEY_FILES.length],
-      from: frame,
-      durationInFrames: 10,
+      src,
+      from,
+      durationInFrames: dur,
       volume: enterVol,
     });
   });
 }
 
-// Defensive fallbacks aligned to locked v10 100.80s live frame windows
-const FALLBACK_THREAD_CLICKS = [218, 310];
-const FALLBACK_THREAD_KEYS = [232, 240, 248, 256, 264, 272, 280, 288, 296, 304];
-const FALLBACK_BROWSER_CLICKS = [1078, 1148, 1340, 1520];
-const FALLBACK_BROWSER_KEYS = [1088, 1096, 1104, 1112, 1120, 1128, 1136, 1144, 1152, 1160];
-const FALLBACK_SUBAGENTS_CLICKS = [1954, 2201, 2263, 2413];
-const FALLBACK_MANADA_CLICKS = [2836, 3055, 3249, 3418];
-const FALLBACK_AGENTS_CLICKS = [3838, 3906, 3964, 4018, 4108];
-const FALLBACK_AGENTS_KEYS = [4034, 4042, 4050, 4058, 4066, 4074, 4082, 4090, 4098, 4106];
-const FALLBACK_CODE_CLICKS = [4714, 4920, 5140];
-const FALLBACK_CODE_KEYS = [4649, 4657, 4665, 4673, 4681, 4689, 4697, 4705, 4713, 4721];
+// Defensive fallbacks aligned to locked v11 87.467s live frame windows
+const FALLBACK_THREAD_CLICKS = [312, 412];
+const FALLBACK_THREAD_KEYS = [326, 334, 342, 350, 358, 366, 374, 382, 390, 398];
+const FALLBACK_BROWSER_CLICKS = [956, 1020, 1180, 1340];
+const FALLBACK_BROWSER_KEYS = [964, 972, 980, 988, 996, 1004, 1012];
+const FALLBACK_SUBAGENTS_CLICKS = [1600, 1740, 1860, 1960];
+const FALLBACK_MANADA_CLICKS = [2240, 2410, 2580, 2720];
+const FALLBACK_AGENTS_CLICKS = [3268, 3330, 3390, 3440, 3530];
+const FALLBACK_AGENTS_KEYS = [3452, 3460, 3468, 3476, 3484, 3492, 3500, 3508];
+const FALLBACK_CODE_CLICKS = [4080, 4240, 4420];
+const FALLBACK_CODE_KEYS = [4012, 4020, 4028, 4036, 4044, 4052, 4060, 4068];
 
 export function resolveAudioCues(): ScheduledSfxCue[] {
   const cues: ScheduledSfxCue[] = [
-    // Macro downbeat sub impacts trimmed for warm true-peak headroom
+    // Macro downbeat sub impacts with AAC priming compensation
     {
       id: 'sub-impact-open',
       src: 'audio/sfx/sub-impact.wav',
-      from: V10_ANCHORS.openSubImpact,
-      durationInFrames: 90,
-      volume: 0.2,
+      from: sfxFrom(V11_ANCHORS.openSubImpact, 'audio/sfx/sub-impact.wav'),
+      durationInFrames: 88,
+      volume: 0.22,
     },
     {
       id: 'sub-impact-manada',
       src: 'audio/sfx/sub-impact.wav',
-      from: V10_ANCHORS.manadaSubImpact,
-      durationInFrames: 90,
-      volume: 0.16,
+      from: sfxFrom(V11_ANCHORS.manadaSubImpact, 'audio/sfx/sub-impact.wav'),
+      durationInFrames: 88,
+      volume: 0.18,
     },
 
-    // Silky 36f (0.60s) air wipes aligned to all 10 exact Beat-1 transitions (T1..T10)
+    // Silky 32f (0.533s) air wipes aligned to all 11 exact Beat-1 transitions (T1..T11)
     {
       id: 'air-wipe-t1',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT1,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.wipeT1 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.26,
     },
     {
       id: 'air-wipe-t2',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT2,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.wipeT2 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.25,
     },
     {
       id: 'air-wipe-t3',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT3,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.wipeT3 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.25,
     },
     {
       id: 'air-wipe-t4',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT4,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.wipeT4 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.26,
     },
     {
       id: 'air-wipe-t5',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT5,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.wipeT5 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.28,
     },
     {
       id: 'air-wipe-t6',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT6,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.wipeT6 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.25,
     },
     {
       id: 'air-wipe-t7',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT7,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.wipeT7 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.26,
     },
     {
       id: 'air-wipe-t8',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT8,
-      durationInFrames: 36,
-      volume: 0.25,
+      from: sfxFrom(V11_ANCHORS.wipeT8 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
+      volume: 0.26,
     },
     {
       id: 'air-wipe-t9',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT9,
-      durationInFrames: 36,
-      volume: 0.26,
+      from: sfxFrom(V11_ANCHORS.wipeT9 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
+      volume: 0.25,
     },
     {
       id: 'air-wipe-t10',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.wipeT10,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.wipeT10 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
+      volume: 0.26,
+    },
+    {
+      id: 'air-wipe-t11',
+      src: 'audio/sfx/air-wipe.wav',
+      from: sfxFrom(V11_ANCHORS.wipeT11 + 16, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.24,
     },
 
-    // Tactile Swarm capsule ignition on Bar 18 Beat 3 (44.40s / f=2664)
+    // Tactile Swarm capsule ignition on Bar 16 Beat 3 (35.200s / f=2112)
     {
       id: 'swarm-ignite-detent',
       src: 'audio/sfx/pill-detent.wav',
-      from: V10_ANCHORS.swarmIgnite,
-      durationInFrames: 20,
+      from: sfxFrom(V11_ANCHORS.swarmIgnite, 'audio/sfx/pill-detent.wav'),
+      durationInFrames: 18,
       volume: 0.78,
     },
     {
       id: 'swarm-ignite-air',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.swarmIgnite,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.swarmIgnite + 8, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.2,
     },
 
-    // Tactile Agents Bridge ignition on Bar 25 Beat 3 (61.20s / f=3672)
+    // Argos Voice Orb & Character Packs v1.2.0 phase shifts (f=2880 & f=3008)
+    {
+      id: 'argos-orb-wake-1',
+      src: 'audio/sfx/orb-wake.wav',
+      from: sfxFrom(V11_ANCHORS.orbWake1, 'audio/sfx/orb-wake.wav'),
+      durationInFrames: 52,
+      volume: 0.48,
+    },
+    {
+      id: 'argos-orb-wake-2',
+      src: 'audio/sfx/orb-wake.wav',
+      from: sfxFrom(V11_ANCHORS.orbWake2, 'audio/sfx/orb-wake.wav'),
+      durationInFrames: 52,
+      volume: 0.52,
+    },
+
+    // Tactile Agents Bridge ignition on Bar 24 Beat 3 (52.267s / f=3136)
     {
       id: 'agents-ignite-detent',
       src: 'audio/sfx/pill-detent.wav',
-      from: V10_ANCHORS.agentsIgnite,
-      durationInFrames: 20,
+      from: sfxFrom(V11_ANCHORS.agentsIgnite, 'audio/sfx/pill-detent.wav'),
+      durationInFrames: 18,
       volume: 0.76,
     },
     {
       id: 'agents-ignite-air',
       src: 'audio/sfx/air-wipe.wav',
-      from: V10_ANCHORS.agentsIgnite,
-      durationInFrames: 36,
+      from: sfxFrom(V11_ANCHORS.agentsIgnite + 8, 'audio/sfx/air-wipe.wav'),
+      durationInFrames: 32,
       volume: 0.2,
     },
 
-    // Signature tactile Code | Thread detent snap on Bar 31 Beat 3 (75.60s / f=4536)
+    // Signature tactile Code | Thread detent snap on Bar 30 Beat 3 (65.067s / f=3904)
     {
       id: 'pill-detent-hero',
       src: 'audio/sfx/pill-detent.wav',
-      from: V10_ANCHORS.modePillSnap,
-      durationInFrames: 20,
+      from: sfxFrom(V11_ANCHORS.modePillSnap, 'audio/sfx/pill-detent.wav'),
+      durationInFrames: 18,
       volume: 0.86,
     },
 
-    // Warm open Dadd9 harmonic resolve synced to Bar 40 Beat 1 (96.00s / f=5760)
+    // Warm open Dadd9 harmonic resolve synced to Bar 39 Beat 1 (83.200s / f=4992)
     {
       id: 'chime-closing',
       src: 'audio/sfx/chime-resolve.wav',
-      from: V10_ANCHORS.closingChime,
-      durationInFrames: 240,
-      volume: 0.72,
+      from: sfxFrom(V11_ANCHORS.closingChime, 'audio/sfx/chime-resolve.wav'),
+      durationInFrames: 228,
+      volume: 0.74,
     },
   ];
 
-  // Scene 02: Complex Thread (live 180..1008)
+  // Scene 02: Complex Thread (live 288..896)
   appendSceneInteractionCues(cues, {
     tag: 'thread',
-    scene: V10_SCENES.complexThread,
+    scene: V11_SCENES.complexThread,
     fallbackClicks: FALLBACK_THREAD_CLICKS,
     fallbackKeys: FALLBACK_THREAD_KEYS,
     clickSpacing: 14,
     maxClicks: 5,
     clickVolume: 0.24,
-    maxKeys: 24,
+    maxKeys: 20,
     keyBaseVolume: 0.16,
     enterVolume: 0.26,
   });
 
-  // Scene 03: Agentic Embedded Browser QA (live 1044..1872)
+  // Scene 03: Agentic Embedded Browser QA (live 928..1536)
   appendSceneInteractionCues(cues, {
     tag: 'browser',
-    scene: V10_SCENES.agenticBrowser,
+    scene: V11_SCENES.agenticBrowser,
     fallbackClicks: FALLBACK_BROWSER_CLICKS,
     fallbackKeys: FALLBACK_BROWSER_KEYS,
     clickSpacing: 14,
     maxClicks: 6,
     clickOffset: 1,
     clickVolume: 0.23,
-    maxKeys: 24,
+    maxKeys: 20,
     keyBaseVolume: 0.16,
     enterVolume: 0.26,
   });
 
-  // Scene 04: Expanded Subagents (live 1908..2592)
+  // Scene 04: Expanded Subagents (live 1568..2048)
   appendSceneInteractionCues(cues, {
     tag: 'subagents',
-    scene: V10_SCENES.subagentsExpanded,
+    scene: V11_SCENES.subagentsExpanded,
     fallbackClicks: FALLBACK_SUBAGENTS_CLICKS,
     clickSpacing: 18,
     maxClicks: 5,
@@ -594,10 +661,10 @@ export function resolveAudioCues(): ScheduledSfxCue[] {
     clickVolume: 0.23,
   });
 
-  // Scene 06: KiteSwarm · La Manada (live 2772..3600)
+  // Scene 06: KiteSwarm · La Manada (live 2208..2816)
   appendSceneInteractionCues(cues, {
     tag: 'manada',
-    scene: V10_SCENES.kiteswarmManada,
+    scene: V11_SCENES.kiteswarmManada,
     fallbackClicks: FALLBACK_MANADA_CLICKS,
     clickSpacing: 18,
     maxClicks: 5,
@@ -605,30 +672,30 @@ export function resolveAudioCues(): ScheduledSfxCue[] {
     clickVolume: 0.25,
   });
 
-  // Scene 08: Specialist Agents Execution (live 3780..4464)
+  // Scene 09: Specialist Agents Execution (live 3232..3840)
   appendSceneInteractionCues(cues, {
     tag: 'agents',
-    scene: V10_SCENES.agentsExecute,
+    scene: V11_SCENES.agentsExecute,
     fallbackClicks: FALLBACK_AGENTS_CLICKS,
     fallbackKeys: FALLBACK_AGENTS_KEYS,
     clickSpacing: 14,
     maxClicks: 5,
     clickVolume: 0.24,
-    maxKeys: 24,
+    maxKeys: 20,
     keyBaseVolume: 0.16,
     enterVolume: 0.26,
   });
 
-  // Scene 10: Real Antigravity CLI Code Mode (live 4644..5472)
+  // Scene 11: Real Antigravity CLI Code Mode (live 4000..4608)
   appendSceneInteractionCues(cues, {
     tag: 'code',
-    scene: V10_SCENES.realAgyCode,
+    scene: V11_SCENES.realAgyCode,
     fallbackClicks: FALLBACK_CODE_CLICKS,
     fallbackKeys: FALLBACK_CODE_KEYS,
     clickSpacing: 14,
     maxClicks: 5,
     clickVolume: 0.25,
-    maxKeys: 24,
+    maxKeys: 20,
     keyBaseVolume: 0.16,
     enterVolume: 0.26,
   });
@@ -638,14 +705,18 @@ export function resolveAudioCues(): ScheduledSfxCue[] {
 
 const SCHEDULED_CUES = resolveAudioCues();
 
-export const TrailerAudioTrack: React.FC = () => {
-  const children: React.ReactNode[] = [
-    React.createElement(Audio, {
-      key: 'v10-score-bed',
-      src: staticFile('audio/v10-score-bed.wav'),
-      volume: 0.9,
-    }),
-  ];
+export const TrailerAudioTrack: React.FC<{ bgm?: boolean }> = ({ bgm = true }) => {
+  const children: React.ReactNode[] = [];
+
+  if (bgm) {
+    children.push(
+      React.createElement(Audio, {
+        key: 'v11-score-bed',
+        src: staticFile('audio/v11-score-bed.wav'),
+        volume: 0.9,
+      }),
+    );
+  }
 
   for (const cue of SCHEDULED_CUES) {
     const clampedDuration = Math.min(cue.durationInFrames, AUDIO_TOTAL_FRAMES - cue.from);

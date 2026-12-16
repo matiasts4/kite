@@ -4,12 +4,13 @@ import { ObsidianCanvas } from '../components/ObsidianCanvas';
 import { BRIDGE_FRAMES, SCENE_DURATIONS } from '../config';
 
 const KITESWARM_CAMERA_TRACK: readonly CameraKeyframe[] = [
-  { frame: 0, zoom: 1.0, focusX: 1.0, focusY: 0.0 },
-  { frame: 200, zoom: 1.0, focusX: 1.0, focusY: 0.0 },
-  { frame: 330, zoom: 1.14, focusX: 1.0, focusY: 0.0 },
-  { frame: 760, zoom: 1.14, focusX: 1.0, focusY: 0.0 },
-  { frame: 854, zoom: 1.0, focusX: 1.0, focusY: 0.0 },
-  { frame: SCENE_DURATIONS.kiteSwarmPack, zoom: 1.0, focusX: 1.0, focusY: 0.0 },
+  { frame: 0, zoom: 1.0, focusX: 1.0, focusY: 0.02, rotX: 0, rotY: 0 },
+  { frame: 110, zoom: 1.0, focusX: 1.0, focusY: 0.02, rotX: 0, rotY: 0 },
+  { frame: 176, zoom: 1.21, focusX: 1.0, focusY: 0.02, rotX: 1.1, rotY: -2.6 },
+  { frame: 248, zoom: 1.22, focusX: 1.0, focusY: 0.02, rotX: 0.7, rotY: -1.4 },
+  { frame: 564, zoom: 1.22, focusX: 1.0, focusY: 0.02, rotX: 0.5, rotY: -1.0 },
+  { frame: 632, zoom: 1.0, focusX: 1.0, focusY: 0.02, rotX: 0, rotY: 0 },
+  { frame: SCENE_DURATIONS.kiteSwarmPack, zoom: 1.0, focusX: 1.0, focusY: 0.02, rotX: 0, rotY: 0 },
 ];
 
 /**

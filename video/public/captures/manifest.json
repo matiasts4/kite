@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-06T21:49:54.285Z",
+  "capturedAt": "2026-12-15T00:48:12.763Z",
   "fps": 60,
   "viewport": {
     "width": 1440,
@@ -16,145 +16,145 @@
   "clips": {
     "01-complex-thread.mp4": {
       "file": "01-complex-thread.mp4",
-      "durationSec": 15.483,
-      "nbFrames": 929,
+      "durationSec": 11.717,
+      "nbFrames": 703,
       "width": 2520,
       "height": 1574,
-      "rawSnapshots": 567,
-      "activeFps": 36.62,
+      "rawSnapshots": 390,
+      "activeFps": 33.29,
       "cueEvents": {
         "clicks": [
-          2.37,
-          5.22
+          0.433,
+          3.477
         ],
         "enters": [],
-        "typingStart": 2.559,
-        "typingEnd": 4.749
+        "typingStart": 0.583,
+        "typingEnd": 2.971
       },
       "bridges": {
         "first": "01-complex-thread-first.png",
         "last": "01-complex-thread-last.png",
-        "liveSec": 13.8
+        "liveSec": 10.133
       }
     },
     "06-agentic-browser.mp4": {
       "file": "06-agentic-browser.mp4",
-      "durationSec": 15.683,
-      "nbFrames": 941,
+      "durationSec": 11.883,
+      "nbFrames": 713,
       "width": 2520,
       "height": 1574,
-      "rawSnapshots": 636,
-      "activeFps": 40.55,
+      "rawSnapshots": 477,
+      "activeFps": 40.14,
       "cueEvents": {
         "clicks": [
-          0.447,
-          3.96
+          0.473,
+          3.815
         ],
         "enters": [],
-        "typingStart": 0.593,
-        "typingEnd": 3.549
+        "typingStart": 0.622,
+        "typingEnd": 3.346
       },
       "bridges": {
         "first": "06-agentic-browser-first.png",
         "last": "06-agentic-browser-last.png",
-        "liveSec": 13.8
+        "liveSec": 10.133
       }
     },
     "02-real-agy-code.mp4": {
       "file": "02-real-agy-code.mp4",
-      "durationSec": 15.483,
-      "nbFrames": 929,
+      "durationSec": 11.633,
+      "nbFrames": 698,
       "width": 2520,
       "height": 1574,
-      "rawSnapshots": 609,
-      "activeFps": 39.33,
+      "rawSnapshots": 431,
+      "activeFps": 37.05,
       "cueEvents": {
         "clicks": [
-          3.511
+          1.893
         ],
         "enters": [
-          2.954
+          1.414
         ],
-        "typingStart": 0.087,
-        "typingEnd": 2.885,
-        "enterSec": 2.954
+        "typingStart": 0.086,
+        "typingEnd": 1.342,
+        "enterSec": 1.414
       },
       "bridges": {
         "first": "02-real-agy-code-first.png",
         "last": "02-real-agy-code-last.png",
-        "liveSec": 13.8
+        "liveSec": 10.133
       }
     },
     "03-subagents-expanded.mp4": {
       "file": "03-subagents-expanded.mp4",
-      "durationSec": 13.283,
-      "nbFrames": 797,
+      "durationSec": 9.967,
+      "nbFrames": 598,
       "width": 2520,
       "height": 1574,
-      "rawSnapshots": 523,
-      "activeFps": 39.37,
+      "rawSnapshots": 314,
+      "activeFps": 31.51,
       "cueEvents": {
         "clicks": [
-          0.571,
-          3.001,
-          3.714,
-          5.3
+          0.719,
+          3.596,
+          4.373,
+          7.595
         ],
         "enters": []
       },
       "bridges": {
         "first": "03-subagents-expanded-first.png",
         "last": "03-subagents-expanded-last.png",
-        "liveSec": 11.4
+        "liveSec": 8
       }
     },
     "04-kiteswarm-manada.mp4": {
       "file": "04-kiteswarm-manada.mp4",
-      "durationSec": 15.683,
-      "nbFrames": 941,
+      "durationSec": 11.683,
+      "nbFrames": 701,
       "width": 2520,
       "height": 1574,
-      "rawSnapshots": 620,
-      "activeFps": 39.53,
+      "rawSnapshots": 407,
+      "activeFps": 34.84,
       "cueEvents": {
         "clicks": [
-          1.018,
-          4.282,
-          7.106,
-          9.717
+          1.004,
+          3.672,
+          5.672,
+          7.705
         ],
         "enters": []
       },
       "bridges": {
         "first": "04-kiteswarm-manada-first.png",
         "last": "04-kiteswarm-manada-last.png",
-        "liveSec": 13.8
+        "liveSec": 10.133
       }
     },
     "05-agents-execute.mp4": {
       "file": "05-agents-execute.mp4",
-      "durationSec": 13.317,
-      "nbFrames": 799,
+      "durationSec": 13.367,
+      "nbFrames": 802,
       "width": 2520,
       "height": 1574,
-      "rawSnapshots": 551,
-      "activeFps": 41.38,
+      "rawSnapshots": 444,
+      "activeFps": 33.22,
       "cueEvents": {
         "clicks": [
-          0.662,
-          1.379,
-          2.199,
-          2.985,
-          6.325
+          0.81,
+          1.819,
+          2.571,
+          3.385,
+          7.691
         ],
         "enters": [],
-        "typingStart": 3.159,
-        "typingEnd": 5.821
+        "typingStart": 3.575,
+        "typingEnd": 7.134
       },
       "bridges": {
         "first": "05-agents-execute-first.png",
         "last": "05-agents-execute-last.png",
-        "liveSec": 11.4
+        "liveSec": 10.133
       }
     }
   },
@@ -162,32 +162,32 @@
     "01-complex-thread.mp4": {
       "first": "01-complex-thread-first.png",
       "last": "01-complex-thread-last.png",
-      "liveSec": 13.8
+      "liveSec": 10.133
     },
     "06-agentic-browser.mp4": {
       "first": "06-agentic-browser-first.png",
       "last": "06-agentic-browser-last.png",
-      "liveSec": 13.8
+      "liveSec": 10.133
     },
     "02-real-agy-code.mp4": {
       "first": "02-real-agy-code-first.png",
       "last": "02-real-agy-code-last.png",
-      "liveSec": 13.8
+      "liveSec": 10.133
     },
     "03-subagents-expanded.mp4": {
       "first": "03-subagents-expanded-first.png",
       "last": "03-subagents-expanded-last.png",
-      "liveSec": 11.4
+      "liveSec": 8
     },
     "04-kiteswarm-manada.mp4": {
       "first": "04-kiteswarm-manada-first.png",
       "last": "04-kiteswarm-manada-last.png",
-      "liveSec": 13.8
+      "liveSec": 10.133
     },
     "05-agents-execute.mp4": {
       "first": "05-agents-execute-first.png",
       "last": "05-agents-execute-last.png",
-      "liveSec": 11.4
+      "liveSec": 10.133
     }
   },
   "macros": {},
@@ -203,7 +203,7 @@
         "dimming": "31%",
         "blur": "5px"
       },
-      "quotaBadge": "97%",
+      "quotaBadge": "93%",
       "workModeToggle": {
         "x": 624,
         "y": 4,
@@ -250,7 +250,7 @@
         "dimming": "31%",
         "blur": "5px"
       },
-      "quotaBadge": "98%",
+      "quotaBadge": "93%",
       "workModeToggle": {
         "x": 624,
         "y": 4,
@@ -297,7 +297,7 @@
         "dimming": "31%",
         "blur": "5px"
       },
-      "quotaBadge": "98%",
+      "quotaBadge": "93%",
       "workModeToggle": {
         "x": 624,
         "y": 4,
@@ -344,7 +344,7 @@
         "dimming": "31%",
         "blur": "5px"
       },
-      "quotaBadge": "98%",
+      "quotaBadge": "93%",
       "workModeToggle": {
         "x": 624,
         "y": 4,
@@ -391,7 +391,7 @@
         "dimming": "31%",
         "blur": "5px"
       },
-      "quotaBadge": "98%",
+      "quotaBadge": "93%",
       "workModeToggle": {
         "x": 624,
         "y": 4,
@@ -438,7 +438,7 @@
         "dimming": "31%",
         "blur": "5px"
       },
-      "quotaBadge": "97%",
+      "quotaBadge": "93%",
       "workModeToggle": {
         "x": 624,
         "y": 4,

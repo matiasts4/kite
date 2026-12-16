@@ -1,6 +1,12 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+
+const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,6 +25,7 @@ const VERIFIED_AGENT_LOGOS = [
   'agent-kimi-onDark.png',
 ];
 
+// Symmetrical 8-logo TOOLS row matching the 8-logo AGENTS row in Scene12UnifiedClosing
 const VERIFIED_PLUGIN_LOGOS = [
   'plugin-github-onDark.png',
   'plugin-supabase-onDark.png',
@@ -26,6 +33,8 @@ const VERIFIED_PLUGIN_LOGOS = [
   'plugin-sentry-onDark.png',
   'plugin-notion-onDark.png',
   'plugin-slack.png',
+  'plugin-linear-onDark.png',
+  'plugin-cloudflare-onDark.png',
 ];
 
 const VERIFIED_WALLPAPERS = [
@@ -40,9 +49,86 @@ const ARGOS_ASSETS = [
   'argos-pack-sentinel.png',
 ];
 
+// Built-in Kite Studio PixelFX strips (The Pack: Coordinator + La Manada wolves)
+const BUILTIN_PIXELFX_PACK = [
+  'coordinator-waiting.png',
+  'coordinator-working.png',
+  'coordinator-special.png',
+  'alpha-working.png',
+  'tracker-working.png',
+  'hunter-working.png',
+  'sentinel-working.png',
+  'arctic-working.png',
+];
+
+const BUILTIN_PIXELFX_PACK_AURAS = [
+  'pack-working-back.png',
+  'pack-working-front.png',
+  'pack-idle-back.png',
+  'pack-idle-front.png',
+];
+
+// Original first-party Kite Studio v1.2.0 Character Packs with depth-layered Phase Auras
+const FIRST_PARTY_V12_PACKS = [
+  {
+    id: 'spirits',
+    zip: 'spirits.zip',
+    files: [
+      'sprites/coordinator-waiting.png',
+      'sprites/coordinator-working.png',
+      'sprites/coordinator-special.png',
+      'auras/coordinator-idle-back.png',
+      'auras/coordinator-idle-front.png',
+      'auras/coordinator-active-back.png',
+      'auras/coordinator-active-front.png',
+      'auras/coordinator-surge-back.png',
+      'auras/coordinator-surge-front.png',
+    ],
+  },
+  {
+    id: 'bots',
+    zip: 'bots.zip',
+    files: [
+      'sprites/coordinator-waiting.png',
+      'sprites/coordinator-working.png',
+      'sprites/coordinator-special.png',
+      'auras/coordinator-idle-back.png',
+      'auras/coordinator-idle-front.png',
+      'auras/coordinator-active-back.png',
+      'auras/coordinator-active-front.png',
+      'auras/coordinator-surge-back.png',
+      'auras/coordinator-surge-front.png',
+    ],
+  },
+  {
+    id: 'owls',
+    zip: 'owls.zip',
+    files: [
+      'sprites/coordinator-waiting.png',
+      'sprites/coordinator-working.png',
+      'sprites/coordinator-special.png',
+      'auras/coordinator-idle-back.png',
+      'auras/coordinator-idle-front.png',
+      'auras/coordinator-active-back.png',
+      'auras/coordinator-active-front.png',
+      'auras/coordinator-surge-back.png',
+      'auras/coordinator-surge-front.png',
+    ],
+  },
+];
+
 async function copyFileEnsureDir(src, dest) {
   await fs.mkdir(path.dirname(dest), { recursive: true });
   await fs.copyFile(src, dest);
+}
+
+async function extractZipSubset(zipPath, entries, destDir) {
+  await fs.mkdir(destDir, { recursive: true });
+  const tarBin = process.platform === 'win32' ? 'tar.exe' : 'tar';
+  await execFileAsync(tarBin, ['-xf', zipPath, '-C', destDir, ...entries], {
+    windowsHide: true,
+    maxBuffer: 8 * 1024 * 1024,
+  });
 }
 
 async function main() {
@@ -70,14 +156,48 @@ async function main() {
   }
 
   for (const name of VERIFIED_WALLPAPERS) {
+    const directSrc = path.join(REPO_ROOT, 'public', 'wallpapers', name);
+    const dest = path.join(PUBLIC_BRAND, 'wallpapers', name);
+    if (fsSync.existsSync(directSrc)) {
+      await copyFileEnsureDir(directSrc, dest);
+    } else {
+      const stem = name.replace(/\.(jpg|jpeg|png|webp)$/i, '');
+      const zipPath = path.join(REPO_ROOT, 'template-packs', 'dist', 'wallpapers', `${stem}.zip`);
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kite-wp-sync-'));
+      try {
+        await extractZipSubset(zipPath, ['wallpaper.jpg'], tmpDir);
+        await copyFileEnsureDir(path.join(tmpDir, 'wallpaper.jpg'), dest);
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
+
+  // Built-in Pack PixelFX character strips & depth-layered auras
+  for (const name of BUILTIN_PIXELFX_PACK) {
     await copyFileEnsureDir(
-      path.join(REPO_ROOT, 'public', 'wallpapers', name),
-      path.join(PUBLIC_BRAND, 'wallpapers', name),
+      path.join(REPO_ROOT, 'public', 'assets', 'pixelfx', 'chars', name),
+      path.join(PUBLIC_BRAND, 'pixelfx', 'pack', name),
+    );
+  }
+  for (const name of BUILTIN_PIXELFX_PACK_AURAS) {
+    await copyFileEnsureDir(
+      path.join(REPO_ROOT, 'public', 'assets', 'pixelfx', name),
+      path.join(PUBLIC_BRAND, 'pixelfx', 'pack', 'auras', name),
     );
   }
 
+  // First-party Kite Studio v1.2.0 Character Packs (sprites + depth-layered phase auras)
+  let extractedPackFiles = 0;
+  for (const pack of FIRST_PARTY_V12_PACKS) {
+    const zipPath = path.join(REPO_ROOT, 'template-packs', 'dist', 'characters', pack.zip);
+    const outDir = path.join(PUBLIC_BRAND, 'pixelfx', pack.id);
+    await extractZipSubset(zipPath, pack.files, outDir);
+    extractedPackFiles += pack.files.length;
+  }
+
   console.log(
-    `Synced clean v5 brand assets to ${PUBLIC_BRAND} (512px icon, ${ARGOS_ASSETS.length} argos renders, ${VERIFIED_AGENT_LOGOS.length} agents, ${VERIFIED_PLUGIN_LOGOS.length} plugins, ${VERIFIED_WALLPAPERS.length} 2.7K wallpapers)`,
+    `Synced clean v11 brand assets to ${PUBLIC_BRAND} (512px icon, ${ARGOS_ASSETS.length} argos renders, ${VERIFIED_AGENT_LOGOS.length} agents, ${VERIFIED_PLUGIN_LOGOS.length} plugins, ${VERIFIED_WALLPAPERS.length} wallpapers, ${BUILTIN_PIXELFX_PACK.length + extractedPackFiles} PixelFX v1.2.0 strips)`,
   );
 }
 

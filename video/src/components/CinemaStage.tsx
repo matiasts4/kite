@@ -22,12 +22,20 @@ import { KITE_MOTION, KITE_THEME, innerRadius } from '../theme';
 export interface CameraKeyframe {
   /** Scene-local frame index (0..sceneFrames). */
   frame: number;
-  /** Target zoom (1.00 .. 1.28). Automatically gated by native HiDPI pixel density so output >= 1.0x native. */
+  /** Target zoom (1.00 .. 1.55). Automatically gated by native HiDPI pixel density so output >= 1.0x native. */
   zoom: number;
   /** Normalized focal X inside the desktop frame (0 = left edge, 0.5 = center, 1 = right edge). */
   focusX: number;
   /** Normalized focal Y inside the desktop frame (0 = top edge, 0.5 = center, 1 = bottom edge). */
   focusY: number;
+  /** Optional 2.5D X-axis perspective tilt in degrees (returns to 0 before outBridgeFrames). */
+  rotX?: number;
+  /** Optional 2.5D Y-axis perspective tilt in degrees (returns to 0 before outBridgeFrames). */
+  rotY?: number;
+  /** Optional 2.5D Z-axis roll in degrees (returns to 0 before outBridgeFrames). */
+  rotZ?: number;
+  /** Optional CSS perspective distance in px (defaults to 1600). */
+  persp?: number;
 }
 
 export interface CinemaStageProps {
@@ -70,9 +78,9 @@ function evaluateCameraTrack(
   stageW: number,
   stageH: number,
   maxAllowedZoom: number,
-): { zoom: number; tx: number; ty: number } {
+): { zoom: number; tx: number; ty: number; rotX: number; rotY: number; rotZ: number; persp: number } {
   if (!track || track.length === 0 || maxAllowedZoom <= 1.001) {
-    return { zoom: 1, tx: 0, ty: 0 };
+    return { zoom: 1, tx: 0, ty: 0, rotX: 0, rotY: 0, rotZ: 0, persp: 1600 };
   }
 
   const clampZoom = (z: number) => Math.max(1, Math.min(z, maxAllowedZoom));
@@ -84,6 +92,10 @@ function evaluateCameraTrack(
       zoom: z,
       tx: -fx * stageW * (z - 1),
       ty: -fy * stageH * (z - 1),
+      rotX: k.rotX ?? 0,
+      rotY: k.rotY ?? 0,
+      rotZ: k.rotZ ?? 0,
+      persp: k.persp ?? 1600,
     };
   };
 
@@ -109,7 +121,7 @@ function evaluateCameraTrack(
   const t1 = keyToTransform(k1);
   const span = Math.max(1, k1.frame - k0.frame);
   const progress = interpolate(frame, [k0.frame, k0.frame + span], [0, 1], {
-    easing: KITE_MOTION.easeMode,
+    easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -117,6 +129,10 @@ function evaluateCameraTrack(
   const zoom = t0.zoom + (t1.zoom - t0.zoom) * progress;
   const rawTx = t0.tx + (t1.tx - t0.tx) * progress;
   const rawTy = t0.ty + (t1.ty - t0.ty) * progress;
+  const rotX = t0.rotX + (t1.rotX - t0.rotX) * progress;
+  const rotY = t0.rotY + (t1.rotY - t0.rotY) * progress;
+  const rotZ = t0.rotZ + (t1.rotZ - t0.rotZ) * progress;
+  const persp = t0.persp + (t1.persp - t0.persp) * progress;
 
   // Mathematically guarantee zero black-edge gaps for any interpolated (zoom, tx, ty)
   const minTx = -(zoom - 1) * stageW;
@@ -125,6 +141,10 @@ function evaluateCameraTrack(
     zoom,
     tx: Math.max(minTx, Math.min(0, rawTx)),
     ty: Math.max(minTy, Math.min(0, rawTy)),
+    rotX,
+    rotY,
+    rotZ,
+    persp,
   };
 }
 
@@ -189,10 +209,17 @@ export const CinemaStage: React.FC<CinemaStageProps> = ({
     },
   );
 
-  // Native HiDPI zoom gate: ONLY zoom up to `<= 1.28` AND strictly `<= sourceW / stageW` (>=1.0x native pixels!)
+  // Native HiDPI zoom gate: ONLY zoom up to `<= 1.55` AND strictly `<= sourceW / stageW` (>=1.0x native pixels!)
   const nativePixelHeadroom = sourceW > 0 ? sourceW / stageW : 1.0;
-  const maxAllowedZoom = Math.min(1.28, Math.max(1.0, nativePixelHeadroom));
+  const maxAllowedZoom = Math.min(1.55, Math.max(1.0, nativePixelHeadroom));
   const camera = evaluateCameraTrack(frame, cameraTrack, stageW, stageH, maxAllowedZoom);
+  const hasTilt =
+    Math.abs(camera.rotX) > 0.01 ||
+    Math.abs(camera.rotY) > 0.01 ||
+    Math.abs(camera.rotZ) > 0.01;
+  const stagePerspectiveTransform = hasTilt
+    ? `perspective(${Math.round(camera.persp)}px) rotateX(${camera.rotX.toFixed(3)}deg) rotateY(${camera.rotY.toFixed(3)}deg) rotateZ(${camera.rotZ.toFixed(3)}deg) scale(${outerScale})`
+    : `scale(${outerScale})`;
 
   // Freeze-Frame Bridge windows
   const safeInBridge = Math.max(0, Math.min(inBridgeFrames, Math.floor(sceneFrames / 3)));
@@ -238,7 +265,8 @@ export const CinemaStage: React.FC<CinemaStageProps> = ({
           position: 'relative',
           width: stageW,
           height: stageH,
-          transform: `scale(${outerScale})`,
+          transformOrigin: 'center center',
+          transform: stagePerspectiveTransform,
           willChange: 'transform',
         }}
       >

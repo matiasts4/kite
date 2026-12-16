@@ -162,11 +162,12 @@ async function runCommand(cmdSpec) {
 }
 
 /**
- * Splits markdown/text into natural single-word streaming chunks so responses glide smoothly
- * down the real Thread surface rather than jumping in multi-word block dumps.
+ * Splits markdown/text into natural single-word streaming chunks while keeping paired inline
+ * markdown spans (`**bold**`, `` `code` ``) atomic so unclosed `**` or backticks never flash
+ * as raw syntax artifacts mid-stream.
  */
 function splitOrganicChunks(text) {
-  const tokens = text.match(/(\s+|\S+)/g) || [text];
+  const tokens = text.match(/(\*\*[^*\n]+\*\*|`[^`\n]+`|\s+|\S+)/g) || [text];
   const chunks = [];
   let buf = '';
   let wordCount = 0;
@@ -175,7 +176,10 @@ function splitOrganicChunks(text) {
     if (!/^\s+$/.test(tok)) {
       wordCount += 1;
     }
-    if (tok.includes('\n') || wordCount >= 1 || buf.length >= 12) {
+    const isAtomicSpan =
+      (tok.startsWith('**') && tok.endsWith('**')) ||
+      (tok.startsWith('`') && tok.endsWith('`'));
+    if (tok.includes('\n') || isAtomicSpan || wordCount >= 1 || buf.length >= 16) {
       chunks.push(buf);
       buf = '';
       wordCount = 0;

@@ -25,22 +25,24 @@ function detectBrowserExecutable() {
   return null;
 }
 
-// 14 curated v10 stills covering all 11 scenes (6048f / 100.80s @ 60fps, 100 BPM).
+// 16 curated v11 stills covering all 12 scenes (5248f / 87.47s @ 60fps, 112.5 BPM).
 const STILLS = [
-  { name: '01-cold-open.png', frame: 96 },
-  { name: '02-rich-thread-show.png', frame: 840 },
-  { name: '03-agentic-browser-qa.png', frame: 1820 },
-  { name: '04-subagents-expanded.png', frame: 2490 },
-  { name: '05-swarm-bridge.png', frame: 2710 },
-  { name: '06-manada-overview.png', frame: 2940 },
-  { name: '07-manada-territory.png', frame: 3230 },
-  { name: '08-manada-constellation.png', frame: 3520 },
-  { name: '09-agents-bridge.png', frame: 3720 },
-  { name: '10-agents-execute.png', frame: 4380 },
-  { name: '11-mode-switch.png', frame: 4572 },
-  { name: '12-real-agy-code-task.png', frame: 5390 },
-  { name: '13-ecosystem-matrix.png', frame: 5640 },
-  { name: '14-unified-closing.png', frame: 5840 },
+  { name: '01-cold-open.png', frame: 120 },
+  { name: '02-rich-thread-show.png', frame: 760 },
+  { name: '03-agentic-browser-qa.png', frame: 1440 },
+  { name: '04-subagents-left.png', frame: 1800 },
+  { name: '05-subagents-right.png', frame: 1984 },
+  { name: '06-swarm-bridge.png', frame: 2148 },
+  { name: '07-manada-overview.png', frame: 2380 },
+  { name: '08-manada-constellation.png', frame: 2720 },
+  { name: '09-argos-voice-surge.png', frame: 2920 },
+  { name: '10-argos-packs-v12.png', frame: 3044 },
+  { name: '11-agents-bridge.png', frame: 3176 },
+  { name: '12-agents-execute.png', frame: 3776 },
+  { name: '13-mode-switch.png', frame: 3944 },
+  { name: '14-real-agy-diffs.png', frame: 4460 },
+  { name: '15-ecosystem-matrix-8x2.png', frame: 4780 },
+  { name: '16-unified-closing.png', frame: 5080 },
 ];
 
 async function main() {

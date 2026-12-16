@@ -99,4 +99,64 @@ export const KITE_MOTION = {
     damping: 30,
     mass: 1,
   },
+  /** Slower, architectural weighted springs for unhurried editorial motion. */
+  weighted: {
+    stiffness: 140,
+    damping: 24,
+    mass: 1.35,
+  },
+  glide: {
+    stiffness: 110,
+    damping: 26,
+    mass: 1.45,
+  },
+  calm: {
+    stiffness: 90,
+    damping: 28,
+    mass: 1.6,
+  },
+} as const;
+
+export type EditorialAccentKey = 'amber' | 'cyan' | 'emerald' | 'cobalt' | 'gold';
+
+/**
+ * Unified Editorial Stage Design Tokens for Remotion cards, chapter bridges,
+ * and contact-sheet previews. Zero CSS blur filters or SVG turbulence.
+ */
+export const EDITORIAL_STAGE = {
+  widthLandscape: 980,
+  widthPortrait: 860,
+  minHeightLandscape: 410,
+  minHeightPortrait: 540,
+  borderRadiusOuter: KITE_THEME.radiusDialog, // 14px
+  borderRadiusInner: innerRadius(KITE_THEME.radiusDialog), // 13px concentric
+  pillRadiusOuter: KITE_THEME.radiusControl, // 8px
+  pillRadiusInner: innerRadius(KITE_THEME.radiusControl), // 7px concentric
+  headerHeight: 68,
+  paddingLandscape: '26px 38px 28px',
+  paddingPortrait: '26px 28px 26px',
+  surfaceGradient: 'linear-gradient(180deg, #0b0c0f 0%, #12141a 100%)',
+  surfaceRecessed: '#090a0d',
+  rimStrokeRest: 'rgba(255, 255, 255, 0.11)',
+  dividerGradient:
+    'linear-gradient(90deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.12) 50%, rgba(255, 255, 255, 0.04) 100%)',
+  shadowChassis:
+    '0 36px 88px -22px rgba(0, 0, 0, 0.92), 0 12px 32px -12px rgba(0, 0, 0, 0.78)',
+  insetShadow:
+    'inset 0 2px 10px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+  accents: {
+    amber: '#E2C086',
+    cyan: '#38bdf8',
+    emerald: '#4ade80',
+    cobalt: '#5c8fff',
+    gold: '#E2C086',
+  } satisfies Record<EditorialAccentKey, string>,
+  typography: {
+    kickerSize: 11.5,
+    kickerTracking: '0.12em',
+    titleLandscape: 38,
+    titlePortrait: 32,
+    subtitleSize: 14,
+    telemetrySize: 12,
+  },
 } as const;

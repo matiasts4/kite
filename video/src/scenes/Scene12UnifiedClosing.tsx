@@ -22,7 +22,6 @@ interface LogoTileProps {
 /**
  * Tactile dark-obsidian tile (`rounded-card` 12px) housing a verified mark with >=50% margin,
  * paired with a crisp `10.5px` `Geist Variable` caption label directly beneath the tile.
- * 16:9 uses 52x52px tiles with 24x24px marks (53.8% margin); 9:16 uses 44x44px with 22x22px.
  */
 const LogoTile: React.FC<LogoTileProps> = ({
   logo,
@@ -33,7 +32,7 @@ const LogoTile: React.FC<LogoTileProps> = ({
   isPortrait,
 }) => {
   const frame = useCurrentFrame();
-  const enter = interpolate(frame, [delayFrames, delayFrames + 22], [0, 1], {
+  const enter = interpolate(frame, [delayFrames, delayFrames + 18], [0, 1], {
     easing: KITE_MOTION.easeOut,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -110,41 +109,38 @@ const LogoTile: React.FC<LogoTileProps> = ({
 };
 
 /**
- * Scene 11 — Act III · Unified Closing (`91.20s - 100.80s`, 576f)
+ * Scene 12 — Act III · Unified Closing (`76.80s - 87.47s`, 640f, `launch-ensemble-peak-finale`)
  *
  * Pure clean warm obsidian (`#090a0c`) throughout:
- *   - Phase A (`f=0..250`, exit morph `244..288`):
- *     1. Editorial header block above the chassis (`OPEN ECOSYSTEM` eyebrow, `"Bring every agent.
- *        Keep one native workspace."` headline, and concise MCP/multi-agent subline).
- *     2. Recessed obsidian 14-logo Ecosystem chassis (`AGENTS`, `TOOLS`) with `10.5px`
- *        `Geist Variable` captions beneath every tile and the capability strip
- *        (`Native Desktop · Rust · Tauri 2 · ACP · ConPTY · MCP`).
- *   - Morph (`f=244..298`): Seamless single continuous in-place morph into the official
- *     `512x512` `kite-icon-512.png` Argos squircle + `Kite Code` / `Native Desktop · Windows`
- *     (sheen starting at `280`, synced to `chime-resolve.wav` at local `f=288` / global `f=5760` = `96.00s` Bar 40 Beat 1).
- *   - Phase B Hold & Clean Tail Fade (`f=256..576`): Holds crisp at `1.0` opacity and fades
- *     cleanly to `0.0` over the final `36f` (`[total - 36, total] -> [1.0, 0.0]`) so frame `6047`
- *     closes cleanly onto pure obsidian `#090a0c` with zero ghost opacity.
+ *   - Phase A (`f=0..320`, exit morph `312..360`):
+ *     Symmetrical **8+8** Ecosystem Matrix (`8 AGENTS` + `8 TOOLS` including Linear & Cloudflare)
+ *     with accelerating staggered tile reveal + updated `v0.1.136` capability rail:
+ *     `Local Desktop · Always-On VPS Nodes · Windows & Linux · Rust · Tauri 2 · ACP · MCP`.
+ *   - Phase B (`f=328..640`, chime at `384` / global `4992`, clean `32f` fade-to-zero `608..640`):
+ *     Official `512px` Argos squircle with champagne rim light-sweep + `Kite Code` + crisp
+ *     high-contrast value proposition `"One native workspace for every agent."` + legible
+ *     `"Native Desktop · Windows · Linux · Remote Nodes"` subtitle holding steadily `>= 1.5s`
+ *     before fading cleanly to `#090a0c` (`0.0` opacity at frame `5247`).
  */
-export const Scene11UnifiedClosing: React.FC = () => {
+export const Scene12UnifiedClosing: React.FC = () => {
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const isPortrait = height > width;
-  const total = SCENE_DURATIONS.unifiedClosing;
+  const total = SCENE_DURATIONS.unifiedClosing; // 640
 
-  // --- Phase A: Enriched Editorial Header + Ecosystem Matrix (`f=0..250`, morph exit `244..288`) ---
+  // --- Phase A: Symmetrical 8+8 Ecosystem Matrix (`f=0..320`, morph exit `312..360`) ---
   const chassisEnter = interpolate(frame, [0, 28], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const chassisExit = interpolate(frame, [244, 288], [0, 1], {
+  const chassisExit = interpolate(frame, [312, 360], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
   const chassisOpacity = chassisEnter * (1 - chassisExit);
-  const chassisDrift = interpolate(frame, [0, 250], [0.992, 1.012], {
+  const chassisDrift = interpolate(frame, [0, 320], [0.992, 1.012], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -159,46 +155,51 @@ export const Scene11UnifiedClosing: React.FC = () => {
     extrapolateRight: 'clamp',
   });
 
-  const footerEnter = interpolate(frame, [36, 68], [0, 1], {
+  const footerEnter = interpolate(frame, [44, 76], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
   // Single subtle architectural specular sheen sweeping across the obsidian plate
-  const sheenX = interpolate(frame, [68, 148], [-110, 145], {
+  const sheenX = interpolate(frame, [72, 152], [-110, 145], {
     easing: KITE_MOTION.easeOut,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const sheenOpacity = interpolate(frame, [68, 88, 128, 148], [0, 1, 0.8, 0], {
+  const sheenOpacity = interpolate(frame, [72, 92, 132, 152], [0, 1, 0.8, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  // --- Phase B: Continuous In-Place Hardware Mark Finale (`f=256..576`) ---
-  const iconEnter = interpolate(frame, [256, 298], [0, 1], {
+  // --- Phase B: Continuous In-Place Hardware Mark Finale (`f=328..640`) ---
+  const iconEnter = interpolate(frame, [328, 370], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const wordmarkEnter = interpolate(frame, [270, 308], [0, 1], {
+  const wordmarkEnter = interpolate(frame, [344, 382], [0, 1], {
     easing: KITE_MOTION.easeExpo,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const subEnter = interpolate(frame, [284, 320], [0, 1], {
+  const valuePropEnter = interpolate(frame, [360, 398], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const finalePoiseScale = interpolate(frame, [298, total], [1.0, 1.014], {
+  const subEnter = interpolate(frame, [374, 412], [0, 1], {
+    easing: KITE_MOTION.easeCinematic,
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const finalePoiseScale = interpolate(frame, [370, total], [1.0, 1.014], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  // Clean fade-to-zero over the final 36f so frame 6047 lands on pure obsidian #090a0c with zero ghosting
-  const closingFadeOut = interpolate(frame, [total - 36, total], [1.0, 0.0], {
+  // Clean fade-to-zero over the final 32f (`608..640`) so frame 5247 lands on pure obsidian #090a0c
+  const closingFadeOut = interpolate(frame, [total - 32, total - 1], [1.0, 0.0], {
     easing: KITE_MOTION.easeSoft,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -225,9 +226,13 @@ export const Scene11UnifiedClosing: React.FC = () => {
     flexShrink: 0,
   };
 
+  // Accelerating nonlinear stagger delay for 8 tiles (`R2`)
+  const accelDelay = (base: number, index: number) =>
+    base + Math.round(index * (3.2 - index * 0.18));
+
   return (
     <ObsidianCanvas mood="neutral">
-      {/* Phase A: Editorial Header + Recessed Hairline Obsidian 14-Logo Ecosystem Chassis */}
+      {/* Phase A: Editorial Header + Symmetrical 8+8 Ecosystem Matrix */}
       {chassisOpacity > 0.005 ? (
         <AbsoluteFill
           style={{
@@ -252,7 +257,6 @@ export const Scene11UnifiedClosing: React.FC = () => {
               textAlign: 'center',
             }}
           >
-            {/* Eyebrow mono pill */}
             <div
               style={{
                 display: 'inline-flex',
@@ -288,7 +292,6 @@ export const Scene11UnifiedClosing: React.FC = () => {
               </span>
             </div>
 
-            {/* Hero headline */}
             <div
               style={{
                 fontFamily: KITE_THEME.fontSans,
@@ -303,7 +306,6 @@ export const Scene11UnifiedClosing: React.FC = () => {
               Bring every agent. Keep one native workspace.
             </div>
 
-            {/* Concise subline */}
             <div
               style={{
                 fontFamily: KITE_THEME.fontSans,
@@ -321,7 +323,7 @@ export const Scene11UnifiedClosing: React.FC = () => {
             </div>
           </div>
 
-          {/* Recessed 14-Logo Obsidian Chassis */}
+          {/* Recessed 8+8 Obsidian Chassis */}
           <div
             style={{
               position: 'relative',
@@ -387,7 +389,7 @@ export const Scene11UnifiedClosing: React.FC = () => {
                       key={agent.name}
                       logo={agent.logo}
                       name={agent.name}
-                      delayFrames={8 + index * 3}
+                      delayFrames={accelDelay(8, index)}
                       tileSize={tileSize}
                       logoSize={logoSize}
                       isPortrait={isPortrait}
@@ -404,7 +406,7 @@ export const Scene11UnifiedClosing: React.FC = () => {
                 }}
               />
 
-              {/* Row 2: TOOLS (6 verified marks + captions) */}
+              {/* Row 2: TOOLS (8 verified marks + captions, symmetrical 8+8) */}
               <div
                 style={{
                   display: 'flex',
@@ -418,8 +420,8 @@ export const Scene11UnifiedClosing: React.FC = () => {
                   style={{
                     display: 'grid',
                     gridTemplateColumns: isPortrait
-                      ? `repeat(3, ${colWidth}px)`
-                      : `repeat(6, ${colWidth}px)`,
+                      ? `repeat(4, ${colWidth}px)`
+                      : `repeat(8, ${colWidth}px)`,
                     columnGap: colGap,
                     rowGap,
                     justifyItems: 'center',
@@ -430,7 +432,7 @@ export const Scene11UnifiedClosing: React.FC = () => {
                       key={tool.name}
                       logo={tool.logo}
                       name={tool.name}
-                      delayFrames={24 + index * 3}
+                      delayFrames={accelDelay(20, index)}
                       tileSize={tileSize}
                       logoSize={logoSize}
                       isPortrait={isPortrait}
@@ -447,7 +449,7 @@ export const Scene11UnifiedClosing: React.FC = () => {
                 }}
               />
 
-              {/* Footer capability strip */}
+              {/* Footer capability rail (v0.1.136 Local & Remote Nodes) */}
               <div
                 style={{
                   display: 'flex',
@@ -463,13 +465,13 @@ export const Scene11UnifiedClosing: React.FC = () => {
                     fontSize: isPortrait ? 11 : 12,
                     fontWeight: 500,
                     letterSpacing: '0.08em',
-                    color: KITE_THEME.textMuted,
+                    color: KITE_THEME.textSecondary,
                     fontVariantNumeric: 'tabular-nums',
-                    lineHeight: 1,
+                    lineHeight: 1.35,
                     textAlign: 'center',
                   }}
                 >
-                  Native Desktop · Rust · Tauri 2 · ACP · ConPTY · MCP
+                  Local Desktop · Always-On VPS Nodes · Windows &amp; Linux · Rust · Tauri 2 · ACP · MCP
                 </span>
               </div>
             </div>
@@ -500,7 +502,7 @@ export const Scene11UnifiedClosing: React.FC = () => {
           >
             <ArgosEmblem
               variant="icon-finale"
-              size={isPortrait ? 136 : 148}
+              size={isPortrait ? 140 : 152}
               sheenStartFrame={TIMELINE_CUES.closingChimeLocal - 8}
             />
           </div>
@@ -510,14 +512,16 @@ export const Scene11UnifiedClosing: React.FC = () => {
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
-              gap: 10,
+              gap: 12,
+              textAlign: 'center',
+              paddingInline: 32,
             }}
           >
             <div style={{ overflow: 'hidden', paddingBlock: 2 }}>
               <div
                 style={{
                   fontFamily: KITE_THEME.fontSans,
-                  fontSize: isPortrait ? 48 : 54,
+                  fontSize: isPortrait ? 48 : 56,
                   fontWeight: 600,
                   letterSpacing: '-0.035em',
                   lineHeight: 1.06,
@@ -533,15 +537,29 @@ export const Scene11UnifiedClosing: React.FC = () => {
             <div
               style={{
                 fontFamily: KITE_THEME.fontSans,
-                fontSize: 13.5,
-                fontWeight: 400,
-                letterSpacing: '0.06em',
+                fontSize: isPortrait ? 22 : 24,
+                fontWeight: 500,
+                letterSpacing: '-0.02em',
+                color: '#e5e7eb',
+                opacity: valuePropEnter,
+                transform: `translate3d(0, ${interpolate(valuePropEnter, [0, 1], [10, 0])}px, 0)`,
+              }}
+            >
+              One native workspace for every agent.
+            </div>
+
+            <div
+              style={{
+                fontFamily: KITE_THEME.fontMono,
+                fontSize: 12.5,
+                fontWeight: 500,
+                letterSpacing: '0.08em',
                 color: KITE_THEME.textSecondary,
-                opacity: subEnter * 0.78,
+                opacity: subEnter * 0.85,
                 transform: `translate3d(0, ${interpolate(subEnter, [0, 1], [8, 0])}px, 0)`,
               }}
             >
-              Native Desktop · Windows
+              Native Desktop · Windows · Linux · Remote Nodes
             </div>
           </div>
         </AbsoluteFill>

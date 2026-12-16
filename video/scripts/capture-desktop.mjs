@@ -144,7 +144,7 @@ const DEMO_THEME_CUSTOMIZATIONS = {
   surface: {
     translucent: true,
     opacity: 56,
-    blur: 20,
+    blur: 0,
     contrast: 50,
   },
   overrides: {
@@ -339,25 +339,25 @@ const DEMO_SCENARIO = {
           },
         },
         {
-          delayMs: 50,
-          wordDelayMs: 30,
+          delayMs: 30,
+          wordDelayMs: 14,
           streamWords:
             '### Webhook Idempotency & Backpressure Engine\n\n- **TTL Dedupe Map**: `WebhookIdempotencyQueue` indexes keys with a `300s` window (`99.98%` dedupe under burst replays) and evicts expired slots on ingress.\n- **Bounded Backpressure**: `FramedIpcRouter.dispatch()` caps `inflight` at `256` frames, releasing deterministically in `finally` on handler throw.\n- **Telemetry Snapshot**: Tail latency holds at **1.18ms p99** with **0 drops**.\n\n```ts\nexport class WebhookIdempotencyQueue {\n  enqueue(ev: WebhookEvent, now = Date.now()) {\n    if ((this.seen.get(ev.idempotencyKey) ?? 0) > now) return { accepted: false };\n    if (this.queue.length >= 256) throw new Error(\'Backpressure cap exceeded\');\n    this.seen.set(ev.idempotencyKey, now + 300_000);\n    return { accepted: true, depth: this.queue.push(ev) };\n  }\n}\n```\n\n24/24 tests passing.',
         },
       ],
     },
 
-    // CLIP 3 (`03-subagents-expanded.mp4`, liveSec = 11.40s): Substantive 3-subagent rollout
+    // CLIP 3 (`03-subagents-expanded.mp4`, liveSec = 8.00s): Substantive 3-subagent rollout
     {
       promptIncludes: 'Split webhook idempotency rollout across subagents',
       steps: [
         {
-          delayMs: 90,
-          wordDelayMs: 36,
+          delayMs: 60,
+          wordDelayMs: 22,
           streamWords: 'Splitting webhook idempotency rollout across 3 specialized subagents…\n\n',
         },
         {
-          staggerMs: 220,
+          staggerMs: 140,
           execParallel: [
             {
               args: [
@@ -406,10 +406,10 @@ const DEMO_SCENARIO = {
             },
           ],
         },
-        { delayMs: 2800 },
+        { delayMs: 550 },
         {
-          delayMs: 60,
-          wordDelayMs: 34,
+          delayMs: 30,
+          wordDelayMs: 16,
           streamWords:
             '### Rollout Tracks Verified\n- **Replay Auditor**: `0` replay races across 48k burst retries; TTL eviction safe.\n- **Dedupe Verifier**: `24/24` lock-free dedupe & backpressure tests passing.\n- **Retry Benchmarker**: `1.18ms` p99 latency under 256-slot queue cap.\n\nAll 3 rollout tracks verified: 0 replay races, 24/24 tests green, 1.18ms p99.',
         },
@@ -419,51 +419,51 @@ const DEMO_SCENARIO = {
       promptIncludes: 'Audit duplicate webhook replay races and TTL eviction',
       steps: [
         {
-          delayMs: 140,
+          delayMs: 60,
           thoughtDelta: 'Tracing concurrent webhook replay windows and TTL boundary races in src/runtime.ts...',
         },
         {
-          delayMs: 320,
-          wordDelayMs: 34,
+          delayMs: 120,
+          wordDelayMs: 16,
           streamWords:
             'Audited **48,000 replay bursts** across `src/runtime.ts`: **0 replay races** found; TTL boundary handles clock skew cleanly.',
         },
-        { delayMs: 1100 },
-        { wordDelayMs: 34, streamWords: '\n\nReplay audit passed.' },
+        { delayMs: 250 },
+        { wordDelayMs: 16, streamWords: '\n\nReplay audit passed.' },
       ],
     },
     {
       promptIncludes: 'Verify lock-free dedupe unit tests and bounded queue invariants',
       steps: [
         {
-          delayMs: 180,
+          delayMs: 80,
           thoughtDelta: 'Running lock-free dedupe test suite and checking 256-slot backpressure rejection...',
         },
         {
-          delayMs: 420,
-          wordDelayMs: 34,
+          delayMs: 140,
+          wordDelayMs: 16,
           streamWords:
             'Verified **24/24 dedupe & backpressure tests** green; bounded queue rejects overflow deterministically.',
         },
-        { delayMs: 1300 },
-        { wordDelayMs: 34, streamWords: '\n\nDedupe suite green.' },
+        { delayMs: 280 },
+        { wordDelayMs: 16, streamWords: '\n\nDedupe suite green.' },
       ],
     },
     {
       promptIncludes: 'Benchmark retry worker throughput and p99 latency',
       steps: [
         {
-          delayMs: 220,
+          delayMs: 90,
           thoughtDelta: 'Benchmarking exponential retry jitter and p99 tail latency at 256-slot depth...',
         },
         {
-          delayMs: 520,
-          wordDelayMs: 34,
+          delayMs: 150,
+          wordDelayMs: 16,
           streamWords:
             'Benchmarked **1.18ms p99** at 12k req/s under the 256-slot cap with zero dropped acknowledgements.',
         },
-        { delayMs: 1500 },
-        { wordDelayMs: 34, streamWords: '\n\nBenchmark passed.' },
+        { delayMs: 300 },
+        { wordDelayMs: 16, streamWords: '\n\nBenchmark passed.' },
       ],
     },
 
@@ -752,20 +752,20 @@ const DEMO_SCENARIO = {
           },
         },
         {
-          delayMs: 50,
-          wordDelayMs: 36,
+          delayMs: 40,
+          wordDelayMs: 22,
           streamWords:
             '### Project Guardian — Release Gate Audit\n\n- **Idempotency & Cap**: `WebhookIdempotencyQueue` enforces `300s` TTL dedupe and `256`-slot cap (`1.18ms` p99, `0` drops) with `finally` release.\n- **Rollback Safety**: Additive `idempotencyKey` preserves v1 payload compatibility for zero-downtime rollback.\n- **Gate Verdict**: **24/24** rollout checks green; awaiting sign-off on **Approve webhook dedupe schema v2**.',
         },
       ],
     },
 
-    // CLIP 6 (`06-agentic-browser.mp4`, liveSec = 13.80s): Embedded RightDock Browser QA Console
+    // CLIP 6 (`06-agentic-browser.mp4`, liveSec = 10.133s): Embedded RightDock Browser QA Console
     {
       promptIncludes: 'Test the Webhook QA Console in the embedded browser',
       steps: [
         {
-          delayMs: 60,
+          delayMs: 50,
           thoughtDelta: 'Opening Webhook & Checkout QA Console in embedded browser and testing duplicate webhook replay...',
         },
         {
@@ -779,7 +779,7 @@ const DEMO_SCENARIO = {
           },
         },
         {
-          delayMs: 900,
+          delayMs: 650,
           toolCall: {
             id: 'acp-c6-open',
             name: 'kite_browser',
@@ -801,7 +801,7 @@ const DEMO_SCENARIO = {
           },
         },
         {
-          delayMs: 1200,
+          delayMs: 750,
           toolCall: {
             id: 'acp-c6-fill',
             name: 'kite_browser',
@@ -823,7 +823,7 @@ const DEMO_SCENARIO = {
           },
         },
         {
-          delayMs: 1300,
+          delayMs: 550,
           toolCall: {
             id: 'acp-c6-click',
             name: 'kite_browser',
@@ -835,8 +835,8 @@ const DEMO_SCENARIO = {
           },
         },
         {
-          delayMs: 180,
-          wordDelayMs: 38,
+          delayMs: 80,
+          wordDelayMs: 14,
           streamWords:
             '### Embedded Browser QA Verified\n\n- **Replay Test**: Dispatched duplicate `wh_evt_0942_retry` (`idem_chk_88a1f`) via RightDock Browser -> **`200 OK · Deduplicated · 0 duplicate charges`**.\n- **Telemetry & Console**: `0` console errors, `1.18ms` p99, and `kite-ctx` snapshot delta reused.',
         },
@@ -946,8 +946,6 @@ class CdpVideoRecorder {
             return;
           }
           tick = (tick + 1) % 60;
-          el.style.opacity = String((tick % 2) === 0 ? 0.055 : 0.075);
-          el.style.background = (tick % 2) === 0 ? '#090a0c' : '#0d0f14';
           el.style.transform = `translate3d(${-(tick % 4)}px, 0, 0)`;
           requestAnimationFrame(step);
         };
@@ -1376,7 +1374,36 @@ async function seedIsolatedAppState(sandbox, workspaceDir = sandbox.workspaceDir
   }
 }
 
+async function sideloadLunarEclipseWallpaper(page) {
+  const repoRoot = path.resolve(VIDEO_ROOT, '..');
+  const zipPath = path.join(repoRoot, 'template-packs', 'dist', 'wallpapers', 'lunar-eclipse.zip');
+  if (!fs.existsSync(zipPath)) return false;
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kite-wp-sideload-'));
+  try {
+    const tarBin = process.platform === 'win32' ? 'tar.exe' : 'tar';
+    await execFileAsync(tarBin, ['-xf', zipPath, '-C', tmpDir], {
+      windowsHide: true,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const res = await page.evaluate(async (folderPath) => {
+      const invoke = window.__TAURI_INTERNALS__?.invoke;
+      if (typeof invoke !== 'function') return { ok: false, reason: 'no invoke' };
+      try {
+        const dto = await invoke('sideload_local_wallpaper_pack', { folderPath });
+        return { ok: true, id: dto?.id || 'lunar-eclipse' };
+      } catch (err) {
+        return { ok: false, reason: String(err) };
+      }
+    }, tmpDir);
+    console.log('[theme] sideload_local_wallpaper_pack:', JSON.stringify(res));
+    return Boolean(res?.ok);
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function applyClaroDeLunaAndLiveQuotas(page) {
+  await sideloadLunarEclipseWallpaper(page);
   await page.evaluate((themePayload) => {
     localStorage.setItem('kite.themeCustomizations', JSON.stringify(themePayload));
     localStorage.setItem('kite.pref.theme', 'dark');
@@ -1425,15 +1452,8 @@ async function applyClaroDeLunaAndLiveQuotas(page) {
     { timeout: 15_000 },
   );
 
-  await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve(true);
-        img.onerror = () => resolve(false);
-        img.src = '/wallpapers/lunar-eclipse.jpg';
-      }),
-  );
+  // Wait briefly for `kite-wallpaper://` bitmap to decode & paint
+  await sleep(450);
 
   // Wait for real live Antigravity quotas (`agy.exe -p /usage`) to populate the TitleBar badge
   const quotaReady = await page
@@ -1443,7 +1463,7 @@ async function applyClaroDeLunaAndLiveQuotas(page) {
         return Boolean(badge && /\d+%/.test(badge.textContent || ''));
       },
       null,
-      { timeout: 15_000 },
+      { timeout: 25_000 },
     )
     .then(() => true)
     .catch(() => false);
@@ -1614,20 +1634,36 @@ async function glideCursor(page, targetX, targetY, { durationMs = 460, arcScale 
   const ctrlX = (sx + targetX) * 0.5 + perpX * arc;
   const ctrlY = (sy + targetY) * 0.5 + perpY * arc;
 
-  const t0 = Date.now();
-  while (true) {
-    const elapsed = Date.now() - t0;
-    const raw = Math.min(1, elapsed / durationMs);
-    const t = raw < 0.5 ? 4 * raw * raw * raw : 1 - Math.pow(-2 * raw + 2, 3) / 2;
-    const inv = 1 - t;
-    const nx = inv * inv * sx + 2 * inv * t * ctrlX + t * t * targetX;
-    const ny = inv * inv * sy + 2 * inv * t * ctrlY + t * t * targetY;
-    await page.mouse.move(nx, ny);
-    cursorPos.x = nx;
-    cursorPos.y = ny;
-    if (raw >= 1) break;
-    await sleep(16);
-  }
+  // Animate visual pointer smoothly on the page's own 60fps rAF loop (zero CDP socket congestion),
+  // then dispatch final real Playwright mousemove at destination for authentic hover/click hit-testing.
+  await page.evaluate(
+    ({ sx: x0, sy: y0, cx, cy, tx, ty, dur }) =>
+      new Promise((resolve) => {
+        const ptr = document.getElementById('kite-v7-pointer');
+        const t0 = performance.now();
+        const step = (now) => {
+          const raw = Math.min(1, (now - t0) / Math.max(16, dur));
+          const t = raw < 0.5 ? 4 * raw * raw * raw : 1 - Math.pow(-2 * raw + 2, 3) / 2;
+          const inv = 1 - t;
+          const nx = inv * inv * x0 + 2 * inv * t * cx + t * t * tx;
+          const ny = inv * inv * y0 + 2 * inv * t * cy + t * t * ty;
+          if (ptr) {
+            ptr.dataset.visible = 'true';
+            ptr.style.transform = `translate3d(${nx}px, ${ny}px, 0)`;
+          }
+          if (raw >= 1) {
+            resolve(true);
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    { sx, sy, cx: ctrlX, cy: ctrlY, tx: targetX, ty: targetY, dur: durationMs },
+  );
+  await page.mouse.move(targetX, targetY);
+  cursorPos.x = targetX;
+  cursorPos.y = targetY;
 }
 
 async function hoverLocatorOrganic(page, locator, { durationMs = 460, dwellMs = 180 } = {}) {
@@ -1676,20 +1712,70 @@ async function clickLocatorOrganic(
 }
 
 /**
- * Genuine 1-character-at-a-time organic human typing cadence (~44-52 ms/char with subtle
- * space & punctuation micro-breaths). Uses single-char `insertText` by default so CDP HiDPI
- * screencast stays 60fps-smooth with zero block teleportation or multi-character jumps.
+ * Genuine 1-character-at-a-time organic human typing cadence (~25-36 ms/char with subtle
+ * space & punctuation micro-breaths). Runs in-page on `<textarea>`/`<input>` elements so
+ * CDP HiDPI screencast traffic never stalls typing cadence; falls back to `insertText` for
+ * ConPTY terminal canvas inputs.
  */
 async function typeHuman(page, text, recorder, { minCharMs = 36, spanMs = 20, chunkSize = 1, useInsertText = true } = {}) {
   recorder?.markTypingStart();
   const size = Math.max(1, chunkSize);
+
+  const typedInPage = await page
+    .evaluate(
+      ({ str, minMs, span, stepSize }) => {
+        const el = document.activeElement;
+        const isTextarea = el instanceof HTMLTextAreaElement;
+        const isInput = el instanceof HTMLInputElement;
+        if (!isTextarea && !isInput) return false;
+        // Never use valueSetter on xterm.js helper textareas (xterm appends the full textarea value on every input event!)
+        if (
+          el.classList.contains('xterm-helper-textarea') ||
+          !el.matches('textarea.kite-composer-textarea, .chat-composer textarea')
+        ) {
+          return false;
+        }
+        const proto = isTextarea ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const valueSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (!valueSetter) return false;
+        return new Promise((resolve) => {
+          let i = 0;
+          const baseVal = el.value || '';
+          const pump = () => {
+            if (i >= str.length) {
+              resolve(true);
+              return;
+            }
+            const nextEnd = Math.min(str.length, i + stepSize);
+            const ch = str[i] || 'a';
+            const nextVal = baseVal + str.slice(0, nextEnd);
+            valueSetter.call(el, nextVal);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            const jitter = (i * 23 + ch.charCodeAt(0) * 7) % Math.max(1, span);
+            const wordBreath = ch === ' ' ? 18 : /[,.:;]/.test(ch) ? 28 : 0;
+            const delay = minMs * (nextEnd - i) + jitter + wordBreath;
+            i = nextEnd;
+            setTimeout(pump, delay);
+          };
+          pump();
+        });
+      },
+      { str: text, minMs: minCharMs, span: spanMs, stepSize: size },
+    )
+    .catch(() => false);
+
+  if (typedInPage) {
+    recorder?.markTypingEnd();
+    return;
+  }
+
   let nextAt = Date.now();
   for (let i = 0; i < text.length; i += size) {
     const chunk = text.slice(i, i + size);
     const ch = chunk[0] || 'a';
     const jitter = (i * 23 + ch.charCodeAt(0) * 7) % Math.max(1, spanMs);
     const base = minCharMs * chunk.length + jitter;
-    const wordBreath = ch === ' ' ? 22 : /[,.:;]/.test(ch) ? 36 : 0;
+    const wordBreath = ch === ' ' ? 18 : /[,.:;]/.test(ch) ? 28 : 0;
     nextAt += base + wordBreath;
     if (useInsertText) {
       await page.keyboard.insertText(chunk);
@@ -1910,6 +1996,102 @@ async function snapKey(page, filename, manifest, outDir) {
   );
 }
 
+const STATIC_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
+};
+
+async function startStaticDistServerIfFree(distDir) {
+  if (!fs.existsSync(path.join(distDir, 'index.html'))) return null;
+  // Probe whether port 1420 is already serving
+  const alreadyUp = await new Promise((resolve) => {
+    const req = http.get('http://127.0.0.1:1420/', { timeout: 900 }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+  if (alreadyUp) return null;
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+      const cleanRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+      let filePath = path.resolve(distDir, cleanRel);
+      if (!filePath.startsWith(path.resolve(distDir))) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        if (/\.(js|mjs|ts|tsx|css|map|png|jpg|jpeg|webp|svg|woff2?|ttf|wasm|json)$/i.test(reqPath)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        filePath = path.join(distDir, 'index.html');
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      const body = await fsp.readFile(filePath);
+      res.writeHead(200, {
+        'Content-Type': STATIC_MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(body);
+    } catch {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(1420, '127.0.0.1', () => resolve());
+  });
+  console.log(`[dist-server] Serving frozen v0.1.136 dist/ on http://127.0.0.1:1420 (zero Vite/src contention)`);
+  return server;
+}
+
+async function createIsolatedDistSnapshot(distDir) {
+  if (!fs.existsSync(path.join(distDir, 'index.html'))) return null;
+  const snapshotDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kite-v11-dist-'));
+  await fsp.cp(distDir, snapshotDir, { recursive: true });
+  return snapshotDir;
+}
+
+async function createIsolatedBinarySnapshot(sourceBin) {
+  const snapshotDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kite-v11-bin-'));
+  const binName = path.basename(sourceBin);
+  const dstBin = path.join(snapshotDir, binName);
+  await fsp.copyFile(sourceBin, dstBin);
+  const srcDir = path.dirname(sourceBin);
+  const cliName = process.platform === 'win32' ? 'kite.exe' : 'kite';
+  const srcCli = path.join(srcDir, cliName);
+  let dstCli = null;
+  if (fs.existsSync(srcCli)) {
+    dstCli = path.join(snapshotDir, cliName);
+    await fsp.copyFile(srcCli, dstCli);
+  }
+  return { snapshotDir, binPath: dstBin, cliPath: dstCli };
+}
+
 async function main() {
   await fsp.mkdir(CAPTURES_DIR, { recursive: true });
 
@@ -1945,18 +2127,26 @@ async function main() {
     keyframes: existingManifest?.keyframes ? { ...existingManifest.keyframes } : {},
   };
 
-  const desktopBin = resolveDesktopBinary();
-  const binDir = path.dirname(desktopBin);
-  const kiteCli = path.join(binDir, process.platform === 'win32' ? 'kite.exe' : 'kite');
+  // Snapshot & serve frozen `v0.1.136` dist/ on :1420 + snapshot desktop binary to temp dir so we NEVER
+  // lock `src-tauri/target/debug/kite-code.exe` or get hit by a sibling `npm run build` replacing chunk hashes!
+  const repoRoot = path.resolve(VIDEO_ROOT, '..');
+  const distSnapshotDir = await createIsolatedDistSnapshot(path.join(repoRoot, 'dist'));
+  const distServer = distSnapshotDir ? await startStaticDistServerIfFree(distSnapshotDir) : null;
+  const sourceDesktopBin = resolveDesktopBinary();
+  const binSnapshot = await createIsolatedBinarySnapshot(sourceDesktopBin);
+  process.env.KITE_E2E_BIN = binSnapshot.binPath;
+  const binDir = binSnapshot.snapshotDir;
+  const kiteCli = binSnapshot.cliPath || path.join(path.dirname(sourceDesktopBin), process.platform === 'win32' ? 'kite.exe' : 'kite');
   const hostPath = process.env.PATH || process.env.Path || '';
 
   console.log(
-    `Launching isolated Kite Code native Tauri desktop instance over CDP (v7 HiDPI${onlyClip ? ` · --only ${onlyClip}` : ''})...`,
+    `Launching isolated Kite Code native Tauri desktop instance over CDP (v11 HiDPI${onlyClip ? ` · --only ${onlyClip}` : ''})...`,
   );
   const session = await launchIsolatedDesktop({
     runId: `trailer-v7-${Date.now()}`,
     bootTimeoutMs: 75_000,
     extraPathDirs: [binDir],
+    showWindow: false,
     setupSandbox: async (sandbox) => {
       await prepareFakeDriverSandbox(sandbox, DEMO_SCENARIO);
       const conPtyShim = await ensureConPtyAgyShimExe();
@@ -1992,6 +2182,16 @@ async function main() {
   const recordFinishedClip = (clipName, meta) => {
     manifest.clips[clipName] = meta;
     manifest.bridges[clipName] = meta.bridges;
+    // Incrementally flush verified clips + bridges + manifest so a later failure never discards earlier captures.
+    for (const f of [clipName, meta.bridges?.first, meta.bridges?.last].filter(Boolean)) {
+      const src = path.join(stageDir, f);
+      if (fs.existsSync(src)) {
+        fs.copyFileSync(src, path.join(CAPTURES_DIR, f));
+      }
+    }
+    const partialTmp = path.join(CAPTURES_DIR, 'manifest.json.tmp');
+    fs.writeFileSync(partialTmp, JSON.stringify(manifest, null, 2), 'utf8');
+    fs.renameSync(partialTmp, path.join(CAPTURES_DIR, 'manifest.json'));
   };
 
   try {
@@ -2094,6 +2294,7 @@ async function main() {
             /(FramedIpcRouter\.dispatch|WebhookIdempotencyQueue|seen\s+map|breaking\s+API|permanent|unbounded|1\.\s|2\.\s|3\.\s|\u2022\s[A-Z])/i.test(
               text,
             ) &&
+            !text.includes('in 3 bullets') &&
             !text.includes('in 3 concise bullets') &&
             !text.includes('Thought for') &&
             !text.includes('Explored ') &&
@@ -2130,14 +2331,16 @@ async function main() {
       await page.locator('.app-browser-sidebar__page').waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
       await closeRightDockIfOpen(page);
     }
-    await page
-      .evaluate(async () => {
-        await Promise.allSettled([
-          import('/src/components/views/diffs/DiffsView.tsx'),
-          import('/src/components/mods/show/ShowPanel.tsx'),
-        ]);
-      })
-      .catch(() => {});
+    if (!distServer) {
+      await page
+        .evaluate(async () => {
+          await Promise.allSettled([
+            import('/src/components/views/diffs/DiffsView.tsx'),
+            import('/src/components/mods/show/ShowPanel.tsx'),
+          ]);
+        })
+        .catch(() => {});
+    }
 
     if (!onlyClip) {
       // Seed one lived-in prior thread in `kite-core`
@@ -2175,7 +2378,7 @@ async function main() {
           (el.textContent || '').includes('BACKPRESSURE_POLICY'),
         ),
       null,
-      { timeout: 22_000 },
+      { timeout: 45_000 },
     );
     await sleep(220);
 
@@ -2185,19 +2388,19 @@ async function main() {
     await sleep(200);
 
     await recorder.start('01-complex-thread');
-    await sleep(140);
+    await sleep(60);
 
     await clickLocatorOrganic(page, composer, recorder, {
-      durationMs: 200,
-      hoverDwellMs: 60,
-      settleAfterMs: 60,
+      durationMs: 180,
+      hoverDwellMs: 50,
+      settleAfterMs: 50,
     });
     console.log(`[clip1:beforeType] elapsed=${recorder.elapsedMs()}ms`);
     await typeHuman(
       page,
       'Implement idempotent webhook queue with bounded backpressure',
       recorder,
-      { minCharMs: 28, spanMs: 14, chunkSize: 1, useInsertText: true },
+      { minCharMs: 18, spanMs: 9, chunkSize: 1, useInsertText: true },
     );
     console.log(`[clip1:afterType] elapsed=${recorder.elapsedMs()}ms`);
     await sleep(100);
@@ -2312,13 +2515,12 @@ async function main() {
       { timeout: 25_000 },
     );
     console.log(`[clip1:afterDone] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 1140, 410, { durationMs: 520 });
-    await glideCursor(page, 1180, 560, { durationMs: 580 });
-    await glideCursor(page, 1120, 320, { durationMs: 580 });
-    await recorder.padToMinDuration(15_200);
+    await glideCursor(page, 1180, 410, { durationMs: 360 });
+    await glideCursor(page, 1380, 845, { durationMs: 360 });
+    await recorder.padToMinDuration(11_400);
     recordFinishedClip(
       '01-complex-thread.mp4',
-      await recorder.stop('01-complex-thread.mp4', { liveSec: 13.8 }),
+      await recorder.stop('01-complex-thread.mp4', { liveSec: 10.133 }),
     );
     await snapKey(page, '01-complex-thread-key.png', manifest, stageDir);
     }
@@ -2562,7 +2764,7 @@ async function main() {
         page,
         'Test the Webhook QA Console in the embedded browser for retries',
         recorder,
-        { minCharMs: 34, spanMs: 18, chunkSize: 1, useInsertText: true },
+        { minCharMs: 18, spanMs: 8, chunkSize: 1, useInsertText: true },
       );
       await sleep(60);
 
@@ -2729,7 +2931,7 @@ async function main() {
       await mirrorChildFrame();
 
       if (openedSurfaceId) {
-        await sleep(320);
+        await sleep(200);
         const fillRes = await page.evaluate(async (sid) => {
           return window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
             request: {
@@ -2743,9 +2945,9 @@ async function main() {
         }, openedSurfaceId);
         console.log(`[clip6:fill] ok=${fillRes?.ok} err=${fillRes?.error || 'none'}`);
         if (!fillRes?.ok) throw new Error(`Clip 6 fill failed: ${JSON.stringify(fillRes)}`);
-        await sleep(160);
+        await sleep(120);
         await mirrorChildFrame();
-        await sleep(450);
+        await sleep(260);
 
         const clickRes = await page.evaluate(async (sid) => {
           return window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
@@ -2760,9 +2962,9 @@ async function main() {
         }, openedSurfaceId);
         console.log(`[clip6:click] ok=${clickRes?.ok} err=${clickRes?.error || 'none'}`);
         if (!clickRes?.ok) throw new Error(`Clip 6 click failed: ${JSON.stringify(clickRes)}`);
-        await sleep(160);
+        await sleep(120);
         await mirrorChildFrame();
-        await sleep(480);
+        await sleep(260);
 
         const assertRes = await page.evaluate(async (sid) => {
           return window.__TAURI_INTERNALS__?.invoke('browser_agent_action', {
@@ -2821,14 +3023,13 @@ async function main() {
       await mirrorChildFrame();
       console.log(`[clip6:afterDone] elapsed=${recorder.elapsedMs()}ms mirroredFrames=${mirroredCount}`);
 
-      await glideCursor(page, 1180, 560, { durationMs: 420 });
-      await glideCursor(page, 1120, 440, { durationMs: 420 });
-      await recorder.padToMinDuration(15_200);
+      await glideCursor(page, 1380, 845, { durationMs: 320 });
+      await recorder.padToMinDuration(11_400);
       await mirrorChildFrame();
 
       recordFinishedClip(
         '06-agentic-browser.mp4',
-        await recorder.stop('06-agentic-browser.mp4', { liveSec: 13.8 }),
+        await recorder.stop('06-agentic-browser.mp4', { liveSec: 10.133 }),
       );
       await snapKey(page, '06-agentic-browser-key.png', manifest, stageDir);
     } finally {
@@ -2952,9 +3153,9 @@ async function main() {
     // Give real `agy.exe` an actual substantive engineering task on `src/runtime.ts`
     await typeHuman(
       page,
-      'Review src/runtime.ts backpressure safety in 3 concise bullets',
+      'Review src/runtime.ts backpressure in 3 bullets',
       recorder,
-      { minCharMs: 34, spanMs: 18, chunkSize: 1, useInsertText: true },
+      { minCharMs: 20, spanMs: 8, chunkSize: 1, useInsertText: true },
     );
     await page.evaluate(() => {
       if (window.__kiteCanvasStats) {
@@ -2965,7 +3166,7 @@ async function main() {
     recorder.markEnter();
     await page.keyboard.press('Enter');
     console.log(`[clip2:afterEnter] elapsed=${recorder.elapsedMs()}ms`);
-    await sleep(120);
+    await sleep(100);
 
     // Immediately open Code Mode's `Diffs` (`focused` mode) side-by-side while `agy.exe` works & streams live!
     const diffsToggleBtn = page
@@ -2973,9 +3174,9 @@ async function main() {
       .first();
     if (await diffsToggleBtn.isVisible().catch(() => false)) {
       await clickLocatorOrganic(page, diffsToggleBtn, recorder, {
-        durationMs: 280,
-        hoverDwellMs: 70,
-        settleAfterMs: 140,
+        durationMs: 200,
+        hoverDwellMs: 40,
+        settleAfterMs: 80,
       });
       const retryBtn = page
         .locator('[data-testid="app-browser-sidebar"] button', { hasText: /^Retry$/ })
@@ -2998,9 +3199,9 @@ async function main() {
       await glideCursor(page, 1140, 440, { durationMs: 320 });
     }
 
-    // Smoothly inspect the `src/runtime.ts` diff hunks while real `agy.exe` streams its review on the left
-    await glideCursor(page, 1160, 560, { durationMs: 520 });
-    const remainingBudgetMs = Math.max(1500, 13_200 - recorder.elapsedMs());
+    // Park cursor cleanly off the diff code lines (bottom-right quiet chrome) while real `agy.exe` streams on the left
+    await glideCursor(page, 1392, 858, { durationMs: 340 });
+    const remainingBudgetMs = Math.max(1500, 9_600 - recorder.elapsedMs());
     const taskOutputReady = await page
       .waitForFunction(() => Boolean(window.__kiteCanvasStats?.hasTaskOutput), null, {
         timeout: remainingBudgetMs,
@@ -3012,13 +3213,12 @@ async function main() {
         await page.evaluate(() => window.__kiteCanvasStats || null),
       )}`,
     );
-    await glideCursor(page, 1120, 620, { durationMs: 380 });
-    await sleep(400);
+    await sleep(300);
 
-    await recorder.padToMinDuration(15_200);
+    await recorder.padToMinDuration(11_400);
     recordFinishedClip(
       '02-real-agy-code.mp4',
-      await recorder.stop('02-real-agy-code.mp4', { liveSec: 13.8 }),
+      await recorder.stop('02-real-agy-code.mp4', { liveSec: 10.133 }),
     );
     await snapKey(page, '02-real-agy-code-key.png', manifest, stageDir);
     }
@@ -3110,9 +3310,9 @@ async function main() {
     }
     await page
       .waitForFunction(
-        () => document.querySelectorAll('[data-testid="subagent-run-card"]').length >= 2,
+        () => document.querySelectorAll('[data-testid="subagent-run-card"]').length >= 1,
         null,
-        { timeout: 10_000 },
+        { timeout: 3_500 },
       )
       .catch(() => {});
     console.log(`[clip3:afterRightDockCards] elapsed=${recorder.elapsedMs()}ms`);
@@ -3122,14 +3322,29 @@ async function main() {
       .first();
     if (await firstCard.isVisible().catch(() => false)) {
       await clickLocatorOrganic(page, firstCard, recorder, {
-        durationMs: 240,
-        hoverDwellMs: 60,
-        settleAfterMs: 140,
+        durationMs: 220,
+        hoverDwellMs: 50,
+        settleAfterMs: 120,
       });
       await page
         .waitForSelector('[data-testid="subagent-readonly-footer"]', { timeout: 2_000 })
         .catch(() => {});
       await glideCursor(page, 1140, 420, { durationMs: 280 });
+    } else {
+      // Fallback: click a live subagent card directly in the thread to open RightDock Inspector immediately
+      const inlineCard = page
+        .locator('[data-testid="subagent-disclosure-group"] button', {
+          hasText: /Retry Benchmarker|Replay Auditor|Dedupe Verifier/i,
+        })
+        .first();
+      if (await inlineCard.isVisible().catch(() => false)) {
+        await clickLocatorOrganic(page, inlineCard, recorder, {
+          durationMs: 220,
+          hoverDwellMs: 50,
+          settleAfterMs: 120,
+        });
+        await glideCursor(page, 1140, 420, { durationMs: 240 });
+      }
     }
     console.log(`[clip3:afterCardClick] elapsed=${recorder.elapsedMs()}ms`);
 
@@ -3145,12 +3360,12 @@ async function main() {
       )
       .catch(() => {});
     console.log(`[clip3:afterParentDone] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 1180, 500, { durationMs: 420 });
+    await glideCursor(page, 1380, 845, { durationMs: 300 });
 
-    await recorder.padToMinDuration(13_000);
+    await recorder.padToMinDuration(9_300);
     recordFinishedClip(
       '03-subagents-expanded.mp4',
-      await recorder.stop('03-subagents-expanded.mp4', { liveSec: 11.4 }),
+      await recorder.stop('03-subagents-expanded.mp4', { liveSec: 8.0 }),
     );
     await snapKey(page, '03-subagents-expanded-key.png', manifest, stageDir);
     }
@@ -3217,18 +3432,18 @@ async function main() {
 
     const packFormation = page.locator('[data-testid="swarm-pack-formation"] button').nth(1);
     if (await packFormation.isVisible().catch(() => false)) {
-      await hoverLocatorOrganic(page, packFormation, { durationMs: 400, dwellMs: 520 });
+      await hoverLocatorOrganic(page, packFormation, { durationMs: 280, dwellMs: 340 });
     } else {
-      await sleep(820);
+      await sleep(520);
     }
-    await sleep(880);
+    await sleep(360);
 
-    // 4.0–7.1s: Click Graph -> Tactical Pack Field (`Open`)
+    // 2.4–4.8s: Click Graph -> Tactical Pack Field (`Open`)
     const graphTab = page.locator('[data-testid="swarm-tab-graph"]').first();
     await clickLocatorOrganic(page, graphTab, recorder, {
-      durationMs: 380,
-      hoverDwellMs: 110,
-      settleAfterMs: 280,
+      durationMs: 280,
+      hoverDwellMs: 80,
+      settleAfterMs: 180,
     });
     await page.waitForSelector('[data-testid="swarm-territory-map"]', { timeout: 8_000 }).catch(() => {});
     const openModeBtn = page.locator('[data-testid="swarm-territory-mode-open"]').first();
@@ -3238,45 +3453,45 @@ async function main() {
         await openModeBtn.click().catch(() => {});
       }
     }
-    await glideCursor(page, 1220, 480, { durationMs: 400 });
-    await sleep(1250);
+    await glideCursor(page, 1220, 480, { durationMs: 280 });
+    await sleep(760);
 
-    // 7.1–10.0s: Toggle Tactical Pack Field -> `Hex` mode
+    // 4.8–7.2s: Toggle Tactical Pack Field -> `Hex` mode
     const hexModeBtn = page.locator('[data-testid="swarm-territory-mode-hex"]').first();
     if (await hexModeBtn.isVisible().catch(() => false)) {
       await clickLocatorOrganic(page, hexModeBtn, recorder, {
-        durationMs: 340,
-        hoverDwellMs: 100,
-        settleAfterMs: 240,
+        durationMs: 260,
+        hoverDwellMs: 70,
+        settleAfterMs: 180,
       });
     }
-    await glideCursor(page, 1220, 440, { durationMs: 360 });
-    await sleep(1150);
+    await glideCursor(page, 1220, 440, { durationMs: 260 });
+    await sleep(760);
 
-    // 10.0–14.0s: Switch to Orbital Constellation (`Mentions`) + hover-focus on `@hunter`
+    // 7.2–10.13s: Switch to Orbital Constellation (`Mentions`) + hover-focus on `@hunter`
     const mentionsBtn = page.locator('[data-testid="swarm-graph-view-mentions"]').first();
     if (await mentionsBtn.isVisible().catch(() => false)) {
       await clickLocatorOrganic(page, mentionsBtn, recorder, {
-        durationMs: 360,
-        hoverDwellMs: 110,
-        settleAfterMs: 280,
+        durationMs: 260,
+        hoverDwellMs: 80,
+        settleAfterMs: 180,
       });
     }
     await page.waitForSelector('[data-testid="swarm-topology-svg"]', { timeout: 6_000 }).catch(() => {});
     const hunterNode = page.locator('[data-testid="swarm-topology-node-hunter"]').first();
     if (await hunterNode.isVisible().catch(() => false)) {
-      await hoverLocatorOrganic(page, hunterNode, { durationMs: 420, dwellMs: 1100 });
+      await hoverLocatorOrganic(page, hunterNode, { durationMs: 320, dwellMs: 760 });
     } else {
       const anyNode = page.locator('[data-testid^="swarm-topology-node-"]').first();
       if (await anyNode.isVisible().catch(() => false)) {
-        await hoverLocatorOrganic(page, anyNode, { durationMs: 420, dwellMs: 1100 });
+        await hoverLocatorOrganic(page, anyNode, { durationMs: 320, dwellMs: 760 });
       }
     }
 
-    await recorder.padToMinDuration(15_400);
+    await recorder.padToMinDuration(11_400);
     recordFinishedClip(
       '04-kiteswarm-manada.mp4',
-      await recorder.stop('04-kiteswarm-manada.mp4', { liveSec: 13.8 }),
+      await recorder.stop('04-kiteswarm-manada.mp4', { liveSec: 10.133 }),
     );
     await snapKey(page, '04-kiteswarm-manada-key.png', manifest, stageDir);
     }
@@ -3315,6 +3530,15 @@ async function main() {
     const cleanCodingCard = agentsHub.locator('button', { hasText: /Frontend Polish Specialist/i }).first();
     if (await cleanCodingCard.isVisible().catch(() => false)) {
       await cleanCodingCard.click().catch(() => {});
+      await sleep(180);
+    }
+
+    // Expand Sidebar Agents Band (`+2 more`) before recording so `Project Guardian` is visibly listed on frame 0
+    const showMoreAgentsBtn = page
+      .locator('[data-testid="sidebar-agents-band"] button', { hasText: /^\+\d+\s+more/i })
+      .first();
+    if (await showMoreAgentsBtn.isVisible().catch(() => false)) {
+      await showMoreAgentsBtn.click().catch(() => {});
       await sleep(180);
     }
 
@@ -3365,7 +3589,7 @@ async function main() {
       page,
       'Audit webhook idempotency contract and release gate safety',
       recorder,
-      { minCharMs: 34, spanMs: 18, chunkSize: 1, useInsertText: true },
+      { minCharMs: 22, spanMs: 10, chunkSize: 1, useInsertText: true },
     );
     await sleep(80);
 
@@ -3393,12 +3617,12 @@ async function main() {
       )
       .catch(() => {});
     console.log(`[clip5:afterDone] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 1160, 320, { durationMs: 460 });
+    await glideCursor(page, 1380, 845, { durationMs: 320 });
 
-    await recorder.padToMinDuration(13_000);
+    await recorder.padToMinDuration(11_400);
     recordFinishedClip(
       '05-agents-execute.mp4',
-      await recorder.stop('05-agents-execute.mp4', { liveSec: 11.4 }),
+      await recorder.stop('05-agents-execute.mp4', { liveSec: 10.133 }),
     );
     await snapKey(page, '05-agents-execute-key.png', manifest, stageDir);
     }
@@ -3442,6 +3666,13 @@ async function main() {
     }
     await fsp.rm(stageDir, { recursive: true, force: true }).catch(() => {});
     await fsp.rm(demoWorkspaceRoot, { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(binSnapshot.snapshotDir, { recursive: true, force: true }).catch(() => {});
+    if (distServer) {
+      await new Promise((resolve) => distServer.close(() => resolve()));
+    }
+    if (distSnapshotDir) {
+      await fsp.rm(distSnapshotDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 }
 

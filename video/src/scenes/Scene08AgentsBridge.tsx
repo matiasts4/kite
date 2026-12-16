@@ -5,15 +5,13 @@ import { ObsidianCanvas } from '../components/ObsidianCanvas';
 import { SCENE_DURATIONS, TIMELINE_CUES } from '../config';
 
 /**
- * Scene 07 — Act I · Bespoke Tactile Autonomous Specialists Bridge (`60.00s - 63.00s`, 180f)
+ * Scene 08 — Act I · Bespoke Tactile Autonomous Specialists Depth-Rail Bridge (`51.20s - 53.87s`, 160f)
  *
- * Pure `#090a0c` studio stage with cool steel key light showcasing Kite's machined
- * specialist agents chassis (`AgentsBridgeHero`). Beat 1 enters with the compact
- * `AGENTS · AUTONOMOUS SPECIALISTS` bar; Beat 2 (`f=72`, global `f=3672` = `61.20s`, Bar 25 Beat 3)
- * springs open into `Agents`, `Specialists · Work Items · Live Runs`, and the 3 specialist
- * role cards (`Project Guardian`, `PR Diff Reviewer`, `Release Auditor`).
+ * Distinct `layered-depth-deck-lock` horizontal parallax rail where 3 tall machined specialist
+ * pillars (`Project Guardian`, `Evolution Architect`, `Release Auditor`) glide along staggered
+ * tracks (`0.7x / 1.0x / 1.3x`) and snap into aligned concentric slots on `f=64` (Bar 24 Beat 3).
  */
-export const Scene07AgentsBridge: React.FC = () => {
+export const Scene08AgentsBridge: React.FC = () => {
   return (
     <ObsidianCanvas mood="steel">
       <AbsoluteFill

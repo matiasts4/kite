@@ -4,14 +4,14 @@ import { ObsidianCanvas } from '../components/ObsidianCanvas';
 import { BRIDGE_FRAMES, SCENE_DURATIONS } from '../config';
 
 const SUBAGENTS_CAMERA_TRACK: readonly CameraKeyframe[] = [
-  { frame: 0, zoom: 1.0, focusX: 0.0, focusY: 0.0 },
-  { frame: 165, zoom: 1.0, focusX: 0.0, focusY: 0.0 },
-  { frame: 265, zoom: 1.12, focusX: 0.0, focusY: 0.0 },
-  { frame: 385, zoom: 1.12, focusX: 0.0, focusY: 0.0 },
-  { frame: 510, zoom: 1.1, focusX: 1.0, focusY: 0.0 },
-  { frame: 635, zoom: 1.1, focusX: 1.0, focusY: 0.0 },
-  { frame: 710, zoom: 1.0, focusX: 1.0, focusY: 0.0 },
-  { frame: SCENE_DURATIONS.subagentsExpanded, zoom: 1.0, focusX: 1.0, focusY: 0.0 },
+  { frame: 0, zoom: 1.0, focusX: 0.0, focusY: 0.02, rotY: 0 },
+  { frame: 112, zoom: 1.0, focusX: 0.0, focusY: 0.02, rotY: 0 },
+  { frame: 184, zoom: 1.21, focusX: 0.0, focusY: 0.02, rotY: 1.6 },
+  { frame: 280, zoom: 1.21, focusX: 0.0, focusY: 0.02, rotY: 1.2 },
+  { frame: 368, zoom: 1.22, focusX: 1.0, focusY: 0.02, rotY: -1.8 },
+  { frame: 448, zoom: 1.22, focusX: 1.0, focusY: 0.02, rotY: -1.2 },
+  { frame: 506, zoom: 1.0, focusX: 1.0, focusY: 0.02, rotY: 0 },
+  { frame: SCENE_DURATIONS.subagentsExpanded, zoom: 1.0, focusX: 1.0, focusY: 0.02, rotY: 0 },
 ];
 
 /**

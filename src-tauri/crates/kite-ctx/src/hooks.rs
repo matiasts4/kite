@@ -1073,10 +1073,20 @@ fn evaluate_hook_event_inner(
         AgentTarget::Cursor => "cursor",
         AgentTarget::OpenCode => "opencode",
         AgentTarget::Grok => "grok",
+        AgentTarget::Gemini => "gemini",
         _ => return Some("{}".to_string()),
     };
 
     let cwd = extract_hook_cwd(&val);
+    let event_norm = event.trim().to_ascii_lowercase();
+
+    if matches!(event_norm.as_str(), "precompact" | "pre_compact") {
+        if let Some(sid) = extract_hook_session_id(&val) {
+            touch_pre_compact_memory_checkpoint(store, &sid, host_str, &cwd, &val);
+        }
+        return Some(format_pre_compact_hook_output(target, PRE_COMPACT_REMINDER));
+    }
+
     let repo_key = crate::economy_config::derive_canonical_repo_key(&cwd);
     let cfg = crate::economy_config::EconomyConfigStore::new(store.clone())
         .resolve(Some(&repo_key), None)
@@ -1085,10 +1095,10 @@ fn evaluate_hook_event_inner(
         return Some("{}".to_string());
     }
 
-    let event_norm = event.trim().to_ascii_lowercase();
     let session_id = extract_hook_session_id(&val)?;
 
     if matches!(event_norm.as_str(), "sessionend" | "session_end") {
+        end_tracked_memory_session(store, &session_id);
         if cfg.env_facts != crate::economy_config::EnvFactsMode::Off {
             if let Some(tp) = extract_hook_transcript_path(&val) {
                 let _ = crate::env_facts::spawn_detached_fold(
@@ -1101,6 +1111,10 @@ fn evaluate_hook_event_inner(
             }
         }
         return Some("{}".to_string());
+    }
+
+    if event_norm == "stop" {
+        end_tracked_memory_session(store, &session_id);
     }
 
     if cfg.loop_guard == crate::economy_config::LoopGuardMode::Off {
@@ -1462,6 +1476,134 @@ fn build_normalized_call_from_hook(
             .get("cwd")
             .and_then(Value::as_str)
             .map(str::to_string),
+    }
+}
+
+const PRE_COMPACT_REMINDER: &str = "Context compaction detected: verify pending decisions are saved via mem_save and call mem_context after compacting.";
+
+fn touch_pre_compact_memory_checkpoint(
+    store: &crate::store::ContextStore,
+    session_id: &str,
+    host_str: &str,
+    cwd: &Path,
+    payload: &Value,
+) {
+    use rusqlite::{params, OptionalExtension};
+
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return;
+    }
+    let project_key = crate::project_memory::derive_project_key(cwd);
+    if project_key.trim().is_empty() {
+        return;
+    }
+
+    let existing: Option<(String, String, String)> = store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT status, title, summary FROM pm_sessions WHERE session_id = ?1",
+                params![sid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+        .ok()
+        .flatten();
+
+    let payload_summary = payload
+        .get("summary")
+        .or_else(|| payload.get("compact_summary"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+    match existing {
+        Some((status, _, _)) if status.eq_ignore_ascii_case("finalized") => {
+            // Never overwrite an already-finalized session checkpoint.
+        }
+        Some((_, existing_title, existing_summary)) => {
+            let title = if existing_title.trim().is_empty() {
+                "Pre-compaction checkpoint"
+            } else {
+                existing_title.trim()
+            };
+            if let Some(sum) = payload_summary {
+                let _ = pm.save_session_summary(sid, &project_key, Some(host_str), title, sum);
+            } else if existing_summary.trim().is_empty() {
+                let _ = pm.save_session_summary(
+                    sid,
+                    &project_key,
+                    Some(host_str),
+                    title,
+                    "Active checkpoint prior to context compaction.",
+                );
+            } else {
+                let _ = pm.session_start(sid, &project_key, Some(host_str), Some(title));
+            }
+        }
+        None => {
+            let title = "Pre-compaction checkpoint";
+            let _ = pm.session_start(sid, &project_key, Some(host_str), Some(title));
+            let sum = payload_summary.unwrap_or("Active checkpoint prior to context compaction.");
+            let _ = pm.save_session_summary(sid, &project_key, Some(host_str), title, sum);
+        }
+    }
+}
+
+fn end_tracked_memory_session(store: &crate::store::ContextStore, session_id: &str) {
+    use rusqlite::{params, OptionalExtension};
+
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return;
+    }
+    let should_end = store
+        .with_conn(|conn| {
+            let status: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM pm_sessions WHERE session_id = ?1",
+                    params![sid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(matches!(status.as_deref(), Some(s) if s != "finalized" && s != "ended"))
+        })
+        .unwrap_or(false);
+    if should_end {
+        let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+        let _ = pm.session_end(sid, None);
+    }
+}
+
+fn format_pre_compact_hook_output(target: AgentTarget, msg: &str) -> String {
+    match target {
+        AgentTarget::Claude | AgentTarget::Grok => json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreCompact",
+                "additionalContext": msg,
+            },
+            "systemMessage": msg,
+        })
+        .to_string(),
+        AgentTarget::Antigravity => json!({
+            "injectSteps": [{ "ephemeralMessage": msg }]
+        })
+        .to_string(),
+        AgentTarget::Cursor => json!({
+            "additional_context": msg,
+        })
+        .to_string(),
+        AgentTarget::Copilot
+        | AgentTarget::Codex
+        | AgentTarget::OpenCode
+        | AgentTarget::Gemini => json!({
+            "additionalContext": msg,
+        })
+        .to_string(),
+        _ => "{}".to_string(),
     }
 }
 
@@ -3431,5 +3573,194 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("vcvars64.bat"));
+    }
+
+    #[test]
+    fn evaluate_hook_event_pre_compact_checkpoints_and_formats_across_hosts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("precompact-repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = crate::store::ContextStore::open_in_memory().unwrap();
+        let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+        let project_key = crate::project_memory::derive_project_key(&ws);
+
+        // 1. Claude PreCompact -> hookSpecificOutput + systemMessage + checkpoint saved
+        let claude_in = json!({
+            "session_id": "pc-claude-1",
+            "cwd": ws.to_string_lossy(),
+        })
+        .to_string();
+        let claude_out: Value = serde_json::from_str(&evaluate_hook_event_json(
+            "claude",
+            "PreCompact",
+            &claude_in,
+            &store,
+        ))
+        .unwrap();
+        assert_eq!(claude_out["hookSpecificOutput"]["hookEventName"], "PreCompact");
+        assert!(claude_out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("mem_save"));
+        assert!(claude_out["systemMessage"]
+            .as_str()
+            .unwrap()
+            .contains("mem_context"));
+
+        let sessions = pm.recent_sessions(&project_key, 10).unwrap();
+        assert!(sessions.iter().any(|s| s.session_id == "pc-claude-1"));
+
+        // 2. Grok pre_compact -> hookSpecificOutput
+        let grok_out: Value = serde_json::from_str(&evaluate_hook_event_json(
+            "grok",
+            "pre_compact",
+            &claude_in,
+            &store,
+        ))
+        .unwrap();
+        assert_eq!(grok_out["hookSpecificOutput"]["hookEventName"], "PreCompact");
+
+        // 3. Antigravity -> injectSteps ephemeralMessage
+        let agy_out: Value = serde_json::from_str(&evaluate_hook_event_json(
+            "antigravity",
+            "PreCompact",
+            &claude_in,
+            &store,
+        ))
+        .unwrap();
+        assert!(agy_out["injectSteps"][0]["ephemeralMessage"]
+            .as_str()
+            .unwrap()
+            .contains("Context compaction detected"));
+
+        // 4. Cursor -> additional_context; Codex / OpenCode / Copilot / Gemini -> additionalContext
+        let cur_out: Value = serde_json::from_str(&evaluate_hook_event_json(
+            "cursor",
+            "PreCompact",
+            &claude_in,
+            &store,
+        ))
+        .unwrap();
+        assert!(cur_out["additional_context"]
+            .as_str()
+            .unwrap()
+            .contains("mem_save"));
+
+        for host in ["codex", "opencode", "copilot", "gemini"] {
+            let out: Value = serde_json::from_str(&evaluate_hook_event_json(
+                host,
+                "PreCompact",
+                &claude_in,
+                &store,
+            ))
+            .unwrap();
+            assert!(
+                out["additionalContext"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("mem_context")),
+                "host {host} missing additionalContext: {out}"
+            );
+        }
+
+        // 5. Unsupported target or invalid JSON fails open to `{}`.
+        assert_eq!(
+            evaluate_hook_event_json("agents", "PreCompact", &claude_in, &store),
+            "{}"
+        );
+        assert_eq!(
+            evaluate_hook_event_json("claude", "PreCompact", "{bad-json", &store),
+            "{}"
+        );
+
+        // 6. Finalized session is NEVER overwritten by PreCompact.
+        pm.session_start("pc-final", &project_key, Some("claude"), Some("Final"))
+            .unwrap();
+        pm.session_finalize("pc-final", Some("Final Title"), "Final immutable summary")
+            .unwrap();
+        let final_in = json!({
+            "session_id": "pc-final",
+            "cwd": ws.to_string_lossy(),
+            "summary": "Should not overwrite",
+        })
+        .to_string();
+        let _ = evaluate_hook_event_json("claude", "PreCompact", &final_in, &store);
+        let status_and_summary: (String, String) = store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT status, summary FROM pm_sessions WHERE session_id = 'pc-final'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(status_and_summary.0, "finalized");
+        assert_eq!(status_and_summary.1, "Final immutable summary");
+    }
+
+    #[test]
+    fn evaluate_hook_event_session_end_and_stop_end_tracked_memory_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("lifecycle-repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = crate::store::ContextStore::open_in_memory().unwrap();
+        let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+        let project_key = crate::project_memory::derive_project_key(&ws);
+
+        pm.session_start("sess-end-1", &project_key, Some("claude"), Some("Active"))
+            .unwrap();
+        pm.session_start("sess-stop-1", &project_key, Some("antigravity"), Some("Active"))
+            .unwrap();
+
+        let end_payload = json!({
+            "session_id": "sess-end-1",
+            "cwd": ws.to_string_lossy(),
+        })
+        .to_string();
+        assert_eq!(
+            evaluate_hook_event_json("claude", "SessionEnd", &end_payload, &store),
+            "{}"
+        );
+
+        let stop_payload = json!({
+            "session_id": "sess-stop-1",
+            "cwd": ws.to_string_lossy(),
+            "terminationReason": "NO_TOOL_CALL",
+        })
+        .to_string();
+        assert_eq!(
+            evaluate_hook_event_json("antigravity", "Stop", &stop_payload, &store),
+            "{}"
+        );
+
+        // Untracked session does not insert spurious pm_sessions row.
+        let untracked_payload = json!({
+            "session_id": "sess-untracked",
+            "cwd": ws.to_string_lossy(),
+        })
+        .to_string();
+        assert_eq!(
+            evaluate_hook_event_json("claude", "SessionEnd", &untracked_payload, &store),
+            "{}"
+        );
+
+        let statuses: Vec<(String, String)> = store
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT session_id, status FROM pm_sessions ORDER BY session_id ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap();
+        assert_eq!(
+            statuses,
+            vec![
+                ("sess-end-1".to_string(), "ended".to_string()),
+                ("sess-stop-1".to_string(), "ended".to_string()),
+            ]
+        );
     }
 }

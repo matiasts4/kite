@@ -7,15 +7,18 @@ import {
   cloneWorkspaceOnRemoteNode,
   connectRemoteNode,
   disconnectRemoteNode,
+  getRemoteNodeMemorySyncStatus,
   getRemoteNodeReceiptsSummary,
   listRemoteNodePreviews,
   listRemoteNodes,
   onRemoteContextMirrorUpdated,
+  onRemoteMemorySyncUpdated,
   onRemoteNodeEvent,
   onRemoteNodesChanged,
   pairRemoteNode,
   pullBackRemoteThread,
   REMOTE_CONTEXT_MIRROR_UPDATED_EVENT,
+  REMOTE_MEMORY_SYNC_UPDATED_EVENT,
   REMOTE_NODE_EVENT,
   remoteNodeApprove,
   remoteNodeBootstrap,
@@ -50,11 +53,14 @@ import {
   renameRemoteThread,
   setRemoteNodeAutoConnect,
   syncRemoteNodeConfig,
+  syncRemoteNodeMemory,
   transferThreadToRemoteNode,
+  type BidirectionalMemorySyncReportDto,
   type EventReplayPage,
   type HostProfile,
   type NodeReceiptSummary,
   type PortCompatibilityReport,
+  type RemoteMemorySyncStatusDto,
   type RemoteNodeBootstrapResult,
   type RemoteNodeConfigSyncResult,
   type RemoteNodeEventEnvelope,
@@ -1094,6 +1100,140 @@ describe('BYO Remote Nodes IPC wrappers', () => {
       payload: mirrorStatus,
     });
     expect(receivedMirror).toEqual([mirrorStatus]);
+    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: vi.fn(),
+    };
+    mockTauriInvoke.mockResolvedValueOnce(undefined);
+    await unlisten();
+  });
+
+  it('calls bidirectional memory sync IPC commands and listens to remote:memory-sync-updated', async () => {
+    const syncReport: BidirectionalMemorySyncReportDto = {
+      nodeId: 'node-1',
+      localNodeId: 'local-desktop',
+      remoteNodeId: 'remote-vps',
+      supported: true,
+      pulledObservations: 3,
+      pulledUpdatedObservations: 1,
+      pulledConflicts: 0,
+      pulledRelations: 2,
+      pulledSessions: 1,
+      pulledPrompts: 0,
+      pushedObservations: 4,
+      pushedUpdatedObservations: 0,
+      pushedConflicts: 1,
+      pushedRelations: 1,
+      pushedSessions: 0,
+      pushedPrompts: 2,
+      pullPages: 1,
+      pushPages: 1,
+      lastPulledSeq: 42,
+      lastPushedSeq: 58,
+      syncedAtUnixSecs: 1_760_050_000,
+      status: 'ok',
+      error: null,
+    };
+
+    mockTauriInvoke.mockResolvedValueOnce(syncReport);
+    const report = await syncRemoteNodeMemory(' node-1 ');
+    expect(report).toEqual(syncReport);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_sync_memory',
+      { nodeId: 'node-1' },
+      undefined
+    );
+
+    const statusDto: RemoteMemorySyncStatusDto = {
+      nodeId: 'local-desktop',
+      peerId: 'node-1',
+      connected: true,
+      currentSeq: 58,
+      cursors: [
+        {
+          peerId: 'node-1',
+          direction: 'push',
+          lastSeq: 58,
+          lastSyncedAt: 1_760_050_000,
+          lastError: null,
+        },
+        {
+          peerId: 'node-1',
+          direction: 'pull',
+          lastSeq: 42,
+          lastSyncedAt: 1_760_050_000,
+          lastError: null,
+        },
+      ],
+      pendingOutboundDeltas: 2,
+      unresolvedConflicts: 1,
+      lastSyncAt: 1_760_050_000,
+      lastStatus: 'ok',
+      lastError: null,
+      supportsMemorySync: true,
+      remoteEndpointSnippet: {
+        endpointUrl: 'https://my-vps.tailnet.ts.net/mcp/memory',
+        restBaseUrl: 'https://my-vps.tailnet.ts.net/api/v1/memory',
+        transport: 'streamable-http',
+        authHeader: 'Authorization: Bearer <YOUR_PAIRED_DEVICE_TOKEN>',
+        mcpConfigJson: JSON.stringify({
+          mcpServers: {
+            'kite-memory-remote': {
+              type: 'http',
+              url: 'https://my-vps.tailnet.ts.net/mcp/memory',
+              headers: { Authorization: 'Bearer <YOUR_PAIRED_DEVICE_TOKEN>' },
+            },
+          },
+        }),
+      },
+    };
+
+    mockTauriInvoke.mockResolvedValueOnce(statusDto);
+    const perNodeStatus = await getRemoteNodeMemorySyncStatus(' node-1 ');
+    expect(perNodeStatus).toEqual(statusDto);
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_memory_sync_status',
+      { nodeId: 'node-1' },
+      undefined
+    );
+
+    mockTauriInvoke.mockResolvedValueOnce({ ...statusDto, nodes: [] });
+    await getRemoteNodeMemorySyncStatus();
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'remote_node_memory_sync_status',
+      {},
+      undefined
+    );
+
+    await expect(syncRemoteNodeMemory(' ')).rejects.toThrow(
+      /syncRemoteNodeMemory requires a non-empty nodeId/i
+    );
+
+    const callbackBox: { fn: ((event: unknown) => void) | null } = { fn: null };
+    win.__TAURI_INTERNALS__ = {
+      invoke: mockTauriInvoke,
+      transformCallback: (cb) => {
+        callbackBox.fn = cb as (event: unknown) => void;
+        return 88;
+      },
+      unregisterCallback: () => {},
+    };
+    mockTauriInvoke.mockResolvedValueOnce(15);
+    const receivedReports: BidirectionalMemorySyncReportDto[] = [];
+    const unlisten = await onRemoteMemorySyncUpdated((payload) => receivedReports.push(payload));
+    expect(mockTauriInvoke).toHaveBeenLastCalledWith(
+      'plugin:event|listen',
+      expect.objectContaining({
+        event: REMOTE_MEMORY_SYNC_UPDATED_EVENT,
+        handler: 88,
+      }),
+      undefined
+    );
+    callbackBox.fn?.({
+      event: REMOTE_MEMORY_SYNC_UPDATED_EVENT,
+      id: 15,
+      payload: syncReport,
+    });
+    expect(receivedReports).toEqual([syncReport]);
     win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
       unregisterListener: vi.fn(),
     };

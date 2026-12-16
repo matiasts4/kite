@@ -30,8 +30,11 @@ vi.mock('../../../lib/ipc/projectMemory', async (importOriginal) => {
   return {
     ...actual,
     searchProjectMemory: vi.fn(),
+    searchProjectMemoryFiltered: vi.fn(),
     getProjectMemoryObservation: vi.fn(),
     listProjectMemoryReviewQueue: vi.fn(),
+    listProjectMemoryConflicts: vi.fn(),
+    diagnoseProjectMemory: vi.fn(),
     pinProjectMemoryObservation: vi.fn(),
     markProjectMemoryReviewed: vi.fn(),
     syncProjectMemoryOdds: vi.fn(),
@@ -146,8 +149,21 @@ describe('ProjectRoadmapPanel', () => {
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
     });
     vi.mocked(projectMemoryIpc.searchProjectMemory).mockResolvedValue([]);
+    vi.mocked(projectMemoryIpc.searchProjectMemoryFiltered).mockResolvedValue({
+      projectKey: 'kite',
+      allProjects: false,
+      count: 0,
+      observations: [],
+      stats: null,
+    });
     vi.mocked(projectMemoryIpc.getProjectMemoryObservation).mockResolvedValue(null);
     vi.mocked(projectMemoryIpc.listProjectMemoryReviewQueue).mockResolvedValue([]);
+    vi.mocked(projectMemoryIpc.listProjectMemoryConflicts).mockResolvedValue({
+      projectKey: 'kite',
+      count: 0,
+      judgments: [],
+    });
+    vi.mocked(projectMemoryIpc.diagnoseProjectMemory).mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -300,7 +316,13 @@ describe('ProjectRoadmapPanel', () => {
       needsReview: true,
     };
 
-    vi.mocked(projectMemoryIpc.searchProjectMemory).mockResolvedValue([obs]);
+    vi.mocked(projectMemoryIpc.searchProjectMemoryFiltered).mockResolvedValue({
+      projectKey: 'kite',
+      allProjects: false,
+      count: 1,
+      observations: [obs],
+      stats: null,
+    });
     vi.mocked(projectMemoryIpc.getProjectMemoryObservation).mockResolvedValue({
       ...obs,
       versions: [{ revision: 1, title: 'v1' }, { revision: 2, title: 'v2' }],
@@ -371,8 +393,8 @@ describe('ProjectRoadmapPanel', () => {
     const searchBox = screen.getByRole('searchbox', { name: 'Buscar en memoria del proyecto' });
     fireEvent.change(searchBox, { target: { value: 'fts5' } });
     await waitFor(() => {
-      expect(projectMemoryIpc.searchProjectMemory).toHaveBeenCalledWith(
-        expect.objectContaining({ cwd: '/repo/kite', query: 'fts5' })
+      expect(projectMemoryIpc.searchProjectMemoryFiltered).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: '/repo/kite', query: 'fts5', scope: 'project', allProjects: false })
       );
     });
 

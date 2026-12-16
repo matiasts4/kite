@@ -14,6 +14,7 @@ import {
   type RemoteBindMode,
   type RemoteConfigSyncDirection,
   type RemoteGatewayStatus,
+  type RemoteMemorySyncStatusDto,
   type RemoteNodeBootstrapResult,
   type RemoteNodeConfigSyncResult,
   type RemoteNodeInfo,
@@ -24,9 +25,11 @@ import {
   type RemoteTailscaleStatus,
 } from '../../../lib/ipc/remote';
 import { REMOTE_NODES_LOCAL_SYNC_EVENT, useRemoteNodes } from '../../../hooks/useRemoteNodes';
+import { remoteNodeStore, useRemoteMirrorStateIsolated } from '../../../lib/remote/remoteNodeStore';
 import { openRemoteWorkspace } from '../../../lib/remoteNodeNav';
 import { generateQrSvgData } from '../../../lib/remote/qrSvg';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
+import { CheckIcon, CopyIcon, RefreshCwIcon } from './icons';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
@@ -115,6 +118,55 @@ function formatLastSeen(unixMs: number, locale?: AppLocale): string {
 function formatPublishedAt(unixMs: number | null | undefined, locale?: AppLocale): string | null {
   if (unixMs == null || !Number.isFinite(unixMs) || unixMs <= 0) return null;
   return formatLocaleDateTime(unixMs, locale);
+}
+
+function formatMemorySyncTimestamp(
+  unixTs: number | null | undefined,
+  locale?: AppLocale
+): string {
+  if (unixTs == null || !Number.isFinite(unixTs) || unixTs <= 0) {
+    return translate(settingsRuntimeMessages, 'remoteNodesMemorySyncNever', undefined, locale);
+  }
+  const unixMs = unixTs < 1_000_000_000_000 ? unixTs * 1000 : unixTs;
+  return formatLocaleDateTime(unixMs, locale);
+}
+
+function sanitizeRemoteMemoryBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  const withoutQuery = trimmed.split(/[?#]/)[0]?.trim() ?? '';
+  const schemeIdx = withoutQuery.indexOf('://');
+  let clean = withoutQuery;
+  if (schemeIdx >= 0) {
+    const scheme = withoutQuery.slice(0, schemeIdx + 3);
+    const rest = withoutQuery.slice(schemeIdx + 3);
+    const slashIdx = rest.indexOf('/');
+    const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+    const pathTail = slashIdx >= 0 ? rest.slice(slashIdx) : '';
+    const atIdx = authority.lastIndexOf('@');
+    const cleanAuthority = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+    clean = `${scheme}${cleanAuthority}${pathTail}`;
+  }
+  clean = clean.replace(/\/+$/, '');
+  return clean || 'https://<your-remote-node>';
+}
+
+function buildFallbackRemoteMemoryMcpSnippet(baseUrl: string): string {
+  const cleanBase = sanitizeRemoteMemoryBaseUrl(baseUrl);
+  return JSON.stringify(
+    {
+      mcpServers: {
+        'kite-memory-remote': {
+          type: 'http',
+          url: `${cleanBase}/mcp/memory`,
+          headers: {
+            Authorization: 'Bearer <YOUR_PAIRED_DEVICE_TOKEN>',
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
 }
 
 function formatBytes(bytes: number | null | undefined): string | null {
@@ -296,6 +348,12 @@ export const RemoteTab: React.FC = () => {
   } = useRemoteNodes() as ReturnType<typeof useRemoteNodes> & {
     setPolicy?: (nodeId: string, allowAutomations: boolean) => Promise<RemoteNodeInfo | null>;
   };
+  const {
+    memorySyncByNode,
+    memorySyncingByNode,
+    memorySyncErrorByNode,
+  } = useRemoteMirrorStateIsolated();
+  const memorySyncFetchStatusRef = useRef<Map<string, string>>(new Map());
   const [remoteNodesError, setRemoteNodesError] = useState<string | null>(null);
   const [nodeBootstrapById, setNodeBootstrapById] = useState<Record<string, RemoteNodeBootstrapResult>>({});
   const [nodeFormOpen, setNodeFormOpen] = useState<boolean>(false);
@@ -578,18 +636,43 @@ export const RemoteTab: React.FC = () => {
     }
   };
 
-  const handleCopyValue = async (value: string) => {
+  const handleCopyValue = async (value: string, targetKey = value) => {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(value);
       }
-      setCopiedTarget(value);
+      setCopiedTarget(targetKey);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopiedTarget(null), 2000);
     } catch (err) {
       console.warn('[RemoteTab] Clipboard copy failed:', err);
       setError(t('remoteCopyError'));
     }
+  };
+
+  useEffect(() => {
+    for (const node of remoteNodes) {
+      const prevStatus = memorySyncFetchStatusRef.current.get(node.id);
+      if (prevStatus !== node.status) {
+        memorySyncFetchStatusRef.current.set(node.id, node.status);
+        void remoteNodeStore.refreshMemorySyncStatus(node.id);
+      }
+    }
+  }, [remoteNodes]);
+
+  const handleCopyRemoteMemoryMcpConfig = async (
+    node: RemoteNodeInfo,
+    memoryStatus: RemoteMemorySyncStatusDto | null
+  ) => {
+    let snippetJson = memoryStatus?.remoteEndpointSnippet?.mcpConfigJson?.trim() || '';
+    if (!snippetJson) {
+      const refreshed = await remoteNodeStore.refreshMemorySyncStatus(node.id);
+      snippetJson = refreshed?.remoteEndpointSnippet?.mcpConfigJson?.trim() || '';
+    }
+    if (!snippetJson) {
+      snippetJson = buildFallbackRemoteMemoryMcpSnippet(node.baseUrl);
+    }
+    await handleCopyValue(snippetJson, `memory-mcp:${node.id}`);
   };
 
   const resetRemoteNodeForm = useCallback(() => {
@@ -1907,6 +1990,181 @@ export const RemoteTab: React.FC = () => {
                             ? t('remoteNodesMirrorSyncingBtn')
                             : t('remoteNodesMirrorSyncBtn')}
                         </button>
+                      </div>
+                    );
+                  })()}
+
+                  {(() => {
+                    const memoryStatus = memorySyncByNode?.[node.id] ?? null;
+                    const isMemorySyncing = Boolean(memorySyncingByNode?.[node.id]);
+                    const memoryError =
+                      memorySyncErrorByNode?.[node.id] ?? memoryStatus?.lastError ?? null;
+                    const supportsMemorySync =
+                      memoryStatus !== null
+                        ? memoryStatus.supportsMemorySync
+                        : node.supportsMemorySync;
+                    const isLegacyMemoryNode = supportsMemorySync === false;
+                    const lastReport = memoryStatus?.lastReport ?? null;
+                    const pushCursorSeq =
+                      memoryStatus?.cursors?.find((c) => c.direction === 'push')?.lastSeq ?? 0;
+                    const pullCursorSeq =
+                      memoryStatus?.cursors?.find((c) => c.direction === 'pull')?.lastSeq ?? 0;
+                    const pushedCount = lastReport
+                      ? lastReport.pushedObservations +
+                        lastReport.pushedUpdatedObservations +
+                        lastReport.pushedRelations +
+                        lastReport.pushedSessions +
+                        lastReport.pushedPrompts
+                      : pushCursorSeq;
+                    const pulledCount = lastReport
+                      ? lastReport.pulledObservations +
+                        lastReport.pulledUpdatedObservations +
+                        lastReport.pulledRelations +
+                        lastReport.pulledSessions +
+                        lastReport.pulledPrompts
+                      : pullCursorSeq;
+                    const pendingCount = memoryStatus?.pendingOutboundDeltas ?? 0;
+                    const conflictsCount =
+                      memoryStatus?.unresolvedConflicts ??
+                      (lastReport
+                        ? lastReport.pulledConflicts + lastReport.pushedConflicts
+                        : 0);
+                    const lastSyncTs =
+                      memoryStatus?.lastSyncAt ?? lastReport?.syncedAtUnixSecs ?? null;
+                    const hasSynced =
+                      (lastSyncTs != null && lastSyncTs > 0) ||
+                      memoryStatus?.lastStatus === 'ok';
+                    const memoryBadge = isLegacyMemoryNode
+                      ? {
+                          label: t('remoteNodesMemorySyncBadgeLegacy'),
+                          tone: 'neutral' as const,
+                        }
+                      : isMemorySyncing
+                        ? {
+                            label: t('remoteNodesMemorySyncBadgeSyncing'),
+                            tone: 'accent' as const,
+                          }
+                        : memoryError
+                          ? {
+                              label: t('remoteNodesMemorySyncBadgeError'),
+                              tone: 'failed' as const,
+                            }
+                          : hasSynced
+                            ? {
+                                label: t('remoteNodesMemorySyncBadgeSynced'),
+                                tone: 'running' as const,
+                              }
+                            : {
+                                label: t('remoteNodesMemorySyncBadgeIdle'),
+                                tone: 'neutral' as const,
+                              };
+                    const mcpCopyKey = `memory-mcp:${node.id}`;
+                    const isMcpCopied = copiedTarget === mcpCopyKey;
+
+                    return (
+                      <div
+                        className="remote-tab__mirror-strip"
+                        data-testid={`remote-node-memory-sync-${node.id}`}
+                      >
+                        <div className="remote-tab__mirror-copy">
+                          <div className="remote-tab__mirror-head">
+                            <span className="remote-tab__nodes-label">
+                              {t('remoteNodesMemorySyncTitle')}
+                            </span>
+                            <span
+                              className="settings-badge"
+                              data-tone={memoryBadge.tone}
+                              data-testid={`remote-node-memory-sync-badge-${node.id}`}
+                            >
+                              {memoryBadge.label}
+                            </span>
+                            {!isLegacyMemoryNode && conflictsCount > 0 && (
+                              <span
+                                className="settings-badge"
+                                data-tone="warning"
+                                data-testid={`remote-node-memory-sync-conflicts-${node.id}`}
+                              >
+                                {t('remoteNodesMemorySyncConflictsBadge', {
+                                  count: conflictsCount,
+                                })}
+                              </span>
+                            )}
+                          </div>
+                          {isLegacyMemoryNode ? (
+                            <p className="remote-tab__hint">
+                              {t('remoteNodesMemorySyncLegacyHint')}
+                            </p>
+                          ) : (
+                            <p
+                              className="remote-tab__hint"
+                              data-testid={`remote-node-memory-sync-metrics-${node.id}`}
+                            >
+                              {t('remoteNodesMemorySyncMetrics', {
+                                pushed: pushedCount,
+                                pulled: pulledCount,
+                                pending: pendingCount,
+                                conflicts: conflictsCount,
+                                lastSync: formatMemorySyncTimestamp(lastSyncTs, locale),
+                              })}
+                            </p>
+                          )}
+                          {memoryError && (
+                            <p
+                              className="remote-tab__hint"
+                              data-tone="failed"
+                              data-testid={`remote-node-memory-sync-error-${node.id}`}
+                            >
+                              {memoryError}
+                            </p>
+                          )}
+                        </div>
+                        <div className="remote-tab__nodes-card-actions">
+                          <button
+                            type="button"
+                            className="secondary-button remote-tab__btn"
+                            disabled={
+                              !isNodeConnected ||
+                              isLegacyMemoryNode ||
+                              isMemorySyncing ||
+                              Boolean(nodeBusyId)
+                            }
+                            aria-label={t('remoteNodesMemorySyncAria', { name: node.name })}
+                            data-testid="remote-memory-sync-btn"
+                            data-node-id={node.id}
+                            onClick={() => void remoteNodeStore.syncNodeMemory(node.id)}
+                          >
+                            <RefreshCwIcon
+                              size={12}
+                              className={isMemorySyncing ? 'animate-spin' : undefined}
+                            />
+                            <span>
+                              {isMemorySyncing
+                                ? t('remoteNodesMemorySyncingBtn')
+                                : t('remoteNodesMemorySyncBtn')}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-button remote-tab__btn"
+                            disabled={
+                              !node.baseUrl?.trim() &&
+                              !memoryStatus?.remoteEndpointSnippet?.mcpConfigJson
+                            }
+                            aria-label={t('remoteNodesMemoryCopyMcpAria', { name: node.name })}
+                            data-testid="remote-memory-copy-mcp-btn"
+                            data-node-id={node.id}
+                            onClick={() =>
+                              void handleCopyRemoteMemoryMcpConfig(node, memoryStatus)
+                            }
+                          >
+                            {isMcpCopied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                            <span>
+                              {isMcpCopied
+                                ? t('commonCopied')
+                                : t('remoteNodesMemoryCopyMcpBtn')}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })()}

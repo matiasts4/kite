@@ -555,7 +555,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     );
     expect(uniqueSkills.size).toBe(17);
     for (const skill of uniqueSkills.values()) {
-      expect(skill.version).toBe(2);
+      expect(skill.version).toBe(skill.id === 'product-roadmap-steward' ? 3 : 2);
       expect(skill.defaultEnabled).toBe(true);
       expect(skill.description.length).toBeLessThanOrEqual(80);
     }
@@ -577,18 +577,21 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     ]);
     const neonModelIds = new Set(['evolution-architect', 'verifier']);
 
-    const v7TemplateIds = new Set(['product-owner', 'evolution-architect']);
-    const v6TemplateIds = new Set(['argos']);
-    const v5TemplateIds = new Set(['workspace-chief-of-staff', 'git-steward', 'spec-keeper']);
+    const v8TemplateIds = new Set(['product-owner', 'evolution-architect']);
+    const v7TemplateIds = new Set(['argos']);
+    const v6TemplateIds = new Set(['spec-keeper']);
+    const v5TemplateIds = new Set(['workspace-chief-of-staff', 'git-steward']);
 
     for (const tpl of FALLBACK_AGENT_TEMPLATES) {
-      const expectedVersion = v7TemplateIds.has(tpl.id)
-        ? 7
-        : v6TemplateIds.has(tpl.id)
-          ? 6
-          : v5TemplateIds.has(tpl.id)
-            ? 5
-            : 2;
+      const expectedVersion = v8TemplateIds.has(tpl.id)
+        ? 8
+        : v7TemplateIds.has(tpl.id)
+          ? 7
+          : v6TemplateIds.has(tpl.id)
+            ? 6
+            : v5TemplateIds.has(tpl.id)
+              ? 5
+              : 2;
       expect(tpl.version).toBe(expectedVersion);
       expect(['on_demand', 'proactive', 'autonomous']).toContain(tpl.proactivePosture);
       expect(tpl.brief).not.toContain('## Autonomy');

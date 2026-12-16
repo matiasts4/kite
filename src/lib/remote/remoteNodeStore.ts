@@ -6,8 +6,10 @@ import {
   remoteNodeListThreads,
   remoteNodeLoadThread,
   remoteNodeReplayEvents,
+  type BidirectionalMemorySyncReportDto,
   type ContextMirrorSyncStatus,
   type RemoteLiveRunInfo,
+  type RemoteMemorySyncStatusDto,
   type RemoteNodeEventEnvelope,
   type RemoteNodeInfo,
   type RemoteNodeStatus,
@@ -71,6 +73,9 @@ export interface RemoteMirrorAndFreshnessState {
   contextMirrorByNode: Record<string, ContextMirrorSyncStatus>;
   contextMirrorSyncingByNode: Record<string, boolean>;
   contextMirrorErrorByNode: Record<string, string | null>;
+  memorySyncByNode: Record<string, RemoteMemorySyncStatusDto>;
+  memorySyncingByNode: Record<string, boolean>;
+  memorySyncErrorByNode: Record<string, string | null>;
   repoFreshnessByKey: Record<string, RemoteRepoFreshness>;
   repoFreshnessLoadingByKey: Record<string, boolean>;
   fastForwardingByKey: Record<string, boolean>;
@@ -86,6 +91,9 @@ function createEmptyMirrorState(): RemoteMirrorAndFreshnessState {
     contextMirrorByNode: {},
     contextMirrorSyncingByNode: {},
     contextMirrorErrorByNode: {},
+    memorySyncByNode: {},
+    memorySyncingByNode: {},
+    memorySyncErrorByNode: {},
     repoFreshnessByKey: {},
     repoFreshnessLoadingByKey: {},
     fastForwardingByKey: {},
@@ -117,8 +125,10 @@ class RemoteNodeStoreImpl {
   private unlistenNodeEvent: (() => void) | null = null;
   private unlistenNodesChanged: (() => void) | null = null;
   private unlistenContextMirrorUpdated: (() => void) | null = null;
+  private unlistenMemorySyncUpdated: (() => void) | null = null;
   private mirrorState: RemoteMirrorAndFreshnessState = createEmptyMirrorState();
   private inFlightMirrorStatus = new Map<string, Promise<ContextMirrorSyncStatus | null>>();
+  private inFlightMemorySyncStatus = new Map<string, Promise<RemoteMemorySyncStatusDto | null>>();
   private inFlightFreshness = new Map<string, Promise<RemoteRepoFreshness | null>>();
 
   constructor() {
@@ -267,6 +277,28 @@ class RemoteNodeStoreImpl {
           );
         });
     }
+
+    const listenMemorySyncUpdatedFn = getOptionalRemoteFn('onRemoteMemorySyncUpdated');
+    if (listenMemorySyncUpdatedFn) {
+      void Promise.resolve(
+        listenMemorySyncUpdatedFn((report) => {
+          this.applyMemorySyncReport(report);
+        })
+      )
+        .then((unsub) => {
+          if (!this.mirrorListenerActive) {
+            unsub?.();
+          } else {
+            this.unlistenMemorySyncUpdated = unsub ?? null;
+          }
+        })
+        .catch((err) => {
+          console.warn(
+            '[remoteNodeStore] Failed to subscribe to remote:memory-sync-updated:',
+            err
+          );
+        });
+    }
   }
 
   private maybeDetachContextMirrorListener(): void {
@@ -275,6 +307,10 @@ class RemoteNodeStoreImpl {
     if (this.unlistenContextMirrorUpdated) {
       this.unlistenContextMirrorUpdated();
       this.unlistenContextMirrorUpdated = null;
+    }
+    if (this.unlistenMemorySyncUpdated) {
+      this.unlistenMemorySyncUpdated();
+      this.unlistenMemorySyncUpdated = null;
     }
   }
 
@@ -350,6 +386,96 @@ class RemoteNodeStoreImpl {
         [nodeId]: null,
       },
     }));
+  }
+
+  private applyMemorySyncStatus(
+    requestedNodeId: string,
+    status: RemoteMemorySyncStatusDto
+  ): void {
+    const key = requestedNodeId.trim() || status.peerId?.trim() || status.nodeId?.trim();
+    if (!key) return;
+    this.updateMirrorState((prev) => {
+      const existing = prev.memorySyncByNode[key];
+      const merged: RemoteMemorySyncStatusDto = {
+        ...status,
+        peerId: status.peerId ?? key,
+        cursors: Array.isArray(status.cursors) ? status.cursors : [],
+        lastReport: status.lastReport ?? existing?.lastReport ?? null,
+      };
+      return {
+        ...prev,
+        memorySyncByNode: {
+          ...prev.memorySyncByNode,
+          [key]: merged,
+        },
+        memorySyncErrorByNode: {
+          ...prev.memorySyncErrorByNode,
+          [key]: status.lastError ?? null,
+        },
+      };
+    });
+  }
+
+  private applyMemorySyncReport(report: BidirectionalMemorySyncReportDto): void {
+    const key = report.nodeId?.trim();
+    if (!key) return;
+    this.updateMirrorState((prev) => {
+      const existing = prev.memorySyncByNode[key];
+      const reportConflicts = (report.pulledConflicts ?? 0) + (report.pushedConflicts ?? 0);
+      const nextCursors = existing?.cursors ? [...existing.cursors] : [];
+      const upsertCursor = (direction: 'push' | 'pull', lastSeq: number) => {
+        const idx = nextCursors.findIndex((c) => c.direction === direction);
+        const updated = {
+          peerId: key,
+          direction,
+          lastSeq,
+          lastSyncedAt: report.syncedAtUnixSecs,
+          lastError: report.error ?? null,
+        };
+        if (idx >= 0) {
+          nextCursors[idx] = updated;
+        } else if (lastSeq > 0 || report.syncedAtUnixSecs > 0) {
+          nextCursors.push(updated);
+        }
+      };
+      if (report.supported) {
+        upsertCursor('pull', report.lastPulledSeq);
+        upsertCursor('push', report.lastPushedSeq);
+      }
+
+      const merged: RemoteMemorySyncStatusDto = {
+        nodeId: existing?.nodeId ?? report.localNodeId ?? key,
+        peerId: key,
+        currentSeq: Math.max(existing?.currentSeq ?? 0, report.lastPushedSeq),
+        cursors: nextCursors,
+        pendingOutboundDeltas:
+          report.supported && !report.error ? 0 : (existing?.pendingOutboundDeltas ?? 0),
+        unresolvedConflicts:
+          existing != null
+            ? Math.max(existing.unresolvedConflicts, reportConflicts)
+            : reportConflicts,
+        lastSyncAt:
+          report.syncedAtUnixSecs > 0 ? report.syncedAtUnixSecs : (existing?.lastSyncAt ?? null),
+        lastStatus: report.status || (report.error ? 'error' : 'ok'),
+        lastError: report.error ?? null,
+        supportsMemorySync: report.supported,
+        remoteEndpointSnippet: existing?.remoteEndpointSnippet ?? null,
+        connected: existing?.connected ?? true,
+        remote: existing?.remote ?? null,
+        lastReport: report,
+      };
+      return {
+        ...prev,
+        memorySyncByNode: {
+          ...prev.memorySyncByNode,
+          [key]: merged,
+        },
+        memorySyncErrorByNode: {
+          ...prev.memorySyncErrorByNode,
+          [key]: report.error ?? null,
+        },
+      };
+    });
   }
 
   public setActiveThread(nodeId: string, threadId: string | null): void {
@@ -692,6 +818,12 @@ class RemoteNodeStoreImpl {
         ) {
           void this.refreshContextMirrorStatus(node.id);
         }
+        if (
+          !this.mirrorState.memorySyncByNode[node.id] &&
+          !this.inFlightMemorySyncStatus.has(node.id)
+        ) {
+          void this.refreshMemorySyncStatus(node.id);
+        }
       } else {
         this.updateEntry(node.id, (prev) => ({
           ...prev,
@@ -703,12 +835,19 @@ class RemoteNodeStoreImpl {
 
   public syncContextMirrorForNodes(nodes: RemoteNodeInfo[]): void {
     for (const node of nodes) {
-      if (
-        node.status === 'connected' &&
-        !this.mirrorState.contextMirrorByNode[node.id] &&
-        !this.inFlightMirrorStatus.has(node.id)
-      ) {
-        void this.refreshContextMirrorStatus(node.id);
+      if (node.status === 'connected') {
+        if (
+          !this.mirrorState.contextMirrorByNode[node.id] &&
+          !this.inFlightMirrorStatus.has(node.id)
+        ) {
+          void this.refreshContextMirrorStatus(node.id);
+        }
+        if (
+          !this.mirrorState.memorySyncByNode[node.id] &&
+          !this.inFlightMemorySyncStatus.has(node.id)
+        ) {
+          void this.refreshMemorySyncStatus(node.id);
+        }
       }
     }
   }
@@ -781,6 +920,80 @@ class RemoteNodeStoreImpl {
       this.updateMirrorState((prev) => ({
         ...prev,
         contextMirrorSyncingByNode: { ...prev.contextMirrorSyncingByNode, [trimmed]: false },
+      }));
+    }
+  }
+
+  public async refreshMemorySyncStatus(
+    nodeId: string
+  ): Promise<RemoteMemorySyncStatusDto | null> {
+    const trimmed = nodeId.trim();
+    const statusFn = getOptionalRemoteFn('getRemoteNodeMemorySyncStatus');
+    if (!trimmed || !statusFn) return null;
+
+    const existing = this.inFlightMemorySyncStatus.get(trimmed);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        const status = await statusFn(trimmed);
+        this.applyMemorySyncStatus(trimmed, status);
+        return status;
+      } catch (err) {
+        const message = extractErrorMessage(err, 'Could not fetch memory sync status.');
+        console.warn('[remoteNodeStore] Failed to fetch memory sync status:', err);
+        this.updateMirrorState((prev) => ({
+          ...prev,
+          memorySyncErrorByNode: {
+            ...prev.memorySyncErrorByNode,
+            [trimmed]: message,
+          },
+        }));
+        return null;
+      } finally {
+        this.inFlightMemorySyncStatus.delete(trimmed);
+      }
+    })();
+
+    this.inFlightMemorySyncStatus.set(trimmed, promise);
+    return promise;
+  }
+
+  public async syncNodeMemory(
+    nodeId: string
+  ): Promise<BidirectionalMemorySyncReportDto | null> {
+    const trimmed = nodeId.trim();
+    const syncFn = getOptionalRemoteFn('syncRemoteNodeMemory');
+    if (!trimmed || !syncFn) return null;
+
+    this.updateMirrorState((prev) => ({
+      ...prev,
+      memorySyncingByNode: { ...prev.memorySyncingByNode, [trimmed]: true },
+      memorySyncErrorByNode: { ...prev.memorySyncErrorByNode, [trimmed]: null },
+    }));
+
+    try {
+      const report = await syncFn(trimmed);
+      this.applyMemorySyncReport(report);
+      if (report.supported && !report.error) {
+        void this.refreshMemorySyncStatus(trimmed);
+      }
+      return report;
+    } catch (err) {
+      const message = extractErrorMessage(err, 'Could not synchronize memory with remote node.');
+      console.warn('[remoteNodeStore] Failed to sync remote node memory:', err);
+      this.updateMirrorState((prev) => ({
+        ...prev,
+        memorySyncErrorByNode: {
+          ...prev.memorySyncErrorByNode,
+          [trimmed]: message,
+        },
+      }));
+      return null;
+    } finally {
+      this.updateMirrorState((prev) => ({
+        ...prev,
+        memorySyncingByNode: { ...prev.memorySyncingByNode, [trimmed]: false },
       }));
     }
   }
@@ -1179,6 +1392,7 @@ class RemoteNodeStoreImpl {
     this.listQueryByNode.clear();
     this.mirrorState = createEmptyMirrorState();
     this.inFlightMirrorStatus.clear();
+    this.inFlightMemorySyncStatus.clear();
     this.inFlightFreshness.clear();
   }
 }
@@ -1254,6 +1468,26 @@ export function useRemoteContextMirror(nodeId: string | null): {
       status: trimmed ? state.contextMirrorByNode[trimmed] ?? null : null,
       syncing: trimmed ? Boolean(state.contextMirrorSyncingByNode[trimmed]) : false,
       error: trimmed ? state.contextMirrorErrorByNode[trimmed] ?? null : null,
+    }),
+    [state, trimmed]
+  );
+}
+
+/**
+ * Subscribes to cached bidirectional memory sync state for a single remote node.
+ */
+export function useRemoteMemorySync(nodeId: string | null): {
+  status: RemoteMemorySyncStatusDto | null;
+  syncing: boolean;
+  error: string | null;
+} {
+  const state = useRemoteMirrorAndFreshnessState();
+  const trimmed = nodeId?.trim() || '';
+  return useMemo(
+    () => ({
+      status: trimmed ? state.memorySyncByNode[trimmed] ?? null : null,
+      syncing: trimmed ? Boolean(state.memorySyncingByNode[trimmed]) : false,
+      error: trimmed ? state.memorySyncErrorByNode[trimmed] ?? null : null,
     }),
     [state, trimmed]
   );

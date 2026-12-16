@@ -1199,7 +1199,8 @@ pub fn compile_snapshot_instructions_with_context_at(
 pub const SHARED_PROJECT_MEMORY_MAX_CHARS: usize = 800;
 
 /// Renders a pull-first bounded `## Shared Project Memory` section from `kite-ctx` `ProjectMemoryStore`
-/// across unique `workspace_roots`, also returning total indexed records available via `kite_memory`.
+/// across unique `workspace_roots`, merging pinned `project` records with `personal` cross-project
+/// preferences via `get_unified_context_digest` while keeping `stable_prefix` free of volatile tokens.
 pub fn render_shared_project_memory_section_and_count_with_engine(
     engine: &kite_ctx::ContextEngine,
     workspace_roots: &[PathBuf],
@@ -1214,10 +1215,14 @@ pub fn render_shared_project_memory_section_and_count_with_engine(
     if max_chars <= overhead {
         return (String::new(), 0);
     }
-    let mut remaining_body = max_chars - overhead;
+    let body_budget = max_chars - overhead;
     let mut seen_keys = HashSet::new();
-    let mut chunks: Vec<String> = Vec::new();
-    let mut total_indexed = 0usize;
+    let mut seen_lines = HashSet::new();
+    let mut kept_lines: Vec<String> = Vec::new();
+    let mut project_indexed_count = 0usize;
+    let mut personal_line_count = 0usize;
+    let mut total_needs_review = 0usize;
+    let mut pending_conflicts = 0usize;
     let pm = engine.project_memory();
 
     for ws_root in workspace_roots {
@@ -1225,29 +1230,118 @@ pub fn render_shared_project_memory_section_and_count_with_engine(
         if !seen_keys.insert(project_key.clone()) {
             continue;
         }
-        if remaining_body < 64 {
-            break;
-        }
-        if let Ok(digest) = pm.get_pull_first_project_digest(&project_key, remaining_body) {
-            if digest.entry_count > 0 && !digest.markdown.trim().is_empty() {
-                total_indexed = total_indexed.saturating_add(digest.entry_count);
-                let body = kite_ctx::sanitize_memory_fence_tags(digest.markdown.trim());
-                let used = body.chars().count();
-                chunks.push(body);
-                remaining_body = remaining_body.saturating_sub(used + 1);
+        if let Ok(unified) = pm.get_unified_context_digest(&project_key, true, body_budget) {
+            total_needs_review = total_needs_review.saturating_add(unified.needs_review_count);
+            for raw_line in unified.markdown.lines() {
+                let trimmed = raw_line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let is_pinned = trimmed.contains("[pinned]");
+                let is_personal = trimmed.contains("[personal]");
+                if !is_pinned && !is_personal {
+                    continue;
+                }
+                let clean = kite_ctx::sanitize_memory_fence_tags(trimmed);
+                if !kite_ctx::scan_volatile_tokens(&clean).is_empty() {
+                    continue;
+                }
+                if seen_lines.insert(clean.clone()) {
+                    if is_personal {
+                        personal_line_count = personal_line_count.saturating_add(1);
+                    }
+                    kept_lines.push(clean);
+                }
             }
+        }
+        if let Ok(pull_first) = pm.get_pull_first_project_digest(&project_key, body_budget) {
+            project_indexed_count = project_indexed_count.saturating_add(pull_first.entry_count);
+            for raw_line in pull_first.markdown.lines() {
+                let trimmed = raw_line.trim();
+                if trimmed.is_empty()
+                    || trimmed.contains("indexed project/ODD record(s) available on demand")
+                {
+                    continue;
+                }
+                let clean = kite_ctx::sanitize_memory_fence_tags(trimmed);
+                if !kite_ctx::scan_volatile_tokens(&clean).is_empty() {
+                    continue;
+                }
+                if seen_lines.insert(clean.clone()) {
+                    kept_lines.push(clean);
+                }
+            }
+        }
+        if let Ok(conflicts) = pm.list_pending_judgments(Some(&project_key), 20) {
+            pending_conflicts = pending_conflicts.saturating_add(conflicts.len());
         }
     }
 
-    if chunks.is_empty() {
+    let total_indexed = if project_indexed_count > 0 {
+        project_indexed_count
+    } else {
+        personal_line_count
+    };
+    if total_indexed == 0 && kept_lines.is_empty() && pending_conflicts == 0 {
         return (String::new(), 0);
     }
-    let joined = chunks.join("\n");
+
+    let mut tail_lines: Vec<String> = Vec::new();
+    if project_indexed_count > 0 {
+        tail_lines.push(format!(
+            "- {project_indexed_count} indexed project/ODD record(s) available on demand via `kite_memory(target=\"project\", action=\"search_project\", query=\"...\")`."
+        ));
+    } else {
+        tail_lines.push(
+            "- Unified project/personal memory available on demand via `kite_memory(target=\"project\", action=\"search_project\", query=\"...\")`."
+                .to_string(),
+        );
+    }
+    match (pending_conflicts, total_needs_review) {
+        (0, 0) => {}
+        (c, 0) => tail_lines.push(format!(
+            "- Attention: {c} unresolved memory conflict(s) — inspect via `kite_memory(target=\"project\", action=\"list_conflicts\")`."
+        )),
+        (0, r) => tail_lines.push(format!(
+            "- Attention: {r} overdue memory review(s) — verify via `kite_memory(target=\"project\", action=\"search_project\")`."
+        )),
+        (c, r) => tail_lines.push(format!(
+            "- Attention: {c} unresolved memory conflict(s) and {r} overdue review(s) — inspect via `kite_memory(target=\"project\", action=\"list_conflicts\")`."
+        )),
+    }
+
+    let tail_joined = tail_lines.join("\n");
+    let tail_chars = tail_joined.chars().count();
+    let mut final_lines: Vec<String> = Vec::new();
+    let mut used_chars = tail_chars;
+
+    for line in kept_lines {
+        let line_chars = line.chars().count();
+        let sep_chars = 1usize;
+        if used_chars + sep_chars + line_chars > body_budget {
+            break;
+        }
+        used_chars += sep_chars + line_chars;
+        final_lines.push(line);
+    }
+    if tail_chars <= body_budget {
+        final_lines.extend(tail_lines);
+    } else if final_lines.is_empty() {
+        let clipped: String = tail_joined.chars().take(body_budget).collect();
+        if !clipped.is_empty() {
+            final_lines.push(clipped);
+        }
+    }
+
+    if final_lines.is_empty() {
+        return (String::new(), 0);
+    }
+    let joined = final_lines.join("\n");
     let section = format!("{header}{joined}{footer}");
     let final_section = if section.chars().count() <= max_chars {
         section
     } else {
-        let clipped: String = joined.chars().take(max_chars - overhead).collect();
+        let clipped: String = joined.chars().take(body_budget).collect();
         format!("{header}{clipped}{footer}")
     };
     (final_section, total_indexed)
@@ -1934,6 +2028,55 @@ fn compile_snapshot_envelope_with_options_at(
         stable_prefix.push_str(&knowledge_manifest);
     }
 
+    // 3-layer memory boundary: Layer 0 (`env_facts`) -> Layer 1 (`kite-ctx` Unified Project/Personal
+    // Memory) -> Layer 2 (`agent_mind` `SOUL.md` / `CALIBRATION.md` / `MEMORY.md` / guardrails).
+    let kite_ctx_disabled = is_kite_ctx_disabled(agent_opt.as_ref());
+    if !kite_ctx_disabled
+        && !workspace_roots.is_empty()
+        && (crate::agent_mind::utils::is_uuid(agent_id) || dir.is_dir())
+    {
+        maybe_sync_odd_corpus_for_roots(workspace_roots);
+    }
+
+    let mut project_memory_chars = 0usize;
+    let mut indexed_project_records = 0usize;
+    if !kite_ctx_disabled && !workspace_roots.is_empty() {
+        if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+            // Layer 0: Verified Repository Environment Facts
+            let env_facts_block = render_repo_env_facts_section_with_store(
+                engine.store(),
+                workspace_roots,
+            );
+            if !env_facts_block.is_empty() {
+                sections.push(PromptSectionFootprint {
+                    id: "repo-env-facts".to_string(),
+                    label: "Repository environment facts".to_string(),
+                    chars: env_facts_block.chars().count(),
+                    layer: "stable".to_string(),
+                });
+                stable_prefix.push_str(&env_facts_block);
+            }
+            // Layer 1: Unified Project & Personal Memory (pull-first)
+            let (shared_pm, indexed_count) = render_shared_project_memory_section_and_count_with_engine(
+                &engine,
+                workspace_roots,
+                SHARED_PROJECT_MEMORY_MAX_CHARS,
+            );
+            indexed_project_records = indexed_count;
+            if !shared_pm.is_empty() {
+                project_memory_chars = shared_pm.chars().count();
+                sections.push(PromptSectionFootprint {
+                    id: "project-memory".to_string(),
+                    label: "Shared Project Memory (pull-first)".to_string(),
+                    chars: project_memory_chars,
+                    layer: "stable".to_string(),
+                });
+                stable_prefix.push_str(&shared_pm);
+            }
+        }
+    }
+
+    // Layer 2: Agent Mind (`SOUL.md`, `CALIBRATION.md`, confirmed guardrails, topic index)
     let soul_record = read_text_record(&dir.join("SOUL.md"), "soulUnreadable");
     let soul_trimmed = soul_record.text.trim();
     if !soul_trimmed.is_empty() {
@@ -1963,13 +2106,6 @@ fn compile_snapshot_envelope_with_options_at(
         stable_prefix.push_str(&formatted);
     }
 
-    let kite_ctx_disabled = is_kite_ctx_disabled(agent_opt.as_ref());
-    if !kite_ctx_disabled
-        && !workspace_roots.is_empty()
-        && (crate::agent_mind::utils::is_uuid(agent_id) || dir.is_dir())
-    {
-        maybe_sync_odd_corpus_for_roots(workspace_roots);
-    }
     let mut bound_ws_ids = crate::agent_mind::learning::resolve_agent_bound_workspace_ids(agent_id);
     for ws_root in workspace_roots {
         if let Some(ws_id) = crate::agent_mind::learning::resolve_workspace_id_for_dir(ws_root) {
@@ -2005,42 +2141,6 @@ fn compile_snapshot_envelope_with_options_at(
         stable_prefix.push_str(&learned_guardrails);
     }
 
-    let mut project_memory_chars = 0usize;
-    let mut indexed_project_records = 0usize;
-    if !kite_ctx_disabled && !workspace_roots.is_empty() {
-        if let Ok(engine) = crate::context_monitor::shared_context_engine() {
-            let (shared_pm, indexed_count) = render_shared_project_memory_section_and_count_with_engine(
-                &engine,
-                workspace_roots,
-                SHARED_PROJECT_MEMORY_MAX_CHARS,
-            );
-            indexed_project_records = indexed_count;
-            if !shared_pm.is_empty() {
-                project_memory_chars = shared_pm.chars().count();
-                sections.push(PromptSectionFootprint {
-                    id: "project-memory".to_string(),
-                    label: "Shared Project Memory (pull-first)".to_string(),
-                    chars: project_memory_chars,
-                    layer: "stable".to_string(),
-                });
-                stable_prefix.push_str(&shared_pm);
-            }
-            let env_facts_block = render_repo_env_facts_section_with_store(
-                engine.store(),
-                workspace_roots,
-            );
-            if !env_facts_block.is_empty() {
-                sections.push(PromptSectionFootprint {
-                    id: "repo-env-facts".to_string(),
-                    label: "Repository environment facts".to_string(),
-                    chars: env_facts_block.chars().count(),
-                    layer: "stable".to_string(),
-                });
-                stable_prefix.push_str(&env_facts_block);
-            }
-        }
-    }
-
     let topics = crate::agent_mind::home::list_agent_memory_topics_at(root, agent_id)
         .unwrap_or_default();
     if !topics.is_empty() {
@@ -2067,6 +2167,7 @@ fn compile_snapshot_envelope_with_options_at(
 
     let watch_block = "## Reactive Background Tasks & Watches\n\n\
         `kite_thread launch`, `kite_teammate send`, and `kite_bg_task run` default to reactive `watch=true` and wake you automatically via `[kite from=\"...\"]` when targets finish or block on approval.\n\
+        Use `kite_bg_task` `action=\"write\"` and `wait_for` (`regex` or `port:<N>`) to drive dev servers, watchers, and REPLs deterministically without polling.\n\
         End your turn after delegating instead of polling in a loop.\n\n";
     sections.push(PromptSectionFootprint {
         id: "reactive-watches".to_string(),
@@ -2075,6 +2176,17 @@ fn compile_snapshot_envelope_with_options_at(
         layer: "stable".to_string(),
     });
     stable_prefix.push_str(watch_block);
+
+    let ctx_tools_block = "## Smart Web Docs & Check Pipelines\n\n\
+        - Prefer `kite_web_fetch` (`mode=\"map\"` then `query`/`section`/`find`/`lines`) for cached `< 8.8 KB` web docs instead of launching heavy `kite_browser` when no interactive JS/visual QA is needed.\n\
+        - Use `kite_run_checks` DAG dependencies (`id`, `after`, `after_any`, `fail_fast`, `reserve_output_bytes`) to collapse dependent build/test pipelines into one call.\n\n";
+    sections.push(PromptSectionFootprint {
+        id: "smart-web-and-dag-checks".to_string(),
+        label: "Smart web fetch & DAG checks".to_string(),
+        chars: ctx_tools_block.chars().count(),
+        layer: "stable".to_string(),
+    });
+    stable_prefix.push_str(ctx_tools_block);
 
     let brief_protocol = render_brief_protocol_section(agent_id);
     if !brief_protocol.is_empty() {
@@ -3155,6 +3267,100 @@ mod env_facts_tests {
         assert!(block.contains("uv run pytest"));
         assert!(kite_ctx::estimate_tokens(&block) <= kite_ctx::env_facts::MAX_TOKENS + 16);
         assert!(kite_ctx::scan_volatile_tokens(&block).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn shared_project_memory_section_merges_personal_filters_volatile_and_flags_conflicts() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kite-mem-unified-test-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        let ws = tmp.join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let project_key = kite_ctx::derive_project_key(&ws);
+        let pm = engine.project_memory();
+
+        let obs_a = pm
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".into(),
+                obs_type: "decision".into(),
+                topic_key: Some("architecture/layers".into()),
+                title: "Strict three-layer memory boundary".into(),
+                content: "Separate env facts, unified project/personal memory, and agent mind.".into(),
+                source_kind: "manual".into(),
+                source_ref: "docs/memory.md".into(),
+                source_agent: None,
+                session_id: None,
+                pinned: true,
+                status: None,
+            })
+            .unwrap()
+            .observation;
+
+        let obs_b = pm
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".into(),
+                obs_type: "decision".into(),
+                topic_key: Some("architecture/volatile-entry".into()),
+                title: "Volatile timestamp entry 2026-12-15T10:20:30Z".into(),
+                content: "Timestamped note 2026-12-15T10:20:30Z must stay out of stable prefix.".into(),
+                source_kind: "manual".into(),
+                source_ref: "docs/volatile.md".into(),
+                source_agent: None,
+                session_id: None,
+                pinned: true,
+                status: None,
+            })
+            .unwrap()
+            .observation;
+
+        pm.save_observation(kite_ctx::SaveObservationInput {
+            project_key: "another-repo".into(),
+            scope: "personal".into(),
+            obs_type: "preference".into(),
+            topic_key: Some("prefs/rust-tests".into()),
+            title: "Run targeted crate tests first".into(),
+            content: "Prefer targeted crate verification over workspace sweeps.".into(),
+            source_kind: "manual".into(),
+            source_ref: "user".into(),
+            source_agent: None,
+            session_id: None,
+            pinned: true,
+            status: None,
+        })
+        .unwrap();
+
+        pm.add_relation(
+            obs_a.id,
+            obs_b.id,
+            "conflicts_with",
+            "Contradictory layer guidance",
+            "test",
+            0.9,
+            "proposed",
+        )
+        .unwrap();
+
+        let (section, count) = render_shared_project_memory_section_and_count_with_engine(
+            &engine,
+            &[ws],
+            SHARED_PROJECT_MEMORY_MAX_CHARS,
+        );
+        assert!(count >= 2);
+        assert!(section.starts_with("## Shared Project Memory\n\n"));
+        assert!(section.chars().count() <= SHARED_PROJECT_MEMORY_MAX_CHARS);
+        assert!(section.contains("Strict three-layer memory boundary"));
+        assert!(section.contains("[personal]"));
+        assert!(section.contains("Run targeted crate tests first"));
+        assert!(!section.contains("2026-12-15T10:20:30Z"));
+        assert!(section.contains("list_conflicts"));
+        assert!(kite_ctx::scan_volatile_tokens(&section).is_empty());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

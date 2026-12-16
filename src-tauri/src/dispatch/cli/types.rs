@@ -289,12 +289,27 @@ pub enum AgentCommand {
         label: Option<String>,
         wake_policy: Option<String>,
         batch_group: Option<String>,
+        wait_for: Option<String>,
+        wait_ms: Option<u64>,
+        timeout_ms: Option<u64>,
+        max_chars: Option<usize>,
     },
     BgTaskList {
         scope: Option<String>,
     },
     BgTaskRead {
         task_id: String,
+        max_chars: Option<usize>,
+        wait_for: Option<String>,
+        wait_ms: Option<u64>,
+        timeout_ms: Option<u64>,
+    },
+    BgTaskWrite {
+        task_id: String,
+        input: String,
+        wait_for: Option<String>,
+        wait_ms: Option<u64>,
+        timeout_ms: Option<u64>,
         max_chars: Option<usize>,
     },
     BgTaskStop {

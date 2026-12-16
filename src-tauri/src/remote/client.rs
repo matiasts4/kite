@@ -1,8 +1,13 @@
 use crate::remote::auth::{host_name, now_unix_ms, percent_decode};
 use crate::remote::context_mirror::{
     append_remote_inbox_proposals_at, collect_local_repo_states, compute_remote_repo_freshness,
-    export_argos_context_mirror, ContextMirrorSyncStatus, RemoteContextProposal,
+    export_argos_context_mirror_for_peer, ContextMirrorSyncStatus, RemoteContextProposal,
     RemoteRepoFreshness,
+};
+use crate::remote::memory_sync::{
+    build_remote_mcp_snippet, get_local_memory_sync_status, BidirectionalSyncReport,
+    MemorySyncPullResult, MemorySyncPushResult, DEFAULT_DELTA_BATCH_BYTES,
+    MAX_SYNC_PAGES_PER_DIRECTION, MEMORY_SYNC_DEBOUNCE_SECS, MEMORY_SYNC_PERIODIC_PULL_SECS,
 };
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
@@ -31,6 +36,9 @@ const LIVE_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OUTBOX_PER_NODE: usize = 64;
 const CONTEXT_MIRROR_DEBOUNCE: Duration = Duration::from_secs(5);
 static CONTEXT_MIRROR_DEBOUNCE_GEN: AtomicU64 = AtomicU64::new(0);
+const MEMORY_SYNC_DEBOUNCE: Duration = Duration::from_secs(MEMORY_SYNC_DEBOUNCE_SECS);
+const MEMORY_SYNC_PERIODIC_INTERVAL: Duration = Duration::from_secs(MEMORY_SYNC_PERIODIC_PULL_SECS);
+static MEMORY_SYNC_DEBOUNCE_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +102,8 @@ pub struct RemoteNodeInfo {
     pub pending_outbox_count: usize,
     #[serde(default)]
     pub allow_automations: bool,
+    #[serde(default)]
+    pub supports_memory_sync: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +200,7 @@ struct RuntimeNodeState {
     pending_approval_count: Option<usize>,
     estop_active: bool,
     supports_context_mirror: bool,
+    supports_memory_sync: bool,
 }
 
 impl Default for RuntimeNodeState {
@@ -204,6 +215,7 @@ impl Default for RuntimeNodeState {
             pending_approval_count: None,
             estop_active: false,
             supports_context_mirror: false,
+            supports_memory_sync: false,
         }
     }
 }
@@ -283,6 +295,7 @@ impl RemoteNodeStore {
                     pending_approval_count: None,
                     estop_active: false,
                     supports_context_mirror: false,
+                    supports_memory_sync: false,
                 },
             );
         }
@@ -663,6 +676,7 @@ impl RemoteNodeStore {
                         live_run_count,
                         pending_approval_count,
                         outcome.supports_context_mirror,
+                        outcome.supports_memory_sync,
                     )?;
                 let store = self.clone();
                 let node_id_owned = target_id.clone();
@@ -681,6 +695,13 @@ impl RemoteNodeStore {
                     let node_id_mirror = target_id.clone();
                     spawn_background(async move {
                         let _ = store_mirror.sync_context_mirror_on_connect(node_id_mirror).await;
+                    });
+                }
+                if outcome.supports_memory_sync {
+                    let store_mem = self.clone();
+                    let node_id_mem = target_id.clone();
+                    spawn_background(async move {
+                        let _ = store_mem.sync_memory_bidirectional_for_node(&node_id_mem).await;
                     });
                 }
                 self.emit_nodes_changed();
@@ -1150,6 +1171,7 @@ impl RemoteNodeStore {
         live_run_count: usize,
         pending_approval_count: usize,
         supports_context_mirror: bool,
+        supports_memory_sync: bool,
     ) -> Result<
         (
             RemoteNodeInfo,
@@ -1201,6 +1223,7 @@ impl RemoteNodeStore {
                 pending_approval_count: Some(pending_approval_count),
                 estop_active: false,
                 supports_context_mirror,
+                supports_memory_sync,
             },
         );
         if let Some(old_tx) = guard.active_sessions.remove(node_id) {
@@ -1855,6 +1878,7 @@ impl RemoteNodeStore {
                 pending_approval_count: None,
                 estop_active: false,
                 supports_context_mirror: false,
+                supports_memory_sync: false,
             },
         );
         Ok(())
@@ -1889,6 +1913,7 @@ impl RemoteNodeStore {
                 pending_approval_count: None,
                 estop_active: false,
                 supports_context_mirror: false,
+                supports_memory_sync: false,
             },
         );
         true
@@ -1968,6 +1993,7 @@ impl RemoteNodeStore {
                     pending_approval_count: None,
                     estop_active: false,
                     supports_context_mirror: false,
+                    supports_memory_sync: false,
                 },
             );
             true
@@ -2020,6 +2046,7 @@ impl RemoteNodeStore {
         live_run_count: usize,
         pending_approval_count: usize,
         supports_context_mirror: bool,
+        supports_memory_sync: bool,
     ) -> bool {
         let (changed, became_connected) = {
             let mut guard = self.lock_state();
@@ -2071,6 +2098,7 @@ impl RemoteNodeStore {
             entry.live_run_count = Some(live_run_count);
             entry.pending_approval_count = Some(pending_approval_count);
             entry.supports_context_mirror = supports_context_mirror;
+            entry.supports_memory_sync = supports_memory_sync;
             (meta_changed || *entry != prev, became)
         };
         if changed {
@@ -2182,6 +2210,7 @@ impl RemoteNodeStore {
             live_runs,
             pending_approval_count,
             supports_context_mirror: parse_supports_context_mirror(result),
+            supports_memory_sync: parse_supports_memory_sync(result),
         })
     }
 
@@ -2193,6 +2222,290 @@ impl RemoteNodeStore {
             .filter(|(_, rt)| rt.status == "connected" && rt.supports_context_mirror)
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    fn connected_memory_sync_node_ids(&self) -> Vec<(String, bool)> {
+        let guard = self.lock_state();
+        guard
+            .runtime
+            .iter()
+            .filter(|(_, rt)| {
+                rt.status == "connected" && (rt.supports_memory_sync || rt.supports_context_mirror)
+            })
+            .map(|(id, rt)| (id.clone(), rt.supports_memory_sync))
+            .collect()
+    }
+
+    fn node_supports_memory_sync(&self, node_id: &str) -> bool {
+        let guard = self.lock_state();
+        guard
+            .runtime
+            .get(node_id)
+            .is_some_and(|rt| rt.supports_memory_sync)
+    }
+
+    fn node_is_connected(&self, node_id: &str) -> bool {
+        let guard = self.lock_state();
+        guard
+            .runtime
+            .get(node_id)
+            .is_some_and(|rt| rt.status == "connected")
+    }
+
+    pub async fn sync_memory_bidirectional_for_node(
+        &self,
+        node_id: &str,
+    ) -> Result<BidirectionalSyncReport, String> {
+        let target_id = validate_node_id(node_id)?;
+        let _ = self.get_record(&target_id)?;
+
+        if self.node_is_connected(&target_id) && !self.node_supports_memory_sync(&target_id) {
+            let local_node_id = tokio::task::spawn_blocking(|| {
+                crate::context_monitor::shared_context_engine()
+                    .and_then(|e| e.project_memory().node_id().map_err(|err| err.to_string()))
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_else(|| "local".to_string());
+            return Ok(BidirectionalSyncReport {
+                node_id: target_id,
+                local_node_id,
+                remote_node_id: None,
+                supported: false,
+                synced_at_unix_secs: kite_ctx::now_unix_secs(),
+                status: "unsupported".to_string(),
+                error: Some(
+                    "Remote node does not advertise bidirectional memory sync (update remote node to enable)."
+                        .to_string(),
+                ),
+                ..Default::default()
+            });
+        }
+
+        let peer_key_init = target_id.clone();
+        let (local_node_id, mut last_pulled_seq, mut last_pushed_seq) =
+            tokio::task::spawn_blocking(move || -> Result<(String, i64, i64), String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                let pm = engine.project_memory();
+                let local_id = pm.node_id().map_err(|e| e.to_string())?;
+                let pulled = pm
+                    .get_sync_cursor(&peer_key_init, "pull")
+                    .map_err(|e| e.to_string())?
+                    .map(|c| c.last_seq)
+                    .unwrap_or(0);
+                let pushed = pm
+                    .get_sync_cursor(&peer_key_init, "push")
+                    .map_err(|e| e.to_string())?
+                    .map(|c| c.last_seq)
+                    .unwrap_or(0);
+                Ok((local_id, pulled, pushed))
+            })
+            .await
+            .map_err(|e| format!("Failed loading local memory sync state: {e}"))??;
+
+        let mut report = BidirectionalSyncReport {
+            node_id: target_id.clone(),
+            local_node_id: local_node_id.clone(),
+            remote_node_id: None,
+            supported: true,
+            last_pulled_seq,
+            last_pushed_seq,
+            synced_at_unix_secs: kite_ctx::now_unix_secs(),
+            status: "ok".to_string(),
+            error: None,
+            ..Default::default()
+        };
+
+        // 1. PULL phase (up to 10 pages while remote reports has_more)
+        for _ in 0..MAX_SYNC_PAGES_PER_DIRECTION {
+            let pull_rpc = self
+                .call_node_rpc(
+                    target_id.clone(),
+                    "memory_sync.pull_deltas".to_string(),
+                    Some(json!({
+                        "peerId": local_node_id,
+                        "sinceSeq": last_pulled_seq,
+                        "excludeOrigin": local_node_id,
+                        "maxBytes": DEFAULT_DELTA_BATCH_BYTES,
+                    })),
+                )
+                .await;
+            let pull_val = match pull_rpc {
+                Ok(v) => v,
+                Err(err) => {
+                    if err.contains("method_not_found") || err.contains("Unknown RPC method") {
+                        report.supported = false;
+                        report.status = "unsupported".to_string();
+                        report.error = Some(
+                            "Remote node does not support memory_sync.pull_deltas (older server version)."
+                                .to_string(),
+                        );
+                        return Ok(report);
+                    }
+                    let peer_err = target_id.clone();
+                    let err_copy = err.clone();
+                    let seq_err = last_pulled_seq;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                            let _ = engine
+                                .project_memory()
+                                .upsert_sync_cursor(&peer_err, "pull", seq_err, Some(&err_copy));
+                        }
+                    })
+                    .await;
+                    return Err(err);
+                }
+            };
+
+            let pull_res: MemorySyncPullResult = serde_json::from_value(pull_val)
+                .map_err(|e| format!("Failed parsing memory_sync.pull_deltas response: {e}"))?;
+            if !pull_res.server_node_id.trim().is_empty() {
+                report.remote_node_id = Some(pull_res.server_node_id.clone());
+            }
+            let has_more = pull_res.has_more;
+            let next_pull = pull_res.next_seq.max(last_pulled_seq);
+            let batch_to_apply = pull_res.batch;
+            let peer_for_apply = target_id.clone();
+
+            let apply_report = tokio::task::spawn_blocking(move || -> Result<kite_ctx::DeltaApplyReport, String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                let pm = engine.project_memory();
+                let applied = pm.apply_deltas(batch_to_apply).map_err(|e| e.to_string())?;
+                pm.upsert_sync_cursor(&peer_for_apply, "pull", next_pull, None)
+                    .map_err(|e| e.to_string())?;
+                Ok(applied)
+            })
+            .await
+            .map_err(|e| format!("Failed applying pulled memory deltas: {e}"))??;
+
+            report.pulled_observations += apply_report.applied_observations;
+            report.pulled_updated_observations += apply_report.updated_observations;
+            report.pulled_conflicts += apply_report.conflict_observations;
+            report.pulled_relations += apply_report.applied_relations;
+            report.pulled_sessions += apply_report.applied_sessions;
+            report.pulled_prompts += apply_report.applied_prompts;
+            report.pull_pages += 1;
+            last_pulled_seq = next_pull;
+            report.last_pulled_seq = last_pulled_seq;
+
+            if !has_more {
+                break;
+            }
+        }
+
+        // 2. PUSH phase (up to 10 pages while local reports has_more)
+        for _ in 0..MAX_SYNC_PAGES_PER_DIRECTION {
+            let exclude_remote = report.remote_node_id.clone();
+            let since_for_extract = last_pushed_seq;
+            let (batch, seq_before) = tokio::task::spawn_blocking(move || -> Result<(kite_ctx::DeltaSyncBatch, i64), String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                let pm = engine.project_memory();
+                let seq_before = pm.current_change_seq().map_err(|e| e.to_string())?;
+                let batch = pm
+                    .extract_deltas_since(
+                        since_for_extract,
+                        exclude_remote.as_deref(),
+                        DEFAULT_DELTA_BATCH_BYTES,
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok((batch, seq_before))
+            })
+            .await
+            .map_err(|e| format!("Failed extracting local memory deltas: {e}"))??;
+
+            let is_empty = batch.observations.is_empty()
+                && batch.relations.is_empty()
+                && batch.sessions.is_empty()
+                && batch.prompts.is_empty();
+            let batch_has_more = batch.has_more;
+            let next_push = if !batch_has_more {
+                batch.max_seq.max(last_pushed_seq).max(seq_before)
+            } else {
+                batch.max_seq.max(last_pushed_seq)
+            };
+
+            if is_empty {
+                last_pushed_seq = next_push;
+                report.last_pushed_seq = last_pushed_seq;
+                let peer_done = target_id.clone();
+                let seq_done = last_pushed_seq;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                        let _ = engine
+                            .project_memory()
+                            .upsert_sync_cursor(&peer_done, "push", seq_done, None);
+                    }
+                })
+                .await;
+                break;
+            }
+
+            let push_rpc = self
+                .call_node_rpc(
+                    target_id.clone(),
+                    "memory_sync.push_deltas".to_string(),
+                    Some(json!({
+                        "peerId": local_node_id,
+                        "batch": batch,
+                    })),
+                )
+                .await;
+            let push_val = match push_rpc {
+                Ok(v) => v,
+                Err(err) => {
+                    let peer_err = target_id.clone();
+                    let err_copy = err.clone();
+                    let seq_err = last_pushed_seq;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                            let _ = engine
+                                .project_memory()
+                                .upsert_sync_cursor(&peer_err, "push", seq_err, Some(&err_copy));
+                        }
+                    })
+                    .await;
+                    return Err(err);
+                }
+            };
+
+            let push_res: MemorySyncPushResult = serde_json::from_value(push_val)
+                .map_err(|e| format!("Failed parsing memory_sync.push_deltas response: {e}"))?;
+            if report.remote_node_id.is_none() && !push_res.server_node_id.trim().is_empty() {
+                report.remote_node_id = Some(push_res.server_node_id.clone());
+            }
+
+            last_pushed_seq = next_push;
+            report.last_pushed_seq = last_pushed_seq;
+            report.pushed_observations += push_res.applied_observations;
+            report.pushed_updated_observations += push_res.updated_observations;
+            report.pushed_conflicts += push_res.conflict_observations;
+            report.pushed_relations += push_res.applied_relations;
+            report.pushed_sessions += push_res.applied_sessions;
+            report.pushed_prompts += push_res.applied_prompts;
+            report.push_pages += 1;
+
+            let peer_cur = target_id.clone();
+            let seq_cur = last_pushed_seq;
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let engine = crate::context_monitor::shared_context_engine()?;
+                engine
+                    .project_memory()
+                    .upsert_sync_cursor(&peer_cur, "push", seq_cur, None)
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| format!("Failed persisting push memory sync cursor: {e}"))??;
+
+            if !batch_has_more {
+                break;
+            }
+        }
+
+        report.synced_at_unix_secs = kite_ctx::now_unix_secs();
+        crate::host_events::emit_gui_event("remote:memory-sync-updated", &report);
+        Ok(report)
     }
 
     async fn drain_proposals_into_inbox(&self, target_id: &str) -> usize {
@@ -2255,9 +2568,12 @@ impl RemoteNodeStore {
         let target_id = validate_node_id(&node_id)?;
         let _ = self.get_record(&target_id)?;
 
-        let payload = tokio::task::spawn_blocking(export_argos_context_mirror)
-            .await
-            .map_err(|e| format!("Failed exporting Argos context mirror: {e}"))??;
+        let peer_supports_memory_sync = self.node_supports_memory_sync(&target_id);
+        let payload = tokio::task::spawn_blocking(move || {
+            export_argos_context_mirror_for_peer(peer_supports_memory_sync)
+        })
+        .await
+        .map_err(|e| format!("Failed exporting Argos context mirror: {e}"))??;
 
         let already_synced_checksum = if !force {
             let guard = self.lock_state();
@@ -2487,6 +2803,7 @@ struct BootstrapOutcome {
     live_runs: Vec<Value>,
     pending_approval_count: usize,
     supports_context_mirror: bool,
+    supports_memory_sync: bool,
 }
 
 fn parse_supports_context_mirror(result: &Value) -> bool {
@@ -2494,6 +2811,17 @@ fn parse_supports_context_mirror(result: &Value) -> bool {
         .get("capabilities")
         .and_then(Value::as_array)
         .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("contextMirror")))
+}
+
+fn parse_supports_memory_sync(result: &Value) -> bool {
+    result
+        .get("supportsMemorySync")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || result
+            .get("capabilities")
+            .and_then(Value::as_array)
+            .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("memorySync")))
 }
 
 fn parse_host_profile(result: &Value) -> Option<crate::remote::host_profile::HostProfile> {
@@ -2561,6 +2889,7 @@ fn to_node_info_with_outbox(
         host_profile: record.host_profile.clone(),
         pending_outbox_count,
         allow_automations: record.allow_automations,
+        supports_memory_sync: runtime.is_some_and(|r| r.supports_memory_sync),
     }
 }
 
@@ -2785,6 +3114,10 @@ async fn run_persistent_session(
         hb_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         hb_interval.tick().await;
 
+        let mut memory_sync_interval = tokio::time::interval(MEMORY_SYNC_PERIODIC_INTERVAL);
+        memory_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        memory_sync_interval.tick().await;
+
         let mut hb_seq: u64 = 0;
         let mut boot_seq: u64 = 0;
         let mut rpc_seq: u64 = 0;
@@ -2904,6 +3237,15 @@ async fn run_persistent_session(
                         break;
                     }
                 }
+                _ = memory_sync_interval.tick() => {
+                    if store.node_supports_memory_sync(&node_id) {
+                        let store_mem = store.clone();
+                        let node_id_mem = node_id.clone();
+                        spawn_background(async move {
+                            let _ = store_mem.sync_memory_bidirectional_for_node(&node_id_mem).await;
+                        });
+                    }
+                }
                 _ = sleep_until_opt(pending_refresh_at) => {
                     pending_refresh_at = None;
                     if bootstrap_in_flight.is_none() {
@@ -2991,6 +3333,8 @@ async fn run_persistent_session(
                                                     .unwrap_or(0);
                                                 let supports_context_mirror =
                                                     parse_supports_context_mirror(result);
+                                                let supports_memory_sync =
+                                                    parse_supports_memory_sync(result);
                                                 let became_connected = store.apply_session_bootstrap(
                                                     &node_id,
                                                     session_token,
@@ -3003,6 +3347,7 @@ async fn run_persistent_session(
                                                     live_run_count,
                                                     pending_approval_count,
                                                     supports_context_mirror,
+                                                    supports_memory_sync,
                                                 );
                                                 if became_connected
                                                     && store.outbox_count(&node_id) > 0
@@ -3020,6 +3365,15 @@ async fn run_persistent_session(
                                                     spawn_background(async move {
                                                         let _ = store_m
                                                             .sync_context_mirror_on_connect(node_id_m)
+                                                            .await;
+                                                    });
+                                                }
+                                                if became_connected && supports_memory_sync {
+                                                    let store_mem = store.clone();
+                                                    let node_id_mem = node_id.clone();
+                                                    spawn_background(async move {
+                                                        let _ = store_mem
+                                                            .sync_memory_bidirectional_for_node(&node_id_mem)
                                                             .await;
                                                     });
                                                 }
@@ -4157,6 +4511,7 @@ pub async fn remote_node_list_previews() -> Result<Value, String> {
 }
 
 pub fn schedule_context_mirror_sync_debounced() {
+    super::memory_sync::schedule_memory_sync_debounced();
     let Some(store) = DEFAULT_STORE.get() else {
         return;
     };
@@ -4206,6 +4561,121 @@ pub async fn remote_node_context_mirror_status(
         status.node_id = target_id;
     }
     Ok(status)
+}
+
+pub(crate) fn schedule_memory_sync_debounced_inner() {
+    let Some(store) = DEFAULT_STORE.get() else {
+        return;
+    };
+    let target_nodes = store.connected_memory_sync_node_ids();
+    if target_nodes.is_empty() {
+        return;
+    }
+    let gen = MEMORY_SYNC_DEBOUNCE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let store_c = Arc::clone(store);
+    spawn_background(async move {
+        tokio::time::sleep(MEMORY_SYNC_DEBOUNCE).await;
+        if MEMORY_SYNC_DEBOUNCE_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let nodes = store_c.connected_memory_sync_node_ids();
+        for (node_id, supports_memory_sync) in nodes {
+            if supports_memory_sync {
+                let _ = store_c.sync_memory_bidirectional_for_node(&node_id).await;
+            } else {
+                let _ = store_c.sync_context_mirror_for_node(node_id, false).await;
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn remote_node_sync_memory(node_id: String) -> Result<Value, String> {
+    let report = default_store()
+        .sync_memory_bidirectional_for_node(&node_id)
+        .await?;
+    serde_json::to_value(report).map_err(|e| format!("Failed serializing memory sync report: {e}"))
+}
+
+#[tauri::command]
+pub async fn remote_node_memory_sync_status(node_id: Option<String>) -> Result<Value, String> {
+    let store = default_store();
+    let trimmed_id = node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if let Some(raw_id) = trimmed_id {
+        let target_id = validate_node_id(&raw_id)?;
+        let record = store.get_record(&target_id)?;
+        let supports_mem = store.node_supports_memory_sync(&target_id);
+        let is_connected = store.node_is_connected(&target_id);
+        let peer_for_status = target_id.clone();
+
+        let mut status = tokio::task::spawn_blocking(move || {
+            let engine = crate::context_monitor::shared_context_engine()?;
+            get_local_memory_sync_status(&engine, Some(&peer_for_status))
+        })
+        .await
+        .map_err(|e| format!("Failed reading local memory sync status: {e}"))??;
+
+        status.supports_memory_sync = supports_mem;
+        status.remote_endpoint_snippet = Some(build_remote_mcp_snippet(&record.base_url));
+
+        let remote_status = if is_connected && supports_mem {
+            store
+                .call_node_rpc(
+                    target_id.clone(),
+                    "memory_sync.status".to_string(),
+                    Some(json!({})),
+                )
+                .await
+                .ok()
+        } else {
+            None
+        };
+
+        let mut val = serde_json::to_value(status)
+            .map_err(|e| format!("Failed serializing memory sync status: {e}"))?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("peerId".to_string(), Value::String(target_id));
+            obj.insert("connected".to_string(), Value::Bool(is_connected));
+            if let Some(remote_val) = remote_status {
+                obj.insert("remote".to_string(), remote_val);
+            }
+        }
+        return Ok(val);
+    }
+
+    let local_status = tokio::task::spawn_blocking(|| {
+        let engine = crate::context_monitor::shared_context_engine()?;
+        get_local_memory_sync_status(&engine, None)
+    })
+    .await
+    .map_err(|e| format!("Failed reading local memory sync status: {e}"))??;
+
+    let nodes: Vec<Value> = store
+        .list_nodes()
+        .into_iter()
+        .map(|node| {
+            let snippet = build_remote_mcp_snippet(&node.base_url);
+            json!({
+                "nodeId": node.id,
+                "name": node.name,
+                "status": node.status,
+                "supportsMemorySync": node.supports_memory_sync,
+                "remoteEndpointSnippet": snippet,
+            })
+        })
+        .collect();
+
+    let mut val = serde_json::to_value(local_status)
+        .map_err(|e| format!("Failed serializing memory sync status: {e}"))?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("nodes".to_string(), Value::Array(nodes));
+    }
+    Ok(val)
 }
 
 #[tauri::command]

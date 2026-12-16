@@ -997,6 +997,100 @@ pub fn spawn_background_process_at(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_background_process_with_wait(
+    owner_thread_id: &str,
+    command: &str,
+    cwd: &str,
+    label: Option<&str>,
+    wake_policy: Option<&str>,
+    batch_group: Option<&str>,
+    wait_for: Option<&str>,
+    wait_ms: Option<u64>,
+    timeout_ms: Option<u64>,
+    max_chars: usize,
+) -> Result<(BackgroundTaskRecord, Option<process::WaitOutcome>), String> {
+    spawn_background_process_with_wait_at(
+        &crate::persist::db_path(),
+        owner_thread_id,
+        command,
+        cwd,
+        label,
+        wake_policy,
+        batch_group,
+        wait_for,
+        wait_ms,
+        timeout_ms,
+        max_chars,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_background_process_with_wait_at(
+    db_path: &Path,
+    owner_thread_id: &str,
+    command: &str,
+    cwd: &str,
+    label: Option<&str>,
+    wake_policy: Option<&str>,
+    batch_group: Option<&str>,
+    wait_for: Option<&str>,
+    wait_ms: Option<u64>,
+    timeout_ms: Option<u64>,
+    max_chars: usize,
+) -> Result<(BackgroundTaskRecord, Option<process::WaitOutcome>), String> {
+    process::validate_wait_for(wait_for)?;
+    let mut rec = spawn_background_process_at(
+        db_path,
+        owner_thread_id,
+        command,
+        cwd,
+        label,
+        wake_policy,
+        batch_group,
+    )?;
+
+    let wants_wait =
+        wait_for.is_some_and(|s| !s.trim().is_empty()) || wait_ms.is_some_and(|ms| ms > 0);
+    if !wants_wait {
+        return Ok((rec, None));
+    }
+
+    let effective_max = if max_chars == 0 {
+        DEFAULT_READ_MAX_CHARS
+    } else {
+        max_chars
+    };
+    let outcome = process::wait_for_process_output(
+        &rec.id,
+        wait_for,
+        wait_ms,
+        timeout_ms,
+        None,
+        effective_max,
+    )?;
+
+    if outcome.exited {
+        if let Ok(conn) = open_db_at(db_path) {
+            if let Some(latest) = find_task_in_conn(&conn, &rec.id, Some(&rec.owner_thread_id)) {
+                rec.status = latest.status;
+                rec.exit_code = latest.exit_code.or(outcome.exit_code);
+                rec.summary = latest.summary;
+                rec.updated_at_unix_ms = latest.updated_at_unix_ms;
+                rec.finished_at_unix_ms = latest.finished_at_unix_ms;
+            }
+        }
+        if rec.exit_code.is_none() {
+            rec.exit_code = outcome.exit_code;
+        }
+    }
+    if !outcome.output.is_empty() {
+        rec.output_tail = Some(truncate_tail_chars(&outcome.output, LIVE_TAIL_PREVIEW_CHARS));
+    }
+
+    Ok((rec, Some(outcome)))
+}
+
 fn complete_process_task_at(db_path: &Path, task_id: &str, exit_code: i32, tail_str: &str) {
     let stop_requested = process::consume_stop_requested(task_id);
     let now = now_unix_ms();
@@ -1396,6 +1490,174 @@ pub fn read_task_detail_at(
     Ok(json!({
         "task": rec,
         "output": output,
+    }))
+}
+
+pub fn read_task_detail_with_wait(
+    task_id: &str,
+    caller_thread_id: Option<&str>,
+    max_chars: usize,
+    wait_for: Option<&str>,
+    wait_ms: Option<u64>,
+    timeout_ms: Option<u64>,
+) -> Result<Value, String> {
+    read_task_detail_with_wait_at(
+        &crate::persist::db_path(),
+        task_id,
+        caller_thread_id,
+        max_chars,
+        wait_for,
+        wait_ms,
+        timeout_ms,
+    )
+}
+
+pub fn read_task_detail_with_wait_at(
+    db_path: &Path,
+    task_id: &str,
+    caller_thread_id: Option<&str>,
+    max_chars: usize,
+    wait_for: Option<&str>,
+    wait_ms: Option<u64>,
+    timeout_ms: Option<u64>,
+) -> Result<Value, String> {
+    process::validate_wait_for(wait_for)?;
+    let effective_max = if max_chars == 0 {
+        DEFAULT_READ_MAX_CHARS
+    } else {
+        max_chars
+    };
+    let wants_wait =
+        wait_for.is_some_and(|s| !s.trim().is_empty()) || wait_ms.is_some_and(|ms| ms > 0);
+    if !wants_wait {
+        return read_task_detail_at(db_path, task_id, caller_thread_id, effective_max);
+    }
+
+    let rec = {
+        let conn = open_db_at(db_path)?;
+        find_task_in_conn(&conn, task_id, caller_thread_id)
+            .filter(|r| {
+                r.target_kind != "subagent"
+                    && !(r.target_kind == "thread" && is_subagent_watch_target(&r.target_id))
+            })
+            .ok_or_else(|| format!("Background task '{task_id}' not found"))?
+    };
+
+    if rec.target_kind == "process"
+        && (rec.status == "running" || process::is_process_running(&rec.id))
+    {
+        if let Ok(outcome) = process::wait_for_process_output(
+            &rec.id,
+            wait_for,
+            wait_ms,
+            timeout_ms,
+            None,
+            effective_max,
+        ) {
+            let mut detail =
+                read_task_detail_at(db_path, task_id, caller_thread_id, effective_max)?;
+            if let Some(obj) = detail.as_object_mut() {
+                let output = truncate_tail_chars(&outcome.output, effective_max);
+                if !output.is_empty() {
+                    obj.insert("output".to_string(), json!(output));
+                }
+                if let Some(task_obj) = obj.get_mut("task").and_then(Value::as_object_mut) {
+                    if !outcome.output.is_empty() {
+                        task_obj.insert(
+                            "outputTail".to_string(),
+                            json!(truncate_tail_chars(
+                                &outcome.output,
+                                LIVE_TAIL_PREVIEW_CHARS
+                            )),
+                        );
+                    }
+                    if outcome.exited {
+                        if let Some(code) = outcome.exit_code {
+                            task_obj.insert("exitCode".to_string(), json!(code));
+                        }
+                    }
+                }
+                obj.insert("wait".to_string(), json!(outcome));
+            }
+            return Ok(detail);
+        }
+    }
+
+    read_task_detail_at(db_path, task_id, caller_thread_id, effective_max)
+}
+
+pub fn write_task_stdin(
+    task_id: &str,
+    caller_thread_id: Option<&str>,
+    input: &str,
+    wait_for: Option<&str>,
+    wait_ms: Option<u64>,
+    timeout_ms: Option<u64>,
+    max_chars: usize,
+) -> Result<Value, String> {
+    write_task_stdin_at(
+        &crate::persist::db_path(),
+        task_id,
+        caller_thread_id,
+        input,
+        wait_for,
+        wait_ms,
+        timeout_ms,
+        max_chars,
+    )
+}
+
+pub fn write_task_stdin_at(
+    db_path: &Path,
+    task_id: &str,
+    caller_thread_id: Option<&str>,
+    input: &str,
+    wait_for: Option<&str>,
+    wait_ms: Option<u64>,
+    timeout_ms: Option<u64>,
+    max_chars: usize,
+) -> Result<Value, String> {
+    process::validate_wait_for(wait_for)?;
+    let rec = {
+        let conn = open_db_at(db_path)?;
+        find_task_in_conn(&conn, task_id, caller_thread_id)
+            .filter(|r| {
+                r.target_kind != "subagent"
+                    && !(r.target_kind == "thread" && is_subagent_watch_target(&r.target_id))
+            })
+            .ok_or_else(|| format!("Background task '{task_id}' not found"))?
+    };
+
+    if rec.target_kind != "process" {
+        return Err(format!(
+            "Background task '{}' is of kind '{}'; stdin write is only supported for process tasks",
+            rec.id, rec.target_kind
+        ));
+    }
+
+    let effective_max = if max_chars == 0 {
+        DEFAULT_READ_MAX_CHARS
+    } else {
+        max_chars
+    };
+    let outcome = process::write_process_stdin(
+        &rec.id,
+        input,
+        wait_for,
+        wait_ms,
+        timeout_ms,
+        effective_max,
+    )?;
+
+    Ok(json!({
+        "task_id": rec.id,
+        "written_bytes": input.len(),
+        "matched": outcome.matched,
+        "timed_out": outcome.timed_out,
+        "exited": outcome.exited,
+        "exit_code": outcome.exit_code,
+        "wait_for": outcome.wait_for,
+        "output": outcome.output,
     }))
 }
 

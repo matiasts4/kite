@@ -195,22 +195,67 @@ pub(crate) fn render_shared_project_memory_block_with_engine(
     cwd: &Path,
     max_chars: usize,
 ) -> Option<String> {
-    let project_key = kite_ctx::derive_project_key(cwd);
-    let digest = engine
-        .project_memory()
-        .get_pull_first_project_digest(&project_key, max_chars)
-        .ok()?;
-    let trimmed = digest.markdown.trim();
-    if digest.entry_count == 0 || trimmed.is_empty() {
+    if max_chars == 0 {
         return None;
     }
+    let project_key = kite_ctx::derive_project_key(cwd);
+    let pm = engine.project_memory();
+    let pending_conflicts = pm
+        .list_pending_judgments(Some(&project_key), 20)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let digest = pm
+        .get_unified_context_digest(&project_key, true, max_chars)
+        .ok()?;
+    let mut body = kite_ctx::sanitize_memory_fence_tags(digest.markdown.trim());
+    if (digest.entry_count == 0 || body.is_empty()) && pending_conflicts == 0 {
+        return None;
+    }
+
+    let attention_note = match (pending_conflicts, digest.needs_review_count) {
+        (0, 0) => None,
+        (conflicts, 0) => Some(format!(
+            "- Attention: {conflicts} unresolved memory conflict(s) awaiting judgment — inspect via `kite_memory(target=\"project\", action=\"list_conflicts\")` or `kite_memory(target=\"project\", action=\"search_project\")`."
+        )),
+        (0, overdue) => Some(format!(
+            "- Attention: {overdue} overdue memory review(s) — verify via `kite_memory(target=\"project\", action=\"search_project\")`."
+        )),
+        (conflicts, overdue) => Some(format!(
+            "- Attention: {conflicts} unresolved memory conflict(s) and {overdue} overdue review(s) — inspect via `kite_memory(target=\"project\", action=\"list_conflicts\")` or `kite_memory(target=\"project\", action=\"search_project\")`."
+        )),
+    };
+
+    if let Some(note) = attention_note {
+        let note_chars = note.chars().count();
+        if !body.is_empty() && body.chars().count() + 1 + note_chars > max_chars {
+            let body_budget = max_chars.saturating_sub(note_chars + 1);
+            if body_budget > 0 {
+                if let Ok(trimmed_digest) =
+                    pm.get_unified_context_digest(&project_key, true, body_budget)
+                {
+                    body = kite_ctx::sanitize_memory_fence_tags(trimmed_digest.markdown.trim());
+                } else {
+                    body.clear();
+                }
+            } else {
+                body.clear();
+            }
+        }
+        if body.is_empty() {
+            body = note;
+        } else {
+            body.push('\n');
+            body.push_str(&note);
+        }
+    }
+
     Some(format!(
         "## Shared Project Memory ({})\n\n{}",
-        digest.project_key, trimmed
+        digest.project_key, body
     ))
 }
 
-/// Renders a bounded Layer-1 Project Memory digest block for main workspace threads.
+/// Renders a bounded Layer-1 Unified Project & Personal Memory digest block for main workspace threads.
 pub fn render_shared_project_memory_block(cwd: &Path, max_chars: usize) -> Option<String> {
     let engine = crate::context_monitor::shared_context_engine().ok()?;
     render_shared_project_memory_block_with_engine(&engine, cwd, max_chars)
@@ -230,19 +275,15 @@ pub(crate) fn project_memory_digest_and_summary_with_engine(
     engine: &kite_ctx::ContextEngine,
     cwd: &Path,
 ) -> (String, String) {
-    let hash = project_memory_digest_fingerprint_with_engine(engine, cwd);
-    if hash.is_empty() {
+    let Some(block) = render_shared_project_memory_block_with_engine(engine, cwd, 1000) else {
         return (String::new(), String::new());
-    }
-    let summary = render_shared_project_memory_block_with_engine(engine, cwd, 1000)
-        .map(|block| {
-            let body = block
-                .split_once("\n\n")
-                .map(|(_, rest)| rest)
-                .unwrap_or(&block);
-            concise_preview(body, 220)
-        })
-        .unwrap_or_default();
+    };
+    let hash = sha256_hex_bytes(block.as_bytes());
+    let body = block
+        .split_once("\n\n")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&block);
+    let summary = concise_preview(body, 220);
     (hash, summary)
 }
 
@@ -928,6 +969,87 @@ mod tests {
         assert!(block.contains("## Shared Project Memory"));
         assert!(block.contains("Two-layer memory separation"));
         assert!(!project_memory_digest_fingerprint_with_engine(&engine, dir.path()).is_empty());
+    }
+
+    #[test]
+    fn shared_project_memory_block_merges_personal_preferences_and_flags_pending_conflicts() {
+        let dir = TempDir::new("shared-pm-unified");
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let project_key = kite_ctx::derive_project_key(dir.path());
+        let pm = engine.project_memory();
+
+        let obs_a = pm
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".into(),
+                obs_type: "decision".into(),
+                topic_key: Some("architecture/storage".into()),
+                title: "Use SQLite WAL mode".into(),
+                content: "Persist unified memory in SQLite WAL mode.".into(),
+                source_kind: "manual".into(),
+                source_ref: "docs/memory.md".into(),
+                source_agent: None,
+                session_id: None,
+                pinned: true,
+                status: None,
+            })
+            .unwrap()
+            .observation;
+
+        let obs_b = pm
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".into(),
+                obs_type: "decision".into(),
+                topic_key: Some("architecture/storage-alt".into()),
+                title: "Alternative storage draft".into(),
+                content: "Draft note proposing a different storage layout.".into(),
+                source_kind: "manual".into(),
+                source_ref: "docs/draft.md".into(),
+                source_agent: None,
+                session_id: None,
+                pinned: false,
+                status: None,
+            })
+            .unwrap()
+            .observation;
+
+        pm.save_observation(kite_ctx::SaveObservationInput {
+            project_key: "other-workspace".into(),
+            scope: "personal".into(),
+            obs_type: "preference".into(),
+            topic_key: Some("prefs/concise-diffs".into()),
+            title: "Prefer concise diff summaries".into(),
+            content: "Always lead with file paths and test outcomes.".into(),
+            source_kind: "manual".into(),
+            source_ref: "user".into(),
+            source_agent: None,
+            session_id: None,
+            pinned: true,
+            status: None,
+        })
+        .unwrap();
+
+        pm.add_relation(
+            obs_a.id,
+            obs_b.id,
+            "conflicts_with",
+            "Divergent storage layout",
+            "unit-test",
+            0.85,
+            "proposed",
+        )
+        .unwrap();
+
+        let block = render_shared_project_memory_block_with_engine(&engine, dir.path(), 1200)
+            .expect("expected unified project + personal digest");
+        assert!(block.contains("## Shared Project Memory"));
+        assert!(block.contains("Use SQLite WAL mode"));
+        assert!(block.contains("[personal]"));
+        assert!(block.contains("Prefer concise diff summaries"));
+        assert!(block.contains("unresolved memory conflict"));
+        assert!(block.contains("list_conflicts"));
+        assert!(block.contains("search_project"));
     }
 
     #[test]

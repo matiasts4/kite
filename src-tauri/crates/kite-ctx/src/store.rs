@@ -10,7 +10,7 @@ use crate::error::Result;
 pub const ENV_DB_PATH: &str = "KITE_CTX_DB_PATH";
 
 /// Current SQLite schema revision tracked via `PRAGMA user_version` to skip redundant DDL.
-pub const CURRENT_SCHEMA_VERSION: i64 = 8;
+pub const CURRENT_SCHEMA_VERSION: i64 = 9;
 
 /// Default path under `~/.kite/ctx/store.db`.
 pub fn default_db_path() -> PathBuf {
@@ -209,6 +209,90 @@ fn migrate_schema(conn: &Connection, prior_version: i64) -> Result<()> {
             [],
         )?;
     }
+    if !has_column(conn, "pm_observations", "origin_node") {
+        conn.execute(
+            "ALTER TABLE pm_observations ADD COLUMN origin_node TEXT NOT NULL DEFAULT 'local'",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_observations", "updated_seq") {
+        conn.execute(
+            "ALTER TABLE pm_observations ADD COLUMN updated_seq INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_observations", "content_hash") {
+        conn.execute(
+            "ALTER TABLE pm_observations ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_observations", "deleted_at") {
+        conn.execute(
+            "ALTER TABLE pm_observations ADD COLUMN deleted_at INTEGER",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_relations", "sync_id") {
+        conn.execute(
+            "ALTER TABLE pm_relations ADD COLUMN sync_id TEXT",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_relations", "marked_by_actor") {
+        conn.execute(
+            "ALTER TABLE pm_relations ADD COLUMN marked_by_actor TEXT NOT NULL DEFAULT 'agent'",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_relations", "model_provenance") {
+        conn.execute(
+            "ALTER TABLE pm_relations ADD COLUMN model_provenance TEXT",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_relations", "updated_seq") {
+        conn.execute(
+            "ALTER TABLE pm_relations ADD COLUMN updated_seq INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_sessions", "status") {
+        conn.execute(
+            "ALTER TABLE pm_sessions ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_sessions", "origin_node") {
+        conn.execute(
+            "ALTER TABLE pm_sessions ADD COLUMN origin_node TEXT NOT NULL DEFAULT 'local'",
+            [],
+        )?;
+    }
+    if !has_column(conn, "pm_sessions", "updated_seq") {
+        conn.execute(
+            "ALTER TABLE pm_sessions ADD COLUMN updated_seq INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_pm_observations_updated_seq
+            ON pm_observations(updated_seq);
+        CREATE INDEX IF NOT EXISTS idx_pm_observations_deleted_at
+            ON pm_observations(deleted_at);
+        CREATE INDEX IF NOT EXISTS idx_pm_relations_sync_id
+            ON pm_relations(sync_id);
+        ",
+    )?;
+
+    seed_pm_meta(conn)?;
+
+    if prior_version > 0 && prior_version < 9 {
+        backfill_pm_v9_metadata(conn)?;
+    }
+
     if prior_version > 0 && prior_version < 5 {
         let mut to_index: Vec<(String, String)> = Vec::new();
         {
@@ -461,6 +545,10 @@ fn init_schema(conn: &Connection) -> Result<()> {
             status TEXT NOT NULL DEFAULT 'active',
             review_after INTEGER,
             revision_count INTEGER NOT NULL DEFAULT 1,
+            origin_node TEXT NOT NULL DEFAULT 'local',
+            updated_seq INTEGER NOT NULL DEFAULT 0,
+            content_hash TEXT NOT NULL DEFAULT '',
+            deleted_at INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -515,6 +603,10 @@ fn init_schema(conn: &Connection) -> Result<()> {
             evidence TEXT NOT NULL DEFAULT '',
             confidence REAL NOT NULL DEFAULT 1.0,
             judgment_status TEXT NOT NULL DEFAULT 'proposed',
+            sync_id TEXT,
+            marked_by_actor TEXT NOT NULL DEFAULT 'agent',
+            model_provenance TEXT,
+            updated_seq INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -531,11 +623,72 @@ fn init_schema(conn: &Connection) -> Result<()> {
             agent_id TEXT,
             title TEXT NOT NULL,
             summary TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            origin_node TEXT NOT NULL DEFAULT 'local',
+            updated_seq INTEGER NOT NULL DEFAULT 0,
             started_at INTEGER NOT NULL,
             ended_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_pm_sessions_project
             ON pm_sessions(project_key, ended_at DESC);
+
+        CREATE TABLE IF NOT EXISTS pm_prompts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sync_id TEXT NOT NULL UNIQUE,
+            project_key TEXT NOT NULL,
+            session_id TEXT,
+            role TEXT NOT NULL DEFAULT 'user',
+            content TEXT NOT NULL,
+            content_hash TEXT NOT NULL DEFAULT '',
+            origin_node TEXT NOT NULL DEFAULT 'local',
+            updated_seq INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pm_prompts_project_created
+            ON pm_prompts(project_key, created_at DESC);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS pm_prompts_fts USING fts5(
+            content,
+            content='pm_prompts',
+            content_rowid='id',
+            tokenize='porter unicode61'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS trg_pm_prompts_ai AFTER INSERT ON pm_prompts BEGIN
+            INSERT INTO pm_prompts_fts(rowid, content) VALUES (new.id, new.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_pm_prompts_ad AFTER DELETE ON pm_prompts BEGIN
+            INSERT INTO pm_prompts_fts(pm_prompts_fts, rowid, content) VALUES ('delete', old.id, old.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_pm_prompts_au AFTER UPDATE ON pm_prompts BEGIN
+            INSERT INTO pm_prompts_fts(pm_prompts_fts, rowid, content) VALUES ('delete', old.id, old.content);
+            INSERT INTO pm_prompts_fts(rowid, content) VALUES (new.id, new.content);
+        END;
+
+        CREATE TABLE IF NOT EXISTS pm_sync_cursors (
+            peer_id TEXT NOT NULL,
+            direction TEXT NOT NULL,
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            last_synced_at INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            PRIMARY KEY (peer_id, direction)
+        );
+
+        CREATE TABLE IF NOT EXISTS pm_recovery_tokens (
+            token TEXT PRIMARY KEY,
+            cwd TEXT NOT NULL,
+            available_projects_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pm_recovery_tokens_expires
+            ON pm_recovery_tokens(expires_at);
+
+        CREATE TABLE IF NOT EXISTS pm_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS pm_sync_state (
             project_key TEXT NOT NULL,
@@ -801,6 +954,160 @@ fn seed_default_model_pricing(conn: &Connection) -> Result<()> {
             rusqlite::params![pattern, input, cached, output, img_tokens],
         )?;
     }
+    Ok(())
+}
+
+fn seed_pm_meta(conn: &Connection) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NODE_SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    let now = now_unix_secs();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let ctr = NODE_SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let seed = format!("kite-node|{pid}|{nanos}|{ctr}");
+    let node_id = format!("node-{}", &crate::tokens::sha256_hex(&seed)[..16]);
+
+    conn.execute(
+        "INSERT OR IGNORE INTO pm_meta (key, value, updated_at) VALUES ('node_id', ?1, ?2)",
+        rusqlite::params![node_id, now],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO pm_meta (key, value, updated_at) VALUES ('change_seq', '0', ?1)",
+        rusqlite::params![now],
+    )?;
+    Ok(())
+}
+
+fn backfill_pm_v9_metadata(conn: &Connection) -> Result<()> {
+    let now = now_unix_secs();
+
+    // Ensure external-content FTS5 index is synchronized before running metadata UPDATEs
+    // so `trg_pm_observations_au` never hits SQLITE_CORRUPT_VTAB on partial/recreated FTS tables.
+    // Note: for external-content FTS5 tables, `SELECT COUNT(*) FROM <fts>` reads the content
+    // table rather than the index; `<fts>_docsize` reflects the true indexed document count.
+    let obs_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pm_observations", [], |r| r.get(0))
+        .unwrap_or(0);
+    let fts_docsize_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pm_observations_fts_docsize", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(-1);
+    if obs_count != fts_docsize_count {
+        conn.execute(
+            "INSERT INTO pm_observations_fts(pm_observations_fts) VALUES('rebuild')",
+            [],
+        )?;
+    }
+
+    let mut seq: i64 = conn
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM pm_meta WHERE key = 'change_seq'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    // Backfill content_hash and updated_seq for legacy observations.
+    let mut obs_rows: Vec<(i64, String, String, String, i64)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, title, content, content_hash, updated_seq
+             FROM pm_observations
+             WHERE content_hash = '' OR updated_seq = 0
+             ORDER BY id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            obs_rows.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
+        }
+    }
+    for (id, title, content, existing_hash, existing_seq) in obs_rows {
+        let next_hash = if existing_hash.is_empty() {
+            crate::tokens::sha256_hex(&format!("{}\n{}", title.trim(), content.trim()))
+        } else {
+            existing_hash
+        };
+        let next_seq = if existing_seq == 0 {
+            seq += 1;
+            seq
+        } else {
+            existing_seq
+        };
+        conn.execute(
+            "UPDATE pm_observations SET content_hash = ?1, updated_seq = ?2 WHERE id = ?3",
+            rusqlite::params![next_hash, next_seq, id],
+        )?;
+    }
+
+    // Backfill sync_id and updated_seq for legacy relations.
+    let mut rel_rows: Vec<(i64, i64, i64, String, Option<String>, i64)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, source_id, target_id, relation, sync_id, updated_seq
+             FROM pm_relations
+             WHERE sync_id IS NULL OR sync_id = '' OR updated_seq = 0
+             ORDER BY id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            rel_rows.push((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ));
+        }
+    }
+    for (id, src, dst, rel, existing_sid, existing_seq) in rel_rows {
+        let sid = match existing_sid.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => {
+                let hash = crate::tokens::sha256_hex(&format!("rel|{id}|{src}|{dst}|{rel}"));
+                format!("rel-{}", &hash[..16])
+            }
+        };
+        let next_seq = if existing_seq == 0 {
+            seq += 1;
+            seq
+        } else {
+            existing_seq
+        };
+        conn.execute(
+            "UPDATE pm_relations SET sync_id = ?1, updated_seq = ?2 WHERE id = ?3",
+            rusqlite::params![sid, next_seq, id],
+        )?;
+    }
+
+    // Backfill updated_seq for legacy sessions.
+    let mut sess_ids: Vec<String> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT session_id FROM pm_sessions WHERE updated_seq = 0 ORDER BY started_at ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            sess_ids.push(r.get(0)?);
+        }
+    }
+    for sid in sess_ids {
+        seq += 1;
+        conn.execute(
+            "UPDATE pm_sessions SET updated_seq = ?1 WHERE session_id = ?2",
+            rusqlite::params![seq, sid],
+        )?;
+    }
+
+    conn.execute(
+        "UPDATE pm_meta SET value = ?1, updated_at = ?2 WHERE key = 'change_seq'",
+        rusqlite::params![seq.to_string(), now],
+    )?;
     Ok(())
 }
 
@@ -1221,7 +1528,7 @@ mod tests {
             .with_conn(|conn| {
                 let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 assert_eq!(version, CURRENT_SCHEMA_VERSION);
-                assert_eq!(version, 8);
+                assert!(version >= 8);
 
                 let ccr_text: String = conn.query_row(
                     "SELECT original_text FROM ccr_entries WHERE hash = 'v6keep0011223344'",
@@ -1356,7 +1663,8 @@ mod tests {
         store
             .with_conn(|conn| {
                 let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-                assert_eq!(version, 8);
+                assert_eq!(version, CURRENT_SCHEMA_VERSION);
+                assert!(version >= 8);
 
                 let ccr_text: String = conn.query_row(
                     "SELECT original_text FROM ccr_entries WHERE hash = 'v7keep0011223344'",
@@ -1387,6 +1695,186 @@ mod tests {
                     |r| r.get(0),
                 )?;
                 assert_eq!(ledger_idx, 1);
+
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn migrates_v8_database_to_v9_losslessly_with_unified_memory_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_v8.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                PRAGMA user_version = 8;
+                CREATE TABLE pm_observations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sync_id TEXT NOT NULL UNIQUE,
+                    project_key TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'project',
+                    obs_type TEXT NOT NULL,
+                    topic_key TEXT,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    source_kind TEXT NOT NULL DEFAULT 'manual',
+                    source_ref TEXT NOT NULL DEFAULT '',
+                    source_agent TEXT,
+                    session_id TEXT,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    review_after INTEGER,
+                    revision_count INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO pm_observations (
+                    sync_id, project_key, scope, obs_type, topic_key, title, content, summary,
+                    source_kind, source_ref, pinned, status, revision_count, created_at, updated_at
+                ) VALUES (
+                    'pm_v8_keep_001', 'kite', 'project', 'architecture', 'arch/v8',
+                    'V8 Observation', 'Preserved across v8 to v9 migration', 'Preserved summary',
+                    'manual', 'spec', 1, 'active', 1, 1000, 1000
+                );
+                INSERT INTO pm_observations (
+                    sync_id, project_key, scope, obs_type, topic_key, title, content, summary,
+                    source_kind, source_ref, pinned, status, revision_count, created_at, updated_at
+                ) VALUES (
+                    'pm_v8_keep_002', 'kite', 'project', 'decision', 'dec/v8',
+                    'V8 Decision', 'Second preserved observation', 'Second summary',
+                    'manual', 'spec', 0, 'active', 1, 1001, 1001
+                );
+                CREATE TABLE pm_relations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_id INTEGER NOT NULL REFERENCES pm_observations(id) ON DELETE CASCADE,
+                    target_id INTEGER NOT NULL REFERENCES pm_observations(id) ON DELETE CASCADE,
+                    relation TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    evidence TEXT NOT NULL DEFAULT '',
+                    confidence REAL NOT NULL DEFAULT 1.0,
+                    judgment_status TEXT NOT NULL DEFAULT 'proposed',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO pm_relations (
+                    source_id, target_id, relation, reason, evidence, confidence, judgment_status, created_at, updated_at
+                ) VALUES (1, 2, 'related', 'Connected', 'Spec', 0.9, 'confirmed', 1002, 1002);
+                CREATE TABLE pm_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    project_key TEXT NOT NULL,
+                    agent_id TEXT,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    started_at INTEGER NOT NULL,
+                    ended_at INTEGER NOT NULL
+                );
+                INSERT INTO pm_sessions VALUES (
+                    'sess-v8', 'kite', 'architect', 'V8 Session', 'Summary text', 1000, 1010
+                );
+                ",
+            )
+            .unwrap();
+        }
+
+        let store = ContextStore::open(&db_path).unwrap();
+        store
+            .with_conn(|conn| {
+                let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                assert_eq!(version, 9);
+                assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
+                // Verify existing observation preserved and new v9 columns populated.
+                let (title, origin_node, updated_seq, content_hash, deleted_at): (
+                    String,
+                    String,
+                    i64,
+                    String,
+                    Option<i64>,
+                ) = conn.query_row(
+                    "SELECT title, origin_node, updated_seq, content_hash, deleted_at
+                     FROM pm_observations WHERE sync_id = 'pm_v8_keep_001'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )?;
+                assert_eq!(title, "V8 Observation");
+                assert_eq!(origin_node, "local");
+                assert!(updated_seq >= 1);
+                assert_eq!(content_hash.len(), 64);
+                assert!(deleted_at.is_none());
+
+                // Verify existing relation preserved and backfilled.
+                let (rel_sync_id, actor, rel_seq): (Option<String>, String, i64) = conn.query_row(
+                    "SELECT sync_id, marked_by_actor, updated_seq FROM pm_relations WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                assert!(rel_sync_id.as_deref().unwrap_or("").starts_with("rel-"));
+                assert_eq!(actor, "agent");
+                assert!(rel_seq >= 1);
+
+                // Verify existing session preserved and new columns populated.
+                let (status, s_origin, s_seq): (String, String, i64) = conn.query_row(
+                    "SELECT status, origin_node, updated_seq FROM pm_sessions WHERE session_id = 'sess-v8'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                assert_eq!(status, "active");
+                assert_eq!(s_origin, "local");
+                assert!(s_seq >= 1);
+
+                // Verify new v9 tables exist.
+                let v9_tables: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
+                        'pm_prompts', 'pm_prompts_fts', 'pm_sync_cursors', 'pm_recovery_tokens', 'pm_meta'
+                    )",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(v9_tables, 5);
+
+                // Verify new v9 indexes exist.
+                let v9_indexes: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN (
+                        'idx_pm_observations_updated_seq',
+                        'idx_pm_observations_deleted_at',
+                        'idx_pm_relations_sync_id',
+                        'idx_pm_prompts_project_created'
+                    )",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(v9_indexes, 4);
+
+                // Verify pm_meta seeded with node_id and change_seq.
+                let node_id: String = conn.query_row(
+                    "SELECT value FROM pm_meta WHERE key = 'node_id'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert!(node_id.starts_with("node-"));
+                let change_seq: i64 = conn.query_row(
+                    "SELECT CAST(value AS INTEGER) FROM pm_meta WHERE key = 'change_seq'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert!(change_seq >= 4);
+
+                // Verify pm_prompts FTS5 trigger works.
+                conn.execute(
+                    "INSERT INTO pm_prompts (sync_id, project_key, content, content_hash, created_at)
+                     VALUES ('prm_test_1', 'kite', 'Investigate SQLite FTS5 porter tokenization', 'h1', 2000)",
+                    [],
+                )?;
+                let prompt_hits: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM pm_prompts_fts WHERE pm_prompts_fts MATCH '\"tokenization\"'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(prompt_hits, 1);
 
                 Ok(())
             })

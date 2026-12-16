@@ -6,6 +6,7 @@
 #[path = "../dispatch/cli_wire.rs"]
 mod cli_wire;
 pub use kite_cli_core::ctx_cli;
+pub use kite_cli_core::harness_cli;
 pub use kite_exec as hidden_exec;
 #[path = "../dispatch/mcp_proxy_stdio.rs"]
 mod mcp_proxy_stdio;
@@ -374,6 +375,12 @@ mod routines {
     }
 }
 
+#[allow(dead_code)]
+mod remote {
+    pub fn schedule_context_mirror_sync_debounced() {}
+    pub fn schedule_memory_sync_debounced() {}
+}
+
 fn sibling_gui_binary() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let parent = exe.parent()?;
@@ -449,6 +456,10 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("ctx") {
         let code = ctx_cli::run_ctx_cli_with_roaming_dir(&args[2..], &persist::roaming_app_dir());
+        std::process::exit(code);
+    }
+    if args.get(1).map(String::as_str) == Some("harness") {
+        let code = harness_cli::run_harness_cli(&args[2..]);
         std::process::exit(code);
     }
     if args.get(1).map(String::as_str) == Some("plugin") {

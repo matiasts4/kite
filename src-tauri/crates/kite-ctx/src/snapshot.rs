@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const MAX_SNAPSHOT_BYTES: usize = 1_500;
+pub const MAX_MEMORY_DIGEST_SNAPSHOT_CHARS: usize = 450;
 pub const DEFAULT_SCAN_TIMEOUT_MS: u64 = 250;
 pub const DEFAULT_GIT_TIMEOUT_MS: u64 = 800;
 pub const RULE_FILE_CAP_BYTES: u64 = 24_000;
@@ -263,12 +265,149 @@ pub fn render_session_env_facts_for_snapshot(
         .filter(|b| !b.trim().is_empty())
 }
 
+/// Render a KV-cache-safe, bounded (`<= 450` chars) memory digest for a `SessionStart` snapshot,
+/// combining top pinned `project` + `personal` scope items and a 1-line pull-first pointer from
+/// [`crate::project_memory::ProjectMemoryStore::get_unified_context_digest`].
+///
+/// Resumed sessions replay the byte-identical `rendered_block` persisted in `session_injections`
+/// under `(session_id, "<host>:memory")` with zero volatile tokens.
+pub fn render_session_memory_digest_for_snapshot(
+    store: &crate::store::ContextStore,
+    session_id: &str,
+    host: &str,
+    workspace_dir: &Path,
+    is_fresh: bool,
+    max_chars: usize,
+) -> Option<String> {
+    let sid = session_id.trim();
+    if sid.is_empty() || max_chars == 0 {
+        return None;
+    }
+    let clean_host = host.trim();
+    let cache_host = if clean_host.is_empty() {
+        "antigravity:memory".to_string()
+    } else {
+        format!("{clean_host}:memory")
+    };
+
+    let existing: Option<String> = store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT rendered_block
+                 FROM session_injections
+                 WHERE session_id = ?1 AND host = ?2",
+                params![sid, cache_host],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+        .ok()
+        .flatten();
+    if let Some(cached) = existing {
+        return (!cached.trim().is_empty()).then_some(cached);
+    }
+
+    if !is_fresh {
+        return None;
+    }
+
+    let project_key = crate::project_memory::derive_project_key(workspace_dir);
+    let budget = max_chars.min(MAX_MEMORY_DIGEST_SNAPSHOT_CHARS).max(64);
+    let inner_budget = budget.min(420);
+    let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+    let digest = pm
+        .get_unified_context_digest(&project_key, true, inner_budget)
+        .ok()?;
+
+    let rendered_block = if digest.entry_count == 0 || digest.markdown.trim().is_empty() {
+        String::new()
+    } else {
+        let header = "Memory:";
+        let pointer = format!("- Pull more `{project_key}` memory via `mem_search` / `mem_context`.");
+        let mut parts = vec![header.to_string()];
+        let mut used = header.chars().count() + 1 + pointer.chars().count();
+
+        for line in digest.markdown.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !trimmed.contains("[pinned]") && !trimmed.contains("[personal]") {
+                continue;
+            }
+            let scan = crate::memory_guard::scan_and_sanitize_memory_text(trimmed);
+            if scan.blocked {
+                continue;
+            }
+            let clean = scan.sanitized_text.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let line_chars = clean.chars().count();
+            if used + 1 + line_chars > budget {
+                if parts.len() == 1 {
+                    let avail = budget.saturating_sub(used + 1);
+                    if avail >= 24 {
+                        parts.push(clip_chars_snapshot(clean, avail));
+                    }
+                }
+                break;
+            }
+            parts.push(clean.to_string());
+            used += 1 + line_chars;
+        }
+        parts.push(pointer);
+        clip_chars_snapshot(&parts.join("\n"), budget)
+    };
+
+    let now = crate::store::now_unix_secs();
+    let _ = store.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO session_injections (
+                session_id, host, repo_key, injected_ids_json, rendered_block, created_at
+             ) VALUES (?1, ?2, ?3, '[]', ?4, ?5)
+             ON CONFLICT(session_id, host) DO NOTHING",
+            params![sid, cache_host, project_key, rendered_block, now],
+        )?;
+        Ok(())
+    });
+
+    (!rendered_block.trim().is_empty()).then_some(rendered_block)
+}
+
+fn clip_chars_snapshot(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 3 {
+        return s.chars().take(max_chars).collect();
+    }
+    let prefix: String = s.chars().take(max_chars - 3).collect();
+    format!("{prefix}...")
+}
+
 /// Build a compact (`<= max_bytes` UTF-8) workspace snapshot, optionally appending an
 /// `env_facts_block` after `Active ODD:` and strictly before `rule_notice`.
 pub fn build_workspace_snapshot_with_env_facts(
     workspace_dir: &Path,
     opts: &SnapshotOptions,
     env_facts_block: Option<&str>,
+) -> WorkspaceSnapshot {
+    build_workspace_snapshot_with_context(workspace_dir, opts, env_facts_block, None)
+}
+
+/// Build a compact (`<= max_bytes` UTF-8) workspace snapshot, optionally appending an
+/// `env_facts_block` and bounded `memory_block` (`<= 450` chars) after `Active ODD:` and
+/// strictly before `rule_notice` (which is never evicted).
+pub fn build_workspace_snapshot_with_context(
+    workspace_dir: &Path,
+    opts: &SnapshotOptions,
+    env_facts_block: Option<&str>,
+    memory_block: Option<&str>,
 ) -> WorkspaceSnapshot {
     let started = Instant::now();
     if is_unsafe_snapshot_dir(workspace_dir) {
@@ -324,6 +463,11 @@ pub fn build_workspace_snapshot_with_env_facts(
     // 4b. KV-cache-safe environment facts (after Active ODD, strictly before rule_notice)
     if let Some(facts) = env_facts_block.map(str::trim).filter(|s| !s.is_empty()) {
         lines.push(facts.to_string());
+    }
+
+    // 4c. KV-cache-safe project + personal memory digest (strictly before rule_notice)
+    if let Some(mem) = memory_block.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(clip_chars_snapshot(mem, MAX_MEMORY_DIGEST_SNAPSHOT_CHARS));
     }
 
     // 5. Rule-file 24 KB truncation notice (always preserved at tail if present)
@@ -421,7 +565,18 @@ pub fn evaluate_session_start_input(stdin_json: &str, opts: &SnapshotOptions) ->
         });
 
     let mut env_facts_block: Option<String> = None;
+    let mut memory_block: Option<String> = None;
     if let Ok(store) = crate::store::ContextStore::open_default() {
+        if !session_id.is_empty() {
+            memory_block = render_session_memory_digest_for_snapshot(
+                &store,
+                session_id,
+                host,
+                &ws_dir,
+                is_fresh,
+                MAX_MEMORY_DIGEST_SNAPSHOT_CHARS,
+            );
+        }
         let repo_key = crate::economy_config::derive_canonical_repo_key(&ws_dir);
         if let Ok(cfg) = crate::economy_config::EconomyConfigStore::new(store.clone())
             .resolve(Some(&repo_key), None)
@@ -461,7 +616,12 @@ pub fn evaluate_session_start_input(stdin_json: &str, opts: &SnapshotOptions) ->
         }
     }
 
-    let snap = build_workspace_snapshot_with_env_facts(&ws_dir, opts, env_facts_block.as_deref());
+    let snap = build_workspace_snapshot_with_context(
+        &ws_dir,
+        opts,
+        env_facts_block.as_deref(),
+        memory_block.as_deref(),
+    );
     format_antigravity_session_start_json(&snap)
 }
 
@@ -1161,5 +1321,140 @@ mod tests {
         let healthy = build_workspace_snapshot(ws, &SnapshotOptions::default());
         assert!(healthy.text.contains("cargo-cfg=ok"));
         assert!(healthy.text.contains("node_modules=ok"));
+    }
+
+    #[test]
+    fn session_memory_digest_renders_pinned_and_personal_replays_byte_identically_and_preserves_rule_notice()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("demo-workspace");
+        std::fs::create_dir_all(ws.join("odd").join("tasks")).unwrap();
+        std::fs::write(
+            ws.join("odd").join("tasks").join("mem-sync.md"),
+            "# Spec\n## Tasks\n- [ ] T1\n",
+        )
+        .unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "x".repeat(25_500)).unwrap();
+
+        let store = crate::store::ContextStore::open_in_memory().unwrap();
+        let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+        let project_key = crate::project_memory::derive_project_key(&ws);
+
+        let pinned_proj = pm
+            .save_observation(crate::project_memory::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".to_string(),
+                obs_type: "decision".to_string(),
+                topic_key: Some("decision/wal-mode".to_string()),
+                title: "SQLite WAL concurrency contract".to_string(),
+                content: "Always open shared store.db in WAL mode with 5s busy timeout.".to_string(),
+                source_kind: "manual".to_string(),
+                source_ref: String::new(),
+                source_agent: None,
+                session_id: None,
+                pinned: true,
+                status: None,
+            })
+            .unwrap();
+
+        let personal_pref = pm
+            .save_observation(crate::project_memory::SaveObservationInput {
+                project_key: "personal".to_string(),
+                scope: "personal".to_string(),
+                obs_type: "preference".to_string(),
+                topic_key: Some("preference/commits".to_string()),
+                title: "Conventional commits only".to_string(),
+                content: "Never include AI attribution trailers in commit messages.".to_string(),
+                source_kind: "manual".to_string(),
+                source_ref: String::new(),
+                source_agent: None,
+                session_id: None,
+                pinned: true,
+                status: None,
+            })
+            .unwrap();
+
+        let fresh = render_session_memory_digest_for_snapshot(
+            &store,
+            "sess-mem-1",
+            "antigravity",
+            &ws,
+            true,
+            MAX_MEMORY_DIGEST_SNAPSHOT_CHARS,
+        )
+        .expect("fresh session must render memory digest");
+        assert!(fresh.chars().count() <= MAX_MEMORY_DIGEST_SNAPSHOT_CHARS);
+        assert!(fresh.contains("Memory:"));
+        assert!(fresh.contains("SQLite WAL concurrency contract"));
+        assert!(fresh.contains("Conventional commits only"));
+        assert!(fresh.contains("mem_search"));
+
+        // Deterministic output on a second fresh session with identical DB state.
+        let fresh_second = render_session_memory_digest_for_snapshot(
+            &store,
+            "sess-mem-2",
+            "antigravity",
+            &ws,
+            true,
+            MAX_MEMORY_DIGEST_SNAPSHOT_CHARS,
+        )
+        .expect("second fresh session");
+        assert_eq!(fresh_second, fresh);
+
+        // Mutate underlying observations after fresh session; resumed session MUST replay byte-identically.
+        pm.soft_delete_observation(pinned_proj.observation.id, None)
+            .unwrap();
+        pm.soft_delete_observation(personal_pref.observation.id, None)
+            .unwrap();
+        pm.save_observation(crate::project_memory::SaveObservationInput {
+            project_key: project_key.clone(),
+            scope: "project".to_string(),
+            obs_type: "decision".to_string(),
+            topic_key: Some("decision/post-start".to_string()),
+            title: "Post-start mutation should not bust KV cache".to_string(),
+            content: "Must not appear in resumed sess-mem-1 snapshot.".to_string(),
+            source_kind: "manual".to_string(),
+            source_ref: String::new(),
+            source_agent: None,
+            session_id: None,
+            pinned: true,
+            status: None,
+        })
+        .unwrap();
+
+        let resumed = render_session_memory_digest_for_snapshot(
+            &store,
+            "sess-mem-1",
+            "antigravity",
+            &ws,
+            false,
+            MAX_MEMORY_DIGEST_SNAPSHOT_CHARS,
+        )
+        .expect("resumed session must replay cached digest");
+        assert_eq!(resumed, fresh);
+
+        // Unseen non-fresh session returns None.
+        assert!(render_session_memory_digest_for_snapshot(
+            &store,
+            "sess-mem-unseen",
+            "antigravity",
+            &ws,
+            false,
+            MAX_MEMORY_DIGEST_SNAPSHOT_CHARS,
+        )
+        .is_none());
+
+        // Even under a tight snapshot byte cap, memory block never evicts rule_notice.
+        let tight_opts = SnapshotOptions {
+            max_bytes: 280,
+            ..SnapshotOptions::default()
+        };
+        let tight_snap =
+            build_workspace_snapshot_with_context(&ws, &tight_opts, None, Some(&fresh));
+        assert!(tight_snap.text.len() <= 280);
+        assert!(tight_snap
+            .text
+            .contains("Warning: rule file(s) exceed 24,000 B cap"));
+        assert!(tight_snap.text.contains("AGENTS.md"));
     }
 }

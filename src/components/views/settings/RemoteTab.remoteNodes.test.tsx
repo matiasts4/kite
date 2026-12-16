@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { OPEN_REMOTE_WORKSPACE_EVENT } from '../../../lib/remoteNodeNav';
 import type {
+  BidirectionalMemorySyncReportDto,
   RemoteGatewayStatus,
+  RemoteMemorySyncStatusDto,
   RemoteNodeBootstrapResult,
   RemoteNodeConfigSyncResult,
   RemoteNodeInfo,
@@ -28,6 +30,9 @@ const {
   mockSetRemoteNodeAutoConnect,
   mockSyncRemoteNodeConfig,
   mockOnRemoteNodesChanged,
+  mockSyncRemoteNodeMemory,
+  mockGetRemoteNodeMemorySyncStatus,
+  mockOnRemoteMemorySyncUpdated,
 } = vi.hoisted(() => ({
   mockGetStatus: vi.fn(),
   mockConfigure: vi.fn(),
@@ -45,6 +50,9 @@ const {
   mockSetRemoteNodeAutoConnect: vi.fn(),
   mockSyncRemoteNodeConfig: vi.fn(),
   mockOnRemoteNodesChanged: vi.fn(),
+  mockSyncRemoteNodeMemory: vi.fn(),
+  mockGetRemoteNodeMemorySyncStatus: vi.fn(),
+  mockOnRemoteMemorySyncUpdated: vi.fn(),
 }));
 
 vi.mock('../../../lib/ipc/remote', () => ({
@@ -64,10 +72,14 @@ vi.mock('../../../lib/ipc/remote', () => ({
   setRemoteNodeAutoConnect: mockSetRemoteNodeAutoConnect,
   syncRemoteNodeConfig: mockSyncRemoteNodeConfig,
   onRemoteNodesChanged: mockOnRemoteNodesChanged,
+  syncRemoteNodeMemory: mockSyncRemoteNodeMemory,
+  getRemoteNodeMemorySyncStatus: mockGetRemoteNodeMemorySyncStatus,
+  onRemoteMemorySyncUpdated: mockOnRemoteMemorySyncUpdated,
 }));
 
 import { RemoteTab } from './RemoteTab';
 import * as useRemoteNodesModule from '../../../hooks/useRemoteNodes';
+import { resetRemoteNodeStoreForTest } from '../../../lib/remote/remoteNodeStore';
 
 const BASE_STATUS: RemoteGatewayStatus = {
   enabled: false,
@@ -119,14 +131,51 @@ describe('RemoteTab — BYO Remote Nodes', () => {
     vi.clearAllMocks();
     localStorage.clear();
     resetAppLocaleForTests();
+    resetRemoteNodeStoreForTest();
     mockGetStatus.mockResolvedValue({ ...BASE_STATUS });
     mockListDevices.mockResolvedValue([]);
     mockGetTailscaleStatus.mockResolvedValue({ ...BASE_TAILSCALE });
     mockListRemoteNodes.mockResolvedValue([]);
     mockOnRemoteNodesChanged.mockResolvedValue(() => {});
+    mockOnRemoteMemorySyncUpdated.mockResolvedValue(() => {});
+    mockGetRemoteNodeMemorySyncStatus.mockImplementation(async (nodeId?: string) => ({
+      nodeId: 'local-desktop',
+      peerId: nodeId ?? 'node-vps-1',
+      connected: true,
+      currentSeq: 0,
+      cursors: [],
+      pendingOutboundDeltas: 0,
+      unresolvedConflicts: 0,
+      lastSyncAt: null,
+      lastStatus: 'idle',
+      lastError: null,
+      supportsMemorySync: true,
+      remoteEndpointSnippet: {
+        endpointUrl: 'https://my-vps.tailnet.ts.net/mcp/memory',
+        restBaseUrl: 'https://my-vps.tailnet.ts.net/api/v1/memory',
+        transport: 'streamable-http',
+        authHeader: 'Authorization: Bearer <YOUR_PAIRED_DEVICE_TOKEN>',
+        mcpConfigJson: JSON.stringify(
+          {
+            mcpServers: {
+              'kite-memory-remote': {
+                type: 'http',
+                url: 'https://my-vps.tailnet.ts.net/mcp/memory',
+                headers: {
+                  Authorization: 'Bearer <YOUR_PAIRED_DEVICE_TOKEN>',
+                },
+              },
+            },
+          },
+          null,
+          2
+        ),
+      },
+    }));
   });
 
   afterEach(() => {
+    resetRemoteNodeStoreForTest();
     resetAppLocaleForTests();
   });
 
@@ -674,5 +723,185 @@ describe('RemoteTab — BYO Remote Nodes', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('renders Bidirectional Memory Sync telemetry, triggers manual Sync Memory, copies credential-safe MCP snippet, and flags legacy nodes', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const modernNode = makeNode({
+      id: 'node-modern',
+      name: 'Memory VPS',
+      baseUrl: 'https://memory-vps.tailnet.ts.net',
+      status: 'connected',
+      supportsMemorySync: true,
+    });
+    const legacyNode = makeNode({
+      id: 'node-legacy',
+      name: 'Legacy VPS',
+      baseUrl: 'https://legacy-vps.tailnet.ts.net',
+      status: 'connected',
+      supportsMemorySync: false,
+    });
+
+    const modernStatus: RemoteMemorySyncStatusDto = {
+      nodeId: 'local-desktop',
+      peerId: 'node-modern',
+      connected: true,
+      currentSeq: 15,
+      cursors: [
+        { peerId: 'node-modern', direction: 'push', lastSeq: 12, lastSyncedAt: 1_760_050_000, lastError: null },
+        { peerId: 'node-modern', direction: 'pull', lastSeq: 9, lastSyncedAt: 1_760_050_000, lastError: null },
+      ],
+      pendingOutboundDeltas: 3,
+      unresolvedConflicts: 2,
+      lastSyncAt: 1_760_050_000,
+      lastStatus: 'ok',
+      lastError: null,
+      supportsMemorySync: true,
+      remoteEndpointSnippet: {
+        endpointUrl: 'https://memory-vps.tailnet.ts.net/mcp/memory',
+        restBaseUrl: 'https://memory-vps.tailnet.ts.net/api/v1/memory',
+        transport: 'streamable-http',
+        authHeader: 'Authorization: Bearer <YOUR_PAIRED_DEVICE_TOKEN>',
+        mcpConfigJson: JSON.stringify(
+          {
+            mcpServers: {
+              'kite-memory-remote': {
+                type: 'http',
+                url: 'https://memory-vps.tailnet.ts.net/mcp/memory',
+                headers: {
+                  Authorization: 'Bearer <YOUR_PAIRED_DEVICE_TOKEN>',
+                },
+              },
+            },
+          },
+          null,
+          2
+        ),
+      },
+    };
+    const legacyStatus: RemoteMemorySyncStatusDto = {
+      nodeId: 'local-desktop',
+      peerId: 'node-legacy',
+      connected: true,
+      currentSeq: 15,
+      cursors: [],
+      pendingOutboundDeltas: 0,
+      unresolvedConflicts: 0,
+      lastSyncAt: null,
+      lastStatus: 'idle',
+      lastError: null,
+      supportsMemorySync: false,
+      remoteEndpointSnippet: null,
+    };
+
+    mockListRemoteNodes.mockResolvedValueOnce([modernNode, legacyNode]);
+    mockGetRemoteNodeMemorySyncStatus.mockImplementation(async (nodeId?: string) => {
+      if (nodeId === 'node-legacy') return legacyStatus;
+      return modernStatus;
+    });
+
+    const syncReport: BidirectionalMemorySyncReportDto = {
+      nodeId: 'node-modern',
+      localNodeId: 'local-desktop',
+      remoteNodeId: 'remote-vps',
+      supported: true,
+      pulledObservations: 4,
+      pulledUpdatedObservations: 0,
+      pulledConflicts: 0,
+      pulledRelations: 1,
+      pulledSessions: 0,
+      pulledPrompts: 0,
+      pushedObservations: 3,
+      pushedUpdatedObservations: 0,
+      pushedConflicts: 0,
+      pushedRelations: 0,
+      pushedSessions: 0,
+      pushedPrompts: 0,
+      pullPages: 1,
+      pushPages: 1,
+      lastPulledSeq: 14,
+      lastPushedSeq: 15,
+      syncedAtUnixSecs: 1_760_055_000,
+      status: 'ok',
+      error: null,
+    };
+    mockSyncRemoteNodeMemory.mockResolvedValueOnce(syncReport);
+
+    render(<RemoteTab />);
+    const section = await screen.findByRole('region', {
+      name: 'Remote Nodes (BYO VPS / Tailscale)',
+    });
+    const scoped = within(section);
+
+    const modernStrip = await scoped.findByTestId('remote-node-memory-sync-node-modern');
+    await waitFor(() => {
+      expect(within(modernStrip).getByTestId('remote-node-memory-sync-metrics-node-modern')).toHaveTextContent(
+        /Pushed 12 · Pulled 9 · Pending 3 · Conflicts 2/
+      );
+    });
+    expect(within(modernStrip).getByTestId('remote-node-memory-sync-conflicts-node-modern')).toHaveTextContent(
+      '2 conflicts'
+    );
+
+    // Trigger Sync Memory
+    const syncBtn = within(modernStrip).getByTestId('remote-memory-sync-btn');
+    expect(syncBtn).not.toBeDisabled();
+    await user.click(syncBtn);
+
+    await waitFor(() => {
+      expect(mockSyncRemoteNodeMemory).toHaveBeenCalledWith('node-modern');
+    });
+    await waitFor(() => {
+      expect(within(modernStrip).getByTestId('remote-node-memory-sync-metrics-node-modern')).toHaveTextContent(
+        /Pushed 3 · Pulled 5/
+      );
+    });
+
+    // Copy MCP Config — MUST use <YOUR_PAIRED_DEVICE_TOKEN> placeholder
+    const copyBtn = within(modernStrip).getByTestId('remote-memory-copy-mcp-btn');
+    await user.click(copyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const copiedSnippet = writeText.mock.calls[0]?.[0] as string;
+    expect(copiedSnippet).toContain('https://memory-vps.tailnet.ts.net/mcp/memory');
+    expect(copiedSnippet).toContain('<YOUR_PAIRED_DEVICE_TOKEN>');
+    expect(copyBtn).toHaveTextContent('Copied');
+
+    // Legacy node displays Legacy Node (Mirror Only) and disables Sync Memory
+    const legacyStrip = await scoped.findByTestId('remote-node-memory-sync-node-legacy');
+    await waitFor(() => {
+      expect(within(legacyStrip).getByTestId('remote-node-memory-sync-badge-node-legacy')).toHaveTextContent(
+        'Legacy Node (Mirror Only)'
+      );
+    });
+    expect(within(legacyStrip).getByTestId('remote-memory-sync-btn')).toBeDisabled();
+
+    // ES localization check
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(within(legacyStrip).getByTestId('remote-node-memory-sync-badge-node-legacy')).toHaveTextContent(
+      'Nodo legado (solo espejo)'
+    );
+    expect(within(modernStrip).getByTestId('remote-memory-sync-btn')).toHaveTextContent(
+      'Sincronizar memoria'
+    );
+
+    // Sync error feedback
+    mockSyncRemoteNodeMemory.mockRejectedValueOnce(new Error('Sync RPC failed'));
+    await user.click(within(modernStrip).getByTestId('remote-memory-sync-btn'));
+    expect(await within(modernStrip).findByTestId('remote-node-memory-sync-error-node-modern')).toHaveTextContent(
+      'Sync RPC failed'
+    );
+
+    warnSpy.mockRestore();
   });
 });

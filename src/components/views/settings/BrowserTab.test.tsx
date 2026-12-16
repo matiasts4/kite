@@ -11,7 +11,20 @@ const ipcMocks = vi.hoisted(() => ({
   getBrowserCostMetrics: vi.fn(),
   getCtxEconomyConfig: vi.fn(),
   setCtxEconomyConfig: vi.fn(),
+  runHarnessDoctor: vi.fn(),
+  planHarness: vi.fn(),
+  listHarnessBackups: vi.fn(),
 }));
+
+vi.mock('../../../lib/ipc/harness', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/harness')>('../../../lib/ipc/harness');
+  return {
+    ...actual,
+    runHarnessDoctor: ipcMocks.runHarnessDoctor,
+    planHarness: ipcMocks.planHarness,
+    listHarnessBackups: ipcMocks.listHarnessBackups,
+  };
+});
 
 vi.mock('../../../lib/ipc/browser', async () => {
   const actual = await vi.importActual<typeof import('../../../lib/ipc/browser')>('../../../lib/ipc/browser');
@@ -101,6 +114,27 @@ describe('Settings BrowserTab', () => {
       loopGuard: { nudges: 0 },
     });
     ipcMocks.setCtxEconomyConfig.mockResolvedValue({ ok: true });
+    ipcMocks.runHarnessDoctor.mockResolvedValue({
+      ok: true,
+      detectedHosts: ['antigravity'],
+      ruleBudgets: [],
+      checks: [],
+    });
+    ipcMocks.planHarness.mockResolvedValue({
+      detectedHosts: ['antigravity'],
+      targetHosts: ['antigravity'],
+      profile: 'balanced',
+      replaceExternalMemory: false,
+      actions: [],
+      ruleBudgets: [],
+      createCount: 0,
+      updateCount: 0,
+      disableCount: 0,
+      skipCount: 0,
+      hasChanges: false,
+      warnings: [],
+    });
+    ipcMocks.listHarnessBackups.mockResolvedValue([]);
   });
 
   it('loads policy, updates JS eval and domain/download rules, toggles built-in links, and clears session data', async () => {
@@ -152,8 +186,9 @@ describe('Settings BrowserTab', () => {
       expect(screen.getByTestId('browser-settings-notice')).toHaveTextContent('2 tab(s)');
     });
 
-    // Model pricing section is mounted and accessible inside Browser settings
+    // Model pricing & harness sections are mounted and accessible inside Browser settings
     expect(screen.getByTestId('settings-model-pricing')).toBeInTheDocument();
+    expect(screen.getByTestId('harness-settings-section')).toBeInTheDocument();
   });
 
   afterEach(() => {

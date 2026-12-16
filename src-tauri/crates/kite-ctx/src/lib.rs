@@ -4,6 +4,7 @@
 //! and the `kite-code` desktop application share one low-footprint SQLite store
 //! without spawning per-agent Python processes or HTTP proxies.
 
+pub mod atomic_fs;
 pub mod audit;
 pub mod benchmark;
 pub mod browser_cache;
@@ -20,6 +21,7 @@ pub mod economy_config;
 pub mod env_facts;
 pub mod error;
 pub mod fold_engine;
+pub mod harness;
 pub mod hooks;
 pub mod image_rescale;
 #[cfg(test)]
@@ -30,6 +32,7 @@ pub mod loop_guard;
 pub mod lossless;
 pub mod mcp_proxy;
 pub mod memory_guard;
+pub mod memory_mcp;
 pub mod output_budget;
 pub mod output_steering;
 pub mod pipeline;
@@ -42,6 +45,7 @@ pub mod shared_ctx;
 pub mod skill_curator;
 pub mod skill_guard;
 pub mod skill_ledger;
+pub mod smart_digest;
 pub mod snapshot;
 pub mod storage_maint;
 pub mod store;
@@ -51,6 +55,8 @@ pub mod tools;
 pub mod trace;
 pub mod trajectory_distiller;
 pub mod view_latch;
+pub mod web_fetch;
+pub mod workspace_cache;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -137,6 +143,9 @@ pub use mcp_proxy::{
 pub use memory_guard::{
     is_invisible_control_char, sanitize_memory_fence_tags, scan_and_sanitize_memory_text,
     strip_invisible_unicode, wrap_memory_context, MemoryFenceBlock, MemorySecurityResult,
+};
+pub use memory_mcp::{
+    handle_memory_mcp_request, memory_mcp_tool_definitions, run_memory_mcp_stdio,
 };
 pub use output_budget::{
     compact_failure_output, compute_water_fill_budgets, fit_sections_to_byte_budget,

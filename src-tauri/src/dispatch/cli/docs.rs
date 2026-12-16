@@ -212,13 +212,13 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent teammate list` (requires `allowAgentMessaging`)
 - `kite agent teammate send --target <agent_id|name> --message \"<text>\" [--watch|--no-watch]` (requires `allowAgentMessaging`)
 - `kite agent teammate delegate --target <agent_id|name> --task \"<task>\" [--wait] [--timeout-ms <ms>]` (requires `allowAgentMessaging`)
-- `kite agent bg-task <run|list|read|stop|watch|unwatch> [--command \"<cmd>\"] [--cwd <dir>] [--label \"<text>\"] [--task-id <id>] [--target <id>] [--wake-policy on_each|on_all|none] [--batch-group <key>] [--scope thread|all] [--max-chars <n>] [--force]` (`kite_bg_task`; hidden background shell processes & reactive watches wake this thread on settle, error, or approval block)
+- `kite agent bg-task <run|list|read|write|stop|watch|unwatch> [--command \"<cmd>\"] [--cwd <dir>] [--label \"<text>\"] [--task-id <id>] [--target <id>] [--input \"<text>\"] [--wait-for <regex|port:N>] [--wait-ms <ms>] [--timeout-ms <ms>] [--wake-policy on_each|on_all|none] [--batch-group <key>] [--scope thread|all] [--max-chars <n>] [--force]` (`kite_bg_task`; hidden background shell processes, interactive stdin `write`, `wait_for` readiness probes, & reactive watches wake this thread on settle, error, or approval block)
 - `kite agent tasks <list|get|create|update|move_state> [--project <id>] [--odd-path <path>] ...` (`kite_tasks`)
 - `kite agent ctx <read_compact|search|share_put|share_get|ccr_retrieve> ...` (`kite_ctx`; standardize cross-agent handoffs with `share_put`/`share_get` keys and `<<ccr:HASH>>` refs alongside `kite_batch_search`, `kite_outline`, `kite_read_slices`, and `kite_run_checks`)
 - `kite agent diff <status|file_diff> [--path <file>] [--workspace-id <id>] [--staged]` (`kite_diff`)
 - `kite browser <discover|tabs|open|close|snapshot|act|batch|replay|save_recipe|console|network|errors|screenshot|eval|takeover|resume|receipt> ...` (`kite_browser`; built-in `--role browser` subagent uses lightweight routing + Kite's embedded RightDock browser with 1-turn `open` snapshots, `kite-ctx` AX diffs, Set-of-Mark screenshots, and 0-token replay recipes)
 - `kite android <discover|emulator|open|launch|snapshot|act|batch|save_recipe|replay|screenshot|logs|errors|takeover|resume|receipt> ...` (`kite_android`; built-in `--role android` subagent reuses lightweight routing + Device Hub mirroring with 1-turn `open` layout compression, `@aN`/`#N` targets, logcat crushing, and replay recipes)
-- `kite show --payload '<json>'` (`kite_show`; proactively render KPIs/`stats`, `chart`s, large `table`s, `flow`/`sequence`/`mermaid` diagrams, living `blueprint` plans, `diff`s, `image`/`compare` media, live `prototype` UI previews, live `log`s, and interactive `choice`/`confirm` prompts in RightDock Show instead of raw Markdown tables or ad-hoc HTML; reuse the same `pane` slug to update in place)
+- `kite show --payload '<json>'` (`kite_show`; render interactive `stats`, `chart`, `table`, `flow`/`sequence`/`mermaid`, `blueprint`, `diff`, `image`/`compare`, `prototype`, `log`, or `choice`/`confirm` blocks in RightDock Show only when visual output is requested or clearly helpful; reuse the same `pane` slug to update in place; never claim to have opened Show unless the call succeeded)
 
 Envelope:
 [kite from=\"<alias-or-address>\"]
@@ -397,7 +397,7 @@ When `KITE_DISPATCH=1` (`KITE_ADDRESS=thread:<id>`), use Kite (`RightDock`):
   - `kite_subagent_read` (`target:\"thread:<id>\"`, `last:true`)
   - `kite_swarm` (`action: title|add|post|read|wait|status|model|kill|channel|view|merge|analytics`, `members`, `fork`, `wait_for`/`until`; extensible Pack roles)
   - Native `/swarm`: on Antigravity `/swarm`, use `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`.
-  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_bg_task`, `kite_browser`, `kite_android`, `kite_show` (RightDock Show)
+  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_bg_task`, `kite_web_fetch`, `kite_browser`, `kite_android`, `kite_show` (RightDock Show)
   - Handoffs: `kite_ctx` `share_put`/`share_get` + `<<ccr:HASH>>`.
 - CLI:
   - `kite dispatch run --via thread --role \"<Role>\" --workspace inherit --wait \"<task>\"` (`--task`/`--count`)

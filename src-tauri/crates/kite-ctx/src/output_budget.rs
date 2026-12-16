@@ -8,8 +8,17 @@ use serde_json::Value;
 use crate::lossless::{minify_blank_lines, strip_ansi};
 
 pub const DEFAULT_INLINE_MAX_BYTES: usize = 8_800;
+pub const DEFAULT_LARGE_WINDOW_INLINE_BYTES: usize = 16_384;
 pub const GENERAL_HEAD_RATIO: f64 = 0.38;
 pub const FAILURE_HEAD_RATIO: f64 = 0.28;
+
+/// Return the default inline byte MTU for a given MCP host client name.
+pub fn host_default_inline_mtu(client: &str) -> usize {
+    match client.trim().to_ascii_lowercase().as_str() {
+        "claude-code" | "claude-desktop" | "codex" | "cursor" => DEFAULT_LARGE_WINDOW_INLINE_BYTES,
+        _ => DEFAULT_INLINE_MAX_BYTES,
+    }
+}
 
 const DEFAULT_PROTECTED_TAIL_LINES: usize = 15;
 const GREEN_RUN_MIN_LINES: usize = 4;
@@ -86,6 +95,141 @@ pub fn slice_utf8_suffix(s: &str, max_bytes: usize) -> &str {
         start += 1;
     }
     &s[start..]
+}
+
+/// Detect a CommonMark fenced code block marker (`0..=3` leading spaces + `>= 3` `` ` `` or `~`)
+/// at the start of `line`. Returns `Some((fence_byte, count))` when valid.
+pub fn fence_marker(line: &str) -> Option<(u8, usize)> {
+    let trimmed_cr = line.trim_end_matches('\r');
+    let bytes = trimmed_cr.as_bytes();
+    let mut spaces = 0usize;
+    while spaces < bytes.len() && bytes[spaces] == b' ' {
+        spaces += 1;
+        if spaces > 3 {
+            return None;
+        }
+    }
+    if spaces >= bytes.len() {
+        return None;
+    }
+    let ch = bytes[spaces];
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let mut count = 0usize;
+    while spaces + count < bytes.len() && bytes[spaces + count] == ch {
+        count += 1;
+    }
+    if count < 3 {
+        return None;
+    }
+    // CommonMark: backtick fence info strings cannot contain backtick characters.
+    if ch == b'`' && bytes[spaces + count..].contains(&b'`') {
+        return None;
+    }
+    Some((ch, count))
+}
+
+fn is_closing_fence(line: &str, open_ch: u8, open_len: usize) -> bool {
+    let trimmed_cr = line.trim_end_matches('\r');
+    let bytes = trimmed_cr.as_bytes();
+    let mut spaces = 0usize;
+    while spaces < bytes.len() && bytes[spaces] == b' ' {
+        spaces += 1;
+        if spaces > 3 {
+            return false;
+        }
+    }
+    let mut count = 0usize;
+    while spaces + count < bytes.len() && bytes[spaces + count] == open_ch {
+        count += 1;
+    }
+    if count < open_len {
+        return false;
+    }
+    bytes[spaces + count..]
+        .iter()
+        .all(|&b| b == b' ' || b == b'\t')
+}
+
+/// Tracks open CommonMark fenced code blocks (`` ``` `` / `~~~`) across lines so truncated
+/// Markdown snippets can be cleanly closed before inserting truncation or CCR markers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FenceTracker {
+    open: Option<(u8, usize)>,
+}
+
+impl FenceTracker {
+    pub fn new() -> Self {
+        Self { open: None }
+    }
+
+    pub fn feed_line(&mut self, line: &str) {
+        match self.open {
+            None => {
+                if let Some((ch, count)) = fence_marker(line) {
+                    self.open = Some((ch, count));
+                }
+            }
+            Some((open_ch, open_len)) => {
+                if is_closing_fence(line, open_ch, open_len) {
+                    self.open = None;
+                }
+            }
+        }
+    }
+
+    pub fn feed_text(&mut self, text: &str) {
+        for line in text.split('\n') {
+            self.feed_line(line);
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn closing_fence(&self) -> Option<String> {
+        self.open
+            .map(|(ch, len)| std::iter::repeat(ch as char).take(len).collect())
+    }
+}
+
+/// Truncate `text` to at most `max_bytes` UTF-8 bytes while closing any open CommonMark
+/// fenced code block (` ``` ` or `~~~`) within `max_bytes`.
+pub fn truncate_utf8_fence_safe(text: &str, max_bytes: usize) -> String {
+    if max_bytes == 0 {
+        return String::new();
+    }
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+
+    let mut budget = max_bytes;
+    for _ in 0..3 {
+        let prefix = slice_utf8_prefix(text, budget);
+        let mut tracker = FenceTracker::new();
+        tracker.feed_text(prefix);
+        let Some(close) = tracker.closing_fence() else {
+            return prefix.to_string();
+        };
+        let sep = if prefix.is_empty() || prefix.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let close_cost = sep.len() + close.len();
+        if prefix.len() + close_cost <= max_bytes {
+            return format!("{prefix}{sep}{close}");
+        }
+        let next_budget = max_bytes.saturating_sub(close.len() + 1);
+        if next_budget == budget {
+            break;
+        }
+        budget = next_budget;
+    }
+
+    slice_utf8_prefix(text, max_bytes).to_string()
 }
 
 fn extract_trailing_ccr(text: &str) -> (&str, Option<String>) {
@@ -178,13 +322,13 @@ pub fn truncate_utf8_head_tail(
             if bare.len() <= max_bytes {
                 let prefix_space = max_bytes - bare.len();
                 if prefix_space > 1 {
-                    let head = slice_utf8_prefix(body, prefix_space - 1);
+                    let head = truncate_utf8_fence_safe(body, prefix_space - 1);
                     return format!("{head}\n{bare}");
                 }
                 return bare.to_string();
             }
         }
-        return slice_utf8_prefix(text, max_bytes).to_string();
+        return truncate_utf8_fence_safe(text, max_bytes);
     }
 
     let avail = max_bytes - trailing.len();
@@ -212,7 +356,7 @@ pub fn truncate_utf8_head_tail(
     } else if "\n...\n".len() + 2 <= avail {
         "\n...\n".to_string()
     } else {
-        let head = slice_utf8_prefix(body, avail);
+        let head = truncate_utf8_fence_safe(body, avail);
         return format!("{head}{trailing}");
     };
 
@@ -223,21 +367,92 @@ pub fn truncate_utf8_head_tail(
         GENERAL_HEAD_RATIO
     };
     let head_budget = ((content_budget as f64) * ratio).floor() as usize;
-    let tail_budget = content_budget.saturating_sub(head_budget);
 
     let raw_head = slice_utf8_prefix(body, head_budget);
-    let raw_tail = slice_utf8_suffix(body, tail_budget);
-    let head = snap_head_newline(body, raw_head);
-    let tail = snap_tail_newline(body, raw_tail);
-
-    let out = if head.is_empty() && !tail.is_empty() {
-        format!("{}{}{}", mid_sep.trim_start_matches('\n'), tail, trailing)
-    } else if tail.is_empty() && !head.is_empty() {
-        format!("{}{}{}", head, mid_sep.trim_end_matches('\n'), trailing)
+    let initial_head = snap_head_newline(body, raw_head);
+    let mut head_tracker = FenceTracker::new();
+    head_tracker.feed_text(initial_head);
+    let head_owned = if let Some(close) = head_tracker.closing_fence() {
+        let sep = if initial_head.is_empty() || initial_head.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let close_cost = sep.len() + close.len();
+        if initial_head.len() + close_cost <= head_budget {
+            format!("{initial_head}{sep}{close}")
+        } else if head_budget > close.len() + 1 {
+            let shrunk_raw = slice_utf8_prefix(body, head_budget - close.len() - 1);
+            let shrunk_head = snap_head_newline(body, shrunk_raw);
+            let mut recheck = FenceTracker::new();
+            recheck.feed_text(shrunk_head);
+            if let Some(close2) = recheck.closing_fence() {
+                let sep2 = if shrunk_head.is_empty() || shrunk_head.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                if shrunk_head.len() + sep2.len() + close2.len() <= head_budget {
+                    format!("{shrunk_head}{sep2}{close2}")
+                } else {
+                    truncate_utf8_fence_safe(shrunk_head, head_budget)
+                }
+            } else {
+                shrunk_head.to_string()
+            }
+        } else {
+            truncate_utf8_fence_safe(initial_head, head_budget)
+        }
     } else {
-        format!("{head}{mid_sep}{tail}{trailing}")
+        initial_head.to_string()
     };
 
+    let tail_budget = content_budget.saturating_sub(head_owned.len());
+    let raw_tail = slice_utf8_suffix(body, tail_budget);
+    let tail = snap_tail_newline(body, raw_tail);
+
+    let join_parts = |h: &str, t: &str| -> String {
+        if h.is_empty() && !t.is_empty() {
+            format!("{}{}", mid_sep.trim_start_matches('\n'), t)
+        } else if t.is_empty() && !h.is_empty() {
+            format!("{}{}", h, mid_sep.trim_end_matches('\n'))
+        } else {
+            format!("{h}{mid_sep}{t}")
+        }
+    };
+
+    let mut body_out = join_parts(&head_owned, tail);
+    let mut full_tracker = FenceTracker::new();
+    full_tracker.feed_text(&body_out);
+    if let Some(close_tail) = full_tracker.closing_fence() {
+        let sep = if body_out.ends_with('\n') { "" } else { "\n" };
+        let close_cost = sep.len() + close_tail.len();
+        if body_out.len() + close_cost <= avail {
+            body_out.push_str(sep);
+            body_out.push_str(&close_tail);
+        } else if tail.len() > close_tail.len() + 1 {
+            let trimmed_tail = slice_utf8_suffix(tail, tail.len() - close_tail.len() - 1);
+            let mut cand = join_parts(&head_owned, trimmed_tail);
+            let mut recheck = FenceTracker::new();
+            recheck.feed_text(&cand);
+            if let Some(close2) = recheck.closing_fence() {
+                let sep2 = if cand.ends_with('\n') { "" } else { "\n" };
+                if cand.len() + sep2.len() + close2.len() <= avail {
+                    cand.push_str(sep2);
+                    cand.push_str(&close2);
+                    body_out = cand;
+                } else {
+                    body_out = truncate_utf8_fence_safe(&body_out, avail);
+                }
+            } else {
+                body_out = cand;
+            }
+        } else {
+            body_out = truncate_utf8_fence_safe(&body_out, avail);
+        }
+    }
+
+    let out = format!("{body_out}{trailing}");
     if out.len() <= max_bytes {
         out
     } else {
@@ -298,6 +513,104 @@ pub fn compute_water_fill_budgets(
                 remaining = remaining.saturating_sub(give);
             }
             break;
+        }
+    }
+
+    alloc
+}
+
+/// Allocate `budget` bytes across sections while honoring explicit per-section
+/// `reserve_output_bytes` proportionally, filling smaller needs first and redistributing
+/// any unused surplus across remaining sections under `budget`.
+pub fn fit_sections_with_reservations(
+    needs: &[usize],
+    reservations: &[Option<usize>],
+    budget: usize,
+) -> Vec<usize> {
+    let n = needs.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if budget == 0 {
+        return vec![0; n];
+    }
+    let total_need: usize = needs.iter().sum();
+    if total_need <= budget {
+        return needs.to_vec();
+    }
+
+    let mut alloc = vec![0usize; n];
+    let target_res: Vec<Option<usize>> = (0..n)
+        .map(|i| {
+            reservations
+                .get(i)
+                .copied()
+                .flatten()
+                .map(|r| r.min(needs[i]))
+        })
+        .collect();
+
+    let res_total: usize = target_res.iter().flatten().sum();
+    if res_total > 0 {
+        if res_total <= budget {
+            for (i, res) in target_res.iter().enumerate() {
+                if let Some(r) = res {
+                    alloc[i] = *r;
+                }
+            }
+        } else {
+            for (i, res) in target_res.iter().enumerate() {
+                if let Some(r) = res {
+                    let share = ((u128::from(*r as u64) * u128::from(budget as u64))
+                        / u128::from(res_total as u64)) as usize;
+                    alloc[i] = share.min(*r);
+                }
+            }
+            let mut rem = budget.saturating_sub(alloc.iter().sum::<usize>());
+            if rem > 0 {
+                let mut res_indices: Vec<usize> = target_res
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| r.map(|_| i))
+                    .collect();
+                res_indices.sort_by_key(|&i| target_res[i].unwrap_or(0));
+                for idx in res_indices {
+                    if rem == 0 {
+                        break;
+                    }
+                    let cap = target_res[idx].unwrap_or(0);
+                    if alloc[idx] < cap {
+                        alloc[idx] += 1;
+                        rem -= 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let remaining_after_res = budget.saturating_sub(alloc.iter().sum::<usize>());
+    if remaining_after_res > 0 {
+        let unreserved: Vec<usize> = (0..n)
+            .filter(|&i| target_res[i].is_none() && alloc[i] < needs[i])
+            .collect();
+        if !unreserved.is_empty() {
+            let unres_needs: Vec<usize> = unreserved.iter().map(|&i| needs[i] - alloc[i]).collect();
+            let unres_alloc = compute_water_fill_budgets(&unres_needs, remaining_after_res, 0);
+            for (&idx, add) in unreserved.iter().zip(unres_alloc) {
+                alloc[idx] += add;
+            }
+        }
+    }
+
+    let surplus = budget.saturating_sub(alloc.iter().sum::<usize>());
+    if surplus > 0 {
+        let unmet: Vec<usize> = (0..n).filter(|&i| alloc[i] < needs[i]).collect();
+        if !unmet.is_empty() {
+            let unmet_needs: Vec<usize> = unmet.iter().map(|&i| needs[i] - alloc[i]).collect();
+            let unmet_alloc = compute_water_fill_budgets(&unmet_needs, surplus, 0);
+            for (&idx, add) in unmet.iter().zip(unmet_alloc) {
+                alloc[idx] += add;
+            }
         }
     }
 
@@ -801,5 +1114,85 @@ mod tests {
         assert!(!summary.contains("unit::case_0"));
         assert!(!summary.contains("starting runner"));
         assert!(summary.contains("test result: ok. 40 passed; 0 failed; 0 ignored"));
+    }
+
+    #[test]
+    fn fence_tracker_and_fence_safe_truncation_close_open_blocks() {
+        assert_eq!(fence_marker("```rust"), Some((b'`', 3)));
+        assert_eq!(fence_marker("   ~~~~python"), Some((b'~', 4)));
+        assert_eq!(fence_marker("    ```rust"), None);
+        assert_eq!(fence_marker("```foo`bar"), None);
+        assert_eq!(fence_marker("``rust"), None);
+
+        let mut tracker = FenceTracker::new();
+        tracker.feed_line("```rust");
+        assert!(tracker.is_open());
+        assert_eq!(tracker.closing_fence().as_deref(), Some("```"));
+        tracker.feed_line("```not-closing");
+        assert!(tracker.is_open());
+        tracker.feed_line("  ```   ");
+        assert!(!tracker.is_open());
+        assert_eq!(tracker.closing_fence(), None);
+
+        let md = "Intro line\n```rust\nfn alpha() {}\nfn beta() {}\nfn gamma() {}\n```\nOutro";
+        let truncated = truncate_utf8_fence_safe(md, 42);
+        assert!(truncated.len() <= 42);
+        let mut check = FenceTracker::new();
+        check.feed_text(&truncated);
+        assert!(!check.is_open(), "truncated markdown left open fence: {truncated:?}");
+        assert!(truncated.ends_with("```"));
+
+        let tilde_md = "~~~~bash\necho hello\necho world\necho more\n~~~~\n";
+        let tilde_trunc = truncate_utf8_fence_safe(tilde_md, 24);
+        assert!(tilde_trunc.len() <= 24);
+        let mut tcheck = FenceTracker::new();
+        tcheck.feed_text(&tilde_trunc);
+        assert!(!tcheck.is_open(), "truncated tilde fence left open: {tilde_trunc:?}");
+    }
+
+    #[test]
+    fn truncate_utf8_head_tail_closes_open_markdown_fences_before_markers() {
+        let mut md = String::from("# Report\n```typescript\n");
+        for i in 0..40 {
+            md.push_str(&format!("export const line_{i:02} = 'payload-{i:02}';\n"));
+        }
+        md.push_str("```\nDone!\n<<ccr:deadbeef>>");
+
+        let out = truncate_utf8_head_tail(&md, 360, GENERAL_HEAD_RATIO, None);
+        assert!(out.len() <= 360);
+        assert!(out.ends_with("<<ccr:deadbeef>>"));
+        let (head_part, _) = out.split_once("\n... [omitted").unwrap();
+        let mut head_check = FenceTracker::new();
+        head_check.feed_text(head_part);
+        assert!(
+            !head_check.is_open(),
+            "head left fence open before omission marker: {head_part:?}"
+        );
+        let mut full_check = FenceTracker::new();
+        full_check.feed_text(&out);
+        assert!(!full_check.is_open(), "full output left fence open: {out:?}");
+    }
+
+    #[test]
+    fn host_default_inline_mtu_and_reserved_budgets_behave_as_specified() {
+        assert_eq!(host_default_inline_mtu("claude-code"), 16_384);
+        assert_eq!(host_default_inline_mtu("Claude-Desktop"), 16_384);
+        assert_eq!(host_default_inline_mtu("codex"), 16_384);
+        assert_eq!(host_default_inline_mtu("cursor"), 16_384);
+        assert_eq!(host_default_inline_mtu("antigravity"), 8_800);
+        assert_eq!(host_default_inline_mtu("unknown-client"), 8_800);
+
+        // Reservation larger than need redistributes surplus to unreserved sections
+        let alloc1 = fit_sections_with_reservations(&[100, 1000, 1000], &[Some(600), None, None], 1100);
+        assert_eq!(alloc1, vec![100, 500, 500]);
+
+        // Oversubscribed reservations split proportionally within budget
+        let alloc2 = fit_sections_with_reservations(&[2000, 2000, 500], &[Some(400), Some(800), None], 600);
+        assert_eq!(alloc2.iter().sum::<usize>(), 600);
+        assert_eq!(alloc2, vec![200, 400, 0]);
+
+        // Unreserved surplus flows back to reserved section whose need exceeded its reservation
+        let alloc3 = fit_sections_with_reservations(&[1000, 100], &[Some(300), None], 800);
+        assert_eq!(alloc3, vec![700, 100]);
     }
 }

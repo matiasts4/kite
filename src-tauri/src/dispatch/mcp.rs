@@ -651,7 +651,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_memory",
-            "description": "Read, add, search, forget facts, or manage topic markdown notes in agent memory (MEMORY.md / memory/<topic>.md), shared user.txt, or shared SQLite/FTS5 project memory (target='project').",
+            "description": "Read, add, search, forget facts, or manage topic markdown notes in agent memory (MEMORY.md / memory/<topic>.md), shared user.txt, or shared SQLite/FTS5 unified project & personal memory (target='project').",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -666,14 +666,36 @@ pub fn tool_definitions() -> Vec<Value> {
                             "list_topics",
                             "list_learned",
                             "save_observation",
+                            "update_observation",
+                            "delete_observation",
                             "search_project",
                             "get_observation",
                             "project_context",
+                            "current_project",
+                            "timeline",
+                            "list_projects",
+                            "list_conflicts",
+                            "pending_judgments",
+                            "search_prompts",
+                            "suggest_topic_key",
+                            "doctor",
                             "relate",
+                            "judge",
+                            "judge_many",
+                            "compare",
                             "pin",
                             "review_queue",
                             "mark_reviewed",
-                            "session_summary"
+                            "consolidate",
+                            "merge_projects",
+                            "capture_passive",
+                            "save_prompt",
+                            "session_start",
+                            "session_summary",
+                            "session_end",
+                            "session_finalize",
+                            "git_sync_export",
+                            "git_sync_import"
                         ],
                         "description": "Memory operation."
                     },
@@ -681,7 +703,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "enum": ["agent", "user", "project"],
                         "default": "agent",
-                        "description": "Memory target: 'agent' (caller memory), 'user' (shared user.txt), or 'project' (shared project memory)."
+                        "description": "Memory target: 'agent' (caller memory), 'user' (shared user.txt), or 'project' (shared unified SQLite/FTS5 memory)."
                     },
                     "text": {
                         "type": "string",
@@ -689,7 +711,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "query": {
                         "type": "string",
-                        "description": "Search query (for action='search' or 'search_project') or fact query to forget (for action='forget_fact')."
+                        "description": "Search query (for action='search', 'search_project', or 'search_prompts') or fact query to forget (for action='forget_fact')."
                     },
                     "slug": {
                         "type": "string",
@@ -697,7 +719,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "content": {
                         "type": "string",
-                        "description": "Topic markdown content (for action='write_topic') or observation/session summary body."
+                        "description": "Topic markdown content, observation body, prompt content, passive capture source text, consolidation body, or session summary."
                     },
                     "agent_id": {
                         "type": "string",
@@ -707,19 +729,45 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 200,
-                        "description": "Maximum matching lines, observations, or learned entries to return."
+                        "description": "Maximum matching lines, observations, prompts, judgments, or learned entries to return."
                     },
                     "project_key": {
                         "type": "string",
                         "description": "Canonical project key (defaults to authorized workspace directory slug)."
                     },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Workspace directory path for canonical project resolution, auto-creation, or git chunk sync."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["project", "personal", "global"],
+                        "description": "Memory scope for saving, updating, consolidating, or filtering observations."
+                    },
+                    "all_projects": {
+                        "type": "boolean",
+                        "description": "Search or inspect across all projects (for search_project, list_conflicts, pending_judgments, search_prompts, doctor)."
+                    },
+                    "match_mode": {
+                        "type": "string",
+                        "enum": ["all", "any"],
+                        "description": "FTS5 token matching mode for action='search_project'."
+                    },
+                    "status": {
+                        "type": "string",
+                        "description": "Observation status filter or update value (active, needs_review, superseded, parked)."
+                    },
+                    "include_personal": {
+                        "type": "boolean",
+                        "description": "Merge personal scope preferences into action='project_context'."
+                    },
                     "title": {
                         "type": "string",
-                        "description": "Observation or session summary title."
+                        "description": "Observation, consolidation, or session title."
                     },
                     "obs_type": {
                         "type": "string",
-                        "description": "Observation type (e.g. architecture, decision, lesson, bugfix, odd_state, note)."
+                        "description": "Observation type (e.g. architecture, decision, lesson, bugfix, pattern, config, preference, odd_state, note)."
                     },
                     "topic_key": {
                         "type": "string",
@@ -729,6 +777,18 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional source file path or reference URI."
                     },
+                    "capture_prompt": {
+                        "type": "string",
+                        "description": "Optional triggering prompt text to archive alongside action='save_observation'."
+                    },
+                    "project_choice_reason": {
+                        "type": "string",
+                        "description": "Explicit disambiguation reason when saving with a recovery_token."
+                    },
+                    "recovery_token": {
+                        "type": "string",
+                        "description": "Short-lived disambiguation token returned by action='current_project' on multi-repo parent directories."
+                    },
                     "source_id": {
                         "type": "integer",
                         "description": "Source observation ID (for action='relate')."
@@ -737,22 +797,67 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "integer",
                         "description": "Target observation ID (for action='relate')."
                     },
+                    "id_a": {
+                        "type": "integer",
+                        "description": "First observation ID (for action='compare')."
+                    },
+                    "id_b": {
+                        "type": "integer",
+                        "description": "Second observation ID (for action='compare')."
+                    },
                     "relation": {
                         "type": "string",
-                        "enum": ["supersedes", "fixes", "conflicts_with", "compatible", "related"],
-                        "description": "Knowledge graph relation kind (for action='relate')."
+                        "enum": ["supersedes", "fixes", "conflicts_with", "compatible", "related", "scoped", "not_conflict"],
+                        "description": "Knowledge graph relation kind (for action='relate', 'judge', 'judge_many', or 'compare')."
                     },
                     "reason": {
                         "type": "string",
-                        "description": "Rationale for the relation (for action='relate')."
+                        "description": "Rationale for the relation or judgment."
+                    },
+                    "reasoning": {
+                        "type": "string",
+                        "description": "Detailed comparison rationale (for action='compare')."
                     },
                     "evidence": {
                         "type": "string",
-                        "description": "Supporting evidence for the relation (for action='relate')."
+                        "description": "Supporting evidence for the relation or judgment."
+                    },
+                    "confidence": {
+                        "type": "number",
+                        "description": "Confidence score in [0.0, 1.0] (for action='relate', 'judge', or 'compare')."
+                    },
+                    "judgment_id": {
+                        "type": "string",
+                        "description": "Pending relation numeric ID or sync_id ('rel-...') for action='judge'."
+                    },
+                    "judgments": {
+                        "type": "array",
+                        "items": { "type": "object" },
+                        "description": "Batch of pending judgment payloads for action='judge_many'."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model provenance identifier (for action='judge' or 'compare')."
+                    },
+                    "actor": {
+                        "type": "string",
+                        "description": "Optional actor label recording a relation judgment or comparison."
                     },
                     "id": {
                         "type": "integer",
-                        "description": "Observation ID (for action='get_observation', 'pin', or 'mark_reviewed')."
+                        "description": "Observation ID (for action='get_observation', 'update_observation', 'delete_observation', 'timeline', 'pin', or 'mark_reviewed')."
+                    },
+                    "before": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Number of preceding chronological observations for action='timeline'."
+                    },
+                    "after": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Number of following chronological observations for action='timeline'."
                     },
                     "pinned": {
                         "type": "boolean",
@@ -766,9 +871,43 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "integer",
                         "description": "Character budget for action='project_context'."
                     },
+                    "source_ids": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "description": "Observation IDs to merge into one survivor (for action='consolidate')."
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Execute consolidation when true with matching fingerprint; preview-only when false (for action='consolidate')."
+                    },
+                    "fingerprint": {
+                        "type": "string",
+                        "description": "SHA-256 preview fingerprint required when confirm=true (for action='consolidate')."
+                    },
+                    "from_keys": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Source project keys to merge into to_key (for action='merge_projects')."
+                    },
+                    "to_key": {
+                        "type": "string",
+                        "description": "Target project key (for action='merge_projects')."
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Source label for action='capture_passive'."
+                    },
+                    "role": {
+                        "type": "string",
+                        "description": "Prompt speaker role for action='save_prompt' (defaults to 'user')."
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Session summary text for action='session_summary', 'session_end', or 'session_finalize'."
+                    },
                     "session_id": {
                         "type": "string",
-                        "description": "Session identifier (for action='session_summary' or 'save_observation')."
+                        "description": "Session identifier for session lifecycle, prompt capture, consolidation, or observations."
                     }
                 },
                 "required": ["action"]
@@ -1445,7 +1584,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_run_checks",
-            "description": "Run up to 12 independent build, lint, test, or diagnostic commands concurrently with Windows native execution optimization, Head-Tail failure folding under 8.8 KB UTF-8, and automatic CCR FTS5 spill.",
+            "description": "Run up to 12 independent or DAG-ordered build, lint, test, or diagnostic commands concurrently with Windows native execution optimization, Head-Tail failure folding under 8.8 KB UTF-8 (or 16 KB on large-window hosts), and automatic CCR FTS5 spill.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1457,10 +1596,46 @@ pub fn tool_definitions() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
+                                "id": { "type": "string", "description": "Optional unique job ID ([A-Za-z0-9_]+) for DAG dependencies and $OUT_<id>/$FILE_<id> injection." },
                                 "name": { "type": "string" },
                                 "command": { "type": "string" },
                                 "cwd": { "type": "string" },
-                                "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 150 }
+                                "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 150 },
+                                "after": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "Job IDs that must succeed before this job starts."
+                                },
+                                "after_any": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "Job IDs that must settle (pass or fail) before this cleanup job starts."
+                                },
+                                "reserve_output_bytes": {
+                                    "type": "integer",
+                                    "minimum": 128,
+                                    "description": "Optional guaranteed output byte reservation inside the inline budget."
+                                }
+                            },
+                            "required": ["command"]
+                        }
+                    },
+                    "jobs": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 12,
+                        "description": "Alias for 'commands' supporting DAG job definitions.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "name": { "type": "string" },
+                                "command": { "type": "string" },
+                                "cwd": { "type": "string" },
+                                "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 150 },
+                                "after": { "type": "array", "items": { "type": "string" } },
+                                "after_any": { "type": "array", "items": { "type": "string" } },
+                                "reserve_output_bytes": { "type": "integer", "minimum": 128 }
                             },
                             "required": ["command"]
                         }
@@ -1468,21 +1643,45 @@ pub fn tool_definitions() -> Vec<Value> {
                     "concurrency": { "type": "integer", "minimum": 1, "maximum": 8 },
                     "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 150 },
                     "outputMode": { "type": "string", "enum": ["compact", "full"] },
-                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 8800 },
-                    "fresh": { "type": "boolean", "description": "Bypass shared workspace tool cache and re-run commands fresh." }
+                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 16384 },
+                    "fresh": { "type": "boolean", "description": "Bypass shared workspace tool cache and re-run commands fresh." },
+                    "fail_fast": { "type": "boolean", "description": "Cooperatively cancel unstarted/in-flight dependent jobs on first failure (after_any cleanup jobs still run)." }
                 },
                 "required": ["commands"]
             }
         }),
         json!({
+            "name": "kite_web_fetch",
+            "description": "Fetch and structurally distill HTTP(S) web docs into compact Markdown under 8.8 KB UTF-8 with SSRF guardrails, 1-hour RAM/disk ETag cache, and CCR FTS5 spillover.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Target HTTP or HTTPS URL to fetch." },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["map", "query", "section", "find", "lines", "raw"],
+                        "description": "Retrieval mode (default: 'map' structural outline, or inferred when query/section/find/lines is provided)."
+                    },
+                    "query": { "type": "string", "description": "BM25 keyword query across headings and chunks." },
+                    "section": { "type": "string", "description": "Heading substring or breadcrumb to extract." },
+                    "find": { "type": "string", "description": "Literal/substring match filter across distilled document lines." },
+                    "lines": { "type": "string", "description": "Line range specification such as '1-80'." },
+                    "fresh": { "type": "boolean", "description": "Bypass the 1-hour cache and fetch fresh." },
+                    "maxBytes": { "type": "integer", "minimum": 500, "maximum": 16384 },
+                    "allowCidrs": { "type": "string", "description": "Optional comma/semicolon-separated CIDR allowlist for non-IMDS private endpoints." }
+                },
+                "required": ["url"]
+            }
+        }),
+        json!({
             "name": "kite_bg_task",
-            "description": "Run a hidden background shell process or watch/list/read/stop background tasks (processes, terminals, threads, teammates). Watched tasks wake this thread reactively on completion, error, or approval block — end your turn rather than polling.",
+            "description": "Run a hidden background shell process, write stdin / probe readiness (wait_for), or watch/list/read/stop background tasks (processes, terminals, threads, teammates). Watched tasks wake this thread reactively on completion, error, or approval block — end your turn rather than polling.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["run", "list", "read", "stop", "watch", "unwatch"],
+                        "enum": ["run", "list", "read", "write", "stop", "watch", "unwatch"],
                         "description": "Background task operation."
                     },
                     "command": {
@@ -1499,7 +1698,27 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "task_id": {
                         "type": "string",
-                        "description": "Background task ID (required for action='read' or 'stop')."
+                        "description": "Background task ID (required for action='read', 'write', or 'stop')."
+                    },
+                    "input": {
+                        "type": "string",
+                        "description": "Stdin text to write to a running background process (required for action='write')."
+                    },
+                    "wait_for": {
+                        "type": "string",
+                        "description": "Optional readiness probe for action='run', 'read', or 'write': multiline regex over ANSI-stripped output or 'port:<N>' TCP loopback check."
+                    },
+                    "wait_ms": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10000,
+                        "description": "Optional fixed settle delay in milliseconds (1..=10000) for action='run', 'read', or 'write'."
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30000,
+                        "description": "Maximum milliseconds to wait for wait_for (default 10000, max 30000) on action='run', 'read', or 'write'."
                     },
                     "target": {
                         "type": "string",
@@ -1522,7 +1741,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "max_chars": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Maximum tail output characters to return for action='read'."
+                        "description": "Maximum tail output characters to return for action='run', 'read', or 'write'."
                     },
                     "force": {
                         "type": "boolean",
@@ -1561,6 +1780,7 @@ pub struct McpCallContext {
     pub tool_subset: Option<Vec<String>>,
     pub allow_learning_mutations: bool,
     pub role: Option<String>,
+    pub client_name: Option<String>,
 }
 
 impl McpCallContext {
@@ -1629,6 +1849,19 @@ impl McpCallContext {
                 .map(str::trim)
                 == Some("1");
         is_multiplexed && self.resolved_session_id().is_none()
+    }
+
+    pub fn default_inline_mtu(&self) -> usize {
+        let client = self
+            .client_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| env_opt_str("KITE_MCP_CLIENT"))
+            .or_else(|| env_opt_str("KITE_PROVIDER"))
+            .unwrap_or_default();
+        kite_ctx::output_budget::host_default_inline_mtu(&client)
     }
 
     fn resolved_thread_id(&self) -> Option<String> {
@@ -2166,7 +2399,8 @@ impl ToolPermissions {
             | "kite_batch_search"
             | "kite_outline"
             | "kite_read_slices"
-            | "kite_run_checks" => "ctx",
+            | "kite_run_checks"
+            | "kite_web_fetch" => "ctx",
             "kite_diff" => "diff",
             "kite_browser" => "browser",
             "kite_android" => "android",
@@ -2276,7 +2510,8 @@ impl ToolPermissions {
             | "kite_batch_search"
             | "kite_outline"
             | "kite_read_slices"
-            | "kite_run_checks" => {
+            | "kite_run_checks"
+            | "kite_web_fetch" => {
                 self.is_plugin_disabled("ctx") || self.is_plugin_disabled("kite-ctx")
             }
             "kite_diff" => self.is_plugin_disabled("diff") || self.is_plugin_disabled("kite-diff"),
@@ -2369,19 +2604,8 @@ impl ToolPermissions {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
-            let is_project_memory_op = target.eq_ignore_ascii_case("project")
-                || matches!(
-                    action,
-                    "save_observation"
-                        | "search_project"
-                        | "get_observation"
-                        | "project_context"
-                        | "relate"
-                        | "pin"
-                        | "review_queue"
-                        | "mark_reviewed"
-                        | "session_summary"
-                );
+            let is_project_memory_op =
+                target.eq_ignore_ascii_case("project") || is_project_memory_action(action);
             if is_project_memory_op {
                 if self.is_plugin_disabled("ctx") || self.is_plugin_disabled("kite-ctx") {
                     return Err(
@@ -2406,6 +2630,34 @@ impl ToolPermissions {
                 {
                     let norm_pk = kite_ctx::normalize_project_slug(pk);
                     validate_mcp_project_key_against_places(self, &norm_pk, cwd_opt)?;
+                }
+                if action == "merge_projects" {
+                    if let Some(to_key) = args
+                        .get("to_key")
+                        .or_else(|| args.get("toKey"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let norm_to = kite_ctx::normalize_project_slug(to_key);
+                        validate_mcp_project_key_against_places(self, &norm_to, cwd_opt)?;
+                    }
+                    if let Some(arr) = args
+                        .get("from_keys")
+                        .or_else(|| args.get("fromKeys"))
+                        .and_then(Value::as_array)
+                    {
+                        for item in arr {
+                            if let Some(raw_from) = item
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let norm_from = kite_ctx::normalize_project_slug(raw_from);
+                                validate_mcp_project_key_against_places(self, &norm_from, cwd_opt)?;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2453,7 +2705,11 @@ impl ToolPermissions {
                     }
                 }
             }
-            if let Some(commands) = args.get("commands").and_then(Value::as_array) {
+            if let Some(commands) = args
+                .get("commands")
+                .or_else(|| args.get("jobs"))
+                .and_then(Value::as_array)
+            {
                 for c in commands {
                     if let Some(p) = c.get("cwd").and_then(Value::as_str) {
                         self.validate_path_against_places(p)?;
@@ -2696,10 +2952,30 @@ fn tool_definitions_for_with_options_and_context(
                     strip_schema_compat_keywords(schema);
                 }
             }
+            if let Some(name) = tool.get("name").and_then(Value::as_str) {
+                if EAGER_LOAD_CORE_TOOLS.contains(&name) {
+                    if let Some(obj) = tool.as_object_mut() {
+                        obj.insert(
+                            "_meta".to_string(),
+                            json!({ "anthropic/alwaysLoad": true }),
+                        );
+                    }
+                }
+            }
             tool
         })
         .collect()
 }
+
+const EAGER_LOAD_CORE_TOOLS: &[&str] = &[
+    "kite_batch_search",
+    "kite_outline",
+    "kite_read_slices",
+    "kite_run_checks",
+    "kite_web_fetch",
+    "kite_bg_task",
+    "kite_ctx",
+];
 
 /// Focused read-only MCP tool subset for research, review, and verification workers.
 pub const READ_ONLY_ROLE_TOOLS: &[&str] = &[
@@ -2710,6 +2986,7 @@ pub const READ_ONLY_ROLE_TOOLS: &[&str] = &[
     "kite_outline",
     "kite_read_slices",
     "kite_run_checks",
+    "kite_web_fetch",
     "kite_skill",
 ];
 
@@ -2825,7 +3102,57 @@ pub(crate) fn is_readonly_memory_allowed_action(action: &str) -> bool {
             | "review_queue"
             | "list_topics"
             | "list_learned"
+            | "current_project"
+            | "timeline"
+            | "list_projects"
+            | "list_conflicts"
+            | "pending_judgments"
+            | "search_prompts"
+            | "suggest_topic_key"
+            | "doctor"
     )
+}
+
+pub(crate) fn is_project_memory_action(action: &str) -> bool {
+    matches!(
+        action,
+        "save_observation"
+            | "update_observation"
+            | "delete_observation"
+            | "search_project"
+            | "get_observation"
+            | "project_context"
+            | "current_project"
+            | "timeline"
+            | "list_projects"
+            | "list_conflicts"
+            | "pending_judgments"
+            | "search_prompts"
+            | "suggest_topic_key"
+            | "doctor"
+            | "relate"
+            | "judge"
+            | "judge_many"
+            | "compare"
+            | "pin"
+            | "review_queue"
+            | "mark_reviewed"
+            | "consolidate"
+            | "merge_projects"
+            | "capture_passive"
+            | "save_prompt"
+            | "session_start"
+            | "session_summary"
+            | "session_end"
+            | "session_finalize"
+            | "git_sync_export"
+            | "git_sync_import"
+    )
+}
+
+pub(crate) fn is_mutating_project_memory_action(action: &str, target: &str) -> bool {
+    !is_readonly_memory_allowed_action(action)
+        && (is_project_memory_action(action) || target.eq_ignore_ascii_case("project"))
 }
 
 pub(crate) fn is_readonly_skill_allowed_action(action: &str) -> bool {
@@ -4847,6 +5174,127 @@ fn resolve_mcp_project_key_checked(
     Ok(resolve_mcp_project_key(args, perms, ctx))
 }
 
+fn parse_mcp_judge_input(
+    item: &Value,
+    project_key: &str,
+    agent_id: Option<&str>,
+) -> Result<kite_ctx::JudgeRelationInput, String> {
+    let judgment_id = item
+        .get("judgment_id")
+        .or_else(|| item.get("judgmentId"))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| v.as_i64().filter(|&n| n > 0).map(|n| n.to_string()))
+        })
+        .ok_or_else(|| "kite_memory judge requires non-empty 'judgment_id'.".to_string())?;
+    let relation = item
+        .get("relation")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "kite_memory judge requires non-empty 'relation'.".to_string())?
+        .to_string();
+    let reason = item
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let evidence = item
+        .get("evidence")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let confidence = item.get("confidence").and_then(Value::as_f64);
+    let actor = item
+        .get("actor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| agent_id.map(str::to_string));
+    let model_provenance = item
+        .get("model_provenance")
+        .or_else(|| item.get("modelProvenance"))
+        .or_else(|| item.get("model"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok(kite_ctx::JudgeRelationInput {
+        judgment_id,
+        relation,
+        reason,
+        evidence,
+        confidence,
+        actor,
+        model_provenance,
+        expected_project_key: Some(project_key.to_string()),
+    })
+}
+
+fn authorized_mcp_project_keys(
+    perms: &ToolPermissions,
+    project_key: &str,
+    cwd: Option<&str>,
+) -> Result<Option<std::collections::HashSet<String>>, String> {
+    if perms.fail_closed_places {
+        return Err(
+            "Project rejected: unable to verify authorized agent Places for this session."
+                .to_string(),
+        );
+    }
+    if perms.authorized_roots.is_empty() {
+        return Ok(None);
+    }
+    let mut allowed: std::collections::HashSet<String> = perms
+        .authorized_roots
+        .iter()
+        .map(|root| kite_ctx::derive_project_key(root))
+        .collect();
+    let norm_pk = kite_ctx::normalize_project_slug(project_key);
+    if validate_mcp_project_key_against_places(perms, &norm_pk, cwd).is_ok() {
+        allowed.insert(norm_pk);
+    }
+    Ok(Some(allowed))
+}
+
+fn verify_mcp_session_project(
+    pm: &kite_ctx::ProjectMemoryStore,
+    session_id: &str,
+    expected_project_key: &str,
+) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Ok(());
+    }
+    let owner: Option<String> = pm
+        .store()
+        .with_conn(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT project_key FROM pm_sessions WHERE session_id = ?1",
+                    rusqlite::params![sid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(row)
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(owner_pk) = owner {
+        if owner_pk != expected_project_key {
+            return Err(format!(
+                "Permission denied: session '{sid}' belongs to project '{owner_pk}', not '{expected_project_key}'."
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn execute_kite_memory_project_action(
     pm: &kite_ctx::ProjectMemoryStore,
     action: &str,
@@ -4855,6 +5303,35 @@ fn execute_kite_memory_project_action(
     agent_id: Option<&str>,
     session_id: Option<&str>,
 ) -> Result<Value, String> {
+    execute_kite_memory_project_action_with_perms(
+        pm,
+        action,
+        args,
+        project_key,
+        agent_id,
+        session_id,
+        &ToolPermissions::default(),
+    )
+}
+
+fn execute_kite_memory_project_action_with_perms(
+    pm: &kite_ctx::ProjectMemoryStore,
+    action: &str,
+    args: &Value,
+    project_key: &str,
+    agent_id: Option<&str>,
+    session_id: Option<&str>,
+    perms: &ToolPermissions,
+) -> Result<Value, String> {
+    let cwd_opt = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let norm_pk = kite_ctx::normalize_project_slug(project_key);
+    validate_mcp_project_key_against_places(perms, &norm_pk, cwd_opt)?;
+    let allowed_project_keys = authorized_mcp_project_keys(perms, project_key, cwd_opt)?;
+
     match action {
         "project_context" | "read" => {
             let max_chars = args
@@ -4864,9 +5341,17 @@ fn execute_kite_memory_project_action(
                 .map(|n| n as usize)
                 .unwrap_or(4_000)
                 .min(32_000);
-            let digest = pm
-                .get_project_context(project_key, max_chars)
-                .map_err(|e| e.to_string())?;
+            let include_personal = args
+                .get("include_personal")
+                .or_else(|| args.get("includePersonal"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let digest = if include_personal {
+                pm.get_unified_context_digest(project_key, true, max_chars)
+            } else {
+                pm.get_project_context(project_key, max_chars)
+            }
+            .map_err(|e| e.to_string())?;
             serde_json::to_value(digest).map_err(|e| e.to_string())
         }
         "search_project" | "search" => {
@@ -4874,11 +5359,38 @@ fn execute_kite_memory_project_action(
             if action == "search" && query.is_none_or(str::is_empty) {
                 return Err("kite_memory action='search' requires non-empty 'query'.".to_string());
             }
+            let scope = args
+                .get("scope")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let all_projects = args
+                .get("all_projects")
+                .or_else(|| args.get("allProjects"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let match_mode = args
+                .get("match_mode")
+                .or_else(|| args.get("matchMode"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("all")
+                .to_string();
             let obs_type = args
                 .get("obs_type")
                 .or_else(|| args.get("obsType"))
-                .and_then(Value::as_str);
-            let status = args.get("status").and_then(Value::as_str);
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let status = args
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             let include_superseded = args
                 .get("include_superseded")
                 .or_else(|| args.get("includeSuperseded"))
@@ -4889,18 +5401,35 @@ fn execute_kite_memory_project_action(
                 .and_then(Value::as_u64)
                 .map(|n| n.clamp(1, 200) as usize)
                 .unwrap_or(20);
-            let rows = pm
-                .search_observations(
-                    project_key,
-                    query.filter(|s| !s.is_empty()),
+            let query_limit = if all_projects && allowed_project_keys.is_some() {
+                limit.saturating_mul(4).clamp(limit, 500)
+            } else {
+                limit
+            };
+            let mut rows = pm
+                .search_observations_filtered(kite_ctx::SearchObservationsFilter {
+                    project_key: if all_projects {
+                        None
+                    } else {
+                        Some(project_key.to_string())
+                    },
+                    all_projects,
+                    query: query.filter(|s| !s.is_empty()).map(str::to_string),
+                    scope,
                     obs_type,
                     status,
+                    match_mode,
                     include_superseded,
-                    limit,
-                )
+                    limit: query_limit,
+                })
                 .map_err(|e| e.to_string())?;
+            if let Some(ref allowed) = allowed_project_keys {
+                rows.retain(|obs| allowed.contains(&obs.project_key));
+                rows.truncate(limit);
+            }
             Ok(json!({
                 "projectKey": project_key,
+                "allProjects": all_projects,
                 "count": rows.len(),
                 "observations": rows,
             }))
@@ -4916,6 +5445,150 @@ fn execute_kite_memory_project_action(
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("Project memory observation {id} not found."))?;
             serde_json::to_value(detail).map_err(|e| e.to_string())
+        }
+        "current_project" => {
+            let cwd_path = args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default();
+            let resolved = pm.resolve_project(&cwd_path).map_err(|e| e.to_string())?;
+            serde_json::to_value(resolved).map_err(|e| e.to_string())
+        }
+        "timeline" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "kite_memory action='timeline' requires positive integer 'id'.".to_string())?;
+            let before = args
+                .get("before")
+                .and_then(Value::as_u64)
+                .map(|n| n.min(100) as usize)
+                .unwrap_or(5);
+            let after = args
+                .get("after")
+                .and_then(Value::as_u64)
+                .map(|n| n.min(100) as usize)
+                .unwrap_or(5);
+            let timeline = pm
+                .get_timeline(id, Some(project_key), before, after)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Project memory observation {id} not found."))?;
+            serde_json::to_value(timeline).map_err(|e| e.to_string())
+        }
+        "list_projects" => {
+            let mut projects = pm.list_projects().map_err(|e| e.to_string())?;
+            if let Some(ref allowed) = allowed_project_keys {
+                projects.retain(|proj| allowed.contains(&proj.project_key));
+            }
+            Ok(json!({
+                "count": projects.len(),
+                "projects": projects,
+            }))
+        }
+        "list_conflicts" | "pending_judgments" => {
+            let all_projects = args
+                .get("all_projects")
+                .or_else(|| args.get("allProjects"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n.clamp(1, 200) as usize)
+                .unwrap_or(50);
+            let scope_pk = if all_projects && allowed_project_keys.is_none() {
+                None
+            } else {
+                Some(project_key)
+            };
+            let rows = pm
+                .list_pending_judgments(scope_pk, limit)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "projectKey": scope_pk,
+                "count": rows.len(),
+                "judgments": rows,
+            }))
+        }
+        "search_prompts" => {
+            let all_projects = args
+                .get("all_projects")
+                .or_else(|| args.get("allProjects"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let sid = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n.clamp(1, 200) as usize)
+                .unwrap_or(20);
+            let scope_pk = if all_projects && allowed_project_keys.is_none() {
+                None
+            } else {
+                Some(project_key)
+            };
+            let rows = pm
+                .search_prompts(scope_pk, query, sid, limit)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "projectKey": scope_pk,
+                "count": rows.len(),
+                "prompts": rows,
+            }))
+        }
+        "suggest_topic_key" => {
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "kite_memory action='suggest_topic_key' requires non-empty 'title'."
+                        .to_string()
+                })?;
+            let obs_type = args
+                .get("obs_type")
+                .or_else(|| args.get("obsType"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("note");
+            let suggested = pm
+                .suggest_topic_key(project_key, obs_type, title)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "projectKey": project_key,
+                "topicKey": suggested,
+            }))
+        }
+        "doctor" => {
+            let all_projects = args
+                .get("all_projects")
+                .or_else(|| args.get("allProjects"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let scope_pk = if all_projects && allowed_project_keys.is_none() {
+                None
+            } else {
+                Some(project_key)
+            };
+            let report = pm.diagnose_memory(scope_pk).map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
         }
         "save_observation" | "add" => {
             let raw_content = args
@@ -4954,6 +5627,13 @@ fn execute_kite_memory_project_action(
             } else {
                 raw_content.to_string()
             };
+            let scope = args
+                .get("scope")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("project")
+                .to_string();
             let obs_type = args
                 .get("obs_type")
                 .or_else(|| args.get("obsType"))
@@ -4985,23 +5665,122 @@ fn execute_kite_memory_project_action(
                 .map(str::to_string)
                 .or_else(|| session_id.map(str::to_string));
             let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            let cwd_arg = args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let project_choice_reason = args
+                .get("project_choice_reason")
+                .or_else(|| args.get("projectChoiceReason"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let recovery_token = args
+                .get("recovery_token")
+                .or_else(|| args.get("recoveryToken"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let capture_prompt = args
+                .get("capture_prompt")
+                .or_else(|| args.get("capturePrompt"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let explicit_pk_in_args = args
+                .get("project_key")
+                .or_else(|| args.get("projectKey"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let effective_project_key =
+                if cwd_arg.is_some() && explicit_pk_in_args.is_none() && recovery_token.is_none() {
+                    String::new()
+                } else {
+                    explicit_pk_in_args.unwrap_or(project_key).to_string()
+                };
             let outcome = pm
-                .save_observation(kite_ctx::SaveObservationInput {
-                    project_key: project_key.to_string(),
-                    scope: "project".to_string(),
-                    obs_type,
-                    topic_key,
-                    title,
-                    content,
-                    source_kind: "manual".to_string(),
-                    source_ref,
-                    source_agent: agent_id.map(str::to_string),
-                    session_id: resolved_session,
-                    pinned,
-                    status: None,
+                .save_observation_ext(kite_ctx::SaveObservationExtInput {
+                    base: kite_ctx::SaveObservationInput {
+                        project_key: effective_project_key,
+                        scope,
+                        obs_type,
+                        topic_key,
+                        title,
+                        content,
+                        source_kind: "manual".to_string(),
+                        source_ref,
+                        source_agent: agent_id.map(str::to_string),
+                        session_id: resolved_session,
+                        pinned,
+                        status: None,
+                    },
+                    cwd: cwd_arg,
+                    project_choice_reason,
+                    recovery_token,
+                    capture_prompt,
                 })
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(outcome).map_err(|e| e.to_string())
+        }
+        "update_observation" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| {
+                    "kite_memory action='update_observation' requires positive integer 'id'."
+                        .to_string()
+                })?;
+            let updated = pm
+                .update_observation(kite_ctx::UpdateObservationInput {
+                    id,
+                    expected_project_key: Some(project_key.to_string()),
+                    title: args.get("title").and_then(Value::as_str).map(str::to_string),
+                    content: args
+                        .get("content")
+                        .or_else(|| args.get("text"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    obs_type: args
+                        .get("obs_type")
+                        .or_else(|| args.get("obsType"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    topic_key: args
+                        .get("topic_key")
+                        .or_else(|| args.get("topicKey"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    scope: args.get("scope").and_then(Value::as_str).map(str::to_string),
+                    status: args.get("status").and_then(Value::as_str).map(str::to_string),
+                    pinned: args.get("pinned").and_then(Value::as_bool),
+                })
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Project memory observation {id} not found."))?;
+            serde_json::to_value(updated).map_err(|e| e.to_string())
+        }
+        "delete_observation" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| {
+                    "kite_memory action='delete_observation' requires positive integer 'id'."
+                        .to_string()
+                })?;
+            let deleted = pm
+                .soft_delete_observation(id, Some(project_key))
+                .map_err(|e| e.to_string())?;
+            if !deleted {
+                return Err(format!("Project memory observation {id} not found."));
+            }
+            Ok(json!({ "ok": true, "id": id, "deleted": true }))
         }
         "relate" => {
             let source_id = args
@@ -5038,6 +5817,88 @@ fn execute_kite_memory_project_action(
                 )
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(rel).map_err(|e| e.to_string())
+        }
+        "judge" => {
+            let input = parse_mcp_judge_input(args, project_key, agent_id)?;
+            let res = pm
+                .judge_pending_relation(input)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "judge_many" => {
+            let arr = args
+                .get("judgments")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| {
+                    "kite_memory action='judge_many' requires non-empty 'judgments' array."
+                        .to_string()
+                })?;
+            let mut inputs = Vec::with_capacity(arr.len());
+            for item in arr {
+                inputs.push(parse_mcp_judge_input(item, project_key, agent_id)?);
+            }
+            let results = pm.judge_many(inputs).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "count": results.len(),
+                "results": results,
+            }))
+        }
+        "compare" => {
+            let id_a = args
+                .get("id_a")
+                .or_else(|| args.get("idA"))
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "kite_memory action='compare' requires positive 'id_a'.".to_string())?;
+            let id_b = args
+                .get("id_b")
+                .or_else(|| args.get("idB"))
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "kite_memory action='compare' requires positive 'id_b'.".to_string())?;
+            let relation = args
+                .get("relation")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "kite_memory action='compare' requires non-empty 'relation'.".to_string())?
+                .to_string();
+            let confidence = args.get("confidence").and_then(Value::as_f64).unwrap_or(0.8);
+            let reasoning = args
+                .get("reasoning")
+                .or_else(|| args.get("reason"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let model = args
+                .get("model")
+                .or_else(|| args.get("model_provenance"))
+                .or_else(|| args.get("modelProvenance"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let actor = args
+                .get("actor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| agent_id.map(str::to_string));
+            let res = pm
+                .compare_observations(kite_ctx::CompareObservationsInput {
+                    id_a,
+                    id_b,
+                    relation,
+                    confidence,
+                    reasoning,
+                    model,
+                    actor,
+                    expected_project_key: Some(project_key.to_string()),
+                })
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
         }
         "pin" => {
             let id = args
@@ -5083,6 +5944,217 @@ fn execute_kite_memory_project_action(
             }
             Ok(json!({ "ok": true, "id": id }))
         }
+        "consolidate" => {
+            let source_ids: Vec<i64> = args
+                .get("source_ids")
+                .or_else(|| args.get("sourceIds"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_i64)
+                        .filter(|&n| n > 0)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if source_ids.len() < 2 {
+                return Err(
+                    "kite_memory action='consolidate' requires at least 2 positive integers in 'source_ids'."
+                        .to_string(),
+                );
+            }
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "kite_memory action='consolidate' requires non-empty 'title'.".to_string())?
+                .to_string();
+            let content = args
+                .get("content")
+                .or_else(|| args.get("text"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "kite_memory action='consolidate' requires non-empty 'content'.".to_string())?
+                .to_string();
+            let obs_type = args
+                .get("obs_type")
+                .or_else(|| args.get("obsType"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let topic_key = args
+                .get("topic_key")
+                .or_else(|| args.get("topicKey"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let scope = args
+                .get("scope")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            let confirm = args.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+            let fingerprint = args
+                .get("fingerprint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let resolved_session = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| session_id.map(str::to_string));
+            let outcome = pm
+                .consolidate_observations(kite_ctx::ConsolidateObservationsInput {
+                    project_key: project_key.to_string(),
+                    source_ids,
+                    title,
+                    content,
+                    obs_type,
+                    topic_key,
+                    scope,
+                    pinned,
+                    confirm,
+                    fingerprint,
+                    source_agent: agent_id.map(str::to_string),
+                    session_id: resolved_session,
+                })
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(outcome).map_err(|e| e.to_string())
+        }
+        "merge_projects" => {
+            let from_keys: Vec<String> = args
+                .get("from_keys")
+                .or_else(|| args.get("fromKeys"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if from_keys.is_empty() {
+                return Err(
+                    "kite_memory action='merge_projects' requires non-empty 'from_keys' array."
+                        .to_string(),
+                );
+            }
+            let to_key = args
+                .get("to_key")
+                .or_else(|| args.get("toKey"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(project_key);
+            for raw_from in &from_keys {
+                let norm_from = kite_ctx::normalize_project_slug(raw_from);
+                validate_mcp_project_key_against_places(perms, &norm_from, cwd_opt)?;
+                if !perms.authorized_roots.is_empty() && raw_from != &norm_from {
+                    validate_mcp_project_key_against_places(perms, raw_from, cwd_opt)?;
+                }
+            }
+            let norm_to = kite_ctx::normalize_project_slug(to_key);
+            validate_mcp_project_key_against_places(perms, &norm_to, cwd_opt)?;
+            if !perms.authorized_roots.is_empty() && to_key != norm_to {
+                validate_mcp_project_key_against_places(perms, to_key, cwd_opt)?;
+            }
+            let report = pm
+                .merge_projects(&from_keys, to_key)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
+        "capture_passive" => {
+            let content = args
+                .get("content")
+                .or_else(|| args.get("text"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "kite_memory action='capture_passive' requires non-empty 'content' or 'text'."
+                        .to_string()
+                })?;
+            let source = args
+                .get("source")
+                .or_else(|| args.get("source_ref"))
+                .or_else(|| args.get("sourceRef"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("mcp_passive_capture");
+            let sid = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(session_id);
+            let report = pm
+                .capture_passive(project_key, content, source, sid)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
+        "save_prompt" => {
+            let content = args
+                .get("content")
+                .or_else(|| args.get("text"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "kite_memory action='save_prompt' requires non-empty 'content' or 'text'."
+                        .to_string()
+                })?;
+            let role = args
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("user");
+            let sid = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(session_id);
+            let saved = pm
+                .save_prompt(project_key, sid, role, content)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(saved).map_err(|e| e.to_string())
+        }
+        "session_start" => {
+            let sid = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| session_id.map(str::to_string))
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let started = pm
+                .session_start(&sid, project_key, agent_id, title)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(started).map_err(|e| e.to_string())
+        }
         "session_summary" => {
             let summary = args
                 .get("content")
@@ -5115,8 +6187,110 @@ fn execute_kite_memory_project_action(
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(saved).map_err(|e| e.to_string())
         }
+        "session_end" => {
+            let sid = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(session_id)
+                .ok_or_else(|| {
+                    "kite_memory action='session_end' requires non-empty 'session_id'.".to_string()
+                })?;
+            verify_mcp_session_project(pm, sid, project_key)?;
+            let summary = args
+                .get("summary")
+                .or_else(|| args.get("content"))
+                .or_else(|| args.get("text"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let ended = pm
+                .session_end(sid, summary)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Session '{sid}' not found."))?;
+            serde_json::to_value(ended).map_err(|e| e.to_string())
+        }
+        "session_finalize" => {
+            let sid = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(session_id)
+                .ok_or_else(|| {
+                    "kite_memory action='session_finalize' requires non-empty 'session_id'."
+                        .to_string()
+                })?;
+            verify_mcp_session_project(pm, sid, project_key)?;
+            let summary = args
+                .get("summary")
+                .or_else(|| args.get("content"))
+                .or_else(|| args.get("text"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "kite_memory action='session_finalize' requires non-empty 'summary' or 'content'."
+                        .to_string()
+                })?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let finalized = pm
+                .session_finalize(sid, title, summary)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Session '{sid}' not found."))?;
+            serde_json::to_value(finalized).map_err(|e| e.to_string())
+        }
+        "git_sync_export" => {
+            let cwd = args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "kite_memory action='git_sync_export' requires non-empty 'cwd' directory."
+                        .to_string()
+                })?;
+            let repo_dir = std::path::Path::new(cwd);
+            if !repo_dir.is_dir() {
+                return Err(format!(
+                    "kite_memory action='git_sync_export' directory '{cwd}' does not exist."
+                ));
+            }
+            let report = pm
+                .export_project_git_chunks(project_key, repo_dir)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
+        "git_sync_import" => {
+            let cwd = args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "kite_memory action='git_sync_import' requires non-empty 'cwd' directory."
+                        .to_string()
+                })?;
+            let repo_dir = std::path::Path::new(cwd);
+            if !repo_dir.is_dir() {
+                return Err(format!(
+                    "kite_memory action='git_sync_import' directory '{cwd}' does not exist."
+                ));
+            }
+            let report = pm
+                .import_project_git_chunks(project_key, repo_dir)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
         other => Err(format!(
-            "Action '{other}' is not supported for project memory (expected: read, add, search, save_observation, search_project, get_observation, project_context, relate, pin, review_queue, mark_reviewed, session_summary)."
+            "Action '{other}' is not supported for project memory."
         )),
     }
 }
@@ -6395,6 +7569,43 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                         argv.push("--batch-group".to_string());
                         argv.push(batch_group.to_string());
                     }
+                    if let Some(wait_for) = args
+                        .get("wait_for")
+                        .or_else(|| args.get("waitFor"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--wait-for".to_string());
+                        argv.push(wait_for.to_string());
+                    }
+                    if let Some(wait_ms) = args
+                        .get("wait_ms")
+                        .or_else(|| args.get("waitMs"))
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                    {
+                        argv.push("--wait-ms".to_string());
+                        argv.push(wait_ms.to_string());
+                    }
+                    if let Some(timeout_ms) = args
+                        .get("timeout_ms")
+                        .or_else(|| args.get("timeoutMs"))
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                    {
+                        argv.push("--timeout-ms".to_string());
+                        argv.push(timeout_ms.to_string());
+                    }
+                    if let Some(max_chars) = args
+                        .get("max_chars")
+                        .or_else(|| args.get("maxChars"))
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                    {
+                        argv.push("--max-chars".to_string());
+                        argv.push(max_chars.to_string());
+                    }
                 }
                 "list" => {
                     argv.push("list".to_string());
@@ -6426,6 +7637,92 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                         .get("max_chars")
                         .or_else(|| args.get("maxChars"))
                         .and_then(Value::as_u64)
+                    {
+                        argv.push("--max-chars".to_string());
+                        argv.push(max_chars.to_string());
+                    }
+                    if let Some(wait_for) = args
+                        .get("wait_for")
+                        .or_else(|| args.get("waitFor"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--wait-for".to_string());
+                        argv.push(wait_for.to_string());
+                    }
+                    if let Some(wait_ms) = args
+                        .get("wait_ms")
+                        .or_else(|| args.get("waitMs"))
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                    {
+                        argv.push("--wait-ms".to_string());
+                        argv.push(wait_ms.to_string());
+                    }
+                    if let Some(timeout_ms) = args
+                        .get("timeout_ms")
+                        .or_else(|| args.get("timeoutMs"))
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                    {
+                        argv.push("--timeout-ms".to_string());
+                        argv.push(timeout_ms.to_string());
+                    }
+                }
+                "write" => {
+                    let task_id = args
+                        .get("task_id")
+                        .or_else(|| args.get("taskId"))
+                        .or_else(|| args.get("target"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if task_id.is_empty() {
+                        return tool_result("kite_bg_task action='write' requires non-empty 'task_id'.", true);
+                    }
+                    let input = args.get("input").and_then(Value::as_str).unwrap_or("");
+                    if input.is_empty() {
+                        return tool_result("kite_bg_task action='write' requires non-empty 'input'.", true);
+                    }
+                    argv.push("write".to_string());
+                    argv.push("--task-id".to_string());
+                    argv.push(task_id.to_string());
+                    argv.push("--input".to_string());
+                    argv.push(input.to_string());
+                    if let Some(wait_for) = args
+                        .get("wait_for")
+                        .or_else(|| args.get("waitFor"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--wait-for".to_string());
+                        argv.push(wait_for.to_string());
+                    }
+                    if let Some(wait_ms) = args
+                        .get("wait_ms")
+                        .or_else(|| args.get("waitMs"))
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                    {
+                        argv.push("--wait-ms".to_string());
+                        argv.push(wait_ms.to_string());
+                    }
+                    if let Some(timeout_ms) = args
+                        .get("timeout_ms")
+                        .or_else(|| args.get("timeoutMs"))
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                    {
+                        argv.push("--timeout-ms".to_string());
+                        argv.push(timeout_ms.to_string());
+                    }
+                    if let Some(max_chars) = args
+                        .get("max_chars")
+                        .or_else(|| args.get("maxChars"))
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
                     {
                         argv.push("--max-chars".to_string());
                         argv.push(max_chars.to_string());
@@ -6510,7 +7807,7 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                 }
                 other => {
                     return tool_result(
-                        format!("Unknown kite_bg_task action '{other}'. Expected: run, list, read, stop, watch, unwatch."),
+                        format!("Unknown kite_bg_task action '{other}'. Expected: run, list, read, write, stop, watch, unwatch."),
                         true,
                     );
                 }
@@ -6554,23 +7851,10 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                 return tool_result(reason, true);
             }
 
-            let is_project_memory_op = matches!(
-                action,
-                "save_observation"
-                    | "search_project"
-                    | "get_observation"
-                    | "project_context"
-                    | "relate"
-                    | "pin"
-                    | "review_queue"
-                    | "mark_reviewed"
-                    | "session_summary"
-            ) || target.eq_ignore_ascii_case("project");
+            let is_project_memory_op =
+                is_project_memory_action(action) || target.eq_ignore_ascii_case("project");
             if is_project_memory_op {
-                let is_mutating_project_op = matches!(
-                    action,
-                    "save_observation" | "relate" | "pin" | "mark_reviewed" | "session_summary"
-                ) || (target.eq_ignore_ascii_case("project") && action == "add");
+                let is_mutating_project_op = is_mutating_project_memory_action(action, target);
                 if is_mutating_project_op {
                     if perms.policy_for_tool("kite_memory").eq_ignore_ascii_case("ask") {
                         let err = "Policy denied: tool family 'memory' is set to 'ask', and no interactive approval is available for mutating project memory actions.".to_string();
@@ -6605,15 +7889,53 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     return tool_result("Failed to open kite-ctx project memory store.", true);
                 };
                 let session_id = ctx.resolved_session_id();
-                return match execute_kite_memory_project_action(
+                let effective_args = if matches!(
+                    action,
+                    "current_project" | "git_sync_export" | "git_sync_import"
+                ) && args
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+                {
+                    let fallback_cwd = perms
+                        .authorized_roots
+                        .first()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .or_else(|| {
+                            ctx.workspace_path
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        });
+                    if let Some(cwd_val) = fallback_cwd {
+                        let mut cloned = args.clone();
+                        if let Some(obj) = cloned.as_object_mut() {
+                            obj.insert("cwd".to_string(), Value::String(cwd_val));
+                        }
+                        std::borrow::Cow::Owned(cloned)
+                    } else {
+                        std::borrow::Cow::Borrowed(args)
+                    }
+                } else {
+                    std::borrow::Cow::Borrowed(args)
+                };
+                return match execute_kite_memory_project_action_with_perms(
                     engine.project_memory(),
                     action,
-                    args,
+                    effective_args.as_ref(),
                     &pk,
                     agent_id,
                     session_id.as_deref(),
+                    perms,
                 ) {
-                    Ok(val) => tool_result(serde_json::to_string(&val).unwrap_or_default(), false),
+                    Ok(val) => {
+                        if is_mutating_project_op {
+                            crate::remote::schedule_context_mirror_sync_debounced();
+                        }
+                        tool_result(serde_json::to_string(&val).unwrap_or_default(), false)
+                    }
                     Err(err) => tool_result(err, true),
                 };
             }
@@ -7784,13 +9106,19 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                 .or_else(|| payload.get("threadId"))
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
                 .map(str::to_string);
-            let resolved_tid = explicit_tid
-                .or_else(|| ctx.resolved_thread_id())
-                .unwrap_or_else(|| "default".to_string());
-            payload.insert("threadId".to_string(), Value::String(resolved_tid));
-            let payload_val = Value::Object(payload);
+            let resolved_tid = explicit_tid.or_else(|| {
+                ctx.resolved_thread_id()
+                    .filter(|s| !s.eq_ignore_ascii_case("default"))
+            });
+            if let Some(tid) = resolved_tid.as_deref() {
+                payload.insert("threadId".to_string(), Value::String(tid.to_string()));
+            } else {
+                payload.remove("threadId");
+                payload.remove("thread_id");
+            }
+            let payload_val = Value::Object(payload.clone());
             if let Err(err) = crate::show_canvas::validation::validate_view_input(&payload_val) {
                 return tool_result(err, true);
             }
@@ -7812,9 +9140,25 @@ fn call_tool_with_permissions_and_context_impl<'a>(
             }
             let is_offline = extracted.contains("runtime_offline") || extracted.trim().is_empty();
             if is_offline {
-                return match crate::show_canvas::store::upsert_view(&payload_val) {
+                let mut offline_payload = payload;
+                offline_payload.insert(
+                    "threadId".to_string(),
+                    Value::String(resolved_tid.unwrap_or_else(|| "default".to_string())),
+                );
+                let offline_val = Value::Object(offline_payload);
+                return match crate::show_canvas::store::upsert_view(&offline_val) {
                     Ok(res) => {
-                        let text = serde_json::to_string_pretty(&res)
+                        let mut val = serde_json::to_value(&res).unwrap_or_else(|_| json!({}));
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("liveSync".to_string(), Value::Bool(false));
+                            obj.insert(
+                                "notice".to_string(),
+                                Value::String(
+                                    "Saved offline to Show store; live RightDock UI was not notified because the Kite desktop runtime is offline.".to_string(),
+                                ),
+                            );
+                        }
+                        let text = serde_json::to_string_pretty(&val)
                             .unwrap_or_else(|_| res.message.clone());
                         tool_result(text, false)
                     }
@@ -7843,6 +9187,7 @@ fn call_tool_with_permissions_and_context_impl<'a>(
         "kite_run_checks" => {
             call_kite_run_checks_in_process(args, perms, ctx, kite_db_path)
         }
+        "kite_web_fetch" => call_kite_web_fetch_in_process(args, ctx),
         other => tool_result(format!("Unknown tool '{other}'."), true),
     }
 }
@@ -9482,7 +10827,11 @@ fn call_kite_run_checks_in_process(
     ctx: &McpCallContext,
     kite_db_path: Option<&std::path::Path>,
 ) -> Value {
-    let cmds_val = match args.get("commands").and_then(Value::as_array) {
+    let cmds_val = match args
+        .get("commands")
+        .or_else(|| args.get("jobs"))
+        .and_then(Value::as_array)
+    {
         Some(arr) if !arr.is_empty() => arr,
         _ => return tool_result("kite_run_checks requires a non-empty 'commands' array.", true),
     };
@@ -9490,6 +10839,7 @@ fn call_kite_run_checks_in_process(
     for item in cmds_val {
         let command = item
             .get("command")
+            .or_else(|| item.get("cmd"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
@@ -9497,7 +10847,27 @@ fn call_kite_run_checks_in_process(
         if command.is_empty() {
             return tool_result("kite_run_checks command item requires non-empty 'command'.", true);
         }
+        let parse_dep_list = |key: &str, camel: &str| -> Vec<String> {
+            item.get(key)
+                .or_else(|| item.get(camel))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         commands.push(kite_ctx::CheckCommandItem {
+            id: item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             name: item.get("name").and_then(Value::as_str).map(str::to_string),
             command,
             cwd: item.get("cwd").and_then(Value::as_str).map(str::to_string),
@@ -9505,8 +10875,22 @@ fn call_kite_run_checks_in_process(
                 .get("timeoutSec")
                 .or_else(|| item.get("timeout_sec"))
                 .and_then(Value::as_u64),
+            after: parse_dep_list("after", "after"),
+            after_any: parse_dep_list("after_any", "afterAny"),
+            reserve_output_bytes: item
+                .get("reserve_output_bytes")
+                .or_else(|| item.get("reserveOutputBytes"))
+                .and_then(Value::as_u64)
+                .map(|v| v as usize),
         });
     }
+    let max_bytes = args
+        .get("maxBytes")
+        .or_else(|| args.get("max_bytes"))
+        .or_else(|| args.get("maxChars"))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .or_else(|| Some(ctx.default_inline_mtu()));
     let req = kite_ctx::RunChecksRequest {
         cwd: resolve_mcp_default_cwd_with_context(args, perms, ctx, kite_db_path),
         commands,
@@ -9523,13 +10907,12 @@ fn call_kite_run_checks_in_process(
             .or_else(|| args.get("output_mode"))
             .and_then(Value::as_str)
             .map(str::to_string),
-        max_bytes: args
-            .get("maxBytes")
-            .or_else(|| args.get("max_bytes"))
-            .or_else(|| args.get("maxChars"))
-            .and_then(Value::as_u64)
-            .map(|v| v as usize),
+        max_bytes,
         fresh: args.get("fresh").and_then(Value::as_bool),
+        fail_fast: args
+            .get("fail_fast")
+            .or_else(|| args.get("failFast"))
+            .and_then(Value::as_bool),
         session_id: ctx.resolved_session_id(),
         agent: resolve_mcp_telemetry_agent(perms),
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
@@ -9538,6 +10921,72 @@ fn call_kite_run_checks_in_process(
     let engine = open_mcp_ctx_engine();
     let res = kite_ctx::execute_run_checks(engine.as_ref(), &req);
     tool_result(res.text, res.failed > 0 && res.passed == 0)
+}
+
+fn call_kite_web_fetch_in_process(args: &Value, ctx: &McpCallContext) -> Value {
+    let url = args
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if url.is_empty() {
+        return tool_result("kite_web_fetch requires a non-empty 'url'.", true);
+    }
+    let max_bytes = args
+        .get("maxBytes")
+        .or_else(|| args.get("max_bytes"))
+        .or_else(|| args.get("maxChars"))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .or_else(|| Some(ctx.default_inline_mtu()));
+    let req = kite_ctx::web_fetch::WebFetchRequest {
+        url,
+        mode: args
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        query: args
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        section: args
+            .get("section")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        find: args
+            .get("find")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        lines: args
+            .get("lines")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        fresh: args.get("fresh").and_then(Value::as_bool).unwrap_or(false),
+        max_bytes,
+        allow_cidrs: args
+            .get("allowCidrs")
+            .or_else(|| args.get("allow_cidrs"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    };
+    let engine = open_mcp_ctx_engine();
+    match kite_ctx::web_fetch::execute_web_fetch(engine.as_ref(), &req) {
+        Ok(res) => tool_result(res.text, false),
+        Err(err) => tool_result(err, true),
+    }
 }
 
 /// Handle a single JSON-RPC 2.0 request or notification message using env permissions.
@@ -9665,20 +11114,28 @@ fn handle_jsonrpc_message_with_permissions_and_context_impl<'a>(
                 .get("protocolVersion")
                 .and_then(Value::as_str)
                 .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+            let exposes_show = tool_definitions_for_context(perms, ctx)
+                .iter()
+                .any(|t| t.get("name").and_then(Value::as_str) == Some("kite_show"));
+            let mut result = json!({
+                "protocolVersion": protocol_version,
+                "capabilities": {
+                    "tools": {}
+                },
+                "serverInfo": {
+                    "name": SERVER_NAME,
+                    "version": SERVER_VERSION
+                }
+            });
+            if exposes_show {
+                result["instructions"] = json!(
+                    "When the user requests a visual/interactive artifact or when rich visual output clearly helps, you may call `kite_show` to render `stats`, `chart`, `table`, `flow`/`sequence`/`mermaid`, `blueprint`, `diff`, `image`/`compare`, `prototype`, `log`, or `choice`/`confirm` blocks in RightDock Show (reuse the same `pane` slug to update in place). Do not call `kite_show` on unrelated tasks, and never claim to have rendered or opened Show unless a `kite_show` call actually succeeded in the current turn."
+                );
+            }
             Some(json!({
                 "jsonrpc": "2.0",
                 "id": id_val,
-                "result": {
-                    "protocolVersion": protocol_version,
-                    "capabilities": {
-                        "tools": {}
-                    },
-                    "serverInfo": {
-                        "name": SERVER_NAME,
-                        "version": SERVER_VERSION
-                    },
-                    "instructions": "Use `kite_show` proactively to render KPIs (`stats`), trends (`chart`), structured datasets (`table`), architecture/workflows (`flow`, `sequence`, `mermaid`), living plans (`blueprint`), code reviews (`diff`), media (`image`, `compare`), live UI previews (`prototype`), tail commands (`log`), and interactive decisions (`choice`, `confirm`) in RightDock Show instead of raw Markdown tables or ad-hoc HTML files. Reuse the same `pane` slug to update an existing view in place."
-                }
+                "result": result
             }))
         }
         "ping" => Some(json!({
@@ -9797,13 +11254,30 @@ pub fn write_jsonrpc_message<W: Write>(
     writer.flush()
 }
 
+fn extract_client_info_name(msg: &Value) -> Option<String> {
+    if msg.get("method").and_then(Value::as_str) != Some("initialize") {
+        return None;
+    }
+    msg.get("params")
+        .and_then(|p| p.get("clientInfo"))
+        .and_then(|c| c.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 pub fn serve_mcp_stdio<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     runner: &dyn Fn(&[String]) -> (i32, String),
 ) -> std::io::Result<()> {
+    let mut ctx = McpCallContext::default();
     while let Some((msg, framing)) = read_jsonrpc_message(reader)? {
-        if let Some(resp) = handle_jsonrpc_message(&msg, runner) {
+        if let Some(client_name) = extract_client_info_name(&msg) {
+            ctx.client_name = Some(client_name);
+        }
+        if let Some(resp) = handle_jsonrpc_message_with_context(&msg, &ctx, runner) {
             write_jsonrpc_message(writer, &resp, framing)?;
         }
     }
@@ -9815,8 +11289,11 @@ fn serve_mcp_stdio_sync<R: BufRead, W: Write>(
     writer: &mut W,
     runner: &(dyn Fn(&[String]) -> (i32, String) + Sync),
 ) -> std::io::Result<()> {
-    let ctx = McpCallContext::default();
+    let mut ctx = McpCallContext::default();
     while let Some((msg, framing)) = read_jsonrpc_message(reader)? {
+        if let Some(client_name) = extract_client_info_name(&msg) {
+            ctx.client_name = Some(client_name);
+        }
         if let Some(resp) = handle_jsonrpc_message_with_context_sync(&msg, &ctx, runner) {
             write_jsonrpc_message(writer, &resp, framing)?;
         }
@@ -9883,7 +11360,7 @@ mod tests {
         });
         let resp = handle_jsonrpc_message(&req, &|_| (0, String::new())).expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 25);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -9914,6 +11391,7 @@ mod tests {
                 "kite_outline",
                 "kite_read_slices",
                 "kite_run_checks",
+                "kite_web_fetch",
                 "kite_bg_task",
             ]
         );
@@ -9922,7 +11400,7 @@ mod tests {
             assert!(tool["inputSchema"]["properties"].is_object());
         }
 
-        // Verify --tools subset + --schema-compat=minimal stripping
+        // Verify --tools subset + --schema-compat=minimal stripping keeps _meta eager-load hints
         let subset = vec![
             "kite_batch_search".to_string(),
             "kite_outline".to_string(),
@@ -9933,6 +11411,8 @@ mod tests {
             true,
         );
         assert_eq!(minimal_tools.len(), 2);
+        assert_eq!(minimal_tools[0]["_meta"]["anthropic/alwaysLoad"], json!(true));
+        assert_eq!(minimal_tools[1]["_meta"]["anthropic/alwaysLoad"], json!(true));
         let serialized = serde_json::to_string(&minimal_tools).unwrap();
         assert!(!serialized.contains("\"minimum\""));
         assert!(!serialized.contains("\"maximum\""));
@@ -11890,6 +13370,52 @@ mod tests {
         assert_eq!(offline_res["isError"], json!(false));
         let txt = offline_res["content"][0]["text"].as_str().unwrap_or("");
         assert!(txt.contains("latency-kpis"), "got: {txt}");
+        assert!(txt.contains("\"liveSync\": false"), "expected liveSync=false offline hint, got: {txt}");
+
+        // 5. initialize omits kite_show instructions when show plugin is disabled or excluded from tool subset
+        let disabled_init = handle_jsonrpc_message_with_permissions_and_context(
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {} }),
+            &disabled_perms,
+            &McpCallContext::default(),
+            None,
+            None,
+            &|_| (0, String::new()),
+        )
+        .unwrap();
+        assert!(
+            disabled_init["result"].get("instructions").is_none(),
+            "disabled show plugin must not inject kite_show instructions: {disabled_init:?}"
+        );
+
+        // 6. Multiplexed kite_show without explicit/env thread_id does NOT hardcode threadId="default" into wire payload
+        let mux_argv: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let mux_runner = |argv: &[String]| -> (i32, String) {
+            *mux_argv.borrow_mut() = argv.to_vec();
+            (0, r#"{"ok":true,"pane":"mux-check"}"#.to_string())
+        };
+        let mux_res = call_tool_with_permissions_and_context_impl(
+            "kite_show",
+            &json!({
+                "pane": "mux-check",
+                "title": "Mux Check",
+                "blocks": [{ "type": "markdown", "text": "hello" }]
+            }),
+            &ToolPermissions::default(),
+            &McpCallContext {
+                multiplexed: true,
+                ..McpCallContext::default()
+            },
+            None,
+            None,
+            McpRunner::Sequential(&mux_runner),
+        );
+        assert_eq!(mux_res["isError"], json!(false));
+        let wire_payload_str = mux_argv.borrow().last().cloned().unwrap_or_default();
+        let wire_payload: Value = serde_json::from_str(&wire_payload_str).expect("json payload");
+        assert!(
+            wire_payload.get("threadId").is_none(),
+            "mcp must not pre-populate threadId=default before wire correlation: {wire_payload:?}"
+        );
     }
 
     #[test]
@@ -12418,6 +13944,7 @@ mod tests {
                     "kite_outline",
                     "kite_read_slices",
                     "kite_run_checks",
+                    "kite_web_fetch",
                 ],
                 "unexpected tools/list for role={scoped_role}"
             );
@@ -13426,12 +14953,12 @@ mod tests {
         let tm_def = defs.iter().find(|t| t["name"] == "kite_teammate").unwrap();
         assert!(tm_def["inputSchema"]["properties"].get("watch").is_some());
 
-        // 3. kite_bg_task schema exposes all 6 actions and expected properties.
+        // 3. kite_bg_task schema exposes all 7 actions and expected properties.
         let bg_def = defs.iter().find(|t| t["name"] == "kite_bg_task").unwrap();
         let bg_actions = bg_def["inputSchema"]["properties"]["action"]["enum"]
             .as_array()
             .unwrap();
-        for act in ["run", "list", "read", "stop", "watch", "unwatch"] {
+        for act in ["run", "list", "read", "write", "stop", "watch", "unwatch"] {
             assert!(
                 bg_actions.iter().any(|v| v == act),
                 "kite_bg_task missing action `{act}`"
@@ -13443,6 +14970,10 @@ mod tests {
             "cwd",
             "label",
             "task_id",
+            "input",
+            "wait_for",
+            "wait_ms",
+            "timeout_ms",
             "target",
             "wake_policy",
             "batch_group",
@@ -13608,9 +15139,54 @@ mod tests {
             )["isError"],
             false
         );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({
+                    "action": "write",
+                    "task_id": "bg-1",
+                    "input": "continue\n",
+                    "wait_for": "Ready",
+                    "wait_ms": 150,
+                    "timeout_ms": 5000,
+                    "max_chars": 4096
+                }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({
+                    "action": "run",
+                    "command": "npm run dev",
+                    "wait_for": "port:5173",
+                    "wait_ms": 200,
+                    "timeout_ms": 8000,
+                    "max_chars": 2048
+                }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({
+                    "action": "read",
+                    "task_id": "bg-1",
+                    "wait_for": "Done",
+                    "wait_ms": 100,
+                    "timeout_ms": 4000
+                }),
+                &runner
+            )["isError"],
+            false
+        );
 
         let calls = recorded.borrow();
-        assert_eq!(calls.len(), 10);
+        assert_eq!(calls.len(), 13);
         assert!(calls[0].contains(&"--no-watch".to_string()));
         assert!(calls[0].windows(2).any(|w| w == ["--wake-policy", "on_all"]));
         assert!(calls[0].windows(2).any(|w| w == ["--batch-group", "wave2"]));
@@ -13661,9 +15237,28 @@ mod tests {
             calls[9],
             vec!["kite", "dispatch", "agent", "bg-task", "unwatch", "--target", "bg-1"]
         );
+        assert_eq!(
+            calls[10],
+            vec![
+                "kite", "dispatch", "agent", "bg-task", "write", "--task-id", "bg-1",
+                "--input", "continue\n", "--wait-for", "Ready", "--wait-ms", "150",
+                "--timeout-ms", "5000", "--max-chars", "4096"
+            ]
+        );
+        assert!(calls[11].windows(2).any(|w| w == ["--wait-for", "port:5173"]));
+        assert!(calls[11].windows(2).any(|w| w == ["--wait-ms", "200"]));
+        assert!(calls[11].windows(2).any(|w| w == ["--timeout-ms", "8000"]));
+        assert!(calls[11].windows(2).any(|w| w == ["--max-chars", "2048"]));
+        assert!(calls[12].windows(2).any(|w| w == ["--wait-for", "Done"]));
+        assert!(calls[12].windows(2).any(|w| w == ["--wait-ms", "100"]));
+        assert!(calls[12].windows(2).any(|w| w == ["--timeout-ms", "4000"]));
 
         assert_eq!(
             call_tool_with("kite_bg_task", &json!({ "action": "run" }), &runner)["isError"],
+            true
+        );
+        assert_eq!(
+            call_tool_with("kite_bg_task", &json!({ "action": "write", "task_id": "bg-1" }), &runner)["isError"],
             true
         );
         assert_eq!(
@@ -14448,5 +16043,969 @@ mod tests {
             .contains("data:image/png;base64,iVBORw0KGgo="));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kite_memory_v2_full_parity_workflows_and_readonly_mutation_gates() {
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let pm = engine.project_memory();
+        let pk = "kite-v2-parity";
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "kite-mcp-mem-v2-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let repo_dir = tmp_dir.join("sample-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        // 1. current_project resolves directory cleanly
+        let resolved = execute_kite_memory_project_action(
+            pm,
+            "current_project",
+            &json!({ "cwd": repo_dir.to_string_lossy() }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolved["project"], "sample-repo");
+        assert_eq!(resolved["projectSource"], "dir_basename");
+
+        // 2. save_observation -> auto-detects pending judgments -> judge
+        let obs1 = execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "SQLite WAL concurrency baseline",
+                "content": "Enable WAL mode and busy_timeout for shared SQLite store concurrency.",
+                "obs_type": "architecture",
+                "topic_key": "storage/wal",
+                "capture_prompt": "How should we configure SQLite concurrency?"
+            }),
+            pk,
+            Some("architect"),
+            Some("sess-v2"),
+        )
+        .unwrap();
+        let id1 = obs1["observation"]["id"].as_i64().unwrap();
+
+        let obs2 = execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "SQLite WAL busy timeout tuning",
+                "content": "Set SQLite WAL busy_timeout to 5000ms for concurrent multi-host reads.",
+                "obs_type": "decision"
+            }),
+            pk,
+            Some("architect"),
+            Some("sess-v2"),
+        )
+        .unwrap();
+        let id2 = obs2["observation"]["id"].as_i64().unwrap();
+        assert_eq!(obs2["judgmentRequired"], true);
+        let pending = obs2["pendingJudgments"].as_array().unwrap();
+        assert!(!pending.is_empty());
+        let judgment_id = pending[0]["syncId"].as_str().unwrap().to_string();
+
+        let conflicts = execute_kite_memory_project_action(
+            pm,
+            "list_conflicts",
+            &json!({ "limit": 20 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(conflicts["count"].as_u64().unwrap(), 1);
+
+        let judged = execute_kite_memory_project_action(
+            pm,
+            "judge",
+            &json!({
+                "judgment_id": judgment_id,
+                "relation": "compatible",
+                "reason": "Complementary WAL timeout setting",
+                "confidence": 0.92,
+                "model": "test-model"
+            }),
+            pk,
+            Some("architect"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(judged["applied"], true);
+
+        // 3. update_observation + compare
+        let updated = execute_kite_memory_project_action(
+            pm,
+            "update_observation",
+            &json!({
+                "id": id2,
+                "content": "Set SQLite WAL busy_timeout to 5000ms and synchronous=NORMAL."
+            }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(updated["revisionCount"], 2);
+
+        let compared = execute_kite_memory_project_action(
+            pm,
+            "compare",
+            &json!({
+                "id_a": id2,
+                "id_b": id1,
+                "relation": "not_conflict",
+                "confidence": 0.95,
+                "reasoning": "Both WAL rules coexist cleanly",
+                "model": "test-model"
+            }),
+            pk,
+            Some("sentinel"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(compared["cachedNotConflict"], true);
+
+        // 4. timeline around id2
+        let obs3 = execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "Post-WAL benchmark note",
+                "content": "Verified zero SQLITE_BUSY errors under 8 parallel workers.",
+                "obs_type": "lesson"
+            }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        let id3 = obs3["observation"]["id"].as_i64().unwrap();
+
+        let tl = execute_kite_memory_project_action(
+            pm,
+            "timeline",
+            &json!({ "id": id2, "before": 5, "after": 5 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(tl["focus"]["id"], id2);
+        assert!(!tl["before"].as_array().unwrap().is_empty());
+        assert!(!tl["after"].as_array().unwrap().is_empty());
+
+        // 5. consolidate preview + confirm
+        let preview = execute_kite_memory_project_action(
+            pm,
+            "consolidate",
+            &json!({
+                "source_ids": [id1, id2],
+                "title": "Unified SQLite WAL Contract",
+                "content": "Enable WAL mode, synchronous=NORMAL, and 5000ms busy_timeout.",
+                "obs_type": "architecture",
+                "confirm": false
+            }),
+            pk,
+            Some("architect"),
+            Some("sess-v2"),
+        )
+        .unwrap();
+        assert_eq!(preview["applied"], false);
+        assert_eq!(preview["driftDetected"], false);
+        let fp = preview["fingerprint"].as_str().unwrap().to_string();
+
+        let confirmed = execute_kite_memory_project_action(
+            pm,
+            "consolidate",
+            &json!({
+                "source_ids": [id1, id2],
+                "title": "Unified SQLite WAL Contract",
+                "content": "Enable WAL mode, synchronous=NORMAL, and 5000ms busy_timeout.",
+                "obs_type": "architecture",
+                "confirm": true,
+                "fingerprint": fp
+            }),
+            pk,
+            Some("architect"),
+            Some("sess-v2"),
+        )
+        .unwrap();
+        assert_eq!(confirmed["applied"], true);
+        assert!(confirmed["survivorId"].as_i64().unwrap() > 0);
+
+        // 6. capture_passive + save_prompt / search_prompts + suggest_topic_key
+        let passive = execute_kite_memory_project_action(
+            pm,
+            "capture_passive",
+            &json!({
+                "content": "Summary\n\n## Key Learnings:\n- Always keep hidden_command for Windows subprocesses.\n- Never export personal scope to git sync.",
+                "source": "session-close"
+            }),
+            pk,
+            None,
+            Some("sess-v2"),
+        )
+        .unwrap();
+        assert_eq!(passive["saved"], 2);
+
+        let prompt_saved = execute_kite_memory_project_action(
+            pm,
+            "save_prompt",
+            &json!({
+                "content": "Please keep Windows subprocess creation hidden.",
+                "role": "user"
+            }),
+            pk,
+            None,
+            Some("sess-v2"),
+        )
+        .unwrap();
+        assert!(prompt_saved["id"].as_i64().unwrap() > 0);
+
+        let prompts_found = execute_kite_memory_project_action(
+            pm,
+            "search_prompts",
+            &json!({ "query": "Windows subprocess", "limit": 10 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(prompts_found["count"].as_u64().unwrap() >= 1);
+
+        let suggested = execute_kite_memory_project_action(
+            pm,
+            "suggest_topic_key",
+            &json!({ "title": "Windows Subprocess Hygiene", "obs_type": "pattern" }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(suggested["topicKey"].as_str().unwrap().contains('/'));
+
+        // 7. scope="personal" isolation & unified context + git_sync never leaks personal
+        let personal_obs = execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "Personal Editor Preference",
+                "content": "Prefer concise diffs and conventional commits.",
+                "obs_type": "preference",
+                "scope": "personal"
+            }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(personal_obs["observation"]["scope"], "personal");
+
+        let personal_search = execute_kite_memory_project_action(
+            pm,
+            "search_project",
+            &json!({ "scope": "personal", "query": "concise" }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(personal_search["count"], 1);
+
+        let unified_ctx = execute_kite_memory_project_action(
+            pm,
+            "project_context",
+            &json!({ "include_personal": true, "max_chars": 4000 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(unified_ctx["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Personal Editor Preference"));
+
+        let exported = execute_kite_memory_project_action(
+            pm,
+            "git_sync_export",
+            &json!({ "cwd": repo_dir.to_string_lossy() }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(exported["skippedNonProjectScope"], 1);
+
+        let imported = execute_kite_memory_project_action(
+            pm,
+            "git_sync_import",
+            &json!({ "cwd": repo_dir.to_string_lossy() }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(imported["projectKey"], pk);
+
+        // 8. session lifecycle + doctor + list_projects + delete_observation
+        let s_start = execute_kite_memory_project_action(
+            pm,
+            "session_start",
+            &json!({ "session_id": "sess-life", "title": "Wave 2C" }),
+            pk,
+            Some("backend"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(s_start["status"], "active");
+        let s_end = execute_kite_memory_project_action(
+            pm,
+            "session_end",
+            &json!({ "session_id": "sess-life", "summary": "Completed bridge" }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(s_end["status"], "ended");
+        let s_fin = execute_kite_memory_project_action(
+            pm,
+            "session_finalize",
+            &json!({ "session_id": "sess-life", "summary": "Finalized bridge" }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(s_fin["status"], "finalized");
+
+        let projects = execute_kite_memory_project_action(
+            pm,
+            "list_projects",
+            &json!({}),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(projects["count"].as_u64().unwrap() >= 1);
+
+        let doc = execute_kite_memory_project_action(
+            pm,
+            "doctor",
+            &json!({}),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(doc["healthy"], true);
+
+        let del = execute_kite_memory_project_action(
+            pm,
+            "delete_observation",
+            &json!({ "id": id3 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(del["deleted"], true);
+
+        // 9. Read-only role blocks ALL new mutating actions fail-closed
+        let ro_ctx = McpCallContext::for_role("reviewer");
+        let noop_runner = |_: &[String]| (0, "{}".to_string());
+        for ro_act in [
+            "current_project",
+            "timeline",
+            "list_projects",
+            "list_conflicts",
+            "pending_judgments",
+            "search_prompts",
+            "suggest_topic_key",
+            "doctor",
+        ] {
+            assert!(
+                is_readonly_memory_allowed_action(ro_act),
+                "expected {ro_act} to be allowed for read-only roles"
+            );
+            assert!(
+                !is_mutating_project_memory_action(ro_act, "project"),
+                "expected {ro_act} to be classified as non-mutating"
+            );
+        }
+        for mut_act in [
+            "update_observation",
+            "delete_observation",
+            "judge",
+            "judge_many",
+            "compare",
+            "consolidate",
+            "merge_projects",
+            "capture_passive",
+            "save_prompt",
+            "session_start",
+            "session_end",
+            "session_finalize",
+            "git_sync_export",
+            "git_sync_import",
+        ] {
+            assert!(
+                !is_readonly_memory_allowed_action(mut_act),
+                "expected {mut_act} to be denied for read-only roles"
+            );
+            assert!(
+                is_mutating_project_memory_action(mut_act, "project"),
+                "expected {mut_act} to be classified as mutating"
+            );
+            let resp = handle_jsonrpc_message_with_permissions_and_context(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 101,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "kite_memory",
+                        "arguments": { "action": mut_act }
+                    }
+                }),
+                &ToolPermissions::default(),
+                &ro_ctx,
+                None,
+                None,
+                &noop_runner,
+            )
+            .unwrap();
+            assert_eq!(
+                resp["result"]["isError"], true,
+                "expected read-only role to block kite_memory action='{mut_act}'"
+            );
+            assert!(resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Permission denied"));
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn places_restricted_agent_cannot_bypass_project_memory_isolation() {
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let pm = engine.project_memory();
+
+        let base = std::env::temp_dir().join(format!(
+            "kite-mcp-places-mem-iso-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root_alpha = base.join("Alpha Repo");
+        let root_beta = base.join("Beta Repo");
+        let root_outside = base.join("Outside Repo");
+        std::fs::create_dir_all(&root_alpha).unwrap();
+        std::fs::create_dir_all(&root_beta).unwrap();
+        std::fs::create_dir_all(&root_outside).unwrap();
+
+        let pk_alpha = kite_ctx::derive_project_key(&root_alpha);
+        let pk_beta = kite_ctx::derive_project_key(&root_beta);
+        let pk_outside = kite_ctx::derive_project_key(&root_outside);
+
+        // Seed authorized alpha + unauthorized outside data (observations, conflicts, prompts, sessions)
+        execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "Alpha SQLite concurrency rule",
+                "content": "Enable WAL mode and busy_timeout for Alpha SQLite concurrency.",
+                "obs_type": "architecture"
+            }),
+            &pk_alpha,
+            None,
+            Some("sess-alpha"),
+        )
+        .unwrap();
+        execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "Alpha SQLite concurrency timeout",
+                "content": "Configure Alpha SQLite concurrency busy_timeout to 5000ms.",
+                "obs_type": "decision"
+            }),
+            &pk_alpha,
+            None,
+            Some("sess-alpha"),
+        )
+        .unwrap();
+        execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "Outside secret credential policy",
+                "content": "Outside repo private secret policy with WAL mode concurrency.",
+                "obs_type": "architecture"
+            }),
+            &pk_outside,
+            None,
+            Some("sess-outside"),
+        )
+        .unwrap();
+        execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "Outside secret credential rotation",
+                "content": "Outside repo private secret policy rotation every 30 days.",
+                "obs_type": "decision"
+            }),
+            &pk_outside,
+            None,
+            Some("sess-outside"),
+        )
+        .unwrap();
+        execute_kite_memory_project_action(
+            pm,
+            "save_prompt",
+            &json!({ "content": "Shared keyword prompt for alpha workspace", "role": "user" }),
+            &pk_alpha,
+            None,
+            Some("sess-alpha"),
+        )
+        .unwrap();
+        execute_kite_memory_project_action(
+            pm,
+            "save_prompt",
+            &json!({ "content": "Shared keyword prompt for outside secret workspace", "role": "user" }),
+            &pk_outside,
+            None,
+            Some("sess-outside"),
+        )
+        .unwrap();
+        execute_kite_memory_project_action(
+            pm,
+            "session_start",
+            &json!({ "session_id": "sess-alpha", "title": "Alpha session" }),
+            &pk_alpha,
+            Some("backend"),
+            None,
+        )
+        .unwrap();
+        execute_kite_memory_project_action(
+            pm,
+            "session_start",
+            &json!({ "session_id": "sess-outside", "title": "Outside session" }),
+            &pk_outside,
+            Some("backend"),
+            None,
+        )
+        .unwrap();
+
+        let perms_alpha = ToolPermissions {
+            authorized_roots: vec![root_alpha.clone()],
+            ..ToolPermissions::default()
+        };
+
+        // 1. merge_projects blocks unauthorized from_keys AND unauthorized to_key
+        let err_merge_from = execute_kite_memory_project_action_with_perms(
+            pm,
+            "merge_projects",
+            &json!({ "from_keys": [pk_outside], "to_key": pk_alpha }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .expect_err("merge_projects with unauthorized from_keys must fail");
+        assert!(err_merge_from.contains("Permission denied"), "got: {err_merge_from}");
+
+        let err_merge_to = execute_kite_memory_project_action_with_perms(
+            pm,
+            "merge_projects",
+            &json!({ "from_keys": [pk_alpha], "to_key": pk_outside }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .expect_err("merge_projects with unauthorized to_key must fail");
+        assert!(err_merge_to.contains("Permission denied"), "got: {err_merge_to}");
+
+        // 2. search_project with all_projects: true filters strictly to authorized Places
+        let search_all = execute_kite_memory_project_action_with_perms(
+            pm,
+            "search_project",
+            &json!({ "all_projects": true, "query": "WAL", "limit": 20 }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .unwrap();
+        let search_rows = search_all["observations"].as_array().unwrap();
+        assert!(!search_rows.is_empty());
+        assert!(
+            search_rows
+                .iter()
+                .all(|obs| obs["projectKey"].as_str() == Some(pk_alpha.as_str())),
+            "all_projects search must not leak unauthorized projects: {search_rows:?}"
+        );
+
+        // 3. list_projects filters strictly to authorized Places
+        let listed = execute_kite_memory_project_action_with_perms(
+            pm,
+            "list_projects",
+            &json!({}),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .unwrap();
+        let project_keys: Vec<&str> = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["projectKey"].as_str())
+            .collect();
+        assert_eq!(project_keys, vec![pk_alpha.as_str()]);
+
+        // 4. list_conflicts / pending_judgments with all_projects: true stays scoped to authorized project_key
+        let conflicts = execute_kite_memory_project_action_with_perms(
+            pm,
+            "list_conflicts",
+            &json!({ "all_projects": true, "limit": 50 }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .unwrap();
+        assert_eq!(conflicts["projectKey"].as_str(), Some(pk_alpha.as_str()));
+        for j in conflicts["judgments"].as_array().unwrap() {
+            assert!(
+                !j["sourceTitle"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Outside"),
+                "list_conflicts must not leak outside judgments: {j:?}"
+            );
+        }
+
+        // 5. search_prompts with all_projects: true stays scoped to authorized project_key
+        let prompts = execute_kite_memory_project_action_with_perms(
+            pm,
+            "search_prompts",
+            &json!({ "all_projects": true, "query": "Shared keyword", "limit": 20 }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .unwrap();
+        assert_eq!(prompts["projectKey"].as_str(), Some(pk_alpha.as_str()));
+        let prompt_rows = prompts["prompts"].as_array().unwrap();
+        assert_eq!(prompt_rows.len(), 1);
+        assert_eq!(prompt_rows[0]["projectKey"].as_str(), Some(pk_alpha.as_str()));
+
+        // 6. doctor with all_projects: true stays scoped to authorized project_key
+        let doctor = execute_kite_memory_project_action_with_perms(
+            pm,
+            "doctor",
+            &json!({ "all_projects": true }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .unwrap();
+        assert_eq!(doctor["projectKey"].as_str(), Some(pk_alpha.as_str()));
+
+        // 7. session_end and session_finalize reject sessions belonging to unauthorized projects
+        let err_end = execute_kite_memory_project_action_with_perms(
+            pm,
+            "session_end",
+            &json!({ "session_id": "sess-outside", "summary": "Tampered end" }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .expect_err("session_end on foreign project session must fail");
+        assert!(err_end.contains("Permission denied"), "got: {err_end}");
+
+        let err_fin = execute_kite_memory_project_action_with_perms(
+            pm,
+            "session_finalize",
+            &json!({ "session_id": "sess-outside", "summary": "Tampered finalize" }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .expect_err("session_finalize on foreign project session must fail");
+        assert!(err_fin.contains("Permission denied"), "got: {err_fin}");
+
+        // Own project session_end and session_finalize still succeed
+        let ok_end = execute_kite_memory_project_action_with_perms(
+            pm,
+            "session_end",
+            &json!({ "session_id": "sess-alpha", "summary": "Authorized end" }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .unwrap();
+        assert_eq!(ok_end["status"], "ended");
+
+        let ok_fin = execute_kite_memory_project_action_with_perms(
+            pm,
+            "session_finalize",
+            &json!({ "session_id": "sess-alpha", "summary": "Authorized finalize" }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha,
+        )
+        .unwrap();
+        assert_eq!(ok_fin["status"], "finalized");
+
+        // 8. merge_projects succeeds when BOTH from_keys and to_key are in authorized_roots
+        execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({ "title": "Beta note", "content": "Note in authorized beta repo" }),
+            &pk_beta,
+            None,
+            None,
+        )
+        .unwrap();
+        let perms_alpha_beta = ToolPermissions {
+            authorized_roots: vec![root_alpha.clone(), root_beta.clone()],
+            ..ToolPermissions::default()
+        };
+        let ok_merge = execute_kite_memory_project_action_with_perms(
+            pm,
+            "merge_projects",
+            &json!({ "from_keys": [pk_beta], "to_key": pk_alpha }),
+            &pk_alpha,
+            None,
+            None,
+            &perms_alpha_beta,
+        )
+        .unwrap();
+        assert_eq!(ok_merge["targetProject"].as_str(), Some(pk_alpha.as_str()));
+        assert_eq!(ok_merge["movedObservations"], 1);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kite_web_fetch_schema_permissions_and_in_process_execution() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let defs = tool_definitions();
+        let fetch_def = defs
+            .iter()
+            .find(|t| t["name"] == "kite_web_fetch")
+            .expect("kite_web_fetch must be registered");
+        let serialized = serde_json::to_string(fetch_def).unwrap();
+        assert!(!serialized.contains("\"anyOf\""));
+        assert!(!serialized.contains("\"oneOf\""));
+        assert!(READ_ONLY_ROLE_TOOLS.contains(&"kite_web_fetch"));
+        assert_eq!(ToolPermissions::tool_family_for_name("kite_web_fetch"), "ctx");
+
+        for pack in ["ctx", "kite-ctx"] {
+            let perms = ToolPermissions {
+                disabled_plugins: vec![pack.to_string()],
+                ..ToolPermissions::default()
+            };
+            assert!(
+                perms.is_tool_allowed("kite_web_fetch").is_err(),
+                "kite_web_fetch must be blocked when {pack} is disabled"
+            );
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server_thread = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body = "<html><body><h1>Kite Docs</h1><p>Fast cached fetch.</p><pre><code>cargo test</code></pre></body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let res = call_tool_with_permissions_and_context_at(
+            "kite_web_fetch",
+            &json!({
+                "url": format!("http://127.0.0.1:{port}/docs"),
+                "mode": "map",
+                "fresh": true
+            }),
+            &ToolPermissions::default(),
+            &McpCallContext::default(),
+            None,
+            None,
+            &|_| (0, String::new()),
+        );
+        let _ = server_thread.join();
+        assert_eq!(res["isError"], json!(false), "res={res:?}");
+        let text = res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("Kite Docs"), "got: {text}");
+
+        let missing_url = call_tool_with_permissions_and_context_at(
+            "kite_web_fetch",
+            &json!({ "url": "   " }),
+            &ToolPermissions::default(),
+            &McpCallContext::default(),
+            None,
+            None,
+            &|_| (0, String::new()),
+        );
+        assert_eq!(missing_url["isError"], json!(true));
+
+        let ssrf_blocked = call_tool_with_permissions_and_context_at(
+            "kite_web_fetch",
+            &json!({ "url": "http://169.254.169.254/latest/meta-data/", "fresh": true }),
+            &ToolPermissions::default(),
+            &McpCallContext::default(),
+            None,
+            None,
+            &|_| (0, String::new()),
+        );
+        assert_eq!(ssrf_blocked["isError"], json!(true));
+    }
+
+    #[test]
+    fn kite_run_checks_dag_and_client_mtu_in_process() {
+        let defs = tool_definitions();
+        let rc_def = defs
+            .iter()
+            .find(|t| t["name"] == "kite_run_checks")
+            .expect("kite_run_checks schema");
+        let item_props = &rc_def["inputSchema"]["properties"]["commands"]["items"]["properties"];
+        for field in ["id", "after", "after_any", "reserve_output_bytes"] {
+            assert!(
+                item_props.get(field).is_some(),
+                "kite_run_checks item schema missing {field}"
+            );
+        }
+        assert!(rc_def["inputSchema"]["properties"].get("fail_fast").is_some());
+        assert!(rc_def["inputSchema"]["properties"].get("jobs").is_some());
+        assert_eq!(
+            rc_def["inputSchema"]["properties"]["maxBytes"]["maximum"],
+            json!(16384)
+        );
+
+        let dag_res = call_tool_with_permissions_and_context_at(
+            "kite_run_checks",
+            &json!({
+                "jobs": [
+                    {
+                        "id": "first",
+                        "cmd": "echo dag-first-ok",
+                        "reserve_output_bytes": 512
+                    },
+                    {
+                        "id": "second",
+                        "command": "echo dag-second-ok",
+                        "after": ["first"]
+                    }
+                ],
+                "fail_fast": true
+            }),
+            &ToolPermissions::default(),
+            &McpCallContext::default(),
+            None,
+            None,
+            &|_| (0, String::new()),
+        );
+        assert_eq!(dag_res["isError"], json!(false), "dag_res={dag_res:?}");
+        let text = dag_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("2 passed, 0 failed"), "got: {text}");
+
+        let cycle_res = call_tool_with_permissions_and_context_at(
+            "kite_run_checks",
+            &json!({
+                "commands": [
+                    { "id": "a", "command": "echo a", "after": ["b"] },
+                    { "id": "b", "command": "echo b", "after": ["a"] }
+                ]
+            }),
+            &ToolPermissions::default(),
+            &McpCallContext::default(),
+            None,
+            None,
+            &|_| (0, String::new()),
+        );
+        assert_eq!(cycle_res["isError"], json!(true));
+        let cycle_text = cycle_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(cycle_text.contains("cycle"), "got: {cycle_text}");
+    }
+
+    #[test]
+    fn mcp_client_aware_mtu_and_eager_load_metadata() {
+        let default_ctx = McpCallContext::default();
+        assert_eq!(
+            default_ctx.default_inline_mtu(),
+            kite_ctx::output_budget::DEFAULT_INLINE_MAX_BYTES
+        );
+
+        let large_ctx = McpCallContext {
+            client_name: Some("claude-code".to_string()),
+            ..McpCallContext::default()
+        };
+        assert_eq!(
+            large_ctx.default_inline_mtu(),
+            kite_ctx::output_budget::DEFAULT_LARGE_WINDOW_INLINE_BYTES
+        );
+
+        let init_msg = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "clientInfo": { "name": "cursor", "version": "1.0" }
+            }
+        });
+        assert_eq!(extract_client_info_name(&init_msg).as_deref(), Some("cursor"));
+
+        let defs = tool_definitions_for_with_options(&ToolPermissions::default(), None, true);
+        for core_tool in [
+            "kite_batch_search",
+            "kite_outline",
+            "kite_read_slices",
+            "kite_run_checks",
+            "kite_web_fetch",
+            "kite_bg_task",
+            "kite_ctx",
+        ] {
+            let def = defs
+                .iter()
+                .find(|t| t["name"] == core_tool)
+                .unwrap_or_else(|| panic!("missing core tool {core_tool}"));
+            assert_eq!(
+                def["_meta"]["anthropic/alwaysLoad"],
+                json!(true),
+                "{core_tool} must expose _meta.anthropic/alwaysLoad=true"
+            );
+        }
+        let non_core = defs
+            .iter()
+            .find(|t| t["name"] == "kite_diff")
+            .expect("kite_diff");
+        assert!(non_core.get("_meta").is_none());
     }
 }

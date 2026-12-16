@@ -1159,3 +1159,372 @@ fn subagent_child_threads_cannot_be_watched_as_background_tasks_and_legacy_rows_
             id != Some(sub_tid.as_str()) && id != Some(top_tid.as_str())
         });
 }
+
+#[test]
+fn interactive_write_task_stdin_matches_echo_and_excludes_pre_write_markers() {
+    let temp = TempDbGuard::new("interactive-stdin");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let _guard = TestWakeupGuard::for_owner(&owner);
+
+    #[cfg(windows)]
+    let cmd = "[Console]::Out.WriteLine('MARKER_DUP'); [Console]::Out.WriteLine('READY_FOR_INPUT'); [Console]::Out.Flush(); while ($null -ne ($line = [Console]::In.ReadLine())) { if ($line -eq 'EMIT_DUP') { Start-Sleep -Milliseconds 100; [Console]::Out.WriteLine('MARKER_DUP'); } else { [Console]::Out.WriteLine('ECHO:' + $line); } [Console]::Out.Flush(); if ($line -eq 'QUIT') { break } }";
+    #[cfg(not(windows))]
+    let cmd = "printf 'MARKER_DUP\\nREADY_FOR_INPUT\\n'; while IFS= read -r line; do if [ \"$line\" = 'EMIT_DUP' ]; then sleep 0.1; printf 'MARKER_DUP\\n'; else printf 'ECHO:%s\\n' \"$line\"; fi; [ \"$line\" = 'QUIT' ] && break; done";
+
+    let (rec, spawn_wait) = spawn_background_process_with_wait_at(
+        &temp.db_path,
+        &owner,
+        cmd,
+        "",
+        Some("Interactive REPL"),
+        Some("none"),
+        None,
+        Some("^READY_FOR_INPUT$"),
+        None,
+        Some(12_000),
+        4000,
+    )
+    .expect("spawn_background_process_with_wait_at");
+
+    let initial = spawn_wait.expect("initial WaitOutcome should be present");
+    assert!(initial.matched, "expected READY_FOR_INPUT match, got: {initial:?}");
+    assert!(!initial.timed_out);
+
+    // Earlier MARKER_DUP before write must NOT satisfy a post-write wait_for.
+    let pre_write_check = write_task_stdin_at(
+        &temp.db_path,
+        &rec.id,
+        Some(&owner),
+        "PING\n",
+        Some("^MARKER_DUP$"),
+        None,
+        Some(250),
+        4000,
+    )
+    .expect("write PING");
+    assert_eq!(pre_write_check["task_id"], rec.id);
+    assert_eq!(pre_write_check["written_bytes"], 5);
+    assert_eq!(pre_write_check["matched"], false);
+    assert_eq!(pre_write_check["timed_out"], true);
+    let ping_out = pre_write_check["output"].as_str().unwrap_or("");
+    assert!(
+        ping_out.contains("ECHO:PING"),
+        "expected ECHO:PING in post-write output, got: {ping_out:?}"
+    );
+    assert!(
+        !ping_out.contains("MARKER_DUP"),
+        "post-write output must exclude pre-write MARKER_DUP, got: {ping_out:?}"
+    );
+
+    // Post-write emission of MARKER_DUP DOES satisfy wait_for.
+    let dup_write = write_task_stdin_at(
+        &temp.db_path,
+        &rec.id,
+        Some(&owner),
+        "EMIT_DUP\n",
+        Some("^MARKER_DUP$"),
+        None,
+        Some(5_000),
+        4000,
+    )
+    .expect("write EMIT_DUP");
+    assert_eq!(dup_write["matched"], true);
+    assert_eq!(dup_write["timed_out"], false);
+    assert!(dup_write["output"]
+        .as_str()
+        .unwrap_or("")
+        .contains("MARKER_DUP"));
+
+    let quit_write = write_task_stdin_at(
+        &temp.db_path,
+        &rec.id,
+        Some(&owner),
+        "QUIT\n",
+        Some("^ECHO:QUIT$"),
+        None,
+        Some(5_000),
+        4000,
+    )
+    .expect("write QUIT");
+    assert_eq!(quit_write["matched"], true);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process::is_process_running(&rec.id) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    if process::is_process_running(&rec.id) {
+        let _ = stop_task_at(&temp.db_path, &rec.id, Some(&owner), true);
+    }
+}
+
+#[test]
+fn wait_for_port_detects_local_tcp_listener_and_times_out_when_closed() {
+    let temp = TempDbGuard::new("port-probe");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let _guard = TestWakeupGuard::for_owner(&owner);
+
+    #[cfg(windows)]
+    let cmd = "Start-Sleep -Seconds 20";
+    #[cfg(not(windows))]
+    let cmd = "sleep 20";
+
+    let rec = spawn_background_process_at(
+        &temp.db_path,
+        &owner,
+        cmd,
+        "",
+        Some("Port Probe Sleeper"),
+        Some("none"),
+        None,
+    )
+    .expect("spawn sleeper");
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind open listener");
+    let open_port = listener.local_addr().unwrap().port();
+
+    let open_detail = read_task_detail_with_wait_at(
+        &temp.db_path,
+        &rec.id,
+        Some(&owner),
+        2000,
+        Some(&format!("port:{open_port}")),
+        None,
+        Some(3_000),
+    )
+    .expect("read_task_detail_with_wait_at on open port");
+    assert_eq!(open_detail["wait"]["matched"], true);
+    assert_eq!(open_detail["wait"]["timed_out"], false);
+    assert_eq!(open_detail["wait"]["wait_for"], format!("port:{open_port}"));
+
+    drop(listener);
+
+    let closed_listener =
+        std::net::TcpListener::bind("127.0.0.1:0").expect("bind transient listener");
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+
+    let closed_outcome = process::wait_for_process_output(
+        &rec.id,
+        Some(&format!("port:{closed_port}")),
+        None,
+        Some(120),
+        None,
+        2000,
+    )
+    .expect("wait_for_process_output on closed port");
+    assert!(!closed_outcome.matched);
+    assert!(closed_outcome.timed_out);
+
+    let _ = stop_task_at(&temp.db_path, &rec.id, Some(&owner), true);
+}
+
+#[test]
+fn ring_buffer_1mib_trims_utf8_wrap_boundaries_cleanly() {
+    assert_eq!(process::TAIL_BUFFER_BYTES, 1024 * 1024);
+    let mut state = process::ProcessOutputState::new(false, false);
+
+    // Fill exactly 1 MiB with 4-byte UTF-8 emojis (262,144 * 4 = 1,048,576 bytes).
+    let emoji_block = "😀".repeat(1024); // 4096 bytes
+    for _ in 0..256 {
+        state.append_bytes(emoji_block.as_bytes(), process::TAIL_BUFFER_BYTES);
+    }
+    assert_eq!(state.buffer_len(), process::TAIL_BUFFER_BYTES);
+    assert_eq!(state.base_offset(), 0);
+
+    // Wrap across +1, +2, +3 byte offsets inside 4-byte codepoints and 3-byte CJK chars.
+    let mut total_written = process::TAIL_BUFFER_BYTES as u64;
+    for chunk in [b"a".as_slice(), b"bc".as_slice(), "中".as_bytes(), "😀".as_bytes()] {
+        state.append_bytes(chunk, process::TAIL_BUFFER_BYTES);
+        total_written += chunk.len() as u64;
+        let bytes = state.collect_all_bytes();
+        assert!(bytes.len() <= process::TAIL_BUFFER_BYTES);
+        let as_str = std::str::from_utf8(&bytes)
+            .expect("ring buffer front must align to valid UTF-8 boundary after trim");
+        let decoded = process::decode_bytes_slice(&bytes, usize::MAX);
+        assert!(!decoded.contains('\u{FFFD}'));
+        assert_eq!(decoded, as_str);
+        assert_eq!(state.end_offset(), total_written);
+    }
+
+    // Oversized single chunk > 1 MiB starting mid-codepoint must also trim cleanly.
+    let oversized = format!("{}Z", "😀".repeat(262_145)); // 1,048,581 bytes
+    state.append_bytes(oversized.as_bytes(), process::TAIL_BUFFER_BYTES);
+    let bytes = state.collect_all_bytes();
+    assert!(bytes.len() <= process::TAIL_BUFFER_BYTES);
+    let as_str = std::str::from_utf8(&bytes).expect("oversized wrap must stay valid UTF-8");
+    assert!(as_str.ends_with('Z'));
+}
+
+#[test]
+fn fifo_consumer_tickets_serialize_concurrent_waiters_without_deadlock() {
+    let temp = TempDbGuard::new("fifo-waiters");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let _guard = TestWakeupGuard::for_owner(&owner);
+
+    #[cfg(windows)]
+    let cmd = "Start-Sleep -Seconds 20";
+    #[cfg(not(windows))]
+    let cmd = "sleep 20";
+
+    let rec = spawn_background_process_at(
+        &temp.db_path,
+        &owner,
+        cmd,
+        "",
+        Some("FIFO Sleeper"),
+        Some("none"),
+        None,
+    )
+    .expect("spawn sleeper");
+
+    let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let id_1 = rec.id.clone();
+    let order_1 = Arc::clone(&order);
+    let t1 = std::thread::spawn(move || {
+        let res = process::wait_for_process_output(
+            &id_1,
+            Some("NEVER_MATCH_1"),
+            None,
+            Some(200),
+            None,
+            1000,
+        )
+        .expect("thread 1 wait");
+        assert!(!res.matched);
+        assert!(res.timed_out);
+        order_1.lock().unwrap().push("first");
+    });
+
+    std::thread::sleep(Duration::from_millis(40));
+
+    let id_2 = rec.id.clone();
+    let order_2 = Arc::clone(&order);
+    let t2 = std::thread::spawn(move || {
+        let res = process::wait_for_process_output(
+            &id_2,
+            Some("NEVER_MATCH_2"),
+            None,
+            Some(500),
+            None,
+            1000,
+        )
+        .expect("thread 2 wait");
+        assert!(!res.matched);
+        assert!(res.timed_out);
+        order_2.lock().unwrap().push("second");
+    });
+
+    t1.join().expect("join thread 1");
+    t2.join().expect("join thread 2");
+    assert_eq!(*order.lock().unwrap(), vec!["first", "second"]);
+
+    // Verify stop_task_at wakes an active waiter promptly rather than waiting for full timeout.
+    let id_3 = rec.id.clone();
+    let started = Instant::now();
+    let t3 = std::thread::spawn(move || {
+        process::wait_for_process_output(
+            &id_3,
+            Some("NEVER_MATCH_3"),
+            None,
+            Some(10_000),
+            None,
+            1000,
+        )
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let _ = stop_task_at(&temp.db_path, &rec.id, Some(&owner), true).expect("stop sleeper");
+    let res3 = t3.join().expect("join thread 3").expect("wait on stopped task");
+    assert!(!res3.matched);
+    assert!(!res3.timed_out);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "stop_task should wake active waiter immediately"
+    );
+}
+
+#[test]
+fn invalid_wait_for_specs_and_non_process_stdin_return_clean_errors() {
+    let temp = TempDbGuard::new("invalid-wait-for");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+
+    assert!(process::wait_for_process_output(
+        "nonexistent",
+        Some("[unclosed"),
+        None,
+        None,
+        None,
+        1000,
+    )
+    .is_err());
+    assert!(process::wait_for_process_output(
+        "nonexistent",
+        Some("port:0"),
+        None,
+        None,
+        None,
+        1000,
+    )
+    .is_err());
+    assert!(process::wait_for_process_output(
+        "nonexistent",
+        Some("port:70000"),
+        None,
+        None,
+        None,
+        1000,
+    )
+    .is_err());
+
+    assert!(spawn_background_process_with_wait_at(
+        &temp.db_path,
+        &owner,
+        "echo hi",
+        "",
+        None,
+        None,
+        None,
+        Some("port:0"),
+        None,
+        None,
+        1000,
+    )
+    .is_err());
+
+    let watched = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        "thread-xyz",
+        "Watched Thread",
+        true,
+        Some("none"),
+        None,
+    )
+    .expect("register thread watch");
+
+    let non_proc_err = write_task_stdin_at(
+        &temp.db_path,
+        &watched.id,
+        Some(&owner),
+        "hello\n",
+        None,
+        None,
+        None,
+        1000,
+    )
+    .expect_err("write_task_stdin on thread watch must fail");
+    assert!(non_proc_err.contains("only supported for process tasks"));
+
+    let bad_regex_err = write_task_stdin_at(
+        &temp.db_path,
+        &watched.id,
+        Some(&owner),
+        "hello\n",
+        Some("[invalid"),
+        None,
+        None,
+        1000,
+    )
+    .expect_err("invalid regex must fail");
+    assert!(bad_regex_err.contains("Invalid wait_for regex"));
+}

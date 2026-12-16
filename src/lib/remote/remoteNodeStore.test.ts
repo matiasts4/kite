@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type {
+  BidirectionalMemorySyncReportDto,
   ContextMirrorSyncStatus,
   RemoteBootstrapPayload,
+  RemoteMemorySyncStatusDto,
   RemoteNodeEventEnvelope,
   RemoteNodeInfo,
   RemoteRepoFreshness,
@@ -18,8 +20,11 @@ const {
   mockOnRemoteNodesChanged,
   mockOnRemoteNodeEvent,
   mockOnRemoteContextMirrorUpdated,
+  mockOnRemoteMemorySyncUpdated,
   mockRemoteNodeContextMirrorStatus,
   mockRemoteNodePushContextMirror,
+  mockGetRemoteNodeMemorySyncStatus,
+  mockSyncRemoteNodeMemory,
   mockRemoteNodeRepoFreshness,
   mockRemoteNodeFastForwardWorkspace,
 } = vi.hoisted(() => ({
@@ -31,8 +36,11 @@ const {
   mockOnRemoteNodesChanged: vi.fn(),
   mockOnRemoteNodeEvent: vi.fn(),
   mockOnRemoteContextMirrorUpdated: vi.fn(),
+  mockOnRemoteMemorySyncUpdated: vi.fn(),
   mockRemoteNodeContextMirrorStatus: vi.fn(),
   mockRemoteNodePushContextMirror: vi.fn(),
+  mockGetRemoteNodeMemorySyncStatus: vi.fn(),
+  mockSyncRemoteNodeMemory: vi.fn(),
   mockRemoteNodeRepoFreshness: vi.fn(),
   mockRemoteNodeFastForwardWorkspace: vi.fn(),
 }));
@@ -46,8 +54,11 @@ vi.mock('../ipc/remote', () => ({
   onRemoteNodesChanged: mockOnRemoteNodesChanged,
   onRemoteNodeEvent: mockOnRemoteNodeEvent,
   onRemoteContextMirrorUpdated: mockOnRemoteContextMirrorUpdated,
+  onRemoteMemorySyncUpdated: mockOnRemoteMemorySyncUpdated,
   remoteNodeContextMirrorStatus: mockRemoteNodeContextMirrorStatus,
   remoteNodePushContextMirror: mockRemoteNodePushContextMirror,
+  getRemoteNodeMemorySyncStatus: mockGetRemoteNodeMemorySyncStatus,
+  syncRemoteNodeMemory: mockSyncRemoteNodeMemory,
   remoteNodeRepoFreshness: mockRemoteNodeRepoFreshness,
   remoteNodeFastForwardWorkspace: mockRemoteNodeFastForwardWorkspace,
 }));
@@ -59,6 +70,7 @@ import {
   resetRemoteNodeStoreForTest,
   useAllRemoteThreads,
   useRemoteContextMirror,
+  useRemoteMemorySync,
   useRemoteNodeCache,
   useRemoteRepoFreshness,
 } from './remoteNodeStore';
@@ -115,6 +127,20 @@ describe('remoteNodeStore', () => {
       liveRuns: [],
     });
     mockOnRemoteContextMirrorUpdated.mockResolvedValue(vi.fn());
+    mockOnRemoteMemorySyncUpdated.mockResolvedValue(vi.fn());
+    mockGetRemoteNodeMemorySyncStatus.mockResolvedValue({
+      nodeId: 'local-desktop',
+      peerId: 'node-1',
+      currentSeq: 0,
+      cursors: [],
+      pendingOutboundDeltas: 0,
+      unresolvedConflicts: 0,
+      lastSyncAt: null,
+      lastStatus: 'idle',
+      lastError: null,
+      supportsMemorySync: true,
+      remoteEndpointSnippet: null,
+    });
     mockRemoteNodeLoadThread.mockImplementation(async (_nodeId: string, threadId: string) =>
       makeThreadDetail(threadId, `Title ${threadId}`)
     );
@@ -415,5 +441,125 @@ describe('remoteNodeStore', () => {
     expect(freshnessHook.current.freshness?.status).toBe('up_to_date');
     expect(freshnessHook.current.fastForwarding).toBe(false);
     expect(freshnessHook.current.error).toBeNull();
+  });
+
+  it('tracks bidirectional memory sync status, manual syncNodeMemory, live events, and errors', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let memoryListener: ((report: BidirectionalMemorySyncReportDto) => void) | null = null;
+    mockOnRemoteMemorySyncUpdated.mockImplementation(async (listener) => {
+      memoryListener = listener;
+      return vi.fn();
+    });
+
+    const { result: memoryHook } = renderHook(() => useRemoteMemorySync('node-1'));
+
+    await waitFor(() => {
+      expect(memoryListener).toBeTypeOf('function');
+    });
+
+    const initialStatus: RemoteMemorySyncStatusDto = {
+      nodeId: 'local-desktop',
+      peerId: 'node-1',
+      connected: true,
+      currentSeq: 12,
+      cursors: [
+        { peerId: 'node-1', direction: 'push', lastSeq: 10, lastSyncedAt: 1_760_040_000, lastError: null },
+        { peerId: 'node-1', direction: 'pull', lastSeq: 8, lastSyncedAt: 1_760_040_000, lastError: null },
+      ],
+      pendingOutboundDeltas: 2,
+      unresolvedConflicts: 1,
+      lastSyncAt: 1_760_040_000,
+      lastStatus: 'ok',
+      lastError: null,
+      supportsMemorySync: true,
+      remoteEndpointSnippet: {
+        endpointUrl: 'https://vps.ts.net/mcp/memory',
+        restBaseUrl: 'https://vps.ts.net/api/v1/memory',
+        transport: 'streamable-http',
+        authHeader: 'Authorization: Bearer <YOUR_PAIRED_DEVICE_TOKEN>',
+        mcpConfigJson: '{"mcpServers":{}}',
+      },
+    };
+    mockGetRemoteNodeMemorySyncStatus.mockResolvedValueOnce(initialStatus);
+
+    await act(async () => {
+      await remoteNodeStore.refreshMemorySyncStatus('node-1');
+    });
+
+    expect(mockGetRemoteNodeMemorySyncStatus).toHaveBeenCalledWith('node-1');
+    expect(memoryHook.current.status?.pendingOutboundDeltas).toBe(2);
+    expect(memoryHook.current.status?.unresolvedConflicts).toBe(1);
+    expect(memoryHook.current.status?.remoteEndpointSnippet?.endpointUrl).toBe(
+      'https://vps.ts.net/mcp/memory'
+    );
+
+    const syncReport: BidirectionalMemorySyncReportDto = {
+      nodeId: 'node-1',
+      localNodeId: 'local-desktop',
+      remoteNodeId: 'remote-vps',
+      supported: true,
+      pulledObservations: 3,
+      pulledUpdatedObservations: 0,
+      pulledConflicts: 0,
+      pulledRelations: 1,
+      pulledSessions: 0,
+      pulledPrompts: 0,
+      pushedObservations: 2,
+      pushedUpdatedObservations: 1,
+      pushedConflicts: 0,
+      pushedRelations: 0,
+      pushedSessions: 0,
+      pushedPrompts: 0,
+      pullPages: 1,
+      pushPages: 1,
+      lastPulledSeq: 11,
+      lastPushedSeq: 12,
+      syncedAtUnixSecs: 1_760_045_000,
+      status: 'ok',
+      error: null,
+    };
+    mockSyncRemoteNodeMemory.mockResolvedValueOnce(syncReport);
+    mockGetRemoteNodeMemorySyncStatus.mockResolvedValueOnce({
+      ...initialStatus,
+      pendingOutboundDeltas: 0,
+      unresolvedConflicts: 0,
+      lastSyncAt: 1_760_045_000,
+    });
+
+    await act(async () => {
+      await remoteNodeStore.syncNodeMemory('node-1');
+    });
+
+    expect(mockSyncRemoteNodeMemory).toHaveBeenCalledWith('node-1');
+    expect(memoryHook.current.syncing).toBe(false);
+    expect(memoryHook.current.error).toBeNull();
+    expect(memoryHook.current.status?.pendingOutboundDeltas).toBe(0);
+    expect(memoryHook.current.status?.lastReport?.pushedObservations).toBe(2);
+    expect(memoryHook.current.status?.lastReport?.pulledObservations).toBe(3);
+
+    // Live push event updates metrics cleanly
+    act(() => {
+      memoryListener?.({
+        ...syncReport,
+        pulledObservations: 5,
+        pulledConflicts: 2,
+        syncedAtUnixSecs: 1_760_049_000,
+      });
+    });
+    expect(memoryHook.current.status?.lastReport?.pulledObservations).toBe(5);
+    expect(memoryHook.current.status?.unresolvedConflicts).toBe(2);
+
+    // Sync failure surfaces honest error without clobbering existing snippet
+    mockSyncRemoteNodeMemory.mockRejectedValueOnce(new Error('Tunnel unreachable'));
+    await act(async () => {
+      await remoteNodeStore.syncNodeMemory('node-1');
+    });
+    expect(memoryHook.current.syncing).toBe(false);
+    expect(memoryHook.current.error).toBe('Tunnel unreachable');
+    expect(memoryHook.current.status?.remoteEndpointSnippet?.endpointUrl).toBe(
+      'https://vps.ts.net/mcp/memory'
+    );
+
+    warnSpy.mockRestore();
   });
 });

@@ -6,6 +6,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.138] - 2026-12-16
+
+> Transparent Royal Cobalt Desktop App Icon
+
+### Changed
+- Switch Windows and Linux desktop app icons to a background-free 94%-fill Royal Cobalt Swallowtail mark for sharp taskbar parity
+- Upgrade browser and web favicons to the full-bleed transparent Swallowtail mark while preserving Obsidian HIG tiles on macOS, iOS, and Android
+
+### Fixed
+- Track src-tauri/icons changes in Rust build scripts and refresh pinned Windows Taskbar shortcuts and shell icon cache on update
+
+---
+
 ## [0.1.137] - 2026-12-15
 
 > Unified Memory & Harness, Native IOCP Engine, Workspace RAM Cache, DAG Checks & Smart Web Fetch

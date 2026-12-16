@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { AppMainStage } from './AppMainStage';
+import { AppMainStage, MODE_LAYER_CHANGED_EVENT } from './AppMainStage';
 
 const { mockThrowChat } = vi.hoisted(() => ({
   mockThrowChat: { value: false },
@@ -148,18 +148,22 @@ describe('AppMainStage lazy mode mounting', () => {
     expect(codeLayer).toHaveClass('mode-layer--visible');
 
     const resizeSpy = vi.fn();
+    const modeLayerSpy = vi.fn();
     window.addEventListener('resize', resizeSpy);
+    window.addEventListener(MODE_LAYER_CHANGED_EVENT, modeLayerSpy);
     try {
       rerender(<AppMainStage {...baseProps} workMode="chat" />);
       await vi.waitFor(() => {
-        expect(resizeSpy).toHaveBeenCalled();
+        expect(modeLayerSpy).toHaveBeenCalled();
       });
+      expect(resizeSpy).not.toHaveBeenCalled();
       expect(chatLayer).toHaveClass('mode-layer--visible');
       expect(chatLayer).toHaveAttribute('aria-hidden', 'false');
       expect(codeLayer).not.toHaveClass('mode-layer--visible');
       expect(codeLayer).toHaveAttribute('aria-hidden', 'true');
     } finally {
       window.removeEventListener('resize', resizeSpy);
+      window.removeEventListener(MODE_LAYER_CHANGED_EVENT, modeLayerSpy);
     }
   });
 
@@ -588,6 +592,64 @@ describe('AppMainStage lazy mode mounting', () => {
     } finally {
       resetTemplateRuntimeForTests();
       setViewportWidth(originalInnerWidth);
+    }
+  });
+
+  it('dispatches MODE_LAYER_CHANGED_EVENT instead of global window resize on mode switch', async () => {
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      });
+    const resizeListener = vi.fn();
+    const modeLayerListener = vi.fn();
+    window.addEventListener('resize', resizeListener);
+    window.addEventListener(MODE_LAYER_CHANGED_EVENT, modeLayerListener);
+
+    const baseProps = {
+      workMode: 'chat' as const,
+      setWorkMode: vi.fn(),
+      loading: false,
+      error: null,
+      workspaces: [],
+      agents: [],
+      setAgents: vi.fn(),
+      selectedWorkspaceId: null,
+      setSelectedWorkspaceId: vi.fn(),
+      selectedAgentId: null,
+      setSelectedAgentId: vi.fn(),
+      selectedThreadId: null,
+      agentEditorOpen: false,
+      setAgentEditorOpen: vi.fn(),
+      agentViewMode: 'chats' as const,
+      setAgentViewMode: vi.fn(),
+      routinesOpen: false,
+      setRoutinesOpen: vi.fn(),
+      setSettingsOpen: vi.fn(),
+      hasOpenedChat: true,
+      loadBootstrap: vi.fn(),
+      loadThreads: vi.fn(),
+      handleAddWorkspace: vi.fn(),
+      handleCodeSessions: vi.fn(),
+      requestedCodeTabId: null,
+      setRequestedCodeTabId: vi.fn(),
+      newSessionRequest: 0,
+    };
+
+    try {
+      const { rerender } = render(<AppMainStage {...baseProps} />);
+      resizeListener.mockClear();
+      modeLayerListener.mockClear();
+
+      rerender(<AppMainStage {...baseProps} workMode="code" />);
+
+      expect(resizeListener).not.toHaveBeenCalled();
+      expect(modeLayerListener).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('resize', resizeListener);
+      window.removeEventListener(MODE_LAYER_CHANGED_EVENT, modeLayerListener);
+      rafSpy.mockRestore();
     }
   });
 });

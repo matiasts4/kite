@@ -739,4 +739,76 @@ describe('TerminalCanvasSurface', () => {
     render(<TerminalCanvasSurface sessionId="bg-focus-2" isFocused={false} />);
     expect(document.activeElement).toBe(other);
   });
+
+  it('skips redundant resize_terminal IPC on hidden-to-visible resume when container dimensions are unchanged', async () => {
+    (invokeCommand as any).mockResolvedValue({ kind: 'unchanged', seq: 0 });
+    const rectSpy = vi.spyOn(HTMLDivElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({
+      width: 800,
+      height: 480,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 480,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    }));
+
+    try {
+      const { rerender } = render(
+        <div className="mode-layer mode-layer--visible">
+          <TerminalCanvasSurface sessionId="resume-same-size-1" />
+        </div>
+      );
+
+      await waitFor(() => {
+        expect(invokeCommand).toHaveBeenCalledWith(
+          'resize_terminal',
+          expect.objectContaining({ sessionId: 'resume-same-size-1' })
+        );
+      });
+
+      vi.mocked(invokeCommand).mockClear();
+
+      // Hide mode layer
+      rerender(
+        <div className="mode-layer" aria-hidden="true">
+          <TerminalCanvasSurface sessionId="resume-same-size-1" />
+        </div>
+      );
+      await waitFor(() => {
+        expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+          sessionId: 'resume-same-size-1',
+          live: false,
+        });
+      });
+
+      vi.mocked(invokeCommand).mockClear();
+
+      // Restore mode layer with identical 800x480 geometry
+      rerender(
+        <div className="mode-layer mode-layer--visible">
+          <TerminalCanvasSurface sessionId="resume-same-size-1" />
+        </div>
+      );
+
+      await waitFor(() => {
+        expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+          sessionId: 'resume-same-size-1',
+          live: true,
+        });
+        expect(invokeCommand).toHaveBeenCalledWith('replenish_terminal_credit', {
+          sessionId: 'resume-same-size-1',
+          amount: 1,
+        });
+      });
+
+      const resizeCalls = vi
+        .mocked(invokeCommand)
+        .mock.calls.filter(([cmd]) => cmd === 'resize_terminal');
+      expect(resizeCalls).toHaveLength(0);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
 });

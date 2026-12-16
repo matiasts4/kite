@@ -1,0 +1,273 @@
+/* ==========================================================================
+   Kite Code — Recursive Surface Tree Renderer
+   Clean 1px hairline splitters, semantic tokens, zero arbitrary radii/hex.
+   ========================================================================== */
+
+.st-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.st-node {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.st-container--row {
+  flex-direction: row;
+}
+
+.st-container--column {
+  flex-direction: column;
+}
+
+.st-chrome--canvas {
+  background: var(--bg);
+}
+
+.st-chrome--chrome {
+  background: var(--pane);
+}
+
+.st-chrome--raised {
+  background: var(--surface-elevated, var(--pane));
+}
+
+.st-surface {
+  position: relative;
+  background: var(--pane);
+}
+
+.st-surface--workspace {
+  background: var(--bg);
+}
+
+.st-surface__body {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.st-surface__body > .main-pane {
+  flex: 1 1 0%;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Optional 24px hairline pane telemetry header */
+.st-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--pane);
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex: 0 0 auto;
+}
+
+.st-pane-header--hover-reveal {
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.st-surface:hover > .st-pane-header--hover-reveal,
+.st-surface:focus-within > .st-pane-header--hover-reveal {
+  opacity: 1;
+}
+
+.st-pane-header__title {
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-pane-header__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.st-pane-header__metric {
+  color: var(--text-secondary);
+}
+
+/* Stack node + compact Studio tab strip */
+.st-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.st-stack__tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 28px);
+  min-height: var(--vl-control-sm, 28px);
+  padding: 0 8px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--pane);
+  flex: 0 0 auto;
+  overflow-x: auto;
+}
+
+.st-stack__tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.st-stack__tab:hover {
+  background: var(--hover-bg, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  color: var(--text-primary);
+}
+
+.st-stack__tab[aria-selected='true'] {
+  background: var(--active-bg, color-mix(in srgb, var(--accent) 14%, transparent));
+  color: var(--text-primary);
+}
+
+.st-stack__panel {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Resizable 1px hairline gutters */
+.st-gutter {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  z-index: 4;
+  touch-action: none;
+}
+
+.st-gutter--ew {
+  width: 5px;
+  height: 100%;
+  cursor: ew-resize;
+}
+
+.st-gutter--ew::after {
+  content: '';
+  width: 1px;
+  height: 100%;
+  background: var(--shell-seam, var(--separator));
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.st-gutter--ew:hover::after,
+.st-gutter--ew[data-dragging='true']::after {
+  width: 2px;
+  background: var(--accent);
+}
+
+.st-gutter--ns {
+  height: 5px;
+  width: 100%;
+  cursor: ns-resize;
+}
+
+.st-gutter--ns::after {
+  content: '';
+  height: 1px;
+  width: 100%;
+  background: var(--shell-seam, var(--separator));
+  transition: background-color 120ms ease, height 120ms ease;
+}
+
+.st-gutter--ns:hover::after,
+.st-gutter--ns[data-dragging='true']::after {
+  height: 2px;
+  background: var(--accent);
+}
+
+/* Surface loading, fallback, and terminal launcher */
+.st-surface-loading,
+.st-surface-fallback,
+.st-terminal-launcher {
+  flex: 1 1 0%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.st-terminal-launcher__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-md, 32px);
+  padding: 0 12px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--shell-seam, var(--block-stroke));
+  background: var(--surface-elevated, var(--pane));
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.st-terminal-launcher__btn:hover {
+  border-color: var(--accent);
+}
+
+.st-drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+}
+
+.st-drag-overlay--ew {
+  cursor: ew-resize;
+}
+
+.st-drag-overlay--ns {
+  cursor: ns-resize;
+}

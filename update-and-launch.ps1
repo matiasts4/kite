@@ -161,29 +161,52 @@ $candidateInstalled = @(
 )
 $installedApp = $candidateInstalled | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-# Refresh Windows Shell / Taskbar icon cache so updated embedded EXE icons show immediately on pinned shortcuts
+# Refresh Windows Shell / Taskbar icon cache using a versioned .ico path so Windows 11
+# never serves a stale cached iIcon slot for the same kite-code.exe target path.
 if ($installedApp) {
     try {
-        $wsh = New-Object -ComObject WScript.Shell
-        foreach ($lnkPath in @(
-            "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Kite Code.lnk",
-            "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Kite Code.lnk"
-        )) {
-            if (Test-Path -LiteralPath $lnkPath) {
-                $sc = $wsh.CreateShortcut($lnkPath)
-                $sc.IconLocation = "$installedApp,0"
-                $sc.Save()
-            }
+        $installDir = Split-Path -Parent $installedApp
+        $appVer = (Get-Item -LiteralPath $installedApp).VersionInfo.ProductVersion
+        if ([string]::IsNullOrWhiteSpace($appVer)) { $appVer = (Get-Date -Format "yyyyMMddHHmmss") }
+        $appVerSafe = ($appVer -replace '[^0-9A-Za-z._-]', '_')
+        $srcIco = Join-Path $ProjectRoot "src-tauri\icons\icon.ico"
+        $iconTarget = "$installedApp,0"
+        if (Test-Path -LiteralPath $srcIco) {
+            Get-ChildItem -LiteralPath $installDir -Filter "app-icon-*.ico" -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -ne "app-icon-$appVerSafe.ico" } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            $verIco = Join-Path $installDir "app-icon-$appVerSafe.ico"
+            Copy-Item -LiteralPath $srcIco -Destination $verIco -Force
+            $iconTarget = "$verIco,0"
         }
+
         if (-not ("KiteShellNotify" -as [type])) {
             Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class KiteShellNotify {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern void SHChangeNotify(int wEventId, uint uFlags, string dwItem1, IntPtr dwItem2);
     [DllImport("shell32.dll")]
     public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 }
 "@ -ErrorAction SilentlyContinue
+        }
+
+        $wsh = New-Object -ComObject WScript.Shell
+        foreach ($lnkPath in @(
+            "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Kite Code.lnk",
+            "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Kite Code.lnk",
+            "$env:USERPROFILE\Desktop\Kite Code.lnk"
+        )) {
+            if (Test-Path -LiteralPath $lnkPath) {
+                $sc = $wsh.CreateShortcut($lnkPath)
+                $sc.IconLocation = $iconTarget
+                $sc.Save()
+                if ("KiteShellNotify" -as [type]) {
+                    [KiteShellNotify]::SHChangeNotify(0x00002000, 0x0005, $lnkPath, [IntPtr]::Zero)
+                }
+            }
         }
         if ("KiteShellNotify" -as [type]) {
             [KiteShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)

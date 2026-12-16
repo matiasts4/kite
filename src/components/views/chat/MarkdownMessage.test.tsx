@@ -120,7 +120,7 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     const { container } = render(
       <MarkdownMessage
         workspaceId="ws-folders"
-        text={'### src/components/views\n\nBrowse [Views](src/components/views), check **docs/**, inspect `odd/tasks/`, open `src-tauri`, and ignore `const`.'}
+        text={'### src/components/views\n\nBrowse [Views](src/components/views), check **docs/**, inspect `odd/tasks/`, open `src-tauri/`, and ignore `const` or `server`.'}
       />,
     );
 
@@ -133,7 +133,7 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     });
 
     const plainPaths = container.querySelectorAll('.md-path');
-    expect(plainPaths.length).toBeGreaterThanOrEqual(2);
+    expect(plainPaths.length).toBe(2);
     expect(plainPaths[0]?.textContent).toBe('src/components/views');
     expect(plainPaths[1]?.textContent).toBe('docs/');
     expect(plainPaths[1]).toHaveAttribute('data-path-kind', 'folder');
@@ -154,20 +154,100 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
       workspaceId: 'ws-folders',
     });
 
-    // Bare workspace top-level folder inside inline code is detected & clickable
-    expect(codePaths[1]?.textContent).toBe('src-tauri');
+    // Top-level folder with explicit trailing slash inside inline code is detected & clickable
+    expect(codePaths[1]?.textContent).toBe('src-tauri/');
     expect(codePaths[1]).toHaveAttribute('data-path-kind', 'folder');
     fireEvent.click(codePaths[1]!, { button: 0 });
     expect(openFileSpy).toHaveBeenCalledWith({
-      candidate: 'src-tauri',
+      candidate: 'src-tauri/',
       workspaceId: 'ws-folders',
     });
 
-    // Non-folder inline code token stays non-clickable
+    // Bare single words without slash (even if matching a folder name) stay non-clickable
     const allInlineCodes = Array.from(container.querySelectorAll('.md-inline-code'));
     const constCode = allInlineCodes.find((el) => el.textContent === 'const');
+    const serverCode = allInlineCodes.find((el) => el.textContent === 'server');
     expect(constCode).toBeTruthy();
     expect(constCode).not.toHaveClass('md-inline-code--path');
+    expect(serverCode).toBeTruthy();
+    expect(serverCode).not.toHaveClass('md-inline-code--path');
+  });
+
+  it('rejects prose slash pairs, git branches, scoped packages, MIME types, API routes, globs, regexes, and non-existent paths as folders', () => {
+    // 1) Fallback mode (no workspace index loaded)
+    const nonFolderTokens = [
+      'y/o',
+      'archivos/carpetas',
+      'crear/renombrar/borrar',
+      'UI/UX',
+      'Ctrl/Cmd',
+      'React/TS',
+      'Windows/macOS',
+      'en/es',
+      'on/off',
+      'A/B',
+      '1/N',
+      'T1/T2',
+      'S1/S4',
+      'feat/linux-port-and-remote-nodes',
+      'fix/login-bug',
+      'origin/main',
+      '@canto-ui/tokens',
+      '@tauri-apps/api',
+      'application/json',
+      'image/png',
+      'text/plain',
+      '/api/v1/users',
+      '/[a-z]+/gi',
+      'src/**',
+      'odd/tasks/*.md',
+      'src/{components,lib}',
+      '26/28px',
+      '4/6px',
+    ];
+    for (const token of nonFolderTokens) {
+      expect(isFilePathCandidate(token), `Expected fallback isFilePathCandidate(${JSON.stringify(token)}) to be false`).toBe(false);
+    }
+
+    const { container: fallbackContainer } = render(
+      <MarkdownMessage
+        workspaceId={null}
+        text="Probamos UI/UX, archivos/carpetas, y/o crear/renombrar/borrar en Ctrl/Cmd, React/TS, `feat/linux-port-and-remote-nodes`, `@canto-ui/tokens`, `application/json`, `/api/v1/users`, `src/**`, `odd/tasks/*.md` y `server`."
+      />,
+    );
+    expect(fallbackContainer.querySelectorAll('.md-path')).toHaveLength(0);
+    expect(fallbackContainer.querySelectorAll('.md-inline-code--path')).toHaveLength(0);
+    expect(fallbackContainer.querySelectorAll('[data-path-kind="folder"]')).toHaveLength(0);
+
+    // 2) Workspace-indexed mode: ONLY real workspace folders & files match (including custom folder names!)
+    seedWorkspaceEntriesCache('ws-strict', {
+      topLevelFolders: ['src', 'server', 'clientes'],
+      folders: ['src', 'src/components', 'src/components/views', 'server', 'clientes', 'clientes/facturas'],
+      files: ['src/App.tsx', 'README.md'],
+      rootPath: 'C:/repo/my-app',
+      rootName: 'my-app',
+    });
+
+    const { container: wsContainer } = render(
+      <MarkdownMessage
+        workspaceId="ws-strict"
+        text="Existe clientes/facturas y `src/components/views` y `server/` y `src/App.tsx`, pero NO existe `src/fake-folder`, ni `docs/missing/`, ni `archivos/carpetas`, ni `server` sin barra."
+      />,
+    );
+
+    const detectedPaths = Array.from(
+      wsContainer.querySelectorAll('.md-path, .md-inline-code--path'),
+    ).map((el) => ({
+      text: el.textContent,
+      kind: el.getAttribute('data-path-kind'),
+    }));
+
+    expect(detectedPaths).toEqual([
+      { text: 'clientes/facturas', kind: 'folder' },
+      { text: 'src/components/views', kind: 'folder' },
+      { text: 'server/', kind: 'folder' },
+      { text: 'src/App.tsx', kind: 'file' },
+    ]);
   });
 
   it('skips single-click path navigation when the user has an active text selection', () => {

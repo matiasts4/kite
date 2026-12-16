@@ -23,6 +23,7 @@ import {
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { isLikelyFolderPath } from './MarkdownMessage';
 import { openFileInRightDock } from '../../../lib/filePreviewNav';
+import { useWorkspaceEntries } from '../../../lib/workspaceEntriesCache';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
@@ -116,6 +117,9 @@ export const ChatWorkEntry: React.FC<{
   enter = false,
 }) => {
   const { locale, t } = useMessages(chatViewCoreMessages);
+  const effectiveWorkspaceId =
+    workspaceId || (item as { workspaceId?: string | null }).workspaceId || null;
+  const workspaceEntries = useWorkspaceEntries(effectiveWorkspaceId);
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const isCommand = item.kind === 'command';
@@ -203,12 +207,12 @@ export const ChatWorkEntry: React.FC<{
             sidebarFile ||
             e.ctrlKey ||
             e.metaKey ||
-            (!hasText && Boolean(openPath) && isLikelyFolderPath(openPath));
+            (!hasText && Boolean(openPath) && isLikelyFolderPath(openPath, workspaceEntries));
           if (openInSidebar) {
             e.preventDefault();
             openFileInRightDock({
               candidate: openPath,
-              workspaceId: workspaceId || (item as { workspaceId?: string | null }).workspaceId || null,
+              workspaceId: effectiveWorkspaceId,
               preferRendered: true,
             });
             return;

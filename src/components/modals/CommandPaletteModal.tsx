@@ -30,7 +30,11 @@ import {
 } from '../../lib/mods/modHostContext';
 import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
 import { modAllowsDock } from '../../lib/mods/modRegistry';
-import { useRegionModsForSlot } from '../../lib/mods/useRegionMods';
+import { useRegionMods, useRegionModsForSlot } from '../../lib/mods/useRegionMods';
+import {
+  listInstalledPlugins,
+  type PluginRecordDto,
+} from '../../lib/ipc/pluginRuntime';
 import type { AgentProfile } from '../../types';
 import { Icon } from '../ui/Icon';
 import { BrandLogo } from '../ui/BrandLogo';
@@ -121,6 +125,25 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     'command-palette.commands',
     { workspaceId }
   );
+  const { enabledMods: allEnabledMods } = useRegionMods();
+  const [installedPlugins, setInstalledPlugins] = useState<PluginRecordDto[]>([]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    let cancelled = false;
+    listInstalledPlugins({ workspaceId })
+      .then((plugins) => {
+        if (!cancelled && Array.isArray(plugins)) {
+          setInstalledPlugins(plugins);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setInstalledPlugins([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, workspaceId]);
 
   const allItems: CommandPaletteItem[] = useMemo(() => {
     const list: CommandPaletteItem[] = [];
@@ -454,12 +477,244 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
 
+    // 5. Declarative v3 Mod paletteCommands & Overlay launchers across all enabled Mods
+    const seenModCmdIds = new Set<string>(list.map((item) => item.id));
+    for (const activeMod of allEnabledMods) {
+      const { manifest } = activeMod;
+      if (manifest.paletteCommands && manifest.paletteCommands.length > 0) {
+        for (const cmd of manifest.paletteCommands) {
+          if (
+            typeof cmd.intent === 'object' &&
+            cmd.intent.type === 'command.run' &&
+            /^layout[.:_-]/i.test(cmd.intent.commandId)
+          ) {
+            continue;
+          }
+          const itemId = `mod-cmd-${manifest.id}-${cmd.id}`;
+          if (seenModCmdIds.has(itemId)) continue;
+          seenModCmdIds.add(itemId);
+          list.push({
+            id: itemId,
+            label: cmd.title,
+            subtitle: cmd.subtitle ?? `${manifest.name} · ${manifest.description}`,
+            category: t('paletteCategoryMods'),
+            glyph: (
+              <Icon
+                icon={Puzzle}
+                size={14}
+                strokeWidth={1.75}
+                className="command-palette-item__glyph"
+              />
+            ),
+            keywords: [
+              'mod',
+              'mods',
+              manifest.id,
+              manifest.name.toLowerCase(),
+              ...(cmd.keywords ?? []).map((kw) => kw.toLowerCase()),
+              ...manifest.tags.map((tag) => tag.toLowerCase()),
+            ],
+            run: () => {
+              dispatchModIntent(cmd.intent, {
+                explicitUserGesture: true,
+                sourceModId: manifest.id,
+              });
+            },
+          });
+        }
+      } else if (manifest.overlay) {
+        const itemId = `mod-${manifest.id}-overlay`;
+        if (!seenModCmdIds.has(itemId)) {
+          seenModCmdIds.add(itemId);
+          const overlaySpec = manifest.overlay;
+          list.push({
+            id: itemId,
+            label: `Open ${manifest.name} overlay`,
+            subtitle: `${manifest.name} · ${manifest.description}`,
+            category: t('paletteCategoryMods'),
+            glyph: (
+              <Icon
+                icon={Puzzle}
+                size={14}
+                strokeWidth={1.75}
+                className="command-palette-item__glyph"
+              />
+            ),
+            keywords: [
+              'mod',
+              'overlay',
+              manifest.id,
+              manifest.name.toLowerCase(),
+              ...manifest.tags.map((tag) => tag.toLowerCase()),
+            ],
+            run: () => {
+              dispatchModIntent(
+                {
+                  type: 'overlay.open',
+                  modId: manifest.id,
+                  title: manifest.name,
+                  kind: overlaySpec.kind,
+                  ...(overlaySpec.widthPx !== undefined ? { widthPx: overlaySpec.widthPx } : {}),
+                  ...(overlaySpec.heightPx !== undefined ? { heightPx: overlaySpec.heightPx } : {}),
+                  ...(overlaySpec.anchor ? { anchor: overlaySpec.anchor } : {}),
+                  ...(overlaySpec.closeOnBackdrop !== undefined
+                    ? { closeOnBackdrop: overlaySpec.closeOnBackdrop }
+                    : {}),
+                },
+                { explicitUserGesture: true, sourceModId: manifest.id }
+              );
+            },
+          });
+        }
+      }
+    }
+
+    // 6. Enabled UI-capable Installed Plugins (uiContributions & hasWebUi sidecars)
+    for (const plugin of installedPlugins) {
+      if (!plugin.enabled) continue;
+      const coveredSidecarIds = new Set<string>();
+      const rawContribs = (
+        plugin as PluginRecordDto & {
+          uiContributions?: Array<{
+            id: string;
+            title: string;
+            kind?: string;
+            target?: string;
+            placement?: string;
+            overlayWidthPx?: number;
+            overlayHeightPx?: number;
+            paletteKeywords?: string[];
+          }>;
+        }
+      ).uiContributions;
+
+      if (Array.isArray(rawContribs)) {
+        for (const contrib of rawContribs) {
+          if (!contrib?.id || !contrib?.title) continue;
+          const overlayKind = contrib.placement === 'overlay-popup' ? 'popup' : 'dialog';
+          const isMcp = contrib.kind === 'mcp-app' || contrib.target?.startsWith('ui://');
+          if (contrib.target) coveredSidecarIds.add(contrib.target.toLowerCase());
+          list.push({
+            id: `plugin-ui-${plugin.dirId}-${contrib.id}`,
+            label: contrib.title,
+            subtitle: `${plugin.displayName} · ${plugin.description}`,
+            category: 'Plugins',
+            glyph: (
+              <Icon
+                icon={Puzzle}
+                size={14}
+                strokeWidth={1.75}
+                className="command-palette-item__glyph"
+              />
+            ),
+            keywords: [
+              'plugin',
+              'plugins',
+              plugin.name.toLowerCase(),
+              plugin.displayName.toLowerCase(),
+              ...(contrib.paletteKeywords ?? []).map((kw) => kw.toLowerCase()),
+              ...plugin.keywords.map((kw) => kw.toLowerCase()),
+            ],
+            run: () => {
+              if (isMcp) {
+                const mcpServer = plugin.mcpServers[0]?.serverName || plugin.name;
+                dispatchModIntent(
+                  {
+                    type: 'overlay.open',
+                    mcpServerName: mcpServer,
+                    ...(contrib.target ? { mcpResourceUri: contrib.target } : {}),
+                    title: contrib.title,
+                    kind: overlayKind,
+                    ...(contrib.overlayWidthPx ? { widthPx: contrib.overlayWidthPx } : {}),
+                    ...(contrib.overlayHeightPx ? { heightPx: contrib.overlayHeightPx } : {}),
+                  },
+                  { explicitUserGesture: true }
+                );
+              } else {
+                const matchingSidecar =
+                  plugin.sidecars.find(
+                    (s) =>
+                      s.namespacedId === contrib.target ||
+                      s.sidecarId === contrib.target
+                  ) ?? plugin.sidecars[0];
+                const sidecarId =
+                  matchingSidecar?.namespacedId ||
+                  matchingSidecar?.sidecarId ||
+                  contrib.target ||
+                  plugin.dirId;
+                dispatchModIntent(
+                  {
+                    type: 'overlay.open',
+                    pluginSidecarId: sidecarId,
+                    ...(matchingSidecar?.views?.[0]?.path
+                      ? { viewPath: matchingSidecar.views[0].path }
+                      : {}),
+                    title: contrib.title,
+                    kind: overlayKind,
+                    ...(contrib.overlayWidthPx ? { widthPx: contrib.overlayWidthPx } : {}),
+                    ...(contrib.overlayHeightPx ? { heightPx: contrib.overlayHeightPx } : {}),
+                  },
+                  { explicitUserGesture: true }
+                );
+              }
+            },
+          });
+        }
+      }
+
+      for (const sidecar of plugin.sidecars) {
+        if (!sidecar.hasWebUi) continue;
+        if (
+          coveredSidecarIds.has(sidecar.namespacedId.toLowerCase()) ||
+          coveredSidecarIds.has(sidecar.sidecarId.toLowerCase())
+        ) {
+          continue;
+        }
+        const label = sidecar.displayName || plugin.displayName;
+        list.push({
+          id: `plugin-sidecar-${plugin.dirId}-${sidecar.sidecarId}`,
+          label,
+          subtitle: `${plugin.displayName} · ${sidecar.description || plugin.description}`,
+          category: 'Plugins',
+          glyph: (
+            <Icon
+              icon={Puzzle}
+              size={14}
+              strokeWidth={1.75}
+              className="command-palette-item__glyph"
+            />
+          ),
+          keywords: [
+            'plugin',
+            'sidecar',
+            plugin.name.toLowerCase(),
+            sidecar.sidecarId.toLowerCase(),
+            ...plugin.keywords.map((kw) => kw.toLowerCase()),
+          ],
+          run: () => {
+            dispatchModIntent(
+              {
+                type: 'overlay.open',
+                pluginSidecarId: sidecar.namespacedId || sidecar.sidecarId,
+                ...(sidecar.views?.[0]?.path ? { viewPath: sidecar.views[0].path } : {}),
+                title: label,
+                kind: 'dialog',
+              },
+              { explicitUserGesture: true }
+            );
+          },
+        });
+      }
+    }
+
     return list;
   }, [
     t,
     agents,
     isOpen,
     paletteMods,
+    allEnabledMods,
+    installedPlugins,
     getPaletteModConfig,
     workspaceId,
     onLaunchAgent,

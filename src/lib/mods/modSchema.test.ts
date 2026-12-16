@@ -354,7 +354,7 @@ describe('modSchema', () => {
     expect(res.manifest.widgets[0].maxItems).toBe(MAX_MOD_ITEM_LIST_ITEMS);
     expect(res.manifest.widgets[0].itemsSource).toBe('asks');
     expect(res.manifest.configSchema).toHaveLength(4);
-    expect(KITE_MOD_JSON_SCHEMA_V2.properties.schemaVersion.enum).toEqual([1, 2]);
+    expect(KITE_MOD_JSON_SCHEMA_V2.properties.schemaVersion.enum).toEqual([1, 2, 3]);
   });
 
   it('rejects invalid v2 showWhen ops, invalid configSchema defaults, and unsafe parameterized intents', () => {
@@ -464,5 +464,62 @@ describe('modSchema', () => {
       defaultRegion: 'sidebar.footer-slot',
     });
     expect(unbackedFine.ok).toBe(false);
+  });
+
+  it('validates v3 manifests with overlay and paletteCommands while enforcing bounds', () => {
+    const validV3 = validateModManifest({
+      ...makeValidDeclarativeMod({ schemaVersion: 3, id: 'pulse-v3' }),
+      overlay: {
+        kind: 'popup',
+        widthPx: 480,
+        heightPx: 360,
+        anchor: 'right',
+        closeOnBackdrop: true,
+      },
+      paletteCommands: [
+        {
+          id: 'open-pulse-overlay',
+          title: 'Open Pulse Overlay',
+          subtitle: 'Inspect live telemetry in a popup',
+          keywords: ['pulse', 'overlay'],
+          intent: { type: 'overlay.open', modId: 'pulse-v3', kind: 'popup', widthPx: 480 },
+        },
+        {
+          id: 'set-filter',
+          title: 'Filter Active',
+          intent: { type: 'shared.set', key: 'pulse.filter', value: 'active' },
+        },
+      ],
+    });
+    expect(validV3.ok).toBe(true);
+    if (validV3.ok) {
+      expect(validV3.manifest.schemaVersion).toBe(3);
+      expect(validV3.manifest.overlay).toEqual({
+        kind: 'popup',
+        widthPx: 480,
+        heightPx: 360,
+        anchor: 'right',
+        closeOnBackdrop: true,
+      });
+      expect(validV3.manifest.paletteCommands).toHaveLength(2);
+    }
+
+    // Reject out-of-bounds overlay dimensions
+    const badBounds = validateModManifest({
+      ...makeValidDeclarativeMod({ schemaVersion: 3 }),
+      overlay: { kind: 'dialog', widthPx: 1800, heightPx: 100 },
+    });
+    expect(badBounds.ok).toBe(false);
+
+    // Reject > 8 paletteCommands
+    const tooManyCommands = validateModManifest({
+      ...makeValidDeclarativeMod({ schemaVersion: 3 }),
+      paletteCommands: Array.from({ length: 9 }, (_, i) => ({
+        id: `cmd-${i}`,
+        title: `Command ${i}`,
+        intent: { type: 'overlay.close' as const },
+      })),
+    });
+    expect(tooManyCommands.ok).toBe(false);
   });
 });

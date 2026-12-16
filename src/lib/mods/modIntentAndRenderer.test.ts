@@ -1,5 +1,9 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getShared,
+  resetExtensionSharedBusForTests,
+} from '../extensions/extensionSharedBus';
 import { PANEL_COMMAND_EVENT } from '../panels/panelCommands';
 import {
   MOD_FOCUS_AGENT_EVENT,
@@ -9,6 +13,8 @@ import {
   MOD_OPEN_BROWSER_URL_EVENT,
   MOD_OPEN_FILE_EVENT,
   MOD_OPEN_TAB_EVENT,
+  MOD_OVERLAY_CLOSE_EVENT,
+  MOD_OVERLAY_OPEN_EVENT,
   MOD_RESOLVE_APPROVAL_EVENT,
   dispatchModIntent,
   resolveModIntentTemplate,
@@ -180,6 +186,61 @@ describe('modIntentDispatcher', () => {
       { relativePath: 'a.md' }
     );
     expect(unsafe).toBeNull();
+  });
+
+  it('dispatches overlay.open, overlay.close, and shared.set intents safely', () => {
+    resetExtensionSharedBusForTests();
+    const opened: unknown[] = [];
+    const closed: unknown[] = [];
+    const onOpen = (e: Event) => opened.push((e as CustomEvent).detail);
+    const onClose = (e: Event) => closed.push((e as CustomEvent).detail);
+    window.addEventListener(MOD_OVERLAY_OPEN_EVENT, onOpen);
+    window.addEventListener(MOD_OVERLAY_CLOSE_EVENT, onClose);
+
+    const openRes = dispatchModIntent(
+      {
+        type: 'overlay.open',
+        modId: 'git-timeline',
+        title: 'Git Timeline',
+        kind: 'dialog',
+        widthPx: 720,
+        heightPx: 500,
+        anchor: 'center',
+      },
+      { sourceModId: 'git-timeline' }
+    );
+    expect(openRes.ok).toBe(true);
+    expect(opened).toEqual([
+      {
+        type: 'overlay.open',
+        modId: 'git-timeline',
+        title: 'Git Timeline',
+        kind: 'dialog',
+        widthPx: 720,
+        heightPx: 500,
+        anchor: 'center',
+        sourceModId: 'git-timeline',
+      },
+    ]);
+
+    const closeRes = dispatchModIntent({ type: 'overlay.close', overlayId: 'ov-1' });
+    expect(closeRes.ok).toBe(true);
+    expect(closed).toEqual([{ overlayId: 'ov-1', sourceModId: undefined }]);
+
+    const sharedRes = dispatchModIntent({
+      type: 'shared.set',
+      key: 'review.filter',
+      value: 'unresolved',
+    });
+    expect(sharedRes.ok).toBe(true);
+    expect(getShared('review.filter')).toBe('unresolved');
+
+    // Rejects overlay.open without any target and shared.set with invalid key
+    expect(dispatchModIntent({ type: 'overlay.open', title: 'Empty' }).ok).toBe(false);
+    expect(dispatchModIntent({ type: 'shared.set', key: 'INVALID', value: 1 }).ok).toBe(false);
+
+    window.removeEventListener(MOD_OVERLAY_OPEN_EVENT, onOpen);
+    window.removeEventListener(MOD_OVERLAY_CLOSE_EVENT, onClose);
   });
 });
 

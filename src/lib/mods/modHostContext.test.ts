@@ -230,6 +230,10 @@ describe('ModHostContext v2 & useModHostSlice', () => {
       tasksCompletedCount: 11,
       sessionElapsedLabel: '1h 15m',
       skillsTotalCount: 2,
+      mcpReadyCount: 0,
+      mcpTotalCount: 0,
+      contextOccupancyPct: 0,
+      contextSavedPct: 0,
     });
     expect(legacyHook.result.current).toEqual(legacy);
   });

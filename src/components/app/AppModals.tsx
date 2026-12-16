@@ -1,6 +1,9 @@
 import React, { Suspense, lazy } from 'react';
 import { ResumeHost } from '../modals/ResumeHost';
+import type { ModRuntimeDataContext } from '../mods/DeclarativeModRenderer';
+import { ModOverlayHost } from '../mods/ModOverlayHost';
 import { PromptProjectileOverlay } from '../code/PromptProjectileOverlay';
+import type { ModWidgetAction } from '../../lib/mods/modTypes';
 import { openSettingsTab } from '../../lib/settingsNav';
 import type { SupportedPlatform } from '../../lib/shortcuts/types';
 import type { WorkMode } from '../Sidebar';
@@ -54,6 +57,11 @@ export interface AppModalsProps {
   isSshModalOpen: boolean;
   onCloseSshModal: () => void;
   onConnectSsh: (ws: Workspace) => void;
+  workspaceId?: string | null;
+  threadId?: string | null;
+  modRuntimeData?: ModRuntimeDataContext;
+  onModAction?: (action: ModWidgetAction) => void;
+  onOpenFile?: (relativePath: string, line?: number) => void;
 }
 
 export const AppModals: React.FC<AppModalsProps> = ({
@@ -88,6 +96,11 @@ export const AppModals: React.FC<AppModalsProps> = ({
   isSshModalOpen,
   onCloseSshModal,
   onConnectSsh,
+  workspaceId = null,
+  threadId = null,
+  modRuntimeData,
+  onModAction,
+  onOpenFile,
 }) => {
   return (
     <>
@@ -205,6 +218,15 @@ export const AppModals: React.FC<AppModalsProps> = ({
           />
         </Suspense>
       )}
+
+      {/* Mod & Plugin Studio Overlay Host */}
+      <ModOverlayHost
+        workspaceId={workspaceId}
+        threadId={threadId}
+        modRuntimeData={modRuntimeData}
+        onModAction={onModAction}
+        onOpenFile={onOpenFile}
+      />
 
       {/* Visual Spark Projectile Overlay for Dispatched Prompts */}
       <PromptProjectileOverlay />

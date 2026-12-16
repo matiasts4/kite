@@ -16,7 +16,8 @@ export {
 
 export const MOD_SCHEMA_VERSION = 1 as const;
 export const MOD_SCHEMA_V2_VERSION = 2 as const;
-export const MOD_SUPPORTED_SCHEMA_VERSIONS = [1, 2] as const;
+export const MOD_SCHEMA_V3_VERSION = 3 as const;
+export const MOD_SUPPORTED_SCHEMA_VERSIONS = [1, 2, 3] as const;
 export type ModSchemaVersion = (typeof MOD_SUPPORTED_SCHEMA_VERSIONS)[number];
 
 export const MAX_MOD_MANIFEST_BYTES = 64 * 1024;
@@ -26,6 +27,11 @@ export const MAX_MOD_DATA_SOURCES = 16;
 export const MAX_MOD_ITEM_LIST_ITEMS = 8;
 export const MAX_MOD_CONFIG_FIELDS = 16;
 export const MAX_MOD_TONE_RULES = 8;
+export const MAX_MOD_PALETTE_COMMANDS = 8;
+export const MOD_OVERLAY_MIN_WIDTH_PX = 280;
+export const MOD_OVERLAY_MAX_WIDTH_PX = 1200;
+export const MOD_OVERLAY_MIN_HEIGHT_PX = 180;
+export const MOD_OVERLAY_MAX_HEIGHT_PX = 900;
 
 export const MOD_CATEGORIES = ['telemetry', 'workflow', 'navigation', 'extension'] as const;
 export type ModCategory = (typeof MOD_CATEGORIES)[number];
@@ -298,8 +304,25 @@ export const MOD_PARAM_INTENT_TYPES = [
   'mod.openDock',
   'url.openBrowser',
   'command.run',
+  'overlay.open',
+  'overlay.close',
+  'shared.set',
 ] as const;
 export type ModParamIntentType = (typeof MOD_PARAM_INTENT_TYPES)[number];
+
+export const MOD_OVERLAY_KINDS = ['popup', 'dialog'] as const;
+export type ModOverlayKind = (typeof MOD_OVERLAY_KINDS)[number];
+
+export const MOD_OVERLAY_ANCHORS = ['center', 'top', 'right'] as const;
+export type ModOverlayAnchor = (typeof MOD_OVERLAY_ANCHORS)[number];
+
+export interface ModOverlaySpec {
+  kind: ModOverlayKind;
+  widthPx?: number;
+  heightPx?: number;
+  anchor?: ModOverlayAnchor;
+  closeOnBackdrop?: boolean;
+}
 
 export type ModParameterizedIntent =
   | { type: 'panel.open'; panelId: string; region?: 'right-dock' | 'bottom-drawer' }
@@ -322,9 +345,35 @@ export type ModParameterizedIntent =
     }
   | { type: 'mod.openDock'; modId: string; region?: 'right-dock' | 'bottom-drawer' }
   | { type: 'url.openBrowser'; url: string }
-  | { type: 'command.run'; commandId: string; args?: Record<string, string | number | boolean> };
+  | { type: 'command.run'; commandId: string; args?: Record<string, string | number | boolean> }
+  | {
+      type: 'overlay.open';
+      modId?: string;
+      pluginSidecarId?: string;
+      viewPath?: string;
+      mcpServerName?: string;
+      mcpResourceUri?: string;
+      mcpToolName?: string;
+      title?: string;
+      kind?: ModOverlayKind;
+      overlayKind?: ModOverlayKind;
+      widthPx?: number;
+      heightPx?: number;
+      anchor?: ModOverlayAnchor;
+      closeOnBackdrop?: boolean;
+    }
+  | { type: 'overlay.close'; overlayId?: string }
+  | { type: 'shared.set'; key: string; value: string | number | boolean | null };
 
 export type ModIntent = ModWidgetAction | ModParameterizedIntent;
+
+export interface ModPaletteCommand {
+  id: string;
+  title: string;
+  subtitle?: string;
+  keywords?: string[];
+  intent: ModIntent;
+}
 
 export interface ModIntentTemplate {
   type: ModParamIntentType;
@@ -623,6 +672,8 @@ export interface KiteModManifest {
   sandboxRef?: ModSandboxRef;
   configSchema?: ModConfigField[];
   defaultScope?: ModScope;
+  overlay?: ModOverlaySpec;
+  paletteCommands?: ModPaletteCommand[];
   previewImageUrl?: string;
   previewImages?: GalleryPreviewImagesMap;
   previewImageSha256?: string;

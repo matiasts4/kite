@@ -10,9 +10,11 @@ import { enableMod, resetRegionModsState } from '../../lib/mods/modRuntime';
 import { resetModHostStoreForTests } from '../../lib/mods/modHostContext';
 import {
   MOD_INTENT_EVENT,
+  MOD_OVERLAY_OPEN_EVENT,
   MOD_RUN_COMMAND_EVENT,
   type ModIntentEventDetail,
 } from '../../lib/mods/modIntentDispatcher';
+import * as pluginRuntime from '../../lib/ipc/pluginRuntime';
 import type { KiteModManifest } from '../../lib/mods/modTypes';
 import type { AgentProfile } from '../../types';
 
@@ -284,8 +286,8 @@ describe('CommandPaletteModal', () => {
         />
       );
       const input = screen.getByPlaceholderText(/Type a command/);
-      fireEvent.change(input, { target: { value: 'Layouts & Mods' } });
-      expect(screen.getByRole('option', { name: /Open Layouts & Mods Gallery/i })).toBeInTheDocument();
+      fireEvent.change(input, { target: { value: 'Marketplace' } });
+      expect(screen.getByRole('option', { name: /Open Kite Marketplace/i })).toBeInTheDocument();
 
       // Switch locale live to Spanish without unmounting
       fireEvent.change(input, { target: { value: '' } });
@@ -293,8 +295,8 @@ describe('CommandPaletteModal', () => {
         setAppLocale('es');
       });
       const esInput = screen.getByPlaceholderText(/Escribe un comando/);
-      fireEvent.change(esInput, { target: { value: 'Abrir Galería' } });
-      fireEvent.click(screen.getByRole('option', { name: /Abrir Galería de Layouts y Mods/i }));
+      fireEvent.change(esInput, { target: { value: 'Abrir Marketplace' } });
+      fireEvent.click(screen.getByRole('option', { name: /Abrir Marketplace de Kite/i }));
       expect(onOpen).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
@@ -322,5 +324,112 @@ describe('CommandPaletteModal', () => {
     expect(darkLogos.length).toBeGreaterThanOrEqual(3);
     expect(lightLogos.every((img) => img.getAttribute('src')?.includes('-onLight.png'))).toBe(true);
     expect(darkLogos.every((img) => img.getAttribute('src')?.includes('-onDark.png'))).toBe(true);
+  });
+
+  it('surfaces v3 mod paletteCommands, fallback overlay launcher, and enabled UI plugin sidecars', async () => {
+    const v3ModWithCommands: KiteModManifest = {
+      ...PALETTE_MOD_MANIFEST,
+      schemaVersion: 3,
+      id: 'v3-cmd-mod',
+      name: 'V3 Command Mod',
+      allowedRegions: ['right-dock'],
+      defaultRegion: 'right-dock',
+      allowedSlots: ['right-dock'],
+      defaultSlots: ['right-dock'],
+      paletteCommands: [
+        {
+          id: 'open-overlay',
+          title: 'Inspect Context Graph',
+          subtitle: 'Open graph overlay',
+          keywords: ['graph', 'context'],
+          intent: { type: 'overlay.open', modId: 'v3-cmd-mod', kind: 'popup', widthPx: 500 },
+        },
+      ],
+    };
+    const v3ModOverlayOnly: KiteModManifest = {
+      ...PALETTE_MOD_MANIFEST,
+      schemaVersion: 3,
+      id: 'v3-overlay-only',
+      name: 'Overlay Only Mod',
+      allowedRegions: ['right-dock'],
+      defaultRegion: 'right-dock',
+      allowedSlots: ['right-dock'],
+      defaultSlots: ['right-dock'],
+      overlay: { kind: 'dialog', widthPx: 620, heightPx: 440, anchor: 'center' },
+    };
+
+    registerInstalledMod(v3ModWithCommands);
+    registerInstalledMod(v3ModOverlayOnly);
+    enableMod(v3ModWithCommands.id, 'right-dock');
+    enableMod(v3ModOverlayOnly.id, 'right-dock');
+
+    vi.spyOn(pluginRuntime, 'listInstalledPlugins').mockResolvedValue([
+      {
+        dirId: 'sample-plugin',
+        name: 'sample-plugin',
+        displayName: 'Sample UI Plugin',
+        description: 'Plugin with web UI sidecar',
+        keywords: ['inspector'],
+        suggestedPrompts: [],
+        source: 'workspace',
+        format: 'native',
+        rootPath: '/tmp/sample-plugin',
+        enabled: true,
+        canUninstall: true,
+        hasHooks: false,
+        skills: [],
+        ruleNames: [],
+        agentSlugs: [],
+        mcpServers: [],
+        sidecars: [
+          {
+            namespacedId: 'sample-plugin:ui',
+            sidecarId: 'ui',
+            pluginId: 'sample-plugin',
+            pluginName: 'Sample UI Plugin',
+            displayName: 'Sample Sidecar UI',
+            description: 'Inspects plugin state',
+            hasWebUi: true,
+            views: [{ title: 'Main', path: 'index.html', entrypoint: 'index.html' }],
+            state: 'running',
+            logPath: '/tmp/sidecar.log',
+            restartCount: 0,
+          },
+        ],
+      },
+    ]);
+
+    const overlayEvents: Array<Record<string, unknown>> = [];
+    const onOverlay = (e: Event) => overlayEvents.push((e as CustomEvent<Record<string, unknown>>).detail);
+    window.addEventListener(MOD_OVERLAY_OPEN_EVENT, onOverlay);
+
+    try {
+      render(<CommandPaletteModal isOpen={true} onClose={vi.fn()} platform="windows" />);
+
+      const input = screen.getByPlaceholderText(/Type a command/);
+      fireEvent.change(input, { target: { value: 'Inspect Context Graph' } });
+      fireEvent.click(screen.getByRole('option', { name: /Inspect Context Graph/i }));
+      expect(overlayEvents).toHaveLength(1);
+      expect(overlayEvents[0]).toMatchObject({
+        modId: 'v3-cmd-mod',
+        kind: 'popup',
+        widthPx: 500,
+      });
+
+      fireEvent.change(input, { target: { value: 'Overlay Only Mod' } });
+      expect(screen.getByRole('option', { name: /Open Overlay Only Mod overlay/i })).toBeInTheDocument();
+
+      fireEvent.change(input, { target: { value: 'Sample Sidecar UI' } });
+      const pluginOption = await screen.findByRole('option', { name: /Sample Sidecar UI/i });
+      fireEvent.click(pluginOption);
+      expect(overlayEvents).toHaveLength(2);
+      expect(overlayEvents[1]).toMatchObject({
+        pluginSidecarId: 'sample-plugin:ui',
+        viewPath: 'index.html',
+      });
+    } finally {
+      window.removeEventListener(MOD_OVERLAY_OPEN_EVENT, onOverlay);
+      vi.restoreAllMocks();
+    }
   });
 });

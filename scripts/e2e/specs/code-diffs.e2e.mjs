@@ -623,6 +623,29 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
   }
   const nestedChildRow = filesPane.locator('.files-tree-row', { hasText: 'notes.txt' }).first();
   await nestedChildRow.waitFor({ state: 'visible', timeout: 10_000 });
+  const nestedDraggable = await nestedFolderRow.getAttribute('draggable');
+  if (nestedDraggable !== 'true') {
+    throw new Error(`Expected revealed folder row to be draggable="true", got ${JSON.stringify(nestedDraggable)}`);
+  }
+  const entriesCheck = await page.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__?.invoke;
+    if (typeof invoke !== 'function') return { ok: false, reason: 'missing tauri invoke' };
+    const res = await invoke('list_workspace_entries', {
+      request: { supportedSchemaVersion: 1, workspaceId: 'e2e-files-workspace-01' },
+    });
+    const top = Array.isArray(res?.topLevelFolders) ? res.topLevelFolders : [];
+    const folders = Array.isArray(res?.folders) ? res.folders : [];
+    const files = Array.isArray(res?.files) ? res.files : [];
+    return {
+      ok: top.includes('docs') && folders.includes('docs/nested') && files.includes('docs/nested/notes.txt'),
+      top,
+      folders,
+      files,
+    };
+  });
+  if (!entriesCheck.ok) {
+    throw new Error(`Expected list_workspace_entries IPC to return workspace folders & files, got: ${JSON.stringify(entriesCheck)}`);
+  }
   await assertNoHorizontalOverflow(page, 'Files after folder link reveal (1366x840)', ['[data-testid="side-files"]']);
   await captureArtifactScreenshot(page, artifactsDir, '06c-files-folder-link-reveal-1366x840');
 

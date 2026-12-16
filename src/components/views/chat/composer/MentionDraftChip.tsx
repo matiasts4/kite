@@ -1,3 +1,4 @@
+import { FolderIcon } from '../ChatIcons';
 import {
   mentionChipLabel,
   writeMentionClipboard,
@@ -15,9 +16,10 @@ export function MentionDraftChip({
   token,
   onRemove,
 }: MentionDraftChipProps) {
+  const isFolder = mention.kind === 'folder';
   return (
     <span
-      className="citation-chip rounded-sm"
+      className={isFolder ? 'citation-chip citation-chip--folder rounded-sm' : 'citation-chip rounded-sm'}
       contentEditable={false}
       data-mention-token={token}
       data-mention-kind={mention.kind}
@@ -33,7 +35,12 @@ export function MentionDraftChip({
         }
       }}
     >
-      <span className="citation-chip__jump">{mentionChipLabel(mention)}</span>
+      <span className="citation-chip__jump">
+        {isFolder ? (
+          <FolderIcon size={12} className="md-path__folder-icon" aria-hidden="true" />
+        ) : null}
+        {mentionChipLabel(mention)}
+      </span>
     </span>
   );
 }

@@ -1,9 +1,13 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, fireEvent } from '@testing-library/react';
+import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
 import { MarkdownMessage, isFileHref, isFilePathCandidate } from './MarkdownMessage';
 import * as filePreviewNav from '../../../lib/filePreviewNav';
 import * as sidecarNav from '../../../lib/sidecarNav';
 import * as terminalLinkNav from '../../../lib/terminalLinkNav';
+import {
+  invalidateWorkspaceEntriesCache,
+  seedWorkspaceEntriesCache,
+} from '../../../lib/workspaceEntriesCache';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('MarkdownMessage sidecar:// URI handling', () => {
@@ -14,7 +18,9 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
   });
 
   afterEach(() => {
+    cleanup();
     resetAppLocaleForTests();
+    invalidateWorkspaceEntriesCache();
   });
 
   it('excludes sidecar:// URIs from isFileHref while keeping real file links', () => {
@@ -95,8 +101,13 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     expect(openSidecarSpy).not.toHaveBeenCalled();
   });
 
-  it('detects folder links, plain-text folder paths, and inline-code folders and routes them to Files without collapsing tree', () => {
+  it('detects folder links, plain-text folder paths, inline-code folders, bold/heading paths, and bare workspace folders on single click', () => {
     const openFileSpy = vi.spyOn(filePreviewNav, 'openFileInRightDock').mockImplementation(() => {});
+    seedWorkspaceEntriesCache('ws-folders', {
+      topLevelFolders: ['src-tauri', 'scripts', 'docs', 'odd'],
+      folders: ['src-tauri', 'scripts', 'docs', 'odd', 'odd/tasks', 'src/components/views', '.agents/skills'],
+      files: ['src/App.tsx'],
+    });
 
     expect(isFilePathCandidate('src/components/views')).toBe(true);
     expect(isFilePathCandidate('docs/')).toBe(true);
@@ -109,32 +120,71 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     const { container } = render(
       <MarkdownMessage
         workspaceId="ws-folders"
-        text="Browse [Views](src/components/views), check docs/. or inspect `odd/tasks/`."
+        text={'### src/components/views\n\nBrowse [Views](src/components/views), check **docs/**, inspect `odd/tasks/`, open `src-tauri`, and ignore `const`.'}
       />,
     );
 
     const folderLink = screen.getByRole('link', { name: 'Views' });
+    expect(folderLink).toHaveAttribute('data-path-kind', 'folder');
     fireEvent.click(folderLink);
     expect(openFileSpy).toHaveBeenCalledWith({
       candidate: 'src/components/views',
       workspaceId: 'ws-folders',
     });
 
-    const plainPath = container.querySelector('.md-path');
-    expect(plainPath?.textContent).toBe('docs/');
-    fireEvent.click(plainPath!, { ctrlKey: true, button: 0 });
+    const plainPaths = container.querySelectorAll('.md-path');
+    expect(plainPaths.length).toBeGreaterThanOrEqual(2);
+    expect(plainPaths[0]?.textContent).toBe('src/components/views');
+    expect(plainPaths[1]?.textContent).toBe('docs/');
+    expect(plainPaths[1]).toHaveAttribute('data-path-kind', 'folder');
+    // Direct single click without Ctrl opens folder
+    fireEvent.click(plainPaths[1]!, { button: 0 });
     expect(openFileSpy).toHaveBeenCalledWith({
       candidate: 'docs/',
       workspaceId: 'ws-folders',
     });
 
-    const codePath = container.querySelector('.md-inline-code--path');
-    expect(codePath?.textContent).toBe('odd/tasks/');
-    fireEvent.click(codePath!, { ctrlKey: true, button: 0 });
+    const codePaths = container.querySelectorAll('.md-inline-code--path');
+    expect(codePaths.length).toBe(2);
+    expect(codePaths[0]?.textContent).toBe('odd/tasks/');
+    expect(codePaths[0]).toHaveAttribute('data-path-kind', 'folder');
+    fireEvent.click(codePaths[0]!, { button: 0 });
     expect(openFileSpy).toHaveBeenCalledWith({
       candidate: 'odd/tasks/',
       workspaceId: 'ws-folders',
     });
+
+    // Bare workspace top-level folder inside inline code is detected & clickable
+    expect(codePaths[1]?.textContent).toBe('src-tauri');
+    expect(codePaths[1]).toHaveAttribute('data-path-kind', 'folder');
+    fireEvent.click(codePaths[1]!, { button: 0 });
+    expect(openFileSpy).toHaveBeenCalledWith({
+      candidate: 'src-tauri',
+      workspaceId: 'ws-folders',
+    });
+
+    // Non-folder inline code token stays non-clickable
+    const allInlineCodes = Array.from(container.querySelectorAll('.md-inline-code'));
+    const constCode = allInlineCodes.find((el) => el.textContent === 'const');
+    expect(constCode).toBeTruthy();
+    expect(constCode).not.toHaveClass('md-inline-code--path');
+  });
+
+  it('skips single-click path navigation when the user has an active text selection', () => {
+    const openFileSpy = vi.spyOn(filePreviewNav, 'openFileInRightDock').mockImplementation(() => {});
+    const selectionSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      toString: () => 'src/components',
+    } as unknown as Selection);
+
+    const { container } = render(
+      <MarkdownMessage workspaceId="ws-sel" text="Open `src/components/views` please." />,
+    );
+    const codePath = container.querySelector('.md-inline-code--path')!;
+    fireEvent.click(codePath, { button: 0 });
+    expect(openFileSpy).not.toHaveBeenCalled();
+
+    selectionSpy.mockRestore();
   });
 
   it('routes HTTP links into the built-in RightDock browser when openLinksInBuiltInBrowser is enabled', () => {
@@ -172,13 +222,13 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
-    expect(container.querySelector('.md-path')).toHaveAttribute('title', 'Ctrl + Click to open in Files');
+    expect(container.querySelector('.md-path')).toHaveAttribute('title', 'Click to open in Files');
 
     act(() => {
       setAppLocale('es');
     });
 
     expect(screen.getByRole('button', { name: 'Copiar' })).toBeInTheDocument();
-    expect(container.querySelector('.md-path')).toHaveAttribute('title', 'Ctrl + clic para abrir en Archivos');
+    expect(container.querySelector('.md-path')).toHaveAttribute('title', 'Clic para abrir en Archivos');
   });
 });

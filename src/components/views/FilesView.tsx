@@ -55,6 +55,7 @@ import {
   updateDockScopeFiles,
 } from '../dock/dockScopeStore';
 import { FilesEmptyState } from './files/FilesEmptyState';
+import { invalidateWorkspaceEntriesCache } from '../../lib/workspaceEntriesCache';
 import { translate, useMessages } from '../../lib/i18n';
 import { filesDiffsMessages } from '../../lib/i18n/messages/filesDiffs';
 import './files.css';
@@ -788,6 +789,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
           return;
         }
 
+        setFolderRevealTarget(null);
         if (req.collapseTree) {
           setShowTree(false);
         }
@@ -1152,6 +1154,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
           : translate(filesDiffsMessages, 'statusCreatedFile', { name })
       );
       setTimeout(() => setStatusMessage(null), 2500);
+      invalidateWorkspaceEntriesCache(currentWsId);
       void refreshGit(currentWsId);
       if (kind === 'file') {
         await openCandidate({
@@ -1259,6 +1262,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         translate(filesDiffsMessages, 'statusRenamedTo', { name: res.entry.displayName })
       );
       setTimeout(() => setStatusMessage(null), 2500);
+      invalidateWorkspaceEntriesCache(currentWsId);
       void refreshGit(currentWsId);
     },
     [
@@ -1326,6 +1330,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         translate(filesDiffsMessages, 'statusDeletedNamed', { name: displayName })
       );
       setTimeout(() => setStatusMessage(null), 2500);
+      invalidateWorkspaceEntriesCache(currentWsId);
       void refreshGit(currentWsId);
     },
     [
@@ -1351,6 +1356,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
     const handleFilePreviewEvent = (e: Event) => {
       const customEvent = e as CustomEvent<FilePreviewRequest>;
       if (customEvent.detail) {
+        consumePendingFilePreview();
         void openCandidate(customEvent.detail);
       }
     };

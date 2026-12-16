@@ -457,11 +457,11 @@
 }
 
 .diff-stat-label__add {
-  color: #34d399;
+  color: var(--diff-addition, var(--running-text));
 }
 
 .diff-stat-label__del {
-  color: #f87171;
+  color: var(--diff-deletion, var(--danger-ink));
 }
 
 .changed-files-card__btn {
@@ -482,7 +482,7 @@
 
 .changed-files-card__btn:hover {
   background: var(--hover-fill, rgba(255, 255, 255, 0.12));
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: var(--control-stroke-hover);
   color: var(--text-primary, #f4f4f5);
 }
 

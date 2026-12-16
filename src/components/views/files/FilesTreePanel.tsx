@@ -188,7 +188,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     const targetEl = treeButtonRefs.current.get(folderRevealTarget.entryId);
     if (targetEl && typeof targetEl.scrollIntoView === 'function') {
       lastScrolledRevealNonceRef.current = folderRevealTarget.nonce;
-      targetEl.scrollIntoView({ block: 'nearest' });
+      targetEl.scrollIntoView({ block: 'center' });
     }
   }, [folderRevealTarget, queryLower, expandedFolders, folderChildren]);
 
@@ -677,7 +677,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
                     if (el) treeButtonRefs.current.set(entry.entryId, el);
                     else treeButtonRefs.current.delete(entry.entryId);
                   }}
-                  draggable={!isDir}
+                  draggable={true}
                   data-entry-kind={entry.kind}
                   data-relative-path={pathForEntry}
                   aria-current={isSelected || isFocusedFolder ? 'true' : undefined}
@@ -687,10 +687,17 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
                   style={{ paddingLeft: `${depth * 14 + 8}px` }}
                   onKeyDown={(e) => handleTreeKeyDown(e, flatItem)}
                   onDragStart={(event) => {
-                    if (isDir || !currentWsId || !resourceId) return;
+                    if (!currentWsId || !resourceId) return;
                     event.dataTransfer.setData(
                       'application/x-kite-files-entry',
-                      JSON.stringify({ workspaceId: currentWsId, resourceId, entryId: entry.entryId })
+                      JSON.stringify({
+                        workspaceId: currentWsId,
+                        resourceId,
+                        entryId: entry.entryId,
+                        relativePath: pathForEntry,
+                        kind: entry.kind,
+                        name: entry.displayName,
+                      })
                     );
                     event.dataTransfer.effectAllowed = 'copy';
                   }}

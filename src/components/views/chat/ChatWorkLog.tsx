@@ -21,6 +21,7 @@ import {
   workedForLine,
 } from './activityPresentation';
 import { UnifiedDiffView } from './UnifiedDiffView';
+import { isLikelyFolderPath } from './MarkdownMessage';
 import { openFileInRightDock } from '../../../lib/filePreviewNav';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
@@ -103,12 +104,14 @@ function parseToolDisplayMeta(item: ChatItem, locale: AppLocale): ParsedToolMeta
 
 export const ChatWorkEntry: React.FC<{
   item: ChatItem;
+  workspaceId?: string | null;
   running?: boolean;
   stepIndex?: number;
   /** True when this row is new and should animate in. */
   enter?: boolean;
 }> = ({
   item,
+  workspaceId = null,
   running,
   enter = false,
 }) => {
@@ -196,12 +199,16 @@ export const ChatWorkEntry: React.FC<{
             setExpanded((v) => !v);
             return;
           }
-          const openInSidebar = sidebarFile || e.ctrlKey || e.metaKey;
+          const openInSidebar =
+            sidebarFile ||
+            e.ctrlKey ||
+            e.metaKey ||
+            (!hasText && Boolean(openPath) && isLikelyFolderPath(openPath));
           if (openInSidebar) {
             e.preventDefault();
             openFileInRightDock({
               candidate: openPath,
-              workspaceId: (item as { workspaceId?: string | null }).workspaceId || null,
+              workspaceId: workspaceId || (item as { workspaceId?: string | null }).workspaceId || null,
               preferRendered: true,
             });
             return;
@@ -269,6 +276,7 @@ export const ChatWorkEntry: React.FC<{
 
 export const ChatWorkGroup: React.FC<{
   items: ChatItem[];
+  workspaceId?: string | null;
   running?: boolean;
   enterFor?: (id: string) => boolean;
   interrupted?: boolean;
@@ -276,6 +284,7 @@ export const ChatWorkGroup: React.FC<{
   defaultExpanded?: boolean;
 }> = React.memo(({
   items,
+  workspaceId = null,
   running,
   enterFor,
   interrupted = false,
@@ -344,6 +353,7 @@ export const ChatWorkGroup: React.FC<{
             <ChatWorkEntry
               key={item.id}
               item={item}
+              workspaceId={workspaceId}
               running={(running && item.streaming) || item.streaming}
               stepIndex={idx}
               enter={enterFor?.(item.id) ?? false}

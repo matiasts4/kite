@@ -935,6 +935,7 @@ fn main() {
             list_connections,
             list_dictation_input_devices,
             list_files_directory,
+            list_workspace_entries,
             list_launch_presets,
             list_live_chat_runs,
             list_prompts,

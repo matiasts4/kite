@@ -1907,4 +1907,140 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(screen.queryByTestId('chat-routine-prompt-chip')).not.toBeInTheDocument();
     expect(screen.getByText('Why did Argos reply HEARTBEAT_OK in look-around mode?')).toBeInTheDocument();
   });
+
+  it('never renders false ShowInlineCard for unrelated commands/tools or failed kite_show calls, while rendering real succeeded kite_show views', () => {
+    const unrelatedCmd = mockItem({
+      id: 'cmd-grep-show',
+      kind: 'command',
+      title: 'rg kite_show src-tauri/src/',
+      status: 'completed',
+      text: 'src-tauri/src/dispatch/mcp.rs:174',
+    });
+    const unrelatedTool = mockItem({
+      id: 'tool-read-show',
+      kind: 'tool',
+      toolName: 'read_file',
+      title: 'Read kite_show_spec.md',
+      status: 'completed',
+      text: 'file contents',
+    });
+    const failedShow = mockItem({
+      id: 'tool-show-failed',
+      kind: 'tool',
+      toolName: 'kite_show',
+      title: 'kite_show',
+      status: 'failed',
+      detail: JSON.stringify({
+        pane: 'broken-view',
+        title: 'Broken view',
+        blocks: [{ type: 'markdown', text: 'fail' }],
+      }),
+      text: 'Permission denied: plugin show is disabled',
+    });
+    const emptyShow = mockItem({
+      id: 'tool-show-empty',
+      kind: 'tool',
+      toolName: 'kite_show',
+      title: 'kite_show',
+      status: 'completed',
+      detail: null,
+      text: '',
+    });
+    const realShow = mockItem({
+      id: 'tool-show-real',
+      kind: 'tool',
+      toolName: 'mcp_kite-dispatch_kite_show',
+      title: 'kite-dispatch · kite_show',
+      status: 'completed',
+      detail: JSON.stringify({
+        pane: 'hero-preview',
+        title: 'Hero preview',
+        blocks: [
+          { type: 'prototype', title: 'Landing V1', html: '<h1>Hi</h1>' },
+          { type: 'image', src: 'https://example.com/a.png' },
+        ],
+      }),
+      text: 'Created view hero-preview',
+    });
+
+    // Grouping: unrelated command, unrelated tool, and failed kite_show stay grouped in work; realShow ungroups
+    const rows = groupTranscriptRows([unrelatedCmd, unrelatedTool, failedShow, realShow]);
+    expect(rows.some((r) => r.kind === 'work' && r.items.some((i) => i.id === 'cmd-grep-show'))).toBe(true);
+    expect(rows.some((r) => r.kind === 'work' && r.items.some((i) => i.id === 'tool-read-show'))).toBe(true);
+    expect(rows.some((r) => r.kind === 'work' && r.items.some((i) => i.id === 'tool-show-failed'))).toBe(true);
+    expect(rows.some((r) => r.kind === 'item' && r.item.id === 'tool-show-real')).toBe(true);
+
+    const { rerender } = render(<ChatItemRow item={unrelatedCmd} threadId="th-1" />);
+    expect(screen.queryByTestId('show-inline-card')).not.toBeInTheDocument();
+
+    rerender(<ChatItemRow item={unrelatedTool} threadId="th-1" />);
+    expect(screen.queryByTestId('show-inline-card')).not.toBeInTheDocument();
+
+    rerender(<ChatItemRow item={failedShow} threadId="th-1" />);
+    expect(screen.queryByTestId('show-inline-card')).not.toBeInTheDocument();
+
+    rerender(<ChatItemRow item={emptyShow} threadId="th-1" />);
+    expect(screen.queryByTestId('show-inline-card')).not.toBeInTheDocument();
+
+    rerender(<ChatItemRow item={realShow} threadId="th-1" />);
+    expect(screen.getByTestId('show-inline-card')).toBeInTheDocument();
+    expect(screen.getByText('Hero preview')).toBeInTheDocument();
+    expect(screen.getByText('Prototype')).toBeInTheDocument();
+  });
+
+  it('forwards workspaceId to assistant markdown links, user folder mentions, and clickable folder attachment chips', async () => {
+    const filePreviewNav = await import('../../../lib/filePreviewNav');
+    const openSpy = vi.spyOn(filePreviewNav, 'openFileInRightDock').mockImplementation(() => {});
+
+    const assistantItem = mockItem({
+      id: 'a-ws-folder',
+      kind: 'assistant',
+      text: 'Inspect `src/components/views` right now.',
+    });
+    const { container, rerender } = render(
+      <ChatItemRow item={assistantItem} workspaceId="ws-project-9" />,
+    );
+    const assistantCode = container.querySelector('.md-inline-code--folder')!;
+    fireEvent.click(assistantCode, { button: 0 });
+    expect(openSpy).toHaveBeenCalledWith({
+      candidate: 'src/components/views',
+      workspaceId: 'ws-project-9',
+    });
+
+    openSpy.mockClear();
+    const userItem = mockItem({
+      id: 'u-ws-folder',
+      kind: 'user',
+      text: 'Check [src/components/views/](src/components/views/) and `odd/tasks/`.',
+      attachments: [
+        {
+          resourceId: 'att-dir-1',
+          displayName: 'views',
+          isDirectory: true,
+          byteSize: null,
+          path: 'src/components/views',
+        },
+      ],
+    });
+    rerender(<ChatItemRow item={userItem} workspaceId="ws-project-9" />);
+
+    const mentionBtn = screen.getByRole('button', { name: 'src/components/views/' });
+    expect(mentionBtn).toHaveAttribute('data-path-kind', 'folder');
+    fireEvent.click(mentionBtn);
+    expect(openSpy).toHaveBeenCalledWith({
+      candidate: 'src/components/views/',
+      workspaceId: 'ws-project-9',
+    });
+
+    openSpy.mockClear();
+    const attBtn = screen.getByRole('button', { name: 'views' });
+    expect(attBtn).toHaveAttribute('data-path-kind', 'folder');
+    fireEvent.click(attBtn);
+    expect(openSpy).toHaveBeenCalledWith({
+      candidate: 'src/components/views',
+      workspaceId: 'ws-project-9',
+    });
+
+    openSpy.mockRestore();
+  });
 });

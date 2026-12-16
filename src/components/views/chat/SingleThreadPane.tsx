@@ -17,6 +17,7 @@ import {
 import { useVoiceSession, voiceSessionStore, type VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
 import { isDefaultDraftTitle, isEphemeralDraftId } from './ephemeralDraft';
 import { unregisteredWorkingDirectoryOf } from '../../../lib/workspacePathLabel';
+import { useWorkspaceEntries } from '../../../lib/workspaceEntriesCache';
 import {
   buildVoiceSessionBoundaryItem,
   extractSeededThreadMessages,
@@ -415,6 +416,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
                 {row.kind === 'work' ? (
                   <ChatWorkGroup
                     items={row.items}
+                    workspaceId={activeWsId}
                     running={running && rowIdx === liveWorkIdx}
                     enterFor={enterFor}
                     interrupted={stoppedByBuilder && rowIdx === displayedRows.length - 1}
@@ -591,6 +593,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 }) => {
   const { t } = useMessages(chatComposerToolsMessages);
   const activeWsId = thread.workspaceId || (embedded ? workspaceId : null);
+  const workspaceEntries = useWorkspaceEntries(activeWsId);
   const currentWorkspace = activeWsId ? workspaces?.find((w) => w.id === activeWsId) : undefined;
   const effectiveWorkspaceName = activeWsId
     ? currentWorkspace?.displayName ||
@@ -1956,6 +1959,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               }
               unregisteredWorkingDir={unregisteredWorkingDir}
               workspaces={workspaceOptions}
+              files={workspaceEntries.files as string[]}
+              folders={workspaceEntries.folders as string[]}
               agents={agents}
               availableCommands={thread.availableCommands}
               onSelectWorkspace={handleSelectHeaderWorkspace}

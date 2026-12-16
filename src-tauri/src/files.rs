@@ -2,7 +2,7 @@ use crate::persist::{all_workspace_paths, body, workspace_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -1167,7 +1167,7 @@ fn parse_line_and_strip(path: &str) -> (String, Option<u32>, Option<u32>) {
     (text, line, column)
 }
 
-fn find_entry_in_tree(root: &Path, relative_suffix: &str) -> Option<PathBuf> {
+fn find_entry_in_tree(root: &Path, relative_suffix: &str, prefer_dir: bool) -> Option<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     let target_norm = relative_suffix.to_ascii_lowercase().replace('\\', "/");
     let target_trimmed = target_norm.trim_start_matches('/').trim_end_matches('/');
@@ -1206,6 +1206,9 @@ fn find_entry_in_tree(root: &Path, relative_suffix: &str) -> Option<PathBuf> {
                     if let Ok(canon) = path.canonicalize() {
                         if canon.starts_with(root) {
                             exact_dir_suffix = Some(canon);
+                            if prefer_dir {
+                                break;
+                            }
                         }
                     }
                 } else if !has_slash && bare_dir_name.is_none() && name_lower == bare_name {
@@ -1218,11 +1221,13 @@ fn find_entry_in_tree(root: &Path, relative_suffix: &str) -> Option<PathBuf> {
                 stack.push(path);
             } else if path.is_file() {
                 let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-                if norm.ends_with(&suffix_slash) || norm.ends_with(target_trimmed) {
+                if exact_file_suffix.is_none() && (norm.ends_with(&suffix_slash) || norm == target_trimmed) {
                     if let Ok(canon) = path.canonicalize() {
                         if canon.starts_with(root) {
                             exact_file_suffix = Some(canon);
-                            break;
+                            if !prefer_dir {
+                                break;
+                            }
                         }
                     }
                 }
@@ -1235,14 +1240,21 @@ fn find_entry_in_tree(root: &Path, relative_suffix: &str) -> Option<PathBuf> {
                 }
             }
         }
-        if exact_file_suffix.is_some() {
+        if (prefer_dir && exact_dir_suffix.is_some()) || (!prefer_dir && exact_file_suffix.is_some()) {
             break;
         }
     }
-    exact_file_suffix
-        .or(exact_dir_suffix)
-        .or(bare_file_name)
-        .or(bare_dir_name)
+    if prefer_dir {
+        exact_dir_suffix
+            .or(bare_dir_name)
+            .or(exact_file_suffix)
+            .or(bare_file_name)
+    } else {
+        exact_file_suffix
+            .or(exact_dir_suffix)
+            .or(bare_file_name)
+            .or(bare_dir_name)
+    }
 }
 
 fn locate_candidate_with_root(root: &Path, candidate: &str) -> Option<(PathBuf, Option<u32>, Option<u32>)> {
@@ -1256,6 +1268,7 @@ fn locate_candidate_with_root(root: &Path, candidate: &str) -> Option<(PathBuf, 
         clean.pop();
     }
 
+    let wants_dir = clean.ends_with('/') || clean.ends_with('\\');
     let trimmed_slash = clean.trim_end_matches(|c| c == '/' || c == '\\').to_string();
     let mut attempts = vec![
         clean.clone(),
@@ -1277,20 +1290,32 @@ fn locate_candidate_with_root(root: &Path, candidate: &str) -> Option<(PathBuf, 
         let joined = if raw.is_absolute() { raw } else { root.join(trimmed_attempt) };
         if let Ok(canonical) = joined.canonicalize() {
             if (canonical.is_file() || canonical.is_dir()) && canonical.starts_with(root) {
+                if wants_dir && !canonical.is_dir() {
+                    continue;
+                }
                 return Some((canonical, line, col));
             }
         }
     }
 
-    // Fallback: search for file or folder by suffix or name in workspace tree
+    // Match workspace root folder by its own display name (e.g. `kite/` or `kite`)
     let target_norm = clean
         .replace('\\', "/")
         .trim_start_matches("./")
         .trim_start_matches('/')
         .trim_end_matches('/')
         .to_string();
+    if !target_norm.is_empty() && !target_norm.contains('/') {
+        if let Some(root_name) = root.file_name().and_then(|n| n.to_str()) {
+            if root_name.eq_ignore_ascii_case(&target_norm) {
+                return Some((root.to_path_buf(), None, None));
+            }
+        }
+    }
+
+    // Fallback: search for file or folder by suffix or name in workspace tree
     if !target_norm.is_empty() && !target_norm.contains("..") {
-        if let Some(found) = find_entry_in_tree(root, &target_norm) {
+        if let Some(found) = find_entry_in_tree(root, &target_norm, wants_dir) {
             return Some((found, line, col));
         }
     }
@@ -1595,6 +1620,159 @@ pub fn close_files_resource(request: Option<Value>) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("");
     close_files(resource_id)
+}
+
+const WORKSPACE_ENTRIES_MAX_DEPTH: usize = 8;
+const WORKSPACE_ENTRIES_MAX_VISITED: usize = 8000;
+const WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS: usize = 800;
+const WORKSPACE_ENTRIES_DEFAULT_MAX_FILES: usize = 1500;
+
+fn should_skip_workspace_index_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | "coverage"
+            | ".next"
+            | ".turbo"
+            | ".nuxt"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | "out"
+            | ".cache"
+            | "test-results"
+            | ".parcel-cache"
+    )
+}
+
+fn list_workspace_entries_for_root(
+    root: &Path,
+    max_folders: usize,
+    max_files: usize,
+) -> (Vec<String>, Vec<String>, Vec<String>, bool) {
+    let mut top_level_folders: Vec<String> = Vec::new();
+    let mut folders: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut truncated = false;
+    let mut visited: usize = 0;
+
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0));
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if visited >= WORKSPACE_ENTRIES_MAX_VISITED {
+            truncated = true;
+            break;
+        }
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            continue;
+        };
+
+        let mut dir_children: Vec<(String, PathBuf, bool)> = Vec::new();
+        for entry in read_dir.flatten() {
+            visited += 1;
+            if visited > WORKSPACE_ENTRIES_MAX_VISITED {
+                truncated = true;
+                break;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name_os = entry.file_name();
+            let Some(name) = name_os.to_str() else { continue };
+            if !display_name_ok(name) {
+                continue;
+            }
+            let is_dir = ft.is_dir();
+            if is_dir && should_skip_workspace_index_dir(name) {
+                continue;
+            }
+            let path = entry.path();
+            if !is_dir && !ft.is_file() {
+                continue;
+            }
+            dir_children.push((name.to_string(), path, is_dir));
+        }
+
+        dir_children.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        for (name, path, is_dir) in dir_children {
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
+            if !canonical.starts_with(root) {
+                continue;
+            }
+            let rel = relative_key(root, &canonical);
+            if rel.is_empty() {
+                continue;
+            }
+            if is_dir {
+                if depth == 0 {
+                    top_level_folders.push(name);
+                }
+                if folders.len() < max_folders {
+                    folders.push(rel);
+                } else {
+                    truncated = true;
+                }
+                if depth + 1 < WORKSPACE_ENTRIES_MAX_DEPTH {
+                    queue.push_back((canonical, depth + 1));
+                }
+            } else if files.len() < max_files {
+                files.push(rel);
+            } else {
+                truncated = true;
+            }
+        }
+    }
+
+    top_level_folders.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()).then_with(|| a.cmp(b)));
+    (top_level_folders, folders, files, truncated)
+}
+
+#[tauri::command]
+pub fn list_workspace_entries(request: Option<Value>) -> Result<Value, FilesError> {
+    let req = body(&request);
+    let workspace_id = req
+        .and_then(|r| r.get("workspaceId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if workspace_id.is_empty() {
+        return Err(FilesError::new("invalid_request", "workspaceId is required."));
+    }
+    let max_folders = req
+        .and_then(|r| r.get("maxFolders"))
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).clamp(1, 2000))
+        .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS);
+    let max_files = req
+        .and_then(|r| r.get("maxFiles"))
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).clamp(1, 4000))
+        .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FILES);
+
+    let root = workspace_root(workspace_id)?;
+    let (top_level_folders, folders, files, truncated) =
+        list_workspace_entries_for_root(&root, max_folders, max_files);
+
+    Ok(json!({
+        "schemaVersion": 1,
+        "workspaceId": workspace_id,
+        "topLevelFolders": top_level_folders,
+        "folders": folders,
+        "files": files,
+        "truncated": truncated
+    }))
 }
 
 #[tauri::command]
@@ -2003,5 +2181,56 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&external_dir);
+    }
+
+    #[test]
+    fn test_locate_candidate_trailing_slash_prefers_directory_and_root_name() {
+        let (_ws_id, res_id, _root_id, root) = register_temp_resource("kite-dir-pref");
+        fs::create_dir_all(root.join("src").join("docs")).unwrap();
+        fs::write(root.join("src").join("docs.ts"), "export {};").unwrap();
+        fs::create_dir_all(root.join(".agents").join("skills")).unwrap();
+
+        // Trailing slash prefers directory `src/docs` over file `src/docs.ts`
+        let (dir_match, _, _) =
+            locate_candidate_with_root(&root, "docs/").expect("docs/ should resolve to directory");
+        assert!(dir_match.is_dir());
+        assert_eq!(dir_match, root.join("src").join("docs"));
+
+        // Matching the workspace root's own name resolves to root directory
+        let root_name = root.file_name().unwrap().to_string_lossy().to_string();
+        let (root_by_name, _, _) = locate_candidate_with_root(&root, &format!("{root_name}/"))
+            .expect("Workspace root name with slash should resolve to root");
+        assert_eq!(root_by_name, root);
+
+        close_files(&res_id);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_list_workspace_entries_collects_folders_files_and_skips_heavy_dirs() {
+        let (_ws_id, res_id, _root_id, root) = register_temp_resource("kite-ws-entries");
+        fs::create_dir_all(root.join("src").join("components").join("views")).unwrap();
+        fs::create_dir_all(root.join(".agents").join("skills")).unwrap();
+        fs::create_dir_all(root.join("node_modules").join("pkg")).unwrap();
+        fs::create_dir_all(root.join(".git").join("objects")).unwrap();
+        fs::create_dir_all(root.join("target").join("debug")).unwrap();
+        fs::write(root.join("README.md"), "# Test").unwrap();
+        fs::write(root.join("src").join("App.tsx"), "export {};").unwrap();
+        fs::write(root.join("node_modules").join("pkg").join("index.js"), "").unwrap();
+
+        let (top_level, folders, files, truncated) = list_workspace_entries_for_root(&root, 100, 100);
+        assert!(!truncated);
+        assert_eq!(top_level, vec![".agents".to_string(), "src".to_string()]);
+        assert!(folders.contains(&"src".to_string()));
+        assert!(folders.contains(&"src/components".to_string()));
+        assert!(folders.contains(&"src/components/views".to_string()));
+        assert!(folders.contains(&".agents/skills".to_string()));
+        assert!(!folders.iter().any(|f| f.starts_with("node_modules") || f.starts_with(".git") || f.starts_with("target")));
+        assert!(files.contains(&"README.md".to_string()));
+        assert!(files.contains(&"src/App.tsx".to_string()));
+        assert!(!files.iter().any(|f| f.starts_with("node_modules")));
+
+        close_files(&res_id);
+        let _ = fs::remove_dir_all(&root);
     }
 }

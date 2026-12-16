@@ -1918,4 +1918,53 @@ describe('ChatComposer - Behavioral Tests', () => {
     fireEvent.click(screen.getByTestId('browser-context-pill-remove'));
     expect(screen.queryByTestId('browser-context-pill')).toBeNull();
   });
+
+  it('lists workspace folders in the @ mention menu, inserts folder chips, and opens folder attachments in Files on click', async () => {
+    const filePreviewNav = await import('../../../lib/filePreviewNav');
+    const openSpy = vi.spyOn(filePreviewNav, 'openFileInRightDock').mockImplementation(() => {});
+    const user = userEvent.setup();
+
+    function FolderHarness() {
+      const [prompt, setPrompt] = useState('');
+      return (
+        <ChatComposer
+          {...defaultProps}
+          threadWorkspaceId="ws-folder-chat"
+          prompt={prompt}
+          onChangePrompt={setPrompt}
+          folders={['src/components/views', 'docs']}
+          files={['src/App.tsx']}
+          attachments={[
+            {
+              resourceId: 'att-folder-1',
+              displayName: 'views',
+              isDirectory: true,
+              byteSize: null,
+              path: 'src/components/views',
+            },
+          ]}
+        />
+      );
+    }
+
+    render(<FolderHarness />);
+
+    const folderAttachmentBtn = screen.getByRole('button', { name: 'views' });
+    expect(folderAttachmentBtn).toHaveAttribute('data-path-kind', 'folder');
+    fireEvent.click(folderAttachmentBtn);
+    expect(openSpy).toHaveBeenCalledWith({
+      candidate: 'src/components/views',
+      workspaceId: 'ws-folder-chat',
+    });
+
+    await user.click(screen.getByRole('textbox'));
+    await user.type(screen.getByRole('textbox'), '@views');
+
+    const folderOption = screen.getByRole('option', { name: 'src/components/views/' });
+    expect(folderOption).toHaveAttribute('data-mention-kind', 'folder');
+    await user.click(folderOption);
+
+    expect(screen.getByText('src/components/views/')).toBeInTheDocument();
+    openSpy.mockRestore();
+  });
 });

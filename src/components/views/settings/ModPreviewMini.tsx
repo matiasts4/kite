@@ -20,7 +20,7 @@ import type {
 import { useGalleryPreviewImage } from './useGalleryPreviewImage';
 import './mod-preview-mini.css';
 
-export type PreviewRegionKey = 'right-dock' | 'sidebar' | 'status-bar' | 'composer';
+export type PreviewRegionKey = 'titlebar' | 'right-dock' | 'sidebar' | 'status-bar' | 'composer';
 type PreviewTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'running';
 type PreviewRow = readonly [label: string, tag: string, tone: PreviewTone];
 
@@ -33,11 +33,18 @@ interface PreviewSpec {
   statusText: string;
   meterClass?: string;
   sparkline?: boolean;
-  diorama?: boolean;
+  studioGrid?: boolean;
 }
 
-const REGION_ORDER: readonly PreviewRegionKey[] = ['right-dock', 'sidebar', 'composer', 'status-bar'];
+const REGION_ORDER: readonly PreviewRegionKey[] = [
+  'titlebar',
+  'right-dock',
+  'sidebar',
+  'composer',
+  'status-bar',
+];
 const REGION_TAB_KEYS: Record<PreviewRegionKey, SettingsCustomizationMessageKey> = {
+  titlebar: 'slotCompactTitlebarPill',
   'right-dock': 'filterDock',
   sidebar: 'filterSidebar',
   composer: 'slotCompactComposer',
@@ -73,7 +80,6 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
         locale
       );
     case 'agent-radar':
-    case 'swarm-mini-tree':
       return pickLocale(
         {
           en: {
@@ -331,20 +337,20 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
           en: {
             badge: 'PixelFX Studio',
             tone: 'running',
-            diorama: true,
-            dockRows: [['Live Pack Sprites', 'Cast', 'running']],
-            sidebarLine: 'Studio · 3 live sprites',
-            sidebarPill: '3',
-            statusText: 'KiteVerse · 3 active',
+            studioGrid: true,
+            dockRows: [['Pack · Side Prowl', 'Cast', 'running']],
+            sidebarLine: 'Studio · 4 zones',
+            sidebarPill: '4',
+            statusText: 'KiteVerse · Studio',
           },
           es: {
             badge: 'Estudio PixelFX',
             tone: 'running',
-            diorama: true,
-            dockRows: [['Sprites en vivo', 'Cast', 'running']],
-            sidebarLine: 'Estudio · 3 sprites vivos',
-            sidebarPill: '3',
-            statusText: 'KiteVerse · 3 activos',
+            studioGrid: true,
+            dockRows: [['Pack · Side Prowl', 'Cast', 'running']],
+            sidebarLine: 'Estudio · 4 zonas',
+            sidebarPill: '4',
+            statusText: 'KiteVerse · Estudio',
           },
         },
         locale
@@ -402,28 +408,6 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
         },
         locale
       );
-    case 'agent-trail':
-      return pickLocale(
-        {
-          en: {
-            badge: '3 active',
-            tone: 'running',
-            dockRows: [['coordinator · App.tsx', 'Active', 'running'], ['5 files touched', 'Open', 'accent']],
-            sidebarLine: '3 agents · 5 files',
-            sidebarPill: 'Trail',
-            statusText: 'Trail · 5 files',
-          },
-          es: {
-            badge: '3 activos',
-            tone: 'running',
-            dockRows: [['coordinator · App.tsx', 'Activo', 'running'], ['5 archivos tocados', 'Abrir', 'accent']],
-            sidebarLine: '3 agentes · 5 archivos',
-            sidebarPill: 'Trail',
-            statusText: 'Trail · 5 archivos',
-          },
-        },
-        locale
-      );
     default:
       return null;
   }
@@ -432,16 +416,25 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
 export function resolvePreviewRegions(
   allowedRegions: readonly ModRegion[],
   allowedSlots?: readonly ModExtensionSlot[],
-  defaultRegion?: ModRegion
+  defaultRegion?: ModRegion,
+  defaultSlots?: readonly ModExtensionSlot[]
 ): PreviewRegionKey[] {
   const hasExplicitSlots = Array.isArray(allowedSlots) && allowedSlots.length > 0;
   const combined = new Set<string>(hasExplicitSlots ? allowedSlots : allowedRegions);
+  if (Array.isArray(defaultSlots)) {
+    for (const slot of defaultSlots) combined.add(slot);
+  }
   const supported = REGION_ORDER.filter((region) => {
+    if (region === 'titlebar') return combined.has('titlebar.pill') || combined.has('titlebar');
     if (region === 'right-dock') return combined.has('right-dock') || combined.has('bottom-drawer');
     if (region === 'sidebar') return Array.from(combined).some((slot) => SIDEBAR_SLOTS.has(slot));
     if (region === 'composer') return combined.has('composer.toolbar') || combined.has('composer');
     return combined.has('status-bar');
   });
+  if (defaultSlots?.includes('titlebar.pill') && supported.includes('titlebar')) {
+    const rest = supported.filter((r) => r !== 'titlebar');
+    return ['titlebar', ...rest];
+  }
   if (supported.length === 0 && combined.has('command-palette.commands')) {
     return ['status-bar'];
   }
@@ -497,6 +490,7 @@ export interface ModPreviewMiniProps {
   runtimeKind: ModRuntimeKind;
   allowedRegions: readonly ModRegion[];
   allowedSlots?: readonly ModExtensionSlot[];
+  defaultSlots?: readonly ModExtensionSlot[];
   defaultRegion?: ModRegion;
   widgets?: readonly ModWidgetConfig[];
   previewImageUrl?: string | null;
@@ -505,12 +499,35 @@ export interface ModPreviewMiniProps {
   onQuickPreview?: () => void;
 }
 
+export function resolveInitialPreviewRegion(
+  regions: readonly PreviewRegionKey[],
+  defaultRegion?: ModRegion | string,
+  defaultSlots?: readonly ModExtensionSlot[]
+): PreviewRegionKey {
+  if (defaultSlots?.includes('titlebar.pill') && regions.includes('titlebar')) {
+    return 'titlebar';
+  }
+  if (
+    (defaultSlots?.[0] === 'composer.toolbar' ||
+      defaultRegion === 'composer.toolbar' ||
+      defaultSlots?.includes('composer.toolbar')) &&
+    regions.includes('composer')
+  ) {
+    return 'composer';
+  }
+  if (defaultRegion && regions.includes(defaultRegion as PreviewRegionKey)) {
+    return defaultRegion as PreviewRegionKey;
+  }
+  return regions[0];
+}
+
 export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
   modId,
   name,
   runtimeKind,
   allowedRegions,
   allowedSlots,
+  defaultSlots,
   defaultRegion,
   widgets,
   previewImageUrl,
@@ -520,13 +537,10 @@ export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
 }) => {
   const { locale, t } = useMessages(settingsCustomizationMessages);
   const regions = useMemo(
-    () => resolvePreviewRegions(allowedRegions, allowedSlots, defaultRegion),
-    [allowedRegions, allowedSlots, defaultRegion]
+    () => resolvePreviewRegions(allowedRegions, allowedSlots, defaultRegion, defaultSlots),
+    [allowedRegions, allowedSlots, defaultRegion, defaultSlots]
   );
-  const initialRegion: PreviewRegionKey =
-    defaultRegion && regions.includes(defaultRegion as PreviewRegionKey)
-      ? (defaultRegion as PreviewRegionKey)
-      : regions[0];
+  const initialRegion = resolveInitialPreviewRegion(regions, defaultRegion, defaultSlots);
   const [selectedRegion, setSelectedRegion] = useState<PreviewRegionKey>(initialRegion);
 
   useEffect(() => {
@@ -618,6 +632,26 @@ export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
           />
         ) : (
           <>
+            {selectedRegion === 'titlebar' && (
+          <div className="mod-mini__titlebar-wrap" data-preview-titlebar={modId}>
+            <div className="mod-mini__titlebar-strip">
+              <span className="mod-mini__meta">Kite</span>
+              <span className={`mod-mini__pill mod-mini__pill--${spec.tone}`}>
+                <span className={`mod-mini__dot mod-mini__dot--${spec.tone}`} />
+                <span>{spec.badge}</span>
+              </span>
+            </div>
+            <div className="mod-mini__rows">
+              {spec.dockRows.map(([label, tag, tone]) => (
+                <div key={label} className="mod-mini__row">
+                  <span className="mod-mini__text">{label}</span>
+                  <span className={`mod-mini__pill mod-mini__pill--${tone}`}>{tag}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
             {selectedRegion === 'right-dock' && (
           <div className="mod-mini__dock">
             <div className="mod-mini__head">
@@ -627,14 +661,31 @@ export const ModPreviewMini: React.FC<ModPreviewMiniProps> = ({
               </span>
               <span className={`mod-mini__pill mod-mini__pill--${spec.tone}`}>{spec.badge}</span>
             </div>
-            {spec.diorama ? (
-              <svg aria-hidden="true" className="mod-mini__diorama" data-preview-diorama={modId} viewBox="0 0 180 42">
-                <line className="mod-mini__dio-link" x1="36" x2="90" y1="26" y2="14" />
-                <line className="mod-mini__dio-link" x1="90" x2="144" y1="14" y2="26" />
-                <circle className="mod-mini__dio-pod mod-mini__dio-pod--ok" cx="36" cy="26" r="7" />
-                <circle className="mod-mini__dio-pod mod-mini__dio-pod--accent" cx="90" cy="14" r="9" />
-                <circle className="mod-mini__dio-pod mod-mini__dio-pod--run" cx="144" cy="26" r="7" />
-              </svg>
+            {spec.studioGrid ? (
+              <div className="mod-mini__studio-grid" data-preview-diorama={modId}>
+                {pickLocale(
+                  {
+                    en: [
+                      ['Command', 'running'],
+                      ['Lab', 'accent'],
+                      ['Review', 'warn'],
+                      ['Lounge', 'ok'],
+                    ],
+                    es: [
+                      ['Comando', 'running'],
+                      ['Lab', 'accent'],
+                      ['Revisión', 'warn'],
+                      ['Sala', 'ok'],
+                    ],
+                  },
+                  locale
+                ).map(([label, dotTone]) => (
+                  <div key={label} className="mod-mini__studio-cell">
+                    <span className={`mod-mini__dot mod-mini__dot--${dotTone}`} />
+                    <span className="mod-mini__text">{label}</span>
+                  </div>
+                ))}
+              </div>
             ) : (
               <>
                 {spec.meterClass && (

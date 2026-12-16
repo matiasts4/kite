@@ -178,7 +178,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
           <div className="gqp-header__identity">
             <div className="gqp-header__icon">
               {currentItem.kind === 'mod' ? (
-                <ModGlyph iconName={currentItem.iconName} />
+                <ModGlyph iconName={currentItem.iconName} modId={currentItem.id} />
               ) : (
                 <LayoutTemplate aria-hidden="true" size={16} />
               )}

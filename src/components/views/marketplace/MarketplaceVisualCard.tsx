@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUpRight, Check, LayoutTemplate, Sparkles } from 'lucide-react';
+import {
+  ArrowUpRight,
+  BookOpen,
+  Check,
+  Code2,
+  Columns3,
+  GitCompareArrows,
+  Inbox,
+  LayoutGrid,
+  LayoutTemplate,
+  ListTodo,
+} from 'lucide-react';
 import {
   pickGalleryPreviewUrl,
   resolveExpectedPreviewSha256,
@@ -15,8 +26,7 @@ import type {
   ModRuntimeKind,
 } from '../../../lib/mods/modTypes';
 import type { EffectiveLayoutStructure, TemplateLayoutConfig } from '../../../lib/templates/templateSchema';
-import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
-import { ModGlyph } from '../settings/ModGalleryCards';
+import { ModGlyph, getSlotCompactLabel } from '../settings/ModGalleryCards';
 import { ModPreviewMini } from '../settings/ModPreviewMini';
 import { WireframePreview } from '../settings/TemplateWireframePreview';
 import { useGalleryPreviewImage } from '../settings/useGalleryPreviewImage';
@@ -31,6 +41,28 @@ const MOD_CATEGORY_SHORT_KEYS: Record<ModCategory, BrowserMarketplacePanelsMessa
   workflow: 'mktFilterModCatWorkflow',
   navigation: 'mktFilterModCatNavigation',
   extension: 'mktFilterModCatExtension',
+};
+
+const LayoutGlyph: React.FC<{ id: string }> = ({ id }) => {
+  switch (id) {
+    case 'board':
+      return <Columns3 aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'mission':
+      return <LayoutGrid aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'plans':
+      return <ListTodo aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'review':
+      return <GitCompareArrows aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'threads':
+      return <Inbox aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'workbench':
+    case 'code-cockpit':
+      return <Code2 aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'zen':
+      return <BookOpen aria-hidden="true" size={15} strokeWidth={1.5} />;
+    default:
+      return <LayoutTemplate aria-hidden="true" size={15} strokeWidth={1.5} />;
+  }
 };
 
 export interface MarketplaceLayoutTileProps {
@@ -135,13 +167,6 @@ export const MarketplaceLayoutTile: React.FC<MarketplaceLayoutTileProps> = ({
             </div>
           )}
 
-          {badge && (
-            <span className={`mkt-tile__status mkt-tile__status--${badgeTone}`}>
-              {badgeTone === 'active' && <Check aria-hidden="true" size={11} />}
-              <span>{badge}</span>
-            </span>
-          )}
-
           <span className="mkt-tile__hover-cta" aria-hidden="true">
             <span>{t('mktTileInspect')}</span>
             <ArrowUpRight size={12} />
@@ -150,10 +175,18 @@ export const MarketplaceLayoutTile: React.FC<MarketplaceLayoutTileProps> = ({
 
         <div className="mkt-tile__footer">
           <div className="mkt-tile__avatar" aria-hidden="true">
-            <LayoutTemplate size={15} />
+            <LayoutGlyph id={id} />
           </div>
           <div className="mkt-tile__identity">
-            <span className="mkt-tile__title">{name}</span>
+            <div className="mkt-tile__title-row">
+              <span className="mkt-tile__title">{name}</span>
+              {badge && (
+                <span className={`mkt-tile__status mkt-tile__status--${badgeTone}`}>
+                  {badgeTone === 'active' && <Check aria-hidden="true" size={10} />}
+                  <span>{badge}</span>
+                </span>
+              )}
+            </div>
             <div className="mkt-tile__subrow">
               <span className="mkt-tile__author">
                 {author} · {subtitle}
@@ -176,6 +209,7 @@ export interface MarketplaceModTileProps {
   iconName: ModIconName;
   allowedRegions: readonly ModRegion[];
   allowedSlots?: readonly ModExtensionSlot[];
+  defaultSlots?: readonly ModExtensionSlot[];
   defaultRegion: ModRegion;
   badge?: string | null;
   badgeTone?: 'active' | 'installed' | 'update' | 'official';
@@ -194,6 +228,7 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
   iconName,
   allowedRegions,
   allowedSlots,
+  defaultSlots,
   defaultRegion,
   badge,
   badgeTone = 'official',
@@ -202,10 +237,11 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
   previewImageSha256,
   onOpenDetail,
 }) => {
-  const { t } = useMessages(browserMarketplacePanelsMessages);
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   const preferredVariant = resolvePrimaryModPreviewVariant({
     defaultRegion,
     allowedSlots,
+    defaultSlots,
     previewImages,
   });
   const resolvedUrl = pickGalleryPreviewUrl({
@@ -236,14 +272,14 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
 
   const showRealImg = Boolean(dataUrl && failedDataUrl !== dataUrl);
 
-  const runtimeLabel =
-    runtimeKind === 'sandboxed-mcp'
-      ? 'MCP'
-      : runtimeKind === 'sandboxed-sidecar'
-        ? 'Sidecar'
-        : hasModRenderer(id) || id === 'show'
-          ? t('mktRuntimeInteractive')
-          : t('mktRuntimeDeclarative');
+  const rawPrimarySlot = (defaultSlots?.[0] ?? allowedSlots?.[0] ?? defaultRegion) as string;
+  const normalizedPrimarySlot: ModExtensionSlot =
+    rawPrimarySlot === 'composer'
+      ? 'composer.toolbar'
+      : rawPrimarySlot === 'titlebar'
+        ? 'titlebar.pill'
+        : (rawPrimarySlot as ModExtensionSlot);
+  const surfaceCueLabel = getSlotCompactLabel(normalizedPrimarySlot, locale);
 
   return (
     <article
@@ -282,20 +318,13 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
                 allowedSlots={allowedSlots}
                 category={category}
                 defaultRegion={defaultRegion}
+                defaultSlots={defaultSlots}
                 modId={id}
                 name={name}
                 previewImageSha256={previewImageSha256}
                 runtimeKind={runtimeKind}
               />
             </div>
-          )}
-
-          {badge && (
-            <span className={`mkt-tile__status mkt-tile__status--${badgeTone}`}>
-              {badgeTone === 'active' && <Check aria-hidden="true" size={11} />}
-              {badgeTone === 'official' && <Sparkles aria-hidden="true" size={10} />}
-              <span>{badge}</span>
-            </span>
           )}
 
           <span className="mkt-tile__hover-cta" aria-hidden="true">
@@ -306,15 +335,23 @@ export const MarketplaceModTile: React.FC<MarketplaceModTileProps> = ({
 
         <div className="mkt-tile__footer">
           <div className="mkt-tile__avatar" aria-hidden="true">
-            <ModGlyph iconName={iconName} />
+            <ModGlyph iconName={iconName} modId={id} />
           </div>
           <div className="mkt-tile__identity">
-            <span className="mkt-tile__title">{name}</span>
+            <div className="mkt-tile__title-row">
+              <span className="mkt-tile__title">{name}</span>
+              {badge && (
+                <span className={`mkt-tile__status mkt-tile__status--${badgeTone}`}>
+                  {badgeTone === 'active' && <Check aria-hidden="true" size={10} />}
+                  <span>{badge}</span>
+                </span>
+              )}
+            </div>
             <div className="mkt-tile__subrow">
               <span className="mkt-tile__author">
                 {author} · {t(MOD_CATEGORY_SHORT_KEYS[category])}
               </span>
-              <span className="mkt-tile__meta-pill">{runtimeLabel}</span>
+              <span className="mkt-tile__meta-pill">{surfaceCueLabel}</span>
             </div>
           </div>
         </div>

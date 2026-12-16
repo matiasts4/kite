@@ -379,10 +379,11 @@ if ($NativeDeck) {
     } else {
         $binTime = (Get-Item $binary).LastWriteTime
         $newerSrc = Get-ChildItem (Join-Path $SrcTauriDir "src") -Recurse -Filter "*.rs" | Where-Object { $_.LastWriteTime -gt $binTime }
+        $newerIcons = Get-ChildItem (Join-Path $SrcTauriDir "icons") -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $binTime }
         $newerMeta = @("Cargo.toml", "build.rs", "tauri.conf.json") |
             ForEach-Object { Join-Path $SrcTauriDir $_ } |
             Where-Object { (Test-Path $_) -and ((Get-Item $_).LastWriteTime -gt $binTime) }
-        if ($newerSrc -or $newerMeta) {
+        if ($newerSrc -or $newerIcons -or $newerMeta) {
             $needsBuild = $true
         }
     }

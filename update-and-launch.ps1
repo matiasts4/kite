@@ -161,6 +161,39 @@ $candidateInstalled = @(
 )
 $installedApp = $candidateInstalled | Where-Object { Test-Path $_ } | Select-Object -First 1
 
+# Refresh Windows Shell / Taskbar icon cache so updated embedded EXE icons show immediately on pinned shortcuts
+if ($installedApp) {
+    try {
+        $wsh = New-Object -ComObject WScript.Shell
+        foreach ($lnkPath in @(
+            "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Kite Code.lnk",
+            "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Kite Code.lnk"
+        )) {
+            if (Test-Path -LiteralPath $lnkPath) {
+                $sc = $wsh.CreateShortcut($lnkPath)
+                $sc.IconLocation = "$installedApp,0"
+                $sc.Save()
+            }
+        }
+        if (-not ("KiteShellNotify" -as [type])) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class KiteShellNotify {
+    [DllImport("shell32.dll")]
+    public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+}
+"@ -ErrorAction SilentlyContinue
+        }
+        if ("KiteShellNotify" -as [type]) {
+            [KiteShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+        }
+        Start-Process -FilePath "ie4uinit.exe" -ArgumentList "-show" -WindowStyle Hidden -ErrorAction SilentlyContinue
+    } catch {
+        # Best-effort shell icon cache refresh
+    }
+}
+
 if ($installedApp) {
     Write-Host "Launching updated Kite Code: $installedApp" -ForegroundColor Green
     Start-OnInteractiveDesktop -FilePath $installedApp

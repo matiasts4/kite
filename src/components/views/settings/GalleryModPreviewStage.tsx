@@ -40,7 +40,11 @@ import { ShowChartBlock } from '../../mods/show/ShowChartBlock';
 import { ShowSidebarWidget } from '../../mods/show/ShowSidebarWidget';
 import { ShowStatsBlock } from '../../mods/show/ShowStatsBlock';
 import { getModCategoryLabel, getSlotLabel, getSourceLabel } from './ModGalleryCards';
-import { resolvePreviewRegions, type PreviewRegionKey } from './ModPreviewMini';
+import {
+  resolveInitialPreviewRegion,
+  resolvePreviewRegions,
+  type PreviewRegionKey,
+} from './ModPreviewMini';
 import { useGalleryPreviewImage } from './useGalleryPreviewImage';
 
 export interface ModQuickPreviewItem {
@@ -54,6 +58,7 @@ export interface ModQuickPreviewItem {
   iconName: ModIconName;
   allowedRegions: readonly ModRegion[];
   allowedSlots: readonly ModExtensionSlot[];
+  defaultSlots?: readonly ModExtensionSlot[];
   defaultRegion: ModRegion;
   dataSlices: readonly (ModDataSource | ModDataSliceKey)[];
   sizeLabel: string;
@@ -69,6 +74,7 @@ export interface ModQuickPreviewItem {
 }
 
 const REGION_KEYS: Record<PreviewRegionKey, SettingsCustomizationMessageKey> = {
+  titlebar: 'slotTitlebarPill',
   'right-dock': 'slotRightDock',
   sidebar: 'slotSidebar',
   composer: 'slotCompactComposer',
@@ -169,14 +175,6 @@ function getCuratedSummary(
         },
         locale
       );
-    case 'swarm-mini-tree':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'coord → 3 active workers', sidebarPill: 'Swarm', statusText: 'Swarm 3/3 · Active' },
-          es: { sidebarLine: 'coord → 3 workers activos', sidebarPill: 'Swarm', statusText: 'Swarm 3/3 · Activo' },
-        },
-        locale
-      );
     case 'local-ports-watcher':
       return pickLocale(
         {
@@ -260,7 +258,6 @@ function getCuratedSummary(
         locale
       );
     case 'agent-radar':
-    case 'agent-trail':
       return pickLocale(
         {
           en: { sidebarLine: '3 agents · 5 files touched', sidebarPill: 'Radar', statusText: 'Radar · 5 files' },
@@ -290,7 +287,7 @@ function getCuratedSummary(
 }
 
 const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
-  const { t } = useMessages(settingsCustomizationMessages);
+  const { locale, t } = useMessages(settingsCustomizationMessages);
   const [approvals, setApprovals] = useState(['bash: npm run verify:gate', 'write: src/App.tsx']);
   const [copiedPort, setCopiedPort] = useState<string | null>(null);
   const [timerRunning, setTimerRunning] = useState(false);
@@ -301,7 +298,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
   ]);
   const [quotaView, setQuotaView] = useState<'bars' | 'compact'>('bars');
   const [selectedSkill, setSelectedSkill] = useState('/review');
-  const [selectedPod, setSelectedPod] = useState('orchestrator');
+  const [selectedPod, setSelectedPod] = useState<'command' | 'lab' | 'review' | 'lounge'>('lab');
   const [showToastLabel, setShowToastLabel] = useState<string | null>(null);
 
   if (item.id === 'show') {
@@ -355,27 +352,6 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
               </div>
             ))
           )}
-        </div>
-      );
-
-    case 'swarm-mini-tree':
-      return (
-        <div className="gqp-mod-list">
-          <div className="gqp-mod-row">
-            <div className="gqp-mod-row__copy">
-              <span className="gqp-mod-row__title">{t('modDockMainOrchestrator')}</span>
-              <span className="gqp-mod-row__sub">{t('modDockCoordinatedSubagents')}</span>
-            </div>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockActiveChip')}</span>
-          </div>
-          <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{t('modDockWorkerUi')}</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockInProgress')}</span>
-          </div>
-          <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{t('modDockVerifier')}</span>
-            <span className="gqp-meta-chip">{t('modDockWaiting')}</span>
-          </div>
         </div>
       );
 
@@ -530,31 +506,52 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         </div>
       );
 
-    case 'kite-verse':
+    case 'kite-verse': {
+      const zones: ReadonlyArray<{
+        id: 'command' | 'lab' | 'review' | 'lounge';
+        title: string;
+        sub: string;
+      }> = pickLocale(
+        {
+          en: [
+            { id: 'command', title: 'Command', sub: '1 coordinator' },
+            { id: 'lab', title: 'Lab', sub: '2 active' },
+            { id: 'review', title: 'Review', sub: '2 checks' },
+            { id: 'lounge', title: 'Lounge', sub: '1 idle' },
+          ],
+          es: [
+            { id: 'command', title: 'Comando', sub: '1 coordinador' },
+            { id: 'lab', title: 'Lab', sub: '2 activos' },
+            { id: 'review', title: 'Revisión', sub: '2 checks' },
+            { id: 'lounge', title: 'Sala', sub: '1 libre' },
+          ],
+        },
+        locale
+      );
+      const activeZoneLabel = zones.find((z) => z.id === selectedPod)?.title ?? selectedPod;
       return (
         <div className="gqp-mod-list">
-          <svg aria-label={t('modDockObservatoryAria')} className="gqp-diorama-svg" viewBox="0 0 320 110">
-            <line className="gqp-diorama-link" x1="70" x2="160" y1="68" y2="34" />
-            <line className="gqp-diorama-link" x1="160" x2="250" y1="34" y2="68" />
-            <g className="gqp-diorama-pod" onClick={() => setSelectedPod('telemetry')}>
-              <circle className="gqp-diorama-pod--ok" cx="70" cy="68" r="18" />
-              <text className="gqp-diorama-label" x="70" y="72">{t('modDockPodTelemetry')}</text>
-            </g>
-            <g className="gqp-diorama-pod" onClick={() => setSelectedPod('orchestrator')}>
-              <circle className="gqp-diorama-pod--accent" cx="160" cy="34" r="22" />
-              <text className="gqp-diorama-label" x="160" y="38">{t('modDockPodOrchestrator')}</text>
-            </g>
-            <g className="gqp-diorama-pod" onClick={() => setSelectedPod('sandbox')}>
-              <circle className="gqp-diorama-pod--warn" cx="250" cy="68" r="18" />
-              <text className="gqp-diorama-label" x="250" y="72">Sandbox</text>
-            </g>
-          </svg>
+          <div aria-label={t('modDockObservatoryAria')} className="gqp-studio-grid" role="group">
+            {zones.map((zone) => (
+              <button
+                key={zone.id}
+                aria-pressed={selectedPod === zone.id}
+                className="gqp-studio-card"
+                onClick={() => setSelectedPod(zone.id)}
+                type="button"
+              >
+                <span className="gqp-mod-row__title">{zone.title}</span>
+                <span className="gqp-mod-row__sub">{zone.sub}</span>
+              </button>
+            ))}
+          </div>
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">{t('modDockSelectedPod', { pod: selectedPod })}</span>
+            <span className="gqp-mod-row__title">{t('modDockSelectedPod', { pod: activeZoneLabel })}</span>
             <span className="gqp-meta-chip gqp-meta-chip--accent">{t('modDockLivePods')}</span>
           </div>
         </div>
       );
+    }
 
     case 'scripts-runner':
       return (
@@ -613,8 +610,47 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         </div>
       );
 
+    case 'mcp-hub':
+      return (
+        <div className="gqp-mod-list">
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">GitHub MCP · 14 tools</span>
+              <span className="gqp-mod-row__sub">stdio · ready</span>
+            </div>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">Connected</span>
+          </div>
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">Context7 · 2 tools</span>
+              <span className="gqp-mod-row__sub">http · docs</span>
+            </div>
+            <span className="gqp-meta-chip">Ready</span>
+          </div>
+        </div>
+      );
+
+    case 'context-radar':
+      return (
+        <div className="gqp-mod-list">
+          <div className="gqp-mod-row">
+            <span className="gqp-mod-row__title">84k / 200k tokens</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">42%</span>
+          </div>
+          <div className="gqp-meter-track">
+            <span className="gqp-meter-fill gqp-meter-fill--ok" style={{ '--gqp-pct': '42%' } as React.CSSProperties} />
+          </div>
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">kite ctx saved -31%</span>
+              <span className="gqp-mod-row__sub">cache warm · 0 compaction needed</span>
+            </div>
+            <span className="gqp-meta-chip">/compact</span>
+          </div>
+        </div>
+      );
+
     case 'agent-radar':
-    case 'agent-trail':
       return (
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
@@ -664,12 +700,16 @@ export interface GalleryModPreviewStageProps {
 export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ item }) => {
   const { locale, t } = useMessages(settingsCustomizationMessages);
   const regions = useMemo(
-    () => resolvePreviewRegions(item.allowedRegions, item.allowedSlots, item.defaultRegion),
-    [item.allowedRegions, item.allowedSlots, item.defaultRegion]
+    () =>
+      resolvePreviewRegions(
+        item.allowedRegions,
+        item.allowedSlots,
+        item.defaultRegion,
+        item.defaultSlots
+      ),
+    [item.allowedRegions, item.allowedSlots, item.defaultRegion, item.defaultSlots]
   );
-  const initialRegion: PreviewRegionKey = regions.includes(item.defaultRegion as PreviewRegionKey)
-    ? (item.defaultRegion as PreviewRegionKey)
-    : regions[0];
+  const initialRegion = resolveInitialPreviewRegion(regions, item.defaultRegion, item.defaultSlots);
   const [selectedRegion, setSelectedRegion] = useState<PreviewRegionKey>(initialRegion);
   const [userViewMode, setUserViewMode] = useState<ModPreviewViewMode | null>(null);
   const [frameMode, setFrameMode] = useState<ModPreviewFrameMode>('spotlight');
@@ -871,6 +911,31 @@ export const GalleryModPreviewStage: React.FC<GalleryModPreviewStageProps> = ({ 
       ) : (
         <div className="gqp-mod-grid">
         <div className="gqp-mod-canvas" data-preview-region={selectedRegion}>
+          {selectedRegion === 'titlebar' && (
+            <div className="gqp-statusbar-shell">
+              <div className="gqp-statusbar-bar">
+                <div className="gqp-statusbar-group">
+                  <span className="gqp-meta-chip">Kite Code</span>
+                  <span className="gqp-meta-chip gqp-meta-chip--accent">
+                    {`${t('slotCompactTitlebarPill')} · ${summary.sidebarPill}`}
+                  </span>
+                </div>
+                <span className="gqp-meta-chip">{summary.statusText}</span>
+              </div>
+              <div className="gqp-chrome-frame">
+                <div className="gqp-chrome-frame__head">
+                  <span className="gqp-chrome-frame__head-left">
+                    <span>{`${t('slotTitlebarPill')} · ${item.name}`}</span>
+                  </span>
+                  <span className="gqp-meta-chip gqp-meta-chip--accent">{summary.statusText}</span>
+                </div>
+                <div className="gqp-chrome-frame__body">
+                  <ModDockBody item={item} />
+                </div>
+              </div>
+            </div>
+          )}
+
           {selectedRegion === 'right-dock' && (
             <div className="gqp-chrome-frame">
               <div className="gqp-chrome-frame__head">

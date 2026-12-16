@@ -1,5 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Eye } from 'lucide-react';
+import {
+  BarChart3,
+  Eye,
+  Gauge,
+  GitBranch,
+  ListChecks,
+  Map,
+  MessageSquareQuote,
+  NotebookPen,
+  Orbit,
+  Plug,
+  Presentation,
+  Radar,
+  Radio,
+  ShieldCheck,
+  Terminal,
+  Timer,
+  Zap,
+} from 'lucide-react';
 import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import {
   settingsCustomizationMessages,
@@ -188,7 +206,46 @@ const GlyphSvg: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   </svg>
 );
 
-export const ModGlyph: React.FC<{ iconName: ModIconName }> = ({ iconName }) => {
+export const ModGlyph: React.FC<{ iconName: ModIconName; modId?: string }> = ({
+  iconName,
+  modId,
+}) => {
+  switch (modId) {
+    case 'git-timeline':
+      return <GitBranch aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'kite-verse':
+      return <Orbit aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'prompt-deck':
+      return <MessageSquareQuote aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'skills':
+      return <Zap aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'mcp-hub':
+      return <Plug aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'context-radar':
+      return <Gauge aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'agent-radar':
+      return <Radar aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'approvals-triage':
+      return <ShieldCheck aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'local-ports-watcher':
+      return <Radio aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'scripts-runner':
+      return <Terminal aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'focus-timer':
+      return <Timer aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'scratchpad':
+      return <NotebookPen aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'odd-tracker':
+      return <ListChecks aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'project-roadmap':
+      return <Map aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'show':
+      return <Presentation aria-hidden="true" size={15} strokeWidth={1.5} />;
+    case 'quotas':
+      return <BarChart3 aria-hidden="true" size={15} strokeWidth={1.5} />;
+    default:
+      break;
+  }
   switch (iconName) {
     case 'gauge':
       return <GaugeIcon aria-hidden="true" size={15} />;
@@ -330,7 +387,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
       <div className="mod-card__head">
         <div className="mod-card__identity">
           <div className="mod-card__icon-box">
-            <ModGlyph iconName={manifest.iconName} />
+            <ModGlyph iconName={manifest.iconName} modId={manifest.id} />
           </div>
           <div className="mod-card__title-block">
             <div className="mod-card__title-row">
@@ -365,10 +422,12 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
         allowedSlots={allowedSlots}
         category={manifest.category}
         defaultRegion={manifest.defaultRegion}
+        defaultSlots={manifest.defaultSlots}
         modId={manifest.id}
         name={localizedMeta.name}
         onQuickPreview={onQuickPreview}
         previewImages={previewImages ?? manifest.previewImages ?? null}
+        previewImageSha256={manifest.previewImageSha256 ?? null}
         previewImageUrl={previewImageUrl ?? manifest.previewImageUrl ?? null}
         runtimeKind={manifest.runtimeKind}
         widgets={manifest.widgets}
@@ -531,7 +590,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
       <div className="mod-card__head">
         <div className="mod-card__identity">
           <div className="mod-card__icon-box">
-            <ModGlyph iconName={entry.iconName} />
+            <ModGlyph iconName={entry.iconName} modId={entry.id} />
           </div>
           <div className="mod-card__title-block">
             <div className="mod-card__title-row">
@@ -566,10 +625,12 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
         allowedSlots={slotsToShow}
         category={entry.category}
         defaultRegion={entry.defaultRegion}
+        defaultSlots={entry.defaultSlots}
         modId={entry.id}
         name={localizedMeta.name}
         onQuickPreview={onQuickPreview}
         previewImages={entry.previewImages ?? null}
+        previewImageSha256={entry.previewImageSha256 ?? null}
         previewImageUrl={entry.previewImageUrl ?? null}
         runtimeKind={entry.runtimeKind}
       />

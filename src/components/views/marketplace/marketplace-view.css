@@ -434,8 +434,9 @@
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 10;
+  padding: 7px;
   overflow: hidden;
-  background: var(--vl-surface-canvas, var(--pane));
+  background: color-mix(in srgb, var(--text-primary) 4%, var(--vl-surface-canvas, var(--pane)));
   border-bottom: 1px solid var(--glass-inner-border, var(--vl-stroke));
 }
 
@@ -444,7 +445,10 @@
   height: 100%;
   display: block;
   object-fit: cover;
-  object-position: top center;
+  object-position: center center;
+  border-radius: calc(var(--card-radius, 12px) - 4px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--vl-surface-canvas, var(--pane));
   transition: transform 220ms ease;
 }
 
@@ -453,7 +457,7 @@
 }
 
 .mkt-tile:hover .mkt-tile__img {
-  transform: scale(1.018);
+  transform: scale(1.014);
 }
 
 .mkt-tile__fallback {
@@ -463,6 +467,10 @@
   align-items: stretch;
   justify-content: stretch;
   pointer-events: none;
+  border-radius: calc(var(--card-radius, 12px) - 4px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--vl-surface-canvas, var(--pane));
+  overflow: hidden;
 }
 
 .mkt-tile__fallback > * {
@@ -474,42 +482,51 @@
   padding: var(--space-2, 8px);
 }
 
+.mkt-tile__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
 .mkt-tile__status {
-  position: absolute;
-  top: 10px;
-  right: 10px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: var(--pill-radius, 9999px);
-  border: 1px solid var(--glass-card-border, var(--vl-stroke));
-  background: color-mix(in srgb, var(--vl-surface-canvas, var(--pane)) 82%, transparent);
-  backdrop-filter: blur(8px);
-  color: var(--text-primary);
-  font-size: var(--text-micro, 10.5px);
-  font-weight: var(--weight-semibold, 600);
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--text-secondary);
+  font-size: var(--text-micro, 10px);
+  font-weight: var(--weight-medium, 500);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
 }
 
 .mkt-tile__status--active {
-  border-color: color-mix(in srgb, var(--success, var(--status-running)) 50%, transparent);
+  border-color: color-mix(in srgb, var(--success, var(--status-running)) 42%, transparent);
+  background: color-mix(in srgb, var(--success, var(--status-running)) 10%, transparent);
   color: var(--success, var(--status-running));
 }
 
 .mkt-tile__status--update {
-  border-color: color-mix(in srgb, var(--warning, var(--accent)) 50%, transparent);
+  border-color: color-mix(in srgb, var(--warning, var(--accent)) 44%, transparent);
+  background: color-mix(in srgb, var(--warning, var(--accent)) 10%, transparent);
   color: var(--warning-text, var(--accent));
 }
 
 .mkt-tile__status--official {
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  color: var(--accent);
+  border-color: var(--glass-inner-border, var(--vl-stroke));
+  color: var(--text-muted);
 }
 
 .mkt-tile__hover-cta {
   position: absolute;
-  left: 10px;
-  bottom: 10px;
+  right: 12px;
+  bottom: 12px;
   display: inline-flex;
   align-items: center;
   gap: 4px;

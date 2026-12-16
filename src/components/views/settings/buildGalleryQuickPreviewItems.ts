@@ -1,9 +1,11 @@
+import { getAppLocale } from '../../../lib/i18n';
 import type {
   InstalledTemplateDto,
   TemplateCatalogEntryDto,
   TemplateCatalogFetchResult,
 } from '../../../lib/ipc/templateCatalog';
 import type { ModCatalogEntryDto } from '../../../lib/ipc/modCatalog';
+import { getLocalizedModMeta } from '../../../lib/mods/modLocalization';
 import { getManifestAllowedSlots } from '../../../lib/mods/modSchema';
 import type { RegisteredModEntry } from '../../../lib/mods/modTypes';
 import {
@@ -39,13 +41,16 @@ function buildDefaultLayoutQuickPreviewItem(params: {
   allowRemoteImage: boolean;
 }): GalleryQuickPreviewItem {
   const { isActive, defaultCatalog, allowRemoteImage } = params;
+  const locale = getAppLocale();
   return {
     kind: 'layout',
     id: DEFAULT_KITE_TEMPLATE.id,
-    name: 'Default (Integrado)',
+    name: locale === 'en' ? 'Default (Built-in)' : 'Default (Integrado)',
     version: DEFAULT_KITE_TEMPLATE.version,
     description:
-      'Disposición base de Kite Code con paneles divididos, barra lateral estándar y dock derecho.',
+      locale === 'en'
+        ? 'Base Kite Code layout with split islands, standard sidebar, and right dock.'
+        : 'Disposición base de Kite Code con paneles divididos, barra lateral estándar y dock derecho.',
     sizeLabel: '0 B extra',
     wireframe: {
       sidebarPosition: DEFAULT_KITE_TEMPLATE.layout.sidebarPosition,
@@ -210,18 +215,24 @@ export function buildGalleryQuickPreviewItems({
       const { manifest, origin } = entry;
       const isOfficial = origin === 'built-in';
       const catalogEntry = modCatalogById.get(manifest.id);
+      const locale = getAppLocale();
+      const modCopy =
+        locale === 'en'
+          ? getLocalizedModMeta(manifest.id, manifest.name, manifest.description, locale)
+          : { name: manifest.name, description: manifest.description };
       out.push({
         kind: 'mod',
         id: manifest.id,
-        name: manifest.name,
+        name: modCopy.name,
         version: manifest.version,
-        description: manifest.description,
+        description: modCopy.description,
         category: manifest.category,
         runtimeKind: manifest.runtimeKind,
         iconName: manifest.iconName,
         allowedRegions: manifest.allowedRegions,
         allowedSlots: getManifestAllowedSlots(manifest),
         defaultRegion: manifest.defaultRegion,
+        defaultSlots: manifest.defaultSlots,
         dataSlices:
           manifest.dataSlices && manifest.dataSlices.length > 0
             ? manifest.dataSlices
@@ -247,12 +258,17 @@ export function buildGalleryQuickPreviewItems({
   for (const id of quickPreview.orderedIds) {
     const entry = modCatalogById.get(id);
     if (!entry) continue;
+    const locale = getAppLocale();
+    const modCopy =
+      locale === 'en'
+        ? getLocalizedModMeta(entry.id, entry.name, entry.description, locale)
+        : { name: entry.name, description: entry.description };
     out.push({
       kind: 'mod',
       id: entry.id,
-      name: entry.name,
+      name: modCopy.name,
       version: entry.version,
-      description: entry.description,
+      description: modCopy.description,
       category: entry.category,
       runtimeKind: entry.runtimeKind,
       iconName: entry.iconName,
@@ -262,6 +278,7 @@ export function buildGalleryQuickPreviewItems({
           ? entry.allowedSlots
           : entry.allowedRegions,
       defaultRegion: entry.defaultRegion,
+      defaultSlots: entry.defaultSlots,
       dataSlices:
         entry.dataSlices && entry.dataSlices.length > 0 ? entry.dataSlices : entry.dataSources,
       sizeLabel: formatBytes(entry.downloadSizeBytes),

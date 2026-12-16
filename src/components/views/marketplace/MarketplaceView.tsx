@@ -331,6 +331,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
           iconName: entry.manifest.iconName,
           allowedRegions: entry.manifest.allowedRegions,
           allowedSlots: entry.manifest.allowedSlots,
+          defaultSlots: entry.manifest.defaultSlots,
           defaultRegion: entry.manifest.defaultRegion,
           isEnabled: state.isModEnabled(entry.manifest.id),
           sizeBytes: 0,
@@ -370,6 +371,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
           iconName: entry.iconName,
           allowedRegions: entry.allowedRegions,
           allowedSlots: entry.allowedSlots,
+          defaultSlots: entry.defaultSlots,
           defaultRegion: entry.defaultRegion,
           isInstalled: entry.installed,
           isEnabled: state.isModEnabled(entry.id),
@@ -1186,6 +1188,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     badgeTone={badgeTone}
                     category={item.category}
                     defaultRegion={item.defaultRegion}
+                    defaultSlots={item.defaultSlots}
                     iconName={item.iconName}
                     id={item.id}
                     name={item.name}

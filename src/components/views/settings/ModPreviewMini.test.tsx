@@ -39,7 +39,7 @@ interface CuratedCase {
 
 const CURATED_MOD_CASES: CuratedCase[] = [
   { id: 'approvals-triage', name: 'Cola de Aprobaciones', category: 'workflow', allowedRegions: ['sidebar', 'status-bar', 'right-dock'], allowedSlots: ['sidebar.top-bar', 'status-bar', 'right-dock'], expectedText: /Aprobar|aprobaciones/i },
-  { id: 'swarm-mini-tree', name: 'Árbol de Subagentes', category: 'navigation', allowedRegions: ['sidebar', 'status-bar', 'right-dock'], allowedSlots: ['sidebar.mod-dock', 'agent-row.badge', 'status-bar', 'right-dock'], expectedText: /coord|worker|Swarm/i },
+  { id: 'agent-radar', name: 'Agent Radar', category: 'navigation', allowedRegions: ['sidebar', 'status-bar', 'right-dock'], allowedSlots: ['sidebar.mod-dock', 'agent-row.badge', 'status-bar', 'right-dock'], expectedText: /coord|worker|Radar/i },
   { id: 'local-ports-watcher', name: 'Puertos Locales', category: 'navigation', allowedRegions: ['sidebar', 'right-dock'], allowedSlots: ['sidebar.mod-dock', 'sidebar.footer-slot', 'right-dock'], expectedText: /:5173|Vite|puertos/i },
   { id: 'focus-timer', name: 'Temporizador de Enfoque', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /25:00|Foco|Sprint/i },
   { id: 'scratchpad', name: 'Pinboard del Workspace', category: 'workflow', allowedRegions: ['right-dock', 'sidebar'], expectedText: /App\.tsx|Pin|Nota/i },
@@ -140,7 +140,7 @@ describe('ModPreviewMini', () => {
       const frame = screen.getByTestId(`mod-preview-mini-${item.id}`);
       expect(frame).toHaveTextContent(item.expectedText);
       if (item.id === 'kite-verse') {
-        expect(frame.querySelector('svg[data-preview-diorama="kite-verse"]')).not.toBeNull();
+        expect(frame.querySelector('[data-preview-diorama="kite-verse"]')).not.toBeNull();
       }
       unmount();
     }
@@ -321,7 +321,7 @@ describe('ModPreviewMini', () => {
       { id: 'scripts-runner', name: 'Ejecutor de Scripts', expected: /verify:gate|Gate \+ Scripts/i },
       { id: 'git-timeline', name: 'Línea de Tiempo Git', expected: /Worktrees|feat\/v4/i },
       { id: 'prompt-deck', name: 'Prompt Deck', expected: /4 macros|Auditar diff/i },
-      { id: 'agent-trail', name: 'Rastro de Agentes', expected: /3 activos|coordinator/i },
+      { id: 'agent-radar', name: 'Agent Radar', expected: /3 activos|coord/i },
     ];
 
     for (const item of v3Cases) {
@@ -369,5 +369,29 @@ describe('ModPreviewMini', () => {
     expect(within(preview).getByRole('tab', { name: 'Estado' })).toBeInTheDocument();
     expect(preview).toHaveTextContent('Ampliar');
     expect(preview).toHaveTextContent('2 pendientes');
+    expect(
+      resolvePreviewRegions(
+        ['right-dock', 'status-bar'],
+        ['titlebar.pill', 'right-dock', 'status-bar'],
+        'status-bar',
+        ['titlebar.pill']
+      )
+    ).toEqual(['titlebar', 'right-dock', 'status-bar']);
+
+    render(
+      <ModPreviewMini
+        allowedRegions={['right-dock', 'status-bar']}
+        allowedSlots={['titlebar.pill', 'right-dock', 'status-bar']}
+        category="extension"
+        defaultRegion="status-bar"
+        defaultSlots={['titlebar.pill']}
+        modId="mcp-hub"
+        name="MCP Hub"
+        runtimeKind="declarative"
+      />
+    );
+    const mcpPreview = screen.getByTestId('mod-preview-mini-mcp-hub');
+    expect(mcpPreview).toHaveAttribute('data-preview-region', 'titlebar');
+    expect(mcpPreview.querySelector('[data-preview-titlebar="mcp-hub"]')).not.toBeNull();
   });
 });

@@ -77,21 +77,21 @@ type TranslatorFn = (key: SettingsCustomizationMessageKey, params?: MessageParam
 
 function getStageLabel(geo: DerivedWireframeGeometry, t: TranslatorFn): string {
   if (geo.workspaceCompanion === 'agent-board-left' || geo.topBand === 'agent-board') {
-    return 'Agent Board | Live Workspace';
+    return t('stageLabelCompanionBoard');
   }
   if (geo.workspaceCompanion === 'mission-array-right' || geo.topBand === 'mission-header') {
-    return 'Command Feed | Agent Array';
+    return t('stageLabelCompanionMission');
   }
   if (geo.workspaceCompanion === 'zen-rail-left' || geo.topBand === 'zen-bar') {
-    return 'Zen Rail | Focused Workspace';
+    return t('stageLabelCompanionZen');
   }
   if (geo.workspaceCompanion === 'plans-split' || geo.topBand === 'plans-strip') {
-    return 'Plans | Live Thread | Spec';
+    return t('stageLabelCompanionPlans');
   }
   if (geo.workspaceCompanion === 'code-editor-left' || geo.workspaceCompanion === 'code-editor-top') {
-    return 'Code Viewer | Live Workspace';
+    return t('stageLabelCompanionWorkbench');
   }
-  if (geo.workspaceCompanion === 'review-diff-left') return 'Diff Split | Live Thread';
+  if (geo.workspaceCompanion === 'review-diff-left') return t('stageLabelCompanionReview');
   if (geo.stagePreset === 'agent-board') return t('stageLabelAgentBoard');
   if (geo.stagePreset === 'review-studio') return t('stageLabelReviewStudio');
   if (geo.stageArrangement === 'command-center') return t('stageLabelCommandCenter');
@@ -369,11 +369,6 @@ export const GalleryLayoutPreviewStage: React.FC<GalleryLayoutPreviewStageProps>
           >
             <div className="gqp-real-frame__head">
               <div className="gqp-real-frame__head-left">
-                <div aria-hidden="true" className="gqp-shell-lights">
-                  <span className="gqp-shell-light" />
-                  <span className="gqp-shell-light" />
-                  <span className="gqp-shell-light" />
-                </div>
                 <span className="gqp-real-frame__title">
                   {`${displayName} · ${
                     isUsingPrimaryFallback

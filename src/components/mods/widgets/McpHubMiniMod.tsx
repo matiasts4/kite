@@ -526,7 +526,7 @@ export const McpHubMiniMod: React.FC<ModRendererProps> = ({
           <span>{copy.addMcp}</span>
         </button>
 
-        <div style={{ display: 'inline-flex', gap: '4px' }}>
+        <div className="minimod-footer__actions">
           <button
             type="button"
             className="minimod-action-btn"

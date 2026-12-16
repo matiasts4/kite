@@ -20,6 +20,10 @@ import {
   dispatchModIntent,
   resolveModIntentTemplate,
 } from '../../lib/mods/modIntentDispatcher';
+import {
+  getLocalizedModMeta,
+  getLocalizedModWidgetCopy,
+} from '../../lib/mods/modLocalization';
 import { useModHostSnapshot } from '../../lib/mods/useModHostSlice';
 import {
   MAX_MOD_ITEM_LIST_ITEMS,
@@ -895,6 +899,25 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
 
   const Icon = getModIconComponent(manifest.iconName);
   const isSandboxed = manifest.runtimeKind !== 'declarative';
+  const localizedMeta = getLocalizedModMeta(manifest.id, manifest.name, manifest.description, locale);
+
+  const localizeWidget = (widget: ModWidgetConfig): ModWidgetConfig => {
+    const copy = getLocalizedModWidgetCopy(
+      manifest.id,
+      widget.id,
+      widget.label,
+      widget.actionLabel,
+      locale
+    );
+    return {
+      ...widget,
+      label: copy.label,
+      ...(copy.actionLabel !== undefined ? { actionLabel: copy.actionLabel } : {}),
+      ...(widget.itemAction && copy.itemActionLabel
+        ? { itemAction: { ...widget.itemAction, label: copy.itemActionLabel } }
+        : {}),
+    };
+  };
 
   const handleDispatch = (intent: ModIntent) => {
     dispatchModIntent(intent, {
@@ -956,12 +979,12 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
                 onClick={() => handleDispatch(primaryIntent)}
               >
                 <Icon size={12} aria-hidden="true" />
-                <span>{manifest.name}</span>
+                <span>{localizedMeta.name}</span>
               </button>
             ) : (
               <span className="kite-mod-statusbar-chip">
                 <Icon size={12} aria-hidden="true" />
-                <span>{manifest.name}</span>
+                <span>{localizedMeta.name}</span>
               </span>
             )}
           </>
@@ -969,7 +992,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
           compactWidgets.map((widget, idx) => (
             <StatusBarModChip
               key={widget.id}
-              widget={widget}
+              widget={localizeWidget(widget)}
               data={resolvedData}
               snapshot={effectiveSnapshot}
               config={config}
@@ -985,6 +1008,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
 
   const cardClass = `kite-mod-card${region === 'sidebar' ? ' kite-mod-card--sidebar' : ''}`;
   const firstActionWidget = manifest.widgets.find((w) => Boolean(w.intent ?? w.action));
+  const firstLocalizedActionWidget = firstActionWidget ? localizeWidget(firstActionWidget) : undefined;
   const firstIntent = firstActionWidget?.intent ?? firstActionWidget?.action;
 
   return (
@@ -999,7 +1023,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
           <span className="kite-mod-card__icon" aria-hidden="true">
             <Icon size={14} />
           </span>
-          <span className="kite-mod-card__title">{manifest.name}</span>
+          <span className="kite-mod-card__title">{localizedMeta.name}</span>
         </div>
         {isSandboxed ? (
           <span
@@ -1016,7 +1040,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
       {isSandboxed ? (
         <div className="kite-mod-sandbox" data-testid={`mod-sandbox-card-${manifest.id}`}>
           <span className="kite-mod-sandbox__meta">{formatSandboxSummary(manifest, locale)}</span>
-          <span className="kite-mod-widget__sub">{manifest.description}</span>
+          <span className="kite-mod-widget__sub">{localizedMeta.description}</span>
           {firstIntent && (
             <div>
               <button
@@ -1024,7 +1048,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
                 className="kite-mod-action-btn"
                 onClick={() => handleDispatch(firstIntent)}
               >
-                {firstActionWidget?.actionLabel ?? firstActionWidget?.label}
+                {firstLocalizedActionWidget?.actionLabel ?? firstLocalizedActionWidget?.label}
               </button>
             </div>
           )}
@@ -1034,7 +1058,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
           {visibleWidgets.map((widget) => (
             <CardWidgetItem
               key={widget.id}
-              widget={widget}
+              widget={localizeWidget(widget)}
               data={resolvedData}
               snapshot={effectiveSnapshot}
               config={config}

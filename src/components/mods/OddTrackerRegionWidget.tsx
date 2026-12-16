@@ -212,7 +212,7 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
               <div className="odd-widget-row__top">
                 <button
                   type="button"
-                  className="odd-widget-sidebar__header"
+                  className="odd-widget-sidebar__header odd-widget-row__link"
                   onClick={() =>
                     onOpenFile ? onOpenFile(spec.relativePath) : onOpenFullPanel()
                   }

@@ -137,7 +137,7 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
         </div>
 
         <ul className="hum-list" data-testid="local-ports-list">
-          {visiblePorts.slice(0, 5).map((port) => {
+          {visiblePorts.slice(0, 3).map((port) => {
             const key = formatHostPort(port);
             const isCopied = copiedKey === key;
             return (

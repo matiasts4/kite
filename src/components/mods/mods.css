@@ -17,6 +17,17 @@
   overflow: hidden;
 }
 
+.odd-widget-row__top > .odd-widget-sidebar__header,
+.odd-widget-row__link {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.odd-widget-row__top > .odd-action-btn {
+  flex-shrink: 0;
+}
+
 .kite-mod-card {
   display: flex;
   flex-direction: column;
@@ -334,7 +345,7 @@ button.kite-mod-statusbar-chip:hover {
   gap: 6px;
   max-height: 36%;
   overflow-y: auto;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   padding: var(--space-2, 8px);
   margin: var(--space-1, 4px) 0;
   border-top: 1px solid var(--shell-seam, var(--separator));

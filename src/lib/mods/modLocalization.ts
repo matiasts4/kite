@@ -186,3 +186,93 @@ export function getLocalizedModName(
 ): string {
   return MOD_LOCALIZED_COPY[id]?.[locale]?.name ?? fallbackName;
 }
+
+export interface LocalizedModWidgetCopy {
+  label?: string;
+  actionLabel?: string;
+  itemActionLabel?: string;
+}
+
+const MOD_WIDGET_LOCALIZED_COPY: Readonly<
+  Record<string, Record<AppLocale, LocalizedModWidgetCopy>>
+> = {
+  'quotas:quotas-summary': {
+    en: { label: 'Quota usage', actionLabel: 'Quotas' },
+    es: { label: 'Uso de cuota', actionLabel: 'Cuotas' },
+  },
+  'quotas:quotas-health-pill': {
+    en: { label: 'Quota status', actionLabel: 'Status' },
+    es: { label: 'Estado de cuota', actionLabel: 'Estado' },
+  },
+  'skills:skills-pinned-list': {
+    en: { label: 'Pinned skills & macros', itemActionLabel: 'Insert' },
+    es: { label: 'Skills y macros fijados', itemActionLabel: 'Insertar' },
+  },
+  'skills:skills-quick-open': {
+    en: { label: 'Skills Launcher', actionLabel: 'Open Skills' },
+    es: { label: 'Lanzador de Skills', actionLabel: 'Abrir Skills' },
+  },
+  'odd-tracker:odd-pending-tasks': {
+    en: { label: 'Open ODD tasks', actionLabel: 'ODD Tracker' },
+    es: { label: 'Tareas ODD abiertas', actionLabel: 'ODD Tracker' },
+  },
+  'odd-tracker:odd-open-panel': {
+    en: { label: 'ODD progress', actionLabel: 'Open ODD Tracker' },
+    es: { label: 'Progreso ODD', actionLabel: 'Abrir ODD Tracker' },
+  },
+  'project-roadmap:roadmap-open-modules': {
+    en: { label: 'Modules & WIP focus', actionLabel: 'Roadmap' },
+    es: { label: 'Módulos y foco WIP', actionLabel: 'Roadmap' },
+  },
+  'project-roadmap:roadmap-open-panel': {
+    en: { label: 'Project Roadmap', actionLabel: 'Open Roadmap' },
+    es: { label: 'Roadmap del Proyecto', actionLabel: 'Abrir Roadmap' },
+  },
+  'show:show-pending-questions': {
+    en: { label: 'Show questions', actionLabel: 'Show' },
+    es: { label: 'Preguntas Show', actionLabel: 'Show' },
+  },
+  'approvals-triage:pending-approvals-strip': {
+    en: { label: 'Pending approvals', actionLabel: 'Review' },
+    es: { label: 'Aprobaciones pendientes', actionLabel: 'Revisar' },
+  },
+  'approvals-triage:pending-asks-list': {
+    en: { label: 'Waiting requests', actionLabel: 'Open queue' },
+    es: { label: 'Solicitudes en espera', actionLabel: 'Abrir cola' },
+  },
+  'prompt-deck:prompt-explain-diff': {
+    en: { label: 'Explain current changes', actionLabel: 'Explain diff' },
+    es: { label: 'Explicar cambios actuales', actionLabel: 'Explicar diff' },
+  },
+  'prompt-deck:prompt-fix-tests': {
+    en: { label: 'Fix failing tests', actionLabel: 'Fix tests' },
+    es: { label: 'Corregir tests fallidos', actionLabel: 'Fix tests' },
+  },
+  'scripts-runner:scripts-workspace-pill': {
+    en: { label: 'Workspace scripts', actionLabel: 'Terminal' },
+    es: { label: 'Scripts del proyecto', actionLabel: 'Terminal' },
+  },
+  'scripts-runner:scripts-debug-action': {
+    en: { label: 'Debug script with agent', actionLabel: 'Ask agent' },
+    es: { label: 'Depurar script con agente', actionLabel: 'Pedir al agente' },
+  },
+  'scratchpad:workspace-scratchpad': {
+    en: { label: 'Scratchpad notes' },
+    es: { label: 'Tablero de notas' },
+  },
+};
+
+export function getLocalizedModWidgetCopy(
+  modId: string,
+  widgetId: string,
+  fallbackLabel: string,
+  fallbackActionLabel?: string,
+  locale: AppLocale = getAppLocale()
+): { label: string; actionLabel?: string; itemActionLabel?: string } {
+  const entry = MOD_WIDGET_LOCALIZED_COPY[`${modId}:${widgetId}`]?.[locale];
+  return {
+    label: entry?.label ?? fallbackLabel,
+    actionLabel: entry?.actionLabel ?? fallbackActionLabel,
+    itemActionLabel: entry?.itemActionLabel,
+  };
+}

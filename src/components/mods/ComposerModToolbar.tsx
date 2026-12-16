@@ -17,6 +17,7 @@ import {
   resolveModToneRules,
 } from '../../lib/mods/modHostContext';
 import { dispatchModIntent, resolveModIntentTemplate } from '../../lib/mods/modIntentDispatcher';
+import { getLocalizedModName, getLocalizedModWidgetCopy } from '../../lib/mods/modLocalization';
 import { modAllowsDock } from '../../lib/mods/modRegistry';
 import type {
   ActiveRegionMod, ModDataKey, ModDataSliceKey, ModHostSnapshot,
@@ -111,6 +112,7 @@ function collectModChips(
   locale: AppLocale = getAppLocale()
 ): ResolvedComposerChip[] {
   const { manifest } = activeMod;
+  const localizedModName = getLocalizedModName(manifest.id, manifest.name, locale);
   const chips: ResolvedComposerChip[] = [];
   let hiddenByCondition = false;
 
@@ -131,7 +133,7 @@ function collectModChips(
         if (!resolvedIntent) return;
         chips.push({
           key: `${manifest.id}-${widget.id}-${idx}`, modId: manifest.id, iconName: manifest.iconName,
-          label: entry.label, title: `${manifest.name}: ${entry.label}`, tone, intent: resolvedIntent,
+          label: entry.label, title: `${localizedModName}: ${entry.label}`, tone, intent: resolvedIntent,
         });
       });
       continue;
@@ -139,18 +141,25 @@ function collectModChips(
 
     const intent = widget.intent ?? widget.action;
     if (!intent) continue;
-    const label = widget.actionLabel ?? widget.label;
+    const widgetCopy = getLocalizedModWidgetCopy(
+      manifest.id,
+      widget.id,
+      widget.label,
+      widget.actionLabel,
+      locale
+    );
+    const label = widgetCopy.actionLabel ?? widgetCopy.label;
     chips.push({
       key: `${manifest.id}-${widget.id}`, modId: manifest.id, iconName: manifest.iconName, label,
       value: resolveLegacyValue(widget.dataKey, legacyData) || undefined,
-      title: `${manifest.name}: ${label}`, tone, intent,
+      title: `${localizedModName}: ${label}`, tone, intent,
     });
   }
 
   if (chips.length === 0 && !hiddenByCondition && modAllowsDock(manifest)) {
     chips.push({
       key: `${manifest.id}-open`, modId: manifest.id, iconName: manifest.iconName,
-      label: manifest.name, title: translate(modsPrimaryMessages, 'openModTitle', { name: manifest.name }, locale), tone: 'neutral',
+      label: localizedModName, title: translate(modsPrimaryMessages, 'openModTitle', { name: localizedModName }, locale), tone: 'neutral',
       intent: { type: 'mod.openDock', modId: manifest.id },
     });
   }

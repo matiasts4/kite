@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "workbench",
   "name": "Code Workbench",
   "version": "3.1.0",
@@ -74,6 +74,41 @@
       "companionRatioPct": 50,
       "frameWorkspace": false
     },
+    "surfaceTree": {
+      "kind": "column",
+      "id": "workbench-root",
+      "children": [
+        {
+          "kind": "row",
+          "id": "workbench-split",
+          "size": { "weight": 1 },
+          "children": [
+            {
+              "kind": "surface",
+              "id": "workbench-files",
+              "surface": "files",
+              "title": "Files",
+              "size": { "weight": 1 },
+              "minPx": 300,
+              "resizable": true
+            },
+            {
+              "kind": "surface",
+              "id": "workbench-workspace",
+              "surface": "workspace",
+              "size": { "weight": 1 },
+              "minPx": 360
+            }
+          ]
+        },
+        {
+          "kind": "surface",
+          "id": "workbench-status",
+          "surface": "band:ide-status-strip",
+          "size": { "px": 26 }
+        }
+      ]
+    },
     "recommendedMods": ["scripts-runner", "git-timeline", "local-ports-watcher"],
     "defaultDockPanels": ["browser", "diffs", "show"]
   },
@@ -87,12 +122,86 @@
         {
           "value": "side",
           "label": "Side by Side",
-          "patch": { "shellComposition": { "workspaceCompanion": "code-editor-left" } }
+          "patch": {
+            "shellComposition": { "workspaceCompanion": "code-editor-left" },
+            "surfaceTree": {
+              "kind": "column",
+              "id": "workbench-root",
+              "children": [
+                {
+                  "kind": "row",
+                  "id": "workbench-split",
+                  "size": { "weight": 1 },
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "workbench-files",
+                      "surface": "files",
+                      "title": "Files",
+                      "size": { "weight": 1 },
+                      "minPx": 300,
+                      "resizable": true
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "workbench-workspace",
+                      "surface": "workspace",
+                      "size": { "weight": 1 },
+                      "minPx": 360
+                    }
+                  ]
+                },
+                {
+                  "kind": "surface",
+                  "id": "workbench-status",
+                  "surface": "band:ide-status-strip",
+                  "size": { "px": 26 }
+                }
+              ]
+            }
+          }
         },
         {
           "value": "stacked",
           "label": "Stacked Above",
-          "patch": { "shellComposition": { "workspaceCompanion": "code-editor-top" } }
+          "patch": {
+            "shellComposition": { "workspaceCompanion": "code-editor-top" },
+            "surfaceTree": {
+              "kind": "column",
+              "id": "workbench-root",
+              "children": [
+                {
+                  "kind": "column",
+                  "id": "workbench-split",
+                  "size": { "weight": 1 },
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "workbench-files",
+                      "surface": "files",
+                      "title": "Files",
+                      "size": { "weight": 1 },
+                      "minPx": 220,
+                      "resizable": true
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "workbench-workspace",
+                      "surface": "workspace",
+                      "size": { "weight": 1.15 },
+                      "minPx": 260
+                    }
+                  ]
+                },
+                {
+                  "kind": "surface",
+                  "id": "workbench-status",
+                  "surface": "band:ide-status-strip",
+                  "size": { "px": 26 }
+                }
+              ]
+            }
+          }
         }
       ]
     },

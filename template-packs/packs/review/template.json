@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "review",
   "name": "Review Split",
   "version": "3.1.0",
@@ -71,6 +71,28 @@
       "workspaceCompanion": "review-diff-left",
       "companionRatioPct": 54,
       "frameWorkspace": false
+    },
+    "surfaceTree": {
+      "kind": "row",
+      "id": "review-root",
+      "children": [
+        {
+          "kind": "surface",
+          "id": "review-diffs",
+          "surface": "diffs",
+          "title": "Diffs",
+          "size": { "weight": 1.15 },
+          "minPx": 320,
+          "resizable": true
+        },
+        {
+          "kind": "surface",
+          "id": "review-workspace",
+          "surface": "workspace",
+          "size": { "weight": 1 },
+          "minPx": 360
+        }
+      ]
     },
     "recommendedMods": ["git-timeline", "scripts-runner", "prompt-deck"],
     "defaultDockPanels": ["agents", "files", "show"]

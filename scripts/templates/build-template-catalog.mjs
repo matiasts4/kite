@@ -12,8 +12,26 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const INJECTION_RE =
   /(?:url\s*\(|@import|expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|<script|<\/|[;{}]|[\x00-\x08\x0b\x0c\x0e-\x1f])/i;
 
-const SUPPORTED_TEMPLATE_SCHEMA_VERSIONS = new Set([1, 2]);
-const SUPPORTED_MOD_SCHEMA_VERSIONS = new Set([1, 2]);
+const SUPPORTED_TEMPLATE_SCHEMA_VERSIONS = new Set([1, 2, 3]);
+const SUPPORTED_MOD_SCHEMA_VERSIONS = new Set([1, 2, 3]);
+const SURFACE_TREE_MAX_DEPTH = 5;
+const SURFACE_TREE_MAX_NODES = 24;
+const SURFACE_TREE_NODE_ID_RE = /^[a-z0-9][a-z0-9-]{0,48}$/;
+const SURFACE_TREE_BUILTIN_TARGETS = new Set([
+  'workspace',
+  'files',
+  'diffs',
+  'browser',
+  'show',
+  'agents',
+  'tasks',
+  'terminal',
+  'quotas',
+  'skills',
+  'odd-tracker',
+  'project-roadmap',
+]);
+const SURFACE_TREE_PREFIXES = ['band:', 'mod:', 'plugin-sidecar:', 'plugin-mcp:'];
 const MAX_TEMPLATE_OPTIONS = 3;
 const MAX_OPTION_CHOICES = 6;
 const MAX_MOD_CONFIG_FIELDS = 16;
@@ -142,6 +160,82 @@ function discoverAndCopyPreviews(previewsDir, outPreviewsDir, kindPlural, id, ba
   };
 }
 
+function isValidSurfaceTarget(surface) {
+  if (typeof surface !== 'string') return false;
+  if (SURFACE_TREE_BUILTIN_TARGETS.has(surface)) return true;
+  for (const prefix of SURFACE_TREE_PREFIXES) {
+    if (surface.startsWith(prefix)) {
+      return SLUG_RE.test(surface.slice(prefix.length));
+    }
+  }
+  return false;
+}
+
+export function assertValidSurfaceTree(root, label = 'layout.surfaceTree') {
+  const seenIds = new Set();
+  let nodeCount = 0;
+  let workspaceCount = 0;
+
+  function visit(node, nodeLabel, depth) {
+    if (depth > SURFACE_TREE_MAX_DEPTH) {
+      throw new Error(`${nodeLabel} exceeds maximum depth of ${SURFACE_TREE_MAX_DEPTH}.`);
+    }
+    nodeCount += 1;
+    if (nodeCount > SURFACE_TREE_MAX_NODES) {
+      throw new Error(`${nodeLabel} exceeds maximum of ${SURFACE_TREE_MAX_NODES} nodes.`);
+    }
+    if (!node || typeof node !== 'object' || Array.isArray(node)) {
+      throw new Error(`${nodeLabel} must be an object.`);
+    }
+    if (typeof node.id !== 'string' || !SURFACE_TREE_NODE_ID_RE.test(node.id)) {
+      throw new Error(`${nodeLabel}.id '${node.id}' must match ^[a-z0-9][a-z0-9-]{0,48}$.`);
+    }
+    if (seenIds.has(node.id)) {
+      throw new Error(`${label} contains duplicate node id '${node.id}'.`);
+    }
+    seenIds.add(node.id);
+
+    if (node.kind === 'row' || node.kind === 'column') {
+      if (!Array.isArray(node.children) || node.children.length === 0) {
+        throw new Error(`${nodeLabel}.children must be a non-empty array.`);
+      }
+      node.children.forEach((child, idx) => visit(child, `${nodeLabel}.children[${idx}]`, depth + 1));
+      return;
+    }
+
+    if (node.kind === 'stack') {
+      if (!Array.isArray(node.children) || node.children.length === 0) {
+        throw new Error(`${nodeLabel}.children must be a non-empty array.`);
+      }
+      if (typeof node.activeId !== 'string' || !SURFACE_TREE_NODE_ID_RE.test(node.activeId)) {
+        throw new Error(`${nodeLabel}.activeId must be a valid node id.`);
+      }
+      node.children.forEach((child, idx) => visit(child, `${nodeLabel}.children[${idx}]`, depth + 1));
+      if (!node.children.some((c) => c && c.id === node.activeId)) {
+        throw new Error(`${nodeLabel}.activeId '${node.activeId}' must match a direct child id.`);
+      }
+      return;
+    }
+
+    if (node.kind === 'surface') {
+      if (!isValidSurfaceTarget(node.surface)) {
+        throw new Error(`${nodeLabel}.surface '${node.surface}' is not an allowlisted target.`);
+      }
+      if (node.surface === 'workspace') {
+        workspaceCount += 1;
+      }
+      return;
+    }
+
+    throw new Error(`${nodeLabel}.kind '${node.kind}' must be row, column, stack, or surface.`);
+  }
+
+  visit(root, label, 1);
+  if (workspaceCount !== 1) {
+    throw new Error(`${label} must contain exactly one 'workspace' surface (found ${workspaceCount}).`);
+  }
+}
+
 function assertSafeOptions(options, dirName) {
   if (options === undefined) return;
   if (!Array.isArray(options)) throw new Error(`Pack '${dirName}' field 'options' must be an array.`);
@@ -168,6 +262,12 @@ function assertSafeOptions(options, dirName) {
       if (typeof opt.defaultValue !== 'boolean') {
         throw new Error(`Pack '${dirName}' switch option '${opt.id}' must have boolean defaultValue.`);
       }
+      if (opt.truePatch?.surfaceTree !== undefined) {
+        assertValidSurfaceTree(opt.truePatch.surfaceTree, `Pack '${dirName}' option '${opt.id}'.truePatch.surfaceTree`);
+      }
+      if (opt.falsePatch?.surfaceTree !== undefined) {
+        assertValidSurfaceTree(opt.falsePatch.surfaceTree, `Pack '${dirName}' option '${opt.id}'.falsePatch.surfaceTree`);
+      }
       continue;
     }
     if (!Array.isArray(opt.choices) || opt.choices.length < 2 || opt.choices.length > MAX_OPTION_CHOICES) {
@@ -183,6 +283,12 @@ function assertSafeOptions(options, dirName) {
       }
       if (typeof choice.label !== 'string' || !choice.label.trim() || INJECTION_RE.test(choice.label)) {
         throw new Error(`Pack '${dirName}' option '${opt.id}' choice '${choice.value}' has unsafe label.`);
+      }
+      if (choice.patch?.surfaceTree !== undefined) {
+        assertValidSurfaceTree(
+          choice.patch.surfaceTree,
+          `Pack '${dirName}' option '${opt.id}' choice '${choice.value}'.patch.surfaceTree`
+        );
       }
       values.add(choice.value);
     }
@@ -242,7 +348,7 @@ function buildCatalogWireframe(manifest) {
 function assertSafeManifest(manifest, dirName) {
   if (!manifest || typeof manifest !== 'object') throw new Error(`Pack '${dirName}' manifest must be a JSON object.`);
   if (!SUPPORTED_TEMPLATE_SCHEMA_VERSIONS.has(manifest.schemaVersion)) {
-    throw new Error(`Pack '${dirName}' must declare schemaVersion 1 or 2.`);
+    throw new Error(`Pack '${dirName}' must declare schemaVersion 1, 2, or 3.`);
   }
   if (typeof manifest.id !== 'string' || !SLUG_RE.test(manifest.id) || manifest.id === 'default') {
     throw new Error(`Pack '${dirName}' has invalid or reserved id '${manifest.id}'.`);
@@ -266,13 +372,16 @@ function assertSafeManifest(manifest, dirName) {
       }
     }
   }
+  if (manifest.layout?.surfaceTree !== undefined) {
+    assertValidSurfaceTree(manifest.layout.surfaceTree, `Pack '${dirName}' layout.surfaceTree`);
+  }
   assertSafeOptions(manifest.options, dirName);
 }
 
 function assertSafeModManifest(manifest, dirName) {
   if (!manifest || typeof manifest !== 'object') throw new Error(`Mod '${dirName}' manifest must be a JSON object.`);
   if (!SUPPORTED_MOD_SCHEMA_VERSIONS.has(manifest.schemaVersion)) {
-    throw new Error(`Mod '${dirName}' must declare schemaVersion 1 or 2.`);
+    throw new Error(`Mod '${dirName}' must declare schemaVersion 1, 2, or 3.`);
   }
   if (typeof manifest.id !== 'string' || !SLUG_RE.test(manifest.id) || manifest.id === 'default') {
     throw new Error(`Mod '${dirName}' has invalid or reserved id '${manifest.id}'.`);

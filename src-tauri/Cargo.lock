@@ -2306,12 +2306,13 @@ dependencies = [
 
 [[package]]
 name = "kite-cli-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "kite-ctx",
  "kite-exec",
  "serde",
  "serde_json",
+ "tempfile",
  "windows 0.62.2",
 ]
 
@@ -2376,6 +2377,16 @@ dependencies = [
  "sha2",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "kite-ctx-cli"
+version = "0.3.0"
+dependencies = [
+ "kite-cli-core",
+ "kite-ctx",
+ "kite-exec",
+ "serde_json",
 ]
 
 [[package]]

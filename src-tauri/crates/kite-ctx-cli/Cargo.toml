@@ -1,0 +1,16 @@
+[package]
+name = "kite-ctx-cli"
+version = "0.3.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Standalone zero-ML Rust + SQLite context optimization CLI and compact MCP server for AI coding agents"
+
+[[bin]]
+name = "kite-ctx"
+path = "src/main.rs"
+
+[dependencies]
+kite-cli-core = { path = "../kite-cli-core" }
+kite-ctx = { path = "../kite-ctx" }
+kite-exec = { path = "../kite-exec" }
+serde_json = "1"

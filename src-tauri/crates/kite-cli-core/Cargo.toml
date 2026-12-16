@@ -1,6 +1,6 @@
 [package]
 name = "kite-cli-core"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "Shared CLI dispatch, user PATH registration, sensitive-action guard, and binary framing wire codec for Kite Code"
 
@@ -16,3 +16,6 @@ windows = { version = "0.62", features = [
     "Win32_System_Environment",
     "Win32_System_Registry",
 ] }
+
+[dev-dependencies]
+tempfile = "3"

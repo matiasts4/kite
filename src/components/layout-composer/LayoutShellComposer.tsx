@@ -6,6 +6,10 @@ import {
 } from '../../lib/templates/layoutPreferences';
 import { useEffectiveLayoutStructure, useLayoutOptions } from '../../lib/templates/useSurfaceSlot';
 import type { LayoutWorkspaceCompanion } from '../../lib/templates/surfaceSlotTypes';
+import type { DockScopeKey } from '../dock/dockScopeStore';
+import type { ModRuntimeDataContext, ModWidgetAction } from '../../lib/mods/modTypes';
+import type { SurfaceRenderContext } from '../../lib/surfaces/surfaceRegistry';
+import { SurfaceTreeRenderer } from './SurfaceTreeRenderer';
 import { AgentBoardBand } from './AgentBoardBand';
 import { IdeStatusBand } from './IdeStatusBand';
 import { MissionArrayBand } from './MissionArrayBand';
@@ -30,8 +34,35 @@ export interface LayoutShellComposerProps extends LayoutBandBaseProps {
   suppressed?: boolean;
   rightDockOpen?: boolean;
   onToggleRightDock?: () => void;
+  scopeKey?: DockScopeKey;
+  isOccluded?: boolean;
+  modRuntimeData?: ModRuntimeDataContext;
+  onModAction?: (action: ModWidgetAction) => void;
+  onOpenFile?: (filePath: string) => void;
+  onStartAgent?: () => void;
+  onOpenBrowserUrl?: (url: string) => void;
   children: React.ReactNode;
 }
+
+const FALLBACK_MOD_RUNTIME_DATA: ModRuntimeDataContext = {
+  workspaceName: 'Workspace',
+  workspaceChangedCount: 0,
+  agentsTotalCount: 0,
+  agentsRunningCount: 0,
+  agentsNeedsYouCount: 0,
+  threadsTotalCount: 0,
+  threadsActiveTitle: '',
+  quotasSummaryPct: null,
+  quotasStatusTone: 'neutral',
+  quotasActiveLabel: '',
+  tasksPendingCount: 0,
+  tasksInProgressCount: 0,
+  tasksCompletedCount: 0,
+  sessionElapsedLabel: '00:00:00',
+  skillsTotalCount: 0,
+};
+
+const NOOP_MOD_ACTION = () => {};
 
 type DragAxis =
   | 'top-band'
@@ -48,6 +79,13 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
   suppressed = false,
   rightDockOpen = false,
   onToggleRightDock,
+  scopeKey,
+  isOccluded = false,
+  modRuntimeData,
+  onModAction,
+  onOpenFile,
+  onStartAgent,
+  onOpenBrowserUrl,
   workspaces,
   threads,
   agents,
@@ -85,11 +123,13 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
   }, [activeLayoutId, rawCompanion, workbenchOptions]);
 
   const frameWorkspace = Boolean(comp?.frameWorkspace);
+  const activeSurfaceTree =
+    !suppressed && activeLayoutId !== 'default' ? layout.surfaceTree : undefined;
 
   const isComposed =
     !suppressed &&
     activeLayoutId !== 'default' &&
-    Boolean(topBand || bottomBand || workspaceCompanion || frameWorkspace);
+    Boolean(activeSurfaceTree || topBand || bottomBand || workspaceCompanion || frameWorkspace);
 
   const defaultSpecHidden =
     activeLayoutId === 'plans' && plansOptions['spec-pane'] === 'collapsed';
@@ -563,6 +603,71 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
   };
 
   const isHorizontalDrag = dragging === 'companion-horizontal' || dragging === 'plans-nav';
+
+  const surfaceRenderContext = useMemo<SurfaceRenderContext>(
+    () => ({
+      workspaceNode: children,
+      workspaces,
+      threads,
+      agents,
+      selectedWorkspaceId,
+      selectedThreadId,
+      workMode,
+      scopeKey,
+      isOccluded,
+      rightDockOpen,
+      onToggleRightDock,
+      onSelectThread,
+      onSelectWorkspace,
+      onNewChat,
+      onStartAgent,
+      onOpenFile,
+      onOpenBrowserUrl,
+      modRuntimeData: modRuntimeData ?? FALLBACK_MOD_RUNTIME_DATA,
+      onModAction: onModAction ?? NOOP_MOD_ACTION,
+      isResizing: Boolean(dragging),
+    }),
+    [
+      agents,
+      children,
+      dragging,
+      isOccluded,
+      modRuntimeData,
+      onModAction,
+      onNewChat,
+      onOpenBrowserUrl,
+      onOpenFile,
+      onSelectThread,
+      onSelectWorkspace,
+      onStartAgent,
+      onToggleRightDock,
+      rightDockOpen,
+      scopeKey,
+      selectedThreadId,
+      selectedWorkspaceId,
+      threads,
+      workMode,
+      workspaces,
+    ]
+  );
+
+  if (activeSurfaceTree) {
+    return (
+      <div
+        className="lsc-root lsc-root--active"
+        data-composed="true"
+        data-layout-composer-id={activeLayoutId}
+        data-testid="layout-shell-composer"
+      >
+        <SurfaceTreeRenderer
+          activeLayoutId={activeLayoutId}
+          tree={activeSurfaceTree}
+          surfaceNodeSizes={layout.resizeOverrides.surfaceNodeSizes}
+          renderContext={surfaceRenderContext}
+        />
+      </div>
+    );
+  }
 
   return (
     <div

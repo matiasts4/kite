@@ -2353,28 +2353,17 @@ export const App: React.FC = () => {
           {/* Center stage wrapped in LayoutShellComposer (100% display:contents passthrough on default). */}
           <LayoutShellComposer
             activeLayoutId={effectiveLayoutManifest.id}
-            suppressed={
-              routinesOpen ||
-              campaignsOpen ||
-              marketplaceOpen ||
-              remoteWorkspaceMode === 'node-ops'
-            }
+            suppressed={routinesOpen || campaignsOpen || marketplaceOpen || remoteWorkspaceMode === 'node-ops'}
             rightDockOpen={rightDockVisible}
             onToggleRightDock={() => setRightDockVisible((prev) => !prev)}
-            workspaces={workspaces}
-            threads={threads}
-            agents={agents}
-            selectedWorkspaceId={selectedWorkspaceId}
-            selectedThreadId={selectedThreadId}
-            workMode={workMode}
-            onSelectThread={(id) => {
-              closeWorkspaceStage();
-              handleSelectThread(id);
-            }}
-            onSelectWorkspace={(id) => {
-              closeWorkspaceStage();
-              handleSelectWorkspace(id);
-            }}
+            scopeKey={dockScopeKey} isOccluded={shellOccluded}
+            modRuntimeData={modRuntimeData} onModAction={handleModAction}
+            onOpenFile={handleOpenModFile} onStartAgent={handleStartAgentFromDock}
+            onOpenBrowserUrl={handleModOpenBrowserUrl}
+            workspaces={workspaces} threads={threads} agents={agents}
+            selectedWorkspaceId={selectedWorkspaceId} selectedThreadId={selectedThreadId} workMode={workMode}
+            onSelectThread={(id) => { closeWorkspaceStage(); handleSelectThread(id); }}
+            onSelectWorkspace={(id) => { closeWorkspaceStage(); handleSelectWorkspace(id); }}
             onNewChat={handleNewGlobalChat}
           >
             <ErrorBoundary name="WorkspaceStage">
@@ -2542,8 +2531,9 @@ export const App: React.FC = () => {
               setSelectedThreadId(threadId);
             }
           }}
-          isSshModalOpen={isSshModalOpen}
-          onCloseSshModal={() => setIsSshModalOpen(false)}
+          isSshModalOpen={isSshModalOpen} onCloseSshModal={() => setIsSshModalOpen(false)}
+          workspaceId={effectiveModWorkspaceId} threadId={activeDockThreadId}
+          modRuntimeData={modRuntimeData} onModAction={handleModAction} onOpenFile={handleOpenModFile}
           onConnectSsh={(ws) => {
             setIsSshModalOpen(false);
             void loadBootstrap();

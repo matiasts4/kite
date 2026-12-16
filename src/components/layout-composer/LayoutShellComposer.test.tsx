@@ -566,4 +566,82 @@ describe('LayoutShellComposer (Live-Workspace Layouts v3)', () => {
     fireEvent.click(screen.getByTestId('layout-review-toggle-files'));
     expect(reviewRoot).toHaveAttribute('data-files-collapsed', 'true');
   });
+
+  it('renders SurfaceTreeRenderer for schemaVersion 3 manifests and passes through when suppressed', () => {
+    const v3Manifest: KiteTemplateManifest = {
+      ...DEFAULT_KITE_TEMPLATE,
+      schemaVersion: 3,
+      id: 'review',
+      name: 'Review Split',
+      layout: {
+        ...DEFAULT_KITE_TEMPLATE.layout,
+        stagePreset: 'default',
+        sidebarMode: 'hidden',
+        sidebarVisibility: 'hidden',
+        dockVisibility: 'hidden',
+        surfaceTree: {
+          kind: 'row',
+          id: 'review-root',
+          children: [
+            {
+              kind: 'surface',
+              id: 'review-tasks',
+              surface: 'tasks',
+              title: 'Tasks',
+              size: { weight: 1 },
+              minPx: 300,
+              resizable: true,
+            },
+            {
+              kind: 'surface',
+              id: 'review-workspace',
+              surface: 'workspace',
+              size: { weight: 1 },
+              minPx: 360,
+            },
+          ],
+        },
+      },
+    };
+    applyTemplateToDocument(v3Manifest);
+
+    const { rerender } = render(
+      <LayoutShellComposer
+        activeLayoutId="review"
+        agents={AGENTS}
+        onSelectThread={vi.fn()}
+        selectedThreadId="th-working"
+        selectedWorkspaceId="ws-1"
+        threads={THREADS}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      >
+        <div data-testid="live-stage">LIVE V3 WORKSPACE</div>
+      </LayoutShellComposer>
+    );
+
+    expect(screen.getByTestId('layout-shell-composer')).toHaveAttribute('data-composed', 'true');
+    expect(screen.getByTestId('surface-tree-renderer')).toBeInTheDocument();
+    expect(screen.getByTestId('layout-live-workspace-slot')).toBeInTheDocument();
+    expect(screen.getByTestId('live-stage')).toBeInTheDocument();
+
+    rerender(
+      <LayoutShellComposer
+        activeLayoutId="review"
+        agents={AGENTS}
+        onSelectThread={vi.fn()}
+        selectedThreadId="th-working"
+        selectedWorkspaceId="ws-1"
+        suppressed
+        threads={THREADS}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      >
+        <div data-testid="live-stage">LIVE V3 WORKSPACE</div>
+      </LayoutShellComposer>
+    );
+
+    expect(screen.queryByTestId('surface-tree-renderer')).not.toBeInTheDocument();
+    expect(screen.getByTestId('live-stage')).toBeInTheDocument();
+  });
 });

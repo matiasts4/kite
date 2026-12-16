@@ -2,7 +2,7 @@
 
 const LEGACY_OPERATOR_TAB_SLUG = ['b', 'r', 'i', 'd', 'g', 'e'].join('');
 
-const RETIRED_TO_QUOTAS = new Set(['models', 'agents', 'account']);
+const RETIRED_TO_QUOTAS = new Set(['models', 'account', 'providers']);
 const RETIRED_TO_GENERAL = new Set(['import', 'telemetry']);
 const RETIRED_TO_CHANGELOG = new Set(['about']);
 
@@ -11,6 +11,10 @@ export function normalizeLegacySettingsTabId(raw: string | null): string | null 
   if (!raw) return null;
   if (raw === LEGACY_OPERATOR_TAB_SLUG || raw === 'argos') return 'zed';
   if (RETIRED_TO_QUOTAS.has(raw)) return 'quotas';
+  if (raw === 'agents') return 'subagents';
+  if (raw === 'customizations') return 'appearance';
+  if (raw === 'dictation') return 'voice';
+  if (raw === 'integrations') return 'plugins';
   if (RETIRED_TO_GENERAL.has(raw)) return 'general';
   if (RETIRED_TO_CHANGELOG.has(raw)) return 'changelog';
   return raw;

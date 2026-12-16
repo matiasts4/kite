@@ -50,6 +50,8 @@ import {
 import { SETTINGS_PROVIDER_STORAGE_KEY } from '../../../lib/settingsNav';
 import { useAgentUpdates } from '../../../lib/agentUpdates';
 import { StarIcon, ChevronDownIcon, ChevronUpIcon } from './icons';
+import { ModelPricingSection } from './ModelPricingSection';
+import { ContextEconomySection } from './ContextEconomySection';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
@@ -458,7 +460,7 @@ export const QuotasTab: React.FC = () => {
         <div className="qt-group-head">
           <div>
             <h2 className="settings-group__title">{t('quotasProvidersTitle')}</h2>
-            <p className="qt-lead" style={{ margin: '3px 0 0' }}>
+            <p className="qt-lead qt-lead--tight">
               {t('quotasProvidersLead')}
             </p>
           </div>
@@ -482,20 +484,8 @@ export const QuotasTab: React.FC = () => {
         </div>
 
         {enabledIds.length === 0 ? (
-          <div className="qt-empty" style={{ margin: '14px 0' }}>
-            <span
-              style={{
-                width: '40px',
-                height: '40px',
-                borderRadius: '50%',
-                background: 'var(--chip-fill)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: 'var(--accent)',
-                marginBottom: '4px',
-              }}
-            >
+          <div className="qt-empty qt-empty--spaced">
+            <span className="qt-empty__icon">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" />
                 <line x1="12" y1="8" x2="12" y2="12" />
@@ -506,9 +496,8 @@ export const QuotasTab: React.FC = () => {
             <span>{t('quotasEmptyProvidersDesc')}</span>
             <button
               type="button"
-              className="qt-button qt-button--primary"
+              className="qt-button qt-button--primary qt-empty__action"
               onClick={openAddProvider}
-              style={{ marginTop: '8px' }}
             >
               {t('quotasAddProviderPlus')}
             </button>
@@ -517,7 +506,7 @@ export const QuotasTab: React.FC = () => {
           <SettingsMasterDetail
             label={t('quotasConnectedProvidersLabel')}
             detailKey={activeProvider ?? 'none'}
-            style={{ marginTop: '12px' }}
+            className="qt-usage-grid--spaced"
             sidebar={
               <>
               <div className="qt-providers-sidebar__scroll">
@@ -559,7 +548,7 @@ export const QuotasTab: React.FC = () => {
                             {isPinned ? (
                               <span
                                 title={t('quotasPinnedTopBarTitle')}
-                                style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center' }}
+                                className="qt-inline-accent"
                               >
                                 <StarIcon size={12} filled />
                               </span>
@@ -567,12 +556,11 @@ export const QuotasTab: React.FC = () => {
                             {(isEngineTracked ? isEngineTracked(id) : true) &&
                             updatesSummary?.advisories[id]?.state === 'outdated' ? (
                               <span
-                                className="qt-chip"
+                                className="qt-chip qt-button--xs"
                                 data-tone="warn"
                                 title={t('quotasVersionAvailableTitle', {
                                   version: updatesSummary.advisories[id].latestVersion ?? '',
                                 })}
-                                style={{ padding: '0 4px', fontSize: '9px', height: '15px' }}
                               >
                                 {t('quotasUpdateChip')}
                               </span>
@@ -583,7 +571,7 @@ export const QuotasTab: React.FC = () => {
                               </span>
                             ) : (
                               <span
-                                className="qt-chip"
+                                className="qt-chip qt-button--sm"
                                 data-tone={
                                   s?.statusTone ??
                                   (diag.state === 'ok' || diag.state === 'detected'
@@ -592,7 +580,6 @@ export const QuotasTab: React.FC = () => {
                                     ? 'idle'
                                     : 'warn')
                                 }
-                                style={{ padding: '0 5px', fontSize: '9.5px', height: '16px' }}
                               >
                                 {s?.sessionType === 'terminal_agent'
                                   ? 'Term'
@@ -667,11 +654,10 @@ export const QuotasTab: React.FC = () => {
                     <div className="qt-providers-detail__actions">
                       <button
                         type="button"
-                        className="qt-button"
+                        className="qt-button qt-inline-flex"
                         data-active={activePinned ? '' : undefined}
                         onClick={() => togglePin(activeProvider)}
                         title={activePinned ? t('quotasUnpinTitle') : t('quotasPinTitle')}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                       >
                         <StarIcon size={13} filled={Boolean(activePinned)} />
                         <span>{activePinned ? t('quotasPinnedLabel') : t('quotasPinLabel')}</span>
@@ -719,10 +705,9 @@ export const QuotasTab: React.FC = () => {
 
                       <button
                         type="button"
-                        className="qt-button qt-button--ghost"
+                        className="qt-button qt-button--ghost qt-inline-danger"
                         onClick={() => removeProvider(activeProvider)}
                         title={t('quotasRemoveProviderTitle')}
-                        style={{ color: 'var(--status-failed)' }}
                       >
                         {t('commonRemove')}
                       </button>
@@ -816,7 +801,7 @@ export const QuotasTab: React.FC = () => {
                   />
                 </>
               ) : (
-                <div className="qt-empty" style={{ margin: 'auto' }}>
+                <div className="qt-empty qt-empty--centered">
                   <strong>{t('quotasSelectProviderTitle')}</strong>
                   <span>{t('quotasSelectProviderDesc')}</span>
                 </div>
@@ -831,7 +816,7 @@ export const QuotasTab: React.FC = () => {
         <div className="qt-group-head">
           <div>
             <h2 className="settings-group__title">{t('quotasLimitsTitle')}</h2>
-            <p className="qt-lead" style={{ margin: '3px 0 0' }}>
+            <p className="qt-lead qt-lead--tight">
               {t('quotasLimitsLead')}
             </p>
           </div>
@@ -840,7 +825,7 @@ export const QuotasTab: React.FC = () => {
         {quotaEnabledIds.length === 0 ? (
           <p className="qt-hint">{t('quotasLimitsEmpty')}</p>
         ) : (
-          <div className="qt-usage-grid" style={{ marginTop: '12px' }}>
+          <div className="qt-usage-grid qt-usage-grid--spaced">
             {quotaEnabledIds.map((id) => {
               const q = quotas[id];
               const s = detectedSessions[id];
@@ -887,7 +872,7 @@ export const QuotasTab: React.FC = () => {
                         <div className="qt-meter" data-tone={toneFor(pct)}>
                           <span style={{ width: `${Math.max(2, Math.min(100, pct))}%` }} />
                         </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                        <div className="qt-usage-card__meta-row">
                           <span className="qt-hint">
                             {s?.email ||
                               s?.accountLabel ||
@@ -906,11 +891,10 @@ export const QuotasTab: React.FC = () => {
                   {staleNotice ? (
                     <div
                       data-testid="quota-stale-notice"
-                      className="qt-banner"
+                      className="qt-banner qt-button--compact"
                       data-tone="warn"
                       role="status"
                       title={staleNotice.detail}
-                      style={{ fontSize: '11px', padding: '5px 8px' }}
                     >
                       {staleNotice.message}
                     </div>
@@ -921,14 +905,13 @@ export const QuotasTab: React.FC = () => {
                     <div className="qt-usage-card__windows-wrapper">
                       <button
                         type="button"
-                        className="qt-usage-card__toggle-btn"
+                        className="qt-usage-card__toggle-btn qt-inline-flex"
                         onClick={() =>
                           setExpandedWindows((prev) => ({
                             ...prev,
                             [id]: !isWindowsExpanded,
                           }))
                         }
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                       >
                         {isWindowsExpanded ? (
                           <>
@@ -952,15 +935,15 @@ export const QuotasTab: React.FC = () => {
                               <div key={wIdx} className="qt-usage-card__window-row">
                                 <div className="qt-usage-card__window-head">
                                   <span>{win.name}</span>
-                                  <span data-tone={toneFor(winPct)} style={{ fontWeight: 600 }}>
+                                  <span data-tone={toneFor(winPct)} className="qt-usage-card__pct">
                                     {winPct}%
                                   </span>
                                 </div>
-                                <div className="qt-meter" data-tone={toneFor(winPct)} style={{ height: '4px' }}>
+                                <div className="qt-meter qt-meter--thin" data-tone={toneFor(winPct)}>
                                   <span style={{ width: `${Math.max(2, Math.min(100, winPct))}%` }} />
                                 </div>
                                 {winReset ? (
-                                  <span className="qt-hint" style={{ fontSize: '10.5px' }}>
+                                  <span className="qt-hint qt-hint--xs">
                                     {winReset}
                                   </span>
                                 ) : null}
@@ -1003,7 +986,7 @@ export const QuotasTab: React.FC = () => {
                     <span className="qt-chip" data-tone="ok">
                       {t('quotasVerifiedChip')}
                     </span>
-                    <span className="qt-hint" style={{ marginLeft: 8 }}>
+                    <span className="qt-hint qt-hint--spaced">
                       {verifiedCount === 1
                         ? t('quotasEndpointsOne', { count: verifiedCount })
                         : t('quotasEndpointsMany', { count: verifiedCount })}
@@ -1078,6 +1061,10 @@ export const QuotasTab: React.FC = () => {
         <p className="qt-lead">{t('quotasVaultLead')}</p>
         <AccountVault quotas={quotas} />
       </section>
+
+      {/* ── 5. USAGE ECONOMICS & CONTEXT OPTIMIZATION ───────────────────── */}
+      <ModelPricingSection />
+      <ContextEconomySection />
 
       {/* ── Cohesive Modals / Inline Settings Subviews ─────────────────── */}
       <AddProviderModal

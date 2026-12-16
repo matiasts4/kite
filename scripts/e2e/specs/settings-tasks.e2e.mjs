@@ -267,7 +267,7 @@ export async function run(ctx) {
   const tabsToVerify = [
     { id: 'general', screenshot: '01-settings-general-1366x840' },
     { id: 'quotas', screenshot: '01b-settings-quotas-1366x840' },
-    { id: 'customizations', screenshot: '02-settings-customizations-1366x840' },
+    { id: 'appearance', screenshot: '02-settings-customizations-1366x840' },
     { id: 'layouts-mods', screenshot: null },
     { id: 'notifications', screenshot: '03-settings-notifications-1366x840' },
     { id: 'remote', screenshot: '03b-settings-remote-1366x840' },
@@ -407,7 +407,7 @@ export async function run(ctx) {
       await page.waitForTimeout(180);
     }
 
-    if (tab.id === 'customizations') {
+    if (tab.id === 'appearance') {
       // Exercise agent activity indicator color swatches + custom in-app ColorPickerPopover
       const cyanBtn = pane.locator(
         'button.customizations-indicator-swatch[aria-label="Cyan"], button.customizations-indicator-swatch[aria-label="Cian"]'

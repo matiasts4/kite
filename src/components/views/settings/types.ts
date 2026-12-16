@@ -23,6 +23,7 @@ export type SettingsTabId =
   | 'remote'
   | 'import'
   | 'account'
+  | 'providers'
   | 'quotas'
   | 'routines';
 

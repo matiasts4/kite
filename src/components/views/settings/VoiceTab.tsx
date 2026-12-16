@@ -395,16 +395,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 </button>
               </div>
               {grokKeyInput.trim() ? (
-                <span
-                  style={{
-                    fontSize: '11px',
-                    color: 'var(--status-running, #4ade80)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    marginTop: '4px',
-                  }}
-                >
+                <span className="settings-inline-status">
                   {t('voiceTabGrokKeyVault')}
                 </span>
               ) : null}
@@ -524,16 +515,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 </button>
               </div>
               {elevenKeyInput.trim() ? (
-                <span
-                  style={{
-                    fontSize: '11px',
-                    color: 'var(--status-running, #4ade80)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    marginTop: '4px',
-                  }}
-                >
+                <span className="settings-inline-status">
                   {t('voiceTabElevenKeyVault')}
                 </span>
               ) : null}

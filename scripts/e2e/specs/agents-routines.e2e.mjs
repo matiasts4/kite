@@ -1145,9 +1145,9 @@ export async function run(ctx) {
       await settingsBtn.click();
       const settingsDialog = page.locator('div[role="dialog"][aria-labelledby="settings-heading"]');
       await settingsDialog.waitFor({ state: 'visible', timeout: 8_000 });
-      const custNav = settingsDialog.locator('button[data-settings-nav="customizations"]');
+      const custNav = settingsDialog.locator('button[data-settings-nav="appearance"]');
       await custNav.click();
-      const custPane = settingsDialog.locator('section.application-settings-pane[data-settings-tab="customizations"]');
+      const custPane = settingsDialog.locator('section.application-settings-pane[data-settings-tab="appearance"]');
       await custPane.waitFor({ state: 'visible', timeout: 8_000 });
       const auroraBtn = custPane.getByRole('button', { name: /Aurora Studio/i });
       await auroraBtn.click();
@@ -1185,7 +1185,7 @@ export async function run(ctx) {
 
       await settingsBtn.click();
       await settingsDialog.waitFor({ state: 'visible', timeout: 8_000 });
-      await settingsDialog.locator('button[data-settings-nav="customizations"]').click();
+      await settingsDialog.locator('button[data-settings-nav="appearance"]').click();
       await custPane.waitFor({ state: 'visible', timeout: 8_000 });
       await custPane.getByRole('button', { name: /Kite Dark/i }).click();
       await page.waitForTimeout(140);

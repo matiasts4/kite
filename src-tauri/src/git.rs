@@ -158,6 +158,12 @@ fn run_git_checked(dir: &Path, args: &[&str]) -> Result<String, GitError> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+fn run_git_mut(dir: &Path, args: &[&str]) -> Result<String, GitError> {
+    let res = run_git_checked(dir, args);
+    crate::git_passive_pool::mark_worktree_mutated(dir);
+    res
+}
+
 fn clean_path(raw: &str) -> String {
     let trimmed = raw.trim();
     let unquoted = if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
@@ -384,9 +390,9 @@ pub fn parse_unified_diff(diff_str: &str) -> (Vec<DiffLine>, bool) {
 }
 
 pub fn read_workspace_changes_internal(dir: &Path) -> Result<WorkspaceChanges, GitError> {
-    let check = run_git(dir, &["rev-parse", "--is-inside-work-tree"]);
+    let check = crate::git_passive_pool::run_passive_git(dir, &["rev-parse", "--is-inside-work-tree"]);
     let is_repo = match check {
-        Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true",
+        Ok(out) => out.success && String::from_utf8_lossy(&out.stdout).trim() == "true",
         Err(_) => false,
     };
 
@@ -400,7 +406,7 @@ pub fn read_workspace_changes_internal(dir: &Path) -> Result<WorkspaceChanges, G
         });
     }
 
-    let prefix_out = run_git(dir, &["rev-parse", "--show-prefix"])
+    let prefix_out = crate::git_passive_pool::run_passive_git(dir, &["rev-parse", "--show-prefix"])
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default()
         .replace('\\', "/");
@@ -410,19 +416,11 @@ pub fn read_workspace_changes_internal(dir: &Path) -> Result<WorkspaceChanges, G
         prefix_out
     };
 
-    let status_out = run_git(
+    let status_out = crate::git_passive_pool::run_passive_git(
         dir,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-uall",
-            ".",
-        ],
+        &["-c", "core.quotepath=false", "status", "--porcelain=v2", "--branch", "-uall", "."],
     )?;
-    if !status_out.status.success() {
+    if !status_out.success {
         let stderr = String::from_utf8_lossy(&status_out.stderr).trim().to_string();
         return Err(GitError::new("git_failed", &stderr));
     }
@@ -801,7 +799,7 @@ pub fn stage_workspace_changes_sync(request: Option<Value>) -> Result<WorkspaceC
     for p in &paths_str {
         args.push(p);
     }
-    run_git_checked(&dir, &args)?;
+    run_git_mut(&dir, &args)?;
     read_workspace_changes_internal(&dir)
 }
 
@@ -817,7 +815,7 @@ pub fn stage_all_workspace_changes_sync(request: Option<Value>) -> Result<Worksp
         GitError::new("invalid_request", "Missing request parameters.")
     })?;
     let dir = resolve_workspace_dir(req)?;
-    run_git_checked(&dir, &["add", "-A"])?;
+    run_git_mut(&dir, &["add", "-A"])?;
     read_workspace_changes_internal(&dir)
 }
 
@@ -857,6 +855,7 @@ pub fn unstage_workspace_changes_sync(request: Option<Value>) -> Result<Workspac
     } else {
         return Err(GitError::new("git_failed", "Failed to run git restore"));
     }
+    crate::git_passive_pool::mark_worktree_mutated(&dir);
 
     read_workspace_changes_internal(&dir)
 }
@@ -900,6 +899,7 @@ pub fn discard_workspace_changes_sync(request: Option<Value>) -> Result<Workspac
         }
         run_git_checked(&dir, &checkout_args)?;
     }
+    crate::git_passive_pool::mark_worktree_mutated(&dir);
 
     read_workspace_changes_internal(&dir)
 }
@@ -1295,7 +1295,7 @@ pub fn commit_workspace_changes_sync(request: Option<Value>) -> Result<Workspace
         run_git_checked(&dir, &["add", "-A"])?;
     }
 
-    run_git_checked(&dir, &["commit", "-m", message])?;
+    run_git_mut(&dir, &["commit", "-m", message])?;
     let changes = read_workspace_changes_internal(&dir)?;
     crate::routines::dispatch_routine_event_async(
         "on_git_commit",
@@ -1321,7 +1321,7 @@ pub fn pull_workspace_changes_sync(request: Option<Value>) -> Result<WorkspaceCh
         GitError::new("invalid_request", "Missing request parameters.")
     })?;
     let dir = resolve_workspace_dir(req)?;
-    run_git_checked(&dir, &["pull"])?;
+    run_git_mut(&dir, &["pull"])?;
     read_workspace_changes_internal(&dir)
 }
 
@@ -1508,7 +1508,7 @@ pub fn switch_workspace_branch_sync(request: Option<Value>) -> Result<WorkspaceB
         .and_then(|v| v.as_str())
         .ok_or_else(|| GitError::new("missing_branch", "Branch name is required."))?;
 
-    run_git_checked(&dir, &["checkout", branch])?;
+    run_git_mut(&dir, &["checkout", branch])?;
     crate::routines::dispatch_routine_event_async(
         "on_branch_change",
         serde_json::json!({
@@ -1537,7 +1537,7 @@ pub fn create_workspace_branch_sync(request: Option<Value>) -> Result<WorkspaceB
         .filter(|s| !s.is_empty())
         .ok_or_else(|| GitError::new("missing_branch", "Branch name cannot be empty."))?;
 
-    run_git_checked(&dir, &["checkout", "-b", branch])?;
+    run_git_mut(&dir, &["checkout", "-b", branch])?;
     crate::routines::dispatch_routine_event_async(
         "on_branch_change",
         serde_json::json!({

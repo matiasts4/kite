@@ -52,6 +52,7 @@ pub mod dictation;
 pub mod local_tasks;
 pub mod local_autopilot;
 pub mod git;
+pub mod git_passive_pool;
 pub mod misc;
 pub mod usage_ledger;
 pub mod tickets;

@@ -13,7 +13,8 @@
 | Symbol (Monochrome) | `svg/kite-symbol-black.svg` · `white.svg` · `currentColor.svg` | Print, embroidery, Android status bar, UI icons |
 | Horizontal Lockup | `svg/kite-lockup-horizontal-{dark,light,black,white}.svg` | Website navbars, README headers, docs, decks |
 | Stacked Lockup | `svg/kite-lockup-stacked-{dark,light}.svg` | Square social covers, event badges, splash banners |
-| App Icon (Obsidian Tile) | `svg/kite-appicon-obsidian.svg` · `png/kite-appicon-obsidian-1024.png` | Desktop (Windows/macOS/Linux), Android launcher |
+| App Icon (Desktop Transparent) | `svg/kite-appicon-desktop-transparent.svg` · `png/kite-appicon-desktop-transparent-1024.png` | Windows & Linux taskbar/desktop (`icon.ico`, desktop PNGs — free-form 94% fill) |
+| App Icon (Obsidian Tile) | `svg/kite-appicon-obsidian.svg` · `png/kite-appicon-obsidian-1024.png` | macOS Dock (`icon.icns`), Android launcher, PWA & Remotion video tile |
 | App Icon (Full-Bleed Square) | `svg/kite-appicon-obsidian-square.svg` | iOS App Store & Apple Touch Icon (OS applies mask) |
 | App Icon (Brand Cobalt Tile) | `svg/kite-appicon-cobalt.svg` | Secondary promotional tiles, stickers, avatars |
 

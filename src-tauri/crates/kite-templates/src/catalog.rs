@@ -721,8 +721,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/review.json",
-      "downloadSizeBytes": 3769,
-      "sha256": "28306adaf1eab582a654cf4958a8bc0276aa4a57f0e4002fa5f25823d0216d5c",
+      "downloadSizeBytes": 4324,
+      "sha256": "ca477859718c248f4b0e0a7947e8413678304c61ff440d4785b264b020ef4107",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/review.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/review.webp"
@@ -850,8 +850,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/workbench.json",
-      "downloadSizeBytes": 4375,
-      "sha256": "c1040b89178865a80effedcca7f243b7ef14e3d4301d293b81b91de2268084d1",
+      "downloadSizeBytes": 8075,
+      "sha256": "de38a4905854419dfd19c6efd230085bd167d78c374b05658686ea46cdd3dc65",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",

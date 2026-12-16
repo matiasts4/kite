@@ -24,7 +24,8 @@ import {
   scanFilesWithDefender,
 } from './verify-defender.mjs';
 import { exportCdnBundle } from '../templates/export-cdn-bundle.mjs';
-import { assertPreviewCoverage } from '../templates/layout-quality-checks.mjs';
+import { assertPreviewCoverage, computeLayoutStructuralSignature, computeSurfaceTreeSignature } from '../templates/layout-quality-checks.mjs';
+import { assertValidSurfaceTree } from '../templates/build-template-catalog.mjs';
 import { matchesAnyGlob, normalizeRelPath } from './git-diff-files.mjs';
 import {
   extractRegisteredHandlers,
@@ -2263,4 +2264,97 @@ test('release-signing resolves Trusted Signing, Thumbprint, PFX, and custom back
   assert.equal(stubbed.valid, true);
   assert.equal(capturedCmd.includes('@{;'), false);
   assert.equal(capturedCmd.includes("o''reilly"), true);
+});
+
+test('v3 surfaceTree validator enforces depth, unique ids, allowlisted targets, and single workspace', () => {
+  const validTree = {
+    kind: 'row',
+    id: 'review-root',
+    children: [
+      { kind: 'surface', id: 'review-diffs', surface: 'diffs' },
+      { kind: 'surface', id: 'review-workspace', surface: 'workspace' },
+    ],
+  };
+  assert.doesNotThrow(() => assertValidSurfaceTree(validTree));
+
+  assert.throws(
+    () =>
+      assertValidSurfaceTree({
+        kind: 'row',
+        id: 'no-ws',
+        children: [{ kind: 'surface', id: 'only-files', surface: 'files' }],
+      }),
+    /exactly one 'workspace' surface/
+  );
+
+  assert.throws(
+    () =>
+      assertValidSurfaceTree({
+        kind: 'row',
+        id: 'dup-id',
+        children: [
+          { kind: 'surface', id: 'same-id', surface: 'files' },
+          { kind: 'surface', id: 'same-id', surface: 'workspace' },
+        ],
+      }),
+    /duplicate node id/
+  );
+
+  assert.throws(
+    () =>
+      assertValidSurfaceTree({
+        kind: 'row',
+        id: 'bad-target',
+        children: [
+          { kind: 'surface', id: 'x', surface: 'evil:widget' },
+          { kind: 'surface', id: 'ws', surface: 'workspace' },
+        ],
+      }),
+    /not an allowlisted target/
+  );
+
+  // Depth > 5 rejected
+  const deepTree = {
+    kind: 'row',
+    id: 'd1',
+    children: [{
+      kind: 'column',
+      id: 'd2',
+      children: [{
+        kind: 'row',
+        id: 'd3',
+        children: [{
+          kind: 'column',
+          id: 'd4',
+          children: [{
+            kind: 'row',
+            id: 'd5',
+            children: [{ kind: 'surface', id: 'd6', surface: 'workspace' }],
+          }],
+        }],
+      }],
+    }],
+  };
+  assert.throws(() => assertValidSurfaceTree(deepTree), /exceeds maximum depth of 5/);
+});
+
+test('computeLayoutStructuralSignature includes canonical surfaceTreeSignature axis', () => {
+  const legacySig = computeLayoutStructuralSignature({ id: 'legacy', layout: {} });
+  assert.equal(legacySig.surfaceTreeSignature, 'none');
+
+  const v3Sig = computeLayoutStructuralSignature({
+    id: 'review',
+    layout: {
+      surfaceTree: {
+        kind: 'row',
+        id: 'review-root',
+        children: [
+          { kind: 'surface', id: 'review-diffs', surface: 'diffs' },
+          { kind: 'surface', id: 'review-workspace', surface: 'workspace' },
+        ],
+      },
+    },
+  });
+  assert.equal(v3Sig.surfaceTreeSignature, 'row(surface:diffs,surface:workspace)');
+  assert.equal(computeSurfaceTreeSignature(null), 'none');
 });

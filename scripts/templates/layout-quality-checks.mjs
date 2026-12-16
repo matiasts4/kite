@@ -12,6 +12,7 @@ export const LAYOUT_SIGNATURE_AXES = [
   'topBand',
   'bottomBand',
   'workspaceCompanion',
+  'surfaceTreeSignature',
 ];
 
 export const DEFAULT_LAYOUT_SIGNATURE = Object.freeze({
@@ -25,7 +26,19 @@ export const DEFAULT_LAYOUT_SIGNATURE = Object.freeze({
   topBand: 'none',
   bottomBand: 'none',
   workspaceCompanion: 'none',
+  surfaceTreeSignature: 'none',
 });
+
+export function computeSurfaceTreeSignature(surfaceTree) {
+  if (!surfaceTree || typeof surfaceTree !== 'object') return 'none';
+  if (surfaceTree.kind === 'surface') {
+    return `surface:${surfaceTree.surface ?? 'unknown'}`;
+  }
+  const childSigs = Array.isArray(surfaceTree.children)
+    ? surfaceTree.children.map((c) => computeSurfaceTreeSignature(c)).join(',')
+    : '';
+  return `${surfaceTree.kind ?? 'unknown'}(${childSigs})`;
+}
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const TRUSTED_HTTPS_PREFIXES = [
@@ -65,6 +78,7 @@ export function computeLayoutStructuralSignature(manifest) {
     topBand: layout.shellComposition?.topBand ?? 'none',
     bottomBand: layout.shellComposition?.bottomBand ?? 'none',
     workspaceCompanion: layout.shellComposition?.workspaceCompanion ?? 'none',
+    surfaceTreeSignature: computeSurfaceTreeSignature(layout.surfaceTree),
   };
 }
 
@@ -107,12 +121,14 @@ export function assertDistinctLayoutCatalog(manifests, options = {}) {
   const topBandCounts = new Map();
   const bottomBandCounts = new Map();
   const companionCounts = new Map();
+  const surfaceTreeCounts = new Map();
   for (const entry of entries) {
     stagePresetCounts.set(entry.sig.stagePreset, (stagePresetCounts.get(entry.sig.stagePreset) ?? 0) + 1);
     sidebarModeCounts.set(entry.sig.sidebarMode, (sidebarModeCounts.get(entry.sig.sidebarMode) ?? 0) + 1);
     topBandCounts.set(entry.sig.topBand, (topBandCounts.get(entry.sig.topBand) ?? 0) + 1);
     bottomBandCounts.set(entry.sig.bottomBand, (bottomBandCounts.get(entry.sig.bottomBand) ?? 0) + 1);
     companionCounts.set(entry.sig.workspaceCompanion, (companionCounts.get(entry.sig.workspaceCompanion) ?? 0) + 1);
+    surfaceTreeCounts.set(entry.sig.surfaceTreeSignature, (surfaceTreeCounts.get(entry.sig.surfaceTreeSignature) ?? 0) + 1);
   }
 
   const hasUniquePresetOrMode = (sig) => {
@@ -121,7 +137,8 @@ export function assertDistinctLayoutCatalog(manifests, options = {}) {
     const uniqueTopBand = sig.topBand !== 'none' && topBandCounts.get(sig.topBand) === 1;
     const uniqueBottomBand = sig.bottomBand !== 'none' && bottomBandCounts.get(sig.bottomBand) === 1;
     const uniqueCompanion = sig.workspaceCompanion !== 'none' && companionCounts.get(sig.workspaceCompanion) === 1;
-    return uniqueStagePreset || uniqueSidebarMode || uniqueTopBand || uniqueBottomBand || uniqueCompanion;
+    const uniqueSurfaceTree = sig.surfaceTreeSignature !== 'none' && surfaceTreeCounts.get(sig.surfaceTreeSignature) === 1;
+    return uniqueStagePreset || uniqueSidebarMode || uniqueTopBand || uniqueBottomBand || uniqueCompanion || uniqueSurfaceTree;
   };
 
   const pairs = [];

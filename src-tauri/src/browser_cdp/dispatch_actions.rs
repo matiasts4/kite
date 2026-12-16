@@ -1,0 +1,606 @@
+#[allow(unused_imports)]
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use kite_ctx::browser_cache::{
+    canonicalize_route, extract_origin, redact_sensitive_browser_text, AxNode, BrowserReadMode,
+    BrowserSnapshotInput, BrowserSnapshotOutcome,
+};
+use kite_ctx::browser_recipes::{
+    derive_param_slot_name, is_secret_locator, BrowserActionStep, BrowserRecipe,
+    BrowserRecipeStore, LocatorSpec, RecipeLookupResult,
+};
+use kite_ctx::{
+    compact_lossless, estimate_tokens, BrowserCostOpInput, ContentKind, ContextEngine,
+    ContextScope, LedgerEventInput, SmartCrusher,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::browser;
+use crate::browser_cdp_dom::{
+    build_controlled_input_fallback_script, build_element_picker_script, build_find_in_page_script,
+    build_fused_actionability_and_box_script, build_host_facts_receipt,
+    build_live_agent_cursor_script, build_live_agent_lock_script,
+    build_live_agent_persistence_script, build_live_agent_shield_passthrough_script,
+    build_som_overlay_script, compute_downscale_factor, deep_query_center_script,
+    deep_select_script, parse_actionability_result, parse_key_combo,
+    reconcile_ax_with_dom_geometry, structured_extract_script, DomInteractiveRect, JsDialogState,
+    SomBox, TabHostFacts, CLEAR_WEB_STORAGE_JS, HIDE_LIVE_AGENT_OVERLAY_FOR_CAPTURE_JS,
+    REACT_SAFE_CLEAR_AND_FOCUS_JS, READ_PAGE_SELECTION_JS, READ_PERFORMANCE_TIMING_JS,
+    READ_WEB_STORAGE_JS, REMOVE_ELEMENT_PICKER_JS, REMOVE_LIVE_AGENT_OVERLAY_JS,
+    REMOVE_SOM_OVERLAY_JS, SCAN_INTERACTIVE_GEOMETRY_JS, SHOW_LIVE_AGENT_OVERLAY_AFTER_CAPTURE_JS,
+};
+use tauri::Emitter;
+use crate::browser_discovery::{self, DiscoveredServer};
+use crate::browser_policy::{
+    self, cancel_pending_approval, enqueue_approval, evaluate_js_eval, evaluate_navigation_url,
+    is_session_approved, load_policy_from_disk, scrub_headers, scrub_text_secrets, ApprovalKind,
+    ApprovalResolution, PolicyDecision,
+};
+#[allow(unused_imports)]
+use super::*;
+
+/// Unified high-level dispatcher shared by `kite_browser` MCP, `kite browser` CLI,
+/// `dispatch_wire` GUI handler, and Tauri IPC commands.
+pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Value) -> Value {
+    let action = request
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let session_id = request
+        .get("sessionId")
+        .or_else(|| request.get("session_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    let thread_id = request
+        .get("threadId")
+        .or_else(|| request.get("thread_id"))
+        .and_then(Value::as_str)
+        .map(|s| s.strip_prefix("thread:").unwrap_or(s));
+    let creator_thread_id = thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let dock_owner_thread_id = creator_thread_id.map(crate::persist::resolve_dock_owner_thread_id);
+    let agent = request
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or("browser-agent");
+    let provider = request
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("local");
+    let model = request
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("webview2-cdp");
+
+    match action.as_str() {
+        "discover" => {
+            let extra_ports: Vec<u16> = request
+                .get("ports")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_u64().map(|p| p as u16))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let snippets: Vec<String> = request
+                .get("terminalSnippets")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let open_urls = browser::all_open_surface_urls();
+            let servers: Vec<DiscoveredServer> = tokio::task::spawn_blocking(move || {
+                browser_discovery::discover_local_servers(&extra_ports, &snippets, &open_urls)
+            })
+            .await
+            .unwrap_or_default();
+            let engine_opt = crate::context_monitor::shared_context_engine().ok();
+            let enriched_servers: Vec<Value> = servers
+                .into_iter()
+                .map(|srv| {
+                    let origin = extract_origin(&srv.url);
+                    let mut obj = serde_json::to_value(&srv).unwrap_or_else(|_| json!({}));
+                    if let (Some(map), Some(eng)) = (obj.as_object_mut(), engine_opt.as_deref()) {
+                        let known_routes = read_origin_atlas(eng, &origin)
+                            .and_then(|v| v.get("routes").cloned())
+                            .unwrap_or_else(|| json!([]));
+                        let recipe_count = eng
+                            .browser_recipes()
+                            .list_for_origin(&origin)
+                            .map(|r| r.len())
+                            .unwrap_or(0);
+                        map.insert("knownRoutes".to_string(), known_routes);
+                        map.insert("recipeCount".to_string(), json!(recipe_count));
+                    }
+                    obj
+                })
+                .collect();
+            let tabs = browser::list_surface_views(
+                request
+                    .get("workspaceId")
+                    .or_else(|| request.get("workspace_id"))
+                    .and_then(Value::as_str),
+            );
+            json!({
+                "ok": true,
+                "action": "discover",
+                "servers": enriched_servers,
+                "openTabs": tabs
+            })
+        }
+        "tabs" => {
+            let ws = request
+                .get("workspaceId")
+                .or_else(|| request.get("workspace_id"))
+                .and_then(Value::as_str);
+            json!({
+                "ok": true,
+                "action": "tabs",
+                "tabs": browser::list_surface_views(ws)
+            })
+        }
+        "takeover" => {
+            let Some(sid) = resolve_surface_id(request) else {
+                return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
+            };
+            match browser::request_agent_takeover(&sid, app) {
+                Ok(view) => json!({ "ok": true, "action": "takeover", "surface": view }),
+                Err(err) => json!({ "ok": false, "error": err }),
+            }
+        }
+        "resume" => {
+            let Some(sid) = resolve_surface_id(request) else {
+                return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
+            };
+            match browser::resume_agent_control(&sid, dock_owner_thread_id.as_deref(), app) {
+                Ok(view) => json!({ "ok": true, "action": "resume", "surface": view }),
+                Err(err) => json!({ "ok": false, "error": err }),
+            }
+        }
+        "open" => {
+            let Some(url) = request.get("url").and_then(Value::as_str) else {
+                return json!({ "ok": false, "error": "`open` requires `url`" });
+            };
+            let policy = cached_browser_policy();
+            let discovered_ports = discovered_local_ports_for_url(url).await;
+            match evaluate_navigation_url(url, &policy, &discovered_ports) {
+                PolicyDecision::Allow => {}
+                PolicyDecision::Deny { reason } => {
+                    if let Some(sid) = explicit_surface_id(request) {
+                        record_tab_blocked_origin(&sid, url);
+                    }
+                    return json!({ "ok": false, "blocked": true, "decision": "deny", "reason": reason });
+                }
+                PolicyDecision::Ask { reason, rule_hint } => {
+                    let req_sid = explicit_surface_id(request);
+                    if let Err(err_json) = await_policy_approval(
+                        app,
+                        ApprovalKind::Navigation,
+                        url,
+                        &rule_hint,
+                        &reason,
+                        req_sid.as_deref(),
+                        dock_owner_thread_id.as_deref(),
+                        request,
+                    )
+                    .await
+                    {
+                        if let Some(ref sid) = req_sid {
+                            record_tab_blocked_origin(sid, &rule_hint);
+                        }
+                        return err_json;
+                    }
+                }
+                PolicyDecision::PauseForUser { kind, reason } => {
+                    return json!({
+                        "ok": false,
+                        "pausedForUser": true,
+                        "sensitiveKind": kind,
+                        "reason": reason
+                    });
+                }
+            }
+
+            let Some(app_handle) = app else {
+                return json!({
+                    "ok": false,
+                    "error": "gui_unavailable: Kite Code desktop window must be running to open embedded browser tabs."
+                });
+            };
+            let ws_id = request
+                .get("workspaceId")
+                .or_else(|| request.get("workspace_id"))
+                .and_then(Value::as_str);
+            let isolated = request
+                .get("isolated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let background = request
+                .get("background")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let requested_sid = explicit_surface_id(request);
+            let wait_until = request
+                .get("waitUntil")
+                .or_else(|| request.get("wait_until"))
+                .and_then(Value::as_str)
+                .unwrap_or("load");
+            let wait_timeout_ms = request
+                .get("timeoutMs")
+                .or_else(|| request.get("timeout_ms"))
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_CDP_TIMEOUT_MS);
+            let include_snapshot = request
+                .get("includeSnapshot")
+                .or_else(|| request.get("include_snapshot"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let quiet_overlay = request
+                .get("quietOverlay")
+                .or_else(|| request.get("quiet_overlay"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let _cdp_permit = browser_cdp_concurrency_semaphore().acquire().await.ok();
+            match browser::open_or_navigate_agent_surface_for_creator(
+                app_handle,
+                requested_sid.as_deref(),
+                url,
+                ws_id,
+                dock_owner_thread_id.as_deref(),
+                creator_thread_id,
+                !background,
+                isolated,
+            )
+            .await
+            {
+                Ok((placement, webview, actually_revealed)) => {
+                    let _surface_lease = browser::acquire_surface_cdp_lease(
+                        app_handle,
+                        &placement.surface_id,
+                        &webview,
+                    );
+                    let _ = ensure_telemetry_attached(&placement.surface_id, &webview).await;
+                    let explicit_viewport =
+                        request.get("width").is_some() || request.get("height").is_some();
+                    if background
+                        || !actually_revealed
+                        || explicit_viewport
+                        || !browser::is_surface_attached_visible(&placement.surface_id)
+                    {
+                        let w = request
+                            .get("width")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(DEFAULT_EMULATED_WIDTH as u64)
+                            as u32;
+                        let h = request
+                            .get("height")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(DEFAULT_EMULATED_HEIGHT as u64)
+                            as u32;
+                        let mobile = request
+                            .get("mobile")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(w <= 500);
+                        let is_auto_bg = !background
+                            && !explicit_viewport
+                            && (!actually_revealed
+                                || !browser::is_surface_attached_visible(&placement.surface_id));
+                        if is_auto_bg {
+                            if let Ok(mut set) = auto_emulated_surfaces().lock() {
+                                set.insert(placement.surface_id.clone());
+                            }
+                        }
+                        let _ = set_viewport_emulation(&webview, w, h, mobile).await;
+                        if is_auto_bg {
+                            let still_tracked = auto_emulated_surfaces()
+                                .lock()
+                                .ok()
+                                .is_some_and(|s| s.contains(&placement.surface_id));
+                            if browser::is_surface_attached_visible(&placement.surface_id)
+                                || !still_tracked
+                            {
+                                clear_viewport_emulation(
+                                    &placement.surface_id,
+                                    &webview,
+                                    Some(app_handle),
+                                )
+                                .await;
+                            }
+                        } else if explicit_viewport {
+                            browser::set_surface_emulated_viewport(
+                                Some(app_handle),
+                                &placement.surface_id,
+                                Some((w, h, mobile)),
+                            );
+                        }
+                    }
+                    let navigated_ready = wait_for_navigation_ready(
+                        &webview,
+                        &placement.surface_id,
+                        url,
+                        wait_until,
+                        wait_timeout_ms,
+                    )
+                    .await;
+                    if quiet_overlay {
+                        let _ = call_cdp(
+                            &webview,
+                            "Runtime.evaluate",
+                            json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
+                            1500,
+                        )
+                        .await;
+                    } else if !background
+                        && actually_revealed
+                        && !browser::is_agent_takeover_requested(&placement.surface_id)
+                    {
+                        ensure_live_agent_lock_overlay_for_webview(
+                            &webview,
+                            &placement.surface_id,
+                            None,
+                        )
+                        .await;
+                    }
+                    let (live_url, live_title) = read_page_meta(&webview).await;
+                    if !live_title.trim().is_empty() {
+                        browser::update_surface_title(&placement.surface_id, &live_title);
+                    }
+                    if !browser::is_agent_takeover_requested(&placement.surface_id) {
+                        browser::set_browser_surface_agent_state(&placement.surface_id, false, None);
+                    }
+                    let effective_url = if live_url.is_empty() {
+                        placement.url.clone()
+                    } else {
+                        live_url
+                    };
+                    let origin = extract_origin(&effective_url);
+                    let route = canonicalize_route(&effective_url);
+                    let engine_opt = crate::context_monitor::shared_context_engine().ok();
+                    let available_recipes = engine_opt
+                        .as_ref()
+                        .and_then(|engine| {
+                            engine
+                                .browser_recipes()
+                                .list_matching_recipes(&origin, &route)
+                                .ok()
+                        })
+                        .unwrap_or_default();
+                    let origin_atlas = engine_opt
+                        .as_deref()
+                        .and_then(|engine| read_origin_atlas(engine, &origin));
+                    let snapshot = if include_snapshot {
+                        let mode_raw = request
+                            .get("mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("auto");
+                        let filter_opts = SnapshotFilterOptions::from_request(request);
+                        strip_nested_host_facts(
+                            capture_ax_snapshot_with_options(
+                                &webview,
+                                &placement.surface_id,
+                                session_id,
+                                BrowserReadMode::from_str_lossy(mode_raw),
+                                false,
+                                filter_opts,
+                                agent,
+                                provider,
+                                model,
+                            )
+                            .await
+                            .ok(),
+                        )
+                    } else {
+                        None
+                    };
+                    let refreshed_view = browser::list_surface_views(ws_id)
+                        .into_iter()
+                        .find(|v| v.get("surfaceId").and_then(Value::as_str) == Some(placement.surface_id.as_str()))
+                        .unwrap_or(placement.view);
+                    let mut open_resp = json!({
+                        "ok": true,
+                        "action": "open",
+                        "surfaceId": placement.surface_id,
+                        "isolated": placement.isolated,
+                        "navigatedReady": navigated_ready,
+                        "surface": refreshed_view,
+                        "availableRecipes": available_recipes,
+                        "snapshot": snapshot,
+                        "hostFacts": build_tab_host_facts(&placement.surface_id, &effective_url)
+                    });
+                    if let (Some(nav_err), Some(obj)) = (
+                        browser::surface_navigation_error(&placement.surface_id),
+                        open_resp.as_object_mut(),
+                    ) {
+                        obj.insert("navigationError".to_string(), json!(nav_err));
+                    }
+                    if let (Some(atlas), Some(obj)) = (origin_atlas, open_resp.as_object_mut()) {
+                        obj.insert("originAtlas".to_string(), atlas);
+                    }
+                    open_resp
+                }
+                Err(err) => json!({ "ok": false, "error": err }),
+            }
+        }
+        "close" => {
+            let Some(sid) = resolve_surface_id(request) else {
+                return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
+            };
+            clear_surface_cdp_state(&sid);
+            if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                let _ = engine.browser_cache().invalidate_tab(session_id, &sid);
+            }
+            if let Some(app_handle) = app {
+                let _ = browser::close_surface_by_id(app_handle, &sid);
+            }
+            json!({ "ok": true, "action": "close", "surfaceId": sid, "closed": true })
+        }
+        "console" | "network" | "errors" => {
+            let Some(sid) = resolve_surface_id(request) else {
+                return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
+            };
+            let include_headers = request
+                .get("includeHeaders")
+                .or_else(|| request.get("include_headers"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let only_errors = request
+                .get("onlyErrors")
+                .or_else(|| request.get("only_errors"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            enum TelemetrySlice {
+                Console(Vec<ConsoleEntry>),
+                Network(Vec<NetworkEntry>),
+                Errors(Vec<ConsoleEntry>, Vec<NetworkEntry>),
+            }
+
+            let slice = {
+                let map = telemetry_map().lock().unwrap();
+                let Some(st) = map.get(&sid) else {
+                    return json!({
+                        "ok": true,
+                        "action": action,
+                        "surfaceId": sid,
+                        "console": [],
+                        "network": []
+                    });
+                };
+                match action.as_str() {
+                    "console" => TelemetrySlice::Console(st.console.iter().cloned().collect()),
+                    "network" => TelemetrySlice::Network(st.network.iter().cloned().collect()),
+                    _ => {
+                        let (c_err, n_err) = st.errors_only();
+                        TelemetrySlice::Errors(c_err, n_err)
+                    }
+                }
+            };
+
+            let current_url = browser::surface_url_of(&sid).unwrap_or_default();
+            let origin = extract_origin(&current_url);
+            match slice {
+                TelemetrySlice::Console(entries) => {
+                    let raw_json = serde_json::to_string(&entries).unwrap_or_default();
+                    let deduped = dedup_console_entries(&entries);
+                    let dedup_count_changed = deduped
+                        .as_array()
+                        .is_some_and(|arr| arr.len() < entries.len());
+                    format_telemetry_action_response(
+                        "console",
+                        &sid,
+                        &raw_json,
+                        deduped,
+                        &origin,
+                        dedup_count_changed,
+                        session_id,
+                        thread_id,
+                        agent,
+                        provider,
+                        model,
+                    )
+                }
+                TelemetrySlice::Network(entries) => {
+                    let raw_json = serde_json::to_string(&entries).unwrap_or_default();
+                    let lean_payload =
+                        build_lean_network_payload(&entries, include_headers, only_errors);
+                    format_telemetry_action_response(
+                        "network",
+                        &sid,
+                        &raw_json,
+                        lean_payload,
+                        &origin,
+                        false,
+                        session_id,
+                        thread_id,
+                        agent,
+                        provider,
+                        model,
+                    )
+                }
+                TelemetrySlice::Errors(c_err, n_err) => {
+                    let deduped_console = dedup_console_entries(&c_err);
+                    let net_errors = if include_headers {
+                        json!(n_err)
+                    } else {
+                        build_lean_network_payload(&n_err, false, true)
+                            .get("entries")
+                            .cloned()
+                            .unwrap_or_else(|| json!([]))
+                    };
+                    json!({
+                        "ok": true,
+                        "action": "errors",
+                        "surfaceId": sid,
+                        "data": {
+                            "consoleErrors": deduped_console,
+                            "networkErrors": net_errors
+                        }
+                    })
+                }
+            }
+        }
+        "receipt" => {
+            let Some(sid) = resolve_surface_id(request) else {
+                return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
+            };
+            let current_url = browser::surface_url_of(&sid).unwrap_or_default();
+            let cost_summary = crate::context_monitor::shared_context_engine()
+                .ok()
+                .and_then(|e| e.browser_cost().summary(Some(session_id), 10).ok());
+            json!({
+                "ok": true,
+                "action": "receipt",
+                "surfaceId": sid,
+                "hostFacts": build_tab_host_facts(&sid, &current_url),
+                "sessionCost": cost_summary.map(|c| c.session)
+            })
+        }
+        "snapshot" | "act" | "batch" | "replay" | "save_recipe" | "screenshot" | "eval"
+        | "emulate" | "storage" | "metrics" => {
+            super::dispatch_surface_actions::execute_surface_browser_action(
+                app,
+                request,
+                &action,
+                session_id,
+                dock_owner_thread_id.as_deref(),
+                agent,
+                provider,
+                model,
+            )
+            .await
+        }
+        other => json!({
+            "ok": false,
+            "error": format!("Unknown kite_browser action `{other}`. Valid actions: discover, tabs, open, close, snapshot, act, batch, replay, save_recipe, console, network, errors, screenshot, eval, emulate, storage, metrics, takeover, resume, receipt.")
+        }),
+    }
+}
+
+pub(super) fn explicit_surface_id(request: &Value) -> Option<String> {
+    request
+        .get("surfaceId")
+        .or_else(|| request.get("surface_id"))
+        .or_else(|| request.get("tab_id"))
+        .or_else(|| request.get("tabId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub(super) fn resolve_surface_id(request: &Value) -> Option<String> {
+    explicit_surface_id(request).or_else(browser::most_recent_surface_id)
+}
+

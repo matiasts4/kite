@@ -19,15 +19,11 @@ import {
   type RemoteWorkspaceFastForwardResult,
 } from '../ipc/remote';
 
-function getOptionalRemoteFn<K extends keyof typeof remoteIpc>(
-  key: K
-): (typeof remoteIpc)[K] | null {
+function getOptionalRemoteFn<K extends keyof typeof remoteIpc>(key: K): (typeof remoteIpc)[K] | null {
   try {
     const candidate = remoteIpc[key];
     return typeof candidate === 'function' ? candidate : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 import {
   buildThreadListParams,
@@ -52,6 +48,7 @@ import {
   persistRemoteNodeCacheToStorage,
   REMOTE_NODE_CACHE_STORAGE_KEY,
 } from './remoteNodeStorePersist';
+import { freezeOfflineLiveRuns, isNodeReachable } from './nodeFreshness';
 
 export {
   patchThreadDetailWithDeltaEvents,
@@ -106,16 +103,14 @@ class RemoteNodeStoreImpl {
   private threadOrderByNode = new Map<string, string[]>();
   private listeners = new Set<() => void>();
   private nodeStatuses = new Map<string, RemoteNodeStatus>();
+  private lastSeenByNode = new Map<string, number>();
   private inFlightBootstrap = new Map<string, Promise<RemoteNodeCacheEntry | null>>();
   private inFlightThreadLoad = new Map<string, Promise<RemoteThreadDetail | null>>();
   private inFlightPrefetch = new Map<string, Promise<void>>();
   private inFlightReplay = new Map<string, Promise<boolean>>();
   private liveSubscribedThreads = new Set<string>();
   private activeThreadByNode = new Map<string, string | null>();
-  private listQueryByNode = new Map<
-    string,
-    { workspaceId: string; filter: RemoteThreadFilter }
-  >();
+  private listQueryByNode = new Map<string, { workspaceId: string; filter: RemoteThreadFilter }>();
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingRefreshFlags = new Map<string, { thread: boolean; list: boolean }>();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -141,10 +136,12 @@ class RemoteNodeStoreImpl {
     this.threadOrderByNode = hydrated.threadOrderByNode;
   }
 
+  public getLastSeenUnixMs(nodeId: string): number | null {
+    return this.lastSeenByNode.get(nodeId) ?? null;
+  }
+
   private schedulePersist(): void {
-    if (this.persistTimer !== null) {
-      clearTimeout(this.persistTimer);
-    }
+    if (this.persistTimer !== null) clearTimeout(this.persistTimer);
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       this.flushPersist();
@@ -156,9 +153,7 @@ class RemoteNodeStoreImpl {
   }
 
   private emit(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
+    for (const listener of this.listeners) listener();
   }
 
   private updateEntry(
@@ -570,6 +565,7 @@ class RemoteNodeStoreImpl {
   }
 
   private applySingleEvent(nodeId: string, ev: RemoteNodeEventEnvelope): void {
+    this.lastSeenByNode.set(nodeId, Date.now());
     if (ev.event === 'context_mirror.updated') {
       const normalized = normalizeContextMirrorStatus(
         nodeId,
@@ -603,26 +599,25 @@ class RemoteNodeStoreImpl {
     for (const node of nodes) {
       const prevStatus = this.nodeStatuses.get(node.id);
       this.nodeStatuses.set(node.id, node.status);
+      if (node.status === 'connected') this.lastSeenByNode.set(node.id, Date.now());
 
       this.updateEntry(
         node.id,
-        (prev) => ({
-          ...prev,
-          ...(node.hostProfile !== undefined ? { hostProfile: node.hostProfile ?? null } : {}),
-          ...(typeof node.pendingOutboxCount === 'number'
-            ? { pendingOutboxCount: Math.max(0, node.pendingOutboxCount) }
-            : {}),
-          syncState:
-            node.status === 'disconnected'
-              ? 'offline'
-              : node.status === 'error'
-                ? 'error'
-                : node.status === 'reconnecting'
-                  ? 'replaying'
-                  : prev.syncState === 'offline' || prev.syncState === 'error'
-                    ? 'idle'
-                    : prev.syncState,
-        }),
+        (prev) => {
+          const syncState: RemoteNodeSyncState =
+            node.status === 'disconnected' ? 'offline'
+              : node.status === 'error' ? 'error'
+              : node.status === 'reconnecting' ? 'replaying'
+              : prev.syncState === 'offline' || prev.syncState === 'error' ? 'idle' : prev.syncState;
+          return {
+            ...prev,
+            ...(node.hostProfile !== undefined ? { hostProfile: node.hostProfile ?? null } : {}),
+            ...(typeof node.pendingOutboxCount === 'number'
+              ? { pendingOutboxCount: Math.max(0, node.pendingOutboxCount) } : {}),
+            liveRuns: freezeOfflineLiveRuns(prev.liveRuns, isNodeReachable(node.status, syncState)),
+            syncState,
+          };
+        },
         { persist: node.hostProfile !== undefined }
       );
 
@@ -764,6 +759,7 @@ class RemoteNodeStoreImpl {
               ? boot.liveRuns
               : [];
 
+        this.lastSeenByNode.set(trimmed, Date.now());
         return this.updateEntry(
           trimmed,
           (prev) => ({
@@ -825,9 +821,11 @@ class RemoteNodeStoreImpl {
           void this.refreshMemorySyncStatus(node.id);
         }
       } else {
+        const nextSyncState: RemoteNodeSyncState = node.status === 'error' ? 'error' : 'offline';
         this.updateEntry(node.id, (prev) => ({
           ...prev,
-          syncState: node.status === 'error' ? 'error' : 'offline',
+          liveRuns: freezeOfflineLiveRuns(prev.liveRuns, false),
+          syncState: nextSyncState,
         }));
       }
     }

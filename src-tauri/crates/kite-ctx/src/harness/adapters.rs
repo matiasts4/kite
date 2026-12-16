@@ -154,24 +154,12 @@ pub fn host_has_kite_memory_mcp(host: HarnessHost, home: &Path) -> bool {
 pub fn host_has_kite_hooks(host: HarnessHost, home: &Path) -> bool {
     let primary = host_hooks_config_path(host, home);
     if let Ok(raw) = std::fs::read_to_string(&primary) {
-        if raw.contains("kite ctx hook-")
-            || raw.contains("kite ctx session-start")
-            || raw.contains("kite-harness")
-        {
-            return true;
-        }
+        if crate::standalone::raw_contains_kite_ctx_hook(&raw) { return true; }
     }
     if host == HarnessHost::Antigravity {
-        let legacy_ctx = home
-            .join(".gemini")
-            .join("config")
-            .join("plugins")
-            .join("kite-ctx")
-            .join("hooks.json");
+        let legacy_ctx = home.join(".gemini").join("config").join("plugins").join("kite-ctx").join("hooks.json");
         if let Ok(raw) = std::fs::read_to_string(&legacy_ctx) {
-            if raw.contains("kite ctx ") {
-                return true;
-            }
+            if crate::standalone::raw_contains_kite_ctx_hook(&raw) || raw.contains("kite ctx ") { return true; }
         }
     }
     false
@@ -833,23 +821,10 @@ fn entry_is_kite_mcp_proxy(entry: &Value) -> bool {
 }
 
 fn entry_invokes_kite_binary(entry: &Value) -> bool {
-    let check_cmd = |raw: &str| {
-        let base = Path::new(raw.trim())
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        matches!(base.as_str(), "kite" | "kite.exe" | "kite.cmd" | "kite-code" | "kite-code.exe")
-    };
     if let Some(cmd) = entry.get("command").and_then(Value::as_str) {
-        return check_cmd(cmd);
+        return crate::standalone::is_kite_or_ctx_binary_name(cmd);
     }
-    entry
-        .get("command")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-        .is_some_and(check_cmd)
+    entry.get("command").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).is_some_and(crate::standalone::is_kite_or_ctx_binary_name)
 }
 
 fn standard_mcp_entry(options: &HarnessOptions) -> Value {
@@ -862,9 +837,10 @@ fn standard_mcp_entry(options: &HarnessOptions) -> Value {
         }
         return Value::Object(obj);
     }
+    let bin = options.effective_kite_bin();
     json!({
-        "command": options.effective_kite_bin(),
-        "args": ["ctx", "memory-mcp"]
+        "command": bin,
+        "args": crate::standalone::format_ctx_argv(bin, &["memory-mcp"])
     })
 }
 
@@ -879,11 +855,10 @@ fn opencode_mcp_entry(options: &HarnessOptions) -> Value {
         }
         return Value::Object(obj);
     }
-    json!({
-        "type": "local",
-        "command": [options.effective_kite_bin(), "ctx", "memory-mcp"],
-        "enabled": true
-    })
+    let bin = options.effective_kite_bin();
+    let mut cmd = vec![bin.to_string()];
+    cmd.extend(crate::standalone::format_ctx_argv(bin, &["memory-mcp"]));
+    json!({ "type": "local", "command": cmd, "enabled": true })
 }
 
 fn remove_legacy_mcp_servers(root: &mut Value, container_keys: &[&str]) -> Vec<String> {
@@ -916,22 +891,7 @@ fn format_harness_hook_cmd(kite_bin: &str, sub_args: &str, fallback_json: Option
     if bin.is_empty() || bin == "kite" {
         return format_fail_open_hook_command(&format!("kite {sub_args}"), fallback_json);
     }
-    #[cfg(windows)]
-    {
-        match fallback_json {
-            Some(fb) => format!(r#"if exist "{bin}" ("{bin}" {sub_args} || echo {fb}) else (echo {fb})"#),
-            None => format!(r#"if exist "{bin}" ("{bin}" {sub_args} || exit /b 0) else (exit /b 0)"#),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        match fallback_json {
-            Some(fb) => {
-                format!(r#"if [ -x "{bin}" ]; then "{bin}" {sub_args} || printf '%s\n' '{fb}'; else printf '%s\n' '{fb}'; fi"#)
-            }
-            None => format!(r#"if [ -x "{bin}" ]; then "{bin}" {sub_args} || true; fi"#),
-        }
-    }
+    crate::standalone::format_standalone_hook_cmd(bin, sub_args, fallback_json)
 }
 
 fn apply_antigravity_hooks(root: &mut Value, kite_bin: &str) {
@@ -1048,6 +1008,9 @@ fn apply_copilot_hooks(root: &mut Value, kite_bin: &str) {
 }
 
 fn render_opencode_harness_plugin(kite_bin: &str) -> String {
+    if crate::standalone::is_standalone_ctx_bin(kite_bin) {
+        return crate::standalone::render_opencode_standalone_plugin(kite_bin);
+    }
     let escaped_bin = serde_json::to_string(kite_bin).unwrap_or_else(|_| "\"kite\"".to_string());
     format!(
         r#"// Kite Harness OpenCode plugin — fail-open lifecycle hooks (SessionStart, PreToolUse, PostToolUse, PreCompact, Stop, SessionEnd).
@@ -1224,9 +1187,15 @@ fn render_codex_mcp_block(options: &HarnessOptions) -> String {
         lines.push(CODEX_MCP_END.to_string());
         lines.join("\n")
     } else {
+        let bin = options.effective_kite_bin();
+        let args_toml = crate::standalone::format_ctx_argv(bin, &["memory-mcp"])
+            .into_iter()
+            .map(|a| format!("\"{}\"", escape_toml_string(&a)))
+            .collect::<Vec<_>>()
+            .join(", ");
         format!(
-            "{CODEX_MCP_START}\n[mcp_servers.kite-memory]\ncommand = \"{}\"\nargs = [\"ctx\", \"memory-mcp\"]\n{CODEX_MCP_END}",
-            escape_toml_string(options.effective_kite_bin())
+            "{CODEX_MCP_START}\n[mcp_servers.kite-memory]\ncommand = \"{}\"\nargs = [{args_toml}]\n{CODEX_MCP_END}",
+            escape_toml_string(bin)
         )
     }
 }

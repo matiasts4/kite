@@ -15,6 +15,7 @@ pub mod cache_ledger;
 pub mod ccr_store;
 pub mod cmd_filters;
 pub mod crusher;
+pub mod ctx_mcp;
 pub mod discover;
 pub mod doctor;
 pub mod economy_config;
@@ -47,6 +48,7 @@ pub mod skill_guard;
 pub mod skill_ledger;
 pub mod smart_digest;
 pub mod snapshot;
+pub mod standalone;
 pub mod storage_maint;
 pub mod store;
 pub mod tokens;
@@ -105,6 +107,21 @@ pub use cmd_filters::{
 };
 
 pub const MAX_EXEC_OUTPUT_CHARS: usize = 16_000;
+pub use ctx_mcp::{
+    ctx_mcp_tool_definitions, estimated_schema_tokens, handle_ctx_mcp_request, run_ctx_mcp_stdio,
+    CtxMcpToolset, CTX_MCP_PROTOCOL_VERSION, CTX_MCP_SERVER_NAME,
+};
+pub use standalone::{
+    build_ctx_mcp_json_entry, build_host_delivery_matrix, build_opencode_ctx_mcp_entry,
+    build_standalone_harness_options, detect_binary_mode, evaluate_hook_input_for_bin,
+    export_native_plugin, format_ctx_argv,
+    format_ctx_sub_args, format_standalone_hook_cmd, host_has_kite_ctx_mcp,
+    is_kite_or_ctx_binary_name, is_standalone_ctx_bin, optimal_tier_for_host,
+    raw_contains_kite_ctx_hook, render_cursor_standalone_rule, render_opencode_standalone_plugin,
+    render_standalone_ctx_rule, render_standalone_skill_md, rewrite_hook_command_for_bin,
+    wire_ctx_mcp_for_host, CliBinaryMode, HostDeliveryProfile, HostDeliveryTier,
+    PluginExportReport, StandaloneSetupMode,
+};
 pub use crusher::{CrushResult, CrusherConfig, DataPattern, SmartCrusher};
 pub use discover::{discover_from_host, scan_command_strings, DiscoverCandidate, DiscoverySummary};
 pub use doctor::{format_doctor_text, run_doctor, DoctorCheck, DoctorReport};
@@ -312,45 +329,16 @@ impl ContextEngine {
         self.store.set_on_savings_hook(hook);
     }
 
-    pub fn ccr(&self) -> &CcrStore {
-        &self.ccr
-    }
-
-    pub fn reads(&self) -> &ReadCache {
-        &self.reads
-    }
-
-    pub fn shared(&self) -> &SharedContextStore {
-        &self.shared
-    }
-
-    pub fn kv(&self) -> &KvAligner {
-        &self.kv
-    }
-
-    pub fn ledger(&self) -> &SavingsLedger {
-        &self.ledger
-    }
-
-    pub fn browser_cache(&self) -> &BrowserReadCache {
-        &self.browser_cache
-    }
-
-    pub fn browser_recipes(&self) -> &BrowserRecipeStore {
-        &self.browser_recipes
-    }
-
-    pub fn browser_cost(&self) -> &BrowserCostStore {
-        &self.browser_cost
-    }
-
-    pub fn project_memory(&self) -> &ProjectMemoryStore {
-        &self.project_memory
-    }
-
-    pub fn cache_ledger(&self) -> &CacheLedgerStore {
-        &self.cache_ledger
-    }
+    pub fn ccr(&self) -> &CcrStore { &self.ccr }
+    pub fn reads(&self) -> &ReadCache { &self.reads }
+    pub fn shared(&self) -> &SharedContextStore { &self.shared }
+    pub fn kv(&self) -> &KvAligner { &self.kv }
+    pub fn ledger(&self) -> &SavingsLedger { &self.ledger }
+    pub fn browser_cache(&self) -> &BrowserReadCache { &self.browser_cache }
+    pub fn browser_recipes(&self) -> &BrowserRecipeStore { &self.browser_recipes }
+    pub fn browser_cost(&self) -> &BrowserCostStore { &self.browser_cost }
+    pub fn project_memory(&self) -> &ProjectMemoryStore { &self.project_memory }
+    pub fn cache_ledger(&self) -> &CacheLedgerStore { &self.cache_ledger }
 
     /// Compress arbitrary text through `SmartCrusher` (JSON) or Stage-0 lossless folds,
     /// persisting a ledger event for observability.

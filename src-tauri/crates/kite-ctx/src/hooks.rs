@@ -437,9 +437,9 @@ fn is_safe_docker_read_command(args: &[String]) -> bool {
 fn rewrite_single_segment(segment: &str) -> Option<String> {
     let trimmed = segment.trim();
     if trimmed.is_empty()
-        || trimmed.starts_with("kite ")
-        || trimmed.starts_with("kite.exe ")
-        || trimmed.contains("kite ctx ")
+        || trimmed.starts_with("kite ") || trimmed.starts_with("kite.exe ")
+        || trimmed.starts_with("kite-ctx ") || trimmed.starts_with("kite-ctx.exe ")
+        || trimmed.contains("kite ctx ") || trimmed.contains("kite-ctx exec")
     {
         return None;
     }

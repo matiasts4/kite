@@ -53,6 +53,9 @@ where
         if trimmed.contains("kite ctx ")
             || trimmed.contains("kite.exe ctx ")
             || trimmed.starts_with("kite ctx")
+            || trimmed.contains("kite-ctx exec")
+            || trimmed.starts_with("kite-ctx ")
+            || trimmed.starts_with("kite-ctx.exe ")
         {
             already_optimized += 1;
             continue;

@@ -6,6 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.137] - 2026-12-15
+
+> Unified Memory & Harness, Native IOCP Engine, Workspace RAM Cache, DAG Checks & Smart Web Fetch
+
+### Added
+- Launch Kite Unified Memory v9 with standalone 24-tool MCP server, Multi-Host Harness Manager (backups, cutover, doctor), and bidirectional local-to-VPS delta sync
+- Upgrade kite-exec to a Win32 IOCP and overlapped named-pipe engine with handle-list isolation, suspended Job Object assignment, orphan-pipe helper reaping, PATH/ENV caching, and smart console code-page decoding
+- Add a 64 MB 16-way sharded CLOCK RAM workspace cache with overlapped ReadDirectoryChangesW watching, in-process batch search, cached outlines/slices, and watched-epoch git fingerprint memoization
+- Add DAG dependencies (id, after, after_any, $OUT_*/$FILE_*), fail_fast cancellation, and per-job reserve_output_bytes budgeting to kite_run_checks while preserving HeavyCheckLockGuard serialization
+- Add lightweight SSRF-hardened kite_web_fetch and smart_digest structural distiller with 1-hour RAM/disk caching, ETag 304 revalidation, BM25/section/find/lines retrieval, and CCR FTS5 spillover
+- Add interactive stdin write, 1 MiB UTF-8-safe ring buffering, CRLF multiline regex and TCP port readiness wait_for probes, and FIFO consumer serialization to kite_bg_task
+
+### Changed
+- Upgrade Agent Contracts to v15 with CommonMark fence-safe truncation, full Cow ANSI/OSC/DCS stripping, MCP eager-load metadata, client-aware inline MTU, atomic lock-retry config writes, and kite ctx doctor volume/cache profiling
+
+### Fixed
+- Resolve Windows orphan-pipe EOF deadlocks in kite_run_checks and kite ctx exec and ignore internal .git lock churn in the directory watcher
+
+---
+
 ## [0.1.136] - 2026-12-14
 
 > Argos Voice Fluency, Cross-Project Access, Lazy Sidebar Chats, Campaigns v11 and Character Auras

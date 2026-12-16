@@ -22,6 +22,7 @@ import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
   type OpenRightDockSidecarDetail,
 } from './lib/sidecarNav';
+import { ArgosStageOverlay } from './components/ArgosStageOverlay';
 const ArgosCompanionBar = lazy(() =>
   import('./components/ArgosCompanionBar').then((m) => ({ default: m.ArgosCompanionBar }))
 );
@@ -2853,6 +2854,8 @@ export const App: React.FC = () => {
             />
           </Suspense>
         )}
+
+        <ArgosStageOverlay />
 
         {companionBarOpen && (
           <Suspense fallback={null}>

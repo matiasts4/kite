@@ -1215,4 +1215,72 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
       expect.any(String)
     );
   });
+
+  it('sends on-demand visual frames via voice_realtime_send_image and forwards silent/inline-image tool results (S1, S4)', async () => {
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({
+      ok: true,
+      connected: true,
+      provider: 'gemini_live',
+      inputSampleRate: 16000,
+    });
+
+    const bridge = new RealtimeVoiceBridge();
+    await bridge.connect({
+      provider: 'gemini_live',
+      apiKey: 'AIza-test',
+      resumptionHandle: 'resume-init-1',
+      mediaResolution: 'MEDIA_RESOLUTION_LOW',
+    });
+
+    expect(vi.mocked(ipc.invokeFlatCommand).mock.calls[0]?.[1]).toMatchObject({
+      resumptionHandle: 'resume-init-1',
+      mediaResolution: 'MEDIA_RESOLUTION_LOW',
+    });
+
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({ ok: true });
+    const sent = await bridge.sendVisualFrame('ZmFrZWpwZWc=', 'Browser active');
+    expect(sent).toBe(true);
+    expect(vi.mocked(ipc.invokeFlatCommand)).toHaveBeenCalledWith('voice_realtime_send_image', {
+      imageJpegBase64: 'ZmFrZWpwZWc=',
+      note: 'Browser active',
+      mimeType: 'image/jpeg',
+    });
+
+    vi.spyOn(executor, 'executePlan').mockResolvedValueOnce({
+      overallSuccess: true,
+      reply: 'Listo.',
+      receipts: [
+        {
+          actionIdx: 0,
+          type: 'run_capability',
+          ok: true,
+          summaryEs: 'Capturé navegador.',
+          data: {
+            silentRealtimeAck: true,
+            visualFrameJpegBase64: 'aW5saW5lLWpwZWc=',
+          },
+        },
+      ],
+    });
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({ ok: true });
+
+    await bridge.handleToolCallEvent(
+      {
+        callId: 'cap-sight-1',
+        name: 'run_capability',
+        arguments: { pack: 'stage', operation: 'capture_visual_sight', params: {} },
+      },
+      { workspaceId: 'ws-kite' }
+    );
+
+    expect(vi.mocked(ipc.invokeFlatCommand)).toHaveBeenCalledWith(
+      'voice_realtime_submit_tool_result',
+      expect.objectContaining({
+        callId: 'cap-sight-1',
+        toolName: 'run_capability',
+        silent: true,
+        imageJpegBase64: 'aW5saW5lLWpwZWc=',
+      })
+    );
+  });
 });

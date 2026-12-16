@@ -40,7 +40,7 @@ describe('Progressive-Disclosure Capability Registry & Argos-Only Authority (S1,
     resetSubagentReturnWatcherForTests();
   });
 
-  it('keeps the main capability index under 220 tokens (~880 chars) and lists all 7 packs', () => {
+  it('keeps the main capability index under 220 tokens (~880 chars) and lists all 8 packs', () => {
     expect(CAPABILITY_PACK_IDS).toEqual([
       'stage',
       'dock',
@@ -49,6 +49,7 @@ describe('Progressive-Disclosure Capability Registry & Argos-Only Authority (S1,
       'agents',
       'code_panes',
       'planning',
+      'ui_dom',
     ]);
 
     const indexText = buildCapabilityIndexPrompt();
@@ -87,7 +88,7 @@ describe('Progressive-Disclosure Capability Registry & Argos-Only Authority (S1,
     };
 
     try {
-      for (const packId of ['stage', 'dock', 'threads', 'browser', 'code_panes'] as const) {
+      for (const packId of ['stage', 'dock', 'threads', 'browser', 'code_panes', 'ui_dom'] as const) {
         const inspectRes = inspectCapabilityPack(packId, boundAgentCtx);
         expect(inspectRes.ok).toBe(false);
         expect(inspectRes.errorCode).toBe(DIRECTOR_RESTRICTED_ERROR_CODE);

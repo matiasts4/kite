@@ -372,3 +372,79 @@ pub async fn voice_audio_inject_wav(
     .await
     .unwrap_or_else(|e| json!({ "ok": false, "injectedSamples": 0, "error": e.to_string() }))
 }
+
+#[tauri::command]
+pub async fn voice_audio_local_stt_status(
+    whisper_model_override: Option<String>,
+    parakeet_model_override: Option<String>,
+) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engines = offline_stt::probe_local_engines(
+            whisper_model_override.as_deref(),
+            parakeet_model_override.as_deref(),
+        );
+        let available = engines.iter().any(|e| e.available);
+        let warm_daemon_available = engines.iter().any(|e| e.warm_daemon_available);
+        json!({
+            "ok": true,
+            "available": available,
+            "warmDaemonAvailable": warm_daemon_available,
+            "engines": engines
+        })
+    })
+    .await
+    .unwrap_or_else(|e| json!({ "ok": false, "available": false, "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn voice_audio_transcribe_local_wav(
+    wav_base64: String,
+    language: Option<String>,
+    preferred_engine: Option<String>,
+    whisper_model_override: Option<String>,
+    parakeet_model_override: Option<String>,
+) -> Value {
+    use base64::Engine;
+    let started = std::time::Instant::now();
+    let decoded = match base64::engine::general_purpose::STANDARD.decode(wav_base64.trim()) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return json!({
+                "ok": false,
+                "text": "",
+                "error": format!("Invalid wav_base64: {err}")
+            });
+        }
+    };
+    let lang = language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("es")
+        .to_string();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        match offline_stt::transcribe_wav_offline_with_backend(
+            &decoded,
+            preferred_engine.as_deref(),
+            whisper_model_override.as_deref(),
+            parakeet_model_override.as_deref(),
+            &lang,
+        ) {
+            Ok((text, backend)) => json!({
+                "ok": true,
+                "text": text,
+                "backend": backend,
+                "latencyMs": started.elapsed().as_millis() as u64
+            }),
+            Err(err) => json!({
+                "ok": false,
+                "text": "",
+                "error": err,
+                "latencyMs": started.elapsed().as_millis() as u64
+            }),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| json!({ "ok": false, "text": "", "error": e.to_string() }))
+}

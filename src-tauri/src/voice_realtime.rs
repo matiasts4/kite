@@ -14,11 +14,12 @@ use tokio_tungstenite::tungstenite::http::header::{HeaderName, HeaderValue, AUTH
 use tokio_tungstenite::tungstenite::Message;
 
 pub const DEFAULT_REALTIME_ENDPOINT: &str = "wss://api.x.ai/v1/realtime";
+pub const DEFAULT_OPENAI_REALTIME_MODEL: &str = "gpt-realtime-2.1-mini";
 pub const DEFAULT_OPENAI_REALTIME_ENDPOINT: &str =
-    "wss://api.openai.com/v1/realtime?model=gpt-realtime";
+    "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini";
 pub const DEFAULT_GEMINI_LIVE_ENDPOINT: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
-pub const DEFAULT_GEMINI_LIVE_MODEL: &str =
-    "models/gemini-2.5-flash-native-audio-preview-09-2025";
+pub const DEFAULT_GEMINI_LIVE_MODEL: &str = "models/gemini-4-live";
+pub const DEFAULT_GEMINI_MEDIA_RESOLUTION: &str = "MEDIA_RESOLUTION_LOW";
 pub const DEFAULT_ELEVENLABS_REALTIME_ENDPOINT: &str =
     "wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini";
 pub const DEFAULT_ELEVENLABS_REALTIME_MODEL: &str = "eleven_realtime_v1_mini";
@@ -27,6 +28,8 @@ pub const DEFAULT_ELEVENLABS_REALTIME_VOICE: &str = "21m00Tcm4TlvDq8ikWAM";
 pub const REALTIME_SAMPLE_RATE: u32 = 24000;
 pub const GEMINI_INPUT_SAMPLE_RATE: u32 = 16000;
 pub const MAX_MID_WORK_ITEMS: usize = 20;
+pub const MAX_REALTIME_IMAGE_ITEMS: usize = 2;
+pub const MAX_REALTIME_IMAGE_BASE64_BYTES: usize = 2 * 1024 * 1024;
 const MUTE_FLUSH_CHUNKS: usize = 5;
 const MUTE_FLUSH_CHUNK_MS: u32 = 100;
 const MAX_PENDING_TOOL_CALLS: usize = 128;
@@ -88,6 +91,9 @@ struct RealtimeHandle {
     muted: Arc<AtomicBool>,
     outbound_tx: mpsc::UnboundedSender<String>,
     item_tracker: Mutex<MidWorkItemTracker>,
+    image_tracker: Mutex<MidWorkItemTracker>,
+    image_seq: AtomicU64,
+    resumption_handle: Mutex<Option<String>>,
     pending_tool_calls: Mutex<HashMap<String, String>>,
     stop_tx: tokio::sync::watch::Sender<bool>,
 }
@@ -684,6 +690,13 @@ fn normalize_gemini_function_declaration(tool: &Value) -> Option<Value> {
     if let Some(params) = src.get("parameters").filter(|v| v.is_object()) {
         decl.insert("parameters".to_string(), sanitize_gemini_schema(params));
     }
+    let behavior = src
+        .get("behavior")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("NON_BLOCKING");
+    decl.insert("behavior".to_string(), json!(behavior));
     Some(Value::Object(decl))
 }
 
@@ -694,6 +707,28 @@ pub fn build_gemini_live_setup_event(
     tools: &[Value],
     prefix_padding_ms: u32,
     silence_duration_ms: u32,
+) -> Value {
+    build_gemini_live_setup_event_with_options(
+        model,
+        voice,
+        instructions,
+        tools,
+        prefix_padding_ms,
+        silence_duration_ms,
+        None,
+        Some(DEFAULT_GEMINI_MEDIA_RESOLUTION),
+    )
+}
+
+pub fn build_gemini_live_setup_event_with_options(
+    model: &str,
+    voice: &str,
+    instructions: &str,
+    tools: &[Value],
+    prefix_padding_ms: u32,
+    silence_duration_ms: u32,
+    resumption_handle: Option<&str>,
+    media_resolution: Option<&str>,
 ) -> Value {
     let trimmed_model = model.trim();
     let resolved_model = if trimmed_model.is_empty() {
@@ -715,21 +750,25 @@ pub fn build_gemini_live_setup_event(
         .filter_map(normalize_gemini_function_declaration)
         .collect();
 
-    let mut setup_map = serde_json::Map::new();
-    setup_map.insert("model".to_string(), json!(resolved_model));
-    setup_map.insert(
-        "generationConfig".to_string(),
+    let mut gen_cfg = serde_json::Map::new();
+    gen_cfg.insert("responseModalities".to_string(), json!(["AUDIO"]));
+    gen_cfg.insert(
+        "speechConfig".to_string(),
         json!({
-            "responseModalities": ["AUDIO"],
-            "speechConfig": {
-                "voiceConfig": {
-                    "prebuiltVoiceConfig": {
-                        "voiceName": resolved_voice
-                    }
+            "voiceConfig": {
+                "prebuiltVoiceConfig": {
+                    "voiceName": resolved_voice
                 }
             }
         }),
     );
+    if let Some(res) = media_resolution.map(str::trim).filter(|s| !s.is_empty()) {
+        gen_cfg.insert("mediaResolution".to_string(), json!(res));
+    }
+
+    let mut setup_map = serde_json::Map::new();
+    setup_map.insert("model".to_string(), json!(resolved_model));
+    setup_map.insert("generationConfig".to_string(), Value::Object(gen_cfg));
     setup_map.insert(
         "systemInstruction".to_string(),
         json!({
@@ -754,6 +793,15 @@ pub fn build_gemini_live_setup_event(
     );
     setup_map.insert("inputAudioTranscription".to_string(), json!({}));
     setup_map.insert("outputAudioTranscription".to_string(), json!({}));
+    setup_map.insert(
+        "contextWindowCompression".to_string(),
+        json!({ "slidingWindow": {} }),
+    );
+    let resumption_obj = match resumption_handle.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(handle) => json!({ "handle": handle }),
+        None => json!({}),
+    };
+    setup_map.insert("sessionResumption".to_string(), resumption_obj);
 
     json!({
         "setup": Value::Object(setup_map)
@@ -832,20 +880,103 @@ pub fn build_tool_output_events(call_id: &str, output_json: &str) -> (Value, Val
     (item_create, response_create)
 }
 
+pub fn build_gemini_video_frame_event(image_base64: &str, mime_type: &str) -> Value {
+    let clean_mime = if mime_type.trim().is_empty() {
+        "image/jpeg"
+    } else {
+        mime_type.trim()
+    };
+    json!({
+        "realtimeInput": {
+            "video": {
+                "mimeType": clean_mime,
+                "data": image_base64
+            }
+        }
+    })
+}
+
+pub fn build_openai_image_item_event(
+    item_id: &str,
+    image_base64: &str,
+    mime_type: &str,
+    note: Option<&str>,
+) -> Value {
+    let clean_mime = if mime_type.trim().is_empty() {
+        "image/jpeg"
+    } else {
+        mime_type.trim()
+    };
+    let data_url = if image_base64.starts_with("data:") {
+        image_base64.to_string()
+    } else {
+        format!("data:{clean_mime};base64,{image_base64}")
+    };
+    let mut content = Vec::new();
+    if let Some(text) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        content.push(json!({
+            "type": "input_text",
+            "text": text
+        }));
+    }
+    content.push(json!({
+        "type": "input_image",
+        "image_url": data_url
+    }));
+    json!({
+        "type": "conversation.item.create",
+        "item": {
+            "id": item_id,
+            "type": "message",
+            "role": "user",
+            "content": content
+        }
+    })
+}
+
 pub fn build_gemini_tool_response_event(call_id: &str, name: &str, output_json: &str) -> Value {
+    build_gemini_tool_response_event_with_options(call_id, name, output_json, false, None)
+}
+
+pub fn build_gemini_tool_response_event_with_options(
+    call_id: &str,
+    name: &str,
+    output_json: &str,
+    silent: bool,
+    image_jpeg_base64: Option<&str>,
+) -> Value {
     let response_obj = match serde_json::from_str::<Value>(output_json) {
         Ok(Value::Object(map)) => Value::Object(map),
         Ok(other) => json!({ "result": other }),
         Err(_) => json!({ "result": output_json }),
     };
 
+    let mut func_resp = serde_json::Map::new();
+    func_resp.insert("id".to_string(), json!(call_id));
+    func_resp.insert("name".to_string(), json!(name));
+    func_resp.insert("response".to_string(), response_obj);
+    if silent {
+        func_resp.insert("scheduling".to_string(), json!("SILENT"));
+    }
+    if let Some(img) = image_jpeg_base64.map(str::trim).filter(|s| !s.is_empty()) {
+        let stripped = img
+            .strip_prefix("data:image/jpeg;base64,")
+            .or_else(|| img.strip_prefix("data:image/png;base64,"))
+            .unwrap_or(img);
+        func_resp.insert(
+            "parts".to_string(),
+            json!([{
+                "inlineData": {
+                    "mimeType": "image/jpeg",
+                    "data": stripped
+                }
+            }]),
+        );
+    }
+
     json!({
         "toolResponse": {
-            "functionResponses": [{
-                "id": call_id,
-                "name": name,
-                "response": response_obj
-            }]
+            "functionResponses": [Value::Object(func_resp)]
         }
     })
 }
@@ -943,6 +1074,9 @@ pub struct GeminiServerParseResult {
     pub events: Vec<ParsedRealtimeEvent>,
     pub tool_calls: Vec<(String, String)>,
     pub cancelled_tool_ids: Vec<String>,
+    pub resumption_handle: Option<String>,
+    pub resumable: Option<bool>,
+    pub go_away_time_left: Option<String>,
 }
 
 fn parse_pcm_sample_rate_from_mime(mime: &str) -> u32 {
@@ -1081,6 +1215,58 @@ pub fn parse_gemini_server_message(parsed: &Value) -> GeminiServerParseResult {
         for id in ids.iter().filter_map(|v| v.as_str()) {
             result.cancelled_tool_ids.push(id.to_string());
         }
+    }
+
+    if let Some(update) = parsed.get("sessionResumptionUpdate") {
+        let resumable = update.get("resumable").and_then(|v| v.as_bool());
+        let new_handle = update
+            .get("newHandle")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        result.resumable = resumable;
+        result.resumption_handle = new_handle.clone();
+        if resumable.is_some() || new_handle.is_some() {
+            result.events.push(ParsedRealtimeEvent {
+                event_name: "voice:realtime-status",
+                payload: json!({
+                    "ok": true,
+                    "connected": true,
+                    "provider": RealtimeProviderKind::GeminiLive.as_str(),
+                    "resumable": resumable.unwrap_or(false),
+                    "resumptionHandle": new_handle
+                }),
+            });
+        }
+    }
+
+    if let Some(go_away) = parsed.get("goAway") {
+        let time_left = go_away
+            .get("timeLeft")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string);
+        result.go_away_time_left = time_left.clone();
+        result.events.push(ParsedRealtimeEvent {
+            event_name: "voice:realtime-status",
+            payload: json!({
+                "ok": true,
+                "connected": true,
+                "provider": RealtimeProviderKind::GeminiLive.as_str(),
+                "goAway": true,
+                "timeLeft": time_left
+            }),
+        });
+    }
+
+    if let Some(usage) = parsed.get("usageMetadata") {
+        result.events.push(ParsedRealtimeEvent {
+            event_name: "voice:realtime-usage",
+            payload: json!({
+                "provider": RealtimeProviderKind::GeminiLive.as_str(),
+                "usage": usage
+            }),
+        });
     }
 
     if parsed.get("error").is_some() {
@@ -1268,6 +1454,9 @@ pub(crate) fn install_test_realtime_handle(capture_local_mic: bool) {
         muted: Arc::new(AtomicBool::new(false)),
         outbound_tx,
         item_tracker: Mutex::new(MidWorkItemTracker::new(MAX_MID_WORK_ITEMS)),
+        image_tracker: Mutex::new(MidWorkItemTracker::new(MAX_REALTIME_IMAGE_ITEMS)),
+        image_seq: AtomicU64::new(0),
+        resumption_handle: Mutex::new(None),
         pending_tool_calls: Mutex::new(HashMap::new()),
         stop_tx,
     });
@@ -1356,6 +1545,19 @@ fn remove_pending_tool_calls(session_id: u64, call_ids: &[String]) {
     }
 }
 
+fn update_resumption_handle(session_id: u64, resumable: Option<bool>, handle: Option<String>) {
+    let slot = session_slot().lock().unwrap();
+    if let Some(active) = slot.as_ref().filter(|h| h.session_id == session_id) {
+        if let Ok(mut guard) = active.resumption_handle.lock() {
+            if resumable == Some(false) {
+                *guard = None;
+            } else if let Some(h) = handle.filter(|s| !s.trim().is_empty()) {
+                *guard = Some(h);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn voice_realtime_connect(
     endpoint: Option<String>,
@@ -1370,6 +1572,8 @@ pub async fn voice_realtime_connect(
     model: Option<String>,
     capture_local_mic: Option<bool>,
     language: Option<String>,
+    resumption_handle: Option<String>,
+    media_resolution: Option<String>,
 ) -> Value {
     let should_capture_local = capture_local_mic.unwrap_or(true);
     let _connecting_guard = RealtimeConnectGuard::acquire(should_capture_local);
@@ -1490,13 +1694,20 @@ pub async fn voice_realtime_connect(
         .unwrap_or("es");
 
     let initial_setup = match provider_kind {
-        RealtimeProviderKind::GeminiLive => build_gemini_live_setup_event(
+        RealtimeProviderKind::GeminiLive => build_gemini_live_setup_event_with_options(
             model.as_deref().unwrap_or(DEFAULT_GEMINI_LIVE_MODEL),
             resolved_voice,
             instructions.as_deref().unwrap_or(""),
             tools.as_deref().unwrap_or(&[]),
             prefix_padding_ms.unwrap_or(300),
             silence_duration_ms.unwrap_or(500),
+            resumption_handle.as_deref(),
+            Some(
+                media_resolution
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(DEFAULT_GEMINI_MEDIA_RESOLUTION),
+            ),
         ),
         RealtimeProviderKind::OpenAi => build_openai_session_update_event_with_language(
             resolved_voice,
@@ -1539,6 +1750,9 @@ pub async fn voice_realtime_connect(
             muted: muted_flag,
             outbound_tx: outbound_tx.clone(),
             item_tracker: Mutex::new(MidWorkItemTracker::new(MAX_MID_WORK_ITEMS)),
+            image_tracker: Mutex::new(MidWorkItemTracker::new(MAX_REALTIME_IMAGE_ITEMS)),
+            image_seq: AtomicU64::new(0),
+            resumption_handle: Mutex::new(resumption_handle),
             pending_tool_calls: Mutex::new(HashMap::new()),
             stop_tx,
         });
@@ -1602,6 +1816,13 @@ pub async fn voice_realtime_connect(
                                         record_pending_tool_call(session_id, call_id, name);
                                     }
                                     remove_pending_tool_calls(session_id, &res.cancelled_tool_ids);
+                                    if res.resumable.is_some() || res.resumption_handle.is_some() {
+                                        update_resumption_handle(
+                                            session_id,
+                                            res.resumable,
+                                            res.resumption_handle.clone(),
+                                        );
+                                    }
                                     if let Some(handle) = crate::get_app_handle() {
                                         for ev in res.events {
                                             let _ = handle.emit(ev.event_name, &ev.payload);
@@ -1703,6 +1924,8 @@ pub async fn voice_realtime_submit_tool_result(
     call_id: String,
     output_json: String,
     tool_name: Option<String>,
+    silent: Option<bool>,
+    image_jpeg_base64: Option<String>,
 ) -> Value {
     let slot = session_slot().lock().unwrap();
     if let Some(handle) = slot.as_ref() {
@@ -1716,21 +1939,101 @@ pub async fn voice_realtime_submit_tool_result(
             .filter(|s| !s.is_empty())
             .or(tracked_name)
             .unwrap_or_else(|| "tool".to_string());
+        let is_silent = silent.unwrap_or(false);
 
         return match handle.provider {
             RealtimeProviderKind::GeminiLive => {
-                let resp_ev =
-                    build_gemini_tool_response_event(&call_id, &resolved_name, &output_json);
+                let resp_ev = build_gemini_tool_response_event_with_options(
+                    &call_id,
+                    &resolved_name,
+                    &output_json,
+                    is_silent,
+                    image_jpeg_base64.as_deref(),
+                );
                 let ok = handle.outbound_tx.send(resp_ev.to_string()).is_ok();
-                json!({ "ok": ok, "callId": call_id, "toolName": resolved_name })
+                json!({ "ok": ok, "callId": call_id, "toolName": resolved_name, "silent": is_silent })
             }
             RealtimeProviderKind::Xai
             | RealtimeProviderKind::OpenAi
             | RealtimeProviderKind::ElevenLabs => {
                 let (item_ev, resp_ev) = build_tool_output_events(&call_id, &output_json);
                 let ok1 = handle.outbound_tx.send(item_ev.to_string()).is_ok();
-                let ok2 = handle.outbound_tx.send(resp_ev.to_string()).is_ok();
-                json!({ "ok": ok1 && ok2, "callId": call_id })
+                let ok2 = if is_silent {
+                    true
+                } else {
+                    handle.outbound_tx.send(resp_ev.to_string()).is_ok()
+                };
+                json!({ "ok": ok1 && ok2, "callId": call_id, "silent": is_silent })
+            }
+        };
+    }
+    json!({ "ok": false, "error": "Realtime session not connected" })
+}
+
+#[tauri::command]
+pub async fn voice_realtime_send_image(
+    image_jpeg_base64: String,
+    note: Option<String>,
+    mime_type: Option<String>,
+) -> Value {
+    let trimmed = image_jpeg_base64.trim();
+    if trimmed.is_empty() {
+        return json!({ "ok": false, "error": "empty_image" });
+    }
+    if trimmed.len() > MAX_REALTIME_IMAGE_BASE64_BYTES {
+        return json!({ "ok": false, "error": "image_too_large" });
+    }
+    let resolved_mime = mime_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image/jpeg");
+    let raw_b64 = trimmed
+        .strip_prefix("data:image/jpeg;base64,")
+        .or_else(|| trimmed.strip_prefix("data:image/png;base64,"))
+        .or_else(|| trimmed.strip_prefix("data:image/webp;base64,"))
+        .unwrap_or(trimmed);
+
+    let slot = session_slot().lock().unwrap();
+    if let Some(handle) = slot.as_ref() {
+        return match handle.provider {
+            RealtimeProviderKind::GeminiLive => {
+                let ev = build_gemini_video_frame_event(raw_b64, resolved_mime);
+                let mut ok = handle.outbound_tx.send(ev.to_string()).is_ok();
+                if ok {
+                    if let Some(n) = note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let note_ev = build_gemini_text_event(n, false);
+                        ok = handle.outbound_tx.send(note_ev.to_string()).is_ok();
+                    }
+                }
+                json!({ "ok": ok, "provider": handle.provider.as_str(), "evicted": 0 })
+            }
+            RealtimeProviderKind::Xai
+            | RealtimeProviderKind::OpenAi
+            | RealtimeProviderKind::ElevenLabs => {
+                let seq = handle.image_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                let item_id = format!("kite_img_{seq:06}");
+                let ev = build_openai_image_item_event(&item_id, raw_b64, resolved_mime, note.as_deref());
+                let mut ok = handle.outbound_tx.send(ev.to_string()).is_ok();
+                let deletions = handle
+                    .image_tracker
+                    .lock()
+                    .ok()
+                    .map(|mut tracker| tracker.record(&item_id))
+                    .unwrap_or_default();
+                let evicted = deletions.len();
+                for del in deletions {
+                    if handle.outbound_tx.send(del.to_string()).is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                json!({
+                    "ok": ok,
+                    "provider": handle.provider.as_str(),
+                    "itemId": item_id,
+                    "evicted": evicted
+                })
             }
         };
     }
@@ -2098,6 +2401,33 @@ mod tests {
         );
         assert_eq!(setup["setup"]["inputAudioTranscription"], json!({}));
         assert_eq!(setup["setup"]["outputAudioTranscription"], json!({}));
+        assert_eq!(
+            setup["setup"]["generationConfig"]["mediaResolution"],
+            DEFAULT_GEMINI_MEDIA_RESOLUTION
+        );
+        assert_eq!(
+            setup["setup"]["contextWindowCompression"]["slidingWindow"],
+            json!({})
+        );
+        assert_eq!(setup["setup"]["sessionResumption"], json!({}));
+        assert_eq!(decls[0]["behavior"], "NON_BLOCKING");
+        assert_eq!(decls[1]["behavior"], "NON_BLOCKING");
+
+        let resumed_setup = build_gemini_live_setup_event_with_options(
+            "gemini-4-live",
+            "Aoede",
+            "Resume cleanly.",
+            &tools,
+            260,
+            300,
+            Some("resume-handle-abc"),
+            Some("MEDIA_RESOLUTION_LOW"),
+        );
+        assert_eq!(resumed_setup["setup"]["model"], "models/gemini-4-live");
+        assert_eq!(
+            resumed_setup["setup"]["sessionResumption"]["handle"],
+            "resume-handle-abc"
+        );
 
         let audio_ev = build_gemini_audio_input_event(&[1000, -1000]);
         assert_eq!(
@@ -2108,6 +2438,34 @@ mod tests {
             .decode(audio_ev["realtimeInput"]["audio"]["data"].as_str().unwrap())
             .unwrap();
         assert_eq!(decoded.len(), 4);
+
+        let video_ev = build_gemini_video_frame_event("ZmFrZWpwZWc=", "image/jpeg");
+        assert_eq!(video_ev["realtimeInput"]["video"]["mimeType"], "image/jpeg");
+        assert_eq!(video_ev["realtimeInput"]["video"]["data"], "ZmFrZWpwZWc=");
+
+        let oai_img_ev = build_openai_image_item_event(
+            "kite_img_000001",
+            "ZmFrZWpwZWc=",
+            "image/jpeg",
+            Some("Browser viewport"),
+        );
+        assert_eq!(oai_img_ev["type"], "conversation.item.create");
+        assert_eq!(oai_img_ev["item"]["id"], "kite_img_000001");
+        assert_eq!(oai_img_ev["item"]["content"][0]["type"], "input_text");
+        assert_eq!(oai_img_ev["item"]["content"][0]["text"], "Browser viewport");
+        assert_eq!(oai_img_ev["item"]["content"][1]["type"], "input_image");
+        assert_eq!(
+            oai_img_ev["item"]["content"][1]["image_url"],
+            "data:image/jpeg;base64,ZmFrZWpwZWc="
+        );
+
+        let mut img_tracker = MidWorkItemTracker::new(MAX_REALTIME_IMAGE_ITEMS);
+        assert!(img_tracker.record("kite_img_000001").is_empty());
+        assert!(img_tracker.record("kite_img_000002").is_empty());
+        let evicted = img_tracker.record("kite_img_000003");
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0]["type"], "conversation.item.delete");
+        assert_eq!(evicted[0]["item_id"], "kite_img_000001");
 
         let tool_json = build_gemini_tool_response_event(
             "call-9",
@@ -2124,11 +2482,66 @@ mod tests {
             true
         );
 
+        let tool_silent_with_img = build_gemini_tool_response_event_with_options(
+            "call-11",
+            "run_capability",
+            r#"{"ok":true}"#,
+            true,
+            Some("data:image/jpeg;base64,ZmFrZWpwZWc="),
+        );
+        let resp_11 = &tool_silent_with_img["toolResponse"]["functionResponses"][0];
+        assert_eq!(resp_11["scheduling"], "SILENT");
+        assert_eq!(
+            resp_11["parts"][0]["inlineData"]["mimeType"],
+            "image/jpeg"
+        );
+        assert_eq!(
+            resp_11["parts"][0]["inlineData"]["data"],
+            "ZmFrZWpwZWc="
+        );
+
         let tool_plain = build_gemini_tool_response_event("call-10", "hang_up", "done");
         assert_eq!(
             tool_plain["toolResponse"]["functionResponses"][0]["response"]["result"],
             "done"
         );
+    }
+
+    #[test]
+    fn parses_gemini_resumption_go_away_and_usage_metadata() {
+        assert_eq!(DEFAULT_GEMINI_LIVE_MODEL, "models/gemini-4-live");
+        assert_eq!(
+            DEFAULT_OPENAI_REALTIME_ENDPOINT,
+            "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini"
+        );
+
+        let resumed = parse_gemini_server_message(&json!({
+            "sessionResumptionUpdate": {
+                "newHandle": "handle-xyz-99",
+                "resumable": true
+            }
+        }));
+        assert_eq!(resumed.resumable, Some(true));
+        assert_eq!(resumed.resumption_handle.as_deref(), Some("handle-xyz-99"));
+        assert_eq!(resumed.events[0].event_name, "voice:realtime-status");
+        assert_eq!(resumed.events[0].payload["resumptionHandle"], "handle-xyz-99");
+
+        let go_away = parse_gemini_server_message(&json!({
+            "goAway": { "timeLeft": "45s" }
+        }));
+        assert_eq!(go_away.go_away_time_left.as_deref(), Some("45s"));
+        assert_eq!(go_away.events[0].event_name, "voice:realtime-status");
+        assert_eq!(go_away.events[0].payload["goAway"], true);
+        assert_eq!(go_away.events[0].payload["timeLeft"], "45s");
+
+        let usage = parse_gemini_server_message(&json!({
+            "usageMetadata": {
+                "promptTokenCount": 420,
+                "responseTokenCount": 88
+            }
+        }));
+        assert_eq!(usage.events[0].event_name, "voice:realtime-usage");
+        assert_eq!(usage.events[0].payload["usage"]["promptTokenCount"], 420);
     }
 
     #[test]

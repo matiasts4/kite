@@ -39,7 +39,10 @@ import {
   startNativeAudioCapture,
   stopNativeAudioCapture,
   subscribeNativeAudioEvents,
+  transcribeLocalAudioWav,
 } from './nativeAudioBridge';
+import { SpeculativeLocalSttController } from './speculativeLocalStt';
+import { parseDirectorUiIntent } from '../planner/directorUiIntent';
 export { joinSpeechPartial, isSpanishOpenClause };
 import {
   AdaptiveVadController,
@@ -103,6 +106,7 @@ export {
 } from './transcriptionTest';
 
 import {
+  blobToBase64,
   encodeWavBlob,
   cleanTranscriptionText,
 } from './wavEncoder';
@@ -433,6 +437,7 @@ let silenceTimer: any = null;
 let noSpeechTimer: any = null;
 let hasDetectedSpeech = false;
 let lastInterimTranscript = '';
+const speculativeLocalStt = new SpeculativeLocalSttController();
 
 function clearVadTimers(): void {
   if (silenceTimer) {
@@ -444,6 +449,7 @@ function clearVadTimers(): void {
     noSpeechTimer = null;
   }
   clearRollingPreviewTimer();
+  speculativeLocalStt.cancelOnResumedSpeech();
 }
 
 function armNoSpeechTimer(): void {
@@ -745,6 +751,7 @@ function handleNativeAudioLevel(level: number, rms: number, durationMs?: number)
       scheduleRollingCloudPreview(recognitionEpoch);
     }
     trailingSilenceSamples = 0;
+    speculativeLocalStt.cancelOnResumedSpeech();
     resetSilenceTimer();
   } else if (isSpeechCaptureOpen) {
     trailingSilenceSamples += Math.round((16000 * frameDurationMs) / 1000);
@@ -810,6 +817,7 @@ function handlePcmFrame(samples: Float32Array): void {
       openedCaptureOnThisFrame = openSpeechPcmCapture();
     }
     trailingSilenceSamples = 0;
+    speculativeLocalStt.cancelOnResumedSpeech();
     resetSilenceTimer();
   }
 
@@ -943,6 +951,42 @@ function resetSilenceTimer(): void {
       void stopOperatorListening();
     }
   }, endpointWindowMs);
+
+  // Speculative pause-time local STT (Whisper/Parakeet): begins decoding 120ms into
+  // the silence pause on short commands (<= 3s) so L0 UI intents execute in < 300ms at $0.
+  if (isTauriEnvironment() && speechDurationMs > 0) {
+    try {
+      const cfg = loadOperatorConfig();
+      if (cfg.offlineSttEngine !== 'disabled') {
+        const lang = cfg.ttsLanguage || cfg.persona?.language || 'es';
+        const preferredEngine = cfg.offlineSttEngine || 'auto';
+        const modelOverride = cfg.offlineSttModelPath || undefined;
+        speculativeLocalStt.scheduleDuringPause({
+          speechDurationMs,
+          snapshotWavBase64: async () => {
+            if (nativeCaptureActive) {
+              const snap = await snapshotNativeAudioWav(240);
+              return snap.ok && snap.wavBase64 ? snap.wavBase64 : null;
+            }
+            if (rawPcmChunks.length > 0) {
+              const blob = encodeWavBlob(rawPcmChunks, audioSampleRate);
+              return await blobToBase64(blob);
+            }
+            return null;
+          },
+          transcribe: async (wavBase64) =>
+            transcribeLocalAudioWav({
+              wavBase64,
+              language: lang,
+              preferredEngine,
+              whisperModelOverride: modelOverride,
+            }),
+        });
+      }
+    } catch {
+      // Non-fatal: normal end-of-speech STT remains active
+    }
+  }
 }
 
 async function ensureAudioGraphOpen(deviceId?: string | null, suppressCue = false): Promise<void> {
@@ -1683,8 +1727,24 @@ export async function stopOperatorListening(options?: {
   const sttStartTs = Date.now();
   let sttBackend = 'local';
 
+  // Consume any speculative pause-time local STT result before resetting utterance state.
+  const speculativeLocalResult = await speculativeLocalStt.consumeOnEndOfSpeech(240);
+  speculativeLocalStt.reset();
+
   if (hasSpeechPayload) {
-    if (nativeSttTranscript) {
+    const cfgForStt = loadOperatorConfig();
+    const speculativeClean = speculativeLocalResult?.text?.trim() || '';
+    const speculativeMatchesFastUi =
+      Boolean(speculativeClean) &&
+      Boolean(parseDirectorUiIntent(speculativeClean).match);
+    const localEngineExplicit =
+      cfgForStt.offlineSttEngine === 'whisper' || cfgForStt.offlineSttEngine === 'parakeet';
+
+    if (speculativeClean && (speculativeMatchesFastUi || localEngineExplicit)) {
+      sttBackend = `local-speculative:${speculativeLocalResult?.backend || 'whisper'}`;
+      finalText = speculativeClean;
+      streamingSession?.abort();
+    } else if (nativeSttTranscript) {
       sttBackend = 'rust-ws';
       finalText = nativeSttTranscript;
     } else if (streamingSession && streamingSession.isOpen() && !streamingSession.hasFailed()) {
@@ -1709,6 +1769,11 @@ export async function stopOperatorListening(options?: {
       streamingSession.abort();
     }
 
+    if (!finalText && speculativeClean) {
+      sttBackend = `local-speculative:${speculativeLocalResult?.backend || 'whisper'}`;
+      finalText = speculativeClean;
+    }
+
     if (!finalText && audioBlob && audioBlob.size > 200) {
       sttBackend = 'cloud';
       try {
@@ -1725,6 +1790,24 @@ export async function stopOperatorListening(options?: {
         });
       } catch (err: any) {
         lastError = err?.message || 'Error en transcripción';
+        if (isTauriEnvironment() && cfgForStt.offlineSttEngine !== 'disabled') {
+          try {
+            const wavB64 = await blobToBase64(audioBlob);
+            const localRes = await transcribeLocalAudioWav({
+              wavBase64: wavB64,
+              language: cfgForStt.ttsLanguage || cfgForStt.persona?.language || 'es',
+              preferredEngine: cfgForStt.offlineSttEngine || 'auto',
+              whisperModelOverride: cfgForStt.offlineSttModelPath || undefined,
+            });
+            if (localRes.ok && localRes.text.trim()) {
+              finalText = localRes.text.trim();
+              sttBackend = `local-fallback:${localRes.backend || 'whisper'}`;
+              lastError = '';
+            }
+          } catch {
+            // Keep original cloud error if local fallback also fails
+          }
+        }
       }
     }
 

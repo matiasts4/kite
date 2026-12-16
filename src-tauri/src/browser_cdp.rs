@@ -626,6 +626,65 @@ pub async fn get_browser_diagnostics(request: Option<Value>) -> Result<Value, St
 }
 
 #[tauri::command]
+pub async fn browser_capture_visual_sight(
+    app: tauri::AppHandle,
+    surface_id: Option<String>,
+    quality: Option<u8>,
+    dedup: Option<bool>,
+) -> Value {
+    let resolved_surface = surface_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(browser::most_recent_surface_id);
+
+    let Some(sid) = resolved_surface else {
+        return json!({
+            "ok": false,
+            "reason": "no_active_browser_surface"
+        });
+    };
+
+    let Some(webview) = browser::webview_for_surface(&app, &sid) else {
+        return json!({
+            "ok": false,
+            "surfaceId": sid,
+            "reason": "browser_webview_unavailable"
+        });
+    };
+
+    let safe_quality = quality.unwrap_or(70).clamp(40, 85);
+    let enable_dedup = dedup.unwrap_or(true);
+    match capture_screenshot(
+        &webview,
+        &sid,
+        "argos-visual-sight",
+        "jpeg",
+        safe_quality,
+        false,
+        enable_dedup,
+    )
+    .await
+    {
+        Ok(mut payload) => {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "url".to_string(),
+                    json!(browser::surface_url_of(&sid).unwrap_or_default()),
+                );
+            }
+            payload
+        }
+        Err(err) => json!({
+            "ok": false,
+            "surfaceId": sid,
+            "error": err
+        }),
+    }
+}
+
+#[tauri::command]
 pub async fn browser_find_in_page(
     app: tauri::AppHandle,
     request: Option<Value>,

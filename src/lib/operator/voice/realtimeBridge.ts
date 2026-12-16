@@ -165,6 +165,8 @@ export interface RealtimeConnectOptions {
   deviceId?: string | null;
   captureLocalMic?: boolean;
   isBoundAgent?: boolean;
+  resumptionHandle?: string;
+  mediaResolution?: 'MEDIA_RESOLUTION_LOW' | 'MEDIA_RESOLUTION_MEDIUM';
 }
 
 export interface RealtimeConnectResult {
@@ -194,6 +196,8 @@ export interface RealtimeBridgeHandlers {
     receipts?: ActionReceipt[];
   }) => void;
   onStatusError?: (error: string) => void;
+  onGoAway?: (ev: { timeLeft?: string; resumptionHandle?: string | null }) => void;
+  onUsage?: (ev: { provider: string; usage: Record<string, unknown> }) => void;
   onHangUp?: (reason?: string) => void;
 }
 
@@ -276,6 +280,9 @@ export class RealtimeVoiceBridge {
   private activeTurnAudioRecorded = false;
   private recentLocalIdempotentActions = new Map<string, number>();
   private inspectedThreadsById = new Map<string, number>();
+  private lastResumptionHandle: string | null = null;
+  private pendingGoAway = false;
+  private lastConnectOptions: RealtimeConnectOptions | null = null;
 
   /**
    * Seeds freshly inspected thread IDs from hydrated TurnContext (e.g., on connect or stage refresh)
@@ -431,12 +438,23 @@ export class RealtimeVoiceBridge {
     return this.activeToolCalls.size > 0 || this.awaitingPostToolReply;
   }
 
+  public getResumptionHandle(): string | null {
+    return this.lastResumptionHandle;
+  }
+
+  public hasPendingGoAway(): boolean {
+    return this.pendingGoAway;
+  }
+
   public async connect(options: RealtimeConnectOptions = {}): Promise<RealtimeConnectResult> {
     if (!isTauriEnvironment()) {
       const reason = 'tauri_runtime_unavailable';
       this.handlers.onTransportFallback?.('cascaded', reason);
       return { activeTransport: 'cascaded', fallbackReason: reason };
     }
+
+    this.lastConnectOptions = { ...options };
+    this.pendingGoAway = false;
 
     const realtimeTools = buildRealtimeToolsPayload({
       isBoundAgent: Boolean(options.isBoundAgent),
@@ -462,6 +480,12 @@ export class RealtimeVoiceBridge {
         provider: options.provider,
         apiKey: options.apiKey,
         model: options.model,
+        ...(options.resumptionHandle
+          ? { resumptionHandle: options.resumptionHandle }
+          : {}),
+        ...(options.mediaResolution
+          ? { mediaResolution: options.mediaResolution }
+          : {}),
         ...(options.captureLocalMic !== undefined
           ? { captureLocalMic: Boolean(options.captureLocalMic) }
           : {}),
@@ -666,15 +690,44 @@ export class RealtimeVoiceBridge {
         return;
       }
 
-      await register(eventMod.listen, 'voice:realtime-status', (ev) => {
+      if (
+        !(await register(eventMod.listen, 'voice:realtime-status', (ev) => {
+          const payload = ev?.payload;
+          if (!payload) return;
+          if (payload.resumable === false) {
+            this.lastResumptionHandle = null;
+          } else if (
+            typeof payload.resumptionHandle === 'string' &&
+            payload.resumptionHandle.trim().length > 0
+          ) {
+            this.lastResumptionHandle = payload.resumptionHandle.trim();
+          }
+          if (payload.goAway === true) {
+            this.pendingGoAway = true;
+            this.handlers.onGoAway?.({
+              timeLeft: typeof payload.timeLeft === 'string' ? payload.timeLeft : undefined,
+              resumptionHandle: this.lastResumptionHandle,
+            });
+          }
+          if (
+            payload.ok === false &&
+            typeof payload.error === 'string' &&
+            payload.error.trim().length > 0
+          ) {
+            this.handlers.onStatusError?.(payload.error);
+          }
+        }))
+      ) {
+        return;
+      }
+
+      await register(eventMod.listen, 'voice:realtime-usage', (ev) => {
         const payload = ev?.payload;
-        if (
-          payload &&
-          payload.ok === false &&
-          typeof payload.error === 'string' &&
-          payload.error.trim().length > 0
-        ) {
-          this.handlers.onStatusError?.(payload.error);
+        if (payload && typeof payload.usage === 'object' && payload.usage) {
+          this.handlers.onUsage?.({
+            provider: typeof payload.provider === 'string' ? payload.provider : 'realtime',
+            usage: payload.usage as Record<string, unknown>,
+          });
         }
       });
     } catch (err) {
@@ -940,12 +993,24 @@ export class RealtimeVoiceBridge {
     }
 
     const outputJson = formatRealtimeToolOutput(toolCall.name, outputPayload);
+    const firstReceiptData =
+      executedReceipts && executedReceipts.length > 0 && executedReceipts[0]?.data && typeof executedReceipts[0].data === 'object'
+        ? (executedReceipts[0].data as Record<string, unknown>)
+        : null;
+    const inlineImageB64 =
+      typeof firstReceiptData?.visualFrameJpegBase64 === 'string' &&
+      firstReceiptData.visualFrameJpegBase64.trim().length > 0
+        ? firstReceiptData.visualFrameJpegBase64.trim()
+        : undefined;
+    const silentAck = firstReceiptData?.silentRealtimeAck === true;
     if (isTauriEnvironment()) {
       try {
         await invokeFlatCommand('voice_realtime_submit_tool_result', {
           callId: toolCall.callId,
           outputJson,
           toolName: toolCall.name,
+          ...(silentAck ? { silent: true } : {}),
+          ...(inlineImageB64 ? { imageJpegBase64: inlineImageB64 } : {}),
         });
       } catch (err) {
         console.warn('[RealtimeVoiceBridge] voice_realtime_submit_tool_result failed:', err);
@@ -961,6 +1026,49 @@ export class RealtimeVoiceBridge {
     }
 
     return { ok, outputJson };
+  }
+
+  /**
+   * Sends an on-demand visual frame (JPEG base64) into the active Realtime session.
+   * Gemini Live streams via `realtimeInput.video`; OpenAI/xAI/ElevenLabs attach bounded `input_image` items.
+   */
+  public async sendVisualFrame(
+    imageJpegBase64: string,
+    note?: string,
+    mimeType: string = 'image/jpeg'
+  ): Promise<boolean> {
+    const clean = (imageJpegBase64 || '').trim();
+    if (!clean || !this.connected || !isTauriEnvironment()) return false;
+    try {
+      const res = await invokeFlatCommand<{ ok?: boolean }>('voice_realtime_send_image', {
+        imageJpegBase64: clean,
+        ...(note && note.trim() ? { note: note.trim() } : {}),
+        mimeType,
+      });
+      return res?.ok !== false;
+    } catch (err) {
+      console.warn('[RealtimeVoiceBridge] voice_realtime_send_image failed:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Reconnects an idle Realtime session using the latest Gemini Live resumption handle after a `goAway` notice.
+   */
+  public async renewSessionIfNeeded(latestInstructions?: string): Promise<boolean> {
+    if (!this.pendingGoAway || !this.lastConnectOptions || this.hasPendingToolTurn()) {
+      return false;
+    }
+    const handle = this.lastResumptionHandle;
+    const opts: RealtimeConnectOptions = {
+      ...this.lastConnectOptions,
+      ...(latestInstructions && latestInstructions.trim()
+        ? { instructions: latestInstructions.trim() }
+        : {}),
+      ...(handle ? { resumptionHandle: handle } : {}),
+    };
+    const res = await this.connect(opts);
+    return res.activeTransport === 'realtime';
   }
 
   /**

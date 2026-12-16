@@ -118,7 +118,7 @@ use agent_templates::*;
 use agents::*;
 use agent_mind::*;
 use browser::*;
-use browser_cdp::{browser_find_in_page, get_browser_diagnostics};
+use browser_cdp::{browser_capture_visual_sight, browser_find_in_page, get_browser_diagnostics};
 use chat::*;
 use chat_commands::*;
 use chat_commands::rewind_thread_transcript;
@@ -830,6 +830,7 @@ fn main() {
             resize_browser_surface_bounds,
             set_browser_drag_passthrough,
             browser_find_in_page,
+            browser_capture_visual_sight,
             get_browser_diagnostics,
             list_browser_surfaces,
             takeover_browser_surface,
@@ -1312,6 +1313,8 @@ fn main() {
             voice_audio::voice_audio_snapshot_wav,
             voice_audio::voice_audio_status,
             voice_audio::voice_audio_inject_wav,
+            voice_audio::voice_audio_local_stt_status,
+            voice_audio::voice_audio_transcribe_local_wav,
             voice_realtime::voice_realtime_connect,
             voice_realtime::voice_realtime_disconnect,
             voice_realtime::voice_realtime_send_audio,
@@ -1320,6 +1323,7 @@ fn main() {
             voice_realtime::voice_realtime_status,
             voice_realtime::voice_realtime_set_muted,
             voice_realtime::voice_realtime_send_text,
+            voice_realtime::voice_realtime_send_image,
             voice_realtime::voice_realtime_update_instructions,
             voice_audio::call_receipts::voice_call_receipt_save,
             voice_audio::call_receipts::voice_call_receipt_list,
@@ -1465,6 +1469,7 @@ fn main() {
             tauri::RunEvent::ExitRequested { code, .. } => {
                 log_trace(&format!("App ExitRequested with code: {:?}, exiting cleanly", code));
                 crate::audio_ducking::restore_audio_immediate();
+                crate::voice_audio::offline_stt::shutdown_warm_whisper_server();
                 crate::browser_cdp::shutdown_managed_headless_chromium();
                 crate::plugin_runtime::shutdown_plugin_runtime();
                 crate::remote::shutdown_remote_node_sessions();
@@ -1477,6 +1482,7 @@ fn main() {
             tauri::RunEvent::Exit => {
                 log_trace("App RunEvent::Exit, detaching GUI from persistent core");
                 crate::audio_ducking::restore_audio_immediate();
+                crate::voice_audio::offline_stt::shutdown_warm_whisper_server();
                 crate::browser_cdp::shutdown_managed_headless_chromium();
                 crate::plugin_runtime::shutdown_plugin_runtime();
                 crate::remote::shutdown_remote_node_sessions();

@@ -1013,6 +1013,15 @@ pub fn launch_provider(
             finish_run(&run_id, false, false, &err);
             return;
         }
+        // Capture pre-turn git checkpoint on the worker thread BEFORE spawning the provider
+        // so start_chat_turn IPC returns immediately instead of blocking seconds on `git stash create`.
+        if let Some(ref_name) =
+            crate::chat::checkpoints::ensure_turn_checkpoint_on_stored_thread(&thread_id, &run_id)
+        {
+            chat_log(&format!(
+                "checkpoint: thread={thread_id} run={run_id} ref={ref_name}"
+            ));
+        }
         let verified_endpoints = match verified_endpoints_for(
             binding.as_ref().and_then(|value| value.connection_id.as_deref()),
         ) {

@@ -5241,6 +5241,107 @@
     }
 
     #[test]
+    fn start_turn_commits_user_item_atomically_without_blocking_on_git_checkpoint() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-start-turn-atomic-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let git_ok = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["init"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if git_ok {
+            let _ = crate::hidden_exec::hidden_command("git")
+                .current_dir(&dir)
+                .args(["config", "user.email", "test@kite.local"])
+                .output();
+            let _ = crate::hidden_exec::hidden_command("git")
+                .current_dir(&dir)
+                .args(["config", "user.name", "Kite Test"])
+                .output();
+            std::fs::write(dir.join("hello.txt"), "base\n").expect("write base");
+            let _ = crate::hidden_exec::hidden_command("git")
+                .current_dir(&dir)
+                .args(["add", "hello.txt"])
+                .output();
+            let _ = crate::hidden_exec::hidden_command("git")
+                .current_dir(&dir)
+                .args(["commit", "-m", "init"])
+                .output();
+            std::fs::write(dir.join("hello.txt"), "dirty\n").expect("write dirty");
+        }
+
+        let tid: &'static str = Box::leak(
+            format!("atomic-start-thread-{}", uuid::Uuid::new_v4().simple()).into_boxed_str(),
+        );
+        let _cleanup = HeadlessProbe {
+            thread_id: tid,
+            run_id: "atomic-start-unused-run",
+        };
+        {
+            let mut items = threads().lock().unwrap();
+            items.push(json!({
+                "id": tid,
+                "status": "idle",
+                "title": "New Chat",
+                "provider": "unknown-test-provider",
+                "workingDirectory": dir.to_string_lossy().to_string(),
+                "items": []
+            }));
+        }
+
+        let persists_before = crate::persist::persist_calls_count();
+        let started = super::turn::start_turn_with_display_prompt_and_user_id(
+            tid,
+            None,
+            "Atomic turn start",
+            None,
+            Vec::new(),
+            None,
+            None,
+            Some("u-atomic-1"),
+        );
+        let persists_after = crate::persist::persist_calls_count();
+        let run_id = started["runId"].as_str().unwrap_or("").to_string();
+
+        // Live run must already be registered before start_turn returns.
+        let registered_run = {
+            let live = live_turns().lock().unwrap();
+            live.by_thread.get(tid).cloned()
+        };
+        assert_eq!(registered_run.as_deref(), Some(run_id.as_str()));
+
+        // start_turn must NOT run git stash create synchronously on the IPC response path.
+        assert!(
+            started["thread"].get("checkpointRef").is_none_or(Value::is_null),
+            "start_turn must defer git checkpoint capture off the synchronous IPC thread, got: {:?}",
+            started["thread"].get("checkpointRef")
+        );
+
+        // User + assistant items and running status must be committed in a single atomic persist (at most 1).
+        assert!(
+            persists_after.saturating_sub(persists_before) <= 1,
+            "expected at most 1 persist during atomic start_turn, got {} -> {}",
+            persists_before,
+            persists_after
+        );
+        assert_eq!(started["thread"]["status"], json!("running"));
+        assert_eq!(started["thread"]["items"][0]["id"], json!("u-atomic-1"));
+        assert_eq!(started["thread"]["items"][0]["kind"], json!("user"));
+        assert_eq!(started["thread"]["items"][1]["kind"], json!("assistant"));
+
+        cancel_turn(tid);
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.runs.remove(&run_id);
+            live.by_thread.remove(tid);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn start_turn_with_display_prompt_and_meta_persists_work_item_answer_and_dedups_context() {
         let tid: &'static str = Box::leak(
             format!("work-item-meta-thread-{}", uuid::Uuid::new_v4().simple()).into_boxed_str(),

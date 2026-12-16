@@ -1055,6 +1055,7 @@ fn start_turn_with_display_prompt_inner(
     user_item_meta: Option<Value>,
 ) -> Value {
     let mut thread = load_thread(thread_id, profile_id, "Chat");
+    let mut corrected_provider: Option<String> = None;
     if let Some(profile_id) = profile_id {
         thread["profileId"] = json!(profile_id);
         let cur_prov = thread.get("provider").and_then(|v| v.as_str()).unwrap_or("");
@@ -1066,18 +1067,12 @@ fn start_turn_with_display_prompt_inner(
                         crate::chat::models::canonical_thread_provider_id(ag.engine.as_str())
                             .unwrap_or("antigravity");
                     thread["provider"] = json!(corrected);
+                    corrected_provider = Some(corrected.to_string());
                 }
             }
         }
     }
     crate::dispatch_wire::protocol::clear_thread_killed(thread_id);
-    if let Some(obj) = thread.as_object_mut() {
-        obj.remove("turnFailure");
-    }
-    thread["status"] = json!("running");
-    thread["unread"] = json!(false);
-    touch(&mut thread);
-    replace_thread(&thread);
     let run_id = Uuid::new_v4().to_string();
     chat_log(&format!(
         "start_turn: thread={}, run={}, provider={}, prompt_chars={}",
@@ -1118,26 +1113,36 @@ fn start_turn_with_display_prompt_inner(
         user_item["attachments"] = Value::Array(attachments);
     }
     let assistant_item = chat_item(&assistant_id, "assistant", "", true);
-    let mut title_mutated = false;
+    // Commit running status + user/assistant items + provisional title in one atomic lock
+    // so concurrent load_chat_thread calls never observe status="running" with empty items.
     {
         let mut items = threads().lock().unwrap();
-        if let Some(stored) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id)) {
-            if let Some(obj) = stored.as_object_mut() {
-                obj.remove("turnFailure");
-            }
-            upsert_item(stored, &user_item);
-            upsert_item(stored, &assistant_item);
-            if apply_derived_title_if_needed(stored, "provisional", false) {
-                touch(stored);
-                title_mutated = true;
-            }
-            thread = stored.clone();
+        let stored = if let Some(slot) = items
+            .iter_mut()
+            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+        {
+            slot
+        } else {
+            items.push(thread.clone());
+            items.last_mut().expect("pushed thread")
+        };
+        if let Some(profile_id) = profile_id {
+            stored["profileId"] = json!(profile_id);
         }
+        if let Some(ref provider) = corrected_provider {
+            stored["provider"] = json!(provider);
+        }
+        if let Some(obj) = stored.as_object_mut() {
+            obj.remove("turnFailure");
+        }
+        stored["status"] = json!("running");
+        stored["unread"] = json!(false);
+        upsert_item(stored, &user_item);
+        upsert_item(stored, &assistant_item);
+        apply_derived_title_if_needed(stored, "provisional", false);
+        touch(stored);
+        thread = stored.clone();
     }
-    if title_mutated {
-        persist();
-    }
-    remember_turn_checkpoint(&mut thread, thread_id, &run_id);
     let revision = thread
         .get("revision")
         .and_then(|v| v.as_str())
@@ -1167,6 +1172,7 @@ fn start_turn_with_display_prompt_inner(
         live.by_thread.insert(thread_id.to_string(), run_id.clone());
         live.runs.insert(run_id.clone(), run);
     }
+    persist();
     crate::dispatch_wire::on_thread_started(thread_id);
     crate::background_tasks::on_thread_state_changed(thread_id);
     launch_provider(thread_id.to_string(), run_id.clone(), &thread, &provider_prompt, binding);

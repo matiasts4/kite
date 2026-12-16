@@ -61,9 +61,15 @@ export function buildOptimisticUserTurnPayload(
   return { expandedPrompt, promptText, userItem };
 }
 
+export interface InFlightSendEntry {
+  sendSeq: number;
+  userItemId: string;
+}
+
 export interface UseChatTurnActionsOptions {
   agentId?: string | null;
   threadsMap: Record<string, ExtendedChatThread>;
+  threadsMapRef?: MutableRefObject<Record<string, ExtendedChatThread>>;
   setThreadsMap: Dispatch<SetStateAction<Record<string, ExtendedChatThread>>>;
   promptMap: Record<string, string>;
   setPromptMap: Dispatch<SetStateAction<Record<string, string>>>;
@@ -74,6 +80,8 @@ export interface UseChatTurnActionsOptions {
   isMountedRef: MutableRefObject<boolean>;
   activePollRunsRef: MutableRefObject<Set<string>>;
   activePollThreadsRef?: MutableRefObject<Map<string, string>>;
+  inFlightSendsRef?: MutableRefObject<Map<string, InFlightSendEntry>>;
+  sendSeqRef?: MutableRefObject<Record<string, number>>;
   reconcileThread?: (threadId: string) => Promise<void> | void;
   getProtectedThreadIds?: (extraId?: string | null) => string[];
   isThreadVisible?: (threadId: string) => boolean;
@@ -82,6 +90,7 @@ export interface UseChatTurnActionsOptions {
 export function useChatTurnActions({
   agentId,
   threadsMap,
+  threadsMapRef,
   setThreadsMap,
   promptMap,
   setPromptMap,
@@ -92,12 +101,18 @@ export function useChatTurnActions({
   isMountedRef,
   activePollRunsRef,
   activePollThreadsRef,
+  inFlightSendsRef,
+  sendSeqRef,
   reconcileThread,
   getProtectedThreadIds,
   isThreadVisible,
 }: UseChatTurnActionsOptions) {
   const [isRunning, setIsRunningState] = useState<Record<string, boolean>>({});
   const isRunningRef = useRef<Record<string, boolean>>(isRunning);
+  const localInFlightSendsRef = useRef<Map<string, InFlightSendEntry>>(new Map());
+  const localSendSeqRef = useRef<Record<string, number>>({});
+  const effectiveInFlightSendsRef = inFlightSendsRef ?? localInFlightSendsRef;
+  const effectiveSendSeqRef = sendSeqRef ?? localSendSeqRef;
   const isThreadVisibleRef = useRef(isThreadVisible);
   isThreadVisibleRef.current = isThreadVisible;
   const [liveRuns, setLiveRuns] = useState<LiveChatRun[]>([]);
@@ -239,7 +254,7 @@ export function useChatTurnActions({
     overrideAttachments?: ChatAttachment[],
     sendOptions?: { preseededUserItem?: ChatItem }
   ): Promise<boolean> => {
-    const thread = overrideThread || threadsMap[threadId];
+    const thread = overrideThread || threadsMapRef?.current[threadId] || threadsMap[threadId];
     const rawPrompt = (overridePrompt !== undefined ? overridePrompt : promptMap[threadId] || '').trim();
     const currentAttachments =
       overrideAttachments !== undefined ? overrideAttachments : (attachmentsMap[threadId] || []);
@@ -315,6 +330,34 @@ export function useChatTurnActions({
     const sendBinding = readThreadSendBinding(boundThread);
 
     const protectedIds = getProtectedThreadIds ? getProtectedThreadIds(threadId) : [threadId];
+    const sendSeq = (effectiveSendSeqRef.current[threadId] ?? 0) + 1;
+    effectiveSendSeqRef.current[threadId] = sendSeq;
+    effectiveInFlightSendsRef.current.set(threadId, {
+      sendSeq,
+      userItemId: resolvedUserItem.id,
+    });
+
+    if (threadsMapRef) {
+      const currentSnapshot = threadsMapRef.current[threadId] || boundThread;
+      const alreadyHasUserItemSync = currentSnapshot.items.some(
+        (item) => item.id === resolvedUserItem.id
+      );
+      const nextItemsSync = alreadyHasUserItemSync
+        ? currentSnapshot.items
+        : [...currentSnapshot.items, resolvedUserItem];
+      threadsMapRef.current = {
+        ...threadsMapRef.current,
+        [threadId]: {
+          ...currentSnapshot,
+          items: nextItemsSync,
+          status: 'running',
+          unread: false,
+          stoppedByBuilder: false,
+          turnFailure: undefined,
+          ...sendBinding,
+        },
+      };
+    }
 
     setThreadsMap((prev) => {
       const t = prev[threadId] || boundThread;
@@ -390,14 +433,44 @@ export function useChatTurnActions({
       }
 
       if (!isMountedRef.current) return true;
-      setThreadsMap((prev) => {
-        const existing = prev[threadId];
+      const mergeStartedThread = (existing: ExtendedChatThread | undefined): ExtendedChatThread => {
         const preservedQueue =
           existing?.queuedRuns !== undefined ? existing.queuedRuns : res.thread?.queuedRuns;
-        const nextThread =
+        const baseNext =
           preservedQueue !== undefined
             ? { ...res.thread, queuedRuns: preservedQueue }
             : res.thread;
+        if (
+          existing &&
+          activePollThreadsRef?.current.get(threadId) === res.runId &&
+          existing.status === 'running' &&
+          (existing.items?.length ?? 0) >= (baseNext.items?.length ?? 0)
+        ) {
+          const existingChars = (existing.items ?? []).reduce(
+            (acc, it) => acc + (it.text?.length ?? 0) + (it.detail?.length ?? 0),
+            0
+          );
+          const baseChars = (baseNext.items ?? []).reduce(
+            (acc, it) => acc + (it.text?.length ?? 0) + (it.detail?.length ?? 0),
+            0
+          );
+          if (
+            (existing.items?.length ?? 0) > (baseNext.items?.length ?? 0) ||
+            existingChars > baseChars
+          ) {
+            return { ...baseNext, items: existing.items };
+          }
+        }
+        return baseNext;
+      };
+      if (threadsMapRef) {
+        threadsMapRef.current = {
+          ...threadsMapRef.current,
+          [threadId]: mergeStartedThread(threadsMapRef.current[threadId]),
+        };
+      }
+      setThreadsMap((prev) => {
+        const nextThread = mergeStartedThread(prev[threadId]);
         const { [threadId]: _reordered, ...rest } = prev;
         const updated = {
           ...rest,
@@ -408,10 +481,16 @@ export function useChatTurnActions({
       if (res.thread?.status === 'idle') {
         setIsRunning((prev) => ({ ...prev, [threadId]: false }));
       }
-      notifyThreadsChanged();
       attachPollRun(threadId, res.runId, 0, res.thread?.status !== 'idle');
+      if (effectiveInFlightSendsRef.current.get(threadId)?.sendSeq === sendSeq) {
+        effectiveInFlightSendsRef.current.delete(threadId);
+      }
+      notifyThreadsChanged();
       return true;
     } catch (err: any) {
+      if (effectiveInFlightSendsRef.current.get(threadId)?.sendSeq === sendSeq) {
+        effectiveInFlightSendsRef.current.delete(threadId);
+      }
       for (const item of currentAttachments) {
         void invokeCommand('release_chat_attachment', { threadId, resourceId: item.resourceId });
       }
@@ -435,6 +514,10 @@ export function useChatTurnActions({
         return t ? { ...prev, [threadId]: { ...t, items: [...t.items, errItem], status: 'error' } } : prev;
       });
       return false;
+    } finally {
+      if (effectiveInFlightSendsRef.current.get(threadId)?.sendSeq === sendSeq) {
+        effectiveInFlightSendsRef.current.delete(threadId);
+      }
     }
   };
 

@@ -84,6 +84,7 @@ import {
 import {
   buildOptimisticUserTurnPayload,
   useChatTurnActions,
+  type InFlightSendEntry,
 } from './hooks/useChatTurnActions';
 import { useSubagentEvents } from './hooks/useSubagentEvents';
 
@@ -453,11 +454,26 @@ export function useChatSession({
   const isMountedRef = useRef(true);
   const activePollRunsRef = useRef<Set<string>>(new Set());
   const activePollThreadsRef = useRef<Map<string, string>>(new Map());
+  const inFlightSendsRef = useRef<Map<string, InFlightSendEntry>>(new Map());
+  const sendSeqRef = useRef<Record<string, number>>({});
   const prevLiveThreadIdsRef = useRef<Set<string>>(new Set());
   const reconciledStaleThreadsRef = useRef<Set<string>>(new Set());
   const configUpdateSeqRef = useRef<Record<string, number>>({});
   const reconcileThreadRef = useRef<(threadId: string) => Promise<void>>(async () => {});
   const checkLiveRunsRef = useRef<() => Promise<void>>(async () => {});
+
+  const markInFlightSend = useCallback((threadId: string, userItemId: string): number => {
+    const seq = (sendSeqRef.current[threadId] ?? 0) + 1;
+    sendSeqRef.current[threadId] = seq;
+    inFlightSendsRef.current.set(threadId, { sendSeq: seq, userItemId });
+    return seq;
+  }, []);
+
+  const clearInFlightSend = useCallback((threadId: string, sendSeq: number) => {
+    if (inFlightSendsRef.current.get(threadId)?.sendSeq === sendSeq) {
+      inFlightSendsRef.current.delete(threadId);
+    }
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -465,6 +481,7 @@ export function useChatSession({
       isMountedRef.current = false;
       activePollRunsRef.current.clear();
       activePollThreadsRef.current.clear();
+      inFlightSendsRef.current.clear();
       for (const timer of recentlyUpdatedTitleTimersRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -659,8 +676,17 @@ export function useChatSession({
         ? { ...boundBase, queuedRuns: inFlightQueue }
         : boundBase;
     const hasActivePoller = activePollThreadsRef.current.has(threadId);
+    const inFlightSend = inFlightSendsRef.current.get(threadId);
     setThreadsMap((prev) => {
       const existing = prev[threadId];
+      if (
+        inFlightSend &&
+        existing &&
+        (!boundThread.items?.some((item) => item.id === inFlightSend.userItemId) ||
+          (existing.status === 'running' && boundThread.status !== 'running'))
+      ) {
+        return prev;
+      }
       if (
         hasActivePoller &&
         boundThread.status === 'running' &&
@@ -758,9 +784,17 @@ export function useChatSession({
           persistLayout: false,
         });
       }
+      if (inFlightSendsRef.current.has(threadId)) return;
+      const sendSeqAtStart = sendSeqRef.current[threadId] ?? 0;
       try {
         const fresh = await loadThreadWithFallback(threadId, agentId);
-        if (!isMountedRef.current) return;
+        if (
+          !isMountedRef.current ||
+          inFlightSendsRef.current.has(threadId) ||
+          (sendSeqRef.current[threadId] ?? 0) !== sendSeqAtStart
+        ) {
+          return;
+        }
         if (fresh && fresh.id && threadMatchesAgentScope(fresh, agentId)) {
           applySwitchedThread(threadId, fresh, {
             updateLayout: false,
@@ -825,9 +859,17 @@ export function useChatSession({
       });
     }
 
+    const sendSeqAtStart = sendSeqRef.current[threadId] ?? 0;
     try {
       const fresh = await loadThreadWithFallback(threadId, agentId);
       if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      if (
+        hasImmediateSnapshot &&
+        (inFlightSendsRef.current.has(threadId) ||
+          (sendSeqRef.current[threadId] ?? 0) !== sendSeqAtStart)
+      ) {
         return;
       }
       if (fresh && fresh.id && threadMatchesAgentScope(fresh, agentId)) {
@@ -907,6 +949,7 @@ export function useChatSession({
   } = useChatTurnActions({
     agentId,
     threadsMap,
+    threadsMapRef,
     setThreadsMap,
     promptMap,
     setPromptMap,
@@ -917,6 +960,8 @@ export function useChatSession({
     isMountedRef,
     activePollRunsRef,
     activePollThreadsRef,
+    inFlightSendsRef,
+    sendSeqRef,
     reconcileThread: (tid) => reconcileThreadRef.current(tid),
     getProtectedThreadIds,
     isThreadVisible,
@@ -1066,6 +1111,21 @@ export function useChatSession({
         nextMapRef[realId] = boundThread;
         threadsMapRef.current = nextMapRef;
 
+        // Transfer in-flight send ownership to realId BEFORE updating splitTree / gridThreadIds
+        // so the liveRuns/gridThreadIds stale-running effect never fires reconcileThread(realId)
+        // against the freshly created empty backend thread while start_chat_turn is pending.
+        const draftInFlight = inFlightSendsRef.current.get(draftId);
+        const pendingUserItemId =
+          draftInFlight?.userItemId ??
+          seedItems?.find((item) => item.kind === 'user')?.id ??
+          null;
+        if (pendingUserItemId && (draftInFlight || seedStatus === 'running')) {
+          markInFlightSend(realId, pendingUserItemId);
+          if (draftInFlight) {
+            clearInFlightSend(draftId, draftInFlight.sendSeq);
+          }
+        }
+
         setThreadsMap((prev) => {
           touchHydratedLru(realId);
           const { [draftId]: _droppedDraft, [realId]: _reordered, ...rest } = prev;
@@ -1155,8 +1215,10 @@ export function useChatSession({
     [
       agentId,
       attachmentsMapRef,
+      clearInFlightSend,
       commitSplitState,
       isMountedRef,
+      markInFlightSend,
       persistAgentTabOrder,
       persistGrid,
       selectThreadConnection,
@@ -1237,6 +1299,7 @@ export function useChatSession({
       if (overrideAttachments === undefined && currentAttachments.length > 0) {
         writeAttachments(threadId, []);
       }
+      const draftSendSeq = markInFlightSend(threadId, userItem.id);
       if (draftThread) {
         const optimisticDraft: ExtendedChatThread = {
           ...draftThread,
@@ -1257,6 +1320,8 @@ export function useChatSession({
       setIsRunning((prev) => ({ ...prev, [threadId]: true }));
 
       sendingDraftsRef.current.add(threadId);
+      let handedRealId: string | null = null;
+      let handedSendSeq: number | null = null;
       try {
         const materialized = await materializeEphemeralDraft(threadId, {
           preserveComposerState: false,
@@ -1265,6 +1330,7 @@ export function useChatSession({
           skipNotifyThreadsChanged: true,
         });
         if (!materialized) {
+          clearInFlightSend(threadId, draftSendSeq);
           if (draftThread) {
             const rolledBack: ExtendedChatThread = {
               ...draftThread,
@@ -1289,6 +1355,8 @@ export function useChatSession({
           }
           return false;
         }
+        handedRealId = materialized.id;
+        handedSendSeq = inFlightSendsRef.current.get(materialized.id)?.sendSeq ?? null;
         const dispatched = await rawHandleSendPrompt(
           materialized.id,
           rawPrompt,
@@ -1302,10 +1370,22 @@ export function useChatSession({
         }
         return dispatched;
       } finally {
+        clearInFlightSend(threadId, draftSendSeq);
+        if (handedRealId && handedSendSeq !== null) {
+          clearInFlightSend(handedRealId, handedSendSeq);
+        }
         sendingDraftsRef.current.delete(threadId);
       }
     },
-    [attachmentsMapRef, materializeEphemeralDraft, notifyThreadsChanged, rawHandleSendPrompt, writeAttachments]
+    [
+      attachmentsMapRef,
+      clearInFlightSend,
+      markInFlightSend,
+      materializeEphemeralDraft,
+      notifyThreadsChanged,
+      rawHandleSendPrompt,
+      writeAttachments,
+    ]
   );
 
   const handleRewindThread = useCallback(
@@ -1356,16 +1436,19 @@ export function useChatSession({
 
   const reconcileThread = useCallback(
     async (threadId: string) => {
-      if (!threadId || isEphemeralDraftId(threadId)) return;
+      if (!threadId || isEphemeralDraftId(threadId) || inFlightSendsRef.current.has(threadId)) return;
       try {
         const configSeqAtStart = configUpdateSeqRef.current[threadId] ?? 0;
+        const sendSeqAtStart = sendSeqRef.current[threadId] ?? 0;
         const fresh = await loadThreadWithFallback(threadId, agentId);
         if (
           !isMountedRef.current ||
           !fresh ||
           !fresh.id ||
           !threadMatchesAgentScope(fresh, agentId) ||
-          (configUpdateSeqRef.current[threadId] ?? 0) !== configSeqAtStart
+          (configUpdateSeqRef.current[threadId] ?? 0) !== configSeqAtStart ||
+          inFlightSendsRef.current.has(threadId) ||
+          (sendSeqRef.current[threadId] ?? 0) !== sendSeqAtStart
         ) {
           return;
         }
@@ -1380,11 +1463,12 @@ export function useChatSession({
           existing: ExtendedChatThread | undefined
         ): boolean =>
           Boolean(
-            bound.status === 'running' &&
-              existing &&
-              ((!hasActivePoller && existing.status !== 'running') ||
-                (hasActivePoller &&
-                  (existing.items?.length ?? 0) > (bound.items?.length ?? 0)))
+            inFlightSendsRef.current.has(threadId) ||
+              (bound.status === 'running' &&
+                existing &&
+                ((!hasActivePoller && existing.status !== 'running') ||
+                  (existing.status === 'running' &&
+                    (existing.items?.length ?? 0) > (bound.items?.length ?? 0))))
           );
         const existingThread = threadsMapRef.current[threadId];
         const skipRunningRegression = shouldSkipRunningSnapshot(existingThread);
@@ -1423,8 +1507,11 @@ export function useChatSession({
             ? prev.map((t) => (t.id === threadId ? summaryBound : t))
             : [summaryBound, ...prev];
         });
-        const runningCleared = bound.status !== 'running' && Boolean(isRunningRef.current[threadId]);
-        if (bound.status !== 'running') {
+        const runningCleared =
+          bound.status !== 'running' &&
+          !inFlightSendsRef.current.has(threadId) &&
+          Boolean(isRunningRef.current[threadId]);
+        if (bound.status !== 'running' && !inFlightSendsRef.current.has(threadId)) {
           setIsRunning((prev) => (prev[threadId] ? { ...prev, [threadId]: false } : prev));
         }
         if (threadChanged || summaryChanged || runningCleared) {
@@ -1445,6 +1532,7 @@ export function useChatSession({
     for (const run of liveRuns) {
       const tid = run.threadId;
       reconciledStaleThreadsRef.current.delete(tid);
+      if (inFlightSendsRef.current.has(tid)) continue;
       const isVisibleOrLoaded =
         gridThreadIdsRef.current.includes(tid) || Boolean(threadsMapRef.current[tid]);
       if (isVisibleOrLoaded && run.runId && !activePollRunsRef.current.has(run.runId)) {
@@ -1454,7 +1542,7 @@ export function useChatSession({
     }
 
     for (const prevTid of prevLiveThreadIdsRef.current) {
-      if (nextLiveIds.has(prevTid)) continue;
+      if (nextLiveIds.has(prevTid) || inFlightSendsRef.current.has(prevTid)) continue;
       const t = threadsMapRef.current[prevTid];
       if (!t) continue;
       const hasInFlightItem = (t.items ?? []).some(
@@ -1476,6 +1564,7 @@ export function useChatSession({
         t.status === 'running' &&
         !nextLiveIds.has(tid) &&
         !activePollThreadsRef.current.has(tid) &&
+        !inFlightSendsRef.current.has(tid) &&
         !reconciledStaleThreadsRef.current.has(tid)
       ) {
         reconciledStaleThreadsRef.current.add(tid);
@@ -1890,7 +1979,8 @@ export function useChatSession({
               (gridThreadIdsRef.current.includes(summary.id) ||
                 focusedThreadIdRef.current === summary.id) &&
               summary.status === 'running' &&
-              !activePollThreadsRef.current.has(summary.id)
+              !activePollThreadsRef.current.has(summary.id) &&
+              !inFlightSendsRef.current.has(summary.id)
           );
           if (hasUnattachedRunningVisibleThread) {
             void checkLiveRunsRef.current();
@@ -2184,7 +2274,13 @@ export function useChatSession({
           let changed = false;
           const next = { ...prev };
           for (const [id, loadedThread] of Object.entries(loadedMap)) {
-            if ((configUpdateSeqRef.current[id] ?? 0) > 0) continue;
+            if (
+              (configUpdateSeqRef.current[id] ?? 0) > 0 ||
+              (sendSeqRef.current[id] ?? 0) > 0 ||
+              inFlightSendsRef.current.has(id)
+            ) {
+              continue;
+            }
             if (!areThreadSnapshotsEquivalent(prev[id], loadedThread)) {
               delete next[id];
               next[id] = loadedThread;
@@ -2306,6 +2402,7 @@ export function useChatSession({
     if (draftAttachments.length > 0) {
       writeAttachments(draftKey, []);
     }
+    const optimisticSendSeq = markInFlightSend(optimisticId, userItem.id);
     threadsMapRef.current = {
       ...threadsMapRef.current,
       [optimisticId]: optimisticThread,
@@ -2330,6 +2427,7 @@ export function useChatSession({
     setIsLoadingInitial(false);
 
     const dropOptimisticDraft = () => {
+      clearInFlightSend(optimisticId, optimisticSendSeq);
       const nextMapRef = { ...threadsMapRef.current };
       delete nextMapRef[optimisticId];
       threadsMapRef.current = nextMapRef;
@@ -2395,6 +2493,9 @@ export function useChatSession({
       nextMapRef[tid] = boundThread;
       threadsMapRef.current = nextMapRef;
 
+      const materializedSendSeq = markInFlightSend(tid, userItem.id);
+      clearInFlightSend(optimisticId, optimisticSendSeq);
+
       setThreadsMap((prev) => {
         touchHydratedLru(tid);
         const { [optimisticId]: _droppedOptimistic, [tid]: _reordered, ...rest } = prev;
@@ -2438,11 +2539,15 @@ export function useChatSession({
           new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
         );
       }
-      const dispatched = await handleSendPrompt(tid, promptText, boundThread, undefined, draftAttachments, {
-        preseededUserItem: userItem,
-      });
-      if (!dispatched) {
-        notifyThreadsChanged();
+      try {
+        const dispatched = await handleSendPrompt(tid, promptText, boundThread, undefined, draftAttachments, {
+          preseededUserItem: userItem,
+        });
+        if (!dispatched) {
+          notifyThreadsChanged();
+        }
+      } finally {
+        clearInFlightSend(tid, materializedSendSeq);
       }
     } catch (err) {
       console.error('[ChatView] Failed to start thread from Chat Home:', err);

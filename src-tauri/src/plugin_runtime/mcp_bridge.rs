@@ -8,7 +8,7 @@ use crate::dispatch::mcp_hub::{
 use crate::plugin_runtime::types::{DiscoveredPlugin, PluginMcpTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -51,12 +51,21 @@ enum SyncedCatalogEntry {
     Http(SyncedHttpServer),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbedServerState {
+    ok: bool,
+    tool_names: Vec<String>,
+    last_error: Option<String>,
+    latency_ms: u64,
+}
+
 #[derive(Default)]
 struct BridgeRegistryState {
     registered_stdio_ids: HashSet<String>,
     registered_http_ids: HashSet<String>,
     catalog: Vec<SyncedCatalogEntry>,
     http_servers: Vec<PluginHttpMcpEntry>,
+    probed_states: HashMap<String, ProbedServerState>,
 }
 
 /// Thread-safe registry reconciling plugin MCP server declarations with the
@@ -259,11 +268,49 @@ impl PluginMcpBridge {
             register_http(&http.id, &http.url, &headers_vec);
         }
 
+        let active_ready_keys: HashSet<String> = desired_catalog
+            .iter()
+            .filter_map(|entry| match entry {
+                SyncedCatalogEntry::Stdio(s) if !s.needs_config => Some(s.id.to_ascii_lowercase()),
+                SyncedCatalogEntry::Http(s) if !s.needs_config => {
+                    Some(s.entry.id.to_ascii_lowercase())
+                }
+                _ => None,
+            })
+            .collect();
+
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.registered_stdio_ids = next_stdio_ids;
         guard.registered_http_ids = next_http_ids;
         guard.catalog = desired_catalog;
         guard.http_servers = desired_http;
+        guard
+            .probed_states
+            .retain(|k, _| active_ready_keys.contains(k));
+    }
+
+    pub fn record_probe_result(
+        &self,
+        server_id: &str,
+        ok: bool,
+        tool_names: Vec<String>,
+        last_error: Option<String>,
+        latency_ms: u64,
+    ) {
+        let key = server_id.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.probed_states.insert(
+            key,
+            ProbedServerState {
+                ok,
+                tool_names,
+                last_error,
+                latency_ms,
+            },
+        );
     }
 
     pub fn list_active_servers(&self, disabled_plugin_ids: &[String]) -> Vec<Value> {
@@ -281,20 +328,38 @@ impl PluginMcpBridge {
                     ) {
                         continue;
                     }
+                    let probed = if srv.needs_config {
+                        None
+                    } else {
+                        guard.probed_states.get(&srv.id.to_ascii_lowercase())
+                    };
+                    let status = if srv.needs_config {
+                        "needs_config"
+                    } else if let Some(p) = probed {
+                        if p.ok { "connected" } else { "error" }
+                    } else {
+                        "configured"
+                    };
+                    let tools = probed.map(|p| p.tool_names.clone()).unwrap_or_default();
+                    let tool_count = tools.len();
+                    let last_error = probed.and_then(|p| p.last_error.clone());
+                    let latency_ms = probed.map(|p| p.latency_ms);
                     out.push(json!({
                         "id": srv.id,
                         "name": srv.server_name,
                         "provider": "kite",
                         "providerLabel": "Extension",
                         "transport": "stdio",
-                        "status": if srv.needs_config { "needs_config" } else { "configured" },
+                        "status": status,
                         "needsConfig": srv.needs_config,
                         "enabled": true,
                         "builtin": false,
                         "pluginId": srv.plugin_id,
                         "description": format!("Extension '{}' stdio MCP server ({})", srv.plugin_label, srv.command),
-                        "toolCount": 0,
-                        "tools": [],
+                        "toolCount": tool_count,
+                        "tools": tools,
+                        "lastError": last_error,
+                        "latencyMs": latency_ms,
                         "sourcePath": srv.source_path,
                     }));
                 }
@@ -308,20 +373,38 @@ impl PluginMcpBridge {
                     ) {
                         continue;
                     }
+                    let probed = if srv.needs_config {
+                        None
+                    } else {
+                        guard.probed_states.get(&srv.entry.id.to_ascii_lowercase())
+                    };
+                    let status = if srv.needs_config {
+                        "needs_config"
+                    } else if let Some(p) = probed {
+                        if p.ok { "connected" } else { "error" }
+                    } else {
+                        "configured"
+                    };
+                    let tools = probed.map(|p| p.tool_names.clone()).unwrap_or_default();
+                    let tool_count = tools.len();
+                    let last_error = probed.and_then(|p| p.last_error.clone());
+                    let latency_ms = probed.map(|p| p.latency_ms);
                     out.push(json!({
                         "id": srv.entry.id,
                         "name": srv.entry.server_name,
                         "provider": "kite",
                         "providerLabel": "Extension",
                         "transport": "http",
-                        "status": if srv.needs_config { "needs_config" } else { "configured" },
+                        "status": status,
                         "needsConfig": srv.needs_config,
                         "enabled": true,
                         "builtin": false,
                         "pluginId": srv.entry.plugin_id,
                         "description": format!("Extension '{}' HTTP MCP server ({})", srv.plugin_label, srv.entry.url),
-                        "toolCount": 0,
-                        "tools": [],
+                        "toolCount": tool_count,
+                        "tools": tools,
+                        "lastError": last_error,
+                        "latencyMs": latency_ms,
                         "sourcePath": srv.source_path,
                     }));
                 }
@@ -415,7 +498,7 @@ fn is_kite_binary_stem(stem: &str) -> bool {
     matches!(stem, "kite" | "kite-code")
 }
 
-fn is_self_referential_command(command: &str, args: &[String]) -> bool {
+pub(crate) fn is_self_referential_command(command: &str, args: &[String]) -> bool {
     let cmd_stem = command_stem_lower(command);
 
     let lower_args: Vec<String> = args
@@ -703,6 +786,17 @@ pub fn sync_plugin_mcp_hub(plugins: &[DiscoveredPlugin]) {
 /// excluding any plugin disabled in `disabled_plugin_ids`.
 pub fn list_active_plugin_mcp_servers(disabled_plugin_ids: &[String]) -> Vec<Value> {
     global_plugin_mcp_bridge().list_active_servers(disabled_plugin_ids)
+}
+
+/// Records the latest live probe metadata (tool names, health, latency) for a plugin MCP server.
+pub fn record_plugin_mcp_probe_result(
+    server_id: &str,
+    ok: bool,
+    tool_names: Vec<String>,
+    last_error: Option<String>,
+    latency_ms: u64,
+) {
+    global_plugin_mcp_bridge().record_probe_result(server_id, ok, tool_names, last_error, latency_ms);
 }
 
 /// Returns active HTTP MCP endpoints for enabled plugins not excluded by `disabled_plugin_ids`.
@@ -1388,5 +1482,55 @@ mod tests {
         let plugins_v2 = vec![make_plugin("ready-ui", "Ready UI", false, vec![http_server("ready-ui", "svc", "https://ready.invalid/mcp")])];
         bridge.sync_with_hub(&plugins_v2, &hub);
         assert!(hub.registered_http_server_names().is_empty());
+    }
+
+    #[test]
+    fn records_probed_tools_and_error_state_in_active_server_listing() {
+        let bridge = PluginMcpBridge::new();
+        let plugins = vec![make_plugin(
+            "demo",
+            "Demo",
+            true,
+            vec![
+                http_server("demo", "api", "https://api.example.invalid/mcp"),
+                stdio_server("demo", "cli", "npx"),
+            ],
+        )];
+        bridge.sync_with_ops(&plugins, |_, _, _, _| {}, |_| {});
+
+        bridge.record_probe_result(
+            "demo_api",
+            true,
+            vec!["search_docs".to_string(), "get_item".to_string()],
+            None,
+            42,
+        );
+        bridge.record_probe_result(
+            "demo_cli",
+            false,
+            Vec::new(),
+            Some("connection refused".to_string()),
+            15,
+        );
+
+        let listed = bridge.list_active_servers(&[]);
+        let api = listed.iter().find(|v| v["id"] == "demo_api").unwrap();
+        assert_eq!(api["status"], "connected");
+        assert_eq!(api["toolCount"], 2);
+        assert_eq!(api["tools"], json!(["search_docs", "get_item"]));
+        assert_eq!(api["latencyMs"], 42);
+
+        let cli = listed.iter().find(|v| v["id"] == "demo_cli").unwrap();
+        assert_eq!(cli["status"], "error");
+        assert_eq!(cli["toolCount"], 0);
+        assert_eq!(cli["lastError"], "connection refused");
+
+        // Removing plugin prunes stale probe cache cleanly.
+        bridge.sync_with_ops(&[], |_, _, _, _| {}, |_| {});
+        bridge.sync_with_ops(&plugins, |_, _, _, _| {}, |_| {});
+        let after_reset = bridge.list_active_servers(&[]);
+        let api_reset = after_reset.iter().find(|v| v["id"] == "demo_api").unwrap();
+        assert_eq!(api_reset["status"], "configured");
+        assert_eq!(api_reset["toolCount"], 0);
     }
 }

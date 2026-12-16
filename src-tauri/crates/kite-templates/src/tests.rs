@@ -1204,11 +1204,36 @@ fn interactive_mod_manifests_parse_and_validate_strictly() {
         assert_eq!(parsed.data_sources, data_sources);
     }
 
-    for retired in ["bomb-sprint", "focus-hud", "review-radar", "workspace-vitals"] {
+    for retired in [
+        "bomb-sprint",
+        "focus-hud",
+        "review-radar",
+        "workspace-vitals",
+        "agent-trail",
+        "swarm-mini-tree",
+    ] {
         assert!(
             !mods_root.join(retired).exists(),
             "retired mod pack '{retired}' must not remain under template-packs/mods/"
         );
+    }
+
+    // Validate new consolidated and titlebar.pill native mini-mods.
+    for (id, expected_slot, expected_slice) in [
+        ("agent-radar", ModRegion::SidebarModDock, ModDataSliceKey::Agents),
+        ("mcp-hub", ModRegion::TitlebarPill, ModDataSliceKey::Mcp),
+        ("context-radar", ModRegion::TitlebarPill, ModDataSliceKey::Context),
+    ] {
+        let path = mods_root.join(id).join("mod.json");
+        let bytes = fs::read(&path)
+            .unwrap_or_else(|e| panic!("failed reading {}: {e}", path.display()));
+        let parsed = parse_and_validate_mod_manifest(&bytes)
+            .unwrap_or_else(|e| panic!("mod '{id}' failed strict validation: {e}"));
+        assert_eq!(parsed.id, id);
+        let slots = parsed.allowed_slots.as_deref().unwrap_or(&parsed.allowed_regions);
+        assert!(slots.contains(&expected_slot), "mod '{id}' missing expected slot {expected_slot:?}");
+        let slices = parsed.data_slices.as_deref().unwrap_or(&[]);
+        assert!(slices.contains(&expected_slice), "mod '{id}' missing expected slice {expected_slice:?}");
     }
 }
 
@@ -1817,19 +1842,39 @@ fn catalogs_provide_bundled_offline_fallback_and_store_surfaces_warnings_and_sid
     let offline_mods =
         fetch_mod_catalog_at(&mods_root, Some(BUNDLED_OFFLINE_MOD_SOURCE)).unwrap();
     assert!(offline_mods.offline_fallback);
-    assert_eq!(offline_mods.entries.len(), 15);
-    assert!(offline_mods.entries.iter().any(|e| e.id == "agent-pulse"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "agent-trail"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "approvals-triage"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "git-timeline"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "git-worktree-pulse"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "prompt-deck"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "swarm-mini-tree"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "quality-gate-pulse"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "context-cost-meter"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "local-ports-watcher"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "scripts-runner"));
-    assert!(offline_mods.entries.iter().any(|e| e.id == "session-radar"));
+    assert_eq!(offline_mods.entries.len(), 11);
+    for expected_id in [
+        "agent-radar",
+        "approvals-triage",
+        "context-radar",
+        "focus-timer",
+        "git-timeline",
+        "kite-verse",
+        "local-ports-watcher",
+        "mcp-hub",
+        "prompt-deck",
+        "scratchpad",
+        "scripts-runner",
+    ] {
+        assert!(
+            offline_mods.entries.iter().any(|e| e.id == expected_id),
+            "offline mod catalog missing '{expected_id}'"
+        );
+    }
+    for ghost_id in [
+        "agent-pulse",
+        "agent-trail",
+        "git-worktree-pulse",
+        "quality-gate-pulse",
+        "context-cost-meter",
+        "session-radar",
+        "swarm-mini-tree",
+    ] {
+        assert!(
+            !offline_mods.entries.iter().any(|e| e.id == ghost_id),
+            "ghost or retired mod '{ghost_id}' must not appear in offline mod catalog"
+        );
+    }
     for entry in &offline_mods.entries {
         let preview_url = entry
             .preview_image_url

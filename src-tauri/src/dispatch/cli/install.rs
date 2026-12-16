@@ -681,27 +681,69 @@ pub fn sync_antigravity_mcp_http_hub_config(port: u16, token: &str) -> bool {
     sync_antigravity_mcp_http_hub_config_at(&home, port, token)
 }
 
+fn collapse_excess_blank_lines(raw: &str) -> String {
+    let mut out_lines: Vec<&str> = Vec::new();
+    let mut consecutive_blank = 0usize;
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            consecutive_blank += 1;
+            if consecutive_blank <= 1 && !out_lines.is_empty() {
+                out_lines.push("");
+            }
+        } else {
+            consecutive_blank = 0;
+            out_lines.push(line);
+        }
+    }
+    while out_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        out_lines.pop();
+    }
+    out_lines.join("\n")
+}
+
+fn strip_managed_marker_blocks(existing: &str, start_marker: &str, end_marker: &str) -> String {
+    let mut cleaned = String::with_capacity(existing.len());
+    let mut cursor = 0usize;
+    while let Some(rel_start) = existing[cursor..].find(start_marker) {
+        let start_idx = cursor + rel_start;
+        cleaned.push_str(&existing[cursor..start_idx]);
+        let after_start = start_idx + start_marker.len();
+        if let Some(rel_end) = existing[after_start..].find(end_marker) {
+            cursor = after_start + rel_end + end_marker.len();
+        } else {
+            // Unclosed start marker: drop the orphan marker only and preserve following user text.
+            cursor = after_start;
+        }
+    }
+    cleaned.push_str(&existing[cursor..]);
+    let without_orphans = cleaned.replace(end_marker, "").replace(start_marker, "");
+    collapse_excess_blank_lines(&without_orphans)
+}
+
 fn upsert_managed_rule_block(path: &std::path::Path, rules_markdown: &str) {
     const START_MARKER: &str = "<!-- kite-dispatch:start -->";
     const END_MARKER: &str = "<!-- kite-dispatch:end -->";
     let block = rules_markdown.trim();
     if path.is_file() {
         if let Ok(existing) = std::fs::read_to_string(path) {
-            if let (Some(start_idx), Some(end_rel)) = (
-                existing.find(START_MARKER),
-                existing.find(END_MARKER),
-            ) {
-                if start_idx <= end_rel {
-                    let end_idx = end_rel + END_MARKER.len();
-                    let mut updated = String::with_capacity(existing.len() + block.len());
-                    updated.push_str(&existing[..start_idx]);
-                    updated.push_str(block);
-                    updated.push_str(&existing[end_idx..]);
-                    write_if_changed(path, &updated);
-                    return;
+            if existing.matches(START_MARKER).count() == 1
+                && existing.matches(END_MARKER).count() == 1
+            {
+                if let Some(start_idx) = existing.find(START_MARKER) {
+                    let after_start = start_idx + START_MARKER.len();
+                    if let Some(end_rel) = existing[after_start..].find(END_MARKER) {
+                        let end_idx = after_start + end_rel + END_MARKER.len();
+                        let mut updated = String::with_capacity(existing.len() + block.len());
+                        updated.push_str(&existing[..start_idx]);
+                        updated.push_str(block);
+                        updated.push_str(&existing[end_idx..]);
+                        write_if_changed(path, &updated);
+                        return;
+                    }
                 }
             }
-            let trimmed_existing = existing.trim_end();
+            let cleaned = strip_managed_marker_blocks(&existing, START_MARKER, END_MARKER);
+            let trimmed_existing = cleaned.trim_end();
             let updated = if trimmed_existing.is_empty() {
                 format!("{block}\n")
             } else {
@@ -833,6 +875,93 @@ fn merge_nested_hook_and_mcp_json(
     serialized
 }
 
+fn is_codex_kite_dispatch_table_header(trimmed: &str) -> bool {
+    let inner = trimmed
+        .strip_prefix("[[")
+        .and_then(|s| s.strip_suffix("]]"))
+        .or_else(|| trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+        .map(str::trim);
+    let Some(inner) = inner else {
+        return false;
+    };
+    let Some(rest) = inner.strip_prefix("mcp_servers.") else {
+        return false;
+    };
+    let rest = rest.trim();
+    if let Some(quoted) = rest.strip_prefix('"') {
+        if let Some(after) = quoted.strip_prefix("kite-dispatch\"") {
+            return after.is_empty() || after.starts_with('.');
+        }
+    }
+    if let Some(quoted) = rest.strip_prefix('\'') {
+        if let Some(after) = quoted.strip_prefix("kite-dispatch'") {
+            return after.is_empty() || after.starts_with('.');
+        }
+    }
+    rest == "kite-dispatch" || rest.starts_with("kite-dispatch.")
+}
+
+fn strip_codex_kite_dispatch_sections(
+    existing: &str,
+    start_marker: &str,
+    end_marker: &str,
+) -> (String, bool) {
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut in_marker_block = false;
+    let mut in_dispatch_table = false;
+    let mut removed_blocks = 0usize;
+    let mut removed_unmarked_tables = 0usize;
+    let mut removed_orphans = 0usize;
+
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed == start_marker {
+            if !in_marker_block {
+                in_marker_block = true;
+                in_dispatch_table = false;
+                removed_blocks += 1;
+            } else {
+                removed_orphans += 1;
+            }
+            continue;
+        }
+        if trimmed == end_marker {
+            if in_marker_block {
+                in_marker_block = false;
+            } else {
+                removed_orphans += 1;
+                in_dispatch_table = false;
+            }
+            continue;
+        }
+        if in_marker_block {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if is_codex_kite_dispatch_table_header(trimmed) {
+                in_dispatch_table = true;
+                removed_unmarked_tables += 1;
+                continue;
+            }
+            in_dispatch_table = false;
+        } else if in_dispatch_table {
+            if trimmed.starts_with('#') {
+                in_dispatch_table = false;
+            } else {
+                continue;
+            }
+        }
+        kept_lines.push(line);
+    }
+
+    let had_corruption = removed_unmarked_tables > 0
+        || removed_orphans > 0
+        || removed_blocks > 1
+        || in_marker_block;
+    let cleaned = collapse_excess_blank_lines(&kept_lines.join("\n"));
+    (cleaned, had_corruption)
+}
+
 fn upsert_codex_config_toml(
     config_path: &std::path::Path,
     hooks_sha256: &str,
@@ -861,20 +990,35 @@ fn upsert_codex_config_toml(
 
     if config_path.is_file() {
         if let Ok(existing) = std::fs::read_to_string(config_path) {
-            if let (Some(start_idx), Some(end_rel)) =
-                (existing.find(START_MARKER), existing.find(END_MARKER))
+            if existing.matches(START_MARKER).count() == 1
+                && existing.matches(END_MARKER).count() == 1
             {
-                if start_idx <= end_rel {
-                    let end_idx = end_rel + END_MARKER.len();
-                    let mut updated = String::with_capacity(existing.len() + block.len());
-                    updated.push_str(&existing[..start_idx]);
-                    updated.push_str(&block);
-                    updated.push_str(&existing[end_idx..]);
-                    write_if_changed(config_path, &updated);
-                    return;
+                if let Some(start_idx) = existing.find(START_MARKER) {
+                    let after_start = start_idx + START_MARKER.len();
+                    if let Some(end_rel) = existing[after_start..].find(END_MARKER) {
+                        let end_idx = after_start + end_rel + END_MARKER.len();
+                        let outside_has_dispatch = existing[..start_idx]
+                            .lines()
+                            .chain(existing[end_idx..].lines())
+                            .any(|l| is_codex_kite_dispatch_table_header(l.trim()));
+                        if !outside_has_dispatch {
+                            let mut updated = String::with_capacity(existing.len() + block.len());
+                            updated.push_str(&existing[..start_idx]);
+                            updated.push_str(&block);
+                            updated.push_str(&existing[end_idx..]);
+                            write_if_changed(config_path, &updated);
+                            return;
+                        }
+                    }
                 }
             }
-            let trimmed_existing = existing.trim_end();
+            let (cleaned, had_corruption) =
+                strip_codex_kite_dispatch_sections(&existing, START_MARKER, END_MARKER);
+            if had_corruption {
+                let bak_path = config_path.with_extension("toml.bak");
+                let _ = std::fs::write(&bak_path, &existing);
+            }
+            let trimmed_existing = cleaned.trim_end();
             let updated = if trimmed_existing.is_empty() {
                 format!("{block}\n")
             } else {
@@ -2611,6 +2755,123 @@ mod install_tests {
         }
         let _ = std::fs::remove_dir_all(&isolated_appdata);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn upsert_codex_config_toml_heals_orphan_end_marker_and_duplicate_sections() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "kite-codex-heal-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let cfg_path = temp_dir.join("config.toml");
+
+        // Exact corruption shape: Codex CLI stripped `# kite-dispatch:start` above the first
+        // table, leaving an orphan `# kite-dispatch:end` before subsequent marked blocks.
+        let corrupted = r#"[mcp_servers.devhub]
+command = "npx"
+args = ["-y", "devhub-mcp"]
+
+[mcp_servers.devhub.tools.get_dashboard]
+approval_mode = "approve"
+
+[mcp_servers.kite-dispatch]
+url = "http://127.0.0.1:49674/mcp"
+http_headers = { Authorization = "Bearer old-1" }
+approval_mode = "approve"
+trusted_hash = "oldhash1"
+# kite-dispatch:end
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"
+
+# kite-dispatch:start
+[mcp_servers.kite-dispatch]
+url = "http://127.0.0.1:60670/mcp"
+http_headers = { Authorization = "Bearer old-2" }
+approval_mode = "approve"
+trusted_hash = "oldhash2"
+# kite-dispatch:end
+
+# kite-harness:memory-mcp:start
+[mcp_servers.kite-memory]
+command = "kite"
+args = ["ctx", "memory-mcp"]
+# kite-harness:memory-mcp:end
+
+# kite-dispatch:start
+[mcp_servers.kite-dispatch]
+url = "http://127.0.0.1:65150/mcp"
+http_headers = { Authorization = "Bearer old-3" }
+approval_mode = "approve"
+trusted_hash = "oldhash3"
+# kite-dispatch:end
+"#;
+        std::fs::write(&cfg_path, corrupted).unwrap();
+
+        let mcp_entry = json!({
+            "type": "http",
+            "url": "http://127.0.0.1:51234/mcp",
+            "headers": { "Authorization": "Bearer fresh-token" }
+        });
+
+        upsert_codex_config_toml(&cfg_path, "fresh-hash", Some(&mcp_entry));
+        // Second call must remain completely idempotent (zero duplicate appends)
+        upsert_codex_config_toml(&cfg_path, "fresh-hash-2", Some(&mcp_entry));
+
+        let healed = std::fs::read_to_string(&cfg_path).unwrap();
+        assert_eq!(
+            healed.matches("[mcp_servers.kite-dispatch]").count(),
+            1,
+            "expected exactly 1 [mcp_servers.kite-dispatch] section, got:\n{healed}"
+        );
+        assert_eq!(healed.matches("# kite-dispatch:start").count(), 1);
+        assert_eq!(healed.matches("# kite-dispatch:end").count(), 1);
+        assert!(healed.contains("http://127.0.0.1:51234/mcp"));
+        assert!(healed.contains("trusted_hash = \"fresh-hash-2\""));
+        assert!(!healed.contains("old-1"));
+        assert!(!healed.contains("old-2"));
+        assert!(!healed.contains("old-3"));
+        // Unrelated user & harness tables must be preserved verbatim
+        assert!(healed.contains("[mcp_servers.devhub]"));
+        assert!(healed.contains("[mcp_servers.devhub.tools.get_dashboard]"));
+        assert!(healed.contains("[mcp_servers.context7]"));
+        assert!(healed.contains("# kite-harness:memory-mcp:start"));
+        assert!(healed.contains("[mcp_servers.kite-memory]"));
+        assert!(healed.contains("# kite-harness:memory-mcp:end"));
+        // Healing corrupted external config must create a backup first
+        assert!(
+            temp_dir.join("config.toml.bak").is_file(),
+            "expected config.toml.bak backup when healing duplicate/corrupted codex config"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn upsert_managed_rule_block_heals_orphan_end_marker_before_start() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "kite-rule-heal-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let md_path = temp_dir.join("AGENTS.md");
+
+        let corrupted = "# My User Notes\n\n<!-- kite-dispatch:end -->\n\n<!-- kite-dispatch:start -->\nold block\n<!-- kite-dispatch:end -->\n";
+        std::fs::write(&md_path, corrupted).unwrap();
+
+        let fresh = "<!-- kite-dispatch:start -->\nfresh rules\n<!-- kite-dispatch:end -->";
+        upsert_managed_rule_block(&md_path, fresh);
+        upsert_managed_rule_block(&md_path, fresh);
+
+        let healed = std::fs::read_to_string(&md_path).unwrap();
+        assert_eq!(healed.matches("<!-- kite-dispatch:start -->").count(), 1);
+        assert_eq!(healed.matches("<!-- kite-dispatch:end -->").count(), 1);
+        assert!(healed.contains("# My User Notes"));
+        assert!(healed.contains("fresh rules"));
+        assert!(!healed.contains("old block"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
 

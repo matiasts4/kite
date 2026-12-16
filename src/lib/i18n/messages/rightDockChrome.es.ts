@@ -163,9 +163,9 @@ export const rightDockChromeEs: { readonly [K in keyof typeof rightDockChromeEn]
       'Abrir o minimizar el asistente flotante de voz y operaciones',
     paletteToggleVoiceLabel: 'Alternar dictado por voz',
     paletteToggleVoiceSubtitle: 'Iniciar o detener la grabación de voz a texto',
-    paletteOpenMarketplaceLabel: 'Abrir Galería de Layouts y Mods',
+    paletteOpenMarketplaceLabel: 'Abrir Marketplace de Kite',
     paletteOpenMarketplaceSubtitle:
-      'Explorar e instalar layouts y mods interactivos para tu espacio',
+      'Explorar e instalar plugins, servidores MCP, mods, layouts, personajes y fondos',
     paletteOpenSettingsLabel: 'Abrir configuración',
     paletteOpenSettingsSubtitle: 'Abrir el panel global de configuración',
     paletteOpenShortcutsLabel: 'Abrir atajos de teclado',

@@ -1,0 +1,33 @@
+{
+  "name": "sqlite",
+  "displayName": "SQLite",
+  "version": "1.0.0",
+  "category": "developer",
+  "description": "Explore tables, inspect indexes, and query local SQLite database files via stdio MCP.",
+  "author": "MCP Reference",
+  "homepage": "https://modelcontextprotocol.io",
+  "repository": "https://github.com/modelcontextprotocol/servers",
+  "license": "MIT",
+  "logo": "assets/logo.svg",
+  "keywords": [
+    "sqlite",
+    "sql",
+    "database",
+    "local",
+    "stdio",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "List all tables and row counts in the configured SQLite database."
+  ],
+  "configSchema": [
+    {
+      "key": "DB_PATH",
+      "label": "SQLite Database Path",
+      "description": "Absolute path to the local .db / .sqlite file to inspect.",
+      "placeholder": "C:\\path\\to\\database.db",
+      "secret": false,
+      "required": true
+    }
+  ]
+}

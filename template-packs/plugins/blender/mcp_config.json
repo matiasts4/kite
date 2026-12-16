@@ -1,7 +1,10 @@
 {
   "mcpServers": {
     "blender": {
-      "url": "http://127.0.0.1:${PLUGIN_CONFIG.LOCAL_PORT}/mcp"
+      "command": "uvx",
+      "args": [
+        "blender-mcp"
+      ]
     }
   }
 }

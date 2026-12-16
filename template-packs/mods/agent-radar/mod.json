@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 2,
+  "id": "agent-radar",
+  "name": "Agent Radar",
+  "version": "1.0.0",
+  "description": "Unified hierarchy tree and live activity trail for active agents, subagents, touched files, and thread focus.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": ["agents", "subagents", "swarm", "trail", "telemetry"],
+  "iconName": "radar",
+  "allowedRegions": ["sidebar.mod-dock", "right-dock", "bottom-drawer", "status-bar", "agent-row.badge"],
+  "defaultRegion": "sidebar.mod-dock",
+  "allowedSlots": ["sidebar.mod-dock", "right-dock", "bottom-drawer", "status-bar", "agent-row.badge"],
+  "defaultSlots": ["sidebar.mod-dock", "right-dock"],
+  "dataSources": ["agents", "subagents", "threads", "diffs"],
+  "dataSlices": ["agents", "threads", "git"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "defaultView",
+      "label": "Default view",
+      "description": "Choose whether Agent Radar opens on the swarm hierarchy tree or the activity trail.",
+      "kind": "enum",
+      "defaultValue": "tree",
+      "options": [
+        { "value": "tree", "label": "Swarm tree" },
+        { "value": "trail", "label": "Activity trail" }
+      ],
+      "scope": "global"
+    },
+    {
+      "key": "hideCompleted",
+      "label": "Hide completed agents",
+      "description": "Keep only running, waiting, or failed agents visible.",
+      "kind": "boolean",
+      "defaultValue": false,
+      "scope": "global"
+    },
+    {
+      "key": "showModelBadge",
+      "label": "Show model badge",
+      "description": "Display the assigned model next to each agent node.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    },
+    {
+      "key": "maxEntries",
+      "label": "Max visible entries",
+      "description": "Maximum nodes rendered in the Agent Radar list.",
+      "kind": "number",
+      "defaultValue": 10,
+      "min": 4,
+      "max": 20,
+      "step": 2,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "agent-radar-status",
+      "kind": "status-pill",
+      "label": "Active agents",
+      "dataKey": "agents.runningCount",
+      "secondaryDataKey": "agents.totalCount",
+      "tone": "accent",
+      "toneRules": [
+        { "when": { "key": "agents.needsYouCount", "op": "gt", "value": 0 }, "tone": "warn" },
+        { "when": { "key": "agents.runningCount", "op": "gt", "value": 0 }, "tone": "ok" }
+      ],
+      "action": "panel.open:agents",
+      "actionLabel": "Agents",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "agent-radar-list",
+      "kind": "item-list",
+      "label": "Live activity",
+      "itemsSource": "agents",
+      "maxItems": 6,
+      "tone": "accent",
+      "action": "panel.open:agents",
+      "actionLabel": "Open agents",
+      "compactInStatusBar": false,
+      "slots": ["sidebar.mod-dock", "right-dock", "bottom-drawer"]
+    }
+  ]
+}

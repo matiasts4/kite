@@ -324,6 +324,17 @@ function compareCatalogEntries({
       }
     }
   }
+
+  const distById = new Map((distEntries ?? []).map((entry) => [entry.id, entry]));
+  for (const rustEntry of rustEntries ?? []) {
+    if (!distById.has(rustEntry.id)) {
+      findings.push({
+        scope: 'offline-sync',
+        path: `${kindLabel}:${rustEntry.id}`,
+        reason: `Ghost entry '${rustEntry.id}' exists in Rust offline fallback catalog but is missing from dist`,
+      });
+    }
+  }
 }
 
 /**

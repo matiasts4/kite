@@ -10,7 +10,8 @@ import {
 import { InstalledPluginCard } from './plugins/InstalledPluginCard';
 import { InstalledPluginDrawer } from './plugins/InstalledPluginDrawer';
 import { InstallPluginModal } from './plugins/InstallPluginModal';
-import { PluginCatalogTab } from './plugins/PluginCatalogTab';
+import { AddCustomMcpModal } from './plugins/AddCustomMcpModal';
+import { openMarketplace } from '../../lib/marketplaceNav';
 import {
   PuzzleIcon,
   SearchIcon,
@@ -74,11 +75,11 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
   const { t } = useMessages(routinesPluginsNotificationsMessages);
   const settingsNav = useSettingsNavigation();
   const useInlineNav = embedded && settingsNav.isInSettings;
-  const [activeMode, setActiveMode] = useState<'installed' | 'catalog'>('installed');
 
   const [extensionSearchQuery, setExtensionSearchQuery] = useState('');
   const [localInstalledDirId, setLocalInstalledDirId] = useState<string | null>(null);
   const [localInstallModalOpen, setLocalInstallModalOpen] = useState(false);
+  const [customMcpModalOpen, setCustomMcpModalOpen] = useState(false);
   const [savingRoots, setSavingRoots] = useState(false);
   const [legacyActionError, setLegacyActionError] = useState<string | null>(null);
   const [coreModules, setCoreModules] = useState<KiteCoreModuleDto[]>(() => [
@@ -208,71 +209,60 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
   };
 
   const handleInstallFolder = async (path: string) => {
-    const installed = await installedRuntime.installFolder(path);
-    setActiveMode('installed');
-    return installed;
+    return installedRuntime.installFolder(path);
   };
 
   const handleInstallGit = async (
     repoUrl: string,
     opts?: { gitRef?: string; subdir?: string }
   ) => {
-    const installed = await installedRuntime.installGit(repoUrl, opts);
-    setActiveMode('installed');
-    return installed;
+    return installedRuntime.installGit(repoUrl, opts);
   };
 
   const handleInstallArchive = async (path: string) => {
-    const installed = await installedRuntime.installArchive(path);
-    setActiveMode('installed');
-    return installed;
+    return installedRuntime.installArchive(path);
   };
+
+  const openPluginsMarketplace = useCallback(() => {
+    openMarketplace({ pillar: 'plugins', subTab: 'gallery' });
+  }, []);
 
   const catalogueContent = (
     <div className="plugin-catalogue">
-      {/* Top 2-Tab Mode Switcher + Install CTA */}
+      {/* Streamlined Management Header: Explore Marketplace + Add Custom MCP + Install Local */}
       <div className="plugin-mode-bar">
-        <div
-          role="tablist"
-          aria-label={t('pluginsSectionsAria')}
-          className="plugin-mode-switcher"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeMode === 'installed'}
-            className={`plugin-mode-switcher__tab${
-              activeMode === 'installed' ? ' plugin-mode-switcher__tab--active' : ''
-            }`}
-            onClick={() => setActiveMode('installed')}
-          >
-            {t('pluginsTabInstalled', { count: installedRuntime.plugins.length })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeMode === 'catalog'}
-            className={`plugin-mode-switcher__tab${
-              activeMode === 'catalog' ? ' plugin-mode-switcher__tab--active' : ''
-            }`}
-            onClick={() => setActiveMode('catalog')}
-          >
-            {t('pluginsTabCatalog')}
-          </button>
-        </div>
-
         <button
           type="button"
           className="primary-button plugin-install-btn"
-          onClick={openInstallFlow}
+          data-testid="plugins-explore-marketplace-btn"
+          onClick={openPluginsMarketplace}
         >
-          <PlusIcon />
-          <span>{t('pluginsInstallExtensionBtn')}</span>
+          <span>{t('pluginsExploreMarketplaceBtn')}</span>
         </button>
+
+        <div className="plugin-catalog__toolbar-actions">
+          <button
+            type="button"
+            className="secondary-button plugin-refresh-btn"
+            data-testid="plugins-add-custom-mcp-btn"
+            onClick={() => setCustomMcpModalOpen(true)}
+          >
+            <PlusIcon />
+            <span>{t('pluginsAddCustomMcpBtn')}</span>
+          </button>
+
+          <button
+            type="button"
+            className="secondary-button plugin-refresh-btn"
+            onClick={openInstallFlow}
+          >
+            <PlusIcon />
+            <span>{t('pluginsInstallExtensionBtn')}</span>
+          </button>
+        </div>
       </div>
 
-      {activeMode === 'installed' ? (
-        <div className="plugin-installed-stack">
+      <div className="plugin-installed-stack">
           {/* 1. Kite Core (Built-in) */}
           <section
             className="plugin-section"
@@ -375,17 +365,17 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
                     <button
                       type="button"
                       className="primary-button plugin-install-btn"
-                      onClick={() => setActiveMode('catalog')}
+                      onClick={openPluginsMarketplace}
                     >
-                      <span>{t('pluginsBrowseCatalogBtn')}</span>
+                      <span>{t('pluginsExploreMarketplaceBtn')}</span>
                     </button>
                     <button
                       type="button"
                       className="secondary-button plugin-refresh-btn"
-                      onClick={openInstallFlow}
+                      onClick={() => setCustomMcpModalOpen(true)}
                     >
                       <PlusIcon />
-                      <span>{t('pluginsInstallExtensionBtn')}</span>
+                      <span>{t('pluginsAddCustomMcpBtn')}</span>
                     </button>
                   </div>
                 ) : null}
@@ -475,10 +465,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
               </div>
             </section>
           ) : null}
-        </div>
-      ) : (
-        <PluginCatalogTab onInstalled={() => void installedRuntime.refresh(true)} />
-      )}
+      </div>
 
       <InstalledPluginDrawer
         plugin={activeInstalledPlugin}
@@ -502,6 +489,12 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
         onInstallFolder={handleInstallFolder}
         onInstallGit={handleInstallGit}
         onInstallArchive={handleInstallArchive}
+      />
+
+      <AddCustomMcpModal
+        open={customMcpModalOpen}
+        onClose={() => setCustomMcpModalOpen(false)}
+        onInstalled={() => void installedRuntime.refresh(true)}
       />
     </div>
   );

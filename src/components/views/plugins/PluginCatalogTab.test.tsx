@@ -15,6 +15,11 @@ vi.mock('../../../lib/ipc/pluginRuntime', () => ({
   pluginCatalogFetch: vi.fn(),
   pluginCatalogSaveSources: vi.fn(),
   pluginCatalogInstall: vi.fn(),
+  listInstalledPlugins: vi.fn().mockResolvedValue([]),
+  getPluginConfig: vi.fn().mockResolvedValue([]),
+  savePluginConfig: vi.fn(),
+  testPluginMcpServer: vi.fn(),
+  installCustomMcpServer: vi.fn(),
 }));
 
 function makeSource(overrides: Partial<PluginCatalogSource> = {}): PluginCatalogSource {
@@ -462,5 +467,64 @@ describe('PluginCatalogTab', () => {
     await user.click(screen.getByRole('button', { name: 'All' }));
     expect(screen.getByText('Dev Kit')).toBeInTheDocument();
     expect(screen.getByText('Art Studio')).toBeInTheDocument();
+  });
+
+  it('renders offline snapshot banner, transport/capability pills, brand logo, and opens guided setup when installed plugin needs config', async () => {
+    const user = userEvent.setup();
+    vi.mocked(pluginRuntime.pluginCatalogFetch)
+      .mockResolvedValueOnce({
+        sources: [makeSource()],
+        entries: [
+          makeEntry({
+            id: 'github',
+            displayName: 'GitHub',
+            transport: 'http',
+            capabilities: ['mcp'],
+            requiresConfig: true,
+            logoDataUri: 'data:image/svg+xml;base64,PHN2Zy8+',
+            configSchema: [
+              { key: 'GITHUB_TOKEN', label: 'GitHub Token', secret: true, required: true },
+            ],
+          }),
+        ],
+        errors: [],
+        offlineFallback: true,
+      })
+      .mockResolvedValueOnce({
+        sources: [makeSource()],
+        entries: [
+          makeEntry({
+            id: 'github',
+            displayName: 'GitHub',
+            installed: true,
+            installedVersion: '1.0.0',
+          }),
+        ],
+        errors: [],
+      });
+
+    vi.mocked(pluginRuntime.pluginCatalogInstall).mockResolvedValueOnce(
+      makePluginRecord({
+        dirId: 'github',
+        name: 'github',
+        displayName: 'GitHub',
+        configSchema: [
+          { key: 'GITHUB_TOKEN', label: 'GitHub Token', secret: true, required: true },
+        ],
+        missingRequiredConfig: ['GITHUB_TOKEN'],
+      }),
+    );
+
+    render(<PluginCatalogTab />);
+    expect(await screen.findByText('GitHub')).toBeInTheDocument();
+    expect(screen.getByTestId('plugin-catalog-offline-notice')).toBeInTheDocument();
+
+    const ghCard = screen.getByRole('article', { name: 'GitHub catalog entry' });
+    expect(within(ghCard).getByText('HTTP')).toBeInTheDocument();
+    expect(within(ghCard).getByText('MCP')).toBeInTheDocument();
+    expect(ghCard.querySelector('img.plugin-catalog__logo')).not.toBeNull();
+
+    await user.click(within(ghCard).getByRole('button', { name: 'Install' }));
+    expect(await screen.findByTestId('plugin-setup-modal')).toBeInTheDocument();
   });
 });

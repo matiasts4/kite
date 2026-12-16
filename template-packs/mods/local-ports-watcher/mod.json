@@ -12,7 +12,7 @@
   "iconName": "git-diff",
   "allowedRegions": ["sidebar.mod-dock", "sidebar.footer-slot", "right-dock"],
   "defaultRegion": "sidebar.mod-dock",
-  "allowedSlots": ["sidebar.mod-dock", "sidebar.footer-slot", "right-dock"],
+  "allowedSlots": ["sidebar.mod-dock", "sidebar.footer-slot", "right-dock", "titlebar.pill"],
   "defaultSlots": ["sidebar.mod-dock"],
   "dataSources": ["workspace"],
   "dataSlices": ["ports"],

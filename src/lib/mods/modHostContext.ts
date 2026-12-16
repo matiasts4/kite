@@ -19,12 +19,15 @@ import {
 export type {
   ModAgentItem,
   ModAskItem,
+  ModContextSlice,
   ModDataSliceKey,
   ModGitModifiedFile,
   ModGitSlice,
   ModGitWorktreeItem,
   ModHostSliceMap,
   ModHostSnapshot,
+  ModMcpServerItem,
+  ModMcpSlice,
   ModOddSpecItem,
   ModPortItem,
   ModQuotasProviderItem,
@@ -85,6 +88,23 @@ function createDefaultModHostState(): ModHostSliceMap {
       elapsedLabel: '0m',
       startedAtMs: 0,
     },
+    mcp: {
+      servers: [],
+      totalCount: 0,
+      readyCount: 0,
+      needsConfigCount: 0,
+      errorCount: 0,
+      updatedAtMs: 0,
+    },
+    context: {
+      usedTokens: 0,
+      maxTokens: 0,
+      occupancyPct: 0,
+      savedTokens: 0,
+      savedPct: 0,
+      activeThreadId: null,
+      updatedAtMs: 0,
+    },
   };
 }
 
@@ -101,6 +121,8 @@ const sliceListeners: Record<ModDataSliceKey, Set<() => void>> = {
   threads: new Set(),
   ports: new Set(),
   session: new Set(),
+  mcp: new Set(),
+  context: new Set(),
 };
 
 const snapshotListeners = new Set<() => void>();
@@ -327,6 +349,10 @@ export function deriveLegacyModRuntimeData(
     sessionElapsedLabel:
       snapshot.session.elapsedLabel || formatMinutesLabel(snapshot.session.elapsedMinutes),
     skillsTotalCount: snapshot.skills.length,
+    mcpReadyCount: snapshot.mcp.readyCount,
+    mcpTotalCount: snapshot.mcp.totalCount,
+    contextOccupancyPct: snapshot.context.occupancyPct,
+    contextSavedPct: snapshot.context.savedPct,
   };
 }
 

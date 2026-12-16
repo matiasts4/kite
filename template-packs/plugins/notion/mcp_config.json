@@ -1,9 +1,13 @@
 {
   "mcpServers": {
     "notion": {
-      "url": "${PLUGIN_CONFIG.NOTION_ENDPOINT}",
-      "headers": {
-        "Authorization": "Bearer ${PLUGIN_CONFIG.NOTION_API_KEY}"
+      "command": "npx",
+      "args": [
+        "-y",
+        "@notionhq/notion-mcp-server"
+      ],
+      "env": {
+        "NOTION_TOKEN": "${PLUGIN_CONFIG.NOTION_TOKEN}"
       }
     }
   }

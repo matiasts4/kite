@@ -201,7 +201,7 @@ import {
   getKeyboardNextIndex,
   usePointerDrag,
 } from './dock/dockTabPhysics';
-import { DockNewTabMenu } from './dock/DockNewTabMenu';
+import { DockNewTabMenu, filterPanelMcpAppEntrypoints } from './dock/DockNewTabMenu';
 
 export type { RightDockTabKind, DockTabItem };
 export type RightDockTab = RightDockTabKind;
@@ -494,12 +494,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const menuDockMods = useMemo(
     () =>
       enabledDockMods.filter(
-        (entry) =>
-          entry.manifest.id !== 'quotas' &&
-          entry.manifest.id !== 'skills' &&
-          entry.manifest.id !== 'odd-tracker' &&
-          entry.manifest.id !== 'project-roadmap' &&
-          entry.manifest.id !== 'show'
+        (entry) => !entry.manifest.hasBuiltInPanel && !entry.entry.builtInPanelId
       ),
     [enabledDockMods]
   );
@@ -803,6 +798,11 @@ const RightDockInner: React.FC<RightDockProps> = ({
     };
   }, [visible, isNewTabMenuOpen, refreshMcpAppEntrypoints]);
 
+  const panelMcpAppEntrypoints = useMemo(
+    () => filterPanelMcpAppEntrypoints(mcpAppEntrypoints),
+    [mcpAppEntrypoints]
+  );
+
   const allMenuItems = useMemo(
     () => [
       ...builtInPanelRegistry.getStandardMenuPanels().map((def) => ({
@@ -815,7 +815,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
         sidecar: s,
         type: 'sidecar' as const,
       })),
-      ...mcpAppEntrypoints.map((entry) => ({
+      ...panelMcpAppEntrypoints.map((entry) => ({
         id: `mcp-app-${entry.id}`,
         entry,
         type: 'mcp-app' as const,
@@ -830,7 +830,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
         type: 'explore-mods' as const,
       },
     ],
-    [uiSidecars, mcpAppEntrypoints, menuDockMods]
+    [uiSidecars, panelMcpAppEntrypoints, menuDockMods]
   );
 
   // Set inert on background siblings while maximized/fullscreen
@@ -2945,7 +2945,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
                   onOpenStandardTab={handleOpenStandardTab}
                   sidecars={uiSidecars}
                   onOpenSidecarTab={handleOpenSidecarTab}
-                  mcpAppEntrypoints={mcpAppEntrypoints}
+                  mcpAppEntrypoints={panelMcpAppEntrypoints}
                   onOpenMcpAppTab={handleOpenMcpAppTab}
                   regionMods={menuDockMods}
                   onOpenModTab={handleOpenModTab}

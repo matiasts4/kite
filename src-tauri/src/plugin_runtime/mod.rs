@@ -25,9 +25,10 @@ use crate::plugin_runtime::proxy::{
     global_sidecar_proxy_pool, ProxyEndpoint, SidecarProxyPool, UpstreamPortLookup,
 };
 use crate::plugin_runtime::registry::{
-    discover_plugins, install_from_archive, install_from_folder, install_from_git,
-    load_plugin_config_values, load_runtime_settings, save_plugin_config_values,
-    save_runtime_settings, set_plugin_enabled, uninstall_plugin,
+    discover_plugins, install_custom_mcp, install_from_archive, install_from_folder,
+    install_from_git, load_plugin_config_values, load_runtime_settings,
+    save_plugin_config_values, save_runtime_settings, set_plugin_enabled, uninstall_plugin,
+    CustomMcpInstallSpec,
 };
 use crate::plugin_runtime::sidecar::{global_sidecar_supervisor, SidecarSupervisor};
 use crate::plugin_runtime::types::{
@@ -356,6 +357,16 @@ pub fn install_archive_and_sync(
     workspace_dir: Option<&Path>,
 ) -> Result<PluginRecordDto, String> {
     let installed = install_from_archive(archive_path)?;
+    let plugins = sync_runtime_with_workspace(workspace_dir);
+    let record = find_plugin_for_dir(&plugins, &installed.dir_id).unwrap_or(&installed);
+    Ok(to_record_dto(record))
+}
+
+pub fn install_custom_mcp_and_sync(
+    spec: &CustomMcpInstallSpec,
+    workspace_dir: Option<&Path>,
+) -> Result<PluginRecordDto, String> {
+    let installed = install_custom_mcp(spec)?;
     let plugins = sync_runtime_with_workspace(workspace_dir);
     let record = find_plugin_for_dir(&plugins, &installed.dir_id).unwrap_or(&installed);
     Ok(to_record_dto(record))
@@ -748,6 +759,13 @@ pub async fn test_plugin_mcp_server(
                         .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(str::to_string))
                         .collect();
                     let tool_count = tool_names.len();
+                    crate::plugin_runtime::mcp_bridge::record_plugin_mcp_probe_result(
+                        &srv.id,
+                        true,
+                        tool_names.clone(),
+                        None,
+                        latency_ms,
+                    );
                     Ok(PluginMcpTestResultDto {
                         server_id: srv.id,
                         server_name: srv.server_name,
@@ -759,26 +777,46 @@ pub async fn test_plugin_mcp_server(
                         message: format!("Connected ({tool_count} tool(s) discovered)."),
                     })
                 }
-                Ok(Err(err)) => Ok(PluginMcpTestResultDto {
-                    server_id: srv.id,
-                    server_name: srv.server_name,
-                    transport: transport_label,
-                    ok: false,
-                    tool_count: 0,
-                    tool_names: Vec::new(),
-                    latency_ms,
-                    message: sanitize_secret_values(&err, &secret_refs),
-                }),
-                Err(_) => Ok(PluginMcpTestResultDto {
-                    server_id: srv.id,
-                    server_name: srv.server_name,
-                    transport: transport_label,
-                    ok: false,
-                    tool_count: 0,
-                    tool_names: Vec::new(),
-                    latency_ms,
-                    message: "Connection probe timed out after 10s.".to_string(),
-                }),
+                Ok(Err(err)) => {
+                    let safe_err = sanitize_secret_values(&err, &secret_refs);
+                    crate::plugin_runtime::mcp_bridge::record_plugin_mcp_probe_result(
+                        &srv.id,
+                        false,
+                        Vec::new(),
+                        Some(safe_err.clone()),
+                        latency_ms,
+                    );
+                    Ok(PluginMcpTestResultDto {
+                        server_id: srv.id,
+                        server_name: srv.server_name,
+                        transport: transport_label,
+                        ok: false,
+                        tool_count: 0,
+                        tool_names: Vec::new(),
+                        latency_ms,
+                        message: safe_err,
+                    })
+                }
+                Err(_) => {
+                    let msg = "Connection probe timed out after 10s.".to_string();
+                    crate::plugin_runtime::mcp_bridge::record_plugin_mcp_probe_result(
+                        &srv.id,
+                        false,
+                        Vec::new(),
+                        Some(msg.clone()),
+                        latency_ms,
+                    );
+                    Ok(PluginMcpTestResultDto {
+                        server_id: srv.id,
+                        server_name: srv.server_name,
+                        transport: transport_label,
+                        ok: false,
+                        tool_count: 0,
+                        tool_names: Vec::new(),
+                        latency_ms,
+                        message: msg,
+                    })
+                }
             }
         }
         PluginMcpTransport::Stdio { command, args, env } => {
@@ -843,6 +881,13 @@ pub async fn test_plugin_mcp_server(
                         })
                         .unwrap_or_default();
                     let tool_count = tool_names.len();
+                    crate::plugin_runtime::mcp_bridge::record_plugin_mcp_probe_result(
+                        &srv.id,
+                        true,
+                        tool_names.clone(),
+                        None,
+                        latency_ms,
+                    );
                     Ok(PluginMcpTestResultDto {
                         server_id: srv.id,
                         server_name: srv.server_name,
@@ -854,36 +899,66 @@ pub async fn test_plugin_mcp_server(
                         message: format!("Connected ({tool_count} tool(s) discovered)."),
                     })
                 }
-                Ok(Ok(None)) => Ok(PluginMcpTestResultDto {
-                    server_id: srv.id,
-                    server_name: srv.server_name,
-                    transport: transport_label,
-                    ok: false,
-                    tool_count: 0,
-                    tool_names: Vec::new(),
-                    latency_ms,
-                    message: "Empty response from stdio MCP server.".to_string(),
-                }),
-                Ok(Err(err)) => Ok(PluginMcpTestResultDto {
-                    server_id: srv.id,
-                    server_name: srv.server_name,
-                    transport: transport_label,
-                    ok: false,
-                    tool_count: 0,
-                    tool_names: Vec::new(),
-                    latency_ms,
-                    message: sanitize_secret_values(&err, &secret_refs),
-                }),
-                Err(_) => Ok(PluginMcpTestResultDto {
-                    server_id: srv.id,
-                    server_name: srv.server_name,
-                    transport: transport_label,
-                    ok: false,
-                    tool_count: 0,
-                    tool_names: Vec::new(),
-                    latency_ms,
-                    message: "Connection probe timed out after 10s.".to_string(),
-                }),
+                Ok(Ok(None)) => {
+                    let msg = "Empty response from stdio MCP server.".to_string();
+                    crate::plugin_runtime::mcp_bridge::record_plugin_mcp_probe_result(
+                        &srv.id,
+                        false,
+                        Vec::new(),
+                        Some(msg.clone()),
+                        latency_ms,
+                    );
+                    Ok(PluginMcpTestResultDto {
+                        server_id: srv.id,
+                        server_name: srv.server_name,
+                        transport: transport_label,
+                        ok: false,
+                        tool_count: 0,
+                        tool_names: Vec::new(),
+                        latency_ms,
+                        message: msg,
+                    })
+                }
+                Ok(Err(err)) => {
+                    let safe_err = sanitize_secret_values(&err, &secret_refs);
+                    crate::plugin_runtime::mcp_bridge::record_plugin_mcp_probe_result(
+                        &srv.id,
+                        false,
+                        Vec::new(),
+                        Some(safe_err.clone()),
+                        latency_ms,
+                    );
+                    Ok(PluginMcpTestResultDto {
+                        server_id: srv.id,
+                        server_name: srv.server_name,
+                        transport: transport_label,
+                        ok: false,
+                        tool_count: 0,
+                        tool_names: Vec::new(),
+                        latency_ms,
+                        message: safe_err,
+                    })
+                }
+                Err(_) => {
+                    let msg = "Connection probe timed out after 10s.".to_string();
+                    crate::plugin_runtime::mcp_bridge::record_plugin_mcp_probe_result(
+                        &srv.id,
+                        false,
+                        Vec::new(),
+                        Some(msg.clone()),
+                        latency_ms,
+                    );
+                    Ok(PluginMcpTestResultDto {
+                        server_id: srv.id,
+                        server_name: srv.server_name,
+                        transport: transport_label,
+                        ok: false,
+                        tool_count: 0,
+                        tool_names: Vec::new(),
+                        latency_ms,
+                        message: msg,
+                    })
+                }
             }
         }
     }

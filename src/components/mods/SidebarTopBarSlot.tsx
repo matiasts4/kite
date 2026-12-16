@@ -46,6 +46,10 @@ function readKeyVal(key: ModDataKey | undefined, legacy: ModRuntimeDataContext):
     'tasks.completedCount': String(legacy.tasksCompletedCount),
     'session.elapsedLabel': legacy.sessionElapsedLabel,
     'skills.totalCount': String(legacy.skillsTotalCount),
+    'mcp.readyCount': String(legacy.mcpReadyCount ?? 0),
+    'mcp.totalCount': String(legacy.mcpTotalCount ?? 0),
+    'context.occupancyPct': `${Math.round(legacy.contextOccupancyPct ?? 0)}%`,
+    'context.savedPct': `${Math.round(legacy.contextSavedPct ?? 0)}%`,
   };
   return map[key];
 }
@@ -64,6 +68,8 @@ function readSliceVal(slice: ModDataSliceKey | undefined, snapshot: ModHostSnaps
     case 'quotas':
       return snapshot.quotas.lowestRemainingPct === null ? '' : `${Math.round(snapshot.quotas.lowestRemainingPct)}%`;
     case 'session': return snapshot.session.elapsedLabel;
+    case 'mcp': return `${snapshot.mcp.readyCount}/${snapshot.mcp.totalCount}`;
+    case 'context': return `${Math.round(snapshot.context.occupancyPct)}%`;
   }
 }
 

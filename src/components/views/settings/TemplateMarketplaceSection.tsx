@@ -129,6 +129,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
 
   const [pillar, setPillar] = useState<GalleryPillar>('layouts');
   const [subTabByPillar, setSubTabByPillar] = useState<Record<GalleryPillar, GallerySubTab>>({
+    plugins: 'installed',
     layouts: 'installed',
     mods: 'installed',
     characters: 'installed',
@@ -611,7 +612,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
       setModCatalog((prev) =>
         prev ? { ...prev, entries: patchCatalogInstallState(prev.entries, dto.id, true, dto.version) } : prev
       );
-      if (enableAfter) enableRegionMod(dto.id, manifest.defaultRegion);
+      if (enableAfter) enableRegionMod(dto.id);
     } catch (err) {
       console.warn(`[TemplateMarketplaceSection] Failed installing mod '${entry.id}':`, err);
       setActionError(

@@ -1,0 +1,26 @@
+{
+  "name": "playwright",
+  "displayName": "Playwright",
+  "version": "1.0.0",
+  "category": "developer",
+  "description": "Automate browsers, run accessibility-tree assertions, and verify end-to-end web flows via Microsoft Playwright MCP.",
+  "author": "Microsoft",
+  "homepage": "https://playwright.dev",
+  "repository": "https://github.com/microsoft/playwright-mcp",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.svg",
+  "keywords": [
+    "playwright",
+    "browser",
+    "e2e",
+    "testing",
+    "automation",
+    "stdio",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Open localhost:5173 in Playwright and verify the signup form validation flow.",
+    "Capture console errors and failed network requests on the checkout page."
+  ],
+  "configSchema": []
+}

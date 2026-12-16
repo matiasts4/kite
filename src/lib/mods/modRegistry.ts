@@ -35,6 +35,7 @@ const OFFICIAL_QUOTAS_MOD: KiteModManifest = {
   defaultRegion: 'right-dock',
   allowedSlots: ['right-dock', 'sidebar.mod-dock'],
   defaultSlots: ['right-dock'],
+  hasBuiltInPanel: true,
   dataSources: ['quotas'],
   dataSlices: ['quotas'],
   widgets: [
@@ -94,6 +95,7 @@ const OFFICIAL_SKILLS_MOD: KiteModManifest = {
   defaultRegion: 'right-dock',
   allowedSlots: ['right-dock', 'sidebar.mod-dock', 'composer.toolbar'],
   defaultSlots: ['right-dock'],
+  hasBuiltInPanel: true,
   dataSources: ['skills', 'workspace'],
   dataSlices: ['skills'],
   configSchema: [
@@ -174,6 +176,7 @@ export const OFFICIAL_ODD_TRACKER_MOD: KiteModManifest = {
   defaultRegion: 'right-dock',
   allowedSlots: ['right-dock', 'bottom-drawer', 'sidebar.mod-dock', 'status-bar'],
   defaultSlots: ['right-dock'],
+  hasBuiltInPanel: true,
   dataSources: ['tasks', 'workspace'],
   dataSlices: ['oddSpecs', 'tasks'],
   configSchema: [
@@ -232,6 +235,7 @@ export const OFFICIAL_PROJECT_ROADMAP_MOD: KiteModManifest = {
   defaultRegion: 'right-dock',
   allowedSlots: ['right-dock', 'bottom-drawer', 'sidebar.mod-dock', 'status-bar'],
   defaultSlots: ['right-dock'],
+  hasBuiltInPanel: true,
   dataSources: ['tasks', 'workspace'],
   dataSlices: ['oddSpecs', 'tasks'],
   widgets: [
@@ -281,6 +285,7 @@ export const OFFICIAL_SHOW_MOD: KiteModManifest = {
   defaultRegion: 'right-dock',
   allowedSlots: ['right-dock', 'bottom-drawer', 'sidebar.mod-dock', 'status-bar'],
   defaultSlots: ['right-dock'],
+  hasBuiltInPanel: true,
   dataSources: ['threads', 'workspace'],
   dataSlices: ['asks', 'threads'],
   widgets: [

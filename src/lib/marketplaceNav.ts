@@ -7,7 +7,7 @@
 export const OPEN_MARKETPLACE_EVENT = 'kite:open-marketplace';
 export const CLOSE_MARKETPLACE_EVENT = 'kite:close-marketplace';
 
-export type MarketplacePillar = 'layouts' | 'mods' | 'characters' | 'wallpapers';
+export type MarketplacePillar = 'plugins' | 'mods' | 'layouts' | 'characters' | 'wallpapers';
 export type MarketplaceSubTab = 'gallery' | 'installed';
 
 export interface OpenMarketplaceDetail {

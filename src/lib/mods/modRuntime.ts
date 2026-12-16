@@ -32,8 +32,11 @@ export const REGION_MODS_CHANGED_EVENT = 'kite:region-mods-changed';
 export const RETIRED_MOD_MIGRATIONS: Readonly<Record<string, string>> = {
   'bomb-sprint': 'focus-timer',
   'focus-hud': 'quotas',
-  'review-radar': 'git-worktree-pulse',
-  'workspace-vitals': 'git-worktree-pulse',
+  'review-radar': 'git-timeline',
+  'workspace-vitals': 'git-timeline',
+  'git-worktree-pulse': 'git-timeline',
+  'agent-trail': 'agent-radar',
+  'swarm-mini-tree': 'agent-radar',
 };
 
 export interface RegionModsChangedEventDetail {
@@ -153,7 +156,10 @@ function normalizeStateWithMeta(raw: unknown): { state: RegionModsState; migrate
       ...(workspaceConfig ? { workspaceConfig } : {}),
     };
 
-    if (Object.prototype.hasOwnProperty.call(RETIRED_MOD_MIGRATIONS, id)) {
+    if (
+      Object.prototype.hasOwnProperty.call(RETIRED_MOD_MIGRATIONS, id) &&
+      !getRegisteredModById(id)
+    ) {
       migrated = true;
       if (normalizedPref.enabled) {
         pendingRetired.push({ successorId: RETIRED_MOD_MIGRATIONS[id], pref: normalizedPref });

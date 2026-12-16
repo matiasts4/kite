@@ -109,21 +109,31 @@ export const AgentMcpSection: React.FC<AgentMcpSectionProps> = ({
 
   useEffect(() => {
     let mounted = true;
-    invokeCommand<{ allServers?: McpServerItem[]; servers?: McpServerItem[] }>('list_provider_mcp_servers', {})
-      .then((res) => {
-        if (!mounted || !res) return;
-        const list = Array.isArray(res.allServers)
-          ? res.allServers
-          : Array.isArray(res.servers)
-            ? res.servers
-            : [];
-        setAllMcpServers(list);
-      })
-      .catch((err) => {
-        console.warn('[AgentMcpSection] Failed to list provider MCP servers:', err);
-      });
+    const loadServers = () => {
+      invokeCommand<{ allServers?: McpServerItem[]; servers?: McpServerItem[] }>('list_provider_mcp_servers', {})
+        .then((res) => {
+          if (!mounted || !res) return;
+          const list = Array.isArray(res.allServers)
+            ? res.allServers
+            : Array.isArray(res.servers)
+              ? res.servers
+              : [];
+          setAllMcpServers(list);
+        })
+        .catch((err) => {
+          console.warn('[AgentMcpSection] Failed to list provider MCP servers:', err);
+        });
+    };
+    loadServers();
+    const onPluginsUpdated = () => loadServers();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('kite:plugins-updated', onPluginsUpdated);
+    }
     return () => {
       mounted = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('kite:plugins-updated', onPluginsUpdated);
+      }
     };
   }, []);
 

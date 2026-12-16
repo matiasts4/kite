@@ -59,6 +59,9 @@ function resolveLegacyValue(key: ModDataKey | undefined, d: ModRuntimeDataContex
     'quotas.activeLabel': d.quotasActiveLabel, 'tasks.pendingCount': String(d.tasksPendingCount),
     'tasks.inProgressCount': String(d.tasksInProgressCount), 'tasks.completedCount': String(d.tasksCompletedCount),
     'session.elapsedLabel': d.sessionElapsedLabel, 'skills.totalCount': String(d.skillsTotalCount),
+    'mcp.readyCount': String(d.mcpReadyCount ?? 0), 'mcp.totalCount': String(d.mcpTotalCount ?? 0),
+    'context.occupancyPct': `${Math.round(d.contextOccupancyPct ?? 0)}%`,
+    'context.savedPct': `${Math.round(d.contextSavedPct ?? 0)}%`,
   };
   return map[key] ?? '';
 }

@@ -2,13 +2,20 @@
   "name": "google-stitch",
   "displayName": "Google Stitch",
   "version": "1.0.0",
-  "category": "creative",
+  "category": "design",
   "description": "Generate UI screens and design variants via Google Stitch MCP, sync workspace DESIGN.md tokens, and render sandboxed live previews in RightDock Show.",
   "author": "Kite Code",
   "homepage": "https://stitch.withgoogle.com",
   "license": "Apache-2.0",
   "logo": "assets/stitch-logo.svg",
-  "keywords": ["stitch", "google", "ui", "design", "prototype", "mcp"],
+  "keywords": [
+    "stitch",
+    "google",
+    "ui",
+    "design",
+    "prototype",
+    "mcp"
+  ],
   "suggestedPrompts": [
     "Sync this workspace's design tokens into .stitch/DESIGN.md and generate 3 dashboard variants in Google Stitch.",
     "Design a clean settings & billing view in Google Stitch matching our DESIGN.md and preview all variants in Show.",

@@ -1383,6 +1383,568 @@ pub fn install_from_archive(archive_path: &Path) -> Result<DiscoveredPlugin, Str
     install_from_archive_at(&roaming_app_dir(), archive_path)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomMcpInstallSpec {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub raw_json: Option<String>,
+}
+
+fn is_sensitive_config_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    [
+        "TOKEN",
+        "SECRET",
+        "KEY",
+        "PASSWORD",
+        "PASSWD",
+        "AUTH",
+        "BEARER",
+        "COOKIE",
+        "CREDENTIAL",
+        "DSN",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+}
+
+fn sanitize_config_key_token(prefix: &str, raw: &str) -> String {
+    let mut token = String::new();
+    let mut prev_underscore = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            token.push(ch.to_ascii_uppercase());
+            prev_underscore = false;
+        } else if !prev_underscore && !token.is_empty() {
+            token.push('_');
+            prev_underscore = true;
+        }
+    }
+    while token.ends_with('_') {
+        token.pop();
+    }
+    if token.is_empty() {
+        token.push_str("VALUE");
+    }
+    if prefix.is_empty() {
+        token
+    } else {
+        format!("{prefix}_{token}")
+    }
+}
+
+fn validate_custom_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Remote MCP server URL is required.".to_string());
+    }
+    if trimmed.contains(['\0', '\r', '\n']) || trimmed.chars().any(char::is_whitespace) {
+        return Err("Remote MCP server URL contains invalid whitespace or control characters.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("Remote MCP server URL must start with http:// or https://.".to_string());
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    if host.is_empty() || host.starts_with(':') {
+        return Err("Remote MCP server URL must include a valid host.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_custom_stdio_command(command: &str, args: &[String]) -> Result<(String, Vec<String>), String> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("Stdio MCP command is required (for example: npx, uvx, node, python).".to_string());
+    }
+    if trimmed.contains(['\0', '\r', '\n']) {
+        return Err("Stdio MCP command contains invalid control characters.".to_string());
+    }
+    let mut clean_args = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg.contains(['\0', '\r', '\n']) {
+            return Err("Stdio MCP argument contains invalid control characters.".to_string());
+        }
+        clean_args.push(arg.clone());
+    }
+    if crate::plugin_runtime::mcp_bridge::is_self_referential_command(trimmed, &clean_args) {
+        return Err(
+            "Refusing self-referential Kite MCP proxy command inside a custom MCP server."
+                .to_string(),
+        );
+    }
+    Ok((trimmed.to_string(), clean_args))
+}
+
+fn parse_scalar_string_map(
+    map_val: Option<&Value>,
+    field_label: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let Some(val) = map_val else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(obj) = val.as_object() else {
+        return Err(format!("Expected JSON object for '{field_label}'."));
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        let key = k.trim();
+        if key.is_empty() || key.contains(['\0', '\r', '\n', '=']) {
+            return Err(format!("Invalid key '{k}' in '{field_label}'."));
+        }
+        let str_val = match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => {
+                return Err(format!(
+                    "Unsupported non-scalar value for '{key}' in '{field_label}'."
+                ))
+            }
+        };
+        if str_val.contains(['\0', '\r', '\n']) {
+            return Err(format!("Invalid control characters in '{field_label}.{key}'."));
+        }
+        out.insert(key.to_string(), str_val);
+    }
+    Ok(out)
+}
+
+fn validate_key_value_map(
+    map: &BTreeMap<String, String>,
+    field_label: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (k, v) in map {
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if key.contains(['\0', '\r', '\n', '=']) {
+            return Err(format!("Invalid key '{k}' in '{field_label}'."));
+        }
+        if v.contains(['\0', '\r', '\n']) {
+            return Err(format!("Invalid control characters in '{field_label}.{key}'."));
+        }
+        out.insert(key.to_string(), v.clone());
+    }
+    Ok(out)
+}
+
+enum ParsedCustomServerEntry {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+    },
+    Http {
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
+}
+
+fn parse_single_custom_server_object(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<ParsedCustomServerEntry, String> {
+    let url = obj
+        .get("url")
+        .or_else(|| obj.get("serverUrl"))
+        .or_else(|| obj.get("server_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(raw_url) = url {
+        let validated_url = validate_custom_http_url(raw_url)?;
+        let headers = parse_scalar_string_map(obj.get("headers"), "headers")?;
+        return Ok(ParsedCustomServerEntry::Http {
+            url: validated_url,
+            headers,
+        });
+    }
+
+    if let Some(raw_cmd) = obj
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let args = obj
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let (validated_cmd, validated_args) = validate_custom_stdio_command(raw_cmd, &args)?;
+        let env = parse_scalar_string_map(obj.get("env"), "env")?;
+        return Ok(ParsedCustomServerEntry::Stdio {
+            command: validated_cmd,
+            args: validated_args,
+            env,
+        });
+    }
+
+    Err("Each MCP server entry must specify either a 'command' (stdio) or a 'url' (HTTP).".to_string())
+}
+
+fn build_custom_mcp_entries(
+    spec: &CustomMcpInstallSpec,
+) -> Result<(String, Vec<(String, ParsedCustomServerEntry)>), String> {
+    if let Some(raw_json) = spec
+        .raw_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let val = parse_jsonc_value(raw_json)
+            .map_err(|err| format!("Invalid MCP JSON snippet: {err}"))?;
+        let obj = val
+            .as_object()
+            .ok_or_else(|| "MCP JSON snippet must be a JSON object.".to_string())?;
+
+        // Case 1: { "mcpServers": { "server": { ... } } }
+        let servers_map = obj
+            .get("mcpServers")
+            .or_else(|| obj.get("mcp_servers"))
+            .and_then(Value::as_object);
+
+        if let Some(map) = servers_map {
+            if map.is_empty() {
+                return Err("The 'mcpServers' object does not contain any servers.".to_string());
+            }
+            let mut entries = Vec::with_capacity(map.len());
+            for (srv_name, srv_val) in map {
+                let key = sanitize_plugin_dir_id(srv_name);
+                if !is_safe_single_segment(&key) {
+                    return Err(format!("Invalid MCP server key: '{srv_name}'"));
+                }
+                let srv_obj = srv_val.as_object().ok_or_else(|| {
+                    format!("Server entry '{srv_name}' must be a JSON object.")
+                })?;
+                entries.push((key, parse_single_custom_server_object(srv_obj)?));
+            }
+            let fallback_id = entries[0].0.clone();
+            let dir_id = spec
+                .name
+                .as_deref()
+                .map(sanitize_plugin_dir_id)
+                .filter(|s| is_safe_single_segment(s))
+                .unwrap_or(fallback_id);
+            return Ok((dir_id, entries));
+        }
+
+        // Case 2: Direct single server object { "command": ... } or { "url": ... }
+        if obj.contains_key("command")
+            || obj.contains_key("url")
+            || obj.contains_key("serverUrl")
+            || obj.contains_key("server_url")
+        {
+            let dir_id = spec
+                .name
+                .as_deref()
+                .map(sanitize_plugin_dir_id)
+                .filter(|s| is_safe_single_segment(s))
+                .ok_or_else(|| "Provide a valid server name for this MCP snippet.".to_string())?;
+            let parsed = parse_single_custom_server_object(obj)?;
+            return Ok((dir_id.clone(), vec![(dir_id, parsed)]));
+        }
+
+        // Case 3: Bare map { "my-server": { "command": ... } }
+        let mut entries = Vec::new();
+        for (srv_name, srv_val) in obj {
+            let Some(srv_obj) = srv_val.as_object() else {
+                continue;
+            };
+            let key = sanitize_plugin_dir_id(srv_name);
+            if !is_safe_single_segment(&key) {
+                return Err(format!("Invalid MCP server key: '{srv_name}'"));
+            }
+            entries.push((key, parse_single_custom_server_object(srv_obj)?));
+        }
+        if entries.is_empty() {
+            return Err(
+                "Could not find any MCP server definitions. Paste a { \"mcpServers\": { ... } } object."
+                    .to_string(),
+            );
+        }
+        let fallback_id = entries[0].0.clone();
+        let dir_id = spec
+            .name
+            .as_deref()
+            .map(sanitize_plugin_dir_id)
+            .filter(|s| is_safe_single_segment(s))
+            .unwrap_or(fallback_id);
+        return Ok((dir_id, entries));
+    }
+
+    let dir_id = spec
+        .name
+        .as_deref()
+        .map(sanitize_plugin_dir_id)
+        .filter(|s| is_safe_single_segment(s))
+        .ok_or_else(|| "A valid MCP server name is required (letters, numbers, hyphens).".to_string())?;
+
+    let explicit_transport = spec
+        .transport
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let is_http = explicit_transport == "http"
+        || (explicit_transport.is_empty()
+            && spec.url.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()));
+
+    if is_http {
+        let raw_url = spec.url.as_deref().unwrap_or_default();
+        let validated_url = validate_custom_http_url(raw_url)?;
+        let headers = validate_key_value_map(&spec.headers, "headers")?;
+        return Ok((
+            dir_id.clone(),
+            vec![(
+                dir_id,
+                ParsedCustomServerEntry::Http {
+                    url: validated_url,
+                    headers,
+                },
+            )],
+        ));
+    }
+
+    let raw_cmd = spec.command.as_deref().unwrap_or_default();
+    let (validated_cmd, validated_args) = validate_custom_stdio_command(raw_cmd, &spec.args)?;
+    let env = validate_key_value_map(&spec.env, "env")?;
+    Ok((
+        dir_id.clone(),
+        vec![(
+            dir_id,
+            ParsedCustomServerEntry::Stdio {
+                command: validated_cmd,
+                args: validated_args,
+                env,
+            },
+        )],
+    ))
+}
+
+/// Materializes a validated custom MCP server (`stdio`, `http`, or pasted `mcpServers` JSON)
+/// as a native Kite plugin bundle under `<app_dir>/plugins/<dir_id>`, storing secret env/headers
+/// in `plugin_data/<dir_id>/.config.json` referenced via `${PLUGIN_CONFIG.*}`.
+pub fn install_custom_mcp_at(
+    app_dir: &Path,
+    spec: &CustomMcpInstallSpec,
+) -> Result<DiscoveredPlugin, String> {
+    let (dir_id, server_entries) = build_custom_mcp_entries(spec)?;
+
+    let mut mcp_servers_json = serde_json::Map::new();
+    let mut config_schema_json = Vec::new();
+    let mut stored_config_values = BTreeMap::new();
+    let mut seen_cfg_keys = HashSet::new();
+    let mut has_stdio = false;
+    let mut has_http = false;
+    let multi_server = server_entries.len() > 1;
+
+    for (srv_key, entry) in &server_entries {
+        let key_prefix = if multi_server {
+            sanitize_config_key_token("", srv_key)
+        } else {
+            String::new()
+        };
+        match entry {
+            ParsedCustomServerEntry::Stdio { command, args, env } => {
+                has_stdio = true;
+                let mut env_json = serde_json::Map::new();
+                for (env_k, env_v) in env {
+                    let trimmed_v = env_v.trim();
+                    if !trimmed_v.is_empty() && !trimmed_v.contains("${PLUGIN_CONFIG.") {
+                        let cfg_key = sanitize_config_key_token(&key_prefix, env_k);
+                        if seen_cfg_keys.insert(cfg_key.clone()) {
+                            config_schema_json.push(serde_json::json!({
+                                "key": cfg_key,
+                                "label": env_k,
+                                "description": format!("Environment variable '{env_k}' passed to {srv_key}."),
+                                "secret": is_sensitive_config_key(env_k),
+                                "required": true
+                            }));
+                        }
+                        stored_config_values.insert(cfg_key.clone(), env_v.clone());
+                        env_json.insert(
+                            env_k.clone(),
+                            Value::String(format!("${{PLUGIN_CONFIG.{cfg_key}}}")),
+                        );
+                    } else {
+                        env_json.insert(env_k.clone(), Value::String(env_v.clone()));
+                    }
+                }
+                let mut srv_obj = serde_json::Map::new();
+                srv_obj.insert("command".to_string(), Value::String(command.clone()));
+                srv_obj.insert(
+                    "args".to_string(),
+                    Value::Array(args.iter().cloned().map(Value::String).collect()),
+                );
+                if !env_json.is_empty() {
+                    srv_obj.insert("env".to_string(), Value::Object(env_json));
+                }
+                mcp_servers_json.insert(srv_key.clone(), Value::Object(srv_obj));
+            }
+            ParsedCustomServerEntry::Http { url, headers } => {
+                has_http = true;
+                let mut headers_json = serde_json::Map::new();
+                for (hdr_k, hdr_v) in headers {
+                    let trimmed_v = hdr_v.trim();
+                    if !trimmed_v.is_empty() && !trimmed_v.contains("${PLUGIN_CONFIG.") {
+                        let hdr_prefix = if key_prefix.is_empty() {
+                            "HEADER".to_string()
+                        } else {
+                            format!("{key_prefix}_HEADER")
+                        };
+                        let cfg_key = sanitize_config_key_token(&hdr_prefix, hdr_k);
+                        if seen_cfg_keys.insert(cfg_key.clone()) {
+                            config_schema_json.push(serde_json::json!({
+                                "key": cfg_key,
+                                "label": format!("Header: {hdr_k}"),
+                                "description": format!("HTTP header '{hdr_k}' sent to {srv_key}."),
+                                "secret": is_sensitive_config_key(hdr_k) || hdr_k.eq_ignore_ascii_case("authorization"),
+                                "required": true
+                            }));
+                        }
+                        stored_config_values.insert(cfg_key.clone(), hdr_v.clone());
+                        headers_json.insert(
+                            hdr_k.clone(),
+                            Value::String(format!("${{PLUGIN_CONFIG.{cfg_key}}}")),
+                        );
+                    } else {
+                        headers_json.insert(hdr_k.clone(), Value::String(hdr_v.clone()));
+                    }
+                }
+                let mut srv_obj = serde_json::Map::new();
+                srv_obj.insert("url".to_string(), Value::String(url.clone()));
+                if !headers_json.is_empty() {
+                    srv_obj.insert("headers".to_string(), Value::Object(headers_json));
+                }
+                mcp_servers_json.insert(srv_key.clone(), Value::Object(srv_obj));
+            }
+        }
+    }
+
+    let transport_tag = match (has_http, has_stdio) {
+        (true, true) => "mixed",
+        (true, false) => "http",
+        _ => "stdio",
+    };
+
+    let display_name = spec
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            dir_id
+                .split(['-', '_'])
+                .filter(|seg| !seg.is_empty())
+                .map(|seg| {
+                    let mut chars = seg.chars();
+                    match chars.next() {
+                        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+
+    let description = spec
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                "Custom {} MCP server ({} endpoint{}).",
+                transport_tag.to_uppercase(),
+                server_entries.len(),
+                if server_entries.len() == 1 { "" } else { "s" }
+            )
+        });
+
+    let temp_bundle = TempDirGuard::create("custom-mcp")?;
+    let manifest_json = serde_json::json!({
+        "name": dir_id,
+        "displayName": display_name,
+        "description": description,
+        "version": "1.0.0",
+        "category": "custom",
+        "author": "Custom MCP",
+        "keywords": ["custom", "mcp", transport_tag],
+        "configSchema": config_schema_json,
+    });
+    fs::write(
+        temp_bundle.path.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest_json)
+            .map_err(|err| format!("Failed serializing custom MCP manifest: {err}"))?,
+    )
+    .map_err(|err| format!("Failed writing custom MCP plugin.json: {err}"))?;
+
+    let mcp_json = serde_json::json!({
+        "mcpServers": Value::Object(mcp_servers_json)
+    });
+    fs::write(
+        temp_bundle.path.join("mcp_config.json"),
+        serde_json::to_string_pretty(&mcp_json)
+            .map_err(|err| format!("Failed serializing custom MCP config: {err}"))?,
+    )
+    .map_err(|err| format!("Failed writing custom MCP mcp_config.json: {err}"))?;
+
+    let data_root = plugin_data_root_at(app_dir);
+    if !stored_config_values.is_empty() {
+        save_plugin_config_values(&data_root.join(&dir_id), &stored_config_values, &[])?;
+    }
+
+    let staged = stage_plugin_folder_at(app_dir, &temp_bundle.path, Some(&dir_id))?;
+    let stored_cfg = load_plugin_config_values(&data_root.join(&staged.dir_id));
+    let state = load_runtime_state_at(app_dir);
+    let mut refreshed = parse_plugin_bundle_with_dir_id_and_config(
+        &staged.root_path,
+        &staged.dir_id,
+        &data_root,
+        PluginSourceKind::GlobalKite,
+        &stored_cfg,
+    )?;
+    apply_state_override(&mut refreshed, &state);
+    Ok(refreshed)
+}
+
+pub fn install_custom_mcp(spec: &CustomMcpInstallSpec) -> Result<DiscoveredPlugin, String> {
+    install_custom_mcp_at(&roaming_app_dir(), spec)
+}
+
 pub fn uninstall_plugin_at(
     app_dir: &Path,
     home_dir: Option<&Path>,
@@ -2047,6 +2609,104 @@ mod tests {
             }
             _ => panic!("expected http transport"),
         }
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn installs_custom_mcp_via_stdio_http_and_raw_json_with_secret_isolation() {
+        let temp = make_temp_dir("custom-mcp");
+        let app_dir = temp.join("roaming");
+
+        // 1) HTTP custom MCP isolates Authorization header into plugin_data/.config.json.
+        let http_installed = install_custom_mcp_at(
+            &app_dir,
+            &CustomMcpInstallSpec {
+                name: Some("Acme API".to_string()),
+                display_name: Some("Acme API".to_string()),
+                description: Some("Internal Acme MCP".to_string()),
+                transport: Some("http".to_string()),
+                url: Some("https://mcp.acme.example/v1".to_string()),
+                headers: BTreeMap::from([(
+                    "Authorization".to_string(),
+                    "Bearer acme_secret_token".to_string(),
+                )]),
+                ..Default::default()
+            },
+        )
+        .expect("http custom mcp should install");
+        assert_eq!(http_installed.dir_id, "acme-api");
+        assert!(http_installed.missing_required_config.is_empty());
+        assert_eq!(http_installed.mcp_servers.len(), 1);
+        assert!(!http_installed.mcp_servers[0].needs_config);
+        let raw_mcp_cfg =
+            fs::read_to_string(http_installed.root_path.join("mcp_config.json")).unwrap();
+        assert!(
+            !raw_mcp_cfg.contains("acme_secret_token"),
+            "secret header must NOT be stored plaintext inside mcp_config.json"
+        );
+        assert!(raw_mcp_cfg.contains("${PLUGIN_CONFIG.HEADER_AUTHORIZATION}"));
+
+        // 2) Stdio custom MCP works cleanly.
+        let stdio_installed = install_custom_mcp_at(
+            &app_dir,
+            &CustomMcpInstallSpec {
+                name: Some("local-sqlite".to_string()),
+                transport: Some("stdio".to_string()),
+                command: Some("npx".to_string()),
+                args: vec!["-y".to_string(), "@modelcontextprotocol/server-memory".to_string()],
+                env: BTreeMap::from([("API_KEY".to_string(), "sk_test_12345".to_string())]),
+                ..Default::default()
+            },
+        )
+        .expect("stdio custom mcp should install");
+        assert_eq!(stdio_installed.dir_id, "local-sqlite");
+        assert!(stdio_installed.missing_required_config.is_empty());
+
+        // 3) Raw JSON `mcpServers` paste installs cleanly.
+        let json_installed = install_custom_mcp_at(
+            &app_dir,
+            &CustomMcpInstallSpec {
+                raw_json: Some(
+                    r#"{
+                        "mcpServers": {
+                            "my-docs": {
+                                "url": "https://docs.example.com/mcp"
+                            }
+                        }
+                    }"#
+                    .to_string(),
+                ),
+                ..Default::default()
+            },
+        )
+        .expect("raw json custom mcp should install");
+        assert_eq!(json_installed.dir_id, "my-docs");
+        assert_eq!(json_installed.mcp_servers.len(), 1);
+
+        // 4) Security rejections: non-http URL and self-referential kite mcp-proxy.
+        let bad_url = install_custom_mcp_at(
+            &app_dir,
+            &CustomMcpInstallSpec {
+                name: Some("bad-url".to_string()),
+                transport: Some("http".to_string()),
+                url: Some("file:///etc/passwd".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(bad_url.is_err());
+
+        let self_ref = install_custom_mcp_at(
+            &app_dir,
+            &CustomMcpInstallSpec {
+                name: Some("loop-kite".to_string()),
+                transport: Some("stdio".to_string()),
+                command: Some("kite".to_string()),
+                args: vec!["mcp-proxy".to_string(), "--name".to_string(), "loop".to_string()],
+                ..Default::default()
+            },
+        );
+        assert!(self_ref.is_err());
 
         let _ = fs::remove_dir_all(&temp);
     }

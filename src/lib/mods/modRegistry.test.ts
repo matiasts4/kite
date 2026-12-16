@@ -434,11 +434,14 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(RETIRED_MOD_MIGRATIONS).toEqual({
       'bomb-sprint': 'focus-timer',
       'focus-hud': 'quotas',
-      'review-radar': 'git-worktree-pulse',
-      'workspace-vitals': 'git-worktree-pulse',
+      'review-radar': 'git-timeline',
+      'workspace-vitals': 'git-timeline',
+      'git-worktree-pulse': 'git-timeline',
+      'agent-trail': 'agent-radar',
+      'swarm-mini-tree': 'agent-radar',
     });
 
-    // Legacy localStorage with enabled retired mods (including 2 mapping to same successor) + disabled retired mod
+    // Legacy localStorage with enabled retired mods (including pairs mapping to same successor) + disabled retired mod
     localStorage.setItem(
       REGION_MODS_STORAGE_KEY,
       JSON.stringify({
@@ -447,6 +450,8 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
           'focus-hud': { enabled: false, region: 'status-bar', order: 1 },
           'review-radar': { enabled: true, region: 'sidebar', regions: ['sidebar'], order: 2 },
           'workspace-vitals': { enabled: true, region: 'status-bar', regions: ['status-bar'], order: 3 },
+          'agent-trail': { enabled: true, region: 'right-dock', regions: ['right-dock'], order: 4 },
+          'swarm-mini-tree': { enabled: true, region: 'sidebar', regions: ['sidebar.mod-dock'], order: 5 },
         },
       })
     );
@@ -456,6 +461,8 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(migrated.enabledById['focus-hud']).toBeUndefined();
     expect(migrated.enabledById['review-radar']).toBeUndefined();
     expect(migrated.enabledById['workspace-vitals']).toBeUndefined();
+    expect(migrated.enabledById['agent-trail']).toBeUndefined();
+    expect(migrated.enabledById['swarm-mini-tree']).toBeUndefined();
 
     // Enabled bomb-sprint migrated cleanly to focus-timer
     expect(migrated.enabledById['focus-timer']).toMatchObject({
@@ -464,10 +471,15 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     });
     // Disabled focus-hud dropped cleanly instead of enabling quotas
     expect(migrated.enabledById.quotas).toBeUndefined();
-    // Both review-radar and workspace-vitals merged cleanly into git-worktree-pulse without duplicating
-    expect(migrated.enabledById['git-worktree-pulse']).toMatchObject({
+    // Both review-radar and workspace-vitals merged cleanly into git-timeline without duplicating
+    expect(migrated.enabledById['git-timeline']).toMatchObject({
       enabled: true,
       regions: ['sidebar', 'status-bar'],
+    });
+    // Both agent-trail and swarm-mini-tree merged cleanly into agent-radar without duplicating
+    expect(migrated.enabledById['agent-radar']).toMatchObject({
+      enabled: true,
+      regions: ['right-dock', 'sidebar.mod-dock'],
     });
 
     // Persisted storage should also be cleaned up without throwing
@@ -476,6 +488,8 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(persistedRaw).not.toContain('focus-hud');
     expect(persistedRaw).not.toContain('review-radar');
     expect(persistedRaw).not.toContain('workspace-vitals');
+    expect(persistedRaw).not.toContain('agent-trail');
+    expect(persistedRaw).not.toContain('swarm-mini-tree');
   });
 
   it('does not overwrite existing successor preferences when migrating a retired mod ID', () => {
@@ -531,6 +545,8 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'agent-pulse',
       'git-worktree-pulse',
       'quality-gate-pulse',
+      'agent-trail',
+      'swarm-mini-tree',
     ]) {
       expect(
         fs.existsSync(path.resolve('template-packs', 'mods', retiredId, 'mod.json')),
@@ -538,7 +554,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       ).toBe(false);
     }
 
-    for (const retainedId of ['focus-timer', 'scratchpad', 'kite-verse', 'git-timeline', 'scripts-runner']) {
+    for (const retainedId of ['focus-timer', 'scratchpad', 'kite-verse', 'git-timeline', 'scripts-runner', 'agent-radar', 'mcp-hub', 'context-radar']) {
       const rawText = fs.readFileSync(
         path.resolve('template-packs', 'mods', retainedId, 'mod.json'),
         'utf8'

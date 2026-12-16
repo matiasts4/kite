@@ -61,6 +61,7 @@ const TOP_LEVEL_KEYS = new Set([
   'category', 'runtimeKind', 'tags', 'iconName', 'allowedRegions', 'defaultRegion',
   'allowedSlots', 'defaultSlots', 'dataSources', 'dataSlices', 'widgets', 'sandboxRef',
   'configSchema', 'defaultScope', 'previewImageUrl', 'previewImages', 'previewImageSha256',
+  'hasBuiltInPanel',
 ]);
 const PREVIEW_VARIANT_KEY_SET = new Set<string>(GALLERY_PREVIEW_VARIANTS);
 const TRUSTED_PREVIEW_HOST_SET = new Set<string>(TRUSTED_GALLERY_PREVIEW_HOSTS);
@@ -886,6 +887,7 @@ export function validateModManifest(input: unknown, rawByteLength?: number): Mod
       ...(previewImageUrl ? { previewImageUrl } : {}),
       ...(previewImages !== undefined ? { previewImages } : {}),
       ...(previewImageSha256 ? { previewImageSha256 } : {}),
+      ...(typeof input.hasBuiltInPanel === 'boolean' ? { hasBuiltInPanel: input.hasBuiltInPanel } : {}),
     },
   };
 }

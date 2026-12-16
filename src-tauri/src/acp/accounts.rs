@@ -475,30 +475,86 @@ fn list_provider_mcp_servers_with_home_and_plugins(
     let codex_path = home.join(".codex").join("config.toml");
     if codex_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&codex_path) {
+            let mut codex_order: Vec<String> = Vec::new();
+            let mut codex_map: HashMap<String, (String, String, bool)> = HashMap::new();
+            let mut active_codex_canon: Option<String> = None;
+
             for line in raw.lines() {
                 let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("[mcp_servers.") {
-                    if let Some(name) = rest.strip_suffix(']') {
-                        let clean = name.trim_matches('"').trim_matches('\'');
-                        if !clean.is_empty() && !clean.contains('.') {
-                            let srv = json!({
-                                "id": format!("mcp:codex:{}", clean),
-                                "name": clean,
-                                "provider": "codex",
-                                "providerLabel": "Codex",
-                                "transport": "toml",
-                                "status": "configured",
-                                "builtin": false,
-                                "description": "Configured in ~/.codex/config.toml",
-                                "toolCount": 0,
-                                "tools": [],
-                                "sourcePath": codex_path.to_string_lossy().to_string()
-                            });
-                            codex_servers.push(srv.clone());
-                            all_servers.push(srv);
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    active_codex_canon = None;
+                    if let Some(rest) = trimmed.strip_prefix("[mcp_servers.") {
+                        if let Some(name) = rest.strip_suffix(']') {
+                            let clean = name.trim().trim_matches('"').trim_matches('\'');
+                            if !clean.is_empty() && !clean.contains('.') {
+                                let canon = crate::plugins::canonical_mcp_server_key(clean);
+                                if canon == "kite-dispatch" || canon.is_empty() {
+                                    continue;
+                                }
+                                if !codex_map.contains_key(&canon) {
+                                    codex_order.push(canon.clone());
+                                }
+                                codex_map.insert(
+                                    canon.clone(),
+                                    (clean.to_string(), "toml".to_string(), false),
+                                );
+                                active_codex_canon = Some(canon);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if let Some(ref canon) = active_codex_canon {
+                    if let Some((raw_k, raw_v)) = trimmed.split_once('=') {
+                        let key = raw_k.trim();
+                        let val = raw_v
+                            .split('#')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_matches('"')
+                            .trim_matches('\'');
+                        if let Some((_, transport, disabled)) = codex_map.get_mut(canon) {
+                            if (key == "enabled" && val.eq_ignore_ascii_case("false"))
+                                || (key == "disabled" && val.eq_ignore_ascii_case("true"))
+                            {
+                                *disabled = true;
+                            } else if key == "url" && !val.is_empty() {
+                                *transport = "http".to_string();
+                            } else if key == "command" && !val.is_empty() && *transport == "toml" {
+                                *transport = "stdio".to_string();
+                            }
                         }
                     }
                 }
+            }
+
+            let source_path = codex_path.to_string_lossy().to_string();
+            for canon in codex_order {
+                let Some((clean, transport, disabled)) = codex_map.remove(&canon) else {
+                    continue;
+                };
+                if disabled {
+                    continue;
+                }
+                let srv = json!({
+                    "id": format!("mcp:codex:{}", clean),
+                    "name": clean,
+                    "provider": "codex",
+                    "providerLabel": "Codex",
+                    "transport": transport,
+                    "status": "configured",
+                    "builtin": false,
+                    "description": "Configured in ~/.codex/config.toml",
+                    "toolCount": 0,
+                    "tools": [],
+                    "sourcePath": source_path
+                });
+                codex_servers.push(srv.clone());
+                all_servers.push(srv);
             }
         }
     }
@@ -1043,6 +1099,74 @@ mod tests {
         assert!(!all_servers
             .iter()
             .any(|s| s["name"].as_str().unwrap_or("").contains("disabled-tool")));
+
+        let _ = std::fs::remove_dir_all(&temp_home);
+    }
+
+    #[test]
+    fn codex_mcp_discovery_deduplicates_duplicate_sections_and_skips_disabled() {
+        let temp_home = std::env::temp_dir().join(format!(
+            "kite-codex-mcp-dedup-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let codex_dir = temp_home.join(".codex");
+        std::fs::create_dir_all(&codex_dir).expect("create temp codex dir");
+        let codex_toml = r#"[mcp_servers.devhub]
+command = "npx"
+args = ["-y", "devhub"]
+
+[mcp_servers.devhub.tools.get_dashboard]
+approval_mode = "approve"
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"
+
+[mcp_servers.disabled_srv]
+command = "node"
+enabled = false
+
+[mcp_servers.kite-dispatch]
+url = "http://127.0.0.1:49674/mcp"
+
+[mcp_servers.kite-dispatch]
+url = "http://127.0.0.1:60670/mcp"
+
+[mcp_servers.kite-dispatch]
+url = "http://127.0.0.1:65150/mcp"
+"#;
+        std::fs::write(codex_dir.join("config.toml"), codex_toml).expect("write config.toml");
+
+        let res = list_provider_mcp_servers_with_home_and_plugins(&temp_home, None, vec![]);
+        let providers = res["providers"].as_array().expect("providers array");
+        let codex = providers
+            .iter()
+            .find(|p| p.get("provider").and_then(|v| v.as_str()) == Some("codex"))
+            .expect("codex provider");
+        let codex_servers = codex["servers"].as_array().expect("codex servers");
+
+        assert_eq!(
+            codex_servers.len(),
+            2,
+            "expected only unique enabled non-builtin Codex servers (devhub, context7), got: {:?}",
+            codex_servers
+        );
+        assert!(codex_servers.iter().any(|s| s["name"] == "devhub"));
+        assert!(codex_servers.iter().any(|s| s["name"] == "context7" && s["transport"] == "http"));
+        assert!(!codex_servers.iter().any(|s| s["name"] == "disabled_srv"));
+        assert!(!codex_servers.iter().any(|s| s["name"] == "kite-dispatch"));
+
+        // Global allServers should still have exactly 1 built-in kite-dispatch
+        let all_servers = res["allServers"].as_array().unwrap();
+        assert_eq!(
+            all_servers
+                .iter()
+                .filter(|s| s["name"] == "kite-dispatch")
+                .count(),
+            1
+        );
 
         let _ = std::fs::remove_dir_all(&temp_home);
     }

@@ -7,6 +7,7 @@ import {
   OPEN_MARKETPLACE_EVENT,
   type OpenMarketplaceDetail,
 } from '../../../lib/marketplaceNav';
+import { getLocalizedModMeta } from '../../../lib/mods/modLocalization';
 import type { ModCategory } from '../../../lib/mods/modTypes';
 import type { CharacterPackCategory } from '../../../lib/ipc/characterPackCatalog';
 import type { WallpaperCategory } from '../../../lib/ipc/wallpaperCatalog';
@@ -34,6 +35,14 @@ import { useGalleryMarketplaceState } from './useGalleryMarketplaceState';
 import { MarketplaceLayoutTile, MarketplaceModTile } from './MarketplaceVisualCard';
 import { MarketplaceCharacterTile } from './MarketplaceCharacterTile';
 import { MarketplaceWallpaperTile } from './MarketplaceWallpaperTile';
+import { PluginCatalogTab } from '../plugins/PluginCatalogTab';
+import { InstalledPluginCard } from '../plugins/InstalledPluginCard';
+import { InstalledPluginDrawer } from '../plugins/InstalledPluginDrawer';
+import { InstallPluginModal } from '../plugins/InstallPluginModal';
+import { AddCustomMcpModal } from '../plugins/AddCustomMcpModal';
+import { useInstalledPlugins } from '../plugins/useInstalledPlugins';
+import { useAgentPluginCoverage } from '../plugins/useAgentPluginCoverage';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import './marketplace-view.css';
 
 type LayoutTagFilter = 'all' | 'board' | 'code' | 'review' | 'focus' | 'swarm';
@@ -127,6 +136,7 @@ const MOD_REGION_FILTERS: ReadonlyArray<{
   labelKey: BrowserMarketplacePanelsMessageKey;
 }> = [
   { id: 'all', labelKey: 'mktFilterModRegionAll' },
+  { id: 'titlebar', labelKey: 'mktFilterModRegionTitlebar' },
   { id: 'dock', labelKey: 'mktFilterModRegionDock' },
   { id: 'sidebar', labelKey: 'mktFilterModRegionSidebar' },
   { id: 'status-bar', labelKey: 'mktFilterModRegionStatusBar' },
@@ -149,13 +159,27 @@ export interface MarketplaceViewProps {
 }
 
 export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => {
-  const { t } = useMessages(browserMarketplacePanelsMessages);
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
+  const { t: tPlugins } = useMessages(routinesPluginsNotificationsMessages);
   const state = useGalleryMarketplaceState({
-    initialPillar: 'layouts',
+    initialPillar: 'plugins',
     initialSubTab: 'gallery',
     eagerCatalogs: true,
     onStartLivePreview: onClose,
   });
+
+  const installedPluginsRuntime = useInstalledPlugins({
+    workspaceId: state.workspaceContext.currentWorkspaceId,
+  });
+  const pluginCoverage = useAgentPluginCoverage();
+  const [pluginCatalogSummary, setPluginCatalogSummary] = useState<{ total: number; installed: number }>({
+    total: 0,
+    installed: 0,
+  });
+  const [pluginRefreshToken, setPluginRefreshToken] = useState(0);
+  const [activePluginDirId, setActivePluginDirId] = useState<string | null>(null);
+  const [installLocalPluginOpen, setInstallLocalPluginOpen] = useState(false);
+  const [addCustomMcpOpen, setAddCustomMcpOpen] = useState(false);
 
   const [query, setQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('featured');
@@ -290,31 +314,40 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
           modCategoryFilter
         )
       )
-      .map((entry) => ({
-        kind: 'builtin' as const,
-        id: entry.manifest.id,
-        name: entry.manifest.name,
-        author: entry.manifest.author || 'Kite Code',
-        category: entry.manifest.category as ModCategory,
-        runtimeKind: entry.manifest.runtimeKind,
-        iconName: entry.manifest.iconName,
-        allowedRegions: entry.manifest.allowedRegions,
-        allowedSlots: entry.manifest.allowedSlots,
-        defaultRegion: entry.manifest.defaultRegion,
-        isEnabled: state.isModEnabled(entry.manifest.id),
-        sizeBytes: 0,
-        previewImageUrl: entry.manifest.previewImageUrl,
-        previewImages: entry.manifest.previewImages,
-        previewImageSha256: entry.manifest.previewImageSha256,
-      }));
+      .map((entry) => {
+        const localized = getLocalizedModMeta(
+          entry.manifest.id,
+          entry.manifest.name,
+          entry.manifest.description,
+          locale
+        );
+        return {
+          kind: 'builtin' as const,
+          id: entry.manifest.id,
+          name: localized.name,
+          author: entry.manifest.author || 'Kite Code',
+          category: entry.manifest.category as ModCategory,
+          runtimeKind: entry.manifest.runtimeKind,
+          iconName: entry.manifest.iconName,
+          allowedRegions: entry.manifest.allowedRegions,
+          allowedSlots: entry.manifest.allowedSlots,
+          defaultRegion: entry.manifest.defaultRegion,
+          isEnabled: state.isModEnabled(entry.manifest.id),
+          sizeBytes: 0,
+          previewImageUrl: entry.manifest.previewImageUrl,
+          previewImages: entry.manifest.previewImages,
+          previewImageSha256: entry.manifest.previewImageSha256,
+        };
+      });
 
     const catalogItems = (state.modCatalog?.entries ?? [])
-      .filter((entry) =>
-        matchesModFilters(
+      .filter((entry) => {
+        const localized = getLocalizedModMeta(entry.id, entry.name, entry.description, locale);
+        return matchesModFilters(
           {
             id: entry.id,
-            name: entry.name,
-            description: entry.description,
+            name: `${localized.name} ${entry.name}`,
+            description: `${localized.description} ${entry.description}`,
             tags: entry.tags,
             category: entry.category,
             allowedRegions: entry.allowedRegions,
@@ -323,33 +356,36 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
           query,
           modRegionFilter,
           modCategoryFilter
-        )
-      )
-      .map((entry) => ({
-        kind: 'catalog' as const,
-        id: entry.id,
-        name: entry.name,
-        author: entry.author || 'Kite Code',
-        category: entry.category,
-        runtimeKind: entry.runtimeKind,
-        iconName: entry.iconName,
-        allowedRegions: entry.allowedRegions,
-        allowedSlots: entry.allowedSlots,
-        defaultRegion: entry.defaultRegion,
-        isInstalled: entry.installed,
-        isEnabled: state.isModEnabled(entry.id),
-        hasUpdate: entry.updateAvailable,
-        sizeBytes: entry.downloadSizeBytes || 0,
-        previewImageUrl: entry.previewImageUrl,
-        previewImages: entry.previewImages,
-        previewImageSha256: entry.previewImageSha256,
-      }));
+        );
+      })
+      .map((entry) => {
+        const localized = getLocalizedModMeta(entry.id, entry.name, entry.description, locale);
+        return {
+          kind: 'catalog' as const,
+          id: entry.id,
+          name: localized.name,
+          author: entry.author || 'Kite Code',
+          category: entry.category,
+          runtimeKind: entry.runtimeKind,
+          iconName: entry.iconName,
+          allowedRegions: entry.allowedRegions,
+          allowedSlots: entry.allowedSlots,
+          defaultRegion: entry.defaultRegion,
+          isInstalled: entry.installed,
+          isEnabled: state.isModEnabled(entry.id),
+          hasUpdate: entry.updateAvailable,
+          sizeBytes: entry.downloadSizeBytes || 0,
+          previewImageUrl: entry.previewImageUrl,
+          previewImages: entry.previewImages,
+          previewImageSha256: entry.previewImageSha256,
+        };
+      });
 
     const merged = [...builtins, ...catalogItems];
     if (sortOrder === 'name') return merged.sort((a, b) => a.name.localeCompare(b.name));
     if (sortOrder === 'size') return merged.sort((a, b) => a.sizeBytes - b.sizeBytes);
     return merged;
-  }, [officialBuiltInMods, state.modCatalog, state.isModEnabled, query, modRegionFilter, modCategoryFilter, sortOrder]);
+  }, [officialBuiltInMods, state.modCatalog, state.isModEnabled, query, modRegionFilter, modCategoryFilter, sortOrder, locale]);
 
   const galleryModPreviewIds = useMemo(
     () => filteredGalleryMods.map((item) => item.id),
@@ -439,6 +475,8 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
     return items;
   }, [state.wallpaperCatalog, installedWallpaperIdSet, wallCategoryFilter, normalizedQuery, sortOrder]);
 
+  const pluginCount = pluginCatalogSummary.total;
+  const installedPluginCount = installedPluginsRuntime.plugins.length;
   const layoutCount = (state.layoutCatalog?.entries.length ?? 0) + 1;
   const installedLayoutCount = state.installedLayouts.length + 1;
   const modCount = officialBuiltInMods.length + (state.modCatalog?.entries.length ?? 0);
@@ -447,14 +485,20 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
   const installedCharacterCount = BUILT_IN_CHARACTER_CARDS.length + state.installedCharacterRuntimes.length;
   const wallpaperCount = state.wallpaperCatalog?.entries.length ?? 0;
   const installedWallpaperCount = state.installedWallpaperRuntimes.length;
+  const activeInstalledPlugin = useMemo(
+    () => installedPluginsRuntime.plugins.find((p) => p.dirId === activePluginDirId) ?? null,
+    [installedPluginsRuntime.plugins, activePluginDirId]
+  );
   const footprintBytes =
-    state.pillar === 'layouts'
-      ? state.totalInstalledLayoutBytes
-      : state.pillar === 'characters'
-        ? state.totalInstalledCharacterBytes
-        : state.pillar === 'wallpapers'
-          ? state.totalInstalledWallpaperBytes
-          : state.totalInstalledModBytes;
+    state.pillar === 'plugins'
+      ? 0
+      : state.pillar === 'layouts'
+        ? state.totalInstalledLayoutBytes
+        : state.pillar === 'characters'
+          ? state.totalInstalledCharacterBytes
+          : state.pillar === 'wallpapers'
+            ? state.totalInstalledWallpaperBytes
+            : state.totalInstalledModBytes;
 
   const quickPreviewActiveIndex = useMemo(() => {
     if (!state.quickPreview || state.quickPreviewItems.length === 0) return 0;
@@ -473,13 +517,24 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
   );
 
   const isLoading =
-    state.pillar === 'layouts'
-      ? state.layoutCatalogLoading || state.installedLayoutsLoading
-      : state.pillar === 'characters'
-        ? state.characterCatalogLoading || state.installedCharactersLoading
-        : state.pillar === 'wallpapers'
-          ? state.wallpaperCatalogLoading || state.installedWallpapersLoading
-          : state.modCatalogLoading || state.installedModsLoading;
+    state.pillar === 'plugins'
+      ? installedPluginsRuntime.loading
+      : state.pillar === 'layouts'
+        ? state.layoutCatalogLoading || state.installedLayoutsLoading
+        : state.pillar === 'characters'
+          ? state.characterCatalogLoading || state.installedCharactersLoading
+          : state.pillar === 'wallpapers'
+            ? state.wallpaperCatalogLoading || state.installedWallpapersLoading
+            : state.modCatalogLoading || state.installedModsLoading;
+
+  const handleRefreshMarketplace = () => {
+    if (state.pillar === 'plugins') {
+      setPluginRefreshToken((prev) => prev + 1);
+      void installedPluginsRuntime.refresh(true);
+      return;
+    }
+    state.handleRefreshAll();
+  };
 
   const handleSideloadLocalCharacterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -525,25 +580,29 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               </div>
               <h1 className="mkt-hero__title">{t('mktHeroTitle')}</h1>
               <p className="mkt-hero__tagline">
-                {state.pillar === 'layouts'
-                  ? t('mktHeroTaglineLayouts')
-                  : state.pillar === 'characters'
-                    ? t('mktHeroTaglineCharacters')
-                    : state.pillar === 'wallpapers'
-                      ? t('mktHeroTaglineWallpapers')
-                      : t('mktHeroTaglineMods')}
+                {state.pillar === 'plugins'
+                  ? t('mktHeroTaglinePlugins')
+                  : state.pillar === 'layouts'
+                    ? t('mktHeroTaglineLayouts')
+                    : state.pillar === 'characters'
+                      ? t('mktHeroTaglineCharacters')
+                      : state.pillar === 'wallpapers'
+                        ? t('mktHeroTaglineWallpapers')
+                        : t('mktHeroTaglineMods')}
               </p>
             </div>
 
             <div className="mkt-hero__right">
               <p className="mkt-hero__copy">
-                {state.pillar === 'layouts'
-                  ? t('mktHeroCopyLayouts')
-                  : state.pillar === 'characters'
-                    ? t('mktHeroCopyCharacters')
-                    : state.pillar === 'wallpapers'
-                      ? t('mktHeroCopyWallpapers')
-                      : t('mktHeroCopyMods')}
+                {state.pillar === 'plugins'
+                  ? t('mktHeroCopyPlugins')
+                  : state.pillar === 'layouts'
+                    ? t('mktHeroCopyLayouts')
+                    : state.pillar === 'characters'
+                      ? t('mktHeroCopyCharacters')
+                      : state.pillar === 'wallpapers'
+                        ? t('mktHeroCopyWallpapers')
+                        : t('mktHeroCopyMods')}
               </p>
               <div className="mkt-hero__actions">
                 <button
@@ -551,7 +610,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   className="secondary-button mkt-refresh-btn"
                   data-testid="marketplace-refresh-btn"
                   disabled={isLoading}
-                  onClick={state.handleRefreshAll}
+                  onClick={handleRefreshMarketplace}
                 >
                   <RefreshCw aria-hidden="true" className={isLoading ? 'mkt-spin' : undefined} size={13} />
                   <span>{t('commonRefresh')}</span>
@@ -560,21 +619,21 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
             </div>
           </header>
 
-          {/* Tier 1: Pillar Tabs */}
+          {/* Tier 1: Pillar Tabs (5-Pillar Unified Kite Marketplace) */}
           <div className="mkt-tier1" role="tablist" aria-label={t('mktExtensionTypeAria')}>
             <button
-              aria-selected={state.pillar === 'layouts'}
-              className={`mkt-pillar-tab${state.pillar === 'layouts' ? ' mkt-pillar-tab--active' : ''}`}
-              data-testid="marketplace-pillar-layouts"
+              aria-selected={state.pillar === 'plugins'}
+              className={`mkt-pillar-tab${state.pillar === 'plugins' ? ' mkt-pillar-tab--active' : ''}`}
+              data-testid="marketplace-pillar-plugins"
               onClick={() => {
-                state.setPillar('layouts');
+                state.setPillar('plugins');
                 setQuery('');
               }}
               role="tab"
               type="button"
             >
-              <span>{t('mktTabLayouts')}</span>
-              <span className="mkt-tab-count">{layoutCount}</span>
+              <span>{t('mktTabPlugins')}</span>
+              <span className="mkt-tab-count">{pluginCount}</span>
             </button>
             <button
               aria-selected={state.pillar === 'mods'}
@@ -589,6 +648,20 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
             >
               <span>{t('mktTabMods')}</span>
               <span className="mkt-tab-count">{modCount}</span>
+            </button>
+            <button
+              aria-selected={state.pillar === 'layouts'}
+              className={`mkt-pillar-tab${state.pillar === 'layouts' ? ' mkt-pillar-tab--active' : ''}`}
+              data-testid="marketplace-pillar-layouts"
+              onClick={() => {
+                state.setPillar('layouts');
+                setQuery('');
+              }}
+              role="tab"
+              type="button"
+            >
+              <span>{t('mktTabLayouts')}</span>
+              <span className="mkt-tab-count">{layoutCount}</span>
             </button>
             <button
               aria-selected={state.pillar === 'characters'}
@@ -633,13 +706,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               >
                 <span>{t('mktSubTabExplore')}</span>
                 <span className="mkt-tab-count">
-                  {state.pillar === 'layouts'
-                    ? layoutCount
-                    : state.pillar === 'characters'
-                      ? characterCount
-                      : state.pillar === 'wallpapers'
-                        ? wallpaperCount
-                        : modCount}
+                  {state.pillar === 'plugins'
+                    ? pluginCount
+                    : state.pillar === 'layouts'
+                      ? layoutCount
+                      : state.pillar === 'characters'
+                        ? characterCount
+                        : state.pillar === 'wallpapers'
+                          ? wallpaperCount
+                          : modCount}
                 </span>
               </button>
               <button
@@ -652,13 +727,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               >
                 <span>{t('mktSubTabInstalled')}</span>
                 <span className="mkt-tab-count">
-                  {state.pillar === 'layouts'
-                    ? installedLayoutCount
-                    : state.pillar === 'characters'
-                      ? installedCharacterCount
-                      : state.pillar === 'wallpapers'
-                        ? installedWallpaperCount
-                        : installedModCount}
+                  {state.pillar === 'plugins'
+                    ? installedPluginCount
+                    : state.pillar === 'layouts'
+                      ? installedLayoutCount
+                      : state.pillar === 'characters'
+                        ? installedCharacterCount
+                        : state.pillar === 'wallpapers'
+                          ? installedWallpaperCount
+                          : installedModCount}
                 </span>
               </button>
             </div>
@@ -670,25 +747,29 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   <input
                     ref={searchInputRef}
                     aria-label={
-                      state.pillar === 'layouts'
-                        ? t('mktSearchLayoutsAria')
-                        : state.pillar === 'characters'
-                          ? t('mktSearchCharactersAria')
-                          : state.pillar === 'wallpapers'
-                            ? t('mktSearchWallpapersAria')
-                            : t('mktSearchModsAria')
+                      state.pillar === 'plugins'
+                        ? t('mktSearchPluginsAria')
+                        : state.pillar === 'layouts'
+                          ? t('mktSearchLayoutsAria')
+                          : state.pillar === 'characters'
+                            ? t('mktSearchCharactersAria')
+                            : state.pillar === 'wallpapers'
+                              ? t('mktSearchWallpapersAria')
+                              : t('mktSearchModsAria')
                     }
                     className="mkt-search__input"
                     data-testid="marketplace-search-input"
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder={
-                      state.pillar === 'layouts'
-                        ? t('mktSearchLayoutsPlaceholder')
-                        : state.pillar === 'characters'
-                          ? t('mktSearchCharactersPlaceholder')
-                          : state.pillar === 'wallpapers'
-                            ? t('mktSearchWallpapersPlaceholder')
-                            : t('mktSearchModsPlaceholder')
+                      state.pillar === 'plugins'
+                        ? t('mktSearchPluginsPlaceholder')
+                        : state.pillar === 'layouts'
+                          ? t('mktSearchLayoutsPlaceholder')
+                          : state.pillar === 'characters'
+                            ? t('mktSearchCharactersPlaceholder')
+                            : state.pillar === 'wallpapers'
+                              ? t('mktSearchWallpapersPlaceholder')
+                              : t('mktSearchModsPlaceholder')
                     }
                     type="search"
                     value={query}
@@ -707,25 +788,27 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   )}
                 </label>
 
-                <div data-testid="marketplace-sort-select">
-                  <SelectMenu
-                    className="mkt-sort-select"
-                    label={t('mktSortGalleryLabel')}
-                    minWidth={210}
-                    onSelect={(next) => setSortOrder(next as SortOrder)}
-                    panelTitle={t('mktSortGalleryLabel')}
-                    rows={sortRows}
-                    triggerLabel={
-                      sortOrder === 'name'
-                        ? t('mktSortNameTitle')
-                        : sortOrder === 'size'
-                          ? t('mktSortSizeTitle')
-                          : t('mktSortFeaturedTitle')
-                    }
-                    value={sortOrder}
-                    variant="field"
-                  />
-                </div>
+                {state.pillar !== 'plugins' ? (
+                  <div data-testid="marketplace-sort-select">
+                    <SelectMenu
+                      className="mkt-sort-select"
+                      label={t('mktSortGalleryLabel')}
+                      minWidth={210}
+                      onSelect={(next) => setSortOrder(next as SortOrder)}
+                      panelTitle={t('mktSortGalleryLabel')}
+                      rows={sortRows}
+                      triggerLabel={
+                        sortOrder === 'name'
+                          ? t('mktSortNameTitle')
+                          : sortOrder === 'size'
+                            ? t('mktSortSizeTitle')
+                            : t('mktSortFeaturedTitle')
+                      }
+                      value={sortOrder}
+                      variant="field"
+                    />
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -844,6 +927,64 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
           )}
 
           {/* MAIN CONTENT BODY */}
+          {state.pillar === 'plugins' && state.subTab === 'gallery' && (
+            <div data-testid="marketplace-plugins-catalog">
+              <PluginCatalogTab
+                workspaceId={state.workspaceContext.currentWorkspaceId}
+                externalSearchQuery={query}
+                hideInternalSearch
+                externalRefreshToken={pluginRefreshToken}
+                onSummaryChange={setPluginCatalogSummary}
+                onInstalled={() => void installedPluginsRuntime.refresh(true)}
+              />
+            </div>
+          )}
+
+          {state.pillar === 'plugins' && state.subTab === 'installed' && (
+            <div className="mkt-installed-wrap" data-testid="marketplace-installed-plugins">
+              <div className="plugin-toolbar__row">
+                <button
+                  type="button"
+                  className="primary-button plugin-install-btn"
+                  onClick={() => setAddCustomMcpOpen(true)}
+                >
+                  <span>+ {tPlugins('pluginsAddCustomMcpBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button plugin-refresh-btn"
+                  onClick={() => setInstallLocalPluginOpen(true)}
+                >
+                  <span>{tPlugins('pluginsInstallExtensionBtn')}</span>
+                </button>
+              </div>
+              {installedPluginsRuntime.plugins.length === 0 ? (
+                <div className="mkt-empty">
+                  <Sparkles aria-hidden="true" size={18} />
+                  <p>{t('mktInstalledPluginsEmpty')}</p>
+                  <button
+                    className="primary-button"
+                    onClick={() => state.setSubTab('gallery')}
+                    type="button"
+                  >
+                    {t('mktExplorePluginsBtn')}
+                  </button>
+                </div>
+              ) : (
+                <div className="installed-plugin-grid">
+                  {installedPluginsRuntime.plugins.map((plugin) => (
+                    <InstalledPluginCard
+                      key={plugin.dirId}
+                      plugin={plugin}
+                      onOpenDetails={(item) => setActivePluginDirId(item.dirId)}
+                      onToggleEnabled={installedPluginsRuntime.toggleEnabled}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {state.pillar === 'layouts' && state.subTab === 'gallery' && (
             <div className="mkt-grid" data-testid="marketplace-layouts-grid">
               {galleryLayoutCards.includeDefault && (
@@ -1397,6 +1538,40 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
         onUninstallMod={(id) => void state.handleUninstallMod(id)}
         selectedScope={state.selectedScope}
         workspaceContext={state.workspaceContext}
+      />
+
+      <InstalledPluginDrawer
+        plugin={activeInstalledPlugin}
+        isOpen={Boolean(activeInstalledPlugin)}
+        onClose={() => setActivePluginDirId(null)}
+        presentation="modal"
+        onToggleEnabled={installedPluginsRuntime.toggleEnabled}
+        onSidecarAction={installedPluginsRuntime.runSidecar}
+        onFetchLogs={installedPluginsRuntime.getLogs}
+        onUninstall={async (dirId) => {
+          await installedPluginsRuntime.uninstall(dirId);
+          setActivePluginDirId(null);
+        }}
+        onPluginsUpdated={() => void installedPluginsRuntime.refresh(true)}
+        agents={pluginCoverage.agents}
+        isPluginEnabledForAgent={pluginCoverage.isPluginEnabledForAgent}
+        onTogglePluginForAgent={pluginCoverage.togglePluginForAgent}
+      />
+
+      <InstallPluginModal
+        open={installLocalPluginOpen}
+        onClose={() => setInstallLocalPluginOpen(false)}
+        presentation="modal"
+        onInstallFolder={installedPluginsRuntime.installFolder}
+        onInstallGit={installedPluginsRuntime.installGit}
+        onInstallArchive={installedPluginsRuntime.installArchive}
+      />
+
+      <AddCustomMcpModal
+        open={addCustomMcpOpen}
+        workspaceId={state.workspaceContext.currentWorkspaceId}
+        onClose={() => setAddCustomMcpOpen(false)}
+        onInstalled={() => void installedPluginsRuntime.refresh(true)}
       />
     </section>
   );

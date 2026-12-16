@@ -114,6 +114,10 @@ export function resolveModDataValue(
     'tasks.completedCount': String(data.tasksCompletedCount),
     'session.elapsedLabel': data.sessionElapsedLabel || '0m',
     'skills.totalCount': String(data.skillsTotalCount),
+    'mcp.readyCount': String(data.mcpReadyCount ?? 0),
+    'mcp.totalCount': String(data.mcpTotalCount ?? 0),
+    'context.occupancyPct': `${clampPct(data.contextOccupancyPct ?? 0)}%`,
+    'context.savedPct': `${clampPct(data.contextSavedPct ?? 0)}%`,
   };
   return map[key];
 }

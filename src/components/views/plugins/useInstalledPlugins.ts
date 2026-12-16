@@ -4,6 +4,7 @@ import {
   DEFAULT_PLUGIN_RUNTIME_SETTINGS,
   fetchSidecarLogs,
   getPluginRuntimeSettings,
+  installCustomMcpServer,
   installPluginFromArchive,
   installPluginFromFolder,
   installPluginFromGit,
@@ -13,6 +14,7 @@ import {
   savePluginRuntimeSettings,
   setInstalledPluginEnabled,
   uninstallInstalledPlugin,
+  type CustomMcpInstallSpec,
   type PluginRecordDto,
   type PluginRuntimeSettings,
   type SidecarStatusSnapshot,
@@ -39,6 +41,7 @@ export interface UseInstalledPluginsResult {
     opts?: { gitRef?: string; subdir?: string }
   ) => Promise<PluginRecordDto>;
   installArchive: (path: string) => Promise<PluginRecordDto>;
+  installCustomMcp: (spec: CustomMcpInstallSpec) => Promise<PluginRecordDto>;
   uninstall: (dirId: string) => Promise<void>;
   updateSettings: (nextSettings: PluginRuntimeSettings) => Promise<PluginRuntimeSettings>;
   runSidecar: (
@@ -150,11 +153,16 @@ export function useInstalledPlugins(
     const handleFocus = () => {
       void loadSnapshot(false);
     };
+    const handlePluginsUpdated = () => {
+      void loadSnapshot(false);
+    };
 
     window.addEventListener('focus', handleFocus);
+    window.addEventListener(PLUGINS_UPDATED_EVENT, handlePluginsUpdated);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener(PLUGINS_UPDATED_EVENT, handlePluginsUpdated);
     };
   }, [loadSnapshot]);
 
@@ -226,6 +234,22 @@ export function useInstalledPlugins(
     async (path: string): Promise<PluginRecordDto> => {
       try {
         const installed = await installPluginFromArchive(path, workspaceId);
+        await loadSnapshot(false);
+        notifyPluginsUpdated();
+        return installed;
+      } catch (err) {
+        const msg = formatRuntimeError(err);
+        if (mountedRef.current) setError(msg);
+        throw err;
+      }
+    },
+    [workspaceId, loadSnapshot]
+  );
+
+  const installCustomMcp = useCallback(
+    async (spec: CustomMcpInstallSpec): Promise<PluginRecordDto> => {
+      try {
+        const installed = await installCustomMcpServer(spec, workspaceId);
         await loadSnapshot(false);
         notifyPluginsUpdated();
         return installed;
@@ -335,6 +359,7 @@ export function useInstalledPlugins(
     installFolder,
     installGit,
     installArchive,
+    installCustomMcp,
     uninstall,
     updateSettings,
     runSidecar,

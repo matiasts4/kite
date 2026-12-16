@@ -57,6 +57,8 @@ pub struct McpAppEntrypointDto {
     pub description: Option<String>,
     pub resource_uri: String,
     pub surface: McpAppSurfaceKind,
+    #[serde(default)]
+    pub requires_input: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -421,6 +423,21 @@ pub fn tool_allows_app_call(tool: &Value) -> bool {
     app_visible
 }
 
+/// Returns `true` when an MCP tool declares at least one mandatory input property in
+/// `inputSchema.required` (or `input_schema.required`), meaning it cannot be launched
+/// as an argument-free standalone panel tab.
+pub fn tool_has_required_input_args(tool: &Value) -> bool {
+    let required = tool
+        .pointer("/inputSchema/required")
+        .or_else(|| tool.pointer("/input_schema/required"))
+        .and_then(Value::as_array);
+    required.is_some_and(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .any(|name| !name.trim().is_empty())
+    })
+}
+
 pub(crate) fn extract_tool_app_meta(tool: &Value) -> Option<ParsedToolAppMeta> {
     let meta = tool.get("_meta")?;
     let meta_obj = meta.as_object()?;
@@ -472,8 +489,11 @@ pub(crate) fn extract_tool_app_meta(tool: &Value) -> Option<ParsedToolAppMeta> {
         }
     }
 
+    // Per SEP-1865, tools attaching `_meta.ui.resourceUri` without explicit panel
+    // entrypoints are inline tool-result widgets (rendered in chat), NOT standalone
+    // dock/aux-pane apps.
     if surfaces.is_empty() {
-        surfaces.push(McpAppSurfaceKind::AuxPane);
+        surfaces.push(McpAppSurfaceKind::Inline);
     }
 
     let title = ui_obj.and_then(|ui| non_empty_trimmed(ui.get("title")));
@@ -928,6 +948,7 @@ pub(crate) fn list_mcp_app_entrypoints_with_plugins(
                 };
                 let title = humanize_tool_title(&tool, &meta, &tool_name);
                 let description = non_empty_trimmed(tool.get("description"));
+                let requires_input = tool_has_required_input_args(&tool);
                 let multi_surface = meta.surfaces.len() > 1;
 
                 for surface in &meta.surfaces {
@@ -955,6 +976,7 @@ pub(crate) fn list_mcp_app_entrypoints_with_plugins(
                         description: description.clone(),
                         resource_uri: meta.resource_uri.clone(),
                         surface: *surface,
+                        requires_input,
                     });
                 }
             }
@@ -1451,6 +1473,55 @@ mod tests {
         // Inline entrypoint
         assert_eq!(entries[3].tool_name, "model_secret");
         assert_eq!(entries[3].surface, McpAppSurfaceKind::Inline);
+        assert!(!entries[0].requires_input);
+    }
+
+    #[test]
+    fn defaults_unspecified_entrypoints_to_inline_and_flags_required_input_args() {
+        // Mirrors hosted MCP servers (e.g., design generators) that attach `_meta.ui.resourceUri`
+        // to tool results without declaring panel entrypoints and require tool parameters.
+        let stitch_like_tool = json!({
+            "name": "generate_screen_from_text",
+            "description": "Generates a UI screen from a prompt",
+            "inputSchema": {
+                "type": "object",
+                "required": ["projectId", "prompt"]
+            },
+            "_meta": {
+                "ui": {
+                    "resourceUri": "ui://design/screen-preview.html"
+                }
+            }
+        });
+        let parsed = extract_tool_app_meta(&stitch_like_tool).expect("meta parsed");
+        assert_eq!(parsed.surfaces, vec![McpAppSurfaceKind::Inline]);
+        assert!(tool_has_required_input_args(&stitch_like_tool));
+
+        let explicit_panel_with_required = json!({
+            "name": "edit_screens",
+            "inputSchema": { "type": "object", "required": ["screenIds"] },
+            "_meta": {
+                "ui": {
+                    "resourceUri": "ui://design/editor.html",
+                    "entrypoint": "aux_pane"
+                }
+            }
+        });
+        let parsed_explicit = extract_tool_app_meta(&explicit_panel_with_required).expect("meta parsed");
+        assert_eq!(parsed_explicit.surfaces, vec![McpAppSurfaceKind::AuxPane]);
+        assert!(tool_has_required_input_args(&explicit_panel_with_required));
+
+        let standalone_panel = json!({
+            "name": "open_studio",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] },
+            "_meta": {
+                "ui": {
+                    "resourceUri": "ui://design/studio.html",
+                    "entrypoint": "aux_pane"
+                }
+            }
+        });
+        assert!(!tool_has_required_input_args(&standalone_panel));
     }
 
     #[test]

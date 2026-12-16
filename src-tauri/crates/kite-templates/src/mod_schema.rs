@@ -17,8 +17,8 @@ pub const CURRENT_KITE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_MOD_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_MOD_WIDGETS: usize = 12;
 pub const MAX_MOD_TAGS: usize = 16;
-pub const MAX_MOD_DATA_SOURCES: usize = 12;
-pub const MAX_MOD_ALLOWED_REGIONS: usize = 12;
+pub const MAX_MOD_DATA_SOURCES: usize = 16;
+pub const MAX_MOD_ALLOWED_REGIONS: usize = 16;
 pub const MAX_MOD_ITEM_LIST_ITEMS: u8 = 8;
 pub const MAX_MOD_TONE_RULES: usize = 8;
 pub const MAX_MOD_CONFIG_FIELDS: usize = 16;
@@ -55,6 +55,8 @@ pub const ALLOWED_MOD_DATA_SLICE_NAMESPACES: &[&str] = &[
     "session",
     "workspace",
     "config",
+    "mcp",
+    "context",
 ];
 
 pub const ALLOWED_MOD_ACTIONS: &[&str] = &[
@@ -164,6 +166,8 @@ pub enum ModRegion {
     ComposerToolbar,
     #[serde(rename = "command-palette.commands")]
     CommandPaletteCommands,
+    #[serde(rename = "titlebar.pill")]
+    TitlebarPill,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -194,6 +198,10 @@ pub enum ModDataSource {
     Ports,
     #[serde(rename = "session")]
     Session,
+    #[serde(rename = "mcp")]
+    Mcp,
+    #[serde(rename = "context")]
+    Context,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -218,6 +226,10 @@ pub enum ModDataSliceKey {
     Ports,
     #[serde(rename = "session")]
     Session,
+    #[serde(rename = "mcp")]
+    Mcp,
+    #[serde(rename = "context")]
+    Context,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -12,7 +12,7 @@
   "iconName": "folder-git",
   "allowedRegions": ["right-dock", "bottom-drawer", "sidebar", "status-bar"],
   "defaultRegion": "right-dock",
-  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "workspace-row.badge", "status-bar"],
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "workspace-row.badge", "status-bar", "titlebar.pill"],
   "defaultSlots": ["right-dock", "workspace-row.badge"],
   "dataSources": ["diffs", "workspace"],
   "dataSlices": ["git"],

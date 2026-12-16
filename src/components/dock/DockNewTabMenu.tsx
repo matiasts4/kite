@@ -3,6 +3,7 @@ import type {
   McpAppEntrypointDto,
   SidecarStatusSnapshot,
 } from '../../lib/ipc/pluginRuntime';
+import { getLocalizedModName } from '../../lib/mods/modLocalization';
 import type { ActiveRegionMod } from '../../lib/mods/modTypes';
 import { resolvePanelMenuLabel, type StandardMenuTabKind } from './dockConfig';
 import { builtInPanelRegistry, renderModIconGlyph } from '../../lib/panels/builtInPanels';
@@ -34,6 +35,49 @@ function getSidecarDotTone(state: SidecarStatusSnapshot['state']): 'running' | '
   return 'stopped';
 }
 
+export interface McpAppPluginGroup {
+  pluginId: string;
+  pluginName: string;
+  entries: McpAppEntrypointDto[];
+}
+
+/**
+ * Keeps only standalone panel-eligible MCP Apps (`aux_pane` or `global`) that
+ * can open without mandatory tool arguments. Inline tool-result widgets stay in chat.
+ */
+export function filterPanelMcpAppEntrypoints(
+  entrypoints: readonly McpAppEntrypointDto[],
+): McpAppEntrypointDto[] {
+  return entrypoints.filter(
+    (entry) =>
+      (entry.surface === 'aux_pane' || entry.surface === 'global') &&
+      !entry.requiresInput,
+  );
+}
+
+/**
+ * Groups standalone MCP Apps by owning plugin in stable discovery order.
+ */
+export function groupMcpAppEntrypointsByPlugin(
+  entrypoints: readonly McpAppEntrypointDto[],
+): McpAppPluginGroup[] {
+  const byPlugin = new Map<string, McpAppPluginGroup>();
+  for (const entry of entrypoints) {
+    const key = (entry.pluginId || entry.serverName || 'plugin').trim();
+    const existing = byPlugin.get(key);
+    if (existing) {
+      existing.entries.push(entry);
+    } else {
+      byPlugin.set(key, {
+        pluginId: key,
+        pluginName: entry.pluginName?.trim() || key,
+        entries: [entry],
+      });
+    }
+  }
+  return Array.from(byPlugin.values());
+}
+
 export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
   isOpen,
   onClose,
@@ -52,6 +96,9 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
   const { locale, t } = useMessages(rightDockChromeMessages);
 
   if (!isOpen) return null;
+
+  const panelMcpApps = filterPanelMcpAppEntrypoints(mcpAppEntrypoints);
+  const groupedMcpApps = groupMcpAppEntrypointsByPlugin(panelMcpApps);
 
   return (
     <>
@@ -148,34 +195,67 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
           </>
         )}
 
-        {mcpAppEntrypoints.length > 0 && (
+        {groupedMcpApps.length > 0 && (
           <>
             <div aria-hidden="true" className="ui-menu__rule" />
             <div className="ui-menu__heading" role="presentation">
               {t('mcpApps')}
             </div>
 
-            {mcpAppEntrypoints.map((entry) => {
-              const id = `mcp-app-${entry.id}`;
-              const isHighlighted = highlightedMenuId === id;
-              const label = entry.title?.trim() || entry.toolName;
+            {groupedMcpApps.map((group) => {
+              const showGroupSubheading = groupedMcpApps.length > 1 || group.entries.length > 1;
               return (
-                <div
-                  key={entry.id}
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="ui-menu__row"
-                  data-highlighted={isHighlighted ? 'true' : undefined}
-                  onMouseEnter={() => setHighlightedMenuId(id)}
-                  onClick={() => onOpenMcpAppTab?.(entry)}
-                >
-                  <span aria-hidden="true" className="ui-menu__icon">
-                    <PuzzleIcon size={13} />
-                  </span>
-                  <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">{label}</span>
-                  </span>
-                </div>
+                <React.Fragment key={`mcp-group-${group.pluginId}`}>
+                  {showGroupSubheading && (
+                    <div
+                      className="ui-menu__subheading"
+                      role="presentation"
+                      data-testid={`dock-mcp-app-group-${group.pluginId}`}
+                      style={{
+                        padding: '4px 10px 2px',
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        letterSpacing: '0.03em',
+                        color: 'var(--text-tertiary)',
+                        opacity: 0.9,
+                      }}
+                    >
+                      {group.pluginName}
+                    </div>
+                  )}
+                  {group.entries.map((entry) => {
+                    const id = `mcp-app-${entry.id}`;
+                    const isHighlighted = highlightedMenuId === id;
+                    const label = entry.title?.trim() || entry.toolName;
+                    return (
+                      <div
+                        key={entry.id}
+                        role="menuitem"
+                        tabIndex={-1}
+                        className="ui-menu__row"
+                        data-highlighted={isHighlighted ? 'true' : undefined}
+                        onMouseEnter={() => setHighlightedMenuId(id)}
+                        onClick={() => onOpenMcpAppTab?.(entry)}
+                      >
+                        <span aria-hidden="true" className="ui-menu__icon">
+                          <PuzzleIcon size={13} />
+                        </span>
+                        <span className="ui-menu__label">
+                          <span className="ui-menu__row-title">{label}</span>
+                        </span>
+                        {!showGroupSubheading && group.pluginName && (
+                          <span
+                            aria-hidden="true"
+                            className="ui-menu__shortcut"
+                            style={{ fontSize: '10px' }}
+                          >
+                            {group.pluginName}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </React.Fragment>
               );
             })}
           </>
@@ -205,7 +285,9 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
                     {renderModIconGlyph(entry.manifest.iconName)}
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">{entry.manifest.name}</span>
+                    <span className="ui-menu__row-title">
+                      {getLocalizedModName(entry.manifest.id, entry.manifest.name, locale)}
+                    </span>
                   </span>
                 </div>
               );

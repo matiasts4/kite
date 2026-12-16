@@ -259,11 +259,28 @@ function getCuratedSummary(
         },
         locale
       );
+    case 'agent-radar':
     case 'agent-trail':
       return pickLocale(
         {
-          en: { sidebarLine: '3 agents · 5 files touched', sidebarPill: 'Trail', statusText: 'Trail · 5 files' },
-          es: { sidebarLine: '3 agentes · 5 archivos tocados', sidebarPill: 'Trail', statusText: 'Trail · 5 archivos' },
+          en: { sidebarLine: '3 agents · 5 files touched', sidebarPill: 'Radar', statusText: 'Radar · 5 files' },
+          es: { sidebarLine: '3 agentes · 5 archivos tocados', sidebarPill: 'Radar', statusText: 'Radar · 5 archivos' },
+        },
+        locale
+      );
+    case 'mcp-hub':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'MCP 4/5 ready · 38 tools', sidebarPill: 'TitleBar', statusText: 'MCP 4/5 ready' },
+          es: { sidebarLine: 'MCP 4/5 listos · 38 herramientas', sidebarPill: 'Barra sup.', statusText: 'MCP 4/5 listos' },
+        },
+        locale
+      );
+    case 'context-radar':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'CTX 42% · -31% saved', sidebarPill: 'TitleBar', statusText: 'CTX 42% · /compact' },
+          es: { sidebarLine: 'CTX 42% · -31% ahorro', sidebarPill: 'Barra sup.', statusText: 'CTX 42% · /compact' },
         },
         locale
       );
@@ -596,6 +613,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         </div>
       );
 
+    case 'agent-radar':
     case 'agent-trail':
       return (
         <div className="gqp-mod-list">

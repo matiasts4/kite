@@ -56,6 +56,10 @@ function readLegacyChipVal(
     'tasks.completedCount': String(legacy.tasksCompletedCount),
     'session.elapsedLabel': legacy.sessionElapsedLabel,
     'skills.totalCount': String(legacy.skillsTotalCount),
+    'mcp.readyCount': String(legacy.mcpReadyCount ?? 0),
+    'mcp.totalCount': String(legacy.mcpTotalCount ?? 0),
+    'context.occupancyPct': `${Math.round(legacy.contextOccupancyPct ?? 0)}%`,
+    'context.savedPct': `${Math.round(legacy.contextSavedPct ?? 0)}%`,
   };
   return map[key];
 }

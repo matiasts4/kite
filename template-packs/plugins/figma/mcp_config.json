@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "figma": {
+      "url": "${PLUGIN_CONFIG.FIGMA_ENDPOINT}",
+      "headers": {
+        "Authorization": "Bearer ${PLUGIN_CONFIG.FIGMA_API_KEY}"
+      }
+    }
+  }
+}

@@ -8,10 +8,11 @@ import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
 import { validateModManifest } from '../../../lib/mods/modSchema';
 import type { KiteModManifest, ModParameterizedIntent, ModRuntimeDataContext } from '../../../lib/mods/modTypes';
 import { registerBuiltInModRenderers } from '../registerBuiltInModRenderers';
+import { STORAGE_PROMPTS_KEY } from '../../../lib/prompts/promptStore';
 import { ScriptsRunnerMod } from './ScriptsRunnerMod';
 import { GitTimelineMod } from './GitTimelineMod';
 import { PromptDeckMod } from './PromptDeckMod';
-import { AgentTrailMod } from './AgentTrailMod';
+import { AgentRadarMod } from './AgentRadarMod';
 
 const workspaceModsIpcMocks = vi.hoisted(() => ({
   listWorkspaceScripts: vi.fn(),
@@ -56,7 +57,7 @@ const NEW_V3_MOD_IDS = [
   'scripts-runner',
   'git-timeline',
   'prompt-deck',
-  'agent-trail',
+  'agent-radar',
 ] as const;
 
 const BASE_DATA: ModRuntimeDataContext = {
@@ -77,7 +78,7 @@ const BASE_DATA: ModRuntimeDataContext = {
   skillsTotalCount: 4,
 };
 
-describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-trail)', () => {
+describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-radar)', () => {
   let capturedIntents: ModParameterizedIntent[];
   let intentListener: (event: Event) => void;
 
@@ -366,7 +367,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
       })
     );
 
-    // Create a custom macro -> persisted via writeModState
+    // Create a custom macro -> persisted to canonical kite_user_prompts store
     await user.click(within(dock).getByTestId('prompt-deck-new-btn'));
     await user.type(within(dock).getByLabelText('Macro title'), 'Check File');
     fireEvent.change(within(dock).getByLabelText('Prompt template'), {
@@ -378,22 +379,16 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
       expect(within(dock).getByText('Check File')).toBeInTheDocument();
       expect(within(dock).getByText('Inspect src/MarketplaceView.tsx on feat/agents-platform-v4')).toBeInTheDocument();
     });
-    expect(modCatalogIpcMocks.writeModState).toHaveBeenCalledWith(
-      'prompt-deck',
-      expect.objectContaining({
-        macros: [expect.objectContaining({ title: 'Check File' })],
-      }),
-      'ws-kite'
+    const storedAfterCreate = JSON.parse(localStorage.getItem(STORAGE_PROMPTS_KEY) ?? '[]');
+    expect(storedAfterCreate).toEqual(
+      expect.arrayContaining([expect.objectContaining({ title: 'Check File', content: 'Inspect {{file}} on {{branch}}' })])
     );
 
-    // Delete custom macro -> persisted via writeModState
+    // Delete custom macro -> removed from canonical kite_user_prompts store
     await user.click(within(dock).getByRole('button', { name: 'Delete macro Check File' }));
     expect(screen.queryByText('Check File')).not.toBeInTheDocument();
-    expect(modCatalogIpcMocks.writeModState).toHaveBeenLastCalledWith(
-      'prompt-deck',
-      { macros: [] },
-      'ws-kite'
-    );
+    const storedAfterDelete = JSON.parse(localStorage.getItem(STORAGE_PROMPTS_KEY) ?? '[]');
+    expect(storedAfterDelete).toEqual([]);
 
     // Compact projections: composer.toolbar & sidebar.mod-dock
     rerender(
@@ -421,13 +416,14 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     expect(screen.getByTestId('prompt-deck-sidebar')).toBeInTheDocument();
   });
 
-  it('AgentTrailMod renders live agent steps & touched files, focuses agent/file on click, and renders status-bar & sidebar.mod-dock', async () => {
+  it('AgentRadarMod renders live agent steps & touched files in Trail tab, focuses agent/file on click, and renders status-bar & sidebar.mod-dock', async () => {
     const user = userEvent.setup();
-    const manifest = await loadValidatedManifest('agent-trail');
+    const manifest = await loadValidatedManifest('agent-radar');
     const onOpenFile = vi.fn();
 
     const { rerender } = render(
-      <AgentTrailMod
+      <AgentRadarMod
+        config={{ defaultView: 'trail' }}
         data={BASE_DATA}
         manifest={manifest}
         onAction={vi.fn()}
@@ -437,20 +433,20 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
       />
     );
 
-    const dock = screen.getByTestId('agent-trail-dock');
+    const dock = screen.getByTestId('agent-radar-dock');
     expect(within(dock).getByText('Neon Designer')).toBeInTheDocument();
     expect(within(dock).getByText('edit_file')).toBeInTheDocument();
     expect(within(dock).getByText('src/MarketplaceView.tsx')).toBeInTheDocument();
 
     await user.click(within(dock).getAllByRole('button', { name: /Focus/i })[0]);
-    expect(capturedIntents).toContainEqual({ type: 'thread.focus', threadId: 'th-1' });
+    expect(capturedIntents).toContainEqual({ type: 'agent.focus', agentId: 'ag-1', threadId: 'th-1' });
 
     await user.click(within(dock).getByRole('button', { name: /src\/MarketplaceView\.tsx/i }));
     expect(onOpenFile).toHaveBeenCalledWith('src/MarketplaceView.tsx');
 
     // Compact projections: status-bar & sidebar.mod-dock
     rerender(
-      <AgentTrailMod
+      <AgentRadarMod
         data={BASE_DATA}
         manifest={manifest}
         onAction={vi.fn()}
@@ -458,10 +454,11 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
         slot="status-bar"
       />
     );
-    expect(screen.getByTestId('agent-trail-statusbar')).toHaveTextContent('1 running · 1 files');
+    expect(screen.getByTestId('agent-radar-statusbar')).toHaveTextContent('1 active');
+    expect(screen.getByTestId('agent-radar-statusbar')).toHaveTextContent('1f');
 
     rerender(
-      <AgentTrailMod
+      <AgentRadarMod
         data={BASE_DATA}
         manifest={manifest}
         onAction={vi.fn()}
@@ -469,15 +466,15 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
         slot="sidebar.mod-dock"
       />
     );
-    expect(screen.getByTestId('agent-trail-sidebar')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-radar-sidebar')).toBeInTheDocument();
   });
 
   it('switches v3 interactive widget labels live between en and es', async () => {
-    const [scriptsM, gitM, promptM, trailM] = await Promise.all([
+    const [scriptsM, gitM, promptM, radarM] = await Promise.all([
       loadValidatedManifest('scripts-runner'),
       loadValidatedManifest('git-timeline'),
       loadValidatedManifest('prompt-deck'),
-      loadValidatedManifest('agent-trail'),
+      loadValidatedManifest('agent-radar'),
     ]);
 
     render(
@@ -485,14 +482,14 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
         <ScriptsRunnerMod data={BASE_DATA} manifest={scriptsM} onAction={vi.fn()} region="right-dock" slot="right-dock" workspaceId="ws-kite" />
         <GitTimelineMod data={BASE_DATA} manifest={gitM} onAction={vi.fn()} region="right-dock" slot="right-dock" workspaceId="ws-kite" />
         <PromptDeckMod data={BASE_DATA} manifest={promptM} onAction={vi.fn()} region="right-dock" slot="right-dock" workspaceId="ws-kite" />
-        <AgentTrailMod data={BASE_DATA} manifest={trailM} onAction={vi.fn()} region="right-dock" slot="right-dock" />
+        <AgentRadarMod data={BASE_DATA} manifest={radarM} onAction={vi.fn()} region="right-dock" slot="right-dock" />
       </div>
     );
 
     expect(screen.getByText('Scripts Runner')).toBeInTheDocument();
     expect(screen.getByText('Git Timeline')).toBeInTheDocument();
     expect(screen.getByText('Prompt Deck')).toBeInTheDocument();
-    expect(screen.getByText('Agent Trail')).toBeInTheDocument();
+    expect(screen.getByText('Agent Radar')).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByTestId('git-timeline-worktrees-dirty')).toBeInTheDocument();
@@ -505,7 +502,7 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     expect(screen.getByText('Ejecutor de Scripts')).toBeInTheDocument();
     expect(screen.getByText('Historial y Ramas Git')).toBeInTheDocument();
     expect(screen.getByText('Biblioteca de Prompts')).toBeInTheDocument();
-    expect(screen.getByText('Mapa de Actividad')).toBeInTheDocument();
+    expect(screen.getByText('Radar de Agentes')).toBeInTheDocument();
 
     act(() => {
       setAppLocale('en');

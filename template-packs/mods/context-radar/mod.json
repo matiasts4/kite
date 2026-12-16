@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 2,
+  "id": "context-radar",
+  "name": "Context Radar",
+  "version": "1.0.0",
+  "description": "Compact TitleBar pill and popover tracking active thread context occupancy, token savings, and one-click compaction.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": ["context", "tokens", "compact", "titlebar", "mini-mod"],
+  "iconName": "gauge",
+  "allowedRegions": ["status-bar", "sidebar"],
+  "defaultRegion": "status-bar",
+  "allowedSlots": ["titlebar.pill", "status-bar", "sidebar.mod-dock"],
+  "defaultSlots": ["titlebar.pill"],
+  "dataSources": ["context", "session", "threads"],
+  "dataSlices": ["context", "session", "threads"],
+  "defaultScope": "global",
+  "configSchema": [
+    {
+      "key": "warnThresholdPct",
+      "label": "Warning threshold (%)",
+      "description": "Context occupancy percentage at which the pill highlights in amber.",
+      "kind": "number",
+      "defaultValue": 70,
+      "min": 50,
+      "max": 90,
+      "step": 5,
+      "scope": "global"
+    },
+    {
+      "key": "showSavingsBadge",
+      "label": "Show savings badge",
+      "description": "Display context compression savings alongside occupancy.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "context-radar-meter",
+      "kind": "progress-meter",
+      "label": "Context window",
+      "dataKey": "context.occupancyPct",
+      "secondaryDataKey": "context.savedPct",
+      "tone": "ok",
+      "toneRules": [
+        { "when": { "key": "context.occupancyPct", "op": "gte", "value": 85 }, "tone": "danger" },
+        { "when": { "key": "context.occupancyPct", "op": "gte", "value": 65 }, "tone": "warn" }
+      ],
+      "intent": { "type": "prompt.insert", "text": "/compact", "submit": true },
+      "actionLabel": "Compact",
+      "compactInStatusBar": true
+    }
+  ]
+}

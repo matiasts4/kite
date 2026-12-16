@@ -7,9 +7,9 @@ import {
 import type { ModCategory, ModExtensionSlot, ModRegion } from '../../../lib/mods/modTypes';
 import { SearchIcon, XIcon } from './icons';
 
-export type GalleryPillar = 'layouts' | 'mods' | 'characters' | 'wallpapers';
+export type GalleryPillar = 'plugins' | 'layouts' | 'mods' | 'characters' | 'wallpapers';
 export type GallerySubTab = 'installed' | 'gallery';
-export type ModRegionFilter = 'all' | 'dock' | 'sidebar' | 'status-bar' | 'composer';
+export type ModRegionFilter = 'all' | 'titlebar' | 'dock' | 'sidebar' | 'status-bar' | 'composer';
 export type ModCategoryFilter = 'all' | ModCategory;
 
 export const GALLERY_INITIAL_PILLAR_KEY = 'kite.gallery.initialPillar';
@@ -17,6 +17,7 @@ export const GALLERY_INITIAL_SUBTAB_KEY = 'kite.gallery.initialSubTab';
 
 const REGION_FILTER_KEYS: ReadonlyArray<readonly [ModRegionFilter, SettingsCustomizationMessageKey]> = [
   ['all', 'filterAll'],
+  ['titlebar', 'filterTitlebar'],
   ['dock', 'filterDock'],
   ['sidebar', 'filterSidebar'],
   ['status-bar', 'filterStatusBar'],
@@ -59,6 +60,7 @@ export function consumeGalleryDeepLinkHints(): {
   const rawSubTab = readAndClearStorageKey(GALLERY_INITIAL_SUBTAB_KEY);
   return {
     pillar:
+      rawPillar === 'plugins' ||
       rawPillar === 'mods' ||
       rawPillar === 'layouts' ||
       rawPillar === 'characters' ||
@@ -88,6 +90,7 @@ export function matchesModFilters(
   if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
   if (regionFilter !== 'all') {
     const slots = new Set<string>([...item.allowedRegions, ...(item.allowedSlots ?? [])]);
+    if (regionFilter === 'titlebar' && !slots.has('titlebar.pill')) return false;
     if (regionFilter === 'dock' && !slots.has('right-dock') && !slots.has('bottom-drawer')) return false;
     if (regionFilter === 'sidebar' && !Array.from(slots).some((s) => SIDEBAR_SLOT_KEYS.has(s))) return false;
     if (regionFilter === 'status-bar' && !slots.has('status-bar')) return false;

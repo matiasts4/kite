@@ -1,18 +1,30 @@
 {
   "name": "posthog",
   "displayName": "PostHog",
-  "version": "1.0.0",
-  "description": "Inspect product analytics, feature flags, and session insights via PostHog MCP.",
-  "author": "Kite Code",
-  "homepage": "https://posthog.com",
-  "license": "Apache-2.0",
+  "version": "1.1.0",
   "category": "developer",
-  "keywords": ["posthog", "analytics", "feature-flags", "telemetry", "mcp"],
+  "description": "Query analytics insights, feature flags, and experiments via the official PostHog MCP server.",
+  "author": "PostHog",
+  "homepage": "https://posthog.com/docs/model-context-protocol",
+  "repository": "https://github.com/PostHog/mcp",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "posthog",
+    "analytics",
+    "feature-flags",
+    "experiments",
+    "telemetry",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "List active PostHog feature flags and summarize recent rollout percentages."
+  ],
   "configSchema": [
     {
       "key": "POSTHOG_API_KEY",
       "label": "PostHog Personal API Key",
-      "description": "Personal API key from PostHog Account Settings.",
+      "description": "Personal API key from PostHog Settings -> Personal API Keys.",
       "placeholder": "phx_...",
       "secret": true,
       "required": true
@@ -20,7 +32,7 @@
     {
       "key": "POSTHOG_ENDPOINT",
       "label": "PostHog MCP Endpoint",
-      "description": "Remote Streamable HTTP MCP endpoint for PostHog.",
+      "description": "Official PostHog Streamable HTTP MCP endpoint.",
       "placeholder": "https://mcp.posthog.com/mcp",
       "secret": false,
       "required": false,

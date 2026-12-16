@@ -7,6 +7,7 @@ import { useEffectiveLayoutStructure } from '../lib/templates/useSurfaceSlot';
 import { SubscriptionQuotaBadge } from './quota/SubscriptionQuotaBadge';
 import { SystemResourceBadge } from './telemetry/SystemResourceBadge';
 import { AgentUpdatesBadge } from './updates/AgentUpdatesBadge';
+import { TitleBarModPills } from './mods/TitleBarModPills';
 import { readQuotaPreferences, QUOTA_PREFS_CHANGED_EVENT } from '../lib/quota/quotaManager';
 import { Icon } from './ui/Icon';
 import './zedFloat.css';
@@ -462,6 +463,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           data-usage-meter-slot=""
           style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
         >
+          <TitleBarModPills />
           <AgentUpdatesBadge />
           <SystemResourceBadge />
 

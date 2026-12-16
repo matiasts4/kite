@@ -22,7 +22,7 @@ export type ModSchemaVersion = (typeof MOD_SUPPORTED_SCHEMA_VERSIONS)[number];
 export const MAX_MOD_MANIFEST_BYTES = 64 * 1024;
 export const MAX_MOD_WIDGETS = 12;
 export const MAX_MOD_TAGS = 16;
-export const MAX_MOD_DATA_SOURCES = 10;
+export const MAX_MOD_DATA_SOURCES = 16;
 export const MAX_MOD_ITEM_LIST_ITEMS = 8;
 export const MAX_MOD_CONFIG_FIELDS = 16;
 export const MAX_MOD_TONE_RULES = 8;
@@ -66,6 +66,7 @@ export const MOD_EXTENSION_SLOTS = [
   'agent-row.badge',
   'composer.toolbar',
   'command-palette.commands',
+  'titlebar.pill',
 ] as const;
 export type ModExtensionSlot = (typeof MOD_EXTENSION_SLOTS)[number];
 
@@ -100,6 +101,7 @@ export function normalizeModRegion(slot: string): ModRegion {
     case 'status-bar':
     case 'composer.toolbar':
     case 'command-palette.commands':
+    case 'titlebar.pill':
       return 'status-bar';
     default:
       return 'right-dock';
@@ -148,6 +150,8 @@ export const MOD_DATA_SLICE_KEYS = [
   'threads',
   'ports',
   'session',
+  'mcp',
+  'context',
 ] as const;
 export type ModDataSliceKey = (typeof MOD_DATA_SLICE_KEYS)[number];
 
@@ -179,6 +183,10 @@ export function mapDataSourceToSliceKeys(source: string): ModDataSliceKey[] {
       return ['ports'];
     case 'session':
       return ['session'];
+    case 'mcp':
+      return ['mcp'];
+    case 'context':
+      return ['context'];
     case 'workspace':
       return ['git', 'session'];
     default:
@@ -196,7 +204,10 @@ export function mapSliceKeyToLegacyDataSource(source: ModDataSliceKey | ModDataS
       return 'agents';
     case 'ports':
     case 'session':
+    case 'context':
       return 'workspace';
+    case 'mcp':
+      return 'skills';
     default:
       return source;
   }
@@ -230,6 +241,10 @@ export const MOD_DATA_KEYS = [
   'tasks.completedCount',
   'session.elapsedLabel',
   'skills.totalCount',
+  'mcp.readyCount',
+  'mcp.totalCount',
+  'context.occupancyPct',
+  'context.savedPct',
 ] as const;
 export type ModDataKey = (typeof MOD_DATA_KEYS)[number];
 
@@ -489,6 +504,37 @@ export interface ModSessionSlice {
   startedAtMs: number;
 }
 
+export interface ModMcpServerItem {
+  id: string;
+  name: string;
+  transport: 'http' | 'stdio';
+  status: 'connected' | 'configured' | 'needs_config' | 'error';
+  toolCount: number;
+  pluginId?: string | null;
+  providers?: string[];
+  lastError?: string | null;
+  latencyMs?: number | null;
+}
+
+export interface ModMcpSlice {
+  servers: ModMcpServerItem[];
+  totalCount: number;
+  readyCount: number;
+  needsConfigCount: number;
+  errorCount: number;
+  updatedAtMs: number;
+}
+
+export interface ModContextSlice {
+  usedTokens: number;
+  maxTokens: number;
+  occupancyPct: number;
+  savedTokens: number;
+  savedPct: number;
+  activeThreadId: string | null;
+  updatedAtMs: number;
+}
+
 export interface ModHostSliceMap {
   quotas: ModQuotasSlice;
   oddSpecs: ModOddSpecItem[];
@@ -500,6 +546,8 @@ export interface ModHostSliceMap {
   threads: ModThreadItem[];
   ports: ModPortItem[];
   session: ModSessionSlice;
+  mcp: ModMcpSlice;
+  context: ModContextSlice;
 }
 
 export type ModHostSnapshot = Readonly<ModHostSliceMap>;
@@ -520,6 +568,10 @@ export interface ModRuntimeDataContext {
   tasksCompletedCount: number;
   sessionElapsedLabel: string;
   skillsTotalCount: number;
+  mcpReadyCount?: number;
+  mcpTotalCount?: number;
+  contextOccupancyPct?: number;
+  contextSavedPct?: number;
 }
 
 export interface ModWidgetConfig {
@@ -574,6 +626,7 @@ export interface KiteModManifest {
   previewImageUrl?: string;
   previewImages?: GalleryPreviewImagesMap;
   previewImageSha256?: string;
+  hasBuiltInPanel?: boolean;
 }
 
 export type ModValidationResult =

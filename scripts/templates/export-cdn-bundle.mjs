@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTemplateCatalog } from './build-template-catalog.mjs';
+import { buildPluginCatalog } from './build-plugin-catalog.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +18,7 @@ const CONTENT_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml',
+  '.zip': 'application/zip',
   '.txt': 'text/plain; charset=utf-8',
 };
 
@@ -98,6 +100,22 @@ function verifyCatalogIntegrity(catalogResult, baseUrl, outDir) {
   }
 }
 
+function verifyPluginCatalogIntegrity(pluginCatalogResult, baseUrl, outDir) {
+  for (const entry of pluginCatalogResult.plugins ?? []) {
+    const { absPath } = resolveUrlToLocalPath(entry.installLocation, baseUrl, outDir);
+    const bytes = fs.readFileSync(absPath);
+    const actualSha = sha256Hex(bytes);
+    if (entry.sha256 && actualSha !== entry.sha256) {
+      throw new Error(
+        `SHA-256 mismatch for plugin '${entry.id}' (${entry.installLocation}): expected ${entry.sha256}, got ${actualSha}.`,
+      );
+    }
+    if (entry.logoUrl && String(entry.logoUrl).startsWith(`${baseUrl}/`)) {
+      resolveUrlToLocalPath(entry.logoUrl, baseUrl, outDir);
+    }
+  }
+}
+
 function collectFilesDeterministic(outDir) {
   const collected = [];
 
@@ -141,6 +159,10 @@ function buildCloudflareHeadersContent() {
     '  Access-Control-Allow-Origin: *',
     '  Cache-Control: public, max-age=60, stale-while-revalidate=300',
     '',
+    '/plugins-catalog.json',
+    '  Access-Control-Allow-Origin: *',
+    '  Cache-Control: public, max-age=60, stale-while-revalidate=300',
+    '',
     '/manifest.json',
     '  Access-Control-Allow-Origin: *',
     '  Cache-Control: public, max-age=60, stale-while-revalidate=300',
@@ -150,6 +172,10 @@ function buildCloudflareHeadersContent() {
     '  Cache-Control: public, max-age=3600, stale-while-revalidate=86400',
     '',
     '/mods/*',
+    '  Access-Control-Allow-Origin: *',
+    '  Cache-Control: public, max-age=3600, stale-while-revalidate=86400',
+    '',
+    '/plugins/*',
     '  Access-Control-Allow-Origin: *',
     '  Cache-Control: public, max-age=3600, stale-while-revalidate=86400',
     '',
@@ -236,6 +262,17 @@ export function exportCdnBundle(options = {}) {
 
   verifyCatalogIntegrity(catalogResult, baseUrl, outDir);
 
+  const pluginsSourceDir = options.pluginsDir ?? path.join(REPO_ROOT, 'template-packs', 'plugins');
+  const pluginCatalogResult = fs.existsSync(pluginsSourceDir)
+    ? buildPluginCatalog({
+        sourceDir: pluginsSourceDir,
+        outDir,
+        baseUrl,
+        syncOffline: false,
+      })
+    : { plugins: [] };
+  verifyPluginCatalogIntegrity(pluginCatalogResult, baseUrl, outDir);
+
   const files = collectFilesDeterministic(outDir);
   const previewFilesCount = files.filter((f) => f.path.startsWith('previews/')).length;
   const totalBytes = files.reduce((sum, f) => sum + f.bytes, 0);
@@ -248,6 +285,7 @@ export function exportCdnBundle(options = {}) {
     counts: {
       templates: catalogResult.templates.length,
       mods: catalogResult.mods.length,
+      plugins: pluginCatalogResult.plugins.length,
       previews: previewFilesCount,
       totalFiles: files.length,
     },

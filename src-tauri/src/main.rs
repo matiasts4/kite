@@ -98,7 +98,6 @@ pub mod argos_brief;
 
 use logger::{log_fatal, log_trace};
 use tauri::Manager;
-
 use acp::*;
 use agent_maintenance::*;
 use odd_tasks::*;
@@ -1216,10 +1215,9 @@ fn main() {
             plugin_runtime::commands::plugin_runtime_list_core_modules,
             plugin_runtime::commands::plugin_runtime_refresh,
             plugin_runtime::commands::plugin_runtime_get_settings,
-            plugin_runtime::commands::plugin_runtime_save_settings,
-            plugin_runtime::commands::plugin_runtime_get_config,
+            plugin_runtime::commands::plugin_runtime_save_settings, plugin_runtime::commands::plugin_runtime_get_config,
             plugin_runtime::commands::plugin_runtime_save_config,
-            plugin_runtime::commands::plugin_runtime_test_mcp_server,
+            plugin_runtime::commands::plugin_runtime_audit_manifest, plugin_runtime::commands::plugin_runtime_test_mcp_server,
             plugin_runtime::commands::plugin_runtime_set_enabled,
             plugin_runtime::commands::plugin_runtime_install_folder,
             plugin_runtime::commands::plugin_runtime_install_git,

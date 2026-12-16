@@ -1,5 +1,6 @@
 //! Core runtime orchestration for extensible plugins, sidecars, and loopback proxies.
 
+pub mod audit;
 pub mod catalog;
 pub mod cli;
 pub mod commands;
@@ -21,22 +22,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::logger::log_trace;
-use crate::plugin_runtime::proxy::{
-    global_sidecar_proxy_pool, ProxyEndpoint, SidecarProxyPool, UpstreamPortLookup,
-};
-use crate::plugin_runtime::registry::{
-    discover_plugins, install_custom_mcp, install_from_archive, install_from_folder,
-    install_from_git, load_plugin_config_values, load_runtime_settings,
-    save_plugin_config_values, save_runtime_settings, set_plugin_enabled, uninstall_plugin,
-    CustomMcpInstallSpec,
-};
+use crate::plugin_runtime::proxy::{global_sidecar_proxy_pool, ProxyEndpoint, SidecarProxyPool, UpstreamPortLookup};
+use crate::plugin_runtime::registry::{discover_plugins, install_custom_mcp, install_from_archive, install_from_folder, install_from_git, load_plugin_config_values, load_runtime_settings, save_plugin_config_values, save_runtime_settings, set_plugin_enabled, uninstall_plugin, CustomMcpInstallSpec};
 use crate::plugin_runtime::sidecar::{global_sidecar_supervisor, SidecarSupervisor};
-use crate::plugin_runtime::types::{
-    DiscoveredPlugin, PluginConfigFieldStatusDto, PluginConfigSaveResultDto, PluginMcpServer,
-    PluginMcpSummaryDto, PluginMcpTestResultDto, PluginMcpTransport, PluginRecordDto,
-    PluginRuntimeSettings, PluginSkillSummaryDto, SidecarSpec, SidecarStateKind,
-    SidecarStatusSnapshot,
-};
+use crate::plugin_runtime::types::{DiscoveredPlugin, PluginAuditSummaryDto, PluginConfigFieldStatusDto, PluginConfigSaveResultDto, PluginMcpServer, PluginMcpSummaryDto, PluginMcpTestResultDto, PluginMcpTransport, PluginRecordDto, PluginRuntimeSettings, PluginSkillSummaryDto, SidecarSpec, SidecarStateKind, SidecarStatusSnapshot};
 
 static ACTIVE_PLUGINS: OnceLock<Mutex<Vec<DiscoveredPlugin>>> = OnceLock::new();
 static ACTIVE_WORKSPACE_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -269,6 +258,7 @@ fn to_record_dto(plugin: &DiscoveredPlugin) -> PluginRecordDto {
         sidecars,
         config_schema: plugin.config_schema.clone(),
         missing_required_config: plugin.missing_required_config.clone(),
+        ui_contributions: plugin.ui_contributions.clone(),
     }
 }
 
@@ -646,6 +636,14 @@ pub fn get_plugin_config_status(
 ) -> Result<Vec<PluginConfigFieldStatusDto>, String> {
     let plugin = resolve_plugin_by_dir_id(dir_id, workspace_dir)?;
     Ok(build_plugin_config_status(&plugin))
+}
+
+pub fn audit_plugin_manifest(
+    dir_id: &str,
+    workspace_dir: Option<&Path>,
+) -> Result<PluginAuditSummaryDto, String> {
+    let plugin = resolve_plugin_by_dir_id(dir_id, workspace_dir)?;
+    Ok(crate::plugin_runtime::manifest::audit_plugin_manifest_summary(&plugin))
 }
 
 pub fn save_plugin_config_and_sync(

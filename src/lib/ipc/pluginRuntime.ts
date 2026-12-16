@@ -1,4 +1,4 @@
-import { invokeCommand, isTauriEnvironment } from './core';
+import { invokeCommand, invokeFlatCommand, isTauriEnvironment } from './core';
 
 export type PluginSourceKind = 'workspace' | 'globalKite' | 'sharedSystem';
 export type PluginManifestFormat =
@@ -97,6 +97,50 @@ export interface PluginMcpTestResultDto {
   error?: string | null;
 }
 
+export type PluginUiContributionKind = 'sidecar-view' | 'mcp-app' | 'overlay';
+export type PluginUiPlacement =
+  | 'right-dock'
+  | 'bottom-drawer'
+  | 'overlay-dialog'
+  | 'overlay-popup'
+  | 'layout-surface';
+
+export interface PluginUiContributionDto {
+  id: string;
+  title: string;
+  kind: PluginUiContributionKind;
+  target: string;
+  placement: PluginUiPlacement;
+  overlayWidthPx?: number | null;
+  overlayHeightPx?: number | null;
+  paletteKeywords: string[];
+}
+
+export type PluginAuditRiskLevel = 'low' | 'medium' | 'high';
+
+export interface PluginAuditFindingDto {
+  category: string;
+  severity: PluginAuditRiskLevel;
+  summary: string;
+  detail?: string | null;
+}
+
+export interface PluginAuditSummaryDto {
+  pluginId: string;
+  displayName: string;
+  riskLevel: PluginAuditRiskLevel;
+  runsCommands: string[];
+  networkEndpoints: string[];
+  envVarKeys: string[];
+  redactedEnvPreview: Record<string, string>;
+  sidecarCount: number;
+  mcpServerCount: number;
+  skillCount: number;
+  hasHooks: boolean;
+  uiContributionCount: number;
+  findings: PluginAuditFindingDto[];
+}
+
 export interface PluginRecordDto {
   dirId: string;
   name: string;
@@ -123,6 +167,7 @@ export interface PluginRecordDto {
   sidecars: SidecarStatusSnapshot[];
   configSchema?: PluginConfigFieldSchema[];
   missingRequiredConfig?: string[];
+  uiContributions?: PluginUiContributionDto[];
 }
 
 export interface PluginRuntimeSettings {
@@ -372,6 +417,16 @@ export async function testPluginMcpServer(
   return invokeCommand<PluginMcpTestResultDto>('plugin_runtime_test_mcp_server', {
     serverId,
     workspaceId: workspaceId ?? undefined,
+  });
+}
+
+export async function auditPluginManifest(
+  dirId: string,
+  workspacePath?: string | null,
+): Promise<PluginAuditSummaryDto> {
+  return invokeFlatCommand<PluginAuditSummaryDto>('plugin_runtime_audit_manifest', {
+    dirId,
+    workspacePath: workspacePath ?? null,
   });
 }
 

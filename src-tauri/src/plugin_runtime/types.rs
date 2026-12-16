@@ -223,6 +223,8 @@ pub struct DiscoveredPlugin {
     pub missing_required_config: Vec<String>,
     #[serde(default)]
     pub capabilities: PluginCapabilities,
+    #[serde(default)]
+    pub ui_contributions: Vec<PluginUiContribution>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,4 +342,76 @@ pub struct PluginRecordDto {
     pub config_schema: Vec<PluginConfigFieldSchema>,
     #[serde(default)]
     pub missing_required_config: Vec<String>,
+    #[serde(default)]
+    pub ui_contributions: Vec<PluginUiContribution>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginUiContributionKind {
+    SidecarView,
+    McpApp,
+    Overlay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginUiPlacement {
+    RightDock,
+    BottomDrawer,
+    OverlayDialog,
+    OverlayPopup,
+    LayoutSurface,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginUiContribution {
+    pub id: String,
+    pub title: String,
+    pub kind: PluginUiContributionKind,
+    pub target: String,
+    pub placement: PluginUiPlacement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_width_px: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_height_px: Option<u32>,
+    #[serde(default)]
+    pub palette_keywords: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginAuditRiskLevel {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAuditFindingDto {
+    pub category: String,
+    pub severity: PluginAuditRiskLevel,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAuditSummaryDto {
+    pub plugin_id: String,
+    pub display_name: String,
+    pub risk_level: PluginAuditRiskLevel,
+    pub runs_commands: Vec<String>,
+    pub network_endpoints: Vec<String>,
+    pub env_var_keys: Vec<String>,
+    pub redacted_env_preview: BTreeMap<String, String>,
+    pub sidecar_count: usize,
+    pub mcp_server_count: usize,
+    pub skill_count: usize,
+    pub has_hooks: bool,
+    pub ui_contribution_count: usize,
+    pub findings: Vec<PluginAuditFindingDto>,
 }

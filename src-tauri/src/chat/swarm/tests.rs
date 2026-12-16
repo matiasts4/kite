@@ -2782,6 +2782,7 @@ fn swarm_v2_benchmark_before_vs_after() {
             agents: vec![],
             config_schema: vec![],
             missing_required_config: vec![],
+            ui_contributions: vec![],
             capabilities: Default::default(),
         }
     }

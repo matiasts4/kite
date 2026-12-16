@@ -6,8 +6,9 @@ use crate::plugin_runtime::mcp_apps::{McpAppEntrypointDto, McpAppResourcePayload
 use crate::plugin_runtime::registry::{load_runtime_settings, CustomMcpInstallSpec};
 use crate::plugin_runtime::scheduler::ScheduledSidecarStatusDto;
 use crate::plugin_runtime::types::{
-    KiteCoreModuleDto, PluginConfigFieldStatusDto, PluginConfigSaveResultDto,
-    PluginMcpTestResultDto, PluginRecordDto, PluginRuntimeSettings, SidecarStatusSnapshot,
+    KiteCoreModuleDto, PluginAuditSummaryDto, PluginConfigFieldStatusDto,
+    PluginConfigSaveResultDto, PluginMcpTestResultDto, PluginRecordDto, PluginRuntimeSettings,
+    SidecarStatusSnapshot,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -515,6 +516,20 @@ pub async fn plugin_runtime_test_mcp_server(
         required_str_field(&req, &["serverId", "server_id", "id"], "serverId")?.to_string();
     let ws = resolve_workspace_from_req(Some(&req));
     crate::plugin_runtime::test_plugin_mcp_server(&server_id, ws.as_deref()).await
+}
+
+#[tauri::command]
+pub fn plugin_runtime_audit_manifest(
+    dir_id: String,
+    workspace_path: Option<String>,
+) -> Result<PluginAuditSummaryDto, String> {
+    let ws = workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+    crate::plugin_runtime::audit_plugin_manifest(&dir_id, ws.as_deref())
 }
 
 #[tauri::command]

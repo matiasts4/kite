@@ -383,6 +383,8 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
                 None,
                 Some(false),
                 language,
+                opt_str(&params, "resumptionHandle"),
+                opt_str(&params, "mediaResolution"),
             )
             .await;
             let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -478,6 +480,8 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
                 call_id,
                 output_json,
                 tool_name,
+                params.get("silent").and_then(Value::as_bool),
+                opt_str(&params, "imageJpegBase64"),
             )
             .await;
             Ok(res)

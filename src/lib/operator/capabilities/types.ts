@@ -10,7 +10,8 @@ export type CapabilityPackId =
   | 'browser'
   | 'agents'
   | 'code_panes'
-  | 'planning';
+  | 'planning'
+  | 'ui_dom';
 
 export interface CapabilityExecContext {
   actionIdx: number;

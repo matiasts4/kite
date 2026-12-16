@@ -62,6 +62,8 @@ import {
   registerActiveVoiceAudioTimingGetter,
   type Pcm24kPlayer,
 } from '../lib/operator/voice/pcm24kPlayer';
+import { clearStageOverlays, getStageOverlaySnapshot } from '../lib/operator/context/stageOverlayStore';
+import { captureInternalVisualSight, isVisualSightCue } from '../lib/operator/voice/visualSight';
 import { RealtimeVoiceBridge } from '../lib/operator/voice/realtimeBridge';
 import type { ActionReceipt } from '../lib/operator/contract';
 import {
@@ -629,6 +631,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
 
   const pcmPlayerRef = useRef<Pcm24kPlayer | null>(null);
   const realtimeBridgeRef = useRef<RealtimeVoiceBridge | null>(null);
+  const lastEscapePressAtRef = useRef<number>(0);
   const realtimeActiveRef = useRef(false);
   const realtimeAudioLevelUnsubRef = useRef<(() => void) | null>(null);
   const realtimeReplyCharsRef = useRef(0);
@@ -1470,6 +1473,18 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           replyAcc: '',
           receipts: [],
         };
+        if (
+          voiceSessionStore.getSnapshot().visualSightMode !== 'off' &&
+          isVisualSightCue(text)
+        ) {
+          const sight = await captureInternalVisualSight().catch(() => null);
+          if (sight?.imageJpegBase64) {
+            await realtimeBridgeRef.current.sendVisualFrame(
+              sight.imageJpegBase64,
+              `Vista actual de Kite (${sight.stageSummary})`
+            );
+          }
+        }
         const sent = await realtimeBridgeRef.current.sendUserText(text);
         if (sent) {
           return;
@@ -2238,13 +2253,41 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       // Prevent repeated firing when holding down key
       if (e.repeat) return;
 
-      // Escape: Close/Hide floating assistant orb only when the orb itself is visible
-      // (never kill an active Thread Voice Mode session when pressing Escape in Thread UI).
+      // Escape:
+      // - Double-Escape within 600ms ALWAYS triggers emergency Argos abort (clears visual overlays,
+      //   stops TTS, halts active voice capture/turn, even in Thread Voice Mode).
+      // - Single-Escape preserves modal/overlay dismissal and only closes the floating orb when visible.
       if (e.key === 'Escape') {
+        const now = Date.now();
+        const isDoubleEscape = now - lastEscapePressAtRef.current <= 600;
+        lastEscapePressAtRef.current = now;
+
+        if (isDoubleEscape) {
+          const hadOverlays = getStageOverlaySnapshot().annotations.length > 0;
+          const hadVoice =
+            isVoiceSessionActiveRef.current ||
+            voice.isListening ||
+            ttsNarrator.isSpeaking();
+          if (hadOverlays || hadVoice) {
+            e.preventDefault();
+            clearStageOverlays();
+            cancelPostSpeechRearm();
+            ttsNarrator.stop();
+            voice.stopListening();
+            void releaseOperatorCapture();
+            if (isVoiceSessionActiveRef.current) {
+              voiceSessionStore.stopSession();
+              onEndCall?.();
+            }
+            return;
+          }
+        }
+
         if (hideFloatingOrb || isTerminalTarget(e.target)) {
           return;
         }
         e.preventDefault();
+        clearStageOverlays();
         cancelPostSpeechRearm();
         voiceSessionStore.stopSession();
         ttsNarrator.stop();
@@ -2440,6 +2483,18 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           replyAcc: '',
           receipts: [],
         };
+        if (
+          voiceSessionStore.getSnapshot().visualSightMode !== 'off' &&
+          isVisualSightCue(text)
+        ) {
+          const sight = await captureInternalVisualSight().catch(() => null);
+          if (sight?.imageJpegBase64) {
+            await realtimeBridgeRef.current.sendVisualFrame(
+              sight.imageJpegBase64,
+              `Vista actual de Kite (${sight.stageSummary})`
+            );
+          }
+        }
         const sent = await realtimeBridgeRef.current.sendUserText(text);
         if (sent) {
           const scopeTid = voiceSessionStore.getActiveSessionScopeKey();

@@ -458,6 +458,7 @@ export const CapabilityPackIdSchema = z.enum([
   'agents',
   'code_panes',
   'planning',
+  'ui_dom',
 ]);
 
 export const InspectCapabilityActionSchema = z.object({
@@ -1512,13 +1513,13 @@ export const OPERATOR_NATIVE_TOOLS = [
     function: {
       name: 'inspect_capability',
       description:
-        'Load exact operations and parameter hints for an Argos capability pack (stage, dock, threads, browser, agents, code_panes, planning).',
+        'Load exact operations and parameter hints for an Argos capability pack (stage, dock, threads, browser, agents, code_panes, planning, ui_dom).',
       parameters: {
         type: 'object',
         properties: {
           pack: {
             type: 'string',
-            enum: ['stage', 'dock', 'threads', 'browser', 'agents', 'code_panes', 'planning'],
+            enum: ['stage', 'dock', 'threads', 'browser', 'agents', 'code_panes', 'planning', 'ui_dom'],
           },
         },
         required: ['pack'],
@@ -1536,7 +1537,7 @@ export const OPERATOR_NATIVE_TOOLS = [
         properties: {
           pack: {
             type: 'string',
-            enum: ['stage', 'dock', 'threads', 'browser', 'agents', 'code_panes', 'planning'],
+            enum: ['stage', 'dock', 'threads', 'browser', 'agents', 'code_panes', 'planning', 'ui_dom'],
           },
           operation: { type: 'string' },
           params: {

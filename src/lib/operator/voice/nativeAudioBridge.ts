@@ -173,6 +173,83 @@ export async function getNativeAudioStatus(): Promise<NativeCaptureStatusSnapsho
   }
 }
 
+export interface LocalSttEngineStatus {
+  id: string;
+  label: string;
+  available: boolean;
+  warmDaemonAvailable?: boolean;
+  binaryPath?: string | null;
+  modelPath?: string | null;
+  detail: string;
+}
+
+export interface LocalSttStatusResult {
+  ok: boolean;
+  available: boolean;
+  warmDaemonAvailable?: boolean;
+  engines?: LocalSttEngineStatus[];
+  error?: string;
+}
+
+export interface LocalWavTranscribeResult {
+  ok: boolean;
+  text: string;
+  backend?: string;
+  latencyMs?: number;
+  error?: string;
+}
+
+export async function getLocalSttStatus(options?: {
+  whisperModelOverride?: string;
+  parakeetModelOverride?: string;
+}): Promise<LocalSttStatusResult> {
+  if (!isNativeRustAudioSupported()) {
+    return { ok: false, available: false, warmDaemonAvailable: false };
+  }
+  try {
+    const res = await invokeFlatCommand<LocalSttStatusResult>('voice_audio_local_stt_status', {
+      ...(options?.whisperModelOverride ? { whisperModelOverride: options.whisperModelOverride } : {}),
+      ...(options?.parakeetModelOverride ? { parakeetModelOverride: options.parakeetModelOverride } : {}),
+    });
+    return res ?? { ok: false, available: false };
+  } catch (err: any) {
+    return { ok: false, available: false, error: err?.message || String(err) };
+  }
+}
+
+export async function transcribeLocalAudioWav(options: {
+  wavBase64: string;
+  language?: string;
+  preferredEngine?: string;
+  whisperModelOverride?: string;
+  parakeetModelOverride?: string;
+}): Promise<LocalWavTranscribeResult> {
+  if (!isNativeRustAudioSupported() || !options.wavBase64.trim()) {
+    return { ok: false, text: '' };
+  }
+  try {
+    const res = await invokeFlatCommand<LocalWavTranscribeResult>(
+      'voice_audio_transcribe_local_wav',
+      {
+        wavBase64: options.wavBase64,
+        ...(options.language ? { language: options.language } : {}),
+        ...(options.preferredEngine && options.preferredEngine !== 'auto'
+          ? { preferredEngine: options.preferredEngine }
+          : {}),
+        ...(options.whisperModelOverride
+          ? { whisperModelOverride: options.whisperModelOverride }
+          : {}),
+        ...(options.parakeetModelOverride
+          ? { parakeetModelOverride: options.parakeetModelOverride }
+          : {}),
+      }
+    );
+    return res ?? { ok: false, text: '' };
+  } catch (err: any) {
+    return { ok: false, text: '', error: err?.message || String(err) };
+  }
+}
+
 export interface VirtualMicInjectResult {
   ok: boolean;
   injectedSamples: number;

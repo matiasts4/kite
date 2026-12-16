@@ -7,6 +7,7 @@ import {
 } from '../../context/stageSnapshot';
 import { executeSwitchWorkspaceAction } from '../../executor/actions/switchWorkspace';
 import { executeNavigateViewAction } from '../../executor/actions/workspaceOps';
+import { captureInternalVisualSight } from '../../voice/visualSight';
 import type { CapabilityPackSpec } from '../types';
 
 const STAGE_VIEWS = [
@@ -135,6 +136,43 @@ export const stagePack: CapabilityPackSpec = {
           summaryEs: spoken,
           spokenSummaryEs: spoken,
           data: snap,
+        };
+      },
+    },
+    capture_visual_sight: {
+      name: 'capture_visual_sight',
+      summary: 'Capturar bajo demanda el estado visual actual de Kite y una imagen del browser embebido si está abierto.',
+      paramsHint: '{ includeBrowserScreenshot?: boolean, force?: boolean }',
+      directorOnly: true,
+      schema: z.object({
+        includeBrowserScreenshot: z.boolean().optional(),
+        force: z.boolean().optional(),
+      }),
+      execute: async (params, { actionIdx }) => {
+        const sight = await captureInternalVisualSight({
+          includeBrowserScreenshot: params.includeBrowserScreenshot,
+          force: params.force,
+        });
+        const hasImg = Boolean(sight.imageJpegBase64);
+        const summaryEs = hasImg
+          ? `Capturé vista visual del browser (${sight.browserUrl || 'activo'}) y controles de pantalla.`
+          : `Capturé el estado visual estructurado de pantalla (${sight.stageSummary}).`;
+        return {
+          actionIdx,
+          type: 'run_capability',
+          ok: sight.ok,
+          summaryEs,
+          spokenSummaryEs: hasImg
+            ? 'Ya tomé una captura actual del navegador.'
+            : 'Ya inspeccioné el estado actual en pantalla.',
+          data: {
+            source: sight.source,
+            stageSummary: sight.stageSummary,
+            domDigest: sight.domDigest,
+            browserUrl: sight.browserUrl,
+            unchanged: sight.unchanged,
+            ...(sight.imageJpegBase64 ? { visualFrameJpegBase64: sight.imageJpegBase64 } : {}),
+          },
         };
       },
     },

@@ -28,6 +28,7 @@ export type VoiceSessionPhase = 'inactive' | 'starting' | 'active' | 'stopping';
 export type VoiceSurface = 'orb' | 'thread';
 export type VoiceTransportKind = 'cascaded' | 'realtime';
 export type RealtimeProviderId = 'xai' | 'gemini_live' | 'openai' | 'elevenlabs';
+export type VisualSightMode = 'off' | 'on_demand' | 'active';
 
 export const ARGOS_DIRECTOR_SESSION_KEY = '__argos_director__';
 
@@ -293,6 +294,7 @@ export interface VoiceSessionState {
   turnsVersion?: number;
   liveTeleprompterLines?: LiveTeleprompterLine[];
   progressUpdatesEnabled?: boolean;
+  visualSightMode?: VisualSightMode;
   voiceError?: VoiceErrorState | null;
   inactivityNotice?: string | null;
   draftProposal?: DraftTaskProposal | null;
@@ -335,6 +337,7 @@ class VoiceSessionStore {
     turnsVersion: 0,
     liveTeleprompterLines: [],
     progressUpdatesEnabled: true,
+    visualSightMode: 'on_demand',
     voiceError: null,
     inactivityNotice: null,
   };
@@ -404,6 +407,15 @@ class VoiceSessionStore {
         listener();
       } catch {}
     });
+  }
+
+  setVisualSightMode(mode: VisualSightMode): void {
+    if (this.state.visualSightMode === mode) return;
+    this.state = {
+      ...this.state,
+      visualSightMode: mode,
+    };
+    this.notify();
   }
 
   startSession(

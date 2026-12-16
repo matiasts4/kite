@@ -23,7 +23,7 @@ export const DEFAULT_REALTIME_ENDPOINTS: Record<RealtimeProviderId, string> = {
   xai: 'wss://api.x.ai/v1/realtime',
   gemini_live:
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
-  openai: 'wss://api.openai.com/v1/realtime?model=gpt-realtime',
+  openai: 'wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini',
   elevenlabs: 'wss://api.elevenlabs.io/v1/convai/realtime?model=eleven_realtime_v1_mini',
 };
 

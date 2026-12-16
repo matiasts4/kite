@@ -16,6 +16,7 @@ import { dockPack } from './packs/dockPack';
 import { planningPack } from './packs/planningPack';
 import { stagePack } from './packs/stagePack';
 import { threadsPack } from './packs/threadsPack';
+import { uiDomPack } from './packs/uiDomPack';
 import type { CapabilityPackId, CapabilityPackSpec } from './types';
 
 export type { CapabilityPackId, CapabilityPackSpec, CapabilityOperationSpec } from './types';
@@ -28,6 +29,7 @@ export const CAPABILITY_PACKS: Record<CapabilityPackId, CapabilityPackSpec> = {
   agents: agentsPack,
   code_panes: codePanesPack,
   planning: planningPack,
+  ui_dom: uiDomPack,
 };
 
 export const CAPABILITY_PACK_IDS = Object.keys(CAPABILITY_PACKS) as CapabilityPackId[];

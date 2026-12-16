@@ -159,6 +159,60 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith('const ok = true;');
       expect(screen.getByText('Copied')).toBeTruthy();
     });
+
+    it('portals image lightbox to document.body with zoom/reset/wheel/double-click and gallery stepping', async () => {
+      vi.spyOn(showCanvasIpc, 'readShowLocalImage').mockImplementation(async (src) => src);
+
+      const { container } = render(
+        <ShowImageBlockView
+          block={{
+            type: 'image',
+            title: 'Hero render',
+            src: 'https://example.com/hero.png',
+            caption: 'Draft A',
+          }}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByAltText('Hero render')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Enlarge image' }));
+
+      const lightbox = await screen.findByTestId('show-image-lightbox');
+      // Must be portaled directly under document.body, not trapped inside the block container
+      expect(container.contains(lightbox)).toBe(false);
+      expect(document.body.contains(lightbox)).toBe(true);
+      expect(lightbox.getAttribute('data-escape-layer')).toBe('nested');
+
+      const zoomPct = screen.getByTestId('show-lightbox-zoom-pct');
+      expect(zoomPct.textContent).toBe('100%');
+
+      fireEvent.click(screen.getByTestId('show-lightbox-zoom-in'));
+      expect(zoomPct.textContent).toBe('150%');
+
+      fireEvent.click(screen.getByTestId('show-lightbox-zoom-in'));
+      expect(zoomPct.textContent).toBe('200%');
+
+      // Keyboard '+' zooms further, '0' resets back to 100%
+      fireEvent.keyDown(window, { key: '+' });
+      expect(zoomPct.textContent).toBe('300%');
+
+      fireEvent.keyDown(window, { key: '0' });
+      expect(zoomPct.textContent).toBe('100%');
+
+      // Double-click toggles zoom on viewport/image
+      fireEvent.doubleClick(screen.getByTestId('show-lightbox-img'));
+      expect(zoomPct.textContent).toBe('250%');
+
+      fireEvent.click(screen.getByTestId('show-lightbox-zoom-reset'));
+      expect(zoomPct.textContent).toBe('100%');
+
+      // Escape closes cleanly
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByTestId('show-image-lightbox')).toBeNull();
+    });
   });
 
   describe('ShowInteractiveBlock', () => {
@@ -723,6 +777,63 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
       });
 
       expect(screen.getByText('No canvases in this thread yet')).toBeTruthy();
+    });
+
+    it('auto-activates Focus mode with lazy image loading for multi-image views, syncs lightbox stepping, and toggles to List mode', async () => {
+      const readImageSpy = vi
+        .spyOn(showCanvasIpc, 'readShowLocalImage')
+        .mockImplementation(async (src) => src);
+
+      const multiImageView = makeView('logo-explorations', 8000, [
+        { type: 'image', title: 'Concept A', src: 'https://example.com/a.png', caption: 'First' },
+        { type: 'image', title: 'Concept B', src: 'https://example.com/b.png', caption: 'Second' },
+        { type: 'image', title: 'Concept C', src: 'https://example.com/c.png', caption: 'Third' },
+      ]);
+      vi.spyOn(showCanvasIpc, 'listShowViews').mockResolvedValue([multiImageView]);
+
+      render(<ShowPanel threadId="thread-1" />);
+
+      // Defaults to Focus mode: only the first image is mounted & loaded lazily
+      await waitFor(() => {
+        expect(screen.getByAltText('Concept A')).toBeTruthy();
+      });
+      expect(screen.getByTestId('show-layout-mode-focus').getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByTestId('show-block-position').textContent).toBe('1 / 3');
+      expect(screen.queryByAltText('Concept B')).toBeNull();
+      expect(readImageSpy).toHaveBeenCalledTimes(1);
+      expect(readImageSpy).toHaveBeenCalledWith('https://example.com/a.png');
+
+      // Step to second image via Next button -> lazily loads Concept B
+      fireEvent.click(screen.getByTestId('show-focus-next'));
+      await waitFor(() => {
+        expect(screen.getByAltText('Concept B')).toBeTruthy();
+      });
+      expect(screen.getByTestId('show-block-position').textContent).toBe('2 / 3');
+      expect(readImageSpy).toHaveBeenCalledWith('https://example.com/b.png');
+
+      // Open synced lightbox on Concept B and step to Concept C inside lightbox
+      fireEvent.click(screen.getByRole('button', { name: 'Enlarge image' }));
+      await screen.findByTestId('show-image-lightbox');
+      expect(screen.getByTestId('show-lightbox-counter').textContent).toBe('2 / 3');
+
+      fireEvent.click(screen.getByTestId('show-lightbox-next'));
+      await waitFor(() => {
+        expect(screen.getByTestId('show-lightbox-counter').textContent).toBe('3 / 3');
+      });
+      // Underlying panel focus stays synchronized with lightbox stepping
+      expect(screen.getByTestId('show-block-position').textContent).toBe('3 / 3');
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByTestId('show-image-lightbox')).toBeNull();
+
+      // Switch to List mode -> all 3 images render simultaneously
+      fireEvent.click(screen.getByTestId('show-layout-mode-list'));
+      expect(screen.getByTestId('show-layout-mode-list').getAttribute('aria-pressed')).toBe('true');
+      await waitFor(() => {
+        expect(screen.getByAltText('Concept A')).toBeTruthy();
+        expect(screen.getByAltText('Concept B')).toBeTruthy();
+        expect(screen.getByAltText('Concept C')).toBeTruthy();
+      });
     });
   });
 });

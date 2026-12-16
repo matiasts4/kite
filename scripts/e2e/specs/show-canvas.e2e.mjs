@@ -39,6 +39,51 @@ const SAMPLE_PROTOTYPE_HTML = [
   '</div></body></html>',
 ].join('');
 
+const SAMPLE_CONCEPT_SVGS = [
+  {
+    name: 'concept-1.svg',
+    svg: [
+      '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">',
+      '<rect width="640" height="400" rx="20" fill="#0f172a"/>',
+      '<rect x="36" y="36" width="568" height="328" rx="14" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>',
+      '<circle cx="170" cy="200" r="72" fill="#38bdf8" fill-opacity="0.24" stroke="#38bdf8" stroke-width="4"/>',
+      '<rect x="280" y="132" width="260" height="36" rx="8" fill="#38bdf8"/>',
+      '<rect x="280" y="188" width="210" height="22" rx="6" fill="#94a3b8"/>',
+      '<rect x="280" y="226" width="160" height="22" rx="6" fill="#64748b"/>',
+      '<text x="56" y="80" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="22" font-weight="700">Concept A — Ocean Grid</text>',
+      '</svg>',
+    ].join(''),
+  },
+  {
+    name: 'concept-2.svg',
+    svg: [
+      '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">',
+      '<rect width="640" height="400" rx="20" fill="#111827"/>',
+      '<rect x="36" y="36" width="568" height="328" rx="14" fill="#1f2937" stroke="#34d399" stroke-width="3"/>',
+      '<polygon points="170,118 242,262 98,262" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="4"/>',
+      '<rect x="280" y="132" width="250" height="36" rx="8" fill="#34d399"/>',
+      '<rect x="280" y="188" width="190" height="22" rx="6" fill="#d1d5db"/>',
+      '<rect x="280" y="226" width="220" height="22" rx="6" fill="#6b7280"/>',
+      '<text x="56" y="80" fill="#f9fafb" font-family="system-ui,sans-serif" font-size="22" font-weight="700">Concept B — Signal Pulse</text>',
+      '</svg>',
+    ].join(''),
+  },
+  {
+    name: 'concept-3.svg',
+    svg: [
+      '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">',
+      '<rect width="640" height="400" rx="20" fill="#18181b"/>',
+      '<rect x="36" y="36" width="568" height="328" rx="14" fill="#27272a" stroke="#f59e0b" stroke-width="3"/>',
+      '<rect x="104" y="130" width="132" height="132" rx="26" fill="#f59e0b" fill-opacity="0.24" stroke="#f59e0b" stroke-width="4"/>',
+      '<rect x="280" y="132" width="240" height="36" rx="8" fill="#f59e0b"/>',
+      '<rect x="280" y="188" width="220" height="22" rx="6" fill="#e4e4e7"/>',
+      '<rect x="280" y="226" width="150" height="22" rx="6" fill="#71717a"/>',
+      '<text x="56" y="80" fill="#fafafa" font-family="system-ui,sans-serif" font-size="22" font-weight="700">Concept C — Studio Frame</text>',
+      '</svg>',
+    ].join(''),
+  },
+];
+
 function buildSeededState(workspaceDir) {
   const baseTs = 1791770000000;
   return {
@@ -78,6 +123,15 @@ function buildSeededState(workspaceDir) {
             kind: 'user',
             text: 'Analyze daily quota refusals and draw the rollout plan beside our chat.',
             createdAtUnixMs: baseTs + 10_000,
+          },
+          {
+            id: 'cmd-unrelated-grep',
+            kind: 'command',
+            title: 'rg kite_show src-tauri/src/',
+            status: 'completed',
+            streaming: false,
+            text: 'src-tauri/src/dispatch/mcp.rs:174',
+            createdAtUnixMs: baseTs + 12_000,
           },
           {
             id: 't-show-1',
@@ -123,6 +177,9 @@ export const launchOptions = {
       path.join(stitchDir, 'quota-console.png'),
       Buffer.from(SAMPLE_PROTOTYPE_PNG_BASE64, 'base64')
     );
+    for (const item of SAMPLE_CONCEPT_SVGS) {
+      await fs.writeFile(path.join(stitchDir, item.name), item.svg, 'utf8');
+    }
     const seededState = JSON.stringify(buildSeededState(sandbox.workspaceDir));
     for (const folder of ['Kite Code Dev', 'Kite Code']) {
       const dir = path.join(sandbox.appDataDir, folder);
@@ -215,6 +272,12 @@ export async function run({ page, sandbox, artifactsDir }) {
 
   const inlineCard = page.locator('[data-testid="show-inline-card"]').first();
   await inlineCard.waitFor({ state: 'visible', timeout: 10_000 });
+  const inlineCardCount = await page.locator('[data-testid="show-inline-card"]').count();
+  if (inlineCardCount !== 1) {
+    throw new Error(
+      `Expected exactly 1 ShowInlineCard (ignoring unrelated 'rg kite_show' command), got ${inlineCardCount}`
+    );
+  }
 
   // 1. Open Show via real New tab menu and assert clean empty state + full-width RightDock fill
   await openShowTabViaNewTabMenu(page);
@@ -664,6 +727,110 @@ export async function run({ page, sandbox, artifactsDir }) {
   await page.locator('[data-testid="show-prototype-feedback-send"]').first().click();
   await protoFeedbackInput.waitFor({ state: 'hidden', timeout: 6_000 });
 
+  // 3d. Multi-image view: verify auto-Focus mode, lazy mounting (1 image at a time), top switcher stepping,
+  //     portaled glass-modal Lightbox contrast + 200% zoom + gallery stepping, and List mode toggle
+  const conceptPaths = SAMPLE_CONCEPT_SVGS.map((item) =>
+    path.join(sandbox.workspaceDir, '.stitch', item.name)
+  );
+  await page.evaluate(
+    async ({ tid, paths }) => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      await invoke('show_upsert_view', {
+        input: {
+          threadId: tid,
+          pane: 'brand-explorations',
+          title: 'Brand Explorations',
+          placement: 'right',
+          blocks: [
+            { type: 'image', title: 'Concept A — Ocean Grid', path: paths[0], caption: 'Cool blue technical grid direction' },
+            { type: 'image', title: 'Concept B — Signal Pulse', path: paths[1], caption: 'Emerald geometric waveform mark' },
+            { type: 'image', title: 'Concept C — Studio Frame', path: paths[2], caption: 'Warm amber framed emblem' },
+          ],
+        },
+      });
+    },
+    { tid: SEEDED_THREAD_ID, paths: conceptPaths }
+  );
+
+  const focusBtn = page.locator('[data-testid="show-layout-mode-focus"]').first();
+  await focusBtn.waitFor({ state: 'visible', timeout: 8_000 });
+  if ((await focusBtn.getAttribute('aria-pressed')) !== 'true') {
+    throw new Error('Expected multi-image Show view to auto-activate Focus mode');
+  }
+  const initialImageCount = await page.locator('[data-testid="show-image-block"]').count();
+  if (initialImageCount !== 1) {
+    throw new Error(`Expected lazy Focus mode to mount 1 image block, got ${initialImageCount}`);
+  }
+  const firstImg = page.locator('[data-testid="show-image-block"] img').first();
+  await firstImg.waitFor({ state: 'visible', timeout: 6_000 });
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'Show Focus switcher multi-image (1366x840)', [
+    '[data-testid="app-browser-sidebar"]',
+    '[data-testid="show-panel"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '03e-show-focus-switcher-1366x840');
+
+  // Step to image 2/3 via top switcher, then open portaled zoom lightbox and zoom to 200%
+  await page.locator('[data-testid="show-focus-next"]').first().click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="show-block-position"]')?.textContent?.trim() === '2 / 3',
+    null,
+    { timeout: 5_000 }
+  );
+  await page.locator('[data-testid="show-image-block"] img').first().waitFor({ state: 'visible', timeout: 6_000 });
+  await page.locator('[data-testid="show-image-block"] .show-media__zoom-btn').first().click();
+
+  const lightbox = page.locator('[data-testid="show-image-lightbox"]').first();
+  await lightbox.waitFor({ state: 'visible', timeout: 6_000 });
+  await page.locator('[data-testid="show-lightbox-zoom-in"]').first().click();
+  await page.locator('[data-testid="show-lightbox-zoom-in"]').first().click();
+  const zoomLabel = (await page.locator('[data-testid="show-lightbox-zoom-pct"]').first().textContent())?.trim();
+  if (zoomLabel !== '200%') {
+    throw new Error(`Expected lightbox zoom level 200%, got "${zoomLabel}"`);
+  }
+  const lightboxSurfaceCheck = await page.evaluate(() => {
+    const dialog = document.querySelector('[data-testid="show-image-lightbox"]');
+    const card = dialog?.querySelector('.show-lightbox__card');
+    if (!dialog || !card) return null;
+    const isDirectBodyChild = dialog.parentElement === document.body;
+    const cardBg = getComputedStyle(card).backgroundColor;
+    const backdropBg = getComputedStyle(dialog).backgroundColor;
+    return { isDirectBodyChild, cardBg, backdropBg };
+  });
+  if (!lightboxSurfaceCheck?.isDirectBodyChild) {
+    throw new Error(`Expected show-image-lightbox to be portaled under document.body: ${JSON.stringify(lightboxSurfaceCheck)}`);
+  }
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, 'Show zoom lightbox (1366x840)', [
+    '[data-testid="show-image-lightbox"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '03f-show-lightbox-zoom-1366x840');
+
+  // Step inside lightbox 2/3 -> 3/3 and close with Esc, confirming panel synced to 3/3
+  await page.locator('[data-testid="show-lightbox-next"]').first().click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="show-lightbox-counter"]')?.textContent?.trim() === '3 / 3',
+    null,
+    { timeout: 5_000 }
+  );
+  await page.keyboard.press('Escape');
+  await lightbox.waitFor({ state: 'hidden', timeout: 5_000 });
+  const syncedPos = (await page.locator('[data-testid="show-block-position"]').first().textContent())?.trim();
+  if (syncedPos !== '3 / 3') {
+    throw new Error(`Expected ShowPanel focus synced to 3 / 3 after lightbox stepping, got "${syncedPos}"`);
+  }
+
+  // Toggle to List mode -> all 3 image blocks mount cleanly
+  await page.locator('[data-testid="show-layout-mode-list"]').first().click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-testid="show-image-block"]').length === 3,
+    null,
+    { timeout: 6_000 }
+  );
+  // Restore Focus mode before compact 960x680 check so compact switcher layout is captured too
+  await page.locator('[data-testid="show-layout-mode-focus"]').first().click();
+  await page.waitForTimeout(140);
+
   // Verify optional Official Plugin Catalog exposes google-stitch as uninstalled by default (decoupled)
   const stitchCatalogCheck = await page.evaluate(async () => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -721,6 +888,7 @@ export async function run({ page, sandbox, artifactsDir }) {
     await invoke('show_delete_view', { threadId: tid, pane: 'quota-telemetry' }).catch(() => {});
     await invoke('show_delete_view', { threadId: tid, pane: 'quota-plan' }).catch(() => {});
     await invoke('show_delete_view', { threadId: tid, pane: 'ui-prototype' }).catch(() => {});
+    await invoke('show_delete_view', { threadId: tid, pane: 'brand-explorations' }).catch(() => {});
     localStorage.removeItem('kite.regionModsState.v1');
     window.dispatchEvent(
       new CustomEvent('kite:region-mods-changed', { detail: { state: { enabledById: {} } } })

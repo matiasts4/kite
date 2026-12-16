@@ -177,6 +177,7 @@ export interface ShowBlockFrameProps {
   onDispatchAnswer: ShowBlockAnswerDispatcher;
   onOpenBrowserUrl?: (url: string, title?: string) => void;
   onExportBrowser?: () => void;
+  onOpenImageLightbox?: (idx: number) => void;
 }
 
 function ShowBlockContent({
@@ -188,6 +189,7 @@ function ShowBlockContent({
   onDispatchAnswer,
   onOpenBrowserUrl,
   onExportBrowser,
+  onOpenImageLightbox,
 }: {
   block: ShowBlock;
   idx: number;
@@ -197,6 +199,7 @@ function ShowBlockContent({
   onDispatchAnswer: ShowBlockAnswerDispatcher;
   onOpenBrowserUrl?: (url: string, title?: string) => void;
   onExportBrowser?: () => void;
+  onOpenImageLightbox?: (idx: number) => void;
 }): React.ReactNode {
   const isSubmittingThis = Boolean(
     submittingKey?.startsWith(`${displayedView.pane}:${idx}:`)
@@ -251,7 +254,12 @@ function ShowBlockContent({
         />
       );
     case 'image':
-      return <ShowImageBlockView block={block} />;
+      return (
+        <ShowImageBlockView
+          block={block}
+          onOpenLightbox={onOpenImageLightbox ? () => onOpenImageLightbox(idx) : undefined}
+        />
+      );
     case 'compare':
       return <ShowCompareBlockView block={block} />;
     case 'markdown':
@@ -328,6 +336,7 @@ export const ShowBlockFrame: React.FC<ShowBlockFrameProps> = ({
   onDispatchAnswer,
   onOpenBrowserUrl,
   onExportBrowser,
+  onOpenImageLightbox,
 }) => {
   const { locale, t } = useMessages(modsPrimaryMessages);
   const showFrameTitle =
@@ -410,6 +419,7 @@ export const ShowBlockFrame: React.FC<ShowBlockFrameProps> = ({
           onDispatchAnswer={onDispatchAnswer}
           onOpenBrowserUrl={onOpenBrowserUrl}
           onExportBrowser={onExportBrowser}
+          onOpenImageLightbox={onOpenImageLightbox}
         />
       ) : null}
     </div>

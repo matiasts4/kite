@@ -1,5 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Maximize2, MoveHorizontal, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Maximize2,
+  MoveHorizontal,
+  RotateCcw,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { useBrowserOverlayOcclusion } from '../../../lib/browserOcclusion';
 import { useMessages } from '../../../lib/i18n';
 import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { readShowLocalImage } from '../../../lib/ipc/showCanvas';
@@ -11,16 +24,63 @@ import type {
 import './show-blocks-data.css';
 import './show-panel.css';
 
-function useResolvedImageSrc(src: string): {
+export const LIGHTBOX_MIN_ZOOM = 1;
+export const LIGHTBOX_MAX_ZOOM = 5;
+export const LIGHTBOX_DOUBLE_CLICK_ZOOM = 2.5;
+const LIGHTBOX_ZOOM_STEPS = [1, 1.5, 2, 3, 4, 5] as const;
+
+export function clampLightboxZoom(value: number): number {
+  return Math.max(
+    LIGHTBOX_MIN_ZOOM,
+    Math.min(LIGHTBOX_MAX_ZOOM, Math.round(value * 100) / 100)
+  );
+}
+
+export function stepLightboxZoom(current: number, direction: 1 | -1): number {
+  if (direction > 0) {
+    const next = LIGHTBOX_ZOOM_STEPS.find((step) => step > current + 0.01);
+    return next ?? LIGHTBOX_MAX_ZOOM;
+  }
+  for (let i = LIGHTBOX_ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+    if (LIGHTBOX_ZOOM_STEPS[i] < current - 0.01) {
+      return LIGHTBOX_ZOOM_STEPS[i];
+    }
+  }
+  return LIGHTBOX_MIN_ZOOM;
+}
+
+export interface ShowLightboxImageItem {
+  src: string;
+  title?: string;
+  alt?: string;
+  caption?: string;
+  blockIndex?: number;
+}
+
+export interface ShowImageLightboxProps {
+  open: boolean;
+  items: readonly ShowLightboxImageItem[];
+  activeIndex: number;
+  onClose: () => void;
+  onSelectIndex?: (nextIndex: number) => void;
+}
+
+function useResolvedImageSrc(src: string | null): {
   resolvedUrl: string | null;
   loading: boolean;
   error: string | null;
 } {
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(Boolean(src));
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!src) {
+      setResolvedUrl(null);
+      setLoading(false);
+      setError(null);
+      return undefined;
+    }
     let active = true;
     setLoading(true);
     setError(null);
@@ -45,19 +105,354 @@ function useResolvedImageSrc(src: string): {
   return { resolvedUrl, loading, error };
 }
 
-export const ShowImageBlockView: React.FC<{ block: ShowImageBlockType }> = ({ block }) => {
+export const ShowImageLightbox: React.FC<ShowImageLightboxProps> = ({
+  open,
+  items,
+  activeIndex,
+  onClose,
+  onSelectIndex,
+}) => {
+  const { t } = useMessages(modsPrimaryMessages);
+  const safeIndex =
+    items.length > 0 ? Math.max(0, Math.min(activeIndex, items.length - 1)) : 0;
+  const currentItem = open && items.length > 0 ? items[safeIndex] : null;
+  const hasPrev = safeIndex > 0;
+  const hasNext = safeIndex < items.length - 1;
+
+  const { resolvedUrl, loading, error } = useResolvedImageSrc(currentItem?.src ?? null);
+  const [zoom, setZoom] = useState<number>(LIGHTBOX_MIN_ZOOM);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [panning, setPanning] = useState<boolean>(false);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const dragOriginRef = useRef<{
+    clientX: number;
+    clientY: number;
+    panX: number;
+    panY: number;
+  } | null>(null);
+
+  useBrowserOverlayOcclusion(open && Boolean(currentItem), 'show-lightbox');
+
+  useEffect(() => {
+    if (!open) return;
+    setZoom(LIGHTBOX_MIN_ZOOM);
+    setPan({ x: 0, y: 0 });
+    setPanning(false);
+    dragOriginRef.current = null;
+  }, [open, safeIndex, currentItem?.src]);
+
+  useEffect(() => {
+    if (zoom <= LIGHTBOX_MIN_ZOOM) {
+      setPan({ x: 0, y: 0 });
+      setPanning(false);
+      dragOriginRef.current = null;
+    }
+  }, [zoom]);
+
+  const handleZoomIn = useCallback(() => {
+    setZoom((prev) => stepLightboxZoom(prev, 1));
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    setZoom((prev) => stepLightboxZoom(prev, -1));
+  }, []);
+
+  const handleZoomReset = useCallback(() => {
+    setZoom(LIGHTBOX_MIN_ZOOM);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const handleToggleDoubleClickZoom = useCallback(() => {
+    setZoom((prev) => {
+      if (prev > LIGHTBOX_MIN_ZOOM + 0.05) {
+        setPan({ x: 0, y: 0 });
+        return LIGHTBOX_MIN_ZOOM;
+      }
+      return LIGHTBOX_DOUBLE_CLICK_ZOOM;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!open || !currentItem) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        onClose();
+        return;
+      }
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        event.stopPropagation();
+        handleZoomIn();
+        return;
+      }
+      if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        event.stopPropagation();
+        handleZoomOut();
+        return;
+      }
+      if (event.key === '0') {
+        event.preventDefault();
+        event.stopPropagation();
+        handleZoomReset();
+        return;
+      }
+      if (event.key === 'ArrowLeft' && hasPrev && onSelectIndex) {
+        event.preventDefault();
+        event.stopPropagation();
+        onSelectIndex(safeIndex - 1);
+      } else if (event.key === 'ArrowRight' && hasNext && onSelectIndex) {
+        event.preventDefault();
+        event.stopPropagation();
+        onSelectIndex(safeIndex + 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    open,
+    currentItem,
+    hasPrev,
+    hasNext,
+    safeIndex,
+    onClose,
+    onSelectIndex,
+    handleZoomIn,
+    handleZoomOut,
+    handleZoomReset,
+  ]);
+
+  useEffect(() => {
+    if (!open || !currentItem) return undefined;
+    const el = viewportRef.current;
+    if (!el) return undefined;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const delta = event.deltaY < 0 ? 0.25 : -0.25;
+      setZoom((prev) => clampLightboxZoom(prev + delta));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [open, currentItem]);
+
+  if (!open || !currentItem || typeof document === 'undefined') {
+    return null;
+  }
+
+  const isZoomed = zoom > LIGHTBOX_MIN_ZOOM + 0.01;
+  const isAtDefault = !isZoomed && pan.x === 0 && pan.y === 0;
+  const titleLabel =
+    currentItem.title ?? currentItem.caption ?? currentItem.alt ?? t('showBlockTypeImage');
+  const transformStyle = {
+    '--lightbox-zoom': String(zoom),
+    '--lightbox-pan-x': `${Math.round(pan.x)}px`,
+    '--lightbox-pan-y': `${Math.round(pan.y)}px`,
+  } as React.CSSProperties;
+
+  return createPortal(
+    <div
+      className="show-lightbox"
+      data-testid="show-image-lightbox"
+      data-escape-layer="nested"
+      role="dialog"
+      aria-modal="true"
+      aria-label={currentItem.alt ?? currentItem.title ?? t('showImageLightboxAria')}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div className="show-lightbox__card" onClick={(e) => e.stopPropagation()}>
+        <header className="show-lightbox__header">
+          <div className="show-lightbox__title-group">
+            <span className="show-lightbox__title" title={titleLabel}>
+              {titleLabel}
+            </span>
+          </div>
+
+          <div className="show-lightbox__controls">
+            {items.length > 1 && onSelectIndex ? (
+              <div className="show-lightbox__stepper" role="group" aria-label={t('showFocusSwitcherAria')}>
+                <button
+                  type="button"
+                  className="show-btn show-btn--icon show-lightbox__ctrl-btn"
+                  aria-label={t('showImagePrevAria')}
+                  disabled={!hasPrev}
+                  onClick={() => onSelectIndex(safeIndex - 1)}
+                  data-testid="show-lightbox-prev"
+                >
+                  <ChevronLeft size={13} aria-hidden="true" />
+                </button>
+                <span className="show-lightbox__counter" data-testid="show-lightbox-counter">
+                  {`${safeIndex + 1} / ${items.length}`}
+                </span>
+                <button
+                  type="button"
+                  className="show-btn show-btn--icon show-lightbox__ctrl-btn"
+                  aria-label={t('showImageNextAria')}
+                  disabled={!hasNext}
+                  onClick={() => onSelectIndex(safeIndex + 1)}
+                  data-testid="show-lightbox-next"
+                >
+                  <ChevronRight size={13} aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+
+            <div className="show-lightbox__zoom-bar">
+              <button
+                type="button"
+                className="show-btn show-btn--icon show-lightbox__ctrl-btn"
+                aria-label={t('showImageZoomOutAria')}
+                disabled={zoom <= LIGHTBOX_MIN_ZOOM}
+                onClick={handleZoomOut}
+                data-testid="show-lightbox-zoom-out"
+              >
+                <ZoomOut size={13} aria-hidden="true" />
+              </button>
+              <span className="show-lightbox__zoom-pct" data-testid="show-lightbox-zoom-pct">
+                {`${Math.round(zoom * 100)}%`}
+              </span>
+              <button
+                type="button"
+                className="show-btn show-btn--icon show-lightbox__ctrl-btn"
+                aria-label={t('showImageZoomInAria')}
+                disabled={zoom >= LIGHTBOX_MAX_ZOOM}
+                onClick={handleZoomIn}
+                data-testid="show-lightbox-zoom-in"
+              >
+                <ZoomIn size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="show-btn show-lightbox__ctrl-btn"
+                aria-label={t('showImageZoomResetAria')}
+                disabled={isAtDefault}
+                onClick={handleZoomReset}
+                data-testid="show-lightbox-zoom-reset"
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+                <span>{t('showImageZoomResetLabel')}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="show-btn show-btn--icon"
+              aria-label={t('showImageCloseLightboxAria')}
+              onClick={onClose}
+              data-testid="show-lightbox-close"
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        <div
+          ref={viewportRef}
+          className={`show-lightbox__viewport${isZoomed ? ' show-lightbox__viewport--zoomed' : ''}${
+            panning ? ' show-lightbox__viewport--panning' : ''
+          }`}
+          data-testid="show-lightbox-viewport"
+          onPointerDown={(event) => {
+            if (!isZoomed || event.button !== 0) return;
+            event.preventDefault();
+            dragOriginRef.current = {
+              clientX: event.clientX,
+              clientY: event.clientY,
+              panX: pan.x,
+              panY: pan.y,
+            };
+            setPanning(true);
+            if (typeof event.currentTarget.setPointerCapture === 'function') {
+              try {
+                event.currentTarget.setPointerCapture(event.pointerId);
+              } catch {
+                // Synthetic test PointerEvents may not register an active pointer id.
+              }
+            }
+          }}
+          onPointerMove={(event) => {
+            if (!dragOriginRef.current) return;
+            const dx = event.clientX - dragOriginRef.current.clientX;
+            const dy = event.clientY - dragOriginRef.current.clientY;
+            setPan({
+              x: dragOriginRef.current.panX + dx,
+              y: dragOriginRef.current.panY + dy,
+            });
+          }}
+          onPointerUp={() => {
+            dragOriginRef.current = null;
+            setPanning(false);
+          }}
+          onPointerCancel={() => {
+            dragOriginRef.current = null;
+            setPanning(false);
+          }}
+        >
+          {loading ? <p className="show-muted-note">{t('showImageLoading')}</p> : null}
+          {error ? (
+            <div className="show-toast show-toast--error" role="alert">
+              {t('showImageError', { error })}
+            </div>
+          ) : null}
+          {resolvedUrl ? (
+            <img
+              src={resolvedUrl}
+              alt={currentItem.alt ?? currentItem.title ?? t('showImageEnlargedAlt')}
+              className="show-lightbox__img"
+              style={transformStyle}
+              draggable={false}
+              onDoubleClick={handleToggleDoubleClickZoom}
+              data-testid="show-lightbox-img"
+            />
+          ) : null}
+        </div>
+
+        <footer className="show-lightbox__footer">
+          <span className="show-lightbox__caption">
+            {currentItem.caption && currentItem.caption !== titleLabel ? currentItem.caption : ''}
+          </span>
+          <span className="show-lightbox__hint">{t('showImageZoomHint')}</span>
+        </footer>
+      </div>
+    </div>,
+    document.body
+  );
+};
+
+export const ShowImageBlockView: React.FC<{
+  block: ShowImageBlockType;
+  onOpenLightbox?: () => void;
+}> = ({ block, onOpenLightbox }) => {
   const { t } = useMessages(modsPrimaryMessages);
   const { resolvedUrl, loading, error } = useResolvedImageSrc(block.src);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
-  useEffect(() => {
-    if (!lightboxOpen) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setLightboxOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightboxOpen]);
+  const handleOpenLightbox = () => {
+    if (onOpenLightbox) {
+      onOpenLightbox();
+      return;
+    }
+    setLightboxOpen(true);
+  };
+
+  const singleItem = useMemo<ShowLightboxImageItem[]>(
+    () => [
+      {
+        src: block.src,
+        title: block.title,
+        alt: block.alt,
+        caption: block.caption,
+      },
+    ],
+    [block.src, block.title, block.alt, block.caption]
+  );
 
   return (
     <section className="show-block show-media__frame" data-testid="show-image-block">
@@ -73,13 +468,14 @@ export const ShowImageBlockView: React.FC<{ block: ShowImageBlockType }> = ({ bl
             src={resolvedUrl}
             alt={block.alt ?? block.title ?? block.caption ?? t('showImageGeneratedAlt')}
             className="show-media__img"
-            onClick={() => setLightboxOpen(true)}
+            loading="lazy"
+            onClick={handleOpenLightbox}
           />
           <button
             type="button"
             className="show-btn show-btn--icon show-media__zoom-btn"
             aria-label={t('showImageZoomAria')}
-            onClick={() => setLightboxOpen(true)}
+            onClick={handleOpenLightbox}
           >
             <Maximize2 size={12} aria-hidden="true" />
           </button>
@@ -87,35 +483,13 @@ export const ShowImageBlockView: React.FC<{ block: ShowImageBlockType }> = ({ bl
       ) : null}
       {block.caption ? <p className="show-media__caption">{block.caption}</p> : null}
 
-      {lightboxOpen && resolvedUrl ? (
-        <div
-          className="show-lightbox"
-          role="dialog"
-          aria-modal="true"
-          aria-label={block.alt ?? block.title ?? t('showImageLightboxAria')}
-          onClick={() => setLightboxOpen(false)}
-        >
-          <div className="show-lightbox__card" onClick={(e) => e.stopPropagation()}>
-            <div className="show-row--between">
-              <span className="show-card-frame__title">
-                {block.title ?? block.caption ?? block.alt ?? t('showBlockTypeImage')}
-              </span>
-              <button
-                type="button"
-                className="show-btn show-btn--icon"
-                aria-label={t('showImageCloseLightboxAria')}
-                onClick={() => setLightboxOpen(false)}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-            <img
-              src={resolvedUrl}
-              alt={block.alt ?? block.title ?? t('showImageEnlargedAlt')}
-              className="show-lightbox__img"
-            />
-          </div>
-        </div>
+      {!onOpenLightbox ? (
+        <ShowImageLightbox
+          open={lightboxOpen && Boolean(resolvedUrl)}
+          items={singleItem}
+          activeIndex={0}
+          onClose={() => setLightboxOpen(false)}
+        />
       ) : null}
     </section>
   );

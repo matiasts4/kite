@@ -166,9 +166,9 @@
 }
 
 .lsc-workspace-rail__badge {
-  font-size: var(--text-micro, 10.5px);
+  font-size: var(--text-badge, 11px);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.01em;
   color: var(--accent);
   white-space: nowrap;
 }

@@ -9,12 +9,15 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  buildPlansBoardColumns,
   filterPlansBoardColumns,
   usePlansBoardData,
   type PlanBoardColumnId,
   type PlanBoardItem,
   type PlanBoardSourceFilter,
+  type RawOddTaskFile,
 } from '../../lib/stages/plansBoardData';
+import { useModHostSlice } from '../../lib/mods/useModHostSlice';
 import { useLayoutOptions } from '../../lib/templates/useSurfaceSlot';
 import {
   openLayoutsSettings,
@@ -48,7 +51,41 @@ export const PlansStripBand: React.FC<PlansStripBandProps> = ({
     [workspaces, selectedWorkspaceId]
   );
 
-  const { columns, totalCount, loading, refresh } = usePlansBoardData(activeWorkspace?.id ?? null);
+  const { columns: baseColumns, loading, refresh } = usePlansBoardData(activeWorkspace?.id ?? null);
+  const liveOddSpecs = useModHostSlice('oddSpecs');
+  const columns = useMemo(() => {
+    const hasSpecItems =
+      baseColumns['in-progress'].some((item) => item.source === 'spec') ||
+      baseColumns.pending.some((item) => item.source === 'spec') ||
+      baseColumns.done.some((item) => item.source === 'spec');
+    if (hasSpecItems || liveOddSpecs.length === 0) return baseColumns;
+    const rawSpecs: RawOddTaskFile[] = liveOddSpecs.map((spec) => {
+      const completed = spec.completedTasks ?? 0;
+      const total = spec.totalTasks ?? 0;
+      const derivedStatus =
+        total > 0 && completed >= total
+          ? 'completed'
+          : completed > 0
+            ? 'in_progress'
+            : 'pending';
+      return {
+        slug: spec.slug,
+        title: spec.title,
+        status: derivedStatus,
+        relative_path: spec.relativePath,
+        completed_checks: completed,
+        total_checks: total,
+      };
+    });
+    const specCols = buildPlansBoardColumns(null, rawSpecs);
+    return {
+      'in-progress': [...specCols['in-progress'], ...baseColumns['in-progress']],
+      pending: [...specCols.pending, ...baseColumns.pending],
+      done: [...specCols.done, ...baseColumns.done],
+    };
+  }, [baseColumns, liveOddSpecs]);
+  const totalCount =
+    columns.pending.length + columns['in-progress'].length + columns.done.length;
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<PlanBoardSourceFilter>(defaultSource);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);

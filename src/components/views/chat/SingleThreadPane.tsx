@@ -17,7 +17,10 @@ import {
 import { useVoiceSession, voiceSessionStore, type VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
 import { isDefaultDraftTitle, isEphemeralDraftId } from './ephemeralDraft';
 import { unregisteredWorkingDirectoryOf } from '../../../lib/workspacePathLabel';
-import { useWorkspaceEntries } from '../../../lib/workspaceEntriesCache';
+import {
+  ensureWorkspaceEntries,
+  useWorkspaceEntries,
+} from '../../../lib/workspaceEntriesCache';
 import {
   buildVoiceSessionBoundaryItem,
   extractSeededThreadMessages,
@@ -594,6 +597,13 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const { t } = useMessages(chatComposerToolsMessages);
   const activeWsId = thread.workspaceId || (embedded ? workspaceId : null);
   const workspaceEntries = useWorkspaceEntries(activeWsId);
+  const wasRunningForEntriesRef = useRef(running);
+  useEffect(() => {
+    if (wasRunningForEntriesRef.current && !running && activeWsId) {
+      void ensureWorkspaceEntries(activeWsId, { force: true });
+    }
+    wasRunningForEntriesRef.current = running;
+  }, [running, activeWsId]);
   const currentWorkspace = activeWsId ? workspaces?.find((w) => w.id === activeWsId) : undefined;
   const effectiveWorkspaceName = activeWsId
     ? currentWorkspace?.displayName ||

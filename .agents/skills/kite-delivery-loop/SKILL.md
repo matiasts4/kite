@@ -14,6 +14,7 @@ Load before proposing, verifying, or closing changes — or packaging a release 
 ## Hard Rules
 
 - **Lowest honest tier** (`references/verifier-checklist.md` §0): **Tier 1** (micro), **Tier 2** (scoped visual), or **Tier 3** (full 4-lane).
+- **End-to-end flow discipline**: run `grill-to-odd` before drafting Tier 2/3 feature/UX ODDs, execute large vertical `T#` slices in fresh subagent contexts, run `simplify-code` pre-review on Tier 3 / multi-file diffs (~150+ lines), use `exploratory-qa` for live visual/flow sweeps, and close large ODDs with a short `reflect` + `correct` pass.
 - **Build / Release separation**: `release`, `release:fast`, `build:installer`, and `update` run unit tests + build only (or `--skip-tests` if green) and **never** re-run `verify:gate`, CDP E2E, or Verifier. Reserve `--profile full` for manual milestone audits.
 - **No false-green closeouts**: never close Tier 2/3 ODD tasks `[x]` on `FAILED`, `INCOMPLETE`, or `FAST_ONLY`; Tier 1 closes on `--tier micro` `PASS`.
 - **Static gates**: every code tier runs `verify:ipc` and `verify:design` (including Windows hidden-subprocess hygiene rules `no-unhidden-rust-command` and `no-unhidden-node-spawn`) via `verify:gate`.
@@ -46,5 +47,8 @@ Report: Tier, ODD (`S#`, `T#`), gate/build verdict, inspected PNGs + Verifier ve
 
 - [references/verifier-checklist.md](references/verifier-checklist.md) — Tier matrix, escalation, Proposer, §2A/§2B.
 - [../../../scripts/quality/gate.config.json](../../../scripts/quality/gate.config.json) — IPC/design & area routing.
+- [../grill-to-odd/SKILL.md](../grill-to-odd/SKILL.md) — Pre-ODD grilling with behavior options and vertical slices.
+- [../simplify-code/SKILL.md](../simplify-code/SKILL.md) — 4-angle pre-review cleanup (`Reuse`, `Quality`, `Efficiency`, `Altitude`).
+- [../exploratory-qa/SKILL.md](../exploratory-qa/SKILL.md) — Live zero-noise dogfooding over Desktop CDP or Kite Browser.
 - [../kite-desktop-qa/SKILL.md](../kite-desktop-qa/SKILL.md) — Desktop CDP E2E & sabotage.
 - [../../../docs/RELEASING.md](../../../docs/RELEASING.md) — Release packaging rules.

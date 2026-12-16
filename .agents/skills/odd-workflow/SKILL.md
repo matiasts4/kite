@@ -14,12 +14,14 @@ Load at the start of any feature request, bugfix, architecture proposal, or chan
 ## Hard Rules
 
 - **Authorize first**: investigation, explanation, audit, review, and planning requests are read-only until change intent is explicit. If ambiguous, ask one focused question and remain read-only.
+- **Grill before Tier 2/3 ODD**: for new features, UI/UX upgrades, or structural changes, run `grill-to-odd` first (1 fork per turn with concrete behavior options + recommendation) and slice `T#` into vertical tracer bullets sized for fresh subagent contexts; skip for obvious `Tier 1` fixes.
 - **Explore before proposing**: inspect relevant code, `AGENTS.md`, and existing `odd/tasks/*.md` proportionately first.
 - **Verbatim specs, zero scope creep**: `## Specs` and `## Log` quote user strings, commands, and errors verbatim. Never invent unrequested features; mark assumptions explicitly.
 - **Small vs Large**: never classify by counting files, lines, or tests. Classify as **large** only if resuming from original request + `git diff` alone would fail. Small tasks stay inline with no durable ODD file.
 - **Sync ODD on follow-ups**: corrections to an existing feature append the user's words to `## Log`, update only affected `S#`, and reopen/add linked tasks in the same change.
 - **Attack the premise**: if two fixes sharing one premise fail the same gate, stop, write the shared premise in one sentence, and test it directly before attempting another fix.
-- **Fix root causes, not symptoms**: a defensive guard is only a fix when the state is legitimate; if the state should never exist, trace and fix what produced it, and revert any code added for a refuted hypothesis.
+- **Fix root causes, not symptoms**: a defensive guard is only a fix when the state is legitimate; if the state should never exist, trace and fix what produced it, and revert any code added for a refuted hypothesis. Load `systematic-debugging` for non-trivial bugs (repro-first + Rule of Three).
+- **Compound closeout on large ODDs**: when closing a large ODD, run a short `reflect` + `correct` check (proposing at most 1–2 durable skill/lint/test upgrades without noise).
 - **Check off only verified truth**: mark `[x]` only after observing real checks; record skipped, blocked, or local-only checks honestly (`[NEEDS LOCAL VERIFICATION]` in cloud environments).
 - **Agent Surface Impact**: changes touching agent MCP tools, prompt compilation (`agent_mind/`), autonomy/tool policies, routines, ESTOP/safety contracts, or core skills require an `Agent Impact:` line in the ODD (`none — <reason>` or concrete template/skill/reconciliation updates) and passing `npm run verify:agent-contracts`.
 - **Risk line**: close every code change with `Risk: item N (reason)` or `Risk: none` per `references/odd-template.md`.
@@ -53,3 +55,5 @@ Report: modified/created file paths, ODD tasks (`T#`) & specs (`S#`) covered, ex
 ## References
 
 - [references/odd-template.md](references/odd-template.md) — Exact `odd/tasks/<slug>.md` schema, 6 high-risk categories, and test-first differential rule.
+- [../grill-to-odd/SKILL.md](../grill-to-odd/SKILL.md) — Pre-ODD grilling with behavior options and vertical tracer-bullet slicing.
+- [../systematic-debugging/SKILL.md](../systematic-debugging/SKILL.md) — Repro-first root-cause debugging and Rule of Three architecture brake.

@@ -186,9 +186,9 @@ describe('Settings BrowserTab', () => {
       expect(screen.getByTestId('browser-settings-notice')).toHaveTextContent('2 tab(s)');
     });
 
-    // Model pricing & harness sections are mounted and accessible inside Browser settings
-    expect(screen.getByTestId('settings-model-pricing')).toBeInTheDocument();
-    expect(screen.getByTestId('harness-settings-section')).toBeInTheDocument();
+    // Model pricing, context economy & harness sections were relocated out of Browser settings
+    expect(screen.queryByTestId('settings-model-pricing')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('harness-settings-section')).not.toBeInTheDocument();
   });
 
   afterEach(() => {

@@ -154,8 +154,8 @@ describe('SettingsModal / SettingsView as Modal', () => {
 
     render(<SettingsModal isOpen={true} onClose={onCloseSettings} />);
 
-    // Switch to Cuentas y Proveedores tab
-    const quotasTab = screen.getByRole('button', { name: /Cuentas y Proveedores/i });
+    // Switch to Proveedores y cuentas tab
+    const quotasTab = screen.getByRole('button', { name: /Proveedores y cuentas/i });
     await user.click(quotasTab);
 
     // Open AddProviderModal once lazy QuotasTab resolves
@@ -193,7 +193,7 @@ describe('SettingsModal / SettingsView as Modal', () => {
       expect(screen.getByRole('heading', { level: 2, name: 'General' })).toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole('button', { name: /Cuentas y Proveedores/i }));
+    await user.click(screen.getByRole('button', { name: /Proveedores y cuentas/i }));
     await screen.findAllByRole('button', { name: /\+ agregar proveedor/i }, { timeout: 15000 });
 
     expect(
@@ -408,7 +408,7 @@ describe('SettingsModal / SettingsView as Modal', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'General' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Keybindings' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Notifications' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Accounts & Providers' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Providers & Accounts' })).toBeInTheDocument();
     expect(await screen.findByRole('heading', { level: 2, name: 'Appearance' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Check for updates' })).toBeInTheDocument();
 
@@ -419,7 +419,7 @@ describe('SettingsModal / SettingsView as Modal', () => {
     expect(screen.getByRole('button', { name: 'Cerrar modal de configuración' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Atajos' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Notificaciones' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Cuentas y proveedores' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Proveedores y cuentas' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'Apariencia' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Buscar actualizaciones' })).toBeInTheDocument();
 
@@ -515,5 +515,38 @@ describe('SettingsModal / SettingsView as Modal', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('install-plugin-inline-view')).not.toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('renders 5 grouped sidebar sections, routes legacy aliases, and links General to Appearance', async () => {
+    const user = userEvent.setup();
+    resetAppLocaleForTests('en');
+
+    render(<SettingsModal isOpen={true} onClose={vi.fn()} initialTab="providers" />);
+
+    // Legacy 'providers' alias resolves to Providers & Accounts
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Providers & Accounts' })
+    ).toBeInTheDocument();
+
+    // All 5 semantic group headers are rendered
+    expect(screen.getByText('General & Workspace')).toBeInTheDocument();
+    expect(screen.getByText('Environment')).toBeInTheDocument();
+    expect(screen.getByText('AI, Providers & Runtime')).toBeInTheDocument();
+    expect(screen.getByText('Voice & Assistant')).toBeInTheDocument();
+    expect(screen.getByText('Extensions & Remote')).toBeInTheDocument();
+
+    // GeneralTab links directly to Appearance instead of duplicating Light/Dark toggle
+    await user.click(screen.getByRole('button', { name: 'General' }));
+    const openAppearanceBtn = await screen.findByTestId('general-open-appearance-btn');
+    await user.click(openAppearanceBtn);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Appearance' })).toHaveAttribute(
+        'aria-current',
+        'page'
+      );
+    });
+    expect(
+      (await screen.findAllByRole('heading', { level: 2, name: 'Appearance' })).length
+    ).toBeGreaterThan(0);
   });
 });

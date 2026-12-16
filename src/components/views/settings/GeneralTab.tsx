@@ -1,15 +1,16 @@
 import React from 'react';
-import { SunIcon, MoonIcon, RefreshCwIcon } from './icons';
+import { RefreshCwIcon } from './icons';
 import type { UpdateCheckResult, TelemetryPrefs } from './types';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { PrivacyPolicyCard } from './PrivacyPolicyCard';
+import { useSettingsNavigation } from './settingsNavigation';
 
 import { CURRENT_APP_VERSION } from '../../../hooks/useAppUpdater';
 import { useMessages } from '../../../lib/i18n';
 import { settingsCoreMessages } from '../../../lib/i18n/messages/settingsCore';
 
 interface GeneralTabProps {
-  mode: 'dark' | 'light';
+  mode?: 'dark' | 'light';
   autoSaveFiles: boolean;
   automaticUpdates: boolean;
   updateInfo: UpdateCheckResult | null;
@@ -17,7 +18,7 @@ interface GeneralTabProps {
   isCheckingUpdate: boolean;
   currentVersion?: string;
   telemetryPrefs?: TelemetryPrefs;
-  onToggleMode: (mode: 'dark' | 'light') => void;
+  onToggleMode?: (mode: 'dark' | 'light') => void;
   onToggleAutoSave: () => void;
   onToggleAutomaticUpdates: () => void;
   onCheckUpdate: () => void;
@@ -26,7 +27,6 @@ interface GeneralTabProps {
 }
 
 export const GeneralTab: React.FC<GeneralTabProps> = ({
-  mode,
   autoSaveFiles,
   automaticUpdates,
   updateInfo,
@@ -34,7 +34,6 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   isCheckingUpdate,
   currentVersion = CURRENT_APP_VERSION,
   telemetryPrefs = { diagnostics: false, analytics: false },
-  onToggleMode,
   onToggleAutoSave,
   onToggleAutomaticUpdates,
   onCheckUpdate,
@@ -42,6 +41,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onToggleTelemetry,
 }) => {
   const { locale, setLocale, t } = useMessages(settingsCoreMessages);
+  const { navigateTab } = useSettingsNavigation();
 
   return (
     <>
@@ -85,36 +85,18 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">{t('modeTitle')}</h3>
-              <p>{t('modeDescription')}</p>
+              <h3 className="settings-row__title">{t('themeAppearanceTitle')}</h3>
+              <p>{t('themeAppearanceDescription')}</p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label={t('colorModeAria')} className="ui-segmented">
-                <button
-                  aria-pressed={mode === 'light'}
-                  className="ui-segmented__item"
-                  onClick={() => onToggleMode('light')}
-                  type="button"
-                >
-                  {mode === 'light' && <SegmentedIndicator group="settings-general-mode" />}
-                  <span aria-hidden="true" className="ui-segmented__icon">
-                    <SunIcon size={12} strokeWidth={2} />
-                  </span>
-                  <span>{t('modeLight')}</span>
-                </button>
-                <button
-                  aria-pressed={mode === 'dark'}
-                  className="ui-segmented__item"
-                  onClick={() => onToggleMode('dark')}
-                  type="button"
-                >
-                  {mode === 'dark' && <SegmentedIndicator group="settings-general-mode" />}
-                  <span aria-hidden="true" className="ui-segmented__icon">
-                    <MoonIcon size={12} strokeWidth={2} />
-                  </span>
-                  <span>{t('modeDark')}</span>
-                </button>
-              </fieldset>
+              <button
+                className="secondary-button settings-action-btn"
+                data-testid="general-open-appearance-btn"
+                onClick={() => navigateTab('appearance')}
+                type="button"
+              >
+                {t('themeAppearanceButton')}
+              </button>
             </div>
           </div>
 
@@ -180,37 +162,21 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                   : t('versionOfficialChannel', { version: currentVersion })}
               </p>
             </div>
-            <div className="settings-row__control" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div className="settings-row__control settings-row__control--actions">
               {updateInfo?.available && onUpdateAndRestart && (
                 <button
-                  className="primary-button"
+                  className="primary-button settings-action-btn settings-action-btn--primary"
                   onClick={onUpdateAndRestart}
                   type="button"
-                  style={{
-                    height: 'var(--vl-control-md, 32px)',
-                    padding: '0 12px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                  }}
                 >
                   {t('updateAndRestart')}
                 </button>
               )}
               <button
-                className="secondary-button"
+                className="secondary-button settings-action-btn"
                 disabled={isCheckingUpdate}
                 onClick={onCheckUpdate}
                 type="button"
-                style={{
-                  height: 'var(--vl-control-md, 32px)',
-                  padding: '0 12px',
-                  fontSize: '12px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
               >
                 {isCheckingUpdate ? (
                   <>

@@ -5,25 +5,11 @@ import { springs, tweens } from '../../motion/standard/tokens';
 import { translate, useMessages } from '../../lib/i18n';
 import {
   settingsCoreMessages,
-  type SettingsCoreMessageKey,
 } from '../../lib/i18n/messages/settingsCore';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
   SettingsIcon,
-  PaletteIcon,
-  LayoutTemplateIcon,
-  SquareTerminalIcon,
-  GlobeIcon,
-  BellIcon,
-  MessageSquareIcon,
-  MicIcon,
-  AudioWaveformIcon,
-  UsersIcon,
-  PuzzleIcon,
-  ScrollTextIcon,
-  GaugeIcon,
-  SmartphoneIcon,
 } from './settings/icons';
 import { invokeCommand } from '../../lib/ipc';
 import { OPEN_SETTINGS_EVENT, type OpenSettingsDetail } from '../../lib/settingsNav';
@@ -70,7 +56,9 @@ import {
   type SettingsHistoryEntry,
   type SettingsNavigationContextValue,
 } from './settings/settingsNavigation';
+import { SETTINGS_NAV_GROUPS, SETTINGS_TAB_DEFS } from './settings/settingsNavConfig';
 import './settings.css';
+import './settings/settings-unified.css';
 
 const tabLoaders = {
   general: () => import('./settings/GeneralTab').then((m) => ({ default: m.GeneralTab })),
@@ -269,51 +257,13 @@ const SettingsTabFallback: React.FC = () => {
   );
 };
 
-interface SettingsTabDef {
-  id: SettingsTabId;
-  labelKey: SettingsCoreMessageKey;
-  blurbKey: SettingsCoreMessageKey;
-  icon: SettingsTabConfig['icon'];
-  hasDividerBefore?: boolean;
-}
-
-const SETTINGS_TAB_DEFS: SettingsTabDef[] = [
-  { id: 'general', labelKey: 'tabGeneralLabel', blurbKey: 'tabGeneralBlurb', icon: SettingsIcon },
-  {
-    id: 'customizations',
-    labelKey: 'tabCustomizationsLabel',
-    blurbKey: 'tabCustomizationsBlurb',
-    icon: PaletteIcon,
-  },
-  {
-    id: 'layouts-mods',
-    labelKey: 'tabLayoutsModsLabel',
-    blurbKey: 'tabLayoutsModsBlurb',
-    icon: LayoutTemplateIcon,
-  },
-  { id: 'terminal', labelKey: 'tabTerminalLabel', blurbKey: 'tabTerminalBlurb', icon: SquareTerminalIcon },
-  { id: 'browser', labelKey: 'tabBrowserLabel', blurbKey: 'tabBrowserBlurb', icon: GlobeIcon },
-  { id: 'notifications', labelKey: 'tabNotificationsLabel', blurbKey: 'tabNotificationsBlurb', icon: BellIcon },
-  { id: 'chat', labelKey: 'tabChatLabel', blurbKey: 'tabChatBlurb', icon: MessageSquareIcon },
-  {
-    id: 'subagents',
-    labelKey: 'tabSubagentsLabel',
-    blurbKey: 'tabSubagentsBlurb',
-    icon: UsersIcon,
-  },
-  { id: 'voice', labelKey: 'tabVoiceLabel', blurbKey: 'tabVoiceBlurb', icon: MicIcon, hasDividerBefore: true },
-  { id: 'zed', labelKey: 'tabZedLabel', blurbKey: 'tabZedBlurb', icon: AudioWaveformIcon },
-  { id: 'quotas', labelKey: 'tabQuotasLabel', blurbKey: 'tabQuotasBlurb', icon: GaugeIcon },
-  { id: 'plugins', labelKey: 'tabPluginsLabel', blurbKey: 'tabPluginsBlurb', icon: PuzzleIcon },
-  {
-    id: 'remote',
-    labelKey: 'tabRemoteLabel',
-    blurbKey: 'tabRemoteBlurb',
-    icon: SmartphoneIcon,
-  },
-  { id: 'keybindings', labelKey: 'tabKeybindingsLabel', blurbKey: 'tabKeybindingsBlurb', icon: SquareTerminalIcon },
-  { id: 'changelog', labelKey: 'tabChangelogLabel', blurbKey: 'tabChangelogBlurb', icon: ScrollTextIcon, hasDividerBefore: true },
-];
+const resolveNormalizedTabId = (tab: SettingsTabId | string | null | undefined): SettingsTabId => {
+  const normalized = normalizeLegacySettingsTabId(tab ?? null);
+  if (normalized && SETTINGS_TAB_DEFS.some((t) => t.id === normalized)) {
+    return normalized as SettingsTabId;
+  }
+  return 'general';
+};
 
 export interface SettingsViewProps {
   isOpen?: boolean;
@@ -372,7 +322,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     index: number;
   }>(() => {
     const resolvedTab: SettingsTabId = (() => {
-      if (initialTab) return initialTab;
+      if (initialTab) return resolveNormalizedTabId(initialTab);
       try {
         const savedTabRaw = readKitePref('settingsTab');
         const savedTab = normalizeLegacySettingsTabId(savedTabRaw);
@@ -498,7 +448,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     () => dictationCache.devices
   );
 
-  const handleSelectTab = useCallback((tabId: SettingsTabId) => {
+  const handleSelectTab = useCallback((rawTabId: SettingsTabId) => {
+    const tabId = resolveNormalizedTabId(rawTabId);
     setHeaderMeta(null);
     setHistoryState((prev) => {
       const cur = prev.entries[prev.index];
@@ -597,7 +548,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (initialTab) {
       setHeaderMeta(null);
       setHistoryState({
-        entries: [{ tab: initialTab, subviewKey: null }],
+        entries: [{ tab: resolveNormalizedTabId(initialTab), subviewKey: null }],
         index: 0,
       });
     }
@@ -1096,68 +1047,85 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <nav aria-label={t('settingsSectionsAria')} className="sidebar__list settings-rail">
-            {settingsTabs.map((tab) => {
-              const isSelected = activeTab === tab.id;
-              const TabIcon = tab.icon;
+            {SETTINGS_NAV_GROUPS.map((group) => {
+              const groupLabelId = `settings-rail-group-${group.id}`;
               return (
-                <React.Fragment key={tab.id}>
-                  {tab.hasDividerBefore ? (
-                    <span aria-hidden="true" className="settings-rail__divider" />
-                  ) : null}
-                  <button
-                    aria-current={isSelected ? 'page' : undefined}
-                    aria-description={tab.blurb}
-                    data-settings-nav={tab.id}
-                    className={`sidebar-row settings-rail__row${isSelected ? ' sidebar-row--selected' : ''}`}
-                    onClick={() => handleSelectTab(tab.id)}
-                    onMouseEnter={() => prefetchTab(tab.id)}
-                    onFocus={() => prefetchTab(tab.id)}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key !== 'ArrowDown' &&
-                        event.key !== 'ArrowUp' &&
-                        event.key !== 'Home' &&
-                        event.key !== 'End'
-                      ) {
-                        return;
-                      }
-                      event.preventDefault();
-                      const index = settingsTabs.findIndex((item) => item.id === tab.id);
-                      const nextIndex =
-                        event.key === 'Home'
-                          ? 0
-                          : event.key === 'End'
-                            ? settingsTabs.length - 1
-                            : event.key === 'ArrowDown'
-                              ? Math.min(index + 1, settingsTabs.length - 1)
-                              : Math.max(index - 1, 0);
-                      const next = settingsTabs[nextIndex];
-                      if (!next || next.id === tab.id) return;
-                      handleSelectTab(next.id);
-                      const rail = event.currentTarget.closest('.settings-rail');
-                      queueMicrotask(() => {
-                        rail
-                          ?.querySelector<HTMLButtonElement>(`[data-settings-nav="${next.id}"]`)
-                          ?.focus();
-                      });
-                    }}
-                    type="button"
-                  >
-                    {isSelected && (
-                      <motion.span
-                        layoutId="settings-rail-indicator"
-                        className="settings-rail__indicator"
-                        transition={springs.selection}
-                        initial={false}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="settings-rail__glyph">
-                      <TabIcon aria-hidden="true" size={14} strokeWidth={1.75} />
-                    </span>
-                    <span className="settings-rail__label">{tab.label}</span>
-                  </button>
-                </React.Fragment>
+                <div
+                  key={group.id}
+                  className="settings-rail__group"
+                  role="group"
+                  aria-labelledby={groupLabelId}
+                >
+                  <div id={groupLabelId} className="settings-rail__group-label">
+                    {t(group.labelKey)}
+                  </div>
+                  {group.tabs.map((tabDef) => {
+                    const label = t(tabDef.labelKey);
+                    const blurb = t(tabDef.blurbKey);
+                    const isSelected = activeTab === tabDef.id;
+                    const TabIcon = tabDef.icon;
+                    return (
+                      <React.Fragment key={tabDef.id}>
+                        {tabDef.hasDividerBefore ? (
+                          <span aria-hidden="true" className="settings-rail__divider" />
+                        ) : null}
+                        <button
+                          aria-current={isSelected ? 'page' : undefined}
+                          aria-description={blurb}
+                          data-settings-nav={tabDef.id}
+                          className={`sidebar-row settings-rail__row${isSelected ? ' sidebar-row--selected' : ''}`}
+                          onClick={() => handleSelectTab(tabDef.id)}
+                          onMouseEnter={() => prefetchTab(tabDef.id)}
+                          onFocus={() => prefetchTab(tabDef.id)}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key !== 'ArrowDown' &&
+                              event.key !== 'ArrowUp' &&
+                              event.key !== 'Home' &&
+                              event.key !== 'End'
+                            ) {
+                              return;
+                            }
+                            event.preventDefault();
+                            const index = settingsTabs.findIndex((item) => item.id === tabDef.id);
+                            const nextIndex =
+                              event.key === 'Home'
+                                ? 0
+                                : event.key === 'End'
+                                  ? settingsTabs.length - 1
+                                  : event.key === 'ArrowDown'
+                                    ? Math.min(index + 1, settingsTabs.length - 1)
+                                    : Math.max(index - 1, 0);
+                            const next = settingsTabs[nextIndex];
+                            if (!next || next.id === tabDef.id) return;
+                            handleSelectTab(next.id);
+                            const rail = event.currentTarget.closest('.settings-rail');
+                            queueMicrotask(() => {
+                              rail
+                                ?.querySelector<HTMLButtonElement>(`[data-settings-nav="${next.id}"]`)
+                                ?.focus();
+                            });
+                          }}
+                          type="button"
+                        >
+                          {isSelected && (
+                            <motion.span
+                              layoutId="settings-rail-indicator"
+                              className="settings-rail__indicator"
+                              transition={springs.selection}
+                              initial={false}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="settings-rail__glyph">
+                            <TabIcon aria-hidden="true" size={14} strokeWidth={1.75} />
+                          </span>
+                          <span className="settings-rail__label">{label}</span>
+                        </button>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
               );
             })}
           </nav>

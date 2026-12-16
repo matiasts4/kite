@@ -1,0 +1,183 @@
+/* Unified Settings IA, rail group labels, stable column width, and semantic control utilities */
+
+.settings-rail__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-rail__group + .settings-rail__group {
+  margin-top: var(--space-3, 12px);
+}
+
+.settings-rail__group-label {
+  padding: 2px var(--space-3, 12px) 4px;
+  color: var(--text-tertiary, var(--text-muted));
+  font-size: 11px;
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.3;
+  letter-spacing: 0;
+  user-select: none;
+}
+
+/* Stabilize column width across all tabs so dense views never jump between 840px and 980px */
+.application-settings__column,
+.application-settings__column--wide {
+  width: min(920px, 100%);
+  max-width: 920px;
+}
+
+/* Semantic control & inline status utilities (replacing static inline styles) */
+.settings-row__control--actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--vl-control-md, 32px);
+  padding: 0 12px;
+  border-radius: var(--control-radius, 8px);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.settings-action-btn--primary {
+  font-weight: var(--weight-semibold, 600);
+}
+
+.settings-inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--status-running, var(--success));
+}
+
+.terminal-font-stepper__btn {
+  min-width: 32px;
+  padding: 0 8px;
+}
+
+.terminal-font-stepper__value {
+  min-width: 56px;
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  user-select: none;
+}
+
+/* Harmonize Quotas & Browser controls with Kite .ui-card / .settings-row grammar */
+.qt-button {
+  height: var(--vl-control-sm, 28px);
+  border-radius: var(--control-radius, 8px);
+}
+
+.qt-button--md {
+  height: var(--vl-control-md, 32px);
+  border-radius: var(--control-radius, 8px);
+}
+
+.qt-input,
+.qt-input--md {
+  border-radius: var(--control-radius, 8px);
+}
+
+.browser-settings__banner {
+  border-radius: var(--card-radius, 12px);
+  padding: 10px 14px;
+}
+
+.qt-lead--tight {
+  margin: 3px 0 0;
+}
+
+.qt-empty--spaced {
+  margin: 14px 0;
+}
+
+.qt-empty--centered {
+  margin: auto;
+}
+
+.qt-empty__action {
+  margin-top: 8px;
+}
+
+.qt-empty__icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--chip-fill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.qt-usage-grid--spaced {
+  margin-top: 12px;
+}
+
+.qt-meter--thin {
+  height: 4px;
+}
+
+.qt-hint--xs {
+  font-size: 10.5px;
+}
+
+.qt-hint--spaced {
+  margin-left: 8px;
+}
+
+.qt-inline-flex {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.qt-inline-accent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+}
+
+.qt-inline-danger {
+  color: var(--status-failed);
+}
+
+.qt-usage-card__pct {
+  font-weight: 600;
+}
+
+.qt-usage-card__meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.qt-button--xs {
+  padding: 0 4px;
+  font-size: 9px;
+  height: 15px;
+}
+
+.qt-button--sm {
+  padding: 0 5px;
+  font-size: 9.5px;
+  height: 16px;
+}
+
+.qt-button--compact {
+  font-size: 11px;
+  padding: 5px 8px;
+}

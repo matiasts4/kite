@@ -156,41 +156,30 @@ export const TerminalTab: React.FC = () => {
               <h3 className="settings-row__title">{t('terminalFontSizeTitle')}</h3>
               <p>{t('terminalFontSizeDesc')}</p>
             </div>
-            <div className="settings-row__control" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div className="settings-row__control settings-row__control--actions">
               <fieldset aria-label={t('terminalFontSizeAria')} className="ui-segmented">
                 <button
                   type="button"
-                  className="ui-segmented__item"
+                  className="ui-segmented__item terminal-font-stepper__btn"
                   disabled={terminalAppearance.fontSize <= 10}
                   onClick={() =>
                     handleUpdateTerminalAppearance({ fontSize: terminalAppearance.fontSize - 1 })
                   }
                   aria-label={t('terminalFontSizeDecreaseAria')}
-                  style={{ minWidth: '32px', padding: '0 8px' }}
                 >
                   -
                 </button>
-                <span
-                  className="ui-segmented__item"
-                  style={{
-                    minWidth: '56px',
-                    cursor: 'default',
-                    fontVariantNumeric: 'tabular-nums',
-                    fontWeight: 600,
-                    userSelect: 'none',
-                  }}
-                >
+                <span className="ui-segmented__item terminal-font-stepper__value">
                   {terminalAppearance.fontSize} px
                 </span>
                 <button
                   type="button"
-                  className="ui-segmented__item"
+                  className="ui-segmented__item terminal-font-stepper__btn"
                   disabled={terminalAppearance.fontSize >= 22}
                   onClick={() =>
                     handleUpdateTerminalAppearance({ fontSize: terminalAppearance.fontSize + 1 })
                   }
                   aria-label={t('terminalFontSizeIncreaseAria')}
-                  style={{ minWidth: '32px', padding: '0 8px' }}
                 >
                   +
                 </button>

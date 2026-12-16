@@ -145,11 +145,11 @@ export async function run(ctx) {
     }
     await page.locator('[data-testid="sidebar"]').waitFor({ state: 'visible', timeout: 15_000 });
 
-    // Flow A: Settings -> Browser & Runtime -> Harness & External Hosts section
+    // Flow A: Settings -> Agents & Subagents -> Harness & External Hosts section
     const { backdrop, dialog } = await openSettingsModal(page);
-    const browserNavBtn = dialog.locator('button[data-settings-nav="browser"]');
-    await assertVisibleAndClickableRect(browserNavBtn, 'Settings Browser & Runtime nav tab');
-    await browserNavBtn.click();
+    const subagentsNavBtn = dialog.locator('button[data-settings-nav="subagents"]');
+    await assertVisibleAndClickableRect(subagentsNavBtn, 'Settings Agents & Subagents nav tab');
+    await subagentsNavBtn.click();
 
     const harnessSection = dialog.locator('[data-testid="harness-settings-section"]');
     await harnessSection.scrollIntoViewIfNeeded();
@@ -294,7 +294,7 @@ export async function run(ctx) {
 
     // Compact 960x680 Settings Harness check
     const { dialog: compactDialog } = await openSettingsModal(page);
-    await compactDialog.locator('button[data-settings-nav="browser"]').click();
+    await compactDialog.locator('button[data-settings-nav="subagents"]').click();
     const compactHarness = compactDialog.locator('[data-testid="harness-settings-section"]');
     await compactHarness.scrollIntoViewIfNeeded();
     await compactHarness.waitFor({ state: 'visible', timeout: 10_000 });

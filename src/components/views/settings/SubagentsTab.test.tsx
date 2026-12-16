@@ -307,6 +307,36 @@ describe('SubagentsTab', () => {
         };
         return structuredClone(freeLaneBudgetState);
       }
+      if (cmd === 'harness_doctor') {
+        return {
+          ok: true,
+          detectedHosts: ['antigravity'],
+          ruleBudgets: [],
+          checks: [],
+        };
+      }
+      if (cmd === 'harness_plan') {
+        return {
+          detectedHosts: ['antigravity'],
+          targetHosts: ['antigravity'],
+          profile: 'balanced',
+          replaceExternalMemory: false,
+          actions: [],
+          ruleBudgets: [],
+          createCount: 0,
+          updateCount: 0,
+          disableCount: 0,
+          skipCount: 0,
+          hasChanges: false,
+          warnings: [],
+        };
+      }
+      if (cmd === 'harness_list_backups') {
+        return [];
+      }
+      if (cmd === 'harness_cutover_preflight') {
+        return null;
+      }
       return { ok: true };
     });
   });

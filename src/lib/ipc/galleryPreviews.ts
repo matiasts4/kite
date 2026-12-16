@@ -50,9 +50,25 @@ const SIDEBAR_PREVIEW_SLOTS = new Set<string>([
 export function resolvePrimaryModPreviewVariant(params: {
   defaultRegion?: string | null;
   allowedSlots?: readonly string[] | null;
+  defaultSlots?: readonly string[] | null;
   previewImages?: GalleryPreviewImagesMap | null;
 }): GalleryPreviewVariant {
   const region = params.defaultRegion?.trim() ?? '';
+  if (
+    params.defaultSlots?.[0] === 'titlebar.pill' ||
+    region === 'titlebar.pill' ||
+    region === 'titlebar'
+  ) {
+    return params.previewImages?.titlebar ? 'titlebar' : 'default';
+  }
+  if (
+    region === 'status-bar' &&
+    !params.defaultSlots?.length &&
+    params.allowedSlots?.[0] === 'titlebar.pill' &&
+    params.previewImages?.titlebar
+  ) {
+    return 'titlebar';
+  }
   if (region === 'composer.toolbar' || region === 'composer') {
     if (!params.previewImages || params.previewImages.composer) {
       return 'composer';

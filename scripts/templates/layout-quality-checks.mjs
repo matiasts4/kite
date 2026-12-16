@@ -152,6 +152,39 @@ export function assertDistinctLayoutCatalog(manifests, options = {}) {
   return { entries, pairs };
 }
 
+const SECONDARY_REGION_VARIANTS = ['right-dock', 'sidebar', 'status-bar', 'composer', 'titlebar', 'context'];
+
+function resolvePrimaryRegionVariant(modEntry, variantSha256) {
+  if (!modEntry) return 'right-dock';
+  const defaultSlots = Array.isArray(modEntry.defaultSlots) ? modEntry.defaultSlots : [];
+  const allowedSlots = Array.isArray(modEntry.allowedSlots) ? modEntry.allowedSlots : [];
+  const allowedRegions = Array.isArray(modEntry.allowedRegions) ? modEntry.allowedRegions : [];
+  const defaultRegion = modEntry.defaultRegion;
+  const hasRightDock =
+    defaultSlots.includes('right-dock') ||
+    allowedSlots.includes('right-dock') ||
+    allowedRegions.includes('right-dock') ||
+    defaultRegion === 'right-dock';
+
+  if (defaultSlots.includes('titlebar.pill') || defaultRegion === 'titlebar.pill') {
+    return 'titlebar';
+  }
+  if (
+    defaultSlots[0] === 'composer.toolbar' ||
+    defaultRegion === 'composer.toolbar' ||
+    (defaultSlots.includes('composer.toolbar') && !hasRightDock)
+  ) {
+    return 'composer';
+  }
+  if (defaultRegion === 'sidebar' && !hasRightDock && !variantSha256?.['right-dock']) {
+    return 'sidebar';
+  }
+  if (defaultRegion === 'status-bar') {
+    return 'status-bar';
+  }
+  return 'right-dock';
+}
+
 function expectedVariantsForMod(modEntry) {
   const hasExplicitSlots = Array.isArray(modEntry.allowedSlots) && modEntry.allowedSlots.length > 0;
   const slots = new Set([
@@ -176,6 +209,12 @@ function expectedVariantsForMod(modEntry) {
     ) {
       expected.add('sidebar');
     }
+  }
+  if (
+    (Array.isArray(modEntry.defaultSlots) && modEntry.defaultSlots.includes('titlebar.pill')) ||
+    modEntry.defaultRegion === 'titlebar.pill'
+  ) {
+    expected.add('titlebar');
   }
   return [...expected];
 }
@@ -209,6 +248,7 @@ export function assertPreviewCoverage({
 
   const modEntriesById = new Map(mods.map((m) => [m.id, m]));
   const modIds = [...new Set([...builtinModIds, ...mods.map((m) => m.id)])];
+  const seenPrimarySha = new Map();
   for (const id of modIds) {
     const meta = packagedPreviews?.mods?.[id];
     if (!meta || !meta.previewImages?.default) {
@@ -227,6 +267,44 @@ export function assertPreviewCoverage({
         for (const variant of expectedVariantsForMod(modEntry)) {
           if (!meta.previewImages[variant]) {
             missing.push(`mod '${id}' is missing '${variant}' preview variant required by its declared slots`);
+          }
+        }
+      }
+      if (SHA256_HEX_RE.test(meta.previewImageSha256 ?? '')) {
+        const normPrimarySha = meta.previewImageSha256.toLowerCase();
+        if (seenPrimarySha.has(normPrimarySha)) {
+          missing.push(
+            `mod '${id}' shares identical primary previewImageSha256 with mod '${seenPrimarySha.get(normPrimarySha)}'`
+          );
+        } else {
+          seenPrimarySha.set(normPrimarySha, id);
+        }
+      }
+      if (meta.variantSha256 && typeof meta.variantSha256 === 'object') {
+        const seenRegionShas = new Map();
+        for (const variant of SECONDARY_REGION_VARIANTS) {
+          const sha = meta.variantSha256[variant];
+          if (!sha) continue;
+          const norm = String(sha).toLowerCase();
+          if (seenRegionShas.has(norm)) {
+            missing.push(
+              `mod '${id}' has duplicate preview bytes for variants '${seenRegionShas.get(norm)}' and '${variant}'`
+            );
+          } else {
+            seenRegionShas.set(norm, variant);
+          }
+        }
+        if (meta.variantSha256.default) {
+          const defaultSha = String(meta.variantSha256.default).toLowerCase();
+          const primaryRegion = resolvePrimaryRegionVariant(modEntry, meta.variantSha256);
+          for (const variant of SECONDARY_REGION_VARIANTS) {
+            if (variant === primaryRegion) continue;
+            const sha = meta.variantSha256[variant];
+            if (sha && String(sha).toLowerCase() === defaultSha) {
+              missing.push(
+                `mod '${id}' secondary variant '${variant}' is byte-identical to 'default' (expected primary region '${primaryRegion}')`
+              );
+            }
           }
         }
       }

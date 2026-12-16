@@ -29,6 +29,7 @@ pub const ALLOWED_PREVIEW_VARIANTS: &[&str] = &[
     "sidebar",
     "status-bar",
     "composer",
+    "titlebar",
     "context",
 ];
 

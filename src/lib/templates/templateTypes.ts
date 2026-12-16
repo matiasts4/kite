@@ -91,6 +91,7 @@ export const GALLERY_PREVIEW_VARIANTS = [
   'sidebar',
   'status-bar',
   'composer',
+  'titlebar',
   'context',
 ] as const;
 export type GalleryPreviewVariant = (typeof GALLERY_PREVIEW_VARIANTS)[number];
@@ -286,7 +287,7 @@ export const DEFAULT_KITE_TEMPLATE: KiteTemplateManifest = {
       default: 'https://templates.kitecode.dev/v1/previews/layouts/default.webp',
       code: 'https://templates.kitecode.dev/v1/previews/layouts/default--code.webp',
     },
-    previewImageSha256: 'c48272799796c794ad56828b17f6b6c10507448f0eb652ba5e1b368f7fce944d',
+    previewImageSha256: 'b8bae74b9b2120b995c8bd4e24c76d0c43884be219062787c9f13360bc9668da',
   },
   shapes: {
     profile: 'default',
@@ -366,6 +367,7 @@ export const KITE_TEMPLATE_JSON_SCHEMA = {
             sidebar: { type: 'string', minLength: 1, maxLength: 512 },
             'status-bar': { type: 'string', minLength: 1, maxLength: 512 },
             composer: { type: 'string', minLength: 1, maxLength: 512 },
+            titlebar: { type: 'string', minLength: 1, maxLength: 512 },
             context: { type: 'string', minLength: 1, maxLength: 512 },
           },
         },

@@ -8,6 +8,8 @@ import {
   type RegisteredModEntry,
 } from './modTypes';
 
+export type { RegisteredModEntry };
+
 export const MOD_REGISTRY_CHANGED_EVENT = 'kite:mod-registry-changed';
 
 const OFFICIAL_QUOTAS_MOD: KiteModManifest = {

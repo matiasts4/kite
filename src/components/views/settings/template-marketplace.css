@@ -159,7 +159,7 @@
 .tpl-marketplace__grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
-  gap: var(--space-3, 12px);
+  gap: var(--space-4, 16px);
 }
 
 .tpl-card {
@@ -690,10 +690,10 @@
   gap: 4px;
   padding: 2px 7px;
   border-radius: var(--pill-radius, 9999px);
-  font-size: var(--text-badge, 10px);
-  font-weight: var(--weight-semibold, 600);
+  font-size: var(--text-micro, 10px);
+  font-weight: var(--weight-medium, 500);
   border: 1px solid var(--glass-inner-border, var(--vl-stroke));
-  background: var(--chip-fill);
+  background: var(--glass-field-bg, var(--chip-fill));
   color: var(--text-secondary);
   white-space: nowrap;
 }

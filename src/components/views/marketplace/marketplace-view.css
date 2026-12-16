@@ -156,7 +156,7 @@
   }
 }
 
-/* Tier 1 Pillar Switcher */
+/* Tier 1 Pillar Switcher (Shared .ui-segmented + SegmentedIndicator) */
 .mkt-tier1 {
   display: flex;
   align-items: center;
@@ -166,45 +166,46 @@
   border-bottom: 1px solid var(--glass-inner-border, var(--vl-stroke));
 }
 
-.mkt-pillar-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: var(--vl-control-md, 32px);
-  padding: 0 14px;
-  border-radius: var(--control-radius, 8px);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
+.mkt-segmented {
+  max-width: 100%;
+  overflow: visible;
+}
+
+.mkt-segmented--pillars {
+  flex-wrap: wrap;
+  height: auto;
+  row-gap: 4px;
+}
+
+.mkt-segmented .ui-segmented__item {
+  gap: 6px;
+  padding: 0 11px;
+}
+
+.mkt-segmented--pillars .ui-segmented__item {
   font-size: var(--text-body-sm, 13px);
+}
+
+.mkt-segmented .ui-segmented__item[aria-selected='true'] {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-primary);
   font-weight: var(--weight-semibold, 600);
-  white-space: nowrap;
-  flex-shrink: 0;
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.mkt-pillar-tab:hover {
+.mkt-segmented .ui-segmented__item:hover:not(:disabled):not([aria-selected='true']) {
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
-}
-
-.mkt-pillar-tab--active {
-  color: var(--text-primary);
-  border-color: var(--glass-card-border, var(--vl-stroke-strong));
-  background: var(--glass-elevated-bg, var(--block-fill));
 }
 
 .mkt-tab-count {
-  font-size: var(--text-badge, 11px);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro, 10.5px);
   font-weight: var(--weight-medium, 500);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.mkt-pillar-tab--active .mkt-tab-count,
-.mkt-source-tab--active .mkt-tab-count {
+.mkt-segmented .ui-segmented__item[aria-selected='true'] .mkt-tab-count {
   color: var(--text-secondary);
 }
 
@@ -215,40 +216,6 @@
   justify-content: space-between;
   gap: var(--space-3, 12px);
   flex-wrap: wrap;
-}
-
-.mkt-source-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.mkt-source-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--control-row, 28px);
-  padding: 0 10px;
-  border-radius: var(--control-radius, 8px);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: var(--text-caption, 12px);
-  font-weight: var(--weight-medium, 500);
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.mkt-source-tab:hover {
-  color: var(--text-primary);
-}
-
-.mkt-source-tab--active {
-  color: var(--text-primary);
-  border-color: var(--glass-inner-border, var(--vl-stroke));
-  background: var(--glass-field-bg, var(--chip-fill));
-  font-weight: var(--weight-semibold, 600);
 }
 
 .mkt-controls {
@@ -404,12 +371,14 @@
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--glass-card-border, var(--vl-stroke));
   background: var(--glass-elevated-bg, var(--block-fill));
+  box-shadow: var(--vl-inset);
   overflow: hidden;
-  transition: border-color 160ms ease, transform 160ms ease;
+  transition: border-color var(--duration-ink, 150ms) var(--ease-ink, ease),
+              background-color var(--duration-ink, 150ms) var(--ease-ink, ease);
 }
 
 .mkt-tile:hover {
-  border-color: var(--vl-stroke-strong, var(--accent));
+  border-color: var(--glass-card-border-hover, var(--vl-stroke-strong));
 }
 
 .mkt-tile__trigger {
@@ -434,7 +403,7 @@
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 10;
-  padding: 7px;
+  padding: var(--space-2, 8px);
   overflow: hidden;
   background: color-mix(in srgb, var(--text-primary) 4%, var(--vl-surface-canvas, var(--pane)));
   border-bottom: 1px solid var(--glass-inner-border, var(--vl-stroke));
@@ -446,7 +415,7 @@
   display: block;
   object-fit: cover;
   object-position: center center;
-  border-radius: calc(var(--card-radius, 12px) - 4px);
+  border-radius: calc(var(--card-radius, 12px) - var(--space-2, 8px));
   border: 1px solid var(--glass-inner-border, var(--vl-stroke));
   background: var(--vl-surface-canvas, var(--pane));
   transition: transform 220ms ease;
@@ -494,8 +463,8 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 6px;
-  border-radius: var(--vl-radius-sm, 6px);
+  padding: 2px 7px;
+  border-radius: var(--pill-radius, 9999px);
   border: 1px solid var(--glass-inner-border, var(--vl-stroke));
   background: var(--glass-field-bg, var(--chip-fill));
   color: var(--text-secondary);
@@ -553,7 +522,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 14px;
+  padding: var(--space-3, 12px);
   min-width: 0;
 }
 
@@ -871,6 +840,18 @@
   }
   .mkt-hero__copy {
     text-align: left;
+  }
+}
+
+@container (max-width: 680px) {
+  .mkt-segmented--pillars {
+    width: 100%;
+    padding: 3px;
+  }
+  .mkt-segmented--pillars .ui-segmented__item {
+    padding: 0 8px;
+    font-size: var(--text-caption, 12px);
+    height: var(--vl-control-sm, 28px);
   }
 }
 

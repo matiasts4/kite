@@ -530,12 +530,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/board.json",
       "downloadSizeBytes": 3880,
-      "sha256": "6cc25b25e991e469d7671559a1592794362e594c7e88e2312b924b24a93ff772",
+      "sha256": "8545c3823ae8c3a72880a0facf8ee8b1d90aa8926349592ba7464d52880d11e9",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/board.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/board.webp"
       },
-      "previewImageSha256": "5dc2628ab9f0b1cd0e92bf59e398fe261d566923d743ce8202491b2d1f147af1",
+      "previewImageSha256": "d4cb6733ecd27e1cf2f54f8efa5984d4a08d318911c6cf8fcfda26627dc0be79",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -594,12 +594,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/mission.json",
       "downloadSizeBytes": 3879,
-      "sha256": "fb87bf61d6c471de937ccd5ff12470048849b66b90401469754663842b6353b2",
+      "sha256": "ab1c4c383dcf363fda9f00535f733143093ac2a2a35e8d8bd6abf8c7227fe9bf",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/mission.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/mission.webp"
       },
-      "previewImageSha256": "599d133b03b6348b7f5b8e8f16aa2271fd4c7bf6f392ce95316816f97a312609",
+      "previewImageSha256": "6f1aad5eb0e096066b5168f97fe88de6ca9c227ca0795516f3ae68143c8ee33a",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -658,12 +658,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/plans.json",
       "downloadSizeBytes": 3685,
-      "sha256": "3129ceb39f76494bfd791a6ee4bbdccfaeb4cba70a43cb9443ce20f7e3aee368",
+      "sha256": "904e2095576c66e45f2865494ff7991df7a19c833513931ea58e5d7f44ee2cde",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp"
       },
-      "previewImageSha256": "a73c9b634c96086c3c412f1cafe34398f98d13af74410aac6be1c03b526d72c1",
+      "previewImageSha256": "7bea81364735d3497a11d438b374a82f9d2378eb1acfa8017784e1d6a9a30cf7",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -722,12 +722,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/review.json",
       "downloadSizeBytes": 3769,
-      "sha256": "634e09384ddad58e832d971073996a89e20c688a9d637d43e186550d94e8c607",
+      "sha256": "28306adaf1eab582a654cf4958a8bc0276aa4a57f0e4002fa5f25823d0216d5c",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/review.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/review.webp"
       },
-      "previewImageSha256": "71b0051627b5dc93d5055f2a23f03ffd38c9c3a3b095ce8a84bf5c9fc83dfde2",
+      "previewImageSha256": "374044f52b7182edf002c9ef55b6fd5e066c0e12c0f9b271cb5da12ba24e9139",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -787,12 +787,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/threads.json",
       "downloadSizeBytes": 4080,
-      "sha256": "f7bca92ae3ee04f365f51f448f6c513a9a186514d05006f03e3e90f8a1ef55f3",
+      "sha256": "827a9a513a1879a1e8230a2ebb53073e7ff7c7222a09fa53caafd9032e8fbf7d",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp"
       },
-      "previewImageSha256": "708a6e202278b4734126825275964e2e6dc6c8750112a92bf8b055cf3d4284cc",
+      "previewImageSha256": "9c9dcf7b17a0e890d06f2dbcd7128f2fd5fd60164ac9e5a239882b485504970e",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -851,13 +851,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/workbench.json",
       "downloadSizeBytes": 4375,
-      "sha256": "5980bb36ac73b1fe78ec86c9ef814fe16c5e14d39cf7e898c079ee077a3c77d6",
+      "sha256": "c1040b89178865a80effedcca7f243b7ef14e3d4301d293b81b91de2268084d1",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
         "code": "https://templates.kitecode.dev/v1/previews/layouts/workbench--code.webp"
       },
-      "previewImageSha256": "b72c8caa3cfdb514934ba7f21926e543b19f646698a9caa9fa9304a50622196b",
+      "previewImageSha256": "2993822a8621c5f68acb374c97d63c04a029362aa840dda541f0d79ceb8b44af",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -917,12 +917,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/zen.json",
       "downloadSizeBytes": 3669,
-      "sha256": "0aa9d57021a7d87fb37eb4a2d3aff84fcbfd038a6bf3515af331927fc41353c5",
+      "sha256": "c474820db49d3ea9a324264a3647bdf6f86d7285195e3cbb05b0ecec0f8e15a6",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp"
       },
-      "previewImageSha256": "dba0ebb2c9f4c8eb81ceecb5f049e7f2b3c4c6a3326c8333204d1f9af36a44ae",
+      "previewImageSha256": "71277e34f124df2662953a8bd57c7e19452e8930a78f42600dbd5bf814e2beea",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",

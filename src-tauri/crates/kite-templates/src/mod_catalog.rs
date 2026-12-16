@@ -340,7 +340,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/agent-radar.json",
       "downloadSizeBytes": 3694,
-      "sha256": "2c7fc202940ee8074e18e2c2c93a6ce85390e928531e8d15f35ce6e42d9618f1",
+      "sha256": "60ea6edf3d2869bad99c45dac5e79476d300a36a79b287f0bb59dd7123496f8f",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/agent-radar.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/agent-radar.webp",
@@ -348,7 +348,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/agent-radar--status-bar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/agent-radar--context.webp"
       },
-      "previewImageSha256": "74f0cf773837969768a6f5a741128273fadaa2831d951b6dd3e8fa15a00badbd"
+      "previewImageSha256": "72f1ae23143cc54c5dc2855369276d2f9e2984459eaef558809be03579cb5f65"
     },
     {
       "id": "approvals-triage",
@@ -395,16 +395,17 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/approvals-triage.json",
-      "downloadSizeBytes": 3357,
-      "sha256": "4285f82605d93b575fc582aa81bf508d4d5eab5b8bd0dabfb333bc57c2f2ccec",
+      "downloadSizeBytes": 3422,
+      "sha256": "625c60d8acec3995fcc982de01e533b6486b4378f41633a67627082b16be2bde",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/approvals-triage.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/approvals-triage.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/approvals-triage--sidebar.webp",
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/approvals-triage--status-bar.webp",
+        "titlebar": "https://templates.kitecode.dev/v1/previews/mods/approvals-triage--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/approvals-triage--context.webp"
       },
-      "previewImageSha256": "84a07ba14c3eec83b44b14b5efa4a4bfb14aa8b34011fd1fa5d4e9a5bee4f343"
+      "previewImageSha256": "13fde35ed34d3941e09bc8b0efbfc8e9b3c7cb07ddb3fa51d57d000536cbf9f0"
     },
     {
       "id": "context-radar",
@@ -448,16 +449,17 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/context-radar.json",
-      "downloadSizeBytes": 2618,
-      "sha256": "7cfdbe35029a12a29c6bda59a825df0b600c2eec3678008eb9960cc577003b72",
+      "downloadSizeBytes": 2680,
+      "sha256": "0aeb2a159fc4570429e195f69564b0c8b47294849576df4d2bf618c80f2e92aa",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/context-radar.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/context-radar.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/context-radar--sidebar.webp",
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/context-radar--status-bar.webp",
+        "titlebar": "https://templates.kitecode.dev/v1/previews/mods/context-radar--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/context-radar--context.webp"
       },
-      "previewImageSha256": "16bfdc14c5b171840832aaac01bbb0d3f3591a774dca468f6f79f1cfcc90e851"
+      "previewImageSha256": "cd90613460af6bd0fab6b0e53e109273698e8943b40cc17864d2a3625aab447a"
     },
     {
       "id": "focus-timer",
@@ -501,16 +503,17 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/focus-timer.json",
-      "downloadSizeBytes": 1511,
-      "sha256": "210e32cde8e6f6c62a39678deb41f341e70daf399baaaa92862378dda7b76550",
+      "downloadSizeBytes": 1571,
+      "sha256": "0b8c8f936c1ca52d37ca61d4c4485bfb83a1ea8409cd03e2e67579d45a975170",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/focus-timer.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/focus-timer.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/focus-timer--sidebar.webp",
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/focus-timer--status-bar.webp",
+        "titlebar": "https://templates.kitecode.dev/v1/previews/mods/focus-timer--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/focus-timer--context.webp"
       },
-      "previewImageSha256": "ebca246bb39e85652fbf2a250c3822d98b99119da65223d1aadcc9697b4d6a5a"
+      "previewImageSha256": "b395ed873e2137cd33dc3ea72c3d09081866605cd0a08f7fcf884f1b3e1446f3"
     },
     {
       "id": "git-timeline",
@@ -556,16 +559,17 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/git-timeline.json",
-      "downloadSizeBytes": 2808,
-      "sha256": "24c0ab9d1516fd7b6099da9350f4a87daa719967c89972c5e4681ed64cf2c54b",
+      "downloadSizeBytes": 2869,
+      "sha256": "4ef9906c77d983c22adb874e7af8910e4dd8288e98b0fe262586c4f3da98857b",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/git-timeline.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/git-timeline.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/git-timeline--sidebar.webp",
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/git-timeline--status-bar.webp",
+        "titlebar": "https://templates.kitecode.dev/v1/previews/mods/git-timeline--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/git-timeline--context.webp"
       },
-      "previewImageSha256": "5d9f8b5833c0976e91e08b6cc0b5764a2173c6399d814b5bf1385484f1c59e1e"
+      "previewImageSha256": "f35633f913c5fb35c7309a468b663df43fe3208cd4167397a79eac72b21c155a"
     },
     {
       "id": "kite-verse",
@@ -611,7 +615,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/kite-verse.json",
       "downloadSizeBytes": 2034,
-      "sha256": "a74c1f2b7f046aa72bd32ec297f4e6912a274db1e061039c53d7ca3a3e072bcc",
+      "sha256": "a2d25ac225e8e247c2832a85c3686550a78a7cbb12e80880542204d147c261b0",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/kite-verse.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/kite-verse.webp",
@@ -619,7 +623,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/kite-verse--status-bar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/kite-verse--context.webp"
       },
-      "previewImageSha256": "ae46e05aa2b509a513700f6c03affc8fac94e13b502bbfc1bcb02a8034cc1084"
+      "previewImageSha256": "dbe55a004033e1c83ad76d78986a0c962b694c732f2d516a3b4f36e796e2cfa8"
     },
     {
       "id": "local-ports-watcher",
@@ -660,15 +664,16 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/local-ports-watcher.json",
-      "downloadSizeBytes": 1951,
-      "sha256": "6774a7435728cea9449b6eb7c2d27da1c3e3d12a46dba1c0b90b3b6b82c35d7f",
+      "downloadSizeBytes": 2019,
+      "sha256": "3ab05a749eda428692672c7fc99c9463176005e387e069a73e8851627a36e30d",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/local-ports-watcher.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/local-ports-watcher.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/local-ports-watcher--sidebar.webp",
+        "titlebar": "https://templates.kitecode.dev/v1/previews/mods/local-ports-watcher--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/local-ports-watcher--context.webp"
       },
-      "previewImageSha256": "2158a18d5cc6bec58e6886a8a9eb24d5f5db87e6965c49ea569be9c9b3169500"
+      "previewImageSha256": "a3376e1f491d49d7b84aab2bf28a6f19c96ec3b238faf7e9772565ec8b03c051"
     },
     {
       "id": "mcp-hub",
@@ -708,15 +713,17 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/mcp-hub.json",
-      "downloadSizeBytes": 2698,
-      "sha256": "ea4d14d16ade791ad25987462b0d2b0aa6205248f0b922d038d45da6db17f657",
+      "downloadSizeBytes": 2814,
+      "sha256": "06d843edb1177f964b66149d4317b9802fa31ac929a0abd2b72bad554a665707",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub.webp",
+        "right-dock": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--right-dock.webp",
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--status-bar.webp",
+        "titlebar": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--context.webp"
       },
-      "previewImageSha256": "ed6aef5c1e4f323b7e7e02a24d47565b8bf3ab454ccd6560b96a6124e5f6002b"
+      "previewImageSha256": "7b3471631d82a1b03611d885ff2f3599240bf87d1f9837b8578438898383d34f"
     },
     {
       "id": "prompt-deck",
@@ -763,7 +770,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/prompt-deck.json",
       "downloadSizeBytes": 2904,
-      "sha256": "b57bd4f61010be2d7e163691267784dbb0eb5440ed99ba94355e3d0ea5e1a8e4",
+      "sha256": "ab6d5cc5c320925f5ffce0a7dca301d2ae2d1fec27c02b4ef00066c529631726",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/prompt-deck.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/prompt-deck.webp",
@@ -772,7 +779,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "composer": "https://templates.kitecode.dev/v1/previews/mods/prompt-deck--composer.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/prompt-deck--context.webp"
       },
-      "previewImageSha256": "6211e8488f07f32323abdd65fe81797c034a191a868dea95a578419b41924fa6"
+      "previewImageSha256": "3dd63eb2152ec3cadb8f8423b1d01d29df74e4b0c5b605798f1bd5d56eb35074"
     },
     {
       "id": "scratchpad",
@@ -814,7 +821,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/scratchpad.json",
       "downloadSizeBytes": 1471,
-      "sha256": "0399f83e5eab2937e0a78ed83b66d764865d88a513e43fd97650bc67fcf771ea",
+      "sha256": "5ade406d8654967bcaa8c40b25b1b31c82c16dbf6059bea4f09d847b07f5daf2",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/scratchpad.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/scratchpad.webp",
@@ -822,7 +829,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "composer": "https://templates.kitecode.dev/v1/previews/mods/scratchpad--composer.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/scratchpad--context.webp"
       },
-      "previewImageSha256": "5e881d4fa99a93417cbe961ce4d9efbceffaa80def25bfb2899214a7b79a17cf"
+      "previewImageSha256": "460ed8577306b632dfdd51fba0781ab768676a37d8d179eb8f363e3c03ff7823"
     },
     {
       "id": "scripts-runner",
@@ -870,7 +877,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/scripts-runner.json",
       "downloadSizeBytes": 3052,
-      "sha256": "b63a6da789adf6f4f3669c1f6a287c50714b3944a33edcf5c0f81e9511080908",
+      "sha256": "7c30e69f726b4b023570a5521800e2f00b8a08af2dd8f091e686eb69ffec7f74",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner.webp",
@@ -879,7 +886,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "composer": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner--composer.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/scripts-runner--context.webp"
       },
-      "previewImageSha256": "5011c77487f7e79cbb3411f25f6e2e038c75057f8c83a47e5b2c9aee833da660"
+      "previewImageSha256": "772e692860fcc7742852072f66006cbace472aa85a8b56ad826a20f95c3a6f31"
     }
   ]
 }"#;

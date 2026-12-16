@@ -636,8 +636,11 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
     const top = Array.isArray(res?.topLevelFolders) ? res.topLevelFolders : [];
     const folders = Array.isArray(res?.folders) ? res.folders : [];
     const files = Array.isArray(res?.files) ? res.files : [];
+    const hasRootMeta = typeof res?.rootPath === 'string' && res.rootPath.length > 0 && typeof res?.rootName === 'string' && res.rootName.length > 0;
     return {
-      ok: top.includes('docs') && folders.includes('docs/nested') && files.includes('docs/nested/notes.txt'),
+      ok: hasRootMeta && top.includes('docs') && folders.includes('docs/nested') && files.includes('docs/nested/notes.txt'),
+      rootPath: res?.rootPath,
+      rootName: res?.rootName,
       top,
       folders,
       files,

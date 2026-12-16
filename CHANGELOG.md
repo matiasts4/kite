@@ -6,6 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.139] - 2026-12-16
+
+> Mods, Layouts & Studio Gallery Previews Redesign
+
+### Added
+- Redesign KiteVerse with a 48px PixelFX studio stage fitting 640x400 and Git Timeline with a unified branch sync bar, worktree and semantic diff deltas, and sculpted commit rail
+- Add first-class titlebar preview variant for TitleBar mini-mods (MCP Hub, Context Radar) and automated zero-duplicate preview guardrails
+
+### Changed
+- Upgrade visual craft across all 16 Mods, 8 Layouts, Marketplace studio matte cards, and Quick Preview modal in Dark and Light mode
+- Regenerate all 80 gallery WebP previews (10 layout + 70 mod) with clean zero-tab-bar framing and synced SHA-256 catalogs
+
+### Fixed
+- Prevent sidebar Active Mods vertical crushing, fix live ODD spec discovery in Plans layout, and eliminate Spanish copy leakage in English mod widgets and Quick Preview
+
+---
+
 ## [0.1.138] - 2026-12-16
 
 > Transparent Royal Cobalt Desktop App Icon

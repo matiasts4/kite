@@ -19,6 +19,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.139',
+    tag: 'v0.1.139',
+    date: 'Dec 16, 2026',
+    title: 'Mods, Layouts & Studio Gallery Previews Redesign',
+    items: [
+      {
+        kind: 'added',
+        description: 'Redesign KiteVerse with a 48px PixelFX studio stage fitting 640x400 and Git Timeline with a unified branch sync bar, worktree and semantic diff deltas, and sculpted commit rail',
+      },
+      {
+        kind: 'added',
+        description: 'Add first-class titlebar preview variant for TitleBar mini-mods (MCP Hub, Context Radar) and automated zero-duplicate preview guardrails',
+      },
+      {
+        kind: 'changed',
+        description: 'Upgrade visual craft across all 16 Mods, 8 Layouts, Marketplace studio matte cards, and Quick Preview modal in Dark and Light mode',
+      },
+      {
+        kind: 'changed',
+        description: 'Regenerate all 80 gallery WebP previews (10 layout + 70 mod) with clean zero-tab-bar framing and synced SHA-256 catalogs',
+      },
+      {
+        kind: 'fixed',
+        description: 'Prevent sidebar Active Mods vertical crushing, fix live ODD spec discovery in Plans layout, and eliminate Spanish copy leakage in English mod widgets and Quick Preview',
+      },
+    ],
+  },
+  {
     version: '0.1.138',
     tag: 'v0.1.138',
     date: 'Dec 16, 2026',

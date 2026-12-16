@@ -8,8 +8,8 @@ import {
   GitBranch,
   GitCompareArrows,
   MessageSquare,
+  Radar,
   ShieldAlert,
-  Sparkles,
 } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n';
 import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
@@ -106,7 +106,7 @@ const StudioCharacterSprite: React.FC<{
         archetype={archetype}
         state={pixelState}
         preset={preset}
-        size={40}
+        size={48}
         budgetMode={budgetMode}
         casting={casting}
         castKey={castKey}
@@ -114,21 +114,6 @@ const StudioCharacterSprite: React.FC<{
     </span>
   );
 };
-
-const StudioBlueprintBackdrop: React.FC = () => (
-  <svg className="kv-observatory__backdrop" viewBox="0 0 360 220" preserveAspectRatio="none" aria-hidden="true">
-    <defs>
-      <pattern id="kv-blueprint-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-        <path d="M 24 0 L 0 0 0 24" className="kv-blueprint-grid-line" />
-      </pattern>
-    </defs>
-    <rect width="360" height="220" fill="url(#kv-blueprint-grid)" />
-    <path d="M 90 55 L 180 110 L 270 55" className="kv-blueprint-trace" />
-    <path d="M 90 165 L 180 110 L 270 165" className="kv-blueprint-trace" />
-    <circle cx="180" cy="110" r="18" className="kv-blueprint-core-ring" />
-    <circle cx="180" cy="110" r="5" className="kv-blueprint-core-dot" />
-  </svg>
-);
 
 function renderZoneIcon(zoneId: StudioZoneId): React.ReactNode {
   if (zoneId === 'command') return <Cpu size={13} aria-hidden="true" />;
@@ -406,7 +391,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
         onClick={() => onOpenInDock?.()}
         title={t('kvStatusBarTitle', { running: runningCount, attention: needsYouCount })}
       >
-        <Sparkles size={12} className="kv-statusbar-pill__icon" aria-hidden="true" />
+        <Radar size={12} className="kv-statusbar-pill__icon" aria-hidden="true" />
         <span className="kv-statusbar-pill__text">{t('kvStatusBarText', { count: runningCount })}</span>
         {needsYouCount > 0 && (
           <span className="kv-statusbar-pill__alert" aria-label={t('kvNeedsAttentionCount', { count: needsYouCount })}>
@@ -428,7 +413,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
       >
         <div className="kv-sidebar-card__top">
           <span className="kv-sidebar-card__title">
-            <Sparkles size={12} className="kv-sidebar-card__icon" aria-hidden="true" />
+            <Radar size={12} className="kv-sidebar-card__icon" aria-hidden="true" />
             <span>KiteVerse</span>
           </span>
           <span className={`kv-sidebar-card__badge ${isStandby ? 'kv-sidebar-card__badge--idle' : ''}`}>
@@ -450,7 +435,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
       <PanelHeader
         compact
         className="kv-mod__header"
-        icon={<span className="kv-mod__brand-icon" aria-hidden="true"><Sparkles size={14} /></span>}
+        icon={<span className="kv-mod__brand-icon" aria-hidden="true"><Cpu size={14} /></span>}
         title="KiteVerse"
         subtitle={t('kvHeaderSubtitle', { workspace: workspaceLabel })}
         actions={
@@ -462,29 +447,33 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
       />
 
       <div className="kv-mod__body">
-        <section className="kv-kpi-grid" aria-label={t('kvTelemetryAria')}>
-          <div className="kv-kpi-card">
-            <span className="kv-kpi-card__label">{t('kvKpiActive')}</span>
-            <span className={`kv-kpi-card__value ${runningCount > 0 ? 'kv-kpi-card__value--ok' : ''}`} data-testid="kv-kpi-running">
+        <section className="kv-telemetry-strip" aria-label={t('kvTelemetryAria')}>
+          <div className="kv-telemetry-item">
+            <span className="kv-dot kv-dot--running" aria-hidden="true" />
+            <span className="kv-telemetry-item__label">{t('kvKpiActive')}</span>
+            <span className={`kv-telemetry-item__value ${runningCount > 0 ? 'kv-telemetry-item__value--ok' : ''}`} data-testid="kv-kpi-running">
               {runningCount}
             </span>
           </div>
-          <div className="kv-kpi-card">
-            <span className="kv-kpi-card__label">{t('kvKpiAttention')}</span>
-            <span className={`kv-kpi-card__value ${needsYouCount > 0 ? 'kv-kpi-card__value--warn' : ''}`} data-testid="kv-kpi-attention">
+          <span className="kv-telemetry-sep" aria-hidden="true">·</span>
+          <div className="kv-telemetry-item">
+            <span className="kv-dot kv-dot--attention" aria-hidden="true" />
+            <span className="kv-telemetry-item__label">{t('kvKpiAttention')}</span>
+            <span className={`kv-telemetry-item__value ${needsYouCount > 0 ? 'kv-telemetry-item__value--warn' : ''}`} data-testid="kv-kpi-attention">
               {needsYouCount}
             </span>
           </div>
-          <div className="kv-kpi-card">
-            <span className="kv-kpi-card__label">{t('kvKpiThreads')}</span>
-            <span className="kv-kpi-card__value kv-kpi-card__value--accent" data-testid="kv-kpi-threads">
+          <span className="kv-telemetry-sep" aria-hidden="true">·</span>
+          <div className="kv-telemetry-item">
+            <span className="kv-dot kv-dot--command" aria-hidden="true" />
+            <span className="kv-telemetry-item__label">{t('kvKpiThreads')}</span>
+            <span className="kv-telemetry-item__value kv-telemetry-item__value--accent" data-testid="kv-kpi-threads">
               {threadsCount}
             </span>
           </div>
         </section>
 
         <section className="kv-observatory" aria-label={t('kvObservatoryAria')}>
-          <StudioBlueprintBackdrop />
           <div className="kv-zones-grid">
             {zones.map((zone) => {
               const isSelected = zone.id === activeZone.id;
@@ -601,7 +590,12 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                 <span>{activePod.agentId ? t('kvFocusAgent') : t('kvGoToThread')}</span>
               </button>
             )}
-            <button type="button" className="kv-action-btn kv-action-btn--accent" onClick={() => onAction('panel.open:agents')} data-testid="kv-open-agents-btn">
+            <button
+              type="button"
+              className={`kv-action-btn${activePod && (activePod.agentId || activePod.threadId) ? '' : ' kv-action-btn--accent'}`}
+              onClick={() => onAction('panel.open:agents')}
+              data-testid="kv-open-agents-btn"
+            >
               <Bot size={12} aria-hidden="true" />
               <span>{t('kvOpenAgents')}</span>
             </button>

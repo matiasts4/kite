@@ -1,0 +1,34 @@
+{
+  "name": "@kite-code/ctx",
+  "version": "0.3.0",
+  "description": "Zero-ML Rust + SQLite context optimization engine, lossless CCR store, host-optimal hooks/plugins, and compact MCP server for AI coding agents",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "kite-ctx": "./bin/kite-ctx.mjs"
+  },
+  "files": [
+    "bin/",
+    "scripts/"
+  ],
+  "scripts": {
+    "postinstall": "node ./scripts/postinstall.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "ai",
+    "coding-agents",
+    "context-optimization",
+    "token-reduction",
+    "kv-cache",
+    "mcp",
+    "rust",
+    "sqlite"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kite-code/kite-ctx.git"
+  }
+}

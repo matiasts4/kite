@@ -1,0 +1,17 @@
+{
+  "name": "kite-ctx",
+  "version": "0.3.0",
+  "description": "Zero-ML Rust + SQLite context optimization engine: shell/MCP compression with lossless CCR retrieval, 1/N batch tools, zero-LLM environment facts, and adaptive failure-loop guard.",
+  "author": {
+    "name": "Kite Code Authors"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "context-optimization",
+    "token-reduction",
+    "kv-cache",
+    "hooks",
+    "mcp",
+    "rust"
+  ]
+}

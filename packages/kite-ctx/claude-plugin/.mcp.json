@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kite-ctx": {
+      "command": "kite-ctx",
+      "args": ["mcp", "--tools", "core"]
+    }
+  }
+}

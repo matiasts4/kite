@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Gauge, Minimize2, RefreshCw, Sparkles } from 'lucide-react';
+import { Activity, Gauge, Minimize2, RefreshCw } from 'lucide-react';
 import {
   formatTokenCount,
   loadContextMonitor,
@@ -194,7 +194,7 @@ export const ContextRadarMiniMod: React.FC<ModRendererProps> = ({
 
   const body = (
     <div className="minimod-stack" data-testid="context-radar-content">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+      <div className="minimod-context-head">
         <span className="minimod-server-row__meta" title={copy.activeThreadLabel}>
           {copy.activeThreadLabel}
         </span>
@@ -232,11 +232,11 @@ export const ContextRadarMiniMod: React.FC<ModRendererProps> = ({
 
       <div className="minimod-footer">
         <span className="hum-badge hum-tone--neutral">
-          <Sparkles size={10} aria-hidden="true" />
+          <Activity size={10} aria-hidden="true" />
           <span>{economyEnabled === false ? copy.economyIdle : copy.economyActive}</span>
         </span>
 
-        <div style={{ display: 'inline-flex', gap: '4px' }}>
+        <div className="minimod-footer__actions">
           <button
             type="button"
             className="minimod-action-btn"

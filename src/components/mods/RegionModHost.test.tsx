@@ -213,7 +213,7 @@ describe('RegionModHost, WorkspaceStatusBar, and SidebarModStrip (S4)', () => {
 
     expect(screen.getByTestId('region-mod-host-right-dock-skills')).toBeTruthy();
     expect(screen.getByTestId('declarative-mod-skills')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Abrir Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Skills' }));
     expect(onAction).toHaveBeenCalledWith('panel.open:skills');
   });
 

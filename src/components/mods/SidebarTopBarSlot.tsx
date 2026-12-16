@@ -3,10 +3,12 @@ import {
   Activity, ChevronRight, FolderGit2, Gauge, GitCompareArrows,
   ListTodo, Puzzle, Radar, Sparkles, Timer, type LucideIcon,
 } from 'lucide-react';
+import { useLocale } from '../../lib/i18n';
 import {
   deriveLegacyModRuntimeData, evaluateModShowWhen, resolveModToneRules,
 } from '../../lib/mods/modHostContext';
 import { dispatchModIntent, resolveModIntentTemplate } from '../../lib/mods/modIntentDispatcher';
+import { getLocalizedModName, getLocalizedModWidgetCopy } from '../../lib/mods/modLocalization';
 import { modAllowsDock } from '../../lib/mods/modRegistry';
 import type {
   ActiveRegionMod, ModDataKey, ModDataSliceKey, ModHostSnapshot,
@@ -89,6 +91,7 @@ interface ActiveProps extends SidebarTopBarSlotProps {
 }
 
 const ActiveSidebarTopBarSlot: React.FC<ActiveProps> = ({ enabledMods, getConfig, workspaceId, onAction }) => {
+  const [locale] = useLocale();
   const snapshot = useModHostSnapshot();
   const legacy = deriveLegacyModRuntimeData(snapshot);
   let picked: { mod: ActiveRegionMod; widget?: ModWidgetConfig; config: Record<string, unknown> } | null = null;
@@ -118,7 +121,12 @@ const ActiveSidebarTopBarSlot: React.FC<ActiveProps> = ({ enabledMods, getConfig
 
   const { mod, widget, config } = picked;
   const Icon = SLOT_ICONS[mod.manifest.iconName] ?? Puzzle;
-  const label = widget?.label || mod.manifest.name;
+  const localizedModName = getLocalizedModName(mod.manifest.id, mod.manifest.name, locale);
+  const widgetCopy = widget
+    ? getLocalizedModWidgetCopy(mod.manifest.id, widget.id, widget.label, widget.actionLabel, locale)
+    : null;
+  const label = widgetCopy?.label || localizedModName;
+  const actionLabel = widgetCopy?.actionLabel;
   const value = readKeyVal(widget?.dataKey, legacy) || readSliceVal(widget?.itemsSource, snapshot);
   const tone = resolveModToneRules(widget?.toneRules, snapshot, widget?.tone ?? 'accent', config);
   const intent = resolveTopBarIntent(mod, widget, snapshot);
@@ -147,8 +155,8 @@ const ActiveSidebarTopBarSlot: React.FC<ActiveProps> = ({ enabledMods, getConfig
         </span>
         <span className="kite-sidebar-top-bar-strip__tail">
           {value && <span className="kite-sidebar-top-bar-strip__value">{value}</span>}
-          {widget?.actionLabel ? (
-            <span className="kite-sidebar-top-bar-strip__action">{widget.actionLabel}</span>
+          {actionLabel ? (
+            <span className="kite-sidebar-top-bar-strip__action">{actionLabel}</span>
           ) : (
             <ChevronRight size={12} aria-hidden="true" />
           )}

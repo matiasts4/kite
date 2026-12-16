@@ -131,17 +131,13 @@
 html[data-theme='light'] .titlebar-mod-pill {
   background: color-mix(in srgb, var(--vl-surface-raised) 92%, var(--background) 8%);
   border-color: var(--vl-stroke);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 2px rgba(15, 23, 42, 0.05);
+  box-shadow: var(--vl-inset);
 }
 
 html[data-theme='light'] .titlebar-mod-pill:hover {
   background: var(--vl-surface-raised);
   border-color: color-mix(in srgb, var(--tm-pill-tone, var(--accent)) 45%, var(--vl-stroke-strong));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 2px 6px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--vl-shadow-sm, var(--vl-inset));
 }
 
 /* Floating Popover */
@@ -156,7 +152,7 @@ html[data-theme='light'] .titlebar-mod-pill:hover {
   border-radius: var(--dialog-radius, 14px);
   border: 1px solid var(--vl-stroke-strong, var(--block-stroke));
   background: var(--menu-plate, var(--pane));
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.34);
+  box-shadow: var(--vl-shadow-lg, 0 14px 34px color-mix(in srgb, var(--background) 65%, transparent));
   overflow: hidden;
   contain: layout style paint;
 }
@@ -232,7 +228,7 @@ html[data-theme='light'] .titlebar-mod-pill:hover {
 }
 
 .titlebar-mod-popover__body {
-  padding: 10px 12px 12px;
+  padding: 12px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -316,20 +312,33 @@ html[data-theme='light'] .titlebar-mod-pill:hover {
   padding: 0 2px;
 }
 
+.minimod-context-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.minimod-context-head .minimod-server-row__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .minimod-kpi-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .minimod-kpi {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 7px 8px;
+  gap: 4px;
+  padding: 8px;
   border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--block-stroke);
-  background: var(--block-fill);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(--glass-field-bg, var(--block-fill));
 }
 
 .minimod-kpi__label {
@@ -381,10 +390,10 @@ html[data-theme='light'] .titlebar-mod-pill:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 9px;
+  padding: 8px;
   border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--block-stroke);
-  background: var(--block-fill);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(--glass-field-bg, var(--block-fill));
 }
 
 .minimod-server-row__main {
@@ -437,9 +446,16 @@ html[data-theme='light'] .titlebar-mod-pill:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--block-stroke);
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--vl-stroke, var(--block-stroke));
+}
+
+.minimod-footer__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .minimod-action-btn {

@@ -226,15 +226,19 @@ export const AgentRadarMod: React.FC<ModRendererProps> = ({
       childCount?: number;
       attentionCount?: number;
       isCollapsed?: boolean;
+      compactSidebar?: boolean;
     }
   ) => {
     const tone = agentStatusTone(agent.status);
     const isCoordinator = Boolean(opts?.isRoot && (opts.childCount ?? 0) > 0 && !agent.parentId);
     const agentRole = (agent as ModAgentItem & { role?: string | null }).role ?? agent.tool;
-    const subtitleParts = [
-      agent.tool ? agent.tool : null,
-      agent.threadId ? threadTitleById.get(agent.threadId) ?? null : null,
-    ].filter(Boolean);
+    const isCompactSidebar = Boolean(opts?.compactSidebar);
+    const subtitleParts = isCompactSidebar
+      ? []
+      : [
+          agent.tool ? agent.tool : null,
+          agent.threadId ? threadTitleById.get(agent.threadId) ?? null : null,
+        ].filter(Boolean);
 
     return (
       <div key={agent.id} className="hum-tree-row">
@@ -259,7 +263,7 @@ export const AgentRadarMod: React.FC<ModRendererProps> = ({
         )}
         <button
           type="button"
-          className={`hum-node-btn hum-tone--${tone}`}
+          className={`hum-node-btn${isCompactSidebar ? ' hum-node-btn--compact' : ''} hum-tone--${tone}`}
           data-testid={`agent-radar-node-${agent.id}`}
           onClick={() => focusAgent(agent)}
         >
@@ -270,7 +274,7 @@ export const AgentRadarMod: React.FC<ModRendererProps> = ({
               name={agent.name}
               role={agentRole}
               state={agent.status}
-              size="sm"
+              size={isCompactSidebar ? 'xs' : 'sm'}
             />
             <span className="hum-node-text">
               <span className="hum-node-name">{agent.name}</span>
@@ -361,10 +365,20 @@ export const AgentRadarMod: React.FC<ModRendererProps> = ({
                     childCount: group.children.length,
                     attentionCount: group.attentionCount,
                     isCollapsed,
+                    compactSidebar: true,
                   })}
                   {!isCollapsed && group.children.length > 0 && (
                     <div className="hum-tree-children">
-                      {group.children.map((child) => renderNodeRow(child))}
+                      {[...group.children]
+                        .sort((a, b) => {
+                          const rank = (s: ModAgentItem['status']) =>
+                            s === 'needs-you' || s === 'error' ? 0 : s === 'running' ? 1 : 2;
+                          return rank(a.status) - rank(b.status);
+                        })
+                        .slice(0, 2)
+                        .map((child) =>
+                          renderNodeRow(child, { compactSidebar: true })
+                        )}
                     </div>
                   )}
                 </div>

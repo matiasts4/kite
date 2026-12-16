@@ -7,7 +7,6 @@ import {
   Play,
   RefreshCw,
   Search,
-  ShieldCheck,
   Star,
   Terminal,
 } from 'lucide-react';
@@ -355,7 +354,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
       <div className="imv3-gate-bar" data-testid="scripts-runner-quality-bar">
         <div className="imv3-gate-bar__head">
           <span className="imv3-subbox__label">
-            <ShieldCheck aria-hidden="true" size={11} />
+            <span className="hum-dot hum-tone--ok" aria-hidden="true" />
             <span>{pickLocale({ en: 'Quality Gate', es: 'Quality Gate' }, locale)}</span>
           </span>
           <button
@@ -376,7 +375,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
           ].map((chip) => (
             <button
               key={chip.key}
-              className={`hum-btn hum-btn--approve${lastTriggeredId === chip.entry.id ? ' imv3-item--highlight' : ''}`}
+              className={`hum-btn${lastTriggeredId === chip.entry.id ? ' imv3-item--highlight' : ''}`}
               data-testid={`scripts-runner-gate-${chip.key}`}
               onClick={() => handleRunInTerminal(chip.entry)}
               title={chip.entry.command}

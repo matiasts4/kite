@@ -219,7 +219,7 @@ export function useThreadShowViews(
       if (!tid || view.threadId !== tid) return;
       const current = viewsCache.get(tid) ?? [];
       const next = upsertViewInList(current, view);
-      syncViewsState(next, view.pane);
+      syncViewsState(next);
     },
     [syncViewsState]
   );

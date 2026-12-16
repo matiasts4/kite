@@ -458,6 +458,13 @@ export const modsPrimaryMessages = defineMessages({
     showImageLightboxAria: 'Enlarged view',
     showImageCloseLightboxAria: 'Close enlarged view',
     showImageEnlargedAlt: 'Enlarged image',
+    showImageZoomInAria: 'Zoom in',
+    showImageZoomOutAria: 'Zoom out',
+    showImageZoomResetLabel: 'Fit',
+    showImageZoomResetAria: 'Reset zoom to fit',
+    showImagePrevAria: 'Previous image',
+    showImageNextAria: 'Next image',
+    showImageZoomHint: 'Scroll or double-click to zoom · Drag to pan when zoomed',
     showCompareError: 'Failed to load comparison: {error}',
     showCompareBefore: 'Before',
     showCompareAfter: 'After',
@@ -512,6 +519,12 @@ export const modsPrimaryMessages = defineMessages({
     showEmptyDesc:
       'Charts, tables, diagrams, blueprints, diffs, and interactive questions drawn by agents in this conversation will appear here automatically.',
     showQuickPromptsAria: 'Quick suggestions for Show',
+    showLayoutModeAria: 'Block layout mode',
+    showLayoutFocus: 'Focus',
+    showLayoutList: 'List',
+    showFocusPrevAria: 'Previous block',
+    showFocusNextAria: 'Next block',
+    showFocusSwitcherAria: 'Switch between blocks',
 
     // PackRigCanvas
     packRigGaitIdle: 'Idle',
@@ -976,6 +989,13 @@ export const modsPrimaryMessages = defineMessages({
     showImageLightboxAria: 'Vista ampliada',
     showImageCloseLightboxAria: 'Cerrar vista ampliada',
     showImageEnlargedAlt: 'Imagen ampliada',
+    showImageZoomInAria: 'Acercar',
+    showImageZoomOutAria: 'Alejar',
+    showImageZoomResetLabel: 'Ajustar',
+    showImageZoomResetAria: 'Restablecer zoom para ajustar',
+    showImagePrevAria: 'Imagen anterior',
+    showImageNextAria: 'Siguiente imagen',
+    showImageZoomHint: 'Rueda o doble clic para zoom · Arrastra para mover al ampliar',
     showCompareError: 'Error al cargar comparación: {error}',
     showCompareBefore: 'Antes',
     showCompareAfter: 'Después',
@@ -1030,6 +1050,12 @@ export const modsPrimaryMessages = defineMessages({
     showEmptyDesc:
       'Los gráficos, tablas, diagramas, planos vivos, diffs y preguntas interactivas que los agentes dibujen en esta conversación aparecerán aquí automáticamente.',
     showQuickPromptsAria: 'Sugerencias rápidas para Show',
+    showLayoutModeAria: 'Modo de visualización de bloques',
+    showLayoutFocus: 'Foco',
+    showLayoutList: 'Lista',
+    showFocusPrevAria: 'Bloque anterior',
+    showFocusNextAria: 'Siguiente bloque',
+    showFocusSwitcherAria: 'Cambiar entre bloques',
 
     // PackRigCanvas
     packRigGaitIdle: 'En reposo',

@@ -2,11 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   ExternalLink,
+  GalleryHorizontalEnd,
   Globe,
   History,
   Layers,
+  LayoutList,
   Maximize2,
   Minimize2,
   Presentation,
@@ -16,6 +20,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useBrowserOverlayOcclusion } from '../../../lib/browserOcclusion';
 import { useMessages } from '../../../lib/i18n';
 import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import {
@@ -32,10 +37,16 @@ import {
   type ShowAnswerRequest,
   type ShowAnswerResult,
   type ShowBlock,
+  type ShowBlockType,
   type ShowViewSpec,
   type ShowViewVersionSummary,
 } from '../../../lib/show/types';
-import { formatLocalizedRelativeTime, ShowBlockFrame } from './ShowBlockRenderer';
+import {
+  formatLocalizedRelativeTime,
+  getLocalizedBlockTypeLabel,
+  ShowBlockFrame,
+} from './ShowBlockRenderer';
+import { ShowImageLightbox, type ShowLightboxImageItem } from './ShowMediaBlock';
 import './show-blocks-data.css';
 import './show-panel.css';
 
@@ -56,6 +67,21 @@ interface StageState {
 }
 
 type ModsPrimaryKey = keyof typeof modsPrimaryMessages.en;
+export type ShowLayoutMode = 'focus' | 'list';
+
+const VISUAL_MEDIA_BLOCK_TYPES = new Set<ShowBlockType>(['image', 'compare', 'prototype']);
+
+export function getDefaultShowLayoutMode(blocks: readonly ShowBlock[]): ShowLayoutMode {
+  if (blocks.length < 2) return 'list';
+  let mediaCount = 0;
+  for (const block of blocks) {
+    if (VISUAL_MEDIA_BLOCK_TYPES.has(block.type)) {
+      mediaCount += 1;
+      if (mediaCount >= 2) return 'focus';
+    }
+  }
+  return 'list';
+}
 
 const EMPTY_QUICK_PROMPTS: ReadonlyArray<{
   id: string;
@@ -112,6 +138,8 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
 
   const [stageState, setStageState] = useState<StageState>({ open: false, blockIndex: null });
   const [focusedBlockIdx, setFocusedBlockIdx] = useState(0);
+  const [layoutModeByPane, setLayoutModeByPane] = useState<Record<string, ShowLayoutMode>>({});
+  const [lightboxImageIdx, setLightboxImageIdx] = useState<number | null>(null);
   const [collapsedBlocks, setCollapsedBlocks] = useState<Record<string, boolean>>({});
   const [versions, setVersions] = useState<ShowViewVersionSummary[]>([]);
   const [inspectedVersionView, setInspectedVersionView] = useState<ShowViewSpec | null>(null);
@@ -134,6 +162,69 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
     inspectedVersionView && activeView && displayedVersion < latestVersion
   );
   const zoomed = stageState.open;
+
+  const blockCount = displayedView?.blocks.length ?? 0;
+  const safeFocusedBlockIdx = blockCount > 0 ? Math.max(0, Math.min(focusedBlockIdx, blockCount - 1)) : 0;
+  const paneLayoutKey = displayedView ? `${displayedView.threadId}:${displayedView.pane}` : '';
+  const defaultLayoutMode = useMemo<ShowLayoutMode>(
+    () => (displayedView ? getDefaultShowLayoutMode(displayedView.blocks) : 'list'),
+    [displayedView]
+  );
+  const effectiveLayoutMode: ShowLayoutMode =
+    blockCount <= 1
+      ? 'list'
+      : paneLayoutKey && layoutModeByPane[paneLayoutKey]
+        ? layoutModeByPane[paneLayoutKey]
+        : defaultLayoutMode;
+
+  const galleryImages = useMemo<ShowLightboxImageItem[]>(() => {
+    if (!displayedView) return [];
+    const items: ShowLightboxImageItem[] = [];
+    displayedView.blocks.forEach((block, idx) => {
+      if (block.type === 'image') {
+        items.push({
+          src: block.src,
+          title: block.title,
+          alt: block.alt,
+          caption: block.caption,
+          blockIndex: idx,
+        });
+      }
+    });
+    return items;
+  }, [displayedView]);
+
+  const handleSetLayoutMode = useCallback(
+    (mode: ShowLayoutMode) => {
+      if (!paneLayoutKey) return;
+      setLayoutModeByPane((prev) => ({ ...prev, [paneLayoutKey]: mode }));
+    },
+    [paneLayoutKey]
+  );
+
+  const handleOpenImageLightbox = useCallback(
+    (blockIdx: number) => {
+      const imagePos = galleryImages.findIndex((item) => item.blockIndex === blockIdx);
+      if (imagePos >= 0) {
+        setFocusedBlockIdx(blockIdx);
+        setLightboxImageIdx(imagePos);
+      }
+    },
+    [galleryImages]
+  );
+
+  const handleSelectLightboxImage = useCallback(
+    (nextImageIdx: number) => {
+      setLightboxImageIdx(nextImageIdx);
+      const targetBlockIdx = galleryImages[nextImageIdx]?.blockIndex;
+      if (typeof targetBlockIdx === 'number') {
+        setFocusedBlockIdx(targetBlockIdx);
+      }
+    },
+    [galleryImages]
+  );
+
+  useBrowserOverlayOcclusion(stageState.open, 'show-stage');
 
   const showToast = useCallback((next: ToastState) => {
     if (toastTimerRef.current !== null) {
@@ -168,6 +259,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
 
   useEffect(() => {
     setFocusedBlockIdx(0);
+    setLightboxImageIdx(null);
     pendingScrollIdxRef.current = null;
     setInspectedVersionView(null);
     setCollapsedBlocks({});
@@ -231,7 +323,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
   }, [focusedBlockIdx]);
 
   useEffect(() => {
-    if (!stageState.open) return undefined;
+    if (!stageState.open || lightboxImageIdx !== null) return undefined;
     const onEsc = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
@@ -242,7 +334,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
     };
     window.addEventListener('keydown', onEsc, true);
     return () => window.removeEventListener('keydown', onEsc, true);
-  }, [stageState.open]);
+  }, [stageState.open, lightboxImageIdx]);
 
   const handleSelectVersion = useCallback(
     async (version: number) => {
@@ -309,39 +401,40 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
 
   useEffect(() => {
     if (!displayedView || displayedView.blocks.length === 0) return undefined;
+    if (lightboxImageIdx !== null) return undefined;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (isEditableEventTarget(event.target)) return;
 
       const count = displayedView.blocks.length;
-      if (event.key === 'j') {
+      if (event.key === 'j' || (effectiveLayoutMode === 'focus' && !stageState.open && event.key === 'ArrowRight')) {
         event.preventDefault();
         setFocusedBlockIdx((idx) => {
           const next = Math.min(count - 1, idx + 1);
-          pendingScrollIdxRef.current = next;
+          if (effectiveLayoutMode === 'list') pendingScrollIdxRef.current = next;
           return next;
         });
         return;
       }
-      if (event.key === 'k') {
+      if (event.key === 'k' || (effectiveLayoutMode === 'focus' && !stageState.open && event.key === 'ArrowLeft')) {
         event.preventDefault();
         setFocusedBlockIdx((idx) => {
           const next = Math.max(0, idx - 1);
-          pendingScrollIdxRef.current = next;
+          if (effectiveLayoutMode === 'list') pendingScrollIdxRef.current = next;
           return next;
         });
         return;
       }
 
       if (!isHistorical && /^[1-9]$/.test(event.key)) {
-        const block = displayedView.blocks[focusedBlockIdx];
+        const block = displayedView.blocks[safeFocusedBlockIdx];
         if (block && block.type === 'choice' && !block.answered) {
           const optIdx = Number(event.key) - 1;
           const opt = block.options[optIdx];
           if (opt) {
             event.preventDefault();
-            void dispatchAnswer(focusedBlockIdx, {
+            void dispatchAnswer(safeFocusedBlockIdx, {
               kind: 'choice',
               optionIndex: optIdx,
               optionId: opt.id,
@@ -354,7 +447,15 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dispatchAnswer, displayedView, focusedBlockIdx, isHistorical]);
+  }, [
+    dispatchAnswer,
+    displayedView,
+    effectiveLayoutMode,
+    isHistorical,
+    lightboxImageIdx,
+    safeFocusedBlockIdx,
+    stageState.open,
+  ]);
 
   const handleOpenInBrowser = async () => {
     if (!activeView) return;
@@ -512,7 +613,10 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
     options?: { inStage?: boolean }
   ) => {
     if (!displayedView) return null;
-    const isCollapsed = !options?.inStage && Boolean(collapsedBlocks[`${displayedView.pane}:${idx}`]);
+    const isCollapsed =
+      !options?.inStage &&
+      effectiveLayoutMode !== 'focus' &&
+      Boolean(collapsedBlocks[`${displayedView.pane}:${idx}`]);
     return (
       <ShowBlockFrame
         key={`${displayedView.pane}-v${displayedVersion}-block-${idx}-${block.type}${options?.inStage ? '-stage' : ''}`}
@@ -520,7 +624,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
         idx={idx}
         displayedView={displayedView}
         displayedVersion={displayedVersion}
-        isFocused={focusedBlockIdx === idx}
+        isFocused={safeFocusedBlockIdx === idx}
         isCollapsed={isCollapsed}
         isHistorical={isHistorical}
         submittingKey={submittingKey}
@@ -537,7 +641,119 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
         onDispatchAnswer={dispatchAnswer}
         onOpenBrowserUrl={onOpenBrowserUrl}
         onExportBrowser={handleOpenInBrowser}
+        onOpenImageLightbox={handleOpenImageLightbox}
       />
+    );
+  };
+
+  const renderSwitcherBar = () => {
+    if (!displayedView || displayedView.blocks.length <= 1) return null;
+    const total = displayedView.blocks.length;
+    const hasPrev = safeFocusedBlockIdx > 0;
+    const hasNext = safeFocusedBlockIdx < total - 1;
+
+    return (
+      <div
+        className="show-switcher-bar"
+        data-testid="show-switcher-bar"
+        aria-label={t('showFocusSwitcherAria')}
+      >
+        <div className="show-switcher-bar__top">
+          <div
+            className="show-segmented"
+            role="group"
+            aria-label={t('showLayoutModeAria')}
+          >
+            <button
+              type="button"
+              className="show-segmented__item show-switcher-bar__mode-btn"
+              aria-pressed={effectiveLayoutMode === 'focus'}
+              onClick={() => handleSetLayoutMode('focus')}
+              data-testid="show-layout-mode-focus"
+            >
+              <GalleryHorizontalEnd size={11} aria-hidden="true" />
+              <span>{t('showLayoutFocus')}</span>
+            </button>
+            <button
+              type="button"
+              className="show-segmented__item show-switcher-bar__mode-btn"
+              aria-pressed={effectiveLayoutMode === 'list'}
+              onClick={() => handleSetLayoutMode('list')}
+              data-testid="show-layout-mode-list"
+            >
+              <LayoutList size={11} aria-hidden="true" />
+              <span>{t('showLayoutList')}</span>
+            </button>
+          </div>
+
+          {effectiveLayoutMode === 'focus' ? (
+            <div className="show-switcher-bar__stepper">
+              <button
+                type="button"
+                className="show-btn show-btn--icon show-switcher-bar__step-btn"
+                aria-label={t('showFocusPrevAria')}
+                disabled={!hasPrev}
+                onClick={() => setFocusedBlockIdx((idx) => Math.max(0, idx - 1))}
+                data-testid="show-focus-prev"
+              >
+                <ChevronLeft size={13} aria-hidden="true" />
+              </button>
+              <span
+                className="show-panel__pos-pill"
+                data-testid="show-block-position"
+                title={t('showNavigateBlocksHint')}
+              >
+                {`${safeFocusedBlockIdx + 1} / ${total}`}
+              </span>
+              <button
+                type="button"
+                className="show-btn show-btn--icon show-switcher-bar__step-btn"
+                aria-label={t('showFocusNextAria')}
+                disabled={!hasNext}
+                onClick={() => setFocusedBlockIdx((idx) => Math.min(total - 1, idx + 1))}
+                data-testid="show-focus-next"
+              >
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <span
+              className="show-panel__pos-pill"
+              data-testid="show-block-position"
+              title={t('showNavigateBlocksHint')}
+            >
+              {`${safeFocusedBlockIdx + 1} / ${total}`}
+            </span>
+          )}
+        </div>
+
+        {effectiveLayoutMode === 'focus' ? (
+          <div className="show-switcher-bar__chips" role="tablist" aria-label={t('showFocusSwitcherAria')}>
+            {displayedView.blocks.map((block, idx) => {
+              const isSelected = idx === safeFocusedBlockIdx;
+              const chipLabel =
+                block.title?.trim() ||
+                (block.type === 'image' && block.caption?.trim()) ||
+                getLocalizedBlockTypeLabel(block.type, locale);
+              return (
+                <button
+                  key={`${displayedView.pane}-chip-${idx}-${block.type}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className={`show-switcher-chip${isSelected ? ' show-switcher-chip--active' : ''}`}
+                  onClick={() => setFocusedBlockIdx(idx)}
+                  title={chipLabel}
+                  data-testid={`show-focus-chip-${idx}`}
+                >
+                  <span className="show-switcher-chip__idx">{idx + 1}</span>
+                  <span className="show-switcher-chip__label">{chipLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
     );
   };
 
@@ -699,15 +915,6 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
                     { count: displayedView.blocks.length }
                   )}
                 </span>
-                {displayedView.blocks.length > 1 ? (
-                  <span
-                    className="show-panel__pos-pill"
-                    data-testid="show-block-position"
-                    title={t('showNavigateBlocksHint')}
-                  >
-                    {`${Math.min(focusedBlockIdx + 1, displayedView.blocks.length)} / ${displayedView.blocks.length}`}
-                  </span>
-                ) : null}
               </div>
             ) : (
               <div className="show-panel__meta">
@@ -781,6 +988,7 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
       </header>
 
       {renderTabs()}
+      {renderSwitcherBar()}
       {renderHistoricalBanner()}
 
       {error ? (
@@ -861,12 +1069,24 @@ export const ShowPanel: React.FC<ShowPanelProps> = ({ threadId, onOpenBrowserUrl
           </div>
         </div>
       ) : (
-        <div className="show-panel__body" ref={bodyRef}>
-          {displayedView.blocks.map((block, idx) => renderBlockFrame(block, idx))}
+        <div
+          className={`show-panel__body${effectiveLayoutMode === 'focus' ? ' show-panel__body--focus' : ''}`}
+          ref={bodyRef}
+        >
+          {effectiveLayoutMode === 'focus'
+            ? renderBlockFrame(displayedView.blocks[safeFocusedBlockIdx], safeFocusedBlockIdx)
+            : displayedView.blocks.map((block, idx) => renderBlockFrame(block, idx))}
         </div>
       )}
 
       {renderStageOverlay()}
+      <ShowImageLightbox
+        open={lightboxImageIdx !== null && galleryImages.length > 0}
+        items={galleryImages}
+        activeIndex={lightboxImageIdx ?? 0}
+        onClose={() => setLightboxImageIdx(null)}
+        onSelectIndex={handleSelectLightboxImage}
+      />
     </div>
   );
 };

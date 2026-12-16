@@ -88,12 +88,10 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
             <h3 className="gdi-section__heading">{t('descriptionHeading')}</h3>
             <p className="gdi-description">{displayDescription}</p>
             {item.tags.length > 0 && (
-              <div className="gdi-chip-list">
-                {item.tags.map((tag) => (
-                  <span key={tag} className="gdi-chip">
-                    {tag}
-                  </span>
-                ))}
+              <div className="gdi-meta-rows">
+                <div className="gdi-meta-row">
+                  <span className="gdi-meta-value">{item.tags.join(' · ')}</span>
+                </div>
               </div>
             )}
           </div>
@@ -178,29 +176,21 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
           <h3 className="gdi-section__heading">{t('descCapabilitiesHeading')}</h3>
           <p className="gdi-description">{item.description}</p>
 
-          <div className="gdi-cap-grid">
-            <div className="gdi-cap-group">
+          <div className="gdi-meta-rows">
+            <div className="gdi-meta-row">
               <span className="gdi-cap-label">
                 {t('inspectorSurfacesHeading', { count: item.allowedSlots.length })}
               </span>
-              <div className="gdi-chip-list">
-                {item.allowedSlots.map((slot) => (
-                  <span key={slot} className="gdi-chip">
-                    {getSlotCompactLabel(slot, locale)}
-                  </span>
-                ))}
-              </div>
+              <span className="gdi-meta-value">
+                {item.allowedSlots.map((slot) => getSlotCompactLabel(slot, locale)).join(' · ')}
+              </span>
             </div>
             {item.dataSlices.length > 0 && (
-              <div className="gdi-cap-group">
+              <div className="gdi-meta-row">
                 <span className="gdi-cap-label">{t('liveDataHeading')}</span>
-                <div className="gdi-chip-list">
-                  {item.dataSlices.map((slice) => (
-                    <span key={slice} className="gdi-chip gdi-chip--accent">
-                      {getSourceLabel(slice, locale)}
-                    </span>
-                  ))}
-                </div>
+                <span className="gdi-meta-value gdi-meta-value--accent">
+                  {item.dataSlices.map((slice) => getSourceLabel(slice, locale)).join(' · ')}
+                </span>
               </div>
             )}
           </div>

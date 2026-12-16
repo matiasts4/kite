@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/kite-ctx",
+    "crates/kite-ctx-cli",
     "crates/kite-ctx-qa",
     "crates/kite-exec",
     "crates/kite-acp",
@@ -147,6 +148,10 @@ opt-level = 2
 overflow-checks = false
 
 [profile.release.package.kite-cli-core]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-ctx-cli]
 opt-level = 2
 overflow-checks = false
 

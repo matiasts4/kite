@@ -37,11 +37,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Monotonic contract version for agent reconciliation & compiled prompt contracts.
 ///
-/// v15: Teaches `kite_web_fetch` cached structural web docs (`mode="map"` -> `query`/`section`/`find`/`lines`)
-/// over `kite_browser` for non-interactive docs, `kite_run_checks` DAG dependencies (`id`, `after`,
-/// `after_any`, `fail_fast`, `reserve_output_bytes`), `kite_bg_task` interactive `write` stdin &
-/// `wait_for` (`regex` / `port:<N>`) readiness probes, and MCP `_meta.anthropic/alwaysLoad` eager loading.
-pub const AGENT_CONTRACT_VERSION: u32 = 15;
+/// v16: Bumps `clean-diff-audit` and `project-guardian-audit` to v3 with `<= 1,000`-line
+/// modularity enforcement (`legacyFileLineBaselines` ratchet, external `*_tests.rs` / `tests.rs`),
+/// and aligns `BUILTIN_ROLES` + swarm worker hygiene.
+pub const AGENT_CONTRACT_VERSION: u32 = 16;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -5268,7 +5267,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        assert_eq!(AGENT_CONTRACT_VERSION, 16);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -5413,7 +5412,7 @@ mod tests {
 
     #[test]
     fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        assert_eq!(AGENT_CONTRACT_VERSION, 16);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -5891,7 +5890,7 @@ mod tests {
     fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        assert_eq!(AGENT_CONTRACT_VERSION, 16);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));
@@ -6333,7 +6332,7 @@ mod tests {
     fn doctor_v9_checks_shared_user_model_and_trust_budget_drift() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        assert_eq!(AGENT_CONTRACT_VERSION, 16);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v9-{suffix}"));
@@ -6458,7 +6457,7 @@ mod tests {
 
     #[test]
     fn doctor_flags_orphaned_remote_node_id_on_agent_routine_and_campaign() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        assert_eq!(AGENT_CONTRACT_VERSION, 16);
         let known: HashSet<String> = ["node-paired-1".to_string()].into_iter().collect();
 
         let make_agent = |id: &str, name: &str, default_node_id: Option<&str>| AgentProfile {
@@ -6523,7 +6522,7 @@ mod tests {
     fn reconcile_v11_disables_noisy_starter_look_around_routines_non_destructively() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         crate::persist::initial_state();
-        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        assert_eq!(AGENT_CONTRACT_VERSION, 16);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v11-a-{suffix}"));
@@ -7241,7 +7240,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v13_ctx_doctor_detects_and_fixes_invalid_steering_and_orphaned_fold_state() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        assert_eq!(AGENT_CONTRACT_VERSION, 16);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-v13-{}", Uuid::new_v4()));
         let store = kite_ctx::ContextStore::open(temp_root.join("ctx.db")).unwrap();
@@ -7372,7 +7371,7 @@ mod tests {
     #[test]
     fn agent_contract_v14_doctor_detects_split_brain_rule_budget_and_memory_conflicts() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(AGENT_CONTRACT_VERSION, 15);
+        assert_eq!(AGENT_CONTRACT_VERSION, 16);
         crate::persist::initial_state();
 
         let suffix = Uuid::new_v4().simple().to_string();
@@ -7607,10 +7606,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(upgraded.contract_version, 15);
+        assert_eq!(upgraded.contract_version, AGENT_CONTRACT_VERSION);
         assert_eq!(
             get_agent_provenance(&aid).reconciled_contract_version,
-            Some(15)
+            Some(AGENT_CONTRACT_VERSION)
         );
         // Custom SOUL.md preserved untouched on disk (staged instead of overwritten).
         assert_eq!(

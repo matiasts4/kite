@@ -3435,5 +3435,69 @@ fn swarm_worker_inherits_campaign_id_and_coordinator_agent_access_mode() {
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
+#[test]
+fn worker_initial_prompt_includes_engineering_hygiene_only_for_writable_workers() {
+    let make_member = |name: &str, role: &str| SwarmMember {
+        name: name.to_string(),
+        role: role.to_string(),
+        system_role: None,
+        provider: None,
+        model: None,
+        effort: None,
+        workspace_mode: Some("inherit".to_string()),
+        state: "working".to_string(),
+        current_activity: None,
+        channels: vec!["main".to_string()],
+        subagent_id: None,
+        child_thread_id: None,
+        brief: Some("Execute slice".to_string()),
+        last_read_seq: 0,
+        pending_wake: false,
+        last_active_unix_ms: None,
+        failure_message: None,
+        failure_kind: None,
+        last_posted_seq: 0,
+        auto_failover_count: 0,
+        role_source: None,
+        pack_archetype: None,
+        daemon_tier: None,
+        spawned_at_unix_ms: None,
+    };
+    let writable_member = make_member("hunter-1", "hunter");
+    let readonly_member = make_member("sentinel-1", "sentinel");
+    let state = SwarmState {
+        swarm_id: "swarm_test".to_string(),
+        title: "Test Swarm".to_string(),
+        engine: None,
+        coordinator_model: None,
+        members: vec![writable_member.clone(), readonly_member.clone()],
+        posts: Vec::new(),
+        channels: Vec::new(),
+        last_coordinator_wake_seq: 0,
+        human_last_read_seq: 0,
+        view_json: None,
+        view_html: None,
+        view_updated_at_unix_ms: None,
+        view_error: None,
+        system_attention: Vec::new(),
+    };
+    let post = SwarmBoardPost {
+        seq: 1,
+        author: "coordinator".to_string(),
+        channel: "main".to_string(),
+        text: "Execute slice".to_string(),
+        mentions: Vec::new(),
+        created_at_unix_ms: 1_000,
+    };
+
+    let writable_prompt = build_worker_initial_prompt(&state, &writable_member, &post, Some(("hunter", "Build")), None);
+    assert!(writable_prompt.contains("Engineering hygiene: keep production files <= 1,000 lines"));
+    assert!(!writable_prompt.contains("Read-Only Boundary:"));
+
+    let readonly_prompt = build_worker_initial_prompt(&state, &readonly_member, &post, Some(("sentinel", "Audit")), None);
+    assert!(!readonly_prompt.contains("Engineering hygiene: keep production files <= 1,000 lines"));
+    assert!(readonly_prompt.contains("Read-Only Boundary:"));
+}
+
 
 

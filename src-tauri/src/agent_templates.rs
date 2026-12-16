@@ -91,7 +91,7 @@ pub const BUNDLED_SKILLS: &[BundledSkillSpec] = &[
         id: "clean-diff-audit",
         name: "Clean Diff Audit",
         description: "Audit diffs for correctness bugs, missing validation, and scope creep.",
-        version: 2,
+        version: 3,
         context_mode: "inline",
         markdown: r#"---
 name: Clean Diff Audit
@@ -108,6 +108,7 @@ context_mode: inline
 ## Hard Rules
 - Never approve a diff based on summary claims alone; inspect the actual added and removed lines.
 - Flag silent `catch {}` blocks, unchecked unwraps/null dereferences on untrusted input, duplicated logic, and unrequested edits to shared files.
+- Enforce modular file boundaries (`<= 1,000` lines per production file, `legacyFileLineBaselines` ratchet, and external Rust `*_tests.rs` / `tests.rs` suites); never approve appending new code to oversized monoliths.
 - Verify UI diffs follow the active workspace's own design system, accessibility standards, and lint rules rather than assuming conventions from another repo.
 - Classify shared-helper or public-contract modifications as `Risk: item 3`.
 
@@ -487,7 +488,7 @@ context_mode: inline
         id: "project-guardian-audit",
         name: "Project Guardian Audit",
         description: "Detect drift across docs, tests, hygiene, and active repo specs.",
-        version: 2,
+        version: 3,
         context_mode: "inline",
         markdown: r#"---
 name: Project Guardian Audit
@@ -503,7 +504,7 @@ context_mode: inline
 ## Hard Rules
 - Discover the active repository's own architecture, security/domain invariants, and scripts (`README.md`, `AGENTS.md`, schemas, tests) before flagging issues; never enforce rules from another repository.
 - Inspect actual changed hunks and working-tree files rather than relying on summaries.
-- Flag domain-invariant regressions (auth, tenancy, data integrity, contract drift) alongside repo hygiene defects (orphan/scratch files, dead code, doc/code drift, leaked secrets, hardcoded local paths).
+- Flag domain-invariant regressions (auth, tenancy, data integrity, contract drift), monolith bloat (`> 1,000` lines or `legacyFileLineBaselines` ratchet regressions; Rust `#[cfg(test)]` belongs in `*_tests.rs` / `tests.rs`), and repo hygiene defects (orphan/scratch files, dead code, doc/code drift, leaked secrets, hardcoded local paths).
 - Never delete remote branches, rewrite history, or run destructive commands without explicit builder approval.
 
 ## Step-by-Step Procedure
@@ -3489,7 +3490,7 @@ mod tests {
                 "duplicate bundled skill id: {}",
                 skill.id
             );
-            let expected_skill_version = if skill.id == "product-roadmap-steward" { 3 } else { 2 };
+            let expected_skill_version = if matches!(skill.id, "product-roadmap-steward" | "clean-diff-audit" | "project-guardian-audit") { 3 } else { 2 };
             assert_eq!(
                 skill.version, expected_skill_version,
                 "skill {} must have version {}",
@@ -3789,7 +3790,7 @@ mod tests {
             let sid = skill_json["id"].as_str().unwrap();
             let desc = skill_json["description"].as_str().unwrap();
             let md = skill_json["markdown"].as_str().unwrap();
-            let expected_skill_version = if sid == "product-roadmap-steward" { 3 } else { 2 };
+            let expected_skill_version = if matches!(sid, "product-roadmap-steward" | "clean-diff-audit" | "project-guardian-audit") { 3 } else { 2 };
             assert_eq!(skill_json["version"], expected_skill_version);
             assert!(
                 desc.chars().count() <= 80,
@@ -4597,14 +4598,12 @@ mod tests {
         assert_eq!(evo.version, 8);
         assert_eq!(evo.reflection_mode, "auto");
         assert!(!evo.memory_write_approval);
-
         let po = find_agent_template("product-owner").expect("product-owner exists");
         assert_eq!(po.proactive_posture, "on_demand");
         assert!(
             po.suggested_routines.is_empty(),
             "product-owner must no longer ship overlapping proactive starter routines"
         );
-
         let steward = find_agent_template("git-steward").expect("git-steward exists");
         assert_eq!(steward.name, "Git Steward");
         assert_eq!(find_agent_template("ship-guard").map(|t| t.id), Some("git-steward"));

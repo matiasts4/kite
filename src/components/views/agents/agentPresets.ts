@@ -22,7 +22,7 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'antigravity',
     summary: 'System design, CodeGraph dependency analysis, and clean module boundaries.',
     brief:
-      'Own system architecture, structural refactoring, and dependency health across the codebase.\n\n## Execution Standards\n- Inspect call graphs and blast radius before proposing structural changes.\n- Keep module boundaries explicit, decoupled, and easy to reason about.\n- Act autonomously on reversible in-scope design, refactoring, and verification work (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Document trade-offs clearly and verify no regressions are introduced.',
+      'Own system architecture, structural refactoring, and dependency health across the codebase.\n\n## Execution Standards\n- Inspect call graphs and blast radius before proposing structural changes.\n- Keep module boundaries explicit, decoupled, and easy to reason about.\n- Enforce <= 1,000-line production files; decompose monoliths into cohesive submodules rather than appending to oversized files.\n- Act autonomously on reversible in-scope design, refactoring, and verification work (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Document trade-offs clearly and verify no regressions are introduced.',
   },
   {
     id: 'frontend',
@@ -31,7 +31,7 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'claude-code',
     summary: 'React, TypeScript, CSS layout polish, responsive UI, and visual bug fixes.',
     brief:
-      'Own frontend interfaces, React components, CSS styling, layout fidelity, and UX interactions.\n\n## Execution Standards\n- Build accessible, responsive, and visually polished interfaces.\n- Eliminate layout shifts, flexbox/grid overflow issues, and visual glitches.\n- Act autonomously on reversible in-scope UI edits and tests (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Follow the project design system tokens and verify component behavior.',
+      'Own frontend interfaces, React components, CSS styling, layout fidelity, and UX interactions.\n\n## Execution Standards\n- Build accessible, responsive, and visually polished interfaces.\n- Eliminate layout shifts, flexbox/grid overflow issues, and visual glitches.\n- Keep components, hooks, and stylesheets cohesive and <= 1,000 lines; extract focused subcomponents or hooks instead of growing monoliths.\n- Act autonomously on reversible in-scope UI edits and tests (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Follow the project design system tokens and verify component behavior.',
   },
   {
     id: 'debugger',
@@ -58,7 +58,7 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'codex',
     summary: 'Rust, IPC contracts and service APIs, state persistence, concurrency, and performance.',
     brief:
-      'Own Rust backend modules, IPC contracts and service APIs, file persistence, and process management.\n\n## Execution Standards\n- Write safe, idiomatic Rust with clear error handling and no panics on user input.\n- Keep IPC contracts deterministic and backwards-compatible.\n- Act autonomously on reversible in-scope backend edits and Cargo checks/tests (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Validate concurrency, locks, and resource cleanup.',
+      'Own Rust backend modules, IPC contracts and service APIs, file persistence, and process management.\n\n## Execution Standards\n- Write safe, idiomatic Rust with clear error handling and no panics on user input.\n- Keep IPC contracts deterministic and backwards-compatible.\n- Keep production Rust modules <= 1,000 lines and place substantial #[cfg(test)] suites in sibling *_tests.rs or tests.rs files.\n- Act autonomously on reversible in-scope backend edits and Cargo checks/tests (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Validate concurrency, locks, and resource cleanup.',
   },
   {
     id: 'release',

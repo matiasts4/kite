@@ -19,6 +19,26 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.138',
+    tag: 'v0.1.138',
+    date: 'Dec 16, 2026',
+    title: 'Transparent Royal Cobalt Desktop App Icon',
+    items: [
+      {
+        kind: 'changed',
+        description: 'Switch Windows and Linux desktop app icons to a background-free 94%-fill Royal Cobalt Swallowtail mark for sharp taskbar parity',
+      },
+      {
+        kind: 'changed',
+        description: 'Upgrade browser and web favicons to the full-bleed transparent Swallowtail mark while preserving Obsidian HIG tiles on macOS, iOS, and Android',
+      },
+      {
+        kind: 'fixed',
+        description: 'Track src-tauri/icons changes in Rust build scripts and refresh pinned Windows Taskbar shortcuts and shell icon cache on update',
+      },
+    ],
+  },
+  {
     version: '0.1.137',
     tag: 'v0.1.137',
     date: 'Dec 15, 2026',

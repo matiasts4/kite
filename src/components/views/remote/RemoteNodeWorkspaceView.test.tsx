@@ -1102,4 +1102,38 @@ describe('RemoteNodeWorkspaceView', () => {
       expect(screen.getByTitle('/srv/kite/src-tauri')).toBeInTheDocument();
     });
   });
+
+  it('renders structured header tracks and composer card inside the frosted remote-ws shell', () => {
+    mockUseRemoteNodes.mockReturnValue(makeNodesHook());
+    mockUseRemoteNodeSession.mockReturnValue(
+      makeSession({
+        hostProfile: {
+          os: 'linux',
+          arch: 'x86_64',
+          defaultShell: '/bin/bash',
+          guiCapable: false,
+          hostName: 'my-vps',
+          toolchains: [],
+          providers: [],
+          mcpServers: [],
+        } as unknown as UseRemoteNodeSessionResult['hostProfile'],
+        branchInfo: { current: 'feat/very-long-branch-name-for-header-wrap', branches: ['main'] },
+      })
+    );
+
+    const { container } = render(
+      <RemoteNodeWorkspaceView nodeId="node-vps-1" initialTab="thread" onClose={vi.fn()} />
+    );
+
+    const root = container.querySelector('.remote-ws');
+    expect(root).not.toBeNull();
+    const header = container.querySelector('.remote-ws__header');
+    expect(header).not.toBeNull();
+    expect(header?.querySelector('.remote-ws__header-lead')).not.toBeNull();
+    expect(header?.querySelector('.remote-ws__segmented-tabs')).not.toBeNull();
+    expect(header?.querySelector('.remote-ws__header-actions')).not.toBeNull();
+    expect(screen.getByTestId('remote-header-version-drift')).toBeInTheDocument();
+    expect(screen.getByTestId('remote-active-branch-badge')).toBeInTheDocument();
+    expect(container.querySelector('.remote-ws__composer-card')).not.toBeNull();
+  });
 });

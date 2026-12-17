@@ -5,7 +5,8 @@
   height: var(--chrome-band-height, 40px);
   min-height: var(--chrome-band-height, 40px);
   padding: 0 20px;
-  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  border-bottom: 1px solid var(--separator);
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -315,11 +316,9 @@
 
 .remote-ws__composer-card {
   width: min(720px, 100%);
-  border-radius: var(--card-radius);
+  border-radius: var(--radius-composer, var(--card-radius));
   border: 1px solid var(--glass-border, var(--block-stroke, var(--vl-stroke)));
   background: var(--glass-composer-bg, var(--glass-elevated-bg, var(--composer, var(--block-fill))));
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-highlight, var(--vl-shadow-card));
   display: flex;
   flex-direction: column;
@@ -332,6 +331,7 @@
 
 .remote-ws__composer-card:focus-within {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-border, var(--vl-stroke)));
+  box-shadow: var(--glass-highlight, var(--vl-shadow-card)), 0 0 0 3px var(--accent-tint);
 }
 
 .remote-ws__composer-input {
@@ -339,7 +339,7 @@
   min-height: 44px;
   max-height: 200px;
   box-sizing: border-box;
-  padding: 14px 16px 8px;
+  padding: 14px 18px 10px;
   border: 0;
   outline: 0;
   resize: none;
@@ -362,7 +362,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 10px 8px 12px;
+  padding: 4px 12px 10px 14px;
 }
 
 .remote-ws__composer-controls {
@@ -568,9 +568,11 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: transparent;
+  background: var(--glass-island-bg, var(--pane));
   color: var(--text-primary);
   overflow: hidden;
+  container-type: inline-size;
+  container-name: inline-remote;
 }
 
 .inline-remote-view button {
@@ -580,26 +582,26 @@
 }
 
 .inline-remote-header {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  column-gap: 12px;
+  row-gap: 8px;
   min-height: 46px;
   padding: 6px 14px;
-  border-bottom: 1px solid var(--shell-seam, var(--separator));
-  background: var(--glass-sticky-bg, var(--glass-header-bg, transparent));
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  border-bottom: 1px solid var(--separator);
+  background: transparent;
   flex: none;
   min-width: 0;
 }
 
 .inline-remote-header__lead {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 6px;
   min-width: 0;
-  flex: 1 1 auto;
 }
 
 .inline-remote-header__title-group {
@@ -691,11 +693,14 @@
   white-space: nowrap;
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .inline-remote-header__host-sep {
   color: var(--text-faint, var(--text-secondary));
   opacity: 0.6;
+  flex: none;
 }
 
 .inline-remote-header__host-branch {
@@ -704,6 +709,9 @@
   gap: 4px;
   font-family: var(--font-mono, monospace);
   color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .inline-remote-header__sync {
@@ -738,6 +746,7 @@
   align-items: center;
   gap: 8px;
   flex: none;
+  justify-self: end;
 }
 
 
@@ -761,12 +770,20 @@
   text-align: center;
 }
 
-@media (max-width: 900px) {
+@container inline-remote (width <= 1040px) {
   .inline-remote-header {
-    flex-wrap: wrap;
+    grid-template-columns: minmax(0, 1fr);
     padding: 8px 12px;
   }
 
+  .inline-remote-header__actions {
+    justify-self: start;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+}
+
+@container inline-remote (width <= 760px) {
   .inline-remote-header__breadcrumb {
     display: none;
   }

@@ -32,7 +32,7 @@ name = "kite"
 path = "src/bin/kite.rs"
 
 [dependencies]
-tauri = { version = "2", features = ["unstable"] }
+tauri = { version = "2", features = ["unstable", "tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
@@ -64,6 +64,8 @@ cpal = "0.15"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
 base64 = "0.22"
+ring = "0.17"
+subtle = "2.6"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

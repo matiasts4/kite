@@ -1856,6 +1856,47 @@ async fn handle_http_connection(
                 }
             }
         }
+        (m, p)
+            if p.starts_with("/api/v1/push/")
+                || p.starts_with("/api/v1/notify/")
+                || (p.starts_with("/api/v1/approvals/") && p.ends_with("/decide")) =>
+        {
+            let Some(device) = verify_http_bearer_only(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                cors_origin.as_deref(),
+            )
+            .await
+            else {
+                return;
+            };
+            let body = if m == "POST" {
+                match read_http_body(&mut stream, initial_body, content_len, is_chunked, MAX_PAIR_BODY_BYTES).await {
+                    Ok(b) => b,
+                    Err(HttpBodyError::TooLarge) => {
+                        let _ = write_http_cors(&mut stream, 413, "Payload Too Large", Some(json!({ "error": "Body exceeds 64 KiB limit" })), cors_origin.as_deref()).await;
+                        return;
+                    }
+                    Err(HttpBodyError::Invalid(msg)) => {
+                        let _ = write_http_cors(&mut stream, 400, "Bad Request", Some(json!({ "error": msg })), cors_origin.as_deref()).await;
+                        return;
+                    }
+                    Err(HttpBodyError::Io) => return,
+                }
+            } else {
+                Vec::new()
+            };
+            if let Some((status, reason, payload)) =
+                crate::remote::push_quota_rpc::try_handle_push_or_approval_http(m, p, &body, &device, &events).await
+            {
+                let _ = write_http_cors(&mut stream, status, reason, Some(payload), cors_origin.as_deref()).await;
+            } else {
+                let _ = write_http_cors(&mut stream, 404, "Not Found", Some(json!({ "error": "Not found" })), cors_origin.as_deref()).await;
+            }
+        }
         _ => {
             if !is_reserved_control_path(path)
                 && !path.starts_with("/api/v1/memory/")

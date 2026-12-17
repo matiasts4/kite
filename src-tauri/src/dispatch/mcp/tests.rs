@@ -12,7 +12,7 @@ fn tools_list_exposes_all_five_typed_subagent_and_swarm_tools() {
     });
     let resp = handle_jsonrpc_message(&req, &|_| (0, String::new())).expect("response");
     let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 26);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -34,6 +34,7 @@ fn tools_list_exposes_all_five_typed_subagent_and_swarm_tools() {
             "kite_campaign",
             "kite_teammate",
             "kite_tasks",
+            "kite_notes",
             "kite_ctx",
             "kite_diff",
             "kite_browser",

@@ -429,6 +429,13 @@ pub(crate) fn call_tool_with_permissions_and_context_impl<'a>(
         "kite_routine" => handlers::tasks::handle_routine(args, perms, runner),
         "kite_teammate" => handlers::tasks::handle_teammate(args, runner),
         "kite_tasks" => handlers::tasks::handle_tasks(args, runner),
+        "kite_notes" => crate::quick_notes::mcp::call_kite_notes_at(
+            &crate::persist::roaming_app_dir(),
+            args,
+            perms.policy_for_tool("kite_notes"),
+            ctx.agent_id.as_deref().or(perms.agent_id.as_deref()),
+            readonly_role,
+        ),
         "kite_ctx" => handlers::ctx::handle_ctx(args, perms, ctx, kite_db_path, runner),
         "kite_diff" => handlers::ops::handle_diff(args, runner),
         "kite_browser" => handlers::browser::handle_browser(args, runner),

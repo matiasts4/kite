@@ -234,7 +234,7 @@ impl ToolPermissions {
     pub fn tool_family_for_name(tool_name: &str) -> &'static str {
         let canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
         match canon.as_str() {
-            "kite_tasks" | "kite_agent_items" => "tasks",
+            "kite_tasks" | "kite_agent_items" | "kite_notes" => "tasks",
             "kite_ctx"
             | "kite_batch_search"
             | "kite_outline"
@@ -343,7 +343,7 @@ impl ToolPermissions {
                     || self.is_plugin_disabled("teammates")
                     || self.is_plugin_disabled("kite-teammate")
             }
-            "kite_tasks" | "kite_agent_items" => {
+            "kite_tasks" | "kite_agent_items" | "kite_notes" => {
                 self.is_plugin_disabled("tasks") || self.is_plugin_disabled("kite-tasks")
             }
             "kite_ctx"

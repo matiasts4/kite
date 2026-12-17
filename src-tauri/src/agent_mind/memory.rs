@@ -2213,57 +2213,56 @@ fn compile_snapshot_envelope_with_options_at(
         volatile_suffix.push_str(&recent_conversations);
     }
 
-    let pending_suggestions_hygiene =
-        crate::agent_suggestions::render_pending_suggestions_hygiene_section_at(root, agent_id, 5);
-    if !pending_suggestions_hygiene.is_empty() {
-        sections.push(PromptSectionFootprint {
-            id: "pending-suggestions".to_string(),
-            label: "Pending suggestions hygiene".to_string(),
-            chars: pending_suggestions_hygiene.chars().count(),
-            layer: "volatile".to_string(),
-        });
-        volatile_suffix.push_str(&pending_suggestions_hygiene);
-    }
-
-    let intent_backlog_block = crate::agent_mind::intent_backlog::render_intent_backlog_section_at(
-        root,
-        agent_id,
-        5,
-        INTENT_BACKLOG_PROMPT_MAX_CHARS,
+    let mut push_volatile = |id: &str, label: &str, block: String| -> usize {
+        let chars = block.chars().count();
+        if !block.is_empty() {
+            sections.push(PromptSectionFootprint {
+                id: id.to_string(),
+                label: label.to_string(),
+                chars,
+                layer: "volatile".to_string(),
+            });
+            volatile_suffix.push_str(&block);
+        }
+        chars
+    };
+    push_volatile(
+        "pending-suggestions",
+        "Pending suggestions hygiene",
+        crate::agent_suggestions::render_pending_suggestions_hygiene_section_at(root, agent_id, 5),
     );
-    if !intent_backlog_block.is_empty() {
-        sections.push(PromptSectionFootprint {
-            id: "intent-backlog".to_string(),
-            label: "Intent backlog".to_string(),
-            chars: intent_backlog_block.chars().count(),
-            layer: "volatile".to_string(),
-        });
-        volatile_suffix.push_str(&intent_backlog_block);
-    }
-
-    let mandates_block = render_mandates_section_at(root, 5, MANDATES_PROMPT_MAX_CHARS);
-    let mandates_chars = mandates_block.chars().count();
-    if !mandates_block.is_empty() {
-        sections.push(PromptSectionFootprint {
-            id: "active-mandates".to_string(),
-            label: "Active mandates & work lanes".to_string(),
-            chars: mandates_chars,
-            layer: "volatile".to_string(),
-        });
-        volatile_suffix.push_str(&mandates_block);
-    }
-
-    let reminders_block = render_reminders_section_at(root, 6, REMINDERS_PROMPT_MAX_CHARS);
-    let reminders_chars = reminders_block.chars().count();
-    if !reminders_block.is_empty() {
-        sections.push(PromptSectionFootprint {
-            id: "reactive-reminders".to_string(),
-            label: "Reactive reminders".to_string(),
-            chars: reminders_chars,
-            layer: "volatile".to_string(),
-        });
-        volatile_suffix.push_str(&reminders_block);
-    }
+    push_volatile(
+        "intent-backlog",
+        "Intent backlog",
+        crate::agent_mind::intent_backlog::render_intent_backlog_section_at(
+            root,
+            agent_id,
+            5,
+            INTENT_BACKLOG_PROMPT_MAX_CHARS,
+        ),
+    );
+    let mandates_chars = push_volatile(
+        "active-mandates",
+        "Active mandates & work lanes",
+        render_mandates_section_at(root, 5, MANDATES_PROMPT_MAX_CHARS),
+    );
+    let reminders_chars = push_volatile(
+        "reactive-reminders",
+        "Reactive reminders",
+        render_reminders_section_at(root, 6, REMINDERS_PROMPT_MAX_CHARS),
+    );
+    let qn_template_id = crate::persist::get_agent_provenance(agent_id).template_id;
+    push_volatile(
+        "quick-notes",
+        "Quick notes & ideas inbox",
+        crate::quick_notes::render_quick_notes_prompt_section_at(
+            root.parent().unwrap_or(root),
+            agent_id,
+            qn_template_id.as_deref(),
+            crate::quick_notes::QUICK_NOTES_PROMPT_MAX_ITEMS,
+            crate::quick_notes::QUICK_NOTES_PROMPT_MAX_CHARS,
+        ),
+    );
 
     let skill_deltas = if consume_skill_deltas {
         crate::agent_mind::skills::drain_skill_index_deltas(agent_id)

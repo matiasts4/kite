@@ -595,13 +595,7 @@ impl RemoteEventBus {
             let mut log = self.event_log.lock().unwrap_or_else(|e| e.into_inner());
             let seq = self.seq.fetch_add(1, Ordering::Relaxed);
             let ts = now_unix_ms();
-            let ev = RemotePushEvent {
-                event,
-                seq,
-                ts,
-                thread_id,
-                payload,
-            };
+            let ev = RemotePushEvent { event, seq, ts, thread_id, payload };
             while log.len() >= self.log_capacity {
                 log.pop_front();
             }
@@ -612,6 +606,11 @@ impl RemoteEventBus {
         if let Some(persist_tx) = &self.persist_tx {
             let _ = persist_tx.send(PersistMsg::Event(ev.clone()));
         }
+        crate::remote::push_quota_rpc::dispatch_oob_push_for_event(
+            &ev.event,
+            ev.thread_id.as_deref(),
+            &ev.payload,
+        );
         let _ = self.tx.send(ev);
     }
 

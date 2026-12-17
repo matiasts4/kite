@@ -326,35 +326,31 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
 ];
 
 pub fn find_rpc_method_spec(method: &str) -> Option<&'static RpcMethodSpec> {
-    RPC_METHOD_REGISTRY.iter().find(|spec| spec.method == method)
+    RPC_METHOD_REGISTRY
+        .iter()
+        .find(|spec| spec.method == method)
+        .or_else(|| crate::remote::hub::find_hub_rpc_spec(method))
+        .or_else(|| crate::remote::push_quota_rpc::find_push_quota_rpc_spec(method))
+        .or_else(|| crate::remote::session_lifecycle::find_lifecycle_rpc_spec(method))
+        .or_else(|| crate::remote::media_detach::find_media_detach_rpc_spec(method))
+        .or_else(|| crate::remote::sync_controls::find_sync_controls_rpc_spec(method))
+        .or_else(|| crate::quick_notes::rpc::find_quick_notes_rpc_spec(method))
 }
 
 pub fn is_desktop_allowed_rpc_method(method: &str) -> bool {
-    find_rpc_method_spec(method)
-        .is_some_and(|spec| spec.desktop_policy == RpcDesktopPolicy::DesktopAllowed)
+    find_rpc_method_spec(method).is_some_and(|spec| spec.desktop_policy == RpcDesktopPolicy::DesktopAllowed)
 }
 
-fn enforce_device_scope(
-    ctx: &RpcContext,
-    method: &str,
-    required: RpcScopeRequirement,
-) -> Result<(), RpcError> {
+pub(crate) fn enforce_device_scope(ctx: &RpcContext, method: &str, required: RpcScopeRequirement) -> Result<(), RpcError> {
     let Some(scopes) = ctx.auth.get_device_scopes(&ctx.device_id) else {
-        return Err(RpcError::new(
-            "unauthorized",
-            "Device session is no longer valid or has been revoked.",
-        ));
+        return Err(RpcError::new("unauthorized", "Device session is no longer valid or has been revoked."));
     };
     if required == RpcScopeRequirement::Any {
         return Ok(());
     }
     let req_str = required.as_str();
-    let allowed = scopes.iter().any(|s| s == "admin" || s == req_str);
-    if !allowed {
-        return Err(RpcError::new(
-            "forbidden",
-            format!("Device lacks required '{req_str}' scope for '{method}'."),
-        ));
+    if !scopes.iter().any(|s| s == "admin" || s == req_str) {
+        return Err(RpcError::new("forbidden", format!("Device lacks required '{req_str}' scope for '{method}'.")));
     }
     Ok(())
 }
@@ -362,15 +358,9 @@ fn enforce_device_scope(
 fn is_automation_execution_rpc(method: &str) -> bool {
     matches!(
         method,
-        "campaign.start"
-            | "campaign.resume"
-            | "campaign.create"
-            | "playbook.run"
-            | "agent.playbooks.run"
-            | "routine.run"
-            | "routine.create"
-            | "routine.update"
-            | "routine.toggle"
+        "campaign.start" | "campaign.resume" | "campaign.create"
+            | "playbook.run" | "agent.playbooks.run"
+            | "routine.run" | "routine.create" | "routine.update" | "routine.toggle"
     )
 }
 
@@ -390,8 +380,12 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_system_workspace(ctx, method, params).await
     } else if method.starts_with("terminal.") {
         crate::remote::terminal::handle_terminal_rpc(ctx, method, params).await
+    } else if method == "thread.media.get" {
+        crate::remote::media_detach::handle_media_detach_rpc(ctx, method, params).await
     } else if method.starts_with("thread.") {
         handle_thread(ctx, method, params).await
+    } else if method.starts_with("remote.sync_policy.") {
+        crate::remote::sync_controls::handle_sync_controls_rpc(ctx, method, params).await
     } else if method.starts_with("provider.") {
         handle_provider(method, params).await
     } else if method.starts_with("agent.") || method.starts_with("subagent.") || method.starts_with("swarm.") {
@@ -406,23 +400,25 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_argos_brief_rpc(method, params).await
     } else if method.starts_with("voice.") {
         handle_voice(ctx, method, params).await
-    } else if method.starts_with("context.")
-        || method.starts_with("roadmap.")
-        || method.starts_with("project_memory.")
-    {
+    } else if method.starts_with("context.") || method.starts_with("roadmap.") || method.starts_with("project_memory.") {
         handle_context_roadmap_memory(method, params).await
     } else if method.starts_with("config.") {
         handle_config_sync(method, params).await
     } else if method.starts_with("remote_nodes.") {
         handle_remote_nodes_rpc(method, params).await
+    } else if method.starts_with("hub.") {
+        crate::remote::hub::handle_hub_rpc(ctx, method, params).await
+    } else if method.starts_with("push.") || method.starts_with("notify.") || method.starts_with("quota.") {
+        crate::remote::push_quota_rpc::handle_push_quota_rpc(ctx, method, params).await
+    } else if method.starts_with("session.") {
+        crate::remote::session_lifecycle::handle_session_lifecycle_rpc(ctx, method, params).await
+    } else if method.starts_with("notes.") {
+        crate::quick_notes::rpc::handle_quick_notes_rpc(ctx, method, params).await
     } else if method.starts_with("marketplace.") {
         crate::remote::gallery_sync::handle_marketplace_rpc(method, params).await
     } else if method.starts_with("preview.") {
         crate::remote::preview_proxy::handle_preview_rpc(ctx, method, params).await
-    } else if method.starts_with("events.")
-        || method.starts_with("receipts.")
-        || method.starts_with("budgets.")
-    {
+    } else if method.starts_with("events.") || method.starts_with("receipts.") || method.starts_with("budgets.") {
         handle_events_receipts_budgets(ctx, method, params).await
     } else if method.starts_with("context_mirror.") {
         handle_context_mirror_rpc(ctx, method, params).await
@@ -1775,9 +1771,8 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
                 .and_then(Value::as_u64)
                 .filter(|&n| n > 0)
                 .map(|n| n as usize);
-            let include_subagent_files = params
-                .get("includeSubagentFiles")
-                .and_then(Value::as_bool);
+            let include_subagent_files = params.get("includeSubagentFiles").and_then(Value::as_bool);
+            let detach_media = params.get("detachMedia").and_then(Value::as_bool);
             let tid_c = tid.clone();
             let (running, cursor) = blocking(move || {
                 (crate::chat::is_turn_running(&tid_c), active_run_cursor(&tid_c))
@@ -1799,11 +1794,10 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
                     }));
                 }
             }
-            let mut projected = apply_thread_load_projections(
-                thread,
-                tail_items,
-                include_subagent_files,
-            );
+            let mut projected = apply_thread_load_projections(thread, tail_items, include_subagent_files);
+            if detach_media == Some(true) || (detach_media.is_none() && tail_items.is_some()) {
+                crate::remote::media_detach::detach_heavy_thread_media(&mut projected);
+            }
             if let Some(receipt_json) =
                 crate::remote::receipts::build_usage_receipt_json(&projected, None)
             {

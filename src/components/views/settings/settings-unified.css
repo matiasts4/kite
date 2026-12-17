@@ -181,3 +181,52 @@
   font-size: 11px;
   padding: 5px 8px;
 }
+
+/* Harmonized neutral radio choice rows (Settings -> Chat & shared choice groups) */
+.settings-choice-row:hover {
+  background: var(--hover-fill);
+}
+
+.settings-choice-row.is-selected {
+  background: var(--selected-fill);
+}
+
+.settings-choice-row.is-selected:hover {
+  background: var(--selected-fill);
+}
+
+.settings-choice-row.is-selected .settings-row__title {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.settings-radio-dot {
+  width: 16px;
+  height: 16px;
+}
+
+.settings-choice-row:hover .settings-radio-dot:not(.is-selected) {
+  border-color: var(--text-secondary);
+}
+
+.settings-radio-dot::after {
+  width: 7px;
+  height: 7px;
+  background: var(--text-primary);
+}
+
+.settings-radio-dot.is-selected {
+  border-color: var(--text-primary);
+  background: var(--chip-fill);
+}
+
+/* Prevent .settings-row__copy from inflating vertically inside column flex containers */
+.settings-row__copy {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.settings-row:not(.settings-row--stacked) > .settings-row__copy {
+  flex: 1 1 200px;
+  min-width: 180px;
+}

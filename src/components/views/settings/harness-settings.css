@@ -45,12 +45,22 @@
   min-width: 0;
 }
 
+.harness-subsection > .settings-row__copy {
+  flex: none;
+  min-width: 0;
+}
+
 .harness-inline-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3, 12px);
+  min-width: 0;
+}
+
+.harness-inline-row > .settings-row__copy {
+  flex: 1 1 200px;
   min-width: 0;
 }
 

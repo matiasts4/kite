@@ -2,16 +2,18 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   Bot,
+  Crosshair,
   MessageSquarePlus,
   RotateCw,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
+import { BrowserDomAnnotator } from './BrowserDomAnnotator';
 import { useMessages } from '../../../lib/i18n';
 import { browserMarketplacePanelsMessages } from '../../../lib/i18n/messages/browserMarketplacePanels';
 
-export type BrowserInspectorTab = 'console' | 'network' | 'steps';
+export type BrowserInspectorTab = 'console' | 'network' | 'steps' | 'annotate';
 
 export interface BrowserConsoleEntry {
   id: string;
@@ -191,6 +193,18 @@ export const BrowserInspectorDrawer: React.FC<BrowserInspectorDrawerProps> = ({
             <Bot size={12} aria-hidden="true" />
             <span>{t('browserInspectorTabSteps')}</span>
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'annotate'}
+            className={`browser-inspector-drawer__tab${tab === 'annotate' ? ' browser-inspector-drawer__tab--active' : ''}`}
+            data-testid="browser-inspector-tab-annotate"
+            onClick={() => setTab('annotate')}
+          >
+            <Crosshair size={12} aria-hidden="true" />
+            <span>Annotate</span>
+          </button>
         </div>
 
         <div className="browser-inspector-drawer__controls">
@@ -350,6 +364,10 @@ export const BrowserInspectorDrawer: React.FC<BrowserInspectorDrawerProps> = ({
               ))}
             </ul>
           )
+        )}
+
+        {tab === 'annotate' && (
+          <BrowserDomAnnotator region="right-dock" />
         )}
       </div>
     </section>

@@ -508,13 +508,17 @@ fn resolve_workspace_path_from_req(req: Option<&Value>) -> Option<std::path::Pat
 pub fn get_subagent_settings(request: Option<Value>) -> Value {
     let req = body(&request);
     let workspace_path = resolve_workspace_path_from_req(req);
+    let refresh_providers = req
+        .and_then(|r| r.get("refreshProviders").or_else(|| r.get("refresh_providers")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let settings = crate::subagent_settings::get_subagent_settings();
-    let discovery =
-        crate::chat::models::discover_thread_providers_with_settings(false, &settings);
-    let providers = discovery
-        .get("providers")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
+    let discovery = if refresh_providers {
+        crate::chat::models::discover_thread_providers_with_settings(false, &settings)
+    } else {
+        crate::chat::models::discover_thread_providers_fast(&settings)
+    };
+    let providers = discovery.get("providers").cloned().unwrap_or_else(|| json!([]));
     let roles = crate::subagent_settings::list_roles(workspace_path.as_deref());
     json!({
         "ok": true,
@@ -559,17 +563,8 @@ pub fn save_subagent_settings(request: Option<Value>) -> Value {
             } else {
                 None
             };
-            crate::chat::models::invalidate_thread_providers_cache();
-            let _ = crate::dispatch::cli::install_dispatch_skill();
-            let discovery =
-                crate::chat::models::discover_thread_providers_with_settings(
-                    false,
-                    &settings,
-                );
-            let providers = discovery
-                .get("providers")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
+            let discovery = crate::chat::models::reproject_cached_thread_providers_with_settings(&settings);
+            let providers = discovery.get("providers").cloned().unwrap_or_else(|| json!([]));
             let roles = crate::subagent_settings::list_roles(workspace_path.as_deref());
             let mut response = json!({
                 "ok": true,

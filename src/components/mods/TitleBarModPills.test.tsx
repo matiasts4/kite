@@ -192,4 +192,13 @@ describe('TitleBarModPills (T6 — titlebar.pill Mini-Mods system)', () => {
     expect(screen.getByTestId('titlebar-mod-pill-approvals-triage')).toHaveTextContent('Asks1');
     expect(screen.getByTestId('titlebar-mod-pill-local-ports-watcher')).toHaveTextContent(':5173+1');
   });
+
+  it('renders quick-notes pill in titlebar.pill slot with localized label and count', () => {
+    registerInstalledMod(makeTitlebarModManifest('quick-notes', 'Quick Notes & Ideas'));
+    enableMod('quick-notes', 'titlebar.pill');
+
+    render(<TitleBarModPills />);
+    const pill = screen.getByTestId('titlebar-mod-pill-quick-notes');
+    expect(pill).toHaveTextContent('Ideas0');
+  });
 });

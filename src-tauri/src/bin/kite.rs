@@ -29,6 +29,25 @@ mod persist {
 pub use kite_tickets as tickets;
 
 #[allow(dead_code)]
+mod host_events {
+    pub fn emit_gui_and_remote_event<T: serde::Serialize>(
+        _gui_event: &str,
+        _remote_event: &str,
+        _payload: &T,
+    ) -> bool {
+        false
+    }
+}
+
+#[allow(dead_code)]
+mod quick_notes {
+    #[path = "../../quick_notes/store.rs"]
+    pub mod store;
+    #[path = "../../quick_notes/mcp.rs"]
+    pub mod mcp;
+}
+
+#[allow(dead_code)]
 pub use kite_show as show_canvas;
 
 #[allow(dead_code)]

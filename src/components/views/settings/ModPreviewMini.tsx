@@ -57,6 +57,34 @@ const SIDEBAR_SLOTS = new Set<string>([
 
 function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | null {
   switch (modId) {
+    case 'quick-notes':
+      return pickLocale(
+        {
+          en: {
+            badge: '3 open',
+            tone: 'accent',
+            dockRows: [
+              ['Polish queued messages UI', 'Evolution', 'accent'],
+              ['Sync mobile capture bar', 'Suggested', 'ok'],
+            ],
+            sidebarLine: '3 ideas · Mobile sync',
+            sidebarPill: 'Add',
+            statusText: 'Ideas 3 · 1 suggested',
+          },
+          es: {
+            badge: '3 pendientes',
+            tone: 'accent',
+            dockRows: [
+              ['Mejorar UI de mensajes en cola', 'Evolution', 'accent'],
+              ['Sincronizar captura móvil', 'Sugerida', 'ok'],
+            ],
+            sidebarLine: '3 ideas · Sync móvil',
+            sidebarPill: 'Anotar',
+            statusText: 'Notas 3 · 1 sugerida',
+          },
+        },
+        locale
+      );
     case 'approvals-triage':
       return pickLocale(
         {

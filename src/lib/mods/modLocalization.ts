@@ -146,6 +146,16 @@ const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedMod
       description: 'Macros de prompts sincronizados con tu biblioteca de Prompts para el dock, la barra lateral y el compositor.',
     },
   },
+  'quick-notes': {
+    en: {
+      name: 'Quick Notes & Ideas',
+      description: 'Fast TitleBar and Dock idea-capture inbox synced with Kite Mobile and visible to Evolution Architect & Argos for investigation and suggestion handoff.',
+    },
+    es: {
+      name: 'Notas Rápidas e Ideas',
+      description: 'Bandeja rápida en la barra superior y dock sincronizada con Kite Mobile y visible para Evolution y Argos para investigar y devolver sugerencias.',
+    },
+  },
   scratchpad: {
     en: {
       name: 'Workspace Scratchpad',

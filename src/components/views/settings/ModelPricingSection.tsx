@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelPricingRowView } from '../../../types';
 import { getBrowserCostMetrics, saveModelPricing } from '../../../lib/ipc/browser';
 import { isTauriEnvironment } from '../../../lib/ipc';
 import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
+import './providers-economy.css';
 
 const DEFAULT_MODEL_PRESETS = [
   'flash',
@@ -41,15 +42,38 @@ type PricingStatusState =
   | { kind: 'saveError'; custom?: string }
   | { kind: 'saved'; pattern: string };
 
+let cachedPricingRows: ModelPricingRowWithCache[] | null = null;
+let prewarmPricingPromise: Promise<void> | null = null;
+
+export function resetModelPricingCacheForTest(): void {
+  cachedPricingRows = null;
+  prewarmPricingPromise = null;
+}
+
+export function prewarmModelPricingCache(): void {
+  if (!isTauriEnvironment() || cachedPricingRows !== null || prewarmPricingPromise) return;
+  prewarmPricingPromise = getBrowserCostMetrics({ limit: 5 })
+    .then((res) => {
+      if (res?.pricing?.length) {
+        cachedPricingRows = res.pricing;
+      }
+    })
+    .catch((err) => {
+      console.warn('[ModelPricingSection] Failed to prewarm model pricing:', err);
+    })
+    .finally(() => {
+      prewarmPricingPromise = null;
+    });
+}
+
 export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
   initialPricing,
   loadPricing,
   onSaveModelPricing = saveModelPricing,
 }) => {
   const { t } = useMessages(settingsRuntimeMessages);
-  const [pricingRows, setPricingRows] = useState<ModelPricingRowWithCache[]>(
-    () => initialPricing ?? []
-  );
+  const seedRows = initialPricing ?? cachedPricingRows ?? [];
+  const [pricingRows, setPricingRows] = useState<ModelPricingRowWithCache[]>(seedRows);
 
   const patterns = useMemo(() => {
     const merged = new Set<string>(DEFAULT_MODEL_PRESETS);
@@ -60,35 +84,37 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
   }, [pricingRows]);
 
   const [selectedPattern, setSelectedPattern] = useState<string>(
-    () => initialPricing?.[0]?.modelPattern || 'flash'
+    () => seedRows[0]?.modelPattern || 'flash'
   );
   const [modelPatternInput, setModelPatternInput] = useState<string>(
-    () => initialPricing?.[0]?.modelPattern || 'flash'
+    () => seedRows[0]?.modelPattern || 'flash'
   );
   const [inputUsd, setInputUsd] = useState<string>(() =>
-    initialPricing?.[0] ? String(initialPricing[0].inputUsdPer1m) : '0.30'
+    seedRows[0] ? String(seedRows[0].inputUsdPer1m) : '0.30'
   );
   const [cachedUsd, setCachedUsd] = useState<string>(() =>
-    initialPricing?.[0] ? String(initialPricing[0].cachedInputUsdPer1m) : '0.03'
+    seedRows[0] ? String(seedRows[0].cachedInputUsdPer1m) : '0.03'
   );
   const [outputUsd, setOutputUsd] = useState<string>(() =>
-    initialPricing?.[0] ? String(initialPricing[0].outputUsdPer1m) : '1.20'
+    seedRows[0] ? String(seedRows[0].outputUsdPer1m) : '1.20'
   );
   const [imageTokens, setImageTokens] = useState<string>(() =>
-    initialPricing?.[0] ? String(initialPricing[0].imageTokensPerShot) : '800'
+    seedRows[0] ? String(seedRows[0].imageTokensPerShot) : '800'
   );
   const [cacheWrite5mUsd, setCacheWrite5mUsd] = useState<string>(() =>
-    initialPricing?.[0]?.cacheWrite5mUsdPer1m !== undefined
-      ? String(initialPricing[0].cacheWrite5mUsdPer1m)
+    seedRows[0]?.cacheWrite5mUsdPer1m !== undefined
+      ? String(seedRows[0].cacheWrite5mUsdPer1m)
       : '0'
   );
   const [cacheWrite1hUsd, setCacheWrite1hUsd] = useState<string>(() =>
-    initialPricing?.[0]?.cacheWrite1hUsdPer1m !== undefined
-      ? String(initialPricing[0].cacheWrite1hUsdPer1m)
+    seedRows[0]?.cacheWrite1hUsdPer1m !== undefined
+      ? String(seedRows[0].cacheWrite1hUsdPer1m)
       : '0'
   );
   const [saving, setSaving] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<PricingStatusState>(null);
+  const userEditedRef = useRef<boolean>(false);
+  const mutationEpochRef = useRef<number>(0);
 
   const loadPatternIntoForm = (pattern: string, rows: ModelPricingRowWithCache[]) => {
     const lower = pattern.trim().toLowerCase();
@@ -112,12 +138,18 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
     if (initialPricing) return;
     if (!loadPricing && !isTauriEnvironment()) return;
     let active = true;
+    const loadEpoch = mutationEpochRef.current;
     const fetcher = loadPricing ?? (() => getBrowserCostMetrics({ limit: 5 }));
     void fetcher()
       .then((res) => {
-        if (!active || !res?.pricing?.length) return;
+        if (!res?.pricing?.length) return;
+        cachedPricingRows = res.pricing;
+        if (!active) return;
+        if (mutationEpochRef.current !== loadEpoch) return;
         setPricingRows(res.pricing);
-        loadPatternIntoForm(selectedPattern, res.pricing);
+        if (!userEditedRef.current) {
+          loadPatternIntoForm(selectedPattern, res.pricing);
+        }
       })
       .catch((err) => {
         console.warn('[ModelPricingSection] Failed to load model pricing:', err);
@@ -160,6 +192,7 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
 
     setSaving(true);
     setStatusMessage(null);
+    mutationEpochRef.current += 1;
     try {
       const res = await onSaveModelPricing({
         modelPattern: cleanPattern,
@@ -188,12 +221,12 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
         const idx = prev.findIndex(
           (r) => r.modelPattern.toLowerCase() === cleanPattern.toLowerCase()
         );
-        if (idx >= 0) {
-          const copy = [...prev];
-          copy[idx] = nextRow;
-          return copy;
-        }
-        return [...prev, nextRow];
+        const nextRows =
+          idx >= 0
+            ? prev.map((row, rowIdx) => (rowIdx === idx ? nextRow : row))
+            : [...prev, nextRow];
+        cachedPricingRows = nextRows;
+        return nextRows;
       });
       setStatusMessage({ kind: 'saved', pattern: cleanPattern });
     } catch (err) {
@@ -217,14 +250,14 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
     <section className="settings-group" data-testid="settings-model-pricing">
       <h2 className="settings-group__title">{t('modelPricingSectionTitle')}</h2>
       <div className="ui-card">
-        <div className="ui-card__row settings-row flex-col items-stretch gap-3">
+        <div className="ui-card__row settings-row settings-row--stacked">
           <div className="settings-row__copy">
             <h3 className="settings-row__title">{t('modelPricingCardTitle')}</h3>
             <p>{t('modelPricingCardDesc')}</p>
           </div>
 
           <div
-            className="flex flex-wrap gap-1.5"
+            className="pricing-presets-grid"
             role="group"
             aria-label={t('modelPricingPresetsAria')}
           >
@@ -235,12 +268,11 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
                   key={pattern}
                   type="button"
                   data-testid={`settings-pricing-preset-${pattern}`}
-                  onClick={() => loadPatternIntoForm(pattern, pricingRows)}
-                  className={
-                    active
-                      ? 'chrome-button h-[var(--vl-control-sm)] px-2.5 text-xs border-[var(--accent)] text-[var(--accent)]'
-                      : 'chrome-button h-[var(--vl-control-sm)] px-2.5 text-xs'
-                  }
+                  onClick={() => {
+                    userEditedRef.current = true;
+                    loadPatternIntoForm(pattern, pricingRows);
+                  }}
+                  className={active ? 'pricing-preset-btn is-active' : 'pricing-preset-btn'}
                 >
                   {pattern}
                 </button>
@@ -248,19 +280,22 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
             })}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
-              <span>{t('modelPricingPatternLabel')}</span>
+          <div className="pricing-form-grid">
+            <label className="pricing-field">
+              <span className="pricing-field__label">{t('modelPricingPatternLabel')}</span>
               <input
                 type="text"
                 className="ui-field"
                 data-testid="settings-pricing-pattern-input"
                 value={modelPatternInput}
-                onChange={(e) => setModelPatternInput(e.target.value)}
+                onChange={(e) => {
+                  userEditedRef.current = true;
+                  setModelPatternInput(e.target.value);
+                }}
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
-              <span>{t('modelPricingImageTokensLabel')}</span>
+            <label className="pricing-field">
+              <span className="pricing-field__label">{t('modelPricingImageTokensLabel')}</span>
               <input
                 type="number"
                 min={0}
@@ -268,11 +303,14 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
                 className="ui-field"
                 data-testid="settings-pricing-image-tokens-input"
                 value={imageTokens}
-                onChange={(e) => setImageTokens(e.target.value)}
+                onChange={(e) => {
+                  userEditedRef.current = true;
+                  setImageTokens(e.target.value);
+                }}
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
-              <span>{t('modelPricingInputUsdLabel')}</span>
+            <label className="pricing-field">
+              <span className="pricing-field__label">{t('modelPricingInputUsdLabel')}</span>
               <input
                 type="number"
                 min={0}
@@ -280,11 +318,14 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
                 className="ui-field"
                 data-testid="settings-pricing-input-usd"
                 value={inputUsd}
-                onChange={(e) => setInputUsd(e.target.value)}
+                onChange={(e) => {
+                  userEditedRef.current = true;
+                  setInputUsd(e.target.value);
+                }}
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
-              <span>{t('modelPricingCachedUsdLabel')}</span>
+            <label className="pricing-field">
+              <span className="pricing-field__label">{t('modelPricingCachedUsdLabel')}</span>
               <input
                 type="number"
                 min={0}
@@ -292,11 +333,14 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
                 className="ui-field"
                 data-testid="settings-pricing-cached-usd"
                 value={cachedUsd}
-                onChange={(e) => setCachedUsd(e.target.value)}
+                onChange={(e) => {
+                  userEditedRef.current = true;
+                  setCachedUsd(e.target.value);
+                }}
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
-              <span>{t('modelPricingOutputUsdLabel')}</span>
+            <label className="pricing-field">
+              <span className="pricing-field__label">{t('modelPricingOutputUsdLabel')}</span>
               <input
                 type="number"
                 min={0}
@@ -304,11 +348,14 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
                 className="ui-field"
                 data-testid="settings-pricing-output-usd"
                 value={outputUsd}
-                onChange={(e) => setOutputUsd(e.target.value)}
+                onChange={(e) => {
+                  userEditedRef.current = true;
+                  setOutputUsd(e.target.value);
+                }}
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
-              <span>{t('modelPricingCacheWrite5mLabel')}</span>
+            <label className="pricing-field">
+              <span className="pricing-field__label">{t('modelPricingCacheWrite5mLabel')}</span>
               <input
                 type="number"
                 min={0}
@@ -316,11 +363,14 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
                 className="ui-field"
                 data-testid="settings-pricing-cache-write-5m"
                 value={cacheWrite5mUsd}
-                onChange={(e) => setCacheWrite5mUsd(e.target.value)}
+                onChange={(e) => {
+                  userEditedRef.current = true;
+                  setCacheWrite5mUsd(e.target.value);
+                }}
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
-              <span>{t('modelPricingCacheWrite1hLabel')}</span>
+            <label className="pricing-field">
+              <span className="pricing-field__label">{t('modelPricingCacheWrite1hLabel')}</span>
               <input
                 type="number"
                 min={0}
@@ -328,13 +378,16 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
                 className="ui-field"
                 data-testid="settings-pricing-cache-write-1h"
                 value={cacheWrite1hUsd}
-                onChange={(e) => setCacheWrite1hUsd(e.target.value)}
+                onChange={(e) => {
+                  userEditedRef.current = true;
+                  setCacheWrite1hUsd(e.target.value);
+                }}
               />
             </label>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <span className="text-xs text-[var(--text-secondary)]" role="status">
+          <div className="pricing-footer">
+            <span className="pricing-status" role="status">
               {renderedStatus}
             </span>
             <button

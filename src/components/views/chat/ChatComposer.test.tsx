@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
 import userEvent from '@testing-library/user-event';
 import { ChatComposer } from './ChatComposer';
+import { QueuedRunsControl } from './QueuedRunsControl';
 import { expandCitations, insertCitationAtCaret } from './citationChip';
 import { declarationFromCatalog } from './driverDeclaration';
 import { invokeCommand, listConnections, type ConnectionSummary } from '../../../lib/ipc';
@@ -1266,6 +1267,73 @@ describe('ChatComposer - Behavioral Tests', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open diff' }));
     expect(onOpenTurnDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it('docks queuedRunsSlot flush atop ComposerSurface.Main and stacks seamlessly with changedFiles and approvals', () => {
+    const queuedNode = (
+      <QueuedRunsControl
+        rows={[{ id: 'q-slot-1', text: 'Follow-up docked inside shell' }]}
+        expanded={false}
+        onToggle={vi.fn()}
+        onSendNow={vi.fn()}
+        onEdit={vi.fn()}
+        onRemove={vi.fn()}
+      />
+    );
+
+    const { container, rerender } = render(
+      <ChatComposer
+        {...defaultProps}
+        running={true}
+        queuedRunsSlot={queuedNode}
+      />,
+    );
+
+    const shell = container.querySelector('.kite-composer-shell');
+    const mainCard = container.querySelector('[data-slot="composer-main"]');
+    const queueRegion = screen.getByRole('region', { name: 'Queued messages' });
+    expect(shell).not.toBeNull();
+    expect(mainCard).not.toBeNull();
+    expect(shell!.contains(queueRegion)).toBe(true);
+    expect(queueRegion).toHaveAttribute('data-slot', 'composer-top-strip');
+    expect(queueRegion.compareDocumentPosition(mainCard!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    // Coexistence with changedFiles keeps changedFiles above queuedRunsSlot, both above composer-main
+    rerender(
+      <ChatComposer
+        {...defaultProps}
+        running={true}
+        changedFiles={[{ path: 'src/App.tsx', additions: 4, deletions: 1 }]}
+        queuedRunsSlot={queuedNode}
+      />,
+    );
+    const strips = Array.from(shell!.querySelectorAll('[data-slot="composer-top-strip"]'));
+    expect(strips).toHaveLength(2);
+    expect(strips[0].getAttribute('aria-label')).toBe('1 changed file');
+    expect(strips[1].getAttribute('aria-label')).toBe('Queued messages');
+    expect(strips[0].compareDocumentPosition(strips[1])).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(strips[1].compareDocumentPosition(mainCard!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    // Docked approval card does not claim flushTop when queuedRunsSlot occupies the top strip
+    rerender(
+      <ChatComposer
+        {...defaultProps}
+        running={true}
+        queuedRunsSlot={queuedNode}
+        pendingApproval={{
+          id: 'req-q-1',
+          toolName: 'bash',
+          title: 'Run tests',
+          detail: 'npm test',
+          risk: 'medium',
+          impact: 'Runs workspace test suite',
+        }}
+        approvalDisplay="docked"
+        onApprovalDecision={vi.fn()}
+      />,
+    );
+    const approvalCard = screen.getByTestId('chat-approval-card');
+    expect(approvalCard.className).not.toContain('chat-approval-card--flush');
   });
 
   it('supports keyboard ArrowDown/ArrowUp/Enter navigation on @agent mention autocomplete', async () => {

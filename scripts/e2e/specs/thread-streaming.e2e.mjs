@@ -24,6 +24,14 @@ const SCENARIO = {
   rules: [
     {
       driver: 'claude',
+      promptIncludes: 'E2E queued strip run',
+      steps: [
+        { delayMs: 250, textDelta: 'QUEUE_HOST_STREAMING ' },
+        { delayMs: 12000, textDelta: 'QUEUE_HOST_DONE' },
+      ],
+    },
+    {
+      driver: 'claude',
       promptIncludes: 'E2E active followup check',
       steps: [
         { delayMs: 250, textDelta: 'FOLLOWUP_DONE' },
@@ -548,16 +556,16 @@ export async function run(ctx) {
     await modelTrigger.click();
     const modelCard = page.locator('.kite-model-picker-card').first();
     await modelCard.waitFor({ state: 'visible', timeout: 5_000 });
-    const modelMetrics = await modelCard.evaluate((el) => {
-      const style = window.getComputedStyle(el);
-      const rect = el.getBoundingClientRect();
-      return { opacity: Number(style.opacity), width: rect.width, height: rect.height };
-    });
-    if (modelMetrics.opacity < 0.99 || modelMetrics.width < 200 || modelMetrics.height < 120) {
-      throw new Error(
-        `ModelPickerPopover must remain visible under data-window-throttled="true", got ${JSON.stringify(modelMetrics)}`,
-      );
-    }
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('.kite-model-picker-card');
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        return Number(window.getComputedStyle(el).opacity) >= 0.99 && rect.width >= 200 && rect.height >= 120;
+      },
+      null,
+      { timeout: 1_500 },
+    );
     await page.keyboard.press('Escape');
     await modelCard.waitFor({ state: 'detached', timeout: 3_000 });
 
@@ -565,12 +573,14 @@ export async function run(ctx) {
     await permTrigger.click();
     const permMenu = page.locator('.kite-floating-card.kite-context-menu').first();
     await permMenu.waitFor({ state: 'visible', timeout: 5_000 });
-    const permOpacity = await permMenu.evaluate((el) => Number(window.getComputedStyle(el).opacity));
-    if (permOpacity < 0.99) {
-      throw new Error(
-        `PermissionPickerPopover must remain opacity=1 under data-window-throttled="true", got ${permOpacity}`,
-      );
-    }
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('.kite-floating-card.kite-context-menu');
+        return Boolean(el && Number(window.getComputedStyle(el).opacity) >= 0.99);
+      },
+      null,
+      { timeout: 1_500 },
+    );
     await page.keyboard.press('Escape');
     await permMenu.waitFor({ state: 'detached', timeout: 3_000 });
   } finally {
@@ -604,6 +614,134 @@ export async function run(ctx) {
       { minCount: 3 },
     );
     await captureArtifactScreenshot(page, artifactsDir, tag);
+  }
+
+  // Verify redesigned QueuedRunsControl recessed TopStrip live while a turn is running
+  // (flush-docked inside .kite-composer-shell, solid hairline border, rest-hidden ghost actions,
+  // hover reveal, edit/cancel flow, and 1366x840 + 960x680 captures).
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(180);
+  await submitThreadPrompt(page, 'E2E queued strip run');
+  await page.waitForFunction(
+    () =>
+      Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+        (el.textContent || '').includes('QUEUE_HOST_STREAMING'),
+      ),
+    null,
+    { timeout: 15_000 },
+  );
+
+  const composerTextarea = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
+  for (const queuedText of [
+    'Refactor queued tray into recessed top strip',
+    'Verify light mode border contrast and hover icons',
+  ]) {
+    await composerTextarea.click();
+    await composerTextarea.fill(queuedText);
+    const queueBtn = page.locator('.chat-surface--thread button[aria-label="Queue"]').first();
+    await assertVisibleAndClickableRect(queueBtn, `Queue button for "${queuedText}"`);
+    await queueBtn.click();
+  }
+
+  const queueRegion = page
+    .locator('.chat-surface--thread .kite-composer-shell section.queued-runs[data-slot="composer-top-strip"]')
+    .first();
+  await queueRegion.waitFor({ state: 'visible', timeout: 8_000 });
+  await page.mouse.move(40, 40);
+  await page.waitForTimeout(220);
+
+  const restMetrics = await queueRegion.evaluate((stripEl) => {
+    const shell = stripEl.closest('.kite-composer-shell');
+    const main = shell?.querySelector('[data-slot="composer-main"]');
+    const title = stripEl.querySelector('.queued-runs__title');
+    const firstRow = stripEl.querySelector('.queued-runs__row');
+    const firstActions = firstRow?.querySelector('.queued-runs__actions');
+    const stripRect = stripEl.getBoundingClientRect();
+    const mainRect = main?.getBoundingClientRect();
+    const stripStyle = window.getComputedStyle(stripEl);
+    const titleStyle = title ? window.getComputedStyle(title) : null;
+    const actionsStyle = firstActions ? window.getComputedStyle(firstActions) : null;
+    return {
+      insideShell: Boolean(shell?.contains(stripEl)),
+      seamGapPx: mainRect ? Math.abs(mainRect.top - stripRect.bottom) : 999,
+      borderTopStyle: stripStyle.borderTopStyle,
+      titleTransform: titleStyle?.textTransform ?? null,
+      restActionsOpacity: actionsStyle ? Number(actionsStyle.opacity) : -1,
+      rowCount: stripEl.querySelectorAll('.queued-runs__row').length,
+    };
+  });
+  if (
+    !restMetrics.insideShell ||
+    restMetrics.seamGapPx > 2 ||
+    restMetrics.borderTopStyle !== 'solid' ||
+    restMetrics.titleTransform === 'uppercase' ||
+    restMetrics.restActionsOpacity !== 0 ||
+    restMetrics.rowCount !== 2
+  ) {
+    throw new Error(`QueuedRunsControl TopStrip rest contract failed: ${JSON.stringify(restMetrics)}`);
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '08-queued-strip-rest-1366x840');
+
+  const firstQueuedRow = queueRegion.locator('.queued-runs__row').first();
+  await firstQueuedRow.hover();
+  await page.waitForTimeout(180);
+  const hoverActionsOpacity = await firstQueuedRow
+    .locator('.queued-runs__actions')
+    .evaluate((el) => Number(window.getComputedStyle(el).opacity));
+  if (hoverActionsOpacity < 0.99) {
+    throw new Error(`Expected ghost actions opacity=1 on row hover, got ${hoverActionsOpacity}`);
+  }
+  const sendNowBtn = firstQueuedRow.locator('button[aria-label="Send now"]');
+  const editQueuedBtn = firstQueuedRow.locator('button[aria-label="Edit"]');
+  const removeQueuedBtn = firstQueuedRow.locator('button[aria-label="Remove"]');
+  await assertVisibleAndClickableRect(sendNowBtn, 'Queued row Send now ghost button');
+  await assertVisibleAndClickableRect(editQueuedBtn, 'Queued row Edit ghost button');
+  await assertVisibleAndClickableRect(removeQueuedBtn, 'Queued row Remove ghost button');
+  await captureArtifactScreenshot(page, artifactsDir, '09-queued-strip-hover-1366x840');
+
+  await editQueuedBtn.click();
+  await page.waitForFunction(
+    () => {
+      const editingRow = document.querySelector('.queued-runs__row[data-editing="true"]');
+      const ta = document.querySelector('.chat-surface--thread textarea.kite-composer-textarea');
+      return Boolean(editingRow && ta && ta.value === 'Refactor queued tray into recessed top strip');
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  await captureArtifactScreenshot(page, artifactsDir, '10-queued-strip-editing-1366x840');
+
+  const cancelEditBtn = queueRegion.locator('.queued-runs__row[data-editing="true"] button', { hasText: 'Cancel' });
+  await assertVisibleAndClickableRect(cancelEditBtn, 'Queued row Cancel edit button');
+  await cancelEditBtn.click();
+  await page.waitForFunction(
+    () => !document.querySelector('.queued-runs__row[data-editing="true"]'),
+    null,
+    { timeout: 5_000 },
+  );
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.mouse.move(40, 40);
+  await page.waitForTimeout(180);
+  await assertNoHorizontalOverflow(page, '11-queued-strip-960x680', [
+    '.kite-composer-shell',
+    'section.queued-runs',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '11-queued-strip-960x680');
+
+  // Clean up queued rows and stop the slow host turn cleanly
+  for (let i = 0; i < 2; i += 1) {
+    const row = queueRegion.locator('.queued-runs__row').first();
+    await row.hover();
+    await page.waitForTimeout(140);
+    const removeBtn = row.locator('button[aria-label="Remove"]');
+    await assertVisibleAndClickableRect(removeBtn, `Remove queued row ${i + 1}`);
+    await removeBtn.click();
+  }
+  await queueRegion.waitFor({ state: 'detached', timeout: 5_000 });
+  const stopBtn = page.locator('.chat-surface--thread button[aria-label="Interrupt"]').first();
+  if (await stopBtn.isVisible().catch(() => false)) {
+    await stopBtn.click();
   }
 
   if (pageErrors.length > 0) {

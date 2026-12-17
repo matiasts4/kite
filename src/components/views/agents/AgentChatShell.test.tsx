@@ -189,7 +189,7 @@ describe('AgentChatSurface thread transitions', () => {
       onUpdateConfig: vi.fn(),
     };
 
-    const { rerender } = render(
+    const { rerender, container } = render(
       createElement(
         MotionProvider,
         null,
@@ -202,6 +202,8 @@ describe('AgentChatSurface thread transitions', () => {
     );
 
     const queueRegion = screen.getByRole('region', { name: 'Queued messages' });
+    expect(container.querySelector('.kite-composer-shell')?.contains(queueRegion)).toBe(true);
+    expect(queueRegion).toHaveAttribute('data-slot', 'composer-top-strip');
     expect(within(queueRegion).getByText('Queued (1)')).toBeInTheDocument();
     expect(within(queueRegion).getByText('Follow-up after current task')).toBeInTheDocument();
 

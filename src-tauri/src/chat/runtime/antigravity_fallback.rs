@@ -21,6 +21,9 @@ use crate::chat::subagents::{
 use crate::chat::threads::{sanitize_chat_text, touch};
 use crate::persist::{persist_async, threads};
 
+use super::antigravity_planner_error::{
+    extract_terminal_step_error, is_error_step, is_failed_planner_status, is_failed_planner_step,
+};
 use super::state::{emit_notice_item, live_cv, live_turns};
 use super::stream_json::{emit_fallback_step_deltas, record_acp_tool_update};
 use super::turn::append_event;
@@ -593,15 +596,7 @@ fn extract_invoked_subagent_cid(content: &str) -> Option<String> {
 }
 
 fn clean_error_text(step: &TranscriptStep) -> String {
-    if let Some(ref err) = step.error {
-        return err.clone();
-    }
-    step.content
-        .trim()
-        .strip_prefix("Error:")
-        .unwrap_or(step.content.trim())
-        .trim()
-        .to_string()
+    extract_terminal_step_error(step)
 }
 
 pub(crate) fn parse_retries_remaining(msg: &str) -> Option<u32> {
@@ -786,11 +781,11 @@ fn looks_like_subagent_recipient(recipient: &str) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct AnalyzedTurnState {
-    verdict: TranscriptVerdict,
-    has_open_async_work: bool,
-    resolved_bg_tasks: HashSet<String>,
-    all_tasks_torndown: bool,
+pub(super) struct AnalyzedTurnState {
+    pub(super) verdict: TranscriptVerdict,
+    pub(super) has_open_async_work: bool,
+    pub(super) resolved_bg_tasks: HashSet<String>,
+    pub(super) all_tasks_torndown: bool,
 }
 
 #[derive(Default)]
@@ -815,7 +810,7 @@ impl AsyncStepTracker {
     fn ingest_step(&mut self, step: &TranscriptStep, last_error_step: i64) {
         match step.step_type.as_str() {
             "PLANNER_RESPONSE" => {
-                if !step.tool_calls.is_empty() {
+                if !is_failed_planner_step(step) && !step.tool_calls.is_empty() {
                     let after_last_error = step.step_index > last_error_step;
                     for (idx, tc) in step.tool_calls.iter().enumerate() {
                         let expected_step = step.step_index + 1 + idx as i64;
@@ -1067,11 +1062,7 @@ fn is_worker_transcript_actively_running(worker_logs_dir: &Path) -> bool {
         .and_then(Value::as_str)
         .unwrap_or("DONE")
         .to_ascii_uppercase();
-    if matches!(
-        status.as_str(),
-        "CANCELLED" | "CANCELED" | "ERROR" | "FAILED" | "ABORTED"
-    ) || step_type == "ERROR_MESSAGE"
-    {
+    if is_failed_planner_status(&status) || step_type == "ERROR_MESSAGE" {
         return false;
     }
     if matches!(
@@ -1198,7 +1189,7 @@ pub(crate) fn has_active_native_swarm_workers(logs_dir: &Path, max_age: Duration
     false
 }
 
-fn analyze_turn_state(
+pub(super) fn analyze_turn_state(
     turn_slice: &[TranscriptStep],
     last_stdout_step_index: Option<i64>,
     catchup_already_active: bool,
@@ -1220,7 +1211,7 @@ fn analyze_turn_state(
     };
     let has_bg_or_system_work = turn_slice.iter().any(|s| {
         s.step_type == "SYSTEM_MESSAGE"
-            || s.step_type == "ERROR_MESSAGE"
+            || is_error_step(s)
             || (s.step_type == "GENERIC"
                 && (extract_background_task_id(&s.content).is_some()
                     || !extract_manage_task_status_updates(&s.content).is_empty()))
@@ -1229,7 +1220,7 @@ fn analyze_turn_state(
     let last_error_step = turn_slice
         .iter()
         .rev()
-        .find(|s| s.step_type == "ERROR_MESSAGE")
+        .find(|s| is_error_step(s))
         .map(|s| s.step_index)
         .unwrap_or(-1);
 
@@ -1289,7 +1280,7 @@ fn analyze_turn_state(
         };
     }
 
-    if last.step_type == "ERROR_MESSAGE" && !has_open_work {
+    if is_error_step(last) && !has_open_work {
         let msg = clean_error_text(last);
         let immediate = is_immediate_terminal_error(&msg);
         return AnalyzedTurnState {
@@ -1992,7 +1983,7 @@ pub fn poll_transcript_catchup_in_dir(
         .collect();
     let latest_error_step = turn_slice
         .iter()
-        .filter(|s| s.step_type == "ERROR_MESSAGE")
+        .filter(|s| is_error_step(s))
         .map(|s| s.step_index)
         .max();
 
@@ -2003,7 +1994,10 @@ pub fn poll_transcript_catchup_in_dir(
     let mut superseded_steps: Vec<(i64, String, String)> = Vec::new();
 
     for step in turn_slice {
-        if step.step_type == "PLANNER_RESPONSE" && !step.tool_calls.is_empty() {
+        if step.step_type == "PLANNER_RESPONSE"
+            && !is_failed_planner_step(step)
+            && !step.tool_calls.is_empty()
+        {
             for (idx, tc) in step.tool_calls.iter().enumerate() {
                 let expected_step = step.step_index + 1 + idx as i64;
                 let tool_id = format!("t_{run_id}_{expected_step}");
@@ -2124,11 +2118,11 @@ pub fn poll_transcript_catchup_in_dir(
         .collect();
 
     for step in turn_slice {
-        if step.step_type == "ERROR_MESSAGE" && !state.settled_error_steps.contains(&step.step_index) {
+        if is_error_step(step) && !state.settled_error_steps.contains(&step.step_index) {
             if settle_pre_error_running_tools(thread_id, run_id, step.step_index, &active_bg_steps) {
                 projected = true;
             }
-            if step.step_index > seed_step {
+            if step.step_type == "ERROR_MESSAGE" && step.step_index > seed_step {
                 let err = clean_error_text(step);
                 if !err.is_empty() {
                     let display_err = format_recovery_notice_error(&err);
@@ -2147,6 +2141,9 @@ pub fn poll_transcript_catchup_in_dir(
     for step in turn_slice {
         match step.step_type.as_str() {
             "PLANNER_RESPONSE" => {
+                if is_failed_planner_step(step) {
+                    continue;
+                }
                 if !step.tool_calls.is_empty() {
                     for idx in 0..step.tool_calls.len() {
                         let expected_step = step.step_index + 1 + idx as i64;

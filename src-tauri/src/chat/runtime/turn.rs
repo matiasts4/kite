@@ -762,15 +762,10 @@ pub(crate) fn resolve_antigravity_poll_outcome_in_dir(
     let (mut ok, mut error) = outcome;
     if super::antigravity_fallback::is_antigravity_driver(driver_name) {
         if let Some(dir) = logs_dir {
-            let live_assistant_empty = live_turns()
-                .lock()
-                .ok()
-                .and_then(|live| {
-                    live.runs
-                        .get(run_id)
-                        .map(|run| run.assistant_text.trim().is_empty())
-                })
-                .unwrap_or(false);
+            let live_assistant_empty = super::antigravity_planner_error::reconcile_live_turn_planner_error_in_dir(
+                thread_id, run_id, dir, fallback.baseline_step_index,
+                turn_started_at_ms, last_stdout_step_index, &mut ok, &mut error,
+            );
             let spurious_interruption = !ok
                 && super::antigravity_fallback::is_transient_stream_interruption(&error)
                 && super::antigravity_fallback::verify_completed_turn_on_disk_in_dir(

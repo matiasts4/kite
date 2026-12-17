@@ -451,7 +451,7 @@ fn parse_antigravity_parent_transcript(
             .to_ascii_uppercase();
         let step_ts = parse_step_timestamp_ms(&step);
 
-        if step_type == "PLANNER_RESPONSE" {
+        if step_type == "PLANNER_RESPONSE" && !step.get("status").and_then(Value::as_str).is_some_and(crate::chat::runtime::antigravity_planner_error::is_failed_planner_status) {
             if let Some(tool_calls) = step.get("tool_calls").and_then(Value::as_array) {
                 for tc in tool_calls {
                     let raw_name = tc

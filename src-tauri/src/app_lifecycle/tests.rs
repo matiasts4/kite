@@ -2,7 +2,8 @@ use super::autostart::{
     build_linux_systemd_unit, build_macos_launch_agent_plist, build_windows_reg_command_value,
 };
 use super::crash_and_launch::{
-    init_running_sentinel_in, parse_single_instance_intent, redact_home_paths, RunningSentinel,
+    clear_running_sentinel_in, init_running_sentinel_in, parse_single_instance_intent,
+    redact_home_paths, RunningSentinel,
 };
 use super::{
     build_quit_summary, load_settings_from, save_settings_to, AppLifecycleSettings, CloseBehavior,
@@ -139,6 +140,16 @@ fn running_sentinel_detects_unclean_exit_and_redacts_home_paths() {
 
     let redacted = redact_home_paths(&format!("path={home_sample}/work"));
     assert!(!redacted.contains(&home_sample));
+
+    // Clearing sentinel on planned restart/update/shutdown prevents false-positive crash report on next boot.
+    clear_running_sentinel_in(&sentinel_path);
+    assert!(!sentinel_path.exists());
+    let after_clean_restart =
+        init_running_sentinel_in(&sentinel_path, &crash_log_path, 3000, 100, "0.1.2");
+    assert!(
+        after_clean_restart.is_none(),
+        "planned restart/update after clear_running_sentinel_in must not raise a crash report"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

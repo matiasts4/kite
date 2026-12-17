@@ -17,33 +17,31 @@ export const UndoCloseToast: React.FC<UndoCloseToastProps> = ({
   return (
     <div
       aria-live="polite"
-      className="ui-card"
+      className="kite-lifecycle-toast"
       data-testid="undo-close-toast"
       role="status"
     >
-      <div className="ui-card__row settings-row">
-        <div className="settings-row__copy">
-          <span className="settings-row__title">Closed {entry.title}</span>
-        </div>
-        <div className="settings-row__control settings-row__control--actions">
-          <button
-            className="primary-button settings-action-btn"
-            data-testid="undo-close-reopen-btn"
-            onClick={onReopen}
-            type="button"
-          >
-            Reopen (Ctrl+Shift+T)
-          </button>
-          <button
-            aria-label="Dismiss closed item notice"
-            className="secondary-button settings-action-btn"
-            data-testid="undo-close-dismiss-btn"
-            onClick={onDismiss}
-            type="button"
-          >
-            Dismiss
-          </button>
-        </div>
+      <div className="kite-lifecycle-toast__copy">
+        <span className="kite-lifecycle-toast__title">Closed {entry.title}</span>
+      </div>
+      <div className="kite-lifecycle-toast__actions">
+        <button
+          className="primary-button kite-lifecycle-btn"
+          data-testid="undo-close-reopen-btn"
+          onClick={onReopen}
+          type="button"
+        >
+          Reopen (Ctrl+Shift+T)
+        </button>
+        <button
+          aria-label="Dismiss closed item notice"
+          className="secondary-button kite-lifecycle-btn"
+          data-testid="undo-close-dismiss-btn"
+          onClick={onDismiss}
+          type="button"
+        >
+          Dismiss
+        </button>
       </div>
     </div>
   );

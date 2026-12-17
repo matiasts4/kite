@@ -35,22 +35,74 @@
 .kite-lifecycle-overlay {
   position: fixed;
   inset: 0;
-  z-index: 950;
+  z-index: 9500;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: var(--space-5, 16px);
-  background: var(--overlay-backdrop, rgba(0, 0, 0, 0.45));
+  background: var(--glass-backdrop-scrim, var(--scrim, rgba(0, 0, 0, 0.56)));
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
 
 .kite-lifecycle-dialog {
-  width: min(460px, 100%);
+  width: min(460px, calc(100vw - 32px));
+  max-height: var(--modal-max-height, min(800px, calc(100vh - 56px), 88vh));
+  overflow-y: auto;
   border-radius: var(--dialog-radius, 14px);
+  border: 1px solid var(--glass-border, var(--block-stroke));
+  background: var(--glass-modal-bg, var(--glass-overlay-bg, var(--menu-plate, var(--pane))));
+  -webkit-backdrop-filter: var(--glass-overlay-blur, blur(18px));
+  backdrop-filter: var(--glass-overlay-blur, blur(18px));
+  box-shadow: var(--glass-shadow, var(--vl-shadow-overlay, 0 18px 44px rgba(0, 0, 0, 0.52)));
+  color: var(--text-primary);
   padding: var(--space-5, 16px);
   display: flex;
   flex-direction: column;
   gap: var(--space-3, 12px);
+}
+
+.kite-lifecycle-dialog__title {
+  margin: 0;
+  font-size: var(--text-heading, 15px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.kite-lifecycle-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  margin: 0;
+}
+
+.kite-lifecycle-dialog__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 4px);
+  padding: var(--space-3, 12px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-card-border, var(--block-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+}
+
+.kite-lifecycle-dialog__section--warn {
+  border-color: color-mix(in srgb, var(--warning) 38%, var(--block-stroke));
+  background: color-mix(in srgb, var(--warning) 10%, var(--glass-elevated-bg, var(--block-fill)));
+}
+
+.kite-lifecycle-dialog__section-title {
+  margin: 0;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.kite-lifecycle-dialog__list {
+  margin: 0;
+  padding-left: var(--space-5, 16px);
+  font-size: var(--text-caption, 12px);
+  color: var(--text-secondary);
 }
 
 .kite-lifecycle-dialog__actions {
@@ -60,25 +112,127 @@
   flex-wrap: wrap;
 }
 
+.kite-lifecycle-btn {
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 var(--space-3, 12px);
+  border-radius: var(--control-radius, 8px);
+  font-size: var(--text-caption, 12px);
+  white-space: nowrap;
+}
+
 .kite-lifecycle-toast {
   position: fixed;
   left: 50%;
   bottom: var(--space-6, 20px);
   transform: translateX(-50%);
-  z-index: 940;
+  z-index: 9400;
+  max-width: min(520px, calc(100vw - 32px));
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-3, 12px);
   border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-border, var(--block-stroke));
+  background: var(--glass-overlay-bg, var(--menu-plate, var(--pane)));
+  -webkit-backdrop-filter: var(--glass-overlay-blur, blur(18px));
+  backdrop-filter: var(--glass-overlay-blur, blur(18px));
+  box-shadow: var(--glass-shadow, var(--vl-shadow-overlay, 0 14px 32px rgba(0, 0, 0, 0.45)));
+  color: var(--text-primary);
   padding: var(--space-2, 8px) var(--space-4, 14px);
+  pointer-events: auto;
+}
+
+.kite-lifecycle-toast__copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.kite-lifecycle-toast__title {
+  display: block;
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kite-lifecycle-toast__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex: none;
 }
 
 .kite-lifecycle-crash-banner {
   position: fixed;
   top: calc(var(--chrome-band-height, 40px) + var(--space-2, 8px));
   right: var(--space-4, 14px);
-  z-index: 940;
+  z-index: 9400;
   width: min(460px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
   border-radius: var(--card-radius, 12px);
+  border: 1px solid color-mix(in srgb, var(--warning) 36%, var(--glass-border, var(--block-stroke)));
+  background: var(--glass-overlay-bg, var(--menu-plate, var(--pane)));
+  -webkit-backdrop-filter: var(--glass-overlay-blur, blur(18px));
+  backdrop-filter: var(--glass-overlay-blur, blur(18px));
+  box-shadow: var(--glass-shadow, var(--vl-shadow-overlay, 0 14px 32px rgba(0, 0, 0, 0.48)));
+  color: var(--text-primary);
   padding: var(--space-3, 12px);
+  pointer-events: auto;
+}
+
+.kite-lifecycle-crash-banner__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+}
+
+.kite-lifecycle-crash-banner__copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 4px);
+  min-width: 0;
+}
+
+.kite-lifecycle-crash-banner__title {
+  margin: 0;
+  font-size: var(--text-row, 12.5px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.kite-lifecycle-crash-banner__desc {
+  margin: 0;
+  font-size: var(--text-caption, 12px);
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.kite-lifecycle-crash-banner__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+}
+
+.kite-lifecycle-crash-banner__log {
+  margin: 0;
+  padding: var(--space-2, 8px);
+  max-height: 160px;
+  overflow: auto;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+  background: var(--glass-field-bg, var(--background));
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 11px);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }

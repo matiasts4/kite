@@ -22,6 +22,7 @@ pub fn handle_explicit_quit_request(app: &tauri::AppHandle) {
     let summary = collect_quit_summary();
     if !summary.should_confirm {
         allow_explicit_quit();
+        super::crash_and_launch::clear_running_sentinel();
         app.exit(0);
         return;
     }

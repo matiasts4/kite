@@ -27,22 +27,28 @@ export const CrashRecoveryBanner: React.FC<CrashRecoveryBannerProps> = ({
     }
   };
 
+  const summaryMessage =
+    report.reason?.trim() ||
+    (report.previousVersion?.trim()
+      ? `Previous session (v${report.previousVersion.trim()}) ended unexpectedly. Your workspace state was restored safely.`
+      : 'Your workspace state was restored safely.');
+
   return (
     <div
       aria-label="Crash recovery"
-      className="remote-ws__alert ui-card"
+      className="kite-lifecycle-crash-banner"
       data-testid="crash-recovery-banner"
       role="region"
     >
-      <div className="ui-card__row settings-row">
-        <div className="settings-row__copy">
-          <h3 className="settings-row__title">Recovered from unexpected exit</h3>
-          <p>{report.reason || 'Your workspace state was restored safely.'}</p>
+      <div className="kite-lifecycle-crash-banner__row">
+        <div className="kite-lifecycle-crash-banner__copy">
+          <h3 className="kite-lifecycle-crash-banner__title">Recovered from unexpected exit</h3>
+          <p className="kite-lifecycle-crash-banner__desc">{summaryMessage}</p>
         </div>
-        <div className="settings-row__control settings-row__control--actions">
+        <div className="kite-lifecycle-crash-banner__actions">
           <button
             aria-expanded={expanded}
-            className="secondary-button settings-action-btn"
+            className="secondary-button kite-lifecycle-btn"
             data-testid="crash-recovery-toggle-btn"
             onClick={() => setExpanded((prev) => !prev)}
             type="button"
@@ -50,7 +56,7 @@ export const CrashRecoveryBanner: React.FC<CrashRecoveryBannerProps> = ({
             {expanded ? 'Hide details' : 'Show details'}
           </button>
           <button
-            className="secondary-button settings-action-btn"
+            className="secondary-button kite-lifecycle-btn"
             data-testid="crash-recovery-copy-btn"
             onClick={() => void handleCopy()}
             type="button"
@@ -58,7 +64,7 @@ export const CrashRecoveryBanner: React.FC<CrashRecoveryBannerProps> = ({
             {copied ? 'Copied' : 'Copy'}
           </button>
           <button
-            className="secondary-button settings-action-btn"
+            className="secondary-button kite-lifecycle-btn"
             data-testid="crash-recovery-dismiss-btn"
             onClick={onDismiss}
             type="button"
@@ -69,8 +75,8 @@ export const CrashRecoveryBanner: React.FC<CrashRecoveryBannerProps> = ({
       </div>
 
       {expanded && (
-        <pre className="ui-card__row" data-testid="crash-recovery-log-tail">
-          {report.crashLogTail}
+        <pre className="kite-lifecycle-crash-banner__log" data-testid="crash-recovery-log-tail">
+          {report.crashLogTail || 'No crash log captured.'}
         </pre>
       )}
     </div>

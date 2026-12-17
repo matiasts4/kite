@@ -221,4 +221,61 @@ describe('Lifecycle UI components', () => {
       expect.objectContaining({ entry: expect.objectContaining({ id: 'tab-9' }) })
     );
   });
+
+  it('keeps CrashRecoveryBanner, UndoCloseToast, and QuitGuardDialog out of flex flow via fixed lifecycle classes above StageBackdrop', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const lifecycleCss = fs.readFileSync('src/components/lifecycle/app-lifecycle.css', 'utf8');
+
+    // Eagerly imported lifecycle CSS must pin all three overlays with position: fixed and high z-index
+    expect(lifecycleCss).toMatch(/\.kite-lifecycle-crash-banner\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?z-index:\s*9[45]00;/);
+    expect(lifecycleCss).toMatch(/\.kite-lifecycle-toast\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?z-index:\s*9[45]00;/);
+    expect(lifecycleCss).toMatch(/\.kite-lifecycle-overlay\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?z-index:\s*9[45]00;/);
+
+    render(
+      React.createElement(CrashRecoveryBanner, {
+        onDismiss: vi.fn(),
+        report: {
+          previousVersion: '0.1.140',
+          previousPid: 4242,
+          crashLogTail: '',
+        },
+      })
+    );
+    const banner = screen.getByTestId('crash-recovery-banner');
+    expect(banner.classList.contains('kite-lifecycle-crash-banner')).toBe(true);
+    expect(banner.classList.contains('ui-card')).toBe(false);
+    expect(banner.textContent).toContain('0.1.140');
+    cleanup();
+
+    pushClosedEntry({ id: 'tab-fixed', kind: 'tab', title: 'Fixed Toast Check' });
+    render(React.createElement(AppLifecycleBridge, {}));
+    const toast = screen.getByTestId('undo-close-toast');
+    expect(toast.classList.contains('kite-lifecycle-toast')).toBe(true);
+    expect(toast.classList.contains('ui-card')).toBe(false);
+    cleanup();
+
+    render(
+      React.createElement(QuitGuardDialog, {
+        onCancel: vi.fn(),
+        onConfirmQuit: vi.fn(),
+        onHideToTray: vi.fn(),
+        open: true,
+        summary: {
+          continuesInDaemonCount: 0,
+          stopsLocallyCount: 1,
+          continuesInDaemonLabels: [],
+          stopsLocallyLabels: ['1 active agent turn'],
+          shouldConfirm: true,
+        },
+      })
+    );
+    const dialog = screen.getByTestId('quit-guard-dialog');
+    expect(dialog.classList.contains('kite-lifecycle-overlay')).toBe(true);
+    const dialogPanel = dialog.querySelector('.kite-lifecycle-dialog');
+    expect(dialogPanel).toBeTruthy();
+    expect(dialogPanel?.classList.contains('ui-card')).toBe(false);
+  });
 });

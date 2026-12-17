@@ -156,6 +156,7 @@ fn register_windows_shutdown_handler() {
         if ctrl_type == 2 || ctrl_type == 5 || ctrl_type == 6 {
             crate::plugin_runtime::shutdown_plugin_runtime();
             crate::terminal::snapshot_and_shutdown_all_terminals("windows_ctrl_shutdown");
+            crate::app_lifecycle::crash_and_launch::clear_running_sentinel();
             crate::dispatch_wire::shutdown();
             crate::chat::title_gen::shutdown_warm_title_worker();
             if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {
@@ -1489,6 +1490,7 @@ fn main() {
                 crate::chat::title_gen::shutdown_warm_title_worker();
                 crate::dispatch_wire::shutdown_gui_bridge();
                 crate::persist::flush_persist_async();
+                crate::app_lifecycle::crash_and_launch::clear_running_sentinel();
                 crate::core_daemon::on_client_window_close();
             }
             tauri::RunEvent::Exit => {

@@ -101,6 +101,7 @@ fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, Updat
     let mut builder = app.updater_builder();
     builder = builder.on_before_exit(|| {
         log_trace("updater: on_before_exit hook invoked, snapshotting terminals");
+        crate::app_lifecycle::crash_and_launch::clear_running_sentinel();
         crate::terminal::snapshot_and_shutdown_all_terminals("updater_on_before_exit");
     });
     if let Ok(raw) = std::env::var("KITE_UPDATE_URL") {
@@ -164,6 +165,7 @@ pub async fn updater_install(app: AppHandle) -> Result<(), UpdateError> {
             },
             || {
                 log_trace("updater: download finished, installing silently in background");
+                crate::app_lifecycle::crash_and_launch::clear_running_sentinel();
                 crate::terminal::snapshot_and_shutdown_all_terminals("updater_download_finished");
             },
         )
@@ -177,6 +179,7 @@ pub async fn updater_install(app: AppHandle) -> Result<(), UpdateError> {
 #[tauri::command]
 pub fn updater_restart(app: AppHandle) {
     log_trace("updater: restarting");
+    crate::app_lifecycle::crash_and_launch::clear_running_sentinel();
     crate::terminal::snapshot_and_shutdown_all_terminals("updater_restart");
     app.restart();
 }
@@ -187,6 +190,7 @@ pub async fn updater_update_and_restart(app: AppHandle) -> Result<(), UpdateErro
     log_trace("updater: starting download and install");
     updater_install(app.clone()).await?;
     log_trace("updater: install complete, restarting now");
+    crate::app_lifecycle::crash_and_launch::clear_running_sentinel();
     crate::terminal::snapshot_and_shutdown_all_terminals("updater_update_and_restart");
     app.restart();
 }

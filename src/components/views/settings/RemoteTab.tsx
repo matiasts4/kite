@@ -30,9 +30,9 @@ import { openRemoteWorkspace } from '../../../lib/remoteNodeNav';
 import { generateQrSvgData } from '../../../lib/remote/qrSvg';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { CheckIcon, CopyIcon, RefreshCwIcon } from './icons';
+import { RemoteSyncControlsCard } from './RemoteSyncControlsCard';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
-
 const DEFAULT_MOBILE_UPDATE: MobileUpdateStatus = {
   available: false,
   feedDir: '',
@@ -882,7 +882,7 @@ export const RemoteTab: React.FC = () => {
           </button>
         </div>
       )}
-
+      <RemoteSyncControlsCard />
       <section className="settings-group" aria-labelledby="remote-gateway-status-heading">
         <h2 id="remote-gateway-status-heading" className="settings-group__title">{t('remoteGatewayTitle')}</h2>
         <div className="ui-card">

@@ -2,6 +2,7 @@ import React from 'react';
 import { RefreshCwIcon } from './icons';
 import type { UpdateCheckResult, TelemetryPrefs } from './types';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
+import { BackgroundLifecycleCard } from './BackgroundLifecycleCard';
 import { PrivacyPolicyCard } from './PrivacyPolicyCard';
 import { useSettingsNavigation } from './settingsNavigation';
 
@@ -216,6 +217,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           </div>
         </div>
       </section>
+
+      <BackgroundLifecycleCard />
 
       <PrivacyPolicyCard />
 

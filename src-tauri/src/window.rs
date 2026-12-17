@@ -259,8 +259,7 @@ pub fn app_window_toggle_maximize(window: tauri::Window) {
 #[tauri::command]
 pub fn app_window_close(window: tauri::Window) {
     log_trace("Invoked: app_window_close()");
-    // Detach the GUI from the persistent core instead of killing live PTYs.
-    crate::core_daemon::on_client_window_close();
+    // CloseRequested decides whether to hide to tray (keeping daemon channels warm) or detach & close.
     let _ = window.close();
 }
 

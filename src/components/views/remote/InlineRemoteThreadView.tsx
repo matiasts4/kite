@@ -308,7 +308,7 @@ export const InlineRemoteThreadView: React.FC<InlineRemoteThreadViewProps> = ({
                 </span>
                 <span className="inline-remote-header__host-branch">
                   <GitBranch size={11} strokeWidth={1.7} aria-hidden="true" />
-                  <span>{currentBranch}</span>
+                  <span className="remote-ws__truncate">{currentBranch}</span>
                 </span>
               </>
             )}

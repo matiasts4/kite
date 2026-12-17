@@ -1980,6 +1980,8 @@ html[data-surface-glass='true'] body.kite-app .right-dock {
 
 html[data-surface-glass='true'] body.kite-app .pane,
 html[data-surface-glass='true'] body.kite-app .chat-surface,
+html[data-surface-glass='true'] body.kite-app .remote-ws,
+html[data-surface-glass='true'] body.kite-app .inline-remote-view,
 html[data-surface-glass='true'] body.kite-app .code-pane-panel,
 html[data-surface-glass='true'] body.kite-app .empty-surface:not(.empty-surface--embedded),
 html[data-surface-glass='true'] body.kite-app .settings-view:not(.settings-modal-window),
@@ -2229,7 +2231,8 @@ html[data-surface-glass='true'] body.kite-app :is(.sidebar, .pane, .right-dock, 
 }
 
 html[data-surface-glass='true'] body.kite-app .composer,
-html[data-surface-glass='true'] body.kite-app .chat-composer {
+html[data-surface-glass='true'] body.kite-app .chat-composer,
+html[data-surface-glass='true'] body.kite-app .remote-ws__composer-card {
   background: var(--glass-composer-bg) !important;
   border-color: var(--glass-border) !important;
   box-shadow: var(--glass-highlight);
@@ -2237,7 +2240,7 @@ html[data-surface-glass='true'] body.kite-app .chat-composer {
   backdrop-filter: none;
 }
 
-html[data-surface-glass='true'] body.kite-app :is(.sidebar, .pane, .right-dock, .code-pane-panel, .app-browser-sidebar, .settings-modal-window, .chat-surface, dialog.ui-sheet) :is(.glass-overlay, .ui-menu, .ui-popover, .ui-tooltip, .select-menu, .composer, .chat-composer, .chat-turn-rail__card, .update-detail-card) {
+html[data-surface-glass='true'] body.kite-app :is(.sidebar, .pane, .right-dock, .code-pane-panel, .app-browser-sidebar, .settings-modal-window, .chat-surface, .remote-ws, .inline-remote-view, dialog.ui-sheet) :is(.glass-overlay, .ui-menu, .ui-popover, .ui-tooltip, .select-menu, .composer, .chat-composer, .remote-ws__composer-card, .chat-turn-rail__card, .update-detail-card) {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }

@@ -432,4 +432,43 @@ describe('InlineRemoteThreadView', () => {
     expect(screen.getByTestId('inline-remote-freshness-pill')).toHaveTextContent('Dirty (2)');
     expect(screen.queryByTestId('inline-remote-fast-forward-btn')).toBeNull();
   });
+
+  it('renders frosted inline-remote-view shell, truncates long branch names, and renders composer card', () => {
+    mockUseRemoteNodes.mockReturnValue({
+      nodes: [makeNode()],
+      busyNodeId: null,
+      busyAction: null,
+      refresh: vi.fn(),
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      remove: vi.fn(),
+      setAutoConnect: vi.fn(),
+      syncConfig: vi.fn(),
+    });
+    mockUseRemoteNodeSession.mockReturnValue(
+      makeSession({
+        branchInfo: {
+          current: 'feat/extremely-long-remote-branch-name-that-should-truncate',
+          branches: ['main'],
+        },
+      })
+    );
+
+    const { container } = render(
+      <InlineRemoteThreadView
+        nodeId="node-vps-1"
+        workspaceId="ws-remote-1"
+        threadId="thr-remote-1"
+      />
+    );
+
+    expect(screen.getByTestId('inline-remote-thread-view')).toHaveClass('inline-remote-view');
+    const header = container.querySelector('.inline-remote-header');
+    expect(header?.querySelector('.inline-remote-header__lead')).not.toBeNull();
+    expect(header?.querySelector('.inline-remote-header__actions')).not.toBeNull();
+    const branchEl = container.querySelector('.inline-remote-header__host-branch .remote-ws__truncate');
+    expect(branchEl).not.toBeNull();
+    expect(branchEl).toHaveTextContent('feat/extremely-long-remote-branch-name-that-should-truncate');
+    expect(container.querySelector('.remote-ws__composer-card')).not.toBeNull();
+  });
 });

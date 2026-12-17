@@ -9,6 +9,12 @@ import { DiffsCommitBar } from './DiffsCommitBar';
 import { DiffsToolbar } from './DiffsToolbar';
 import { DiffFocusedHeader } from './DiffFocusedHeader';
 import {
+  DiffCommentBar,
+  DiffHandoffBanner,
+  DiffInlineCommentsProvider,
+} from './DiffCommentBar';
+import { clearDiffComments, useWorkspaceDiffComments } from './DiffInlineComments';
+import {
   FolderIcon,
   CheckIcon,
   AlertCircleIcon,
@@ -179,6 +185,8 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
   const [fileStatsMap, setFileStatsMap] = useState<Map<string, DiffLineStat>>(() => new Map());
   const [refreshNonce, setRefreshNonce] = useState<number>(0);
   const [focusTick, setFocusTick] = useState<number>(0);
+  const queuedComments = useWorkspaceDiffComments(currentWsId);
+  const handleClearComments = useCallback(() => clearDiffComments(currentWsId), [currentWsId]);
   const gitChangesSignature = useMemo(() => getWorkspaceChangesSignature(gitChanges), [gitChanges]);
   const prevGitStateRef = useRef<{ sig: string; loading: boolean; busy: string | null }>({
     sig: gitChangesSignature,
@@ -718,6 +726,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
 
   return (
     <DiffWorkerPoolProvider>
+      <DiffInlineCommentsProvider workspaceId={currentWsId}>
       <div className="diffs-container" ref={containerRef}>
       {/* Top Zone 1: Commit Bar */}
       <DiffsCommitBar
@@ -784,6 +793,21 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
         allCollapsed={allCollapsed}
         onToggleAllCollapse={toggleAllCollapse}
         displayedFilesCount={displayedFiles.length}
+      />
+
+      {/* Handoff Patch Banner (from Git Graph & PR Workbench via extensionSharedBus) */}
+      <DiffHandoffBanner
+        layout={layout}
+        wordWrap={wordWrap}
+        ignoreWhitespace={ignoreWhitespace}
+        onSelectFilePath={(handoffPath) => {
+          const matched = allFiles.find(
+            (f) => f.path === handoffPath || f.path.endsWith(`/${handoffPath}`)
+          );
+          if (matched) {
+            handleSelectFileFromTree(matched.path);
+          }
+        }}
       />
 
       {/* Focused Thread Turn Changes Bar */}
@@ -940,7 +964,11 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Floating/Sticky Inline Review Comment Bar */}
+      <DiffCommentBar comments={queuedComments} onClear={handleClearComments} />
     </div>
+      </DiffInlineCommentsProvider>
     </DiffWorkerPoolProvider>
   );
 };

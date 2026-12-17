@@ -119,6 +119,7 @@ export const TurnActivityStatus = memo(function TurnActivityStatus({
   running,
   pendingApproval,
   items,
+  fallbackStartUnixMs = null,
   swarmState = null,
   interrupted = false,
   durationSeconds = null,
@@ -126,6 +127,7 @@ export const TurnActivityStatus = memo(function TurnActivityStatus({
   running: boolean;
   pendingApproval?: TurnApproval | null;
   items: ActivityItem[];
+  fallbackStartUnixMs?: number | null;
   swarmState?: import('./activityPresentation').ActivitySwarmSummary | null;
   interrupted?: boolean;
   durationSeconds?: number | null;
@@ -138,7 +140,14 @@ export const TurnActivityStatus = memo(function TurnActivityStatus({
     return subscribeTurnActivityClock(setNow);
   }, [running, pendingApproval]);
 
-  const startUnixMs = useMemo(() => turnStartUnixMs(items), [items]);
+  const startUnixMs = useMemo(
+    () =>
+      turnStartUnixMs(items) ??
+      (typeof fallbackStartUnixMs === 'number' && fallbackStartUnixMs > 0
+        ? fallbackStartUnixMs
+        : null),
+    [items, fallbackStartUnixMs]
+  );
   const stage = useMemo(() => liveStageLabel(items, swarmState), [items, swarmState]);
 
   if (pendingApproval) {

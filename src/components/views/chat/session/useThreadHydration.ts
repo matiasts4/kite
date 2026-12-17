@@ -46,6 +46,7 @@ import {
   emitSessionThreadTouched,
   evictExcessHydratedThreads,
   mergeEarlierThreadPage,
+  resolveLoadTailOptions,
 } from './threadCache';
 import {
   DEFAULT_TAIL_LIMIT,
@@ -312,7 +313,11 @@ export function useThreadHydration({
       if (inFlightSendsRef.current.has(threadId)) return;
       const sendSeqAtStart = sendSeqRef.current[threadId] ?? 0;
       try {
-        const fresh = await loadThreadWithFallback(threadId, agentId);
+        const fresh = await loadThreadWithFallback(
+          threadId,
+          agentId,
+          resolveLoadTailOptions(threadsMapRef.current[threadId], DEFAULT_TAIL_LIMIT)
+        );
         if (
           !isMountedRef.current ||
           inFlightSendsRef.current.has(threadId) ||
@@ -524,7 +529,11 @@ export function useThreadHydration({
       try {
         const configSeqAtStart = configUpdateSeqRef.current[threadId] ?? 0;
         const sendSeqAtStart = sendSeqRef.current[threadId] ?? 0;
-        const fresh = await loadThreadWithFallback(threadId, agentId);
+        const fresh = await loadThreadWithFallback(
+          threadId,
+          agentId,
+          resolveLoadTailOptions(threadsMapRef.current[threadId], DEFAULT_TAIL_LIMIT)
+        );
         if (
           !isMountedRef.current ||
           !fresh ||
@@ -709,7 +718,7 @@ export function useThreadHydration({
           void persistAgentTabOrder(ordered.map((thread) => thread.id).filter(Boolean));
           const preferred = pickPreferredAgentThread(ordered, agentId, initialThreadIdRef.current);
           if (preferred?.id) {
-            const thread = await loadThreadWithFallback(preferred.id, agentId);
+            const thread = await loadThreadWithFallback(preferred.id, agentId, { tailLimit: DEFAULT_TAIL_LIMIT });
             if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) return;
             if (thread?.id) {
               const wasUnread = Boolean(thread.unread || preferred.unread);
@@ -764,7 +773,7 @@ export function useThreadHydration({
       if (loadedIds.length > 0) {
         const loadedEntries = await Promise.all(
           loadedIds.map(async (tid) => {
-            const t = await loadThreadWithFallback(tid, agentId);
+            const t = await loadThreadWithFallback(tid, agentId, { tailLimit: DEFAULT_TAIL_LIMIT });
             if (t && t.id) return [tid, threadWithResolvedBinding(t)] as const;
             return null;
           })

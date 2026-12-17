@@ -79,6 +79,10 @@ describe('windowVisibilityStore', () => {
     expect(lifecycleCss).toMatch(
       /:root\[data-window-throttled="true"\]\s+\.composer-command-menu[\s\S]*animation:\s*none\s*!important/
     );
+    expect(lifecycleCss).not.toMatch(/:root\[data-window-throttled="true"\]\s+\*/);
+    expect(lifecycleCss).toMatch(
+      /:root\[data-window-throttled="true"\]\s+\.pack-shimmer-text[\s\S]*animation-play-state:\s*paused\s*!important/
+    );
 
     setWindowVisibilityState({ hidden: true, minimized: false, focused: false });
     expect(getWindowVisibilityState().throttled).toBe(true);

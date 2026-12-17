@@ -242,6 +242,7 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   totalItemsCount?: number;
   loadedFromIndex?: number;
   hasEarlierItems?: boolean;
+  lastTurnAtUnixMs?: number | null;
   changedFilesSummary?: SubagentChangedFilesSummary | Array<{ path: string; additions: number; deletions: number }> | null;
   isHydratingTail?: boolean;
   pendingUserInput?: {

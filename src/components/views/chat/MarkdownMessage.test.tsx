@@ -311,4 +311,27 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     expect(screen.getByRole('button', { name: 'Copiar' })).toBeInTheDocument();
     expect(container.querySelector('.md-path')).toHaveAttribute('title', 'Clic para abrir en Archivos');
   });
+
+  it('skips markdownCache writes during live streaming so settled messages are never evicted', async () => {
+    const { clearMarkdownCache, getMarkdownCacheStats } = await import('./markdownCache');
+    clearMarkdownCache();
+
+    const { rerender } = render(
+      <MarkdownMessage workspaceId="ws-stream" text="Settled message one" streaming={false} />,
+    );
+    expect(getMarkdownCacheStats().entries).toBe(1);
+
+    rerender(
+      <MarkdownMessage workspaceId="ws-stream" text="Streaming token chunk 1" streaming />,
+    );
+    rerender(
+      <MarkdownMessage workspaceId="ws-stream" text="Streaming token chunk 1 + 2" streaming />,
+    );
+    expect(getMarkdownCacheStats().entries).toBe(1);
+
+    rerender(
+      <MarkdownMessage workspaceId="ws-stream" text="Streaming token chunk 1 + 2" streaming={false} />,
+    );
+    expect(getMarkdownCacheStats().entries).toBe(2);
+  });
 });

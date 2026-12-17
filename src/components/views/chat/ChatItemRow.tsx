@@ -1038,7 +1038,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             {pinActionButton}
           </div>
         )}
-        <MarkdownMessage text={displayedAssistantText} workspaceId={effectiveWorkspaceId} />
+        <MarkdownMessage text={displayedAssistantText} workspaceId={effectiveWorkspaceId} streaming={Boolean(item.streaming)} />
         {pinStatusFooter}
         </div>
       </motion.div>

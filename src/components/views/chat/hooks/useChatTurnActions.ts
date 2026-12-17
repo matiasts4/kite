@@ -18,6 +18,7 @@ import { expandCrossProviderSwarmPrompt } from '../threadInteraction';
 import { pollTurnUpdates } from '../turnPolling';
 import { readThreadSendBinding } from './useChatConnectionBindings';
 import { pruneThreadsMapLru } from './useChatGridPersistence';
+import { DEFAULT_TAIL_LIMIT } from '../session/threadPrefetch';
 
 export function createClientUserItemId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -413,6 +414,7 @@ export function useChatTurnActions({
           ...(thread.orchestrator ? { orchestrator: thread.orchestrator } : {}),
           attachments: currentAttachments,
           planAction,
+          tailLimit: DEFAULT_TAIL_LIMIT,
           ...sendBinding,
         });
       } else {
@@ -428,6 +430,7 @@ export function useChatTurnActions({
           ...(thread.orchestrator ? { orchestrator: thread.orchestrator } : {}),
           attachments: currentAttachments,
           planAction,
+          tailLimit: DEFAULT_TAIL_LIMIT,
           ...sendBinding,
         });
       }

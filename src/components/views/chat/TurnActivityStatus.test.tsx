@@ -166,6 +166,19 @@ describe('TurnActivityStatus', () => {
     );
     expect(screen.getByText('You stopped after 8.0s')).toBeInTheDocument();
   });
+
+  it('uses fallbackStartUnixMs to keep the elapsed Working clock on tail-sliced threads', () => {
+    const started = Date.now() - 95_000;
+    const { container } = render(
+      <TurnActivityStatus
+        running
+        items={[{ kind: 'tool', title: 'Read file', status: 'running', streaming: true }]}
+        fallbackStartUnixMs={started}
+      />,
+    );
+    expect(container.querySelector('.chat-working-live')?.textContent).toBe('Working');
+    expect(container.querySelector('.chat-working-caption__clock')?.textContent ?? '').toMatch(/^ · 1m \d+s$/);
+  });
 });
 
 describe('both transcript surfaces', () => {

@@ -112,6 +112,56 @@ export async function run(ctx) {
   if (railRunningIndicators < 1) {
     throw new Error('Expected inline AgentStatusIndicator on running thread row in .chat-rail.');
   }
+  // Wait for TurnActivityStatus entrance (110ms delay + 180ms fade) to settle visibly at opacity=1,
+  // then verify both normal & throttled modes keep "Working" visible and AgentStatusIndicator animated.
+  await page.waitForFunction(
+    () => {
+      const activity = document.querySelector('.chat-turn-activity');
+      if (!activity) return false;
+      const opacity = Number(window.getComputedStyle(activity).opacity);
+      return opacity >= 0.99 && (activity.textContent || '').trim().length > 0;
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  const midTurnHealth = await page.evaluate(() => {
+    const prev = document.documentElement.dataset.windowThrottled;
+    document.documentElement.dataset.windowThrottled = 'true';
+    try {
+      const activity = document.querySelector('.chat-turn-activity');
+      const activityStyle = activity ? window.getComputedStyle(activity) : null;
+      const railIndicator = document.querySelector(
+        '.chat-rail [data-testid="agent-status-indicator"][data-status="running"]',
+      );
+      const animatedChild = railIndicator
+        ? Array.from(railIndicator.querySelectorAll('*')).find((el) => {
+            const name = window.getComputedStyle(el).animationName;
+            return name && name !== 'none';
+          }) ?? railIndicator.querySelector('.agent-activity-glyph')
+        : null;
+      const animatedPlayState = animatedChild
+        ? window.getComputedStyle(animatedChild).animationPlayState
+        : null;
+      return {
+        hasActivity: Boolean(activity),
+        activityText: (activity?.textContent || '').trim(),
+        activityOpacity: activityStyle ? Number(activityStyle.opacity) : 0,
+        animatedPlayState,
+      };
+    } finally {
+      document.documentElement.dataset.windowThrottled = prev ?? 'false';
+    }
+  });
+  if (
+    !midTurnHealth.hasActivity ||
+    midTurnHealth.activityOpacity < 0.99 ||
+    !midTurnHealth.activityText ||
+    midTurnHealth.animatedPlayState !== 'running'
+  ) {
+    throw new Error(
+      `Mid-turn Working status or running spinner broke under throttling: ${JSON.stringify(midTurnHealth)}`,
+    );
+  }
   await assertVisibleAndClickableRect(
     page.locator('[data-rail-toggle]'),
     'TitleBar sidebar toggle during live stream',

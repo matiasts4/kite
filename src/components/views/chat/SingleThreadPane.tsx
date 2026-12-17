@@ -296,6 +296,7 @@ interface SingleThreadTranscriptProps {
   totalRows: number;
   hasEarlierItems?: boolean;
   totalItemsCount?: number;
+  lastTurnAtUnixMs?: number | null;
   isHydratingTail?: boolean;
   liveWorkIdx: number;
   running: boolean;
@@ -337,6 +338,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   totalRows,
   hasEarlierItems = false,
   totalItemsCount,
+  lastTurnAtUnixMs = null,
   isHydratingTail = false,
   liveWorkIdx,
   running,
@@ -462,6 +464,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
             running={running}
             pendingApproval={pendingApproval}
             items={timelineItems}
+            fallbackStartUnixMs={lastTurnAtUnixMs}
             swarmState={swarmState ?? null}
             interrupted={stoppedByBuilder && !running}
             durationSeconds={durationSeconds}
@@ -1569,6 +1572,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                       totalRows={totalRows}
                       hasEarlierItems={Boolean(thread.hasEarlierItems)}
                       totalItemsCount={thread.totalItemsCount}
+                      lastTurnAtUnixMs={thread.lastTurnAtUnixMs ?? null}
                       isHydratingTail={Boolean(thread.isHydratingTail)}
                       liveWorkIdx={liveWorkIdx}
                       running={running}

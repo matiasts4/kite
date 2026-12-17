@@ -1057,14 +1057,13 @@ const MARKDOWN_COMPONENTS: Components = {
   code: MarkdownCode,
 };
 
-export const MarkdownMessage: React.FC<{ text: string; workspaceId?: string | null }> = React.memo(
-  ({ text, workspaceId = null }) => {
+export const MarkdownMessage: React.FC<{ text: string; workspaceId?: string | null; streaming?: boolean }> = React.memo(
+  ({ text, workspaceId = null, streaming = false }) => {
     const workspaceEntries = useWorkspaceEntries(workspaceId);
-    const renderedMarkdown = useMemo(
-      () => getCachedMarkdownTree(text, () =>
-        ReactMarkdown({ remarkPlugins: REMARK_PLUGINS, urlTransform: identityUrlTransform, components: MARKDOWN_COMPONENTS, children: text })),
-      [text],
-    );
+    const renderedMarkdown = useMemo(() => {
+      const build = () => ReactMarkdown({ remarkPlugins: REMARK_PLUGINS, urlTransform: identityUrlTransform, components: MARKDOWN_COMPONENTS, children: text });
+      return streaming ? build() : getCachedMarkdownTree(text, build);
+    }, [text, streaming]);
     return (
       <MarkdownWorkspaceContext.Provider value={workspaceId ?? null}>
         <MarkdownWorkspaceEntriesContext.Provider value={workspaceEntries}>

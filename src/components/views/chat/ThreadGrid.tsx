@@ -338,6 +338,8 @@ interface CachedLeafPaneCallbacks {
   onApprovalDecision: (decision: ApprovalDecision, requestId: string) => void;
   onChildApprovalDecision: (childThreadId: string, decision: ApprovalDecision, requestId: string) => void;
   onRewindThread?: (messageId: string) => Promise<void>;
+  onLoadEarlierItems?: () => void | Promise<void>;
+  onEnsureFullHydrated?: () => void | Promise<void>;
 }
 
 const ThreadGridInner: React.FC<ThreadGridProps> = ({
@@ -591,58 +593,16 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
     window.addEventListener('pointercancel', handlePointerUp);
   };
 
-  const latestCallbacksRef = React.useRef({
-    onFocusLeaf,
-    onFocusThread,
-    onSplitLeaf,
-    onCloseLeaf,
-    onClosePane,
-    onSwapPane,
-    onToggleMaximizePane,
-    onSaveRename,
-    onChangePrompt,
-    onSend,
-    onQueuePrompt,
-    onUpdateQueuedRuns,
-    onSendNowQueuedRun,
-    onSteerPrompt,
-    onSetAttachments,
-    onStop,
-    onPickAttachments,
-    onStageFiles,
-    onStagePaths,
-    onRemoveAttachment,
-    onDropdownToggle,
-    onUpdateConfig,
-    onApprovalDecision,
-    onRewindThread,
-  });
-  latestCallbacksRef.current = {
-    onFocusLeaf,
-    onFocusThread,
-    onSplitLeaf,
-    onCloseLeaf,
-    onClosePane,
-    onSwapPane,
-    onToggleMaximizePane,
-    onSaveRename,
-    onChangePrompt,
-    onSend,
-    onQueuePrompt,
-    onUpdateQueuedRuns,
-    onSendNowQueuedRun,
-    onSteerPrompt,
-    onSetAttachments,
-    onStop,
-    onPickAttachments,
-    onStageFiles,
-    onStagePaths,
-    onRemoveAttachment,
-    onDropdownToggle,
-    onUpdateConfig,
-    onApprovalDecision,
-    onRewindThread,
+  const latestCallbacks = {
+    onFocusLeaf, onFocusThread, onSplitLeaf, onCloseLeaf, onClosePane,
+    onSwapPane, onToggleMaximizePane, onSaveRename, onChangePrompt, onSend,
+    onQueuePrompt, onUpdateQueuedRuns, onSendNowQueuedRun, onSteerPrompt,
+    onSetAttachments, onStop, onPickAttachments, onStageFiles, onStagePaths,
+    onRemoveAttachment, onDropdownToggle, onUpdateConfig, onApprovalDecision,
+    onRewindThread, onLoadEarlierItems, onEnsureFullHydrated,
   };
+  const latestCallbacksRef = React.useRef(latestCallbacks);
+  latestCallbacksRef.current = latestCallbacks;
 
   const leafPaneCallbacksRef = React.useRef<Map<string, CachedLeafPaneCallbacks>>(new Map());
   React.useEffect(() => {
@@ -701,6 +661,12 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         latestCallbacksRef.current.onApprovalDecision(childTid, decision, reqId),
       onRewindThread: latestCallbacksRef.current.onRewindThread
         ? (messageId) => latestCallbacksRef.current.onRewindThread!(tid, messageId)
+        : undefined,
+      onLoadEarlierItems: latestCallbacksRef.current.onLoadEarlierItems
+        ? () => latestCallbacksRef.current.onLoadEarlierItems!(tid)
+        : undefined,
+      onEnsureFullHydrated: latestCallbacksRef.current.onEnsureFullHydrated
+        ? () => latestCallbacksRef.current.onEnsureFullHydrated!(tid)
         : undefined,
     };
     leafPaneCallbacksRef.current.set(cacheKey, created);
@@ -833,8 +799,8 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         onApprovalDecision={paneCb.onApprovalDecision}
         onChildApprovalDecision={paneCb.onChildApprovalDecision}
         onRewindThread={paneCb.onRewindThread}
-        onLoadEarlierItems={onLoadEarlierItems ? () => onLoadEarlierItems(tid) : undefined}
-        onEnsureFullHydrated={onEnsureFullHydrated ? () => onEnsureFullHydrated(tid) : undefined}
+        onLoadEarlierItems={onLoadEarlierItems ? paneCb.onLoadEarlierItems : undefined}
+        onEnsureFullHydrated={onEnsureFullHydrated ? paneCb.onEnsureFullHydrated : undefined}
       />
     );
   };

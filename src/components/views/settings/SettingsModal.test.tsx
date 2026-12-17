@@ -26,6 +26,7 @@ vi.mock('../../../lib/ipc', async (importOriginal) => {
 });
 
 import { SettingsView, SettingsModal, resetSettingsDictationCache } from '../SettingsView';
+import { resetAllSettingsHydrationCachesForTest } from './settingsHydrationCache';
 
 const DICTATION_COMMANDS = new Set([
   'read_dictation_availability',
@@ -37,13 +38,14 @@ describe('SettingsModal / SettingsView as Modal', () => {
   // The lazy Voice tab chunk pulls a heavy dependency graph whose cold Vite transform can
   // exceed the per-assertion timeout. Warm the module once so assertions measure UI behavior.
   beforeAll(async () => {
-    await import('./VoiceTab');
+    await Promise.all([import('./VoiceTab'), import('./KeybindingsTab')]);
   }, 60_000);
 
   beforeEach(() => {
     localStorage.clear();
     resetAppLocaleForTests('es');
     resetSettingsDictationCache();
+    resetAllSettingsHydrationCachesForTest();
     invokeSpy.mockReset();
     invokeSpy.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (defaultInvokeRef.fn) {
@@ -180,9 +182,7 @@ describe('SettingsModal / SettingsView as Modal', () => {
     expect(onCloseSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('defers Voice dictation IPC discovery when closed or opening on non-Voice tabs', async () => {
-    const user = userEvent.setup();
-
+  it('defers Voice dictation IPC discovery while closed and prewarms on modal open', async () => {
     const { rerender } = render(<SettingsModal isOpen={false} onClose={vi.fn()} />);
     expect(
       invokeSpy.mock.calls.filter(([cmd]) => DICTATION_COMMANDS.has(String(cmd)))
@@ -191,17 +191,13 @@ describe('SettingsModal / SettingsView as Modal', () => {
     rerender(<SettingsModal isOpen={true} onClose={vi.fn()} initialTab="general" />);
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 2, name: 'General' })).toBeInTheDocument();
+      expect(
+        invokeSpy.mock.calls.filter(([cmd]) => DICTATION_COMMANDS.has(String(cmd))).length
+      ).toBeGreaterThan(0);
     });
-
-    await user.click(screen.getByRole('button', { name: /Proveedores y cuentas/i }));
-    await screen.findAllByRole('button', { name: /\+ agregar proveedor/i }, { timeout: 15000 });
-
-    expect(
-      invokeSpy.mock.calls.filter(([cmd]) => DICTATION_COMMANDS.has(String(cmd)))
-    ).toHaveLength(0);
   });
 
-  it('loads Voice dictation IPC once on switching to Voice and reuses cached state on reopen', async () => {
+  it('prewarms Voice dictation IPC once on open and reuses cached state on switching to Voice or reopening', async () => {
     const user = userEvent.setup();
 
     invokeSpy.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
@@ -238,12 +234,6 @@ describe('SettingsModal / SettingsView as Modal', () => {
       <SettingsModal isOpen={true} onClose={vi.fn()} initialTab="general" />
     );
 
-    expect(
-      invokeSpy.mock.calls.filter(([cmd]) => DICTATION_COMMANDS.has(String(cmd)))
-    ).toHaveLength(0);
-
-    await user.click(screen.getByRole('button', { name: /Voz y Dictado/i }));
-
     await waitFor(
       () => {
         const dictationCalls = invokeSpy.mock.calls.map(([cmd]) => String(cmd));
@@ -253,6 +243,8 @@ describe('SettingsModal / SettingsView as Modal', () => {
       },
       { timeout: 5000 }
     );
+
+    await user.click(screen.getByRole('button', { name: /Voz y Dictado/i }));
     expect(
       await screen.findByText('Privacidad de voz', {}, { timeout: 5000 })
     ).toBeInTheDocument();

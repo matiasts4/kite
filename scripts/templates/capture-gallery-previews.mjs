@@ -24,26 +24,23 @@ const __filename = fileURLToPath(import.meta.url);
 
 const LAYOUT_PACK_IDS = [
   'board',
-  'mission',
-  'threads',
-  'zen',
-  'workbench',
-  'review',
   'plans',
+  'threads',
+  'workbench',
+  'zen',
 ];
 
 const CATALOG_MOD_IDS = [
-  'agent-radar',
-  'approvals-triage',
-  'context-radar',
-  'focus-timer',
-  'git-timeline',
+  'browser-annotator',
+  'database-explorer',
+  'decisions-inbox',
+  'git-workbench',
+  'interactive-docs',
   'kite-verse',
-  'local-ports-watcher',
   'mcp-hub',
-  'prompt-deck',
-  'scratchpad',
-  'scripts-runner',
+  'plan-blueprint-map',
+  'services-hub',
+  'usage-insights',
 ];
 
 function parseArgs(argv) {

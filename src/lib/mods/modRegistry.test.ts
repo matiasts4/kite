@@ -524,7 +524,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     });
   });
 
-  it('validates retained v2 catalog packs and confirms retired packs are deleted', async () => {
+  it('validates flagship v2/v3 catalog packs and confirms retired packs are deleted', async () => {
     const fsSpecifier = ['node', 'fs'].join(':');
     const pathSpecifier = ['node', 'path'].join(':');
     const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
@@ -547,6 +547,15 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'quality-gate-pulse',
       'agent-trail',
       'swarm-mini-tree',
+      'focus-timer',
+      'scratchpad',
+      'git-timeline',
+      'scripts-runner',
+      'agent-radar',
+      'approvals-triage',
+      'context-radar',
+      'local-ports-watcher',
+      'prompt-deck',
     ]) {
       expect(
         fs.existsSync(path.resolve('template-packs', 'mods', retiredId, 'mod.json')),
@@ -554,22 +563,40 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       ).toBe(false);
     }
 
-    for (const retainedId of ['focus-timer', 'scratchpad', 'kite-verse', 'git-timeline', 'scripts-runner', 'agent-radar', 'mcp-hub', 'context-radar']) {
+    const expectedVersions: Record<string, number> = {
+      'git-workbench': 3,
+      'plan-blueprint-map': 3,
+      'decisions-inbox': 3,
+      'browser-annotator': 3,
+      'interactive-docs': 3,
+      'usage-insights': 3,
+      'database-explorer': 3,
+      'services-hub': 3,
+      'kite-verse': 3,
+      'mcp-hub': 2,
+    };
+
+    for (const [retainedId, expectedSchema] of Object.entries(expectedVersions)) {
       const rawText = fs.readFileSync(
         path.resolve('template-packs', 'mods', retainedId, 'mod.json'),
         'utf8'
       );
       const parsed = JSON.parse(rawText);
       const result = validateModManifest(parsed, rawText.length);
-      expect(result.ok, `${retainedId} v2 manifest must validate: ${!result.ok ? result.errors.join('; ') : ''}`).toBe(true);
+      expect(
+        result.ok,
+        `${retainedId} v${expectedSchema} manifest must validate: ${!result.ok ? result.errors.join('; ') : ''}`
+      ).toBe(true);
       if (result.ok) {
-        expect(result.manifest.schemaVersion).toBe(2);
+        expect(result.manifest.schemaVersion).toBe(expectedSchema);
       }
     }
 
     const kiteVerseRaw = JSON.parse(
       fs.readFileSync(path.resolve('template-packs', 'mods', 'kite-verse', 'mod.json'), 'utf8')
     ) as { tags: string[] };
-    expect(kiteVerseRaw.tags).toEqual(expect.arrayContaining(['showcase', 'observatorio']));
+    expect(kiteVerseRaw.tags).toEqual(
+      expect.arrayContaining(['studio', 'observatory', 'ambient-strip'])
+    );
   });
 });

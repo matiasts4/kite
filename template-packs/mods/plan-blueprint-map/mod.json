@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 3,
+  "id": "plan-blueprint-map",
+  "name": "Live Plan & Blueprint Map",
+  "version": "1.0.0",
+  "description": "Interactive pan/zoom ODD plan DAG with git-inferred fallback, live agent editing arcs, dashed recent trails, and Mermaid architecture blueprint node edit dispatch.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["plan", "odd", "dag", "blueprint", "mermaid", "agents", "architecture"],
+  "iconName": "layers",
+  "allowedRegions": ["right-dock", "sidebar", "status-bar"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "status-bar"],
+  "defaultSlots": ["right-dock", "sidebar.mod-dock"],
+  "dataSources": ["tasks", "agents", "threads", "diffs"],
+  "dataSlices": ["oddSpecs", "agents", "threads", "git"],
+  "defaultScope": "workspace",
+  "overlay": {
+    "kind": "dialog",
+    "widthPx": 980,
+    "heightPx": 640,
+    "anchor": "center",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "plan-blueprint-open",
+      "title": "Open Live Plan & Blueprint Map",
+      "subtitle": "Inspect the ODD plan DAG, live agent trails, and architecture blueprint",
+      "keywords": ["plan", "blueprint", "dag", "mermaid", "odd", "architecture"],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "plan-blueprint-map",
+        "overlayKind": "dialog",
+        "widthPx": 980,
+        "heightPx": 640
+      }
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "defaultTab",
+      "label": "Default view",
+      "description": "Choose whether Live Plan & Blueprint Map opens on the Live Plan DAG or Architecture Blueprint.",
+      "kind": "enum",
+      "defaultValue": "plan",
+      "options": [
+        { "value": "plan", "label": "Live Plan DAG" },
+        { "value": "blueprint", "label": "Architecture Blueprint" }
+      ],
+      "scope": "workspace"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "plan-blueprint-status",
+      "kind": "status-pill",
+      "label": "Plan progress",
+      "dataKey": "tasks.completedCount",
+      "secondaryDataKey": "tasks.pendingCount",
+      "tone": "accent",
+      "action": "panel.open:odd-tracker",
+      "actionLabel": "Open Plan",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "plan-blueprint-specs",
+      "kind": "item-list",
+      "label": "Active plans",
+      "itemsSource": "oddSpecs",
+      "maxItems": 6,
+      "tone": "accent",
+      "action": "panel.open:odd-tracker",
+      "actionLabel": "Specs",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"]
+    }
+  ]
+}

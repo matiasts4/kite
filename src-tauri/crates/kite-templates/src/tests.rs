@@ -654,9 +654,14 @@ fn first_party_template_packs_validate_and_install_from_local_catalog() {
             .filter(|entry| entry.path().is_dir())
             .collect();
         pack_dirs.sort_by_key(|e| e.file_name());
-        assert!(
-            !pack_dirs.is_empty(),
-            "expected at least one pack inside {}",
+        let pack_ids: Vec<String> = pack_dirs
+            .iter()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            pack_ids,
+            vec!["board", "plans", "threads", "workbench", "zen"],
+            "expected the 5 flagship layout packs inside {}",
             packs_root.display()
         );
         for entry in pack_dirs {
@@ -678,6 +683,28 @@ fn first_party_template_packs_validate_and_install_from_local_catalog() {
             .filter(|entry| entry.path().is_dir())
             .collect();
         mod_dirs.sort_by_key(|e| e.file_name());
+        let mod_ids: Vec<String> = mod_dirs
+            .iter()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            mod_ids,
+            vec![
+                "browser-annotator",
+                "database-explorer",
+                "decisions-inbox",
+                "git-workbench",
+                "interactive-docs",
+                "kite-verse",
+                "mcp-hub",
+                "plan-blueprint-map",
+                "quick-notes",
+                "services-hub",
+                "usage-insights",
+            ],
+            "expected the 11 active mod packs inside {}",
+            mods_root.display()
+        );
         for entry in mod_dirs {
             let id = entry.file_name().to_string_lossy().into_owned();
             let manifest_path = entry.path().join("mod.json");
@@ -1158,24 +1185,33 @@ fn interactive_mod_manifests_parse_and_validate_strictly() {
 
     let expected = [
         (
-            "focus-timer",
-            "Focus Timer y Sprints",
+            "decisions-inbox",
+            3u32,
+            "Decisions & Findings Inbox",
             ModCategory::Workflow,
-            ModIconName::Timer,
-            vec![ModRegion::RightDock, ModRegion::StatusBar, ModRegion::Sidebar],
-            vec![ModDataSource::Workspace, ModDataSource::Threads],
+            ModIconName::Radar,
+            vec![
+                ModRegion::RightDock,
+                ModRegion::SidebarTopBar,
+                ModRegion::TitlebarPill,
+                ModRegion::BottomDrawer,
+                ModRegion::StatusBar,
+            ],
+            vec![ModDataSource::Agents, ModDataSource::Threads, ModDataSource::Diffs],
         ),
         (
-            "scratchpad",
-            "Tablero del Workspace",
+            "git-workbench",
+            3u32,
+            "Git Graph & PR Workbench",
             ModCategory::Workflow,
-            ModIconName::NotebookPen,
-            vec![ModRegion::RightDock, ModRegion::Sidebar],
-            vec![ModDataSource::Workspace],
+            ModIconName::FolderGit,
+            vec![ModRegion::RightDock, ModRegion::Sidebar, ModRegion::StatusBar],
+            vec![ModDataSource::Diffs, ModDataSource::Workspace],
         ),
         (
             "kite-verse",
-            "KiteVerse (Showcase)",
+            3u32,
+            "KiteVerse Studio",
             ModCategory::Telemetry,
             ModIconName::Sparkles,
             vec![ModRegion::RightDock, ModRegion::Sidebar, ModRegion::StatusBar],
@@ -1184,17 +1220,18 @@ fn interactive_mod_manifests_parse_and_validate_strictly() {
                 ModDataSource::Subagents,
                 ModDataSource::Threads,
                 ModDataSource::Workspace,
+                ModDataSource::Skills,
             ],
         ),
     ];
 
-    for (id, name, category, icon_name, allowed_regions, data_sources) in expected {
+    for (id, schema_version, name, category, icon_name, allowed_regions, data_sources) in expected {
         let path = mods_root.join(id).join("mod.json");
         let bytes = fs::read(&path)
             .unwrap_or_else(|e| panic!("failed reading {}: {e}", path.display()));
         let parsed = parse_and_validate_mod_manifest(&bytes)
             .unwrap_or_else(|e| panic!("interactive mod '{id}' failed strict validation: {e}"));
-        assert_eq!(parsed.schema_version, 2);
+        assert_eq!(parsed.schema_version, schema_version);
         assert_eq!(parsed.id, id);
         assert_eq!(parsed.name, name);
         assert_eq!(parsed.category, category);
@@ -1211,6 +1248,15 @@ fn interactive_mod_manifests_parse_and_validate_strictly() {
         "workspace-vitals",
         "agent-trail",
         "swarm-mini-tree",
+        "agent-radar",
+        "approvals-triage",
+        "context-radar",
+        "focus-timer",
+        "git-timeline",
+        "local-ports-watcher",
+        "prompt-deck",
+        "scratchpad",
+        "scripts-runner",
     ] {
         assert!(
             !mods_root.join(retired).exists(),
@@ -1218,11 +1264,12 @@ fn interactive_mod_manifests_parse_and_validate_strictly() {
         );
     }
 
-    // Validate new consolidated and titlebar.pill native mini-mods.
+    // Validate flagship consolidated and titlebar.pill native mini-mods.
     for (id, expected_slot, expected_slice) in [
-        ("agent-radar", ModRegion::SidebarModDock, ModDataSliceKey::Agents),
+        ("plan-blueprint-map", ModRegion::SidebarModDock, ModDataSliceKey::Agents),
+        ("decisions-inbox", ModRegion::TitlebarPill, ModDataSliceKey::Asks),
         ("mcp-hub", ModRegion::TitlebarPill, ModDataSliceKey::Mcp),
-        ("context-radar", ModRegion::TitlebarPill, ModDataSliceKey::Context),
+        ("usage-insights", ModRegion::TitlebarPill, ModDataSliceKey::Context),
     ] {
         let path = mods_root.join(id).join("mod.json");
         let bytes = fs::read(&path)
@@ -1801,14 +1848,12 @@ fn catalogs_provide_bundled_offline_fallback_and_store_surfaces_warnings_and_sid
     let offline_templates =
         fetch_template_catalog_at(&templates_root, Some(BUNDLED_OFFLINE_TEMPLATE_SOURCE)).unwrap();
     assert!(offline_templates.offline);
-    assert_eq!(offline_templates.entries.len(), 7);
+    assert_eq!(offline_templates.entries.len(), 5);
     assert!(offline_templates.entries.iter().any(|e| e.id == "board"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "mission"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "threads"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "zen"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "workbench"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "review"));
     assert!(offline_templates.entries.iter().any(|e| e.id == "plans"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "threads"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "workbench"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "zen"));
     for entry in &offline_templates.entries {
         let preview_url = entry
             .preview_image_url
@@ -1844,17 +1889,17 @@ fn catalogs_provide_bundled_offline_fallback_and_store_surfaces_warnings_and_sid
     assert!(offline_mods.offline_fallback);
     assert_eq!(offline_mods.entries.len(), 11);
     for expected_id in [
-        "agent-radar",
-        "approvals-triage",
-        "context-radar",
-        "focus-timer",
-        "git-timeline",
+        "browser-annotator",
+        "database-explorer",
+        "decisions-inbox",
+        "git-workbench",
+        "interactive-docs",
         "kite-verse",
-        "local-ports-watcher",
         "mcp-hub",
-        "prompt-deck",
-        "scratchpad",
-        "scripts-runner",
+        "plan-blueprint-map",
+        "quick-notes",
+        "services-hub",
+        "usage-insights",
     ] {
         assert!(
             offline_mods.entries.iter().any(|e| e.id == expected_id),
@@ -1869,6 +1914,15 @@ fn catalogs_provide_bundled_offline_fallback_and_store_surfaces_warnings_and_sid
         "context-cost-meter",
         "session-radar",
         "swarm-mini-tree",
+        "agent-radar",
+        "approvals-triage",
+        "context-radar",
+        "focus-timer",
+        "git-timeline",
+        "local-ports-watcher",
+        "prompt-deck",
+        "scratchpad",
+        "scripts-runner",
     ] {
         assert!(
             !offline_mods.entries.iter().any(|e| e.id == ghost_id),

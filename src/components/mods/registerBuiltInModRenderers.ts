@@ -45,6 +45,53 @@ const HIGH_UTILITY_RENDERER_SPECS: ReadonlyArray<{
   load: () => Promise<{ default: ModRendererComponent }>;
 }> = [
   {
+    id: 'git-workbench',
+    load: () =>
+      import('./widgets/GitWorkbenchMod').then((m) => ({ default: m.GitWorkbenchMod })),
+  },
+  {
+    id: 'plan-blueprint-map',
+    load: () =>
+      import('./widgets/PlanBlueprintMapMod').then((m) => ({ default: m.PlanBlueprintMapMod })),
+  },
+  {
+    id: 'decisions-inbox',
+    load: () =>
+      import('./widgets/DecisionsInboxMod').then((m) => ({ default: m.DecisionsInboxMod })),
+  },
+  {
+    id: 'quick-notes',
+    load: () =>
+      import('./widgets/QuickNotesMod').then((m) => ({ default: m.QuickNotesMod })),
+  },
+  {
+    id: 'browser-annotator',
+    load: () =>
+      import('../views/browser/BrowserDomAnnotator').then((m) => ({
+        default: m.BrowserDomAnnotator as unknown as ModRendererComponent,
+      })),
+  },
+  {
+    id: 'interactive-docs',
+    load: () =>
+      import('./widgets/InteractiveDocsMod').then((m) => ({ default: m.InteractiveDocsMod })),
+  },
+  {
+    id: 'usage-insights',
+    load: () =>
+      import('./widgets/UsageInsightsMod').then((m) => ({ default: m.UsageInsightsMod })),
+  },
+  {
+    id: 'database-explorer',
+    load: () =>
+      import('./widgets/DatabaseExplorerMod').then((m) => ({ default: m.DatabaseExplorerMod })),
+  },
+  {
+    id: 'services-hub',
+    load: () =>
+      import('./widgets/ServicesHubMod').then((m) => ({ default: m.ServicesHubMod })),
+  },
+  {
     id: 'approvals-triage',
     load: () =>
       import('./widgets/ApprovalsTriageMod').then((m) => ({ default: m.ApprovalsTriageMod })),

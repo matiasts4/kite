@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 3,
+  "id": "git-workbench",
+  "name": "Git Graph & PR Workbench",
+  "version": "1.0.0",
+  "description": "Multi-lane SVG commit graph, split commit inspector, confirmation-guarded git actions, and GitHub PR review and CI workbench with direct DiffsView handoff.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["git", "graph", "commits", "branches", "pr", "ci", "diffs"],
+  "iconName": "folder-git",
+  "allowedRegions": ["right-dock", "sidebar", "status-bar"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock", "status-bar"],
+  "defaultSlots": ["right-dock"],
+  "dataSources": ["diffs", "workspace"],
+  "dataSlices": ["git", "session"],
+  "defaultScope": "workspace",
+  "overlay": {
+    "kind": "dialog",
+    "widthPx": 920,
+    "heightPx": 620,
+    "anchor": "center",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "git-workbench-open",
+      "title": "Open Git Graph & PR Workbench",
+      "subtitle": "Inspect multi-lane commit graph, commit details, and pull requests",
+      "keywords": ["git", "graph", "commits", "branches", "workbench"],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "git-workbench",
+        "overlayKind": "dialog",
+        "widthPx": 920,
+        "heightPx": 620,
+        "title": "Git Graph & PR Workbench"
+      }
+    },
+    {
+      "id": "git-workbench-pr-checks",
+      "title": "Open Git PR Checks",
+      "subtitle": "Inspect pull request CI status and dispatch failing checks to agent",
+      "keywords": ["git", "pr", "checks", "ci", "github"],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "git-workbench",
+        "overlayKind": "dialog",
+        "widthPx": 920,
+        "heightPx": 620,
+        "title": "Git PR Checks"
+      }
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "commitLimit",
+      "label": "Recent commits",
+      "description": "Maximum number of commits displayed in the multi-lane graph.",
+      "kind": "number",
+      "defaultValue": 24,
+      "min": 5,
+      "max": 50,
+      "step": 1,
+      "scope": "workspace"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "git-workbench-summary",
+      "kind": "kv-grid",
+      "label": "Git Status",
+      "itemsSource": "git",
+      "dataKey": "workspace.changedCount",
+      "tone": "accent",
+      "toneRules": [
+        { "when": { "key": "workspace.changedCount", "op": "gt", "value": 0 }, "tone": "warn" }
+      ],
+      "action": "panel.open:diffs",
+      "actionLabel": "Open Diffs",
+      "compactInStatusBar": true
+    },
+    {
+      "id": "git-workbench-changes",
+      "kind": "item-list",
+      "label": "Changed Files",
+      "itemsSource": "git",
+      "maxItems": 6,
+      "tone": "neutral",
+      "action": "panel.open:diffs",
+      "actionLabel": "Diffs",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"]
+    }
+  ]
+}

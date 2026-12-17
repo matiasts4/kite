@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 3,
+  "id": "browser-annotator",
+  "name": "Browser DOM Annotator",
+  "version": "1.0.0",
+  "description": "Inspect live browser elements, drop numbered DOM notes with intent and priority, track agent-inspected bounding boxes, and dispatch annotations directly to the active thread.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["browser", "dom", "annotator", "inspector", "qa"],
+  "iconName": "layers",
+  "allowedRegions": ["right-dock", "bottom-drawer", "sidebar.mod-dock"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"],
+  "defaultSlots": ["right-dock"],
+  "dataSources": ["agents", "threads", "workspace"],
+  "dataSlices": ["agents", "threads", "session"],
+  "defaultScope": "workspace",
+  "overlay": {
+    "kind": "popup",
+    "widthPx": 460,
+    "heightPx": 560,
+    "anchor": "right",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "browser-annotator-open",
+      "title": "Open Browser DOM Annotator",
+      "subtitle": "Annotate browser DOM elements and send numbered notes to the active agent",
+      "keywords": ["browser", "dom", "annotator", "notes", "pins", "inspect"],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "browser-annotator",
+        "overlayKind": "popup",
+        "widthPx": 460,
+        "heightPx": 560,
+        "anchor": "right",
+        "closeOnBackdrop": true
+      }
+    },
+    {
+      "id": "browser-annotator-pick",
+      "title": "Browser Annotator: Pick DOM Element",
+      "subtitle": "Activate element pick outline mode in RightDock Browser",
+      "keywords": ["browser", "pick", "element", "selector", "dom", "inspect"],
+      "intent": {
+        "type": "shared.set",
+        "key": "browser.annotator-mode",
+        "value": "pick"
+      }
+    }
+  ],
+  "widgets": [
+    {
+      "id": "browser-annotator-active-thread",
+      "kind": "status-pill",
+      "label": "Active thread",
+      "dataKey": "threads.activeTitle",
+      "tone": "accent",
+      "intent": {
+        "type": "overlay.open",
+        "modId": "browser-annotator",
+        "overlayKind": "popup",
+        "widthPx": 460,
+        "heightPx": 560,
+        "anchor": "right",
+        "closeOnBackdrop": true
+      },
+      "actionLabel": "Annotate",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"]
+    },
+    {
+      "id": "browser-annotator-pick-action",
+      "kind": "action-bar",
+      "label": "Element inspector",
+      "intent": {
+        "type": "shared.set",
+        "key": "browser.annotator-mode",
+        "value": "pick"
+      },
+      "actionLabel": "Pick Element",
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"]
+    }
+  ]
+}

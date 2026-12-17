@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 3,
+  "id": "database-explorer",
+  "name": "Database Explorer",
+  "version": "1.0.0",
+  "description": "Auto-discovers local SQLite, DuckDB, and redacted Postgres config databases with schema inspection, safe read-only SQL queries, and a crisp monospace data grid.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": [
+    "database",
+    "sqlite",
+    "postgres",
+    "duckdb",
+    "sql",
+    "schema"
+  ],
+  "iconName": "layers",
+  "allowedRegions": [
+    "right-dock",
+    "sidebar"
+  ],
+  "defaultRegion": "right-dock",
+  "allowedSlots": [
+    "right-dock",
+    "bottom-drawer",
+    "sidebar.mod-dock"
+  ],
+  "defaultSlots": [
+    "right-dock"
+  ],
+  "dataSources": [
+    "workspace"
+  ],
+  "dataSlices": [
+    "session"
+  ],
+  "defaultScope": "workspace",
+  "overlay": {
+    "kind": "dialog",
+    "widthPx": 980,
+    "heightPx": 640,
+    "anchor": "center",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "database-explorer-open",
+      "title": "Open Database Explorer",
+      "subtitle": "Inspect local SQLite/DuckDB schemas and run read-only SQL queries",
+      "keywords": [
+        "database",
+        "sql",
+        "sqlite",
+        "postgres",
+        "duckdb",
+        "tables"
+      ],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "database-explorer",
+        "title": "Database Explorer",
+        "widthPx": 980,
+        "heightPx": 640,
+        "anchor": "center",
+        "closeOnBackdrop": true,
+        "overlayKind": "dialog"
+      }
+    }
+  ],
+  "widgets": [
+    {
+      "id": "database-explorer-status",
+      "kind": "status-pill",
+      "label": "Database Explorer",
+      "dataKey": "workspace.name",
+      "tone": "accent",
+      "intent": {
+        "type": "overlay.open",
+        "modId": "database-explorer",
+        "widthPx": 980,
+        "heightPx": 640,
+        "anchor": "center",
+        "closeOnBackdrop": true,
+        "overlayKind": "dialog"
+      },
+      "actionLabel": "Explore DB",
+      "compactInStatusBar": false
+    }
+  ]
+}

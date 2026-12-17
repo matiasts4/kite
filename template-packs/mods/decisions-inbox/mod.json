@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 3,
+  "id": "decisions-inbox",
+  "name": "Decisions & Findings Inbox",
+  "version": "1.0.0",
+  "description": "Structured 3-tab supervision console for agent approvals, non-blocking findings, and PR reviews with 1-9 instant keys and snooze persistence.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["decisions", "approvals", "findings", "supervision", "inbox"],
+  "iconName": "radar",
+  "allowedRegions": ["right-dock", "sidebar.top-bar", "titlebar.pill", "bottom-drawer", "status-bar"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "sidebar.top-bar", "titlebar.pill", "bottom-drawer", "status-bar"],
+  "defaultSlots": ["right-dock", "sidebar.top-bar"],
+  "dataSources": ["agents", "threads", "diffs"],
+  "dataSlices": ["asks", "agents", "threads", "git"],
+  "defaultScope": "global",
+  "overlay": {
+    "kind": "popup",
+    "widthPx": 520,
+    "heightPx": 580,
+    "anchor": "right",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "decisions-inbox-open",
+      "title": "Open Decisions & Findings Inbox",
+      "subtitle": "Triage agent asks, findings, and PR reviews with 1-9 keys",
+      "keywords": ["decisions", "inbox", "approvals", "findings", "asks", "triage"],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "decisions-inbox",
+        "overlayKind": "popup",
+        "widthPx": 520,
+        "heightPx": 580,
+        "anchor": "right",
+        "closeOnBackdrop": true
+      }
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "showShowQuestions",
+      "label": "Include Show questions",
+      "description": "Display unanswered Show panel questions alongside agent approvals.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    },
+    {
+      "key": "autoJumpOnResolve",
+      "label": "Jump to thread on resolve",
+      "description": "Automatically focus the originating thread after approving or denying an ask.",
+      "kind": "boolean",
+      "defaultValue": false,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "decisions-alert-strip",
+      "kind": "status-pill",
+      "label": "Pending decisions",
+      "itemsSource": "asks",
+      "tone": "warn",
+      "showWhen": { "key": "asks.length", "op": "gt", "value": 0 },
+      "toneRules": [
+        { "when": { "key": "asks.length", "op": "gte", "value": 3 }, "tone": "danger" },
+        { "when": { "key": "asks.length", "op": "gt", "value": 0 }, "tone": "warn" }
+      ],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "decisions-inbox",
+        "overlayKind": "popup",
+        "widthPx": 520,
+        "heightPx": 580,
+        "anchor": "right"
+      },
+      "actionLabel": "Open Inbox",
+      "compactInStatusBar": true,
+      "slots": ["sidebar.top-bar", "titlebar.pill", "status-bar"]
+    },
+    {
+      "id": "decisions-asks-queue",
+      "kind": "item-list",
+      "label": "Awaiting decisions",
+      "itemsSource": "asks",
+      "maxItems": 8,
+      "tone": "warn",
+      "showWhen": { "key": "asks.length", "op": "gt", "value": 0 },
+      "itemAction": {
+        "type": "thread.focus",
+        "params": { "threadId": "{{item.threadId}}" },
+        "label": "Jump"
+      },
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer"]
+    }
+  ]
+}

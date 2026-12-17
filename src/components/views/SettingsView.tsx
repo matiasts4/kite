@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useState, useEffect, useCallback, useMemo, useRe
 import { createPortal } from 'react-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import { springs, tweens } from '../../motion/standard/tokens';
-import { translate, useMessages } from '../../lib/i18n';
+import { useMessages } from '../../lib/i18n';
 import {
   settingsCoreMessages,
 } from '../../lib/i18n/messages/settingsCore';
@@ -31,7 +31,14 @@ import {
   DictationInputDevice,
   DictationSettings,
 } from './settings/types';
-import { listAudioInputDevices } from '../../lib/operator/voice/zedVoice';
+import {
+  DEFAULT_DICTATION_AVAILABILITY,
+  getDictationCache,
+  loadDictationSnapshot,
+  patchDictationCache,
+  resetSettingsDictationCache,
+} from './settings/settingsDictationCache';
+export { resetSettingsDictationCache };
 import { useFilesAutoSavePreference } from '../../lib/filesAutoSavePreference';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 import {
@@ -57,6 +64,7 @@ import {
   type SettingsNavigationContextValue,
 } from './settings/settingsNavigation';
 import { SETTINGS_NAV_GROUPS, SETTINGS_TAB_DEFS } from './settings/settingsNavConfig';
+import { prewarmSettingsData } from './settings/settingsHydrationCache';
 import './settings.css';
 import './settings/settings-unified.css';
 
@@ -107,7 +115,7 @@ function resolveTabLoaderKey(tabId: SettingsTabId | string): TabLoaderKey | null
   return tabId in tabLoaders ? (tabId as TabLoaderKey) : null;
 }
 
-function prefetchTab(tabId: SettingsTabId): void {
+function prefetchTab(tabId: SettingsTabId | TabLoaderKey): void {
   const key = resolveTabLoaderKey(tabId);
   if (!key || prefetchedTabs.has(key)) return;
   prefetchedTabs.add(key);
@@ -116,127 +124,32 @@ function prefetchTab(tabId: SettingsTabId): void {
   });
 }
 
-const DEFAULT_DICTATION_AVAILABILITY: DictationAvailability = {
-  state: 'unavailable',
-  canRequestPermission: false,
-  canStart: false,
-  guidance: translate(settingsCoreMessages, 'voiceNoLocalEngineGuidance'),
-  localEngines: [],
-};
+function prewarmAllTabChunks(): () => void {
+  const keys = (Object.keys(tabLoaders) as TabLoaderKey[]).filter((k) => !prefetchedTabs.has(k));
+  if (keys.length === 0) return () => {};
 
-const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
-  schemaVersion: 1,
-  mode: 'local',
-  localEngine: null,
-  language: 'auto',
-  deviceId: null,
-  cuesEnabled: true,
-  shortcut: { kind: 'standard' },
-};
+  let cancelled = false;
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const batchSize = 4;
 
-interface DictationCacheState {
-  loaded: boolean;
-  availability: DictationAvailability;
-  settings: DictationSettings;
-  devices: DictationInputDevice[];
-}
+  for (let i = 0; i < keys.length; i += batchSize) {
+    const batch = keys.slice(i, i + batchSize);
+    const delayMs = i === 0 ? 0 : Math.floor(i / batchSize) * 40;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      for (const key of batch) {
+        prefetchTab(key);
+      }
+    }, delayMs);
+    timers.push(timer);
+  }
 
-let dictationCache: DictationCacheState = {
-  loaded: false,
-  availability: DEFAULT_DICTATION_AVAILABILITY,
-  settings: DEFAULT_DICTATION_SETTINGS,
-  devices: [],
-};
-
-let dictationLoadInFlight: Promise<DictationCacheState> | null = null;
-
-/** Clears cached dictation state so tests or callers can force fresh Voice IPC discovery. */
-export function resetSettingsDictationCache(): void {
-  dictationCache = {
-    loaded: false,
-    availability: DEFAULT_DICTATION_AVAILABILITY,
-    settings: DEFAULT_DICTATION_SETTINGS,
-    devices: [],
+  return () => {
+    cancelled = true;
+    for (const timer of timers) {
+      clearTimeout(timer);
+    }
   };
-  dictationLoadInFlight = null;
-}
-
-async function loadDictationSnapshot(): Promise<DictationCacheState> {
-  if (dictationCache.loaded) return dictationCache;
-  if (dictationLoadInFlight) return dictationLoadInFlight;
-
-  dictationLoadInFlight = (async () => {
-    let nextAvailability = dictationCache.availability;
-    let nextSettings = dictationCache.settings;
-    let nextDevices = dictationCache.devices;
-
-    const [availRes, settingsRes, devicesRes] = await Promise.allSettled([
-      invokeCommand<DictationAvailability>('read_dictation_availability', {
-        supportedSchemaVersion: 1,
-      }),
-      invokeCommand<DictationSettings>('read_dictation_settings', {
-        supportedSchemaVersion: 1,
-      }),
-      invokeCommand<DictationDeviceList>('list_dictation_input_devices', {
-        supportedSchemaVersion: 1,
-      }),
-    ]);
-
-    if (availRes.status === 'fulfilled' && availRes.value) {
-      nextAvailability = availRes.value;
-    } else if (availRes.status === 'rejected') {
-      console.warn('[SettingsView] Error reading dictation availability:', availRes.reason);
-    }
-
-    if (settingsRes.status === 'fulfilled' && settingsRes.value) {
-      nextSettings = settingsRes.value;
-    } else if (settingsRes.status === 'rejected') {
-      console.warn('[SettingsView] Error reading dictation settings:', settingsRes.reason);
-    }
-
-    if (
-      devicesRes.status === 'fulfilled' &&
-      devicesRes.value &&
-      devicesRes.value.devices &&
-      devicesRes.value.devices.length > 0
-    ) {
-      nextDevices = devicesRes.value.devices;
-      if (devicesRes.value.selectedId) {
-        nextSettings = { ...nextSettings, deviceId: devicesRes.value.selectedId };
-      }
-    } else if (devicesRes.status === 'rejected') {
-      console.warn('[SettingsView] Error listing dictation devices:', devicesRes.reason);
-    } else {
-      try {
-        const browserDevices = await listAudioInputDevices();
-        if (browserDevices.length > 0) {
-          nextDevices = browserDevices.map((d) => ({
-            id: d.deviceId,
-            name: d.label,
-            isBluetooth: /bluetooth/i.test(d.label),
-          }));
-          const savedMic = localStorage.getItem('kite_selected_mic_device_id');
-          if (savedMic && savedMic !== 'automatic') {
-            nextSettings = { ...nextSettings, deviceId: savedMic };
-          }
-        }
-      } catch (err) {
-        console.warn('[SettingsView] Error listing dictation devices:', err);
-      }
-    }
-
-    dictationCache = {
-      loaded: true,
-      availability: nextAvailability,
-      settings: nextSettings,
-      devices: nextDevices,
-    };
-    return dictationCache;
-  })().finally(() => {
-    dictationLoadInFlight = null;
-  });
-
-  return dictationLoadInFlight;
 }
 
 const SettingsTabFallback: React.FC = () => {
@@ -439,28 +352,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Voice & Dictation IPC state (initialized from module cache when previously loaded)
   const [dictationAvailability, setDictationAvailability] = useState<DictationAvailability>(
-    () => dictationCache.availability
+    () => getDictationCache().availability
   );
   const [dictationSettings, setDictationSettings] = useState<DictationSettings>(
-    () => dictationCache.settings
+    () => getDictationCache().settings
   );
   const [dictationDevices, setDictationDevices] = useState<DictationInputDevice[]>(
-    () => dictationCache.devices
+    () => getDictationCache().devices
   );
 
   const handleSelectTab = useCallback((rawTabId: SettingsTabId) => {
     const tabId = resolveNormalizedTabId(rawTabId);
-    setHeaderMeta(null);
-    setHistoryState((prev) => {
-      const cur = prev.entries[prev.index];
-      if (cur && cur.tab === tabId && cur.subviewKey === null) {
-        return prev;
-      }
-      const truncated = prev.entries.slice(0, prev.index + 1);
-      return {
-        entries: [...truncated, { tab: tabId, subviewKey: null }],
-        index: truncated.length,
-      };
+    React.startTransition(() => {
+      setHeaderMeta(null);
+      setHistoryState((prev) => {
+        const cur = prev.entries[prev.index];
+        if (cur && cur.tab === tabId && cur.subviewKey === null) {
+          return prev;
+        }
+        const truncated = prev.entries.slice(0, prev.index + 1);
+        return {
+          entries: [...truncated, { tab: tabId, subviewKey: null }],
+          index: truncated.length,
+        };
+      });
     });
     try {
       writeKitePref('settingsTab', tabId);
@@ -511,36 +426,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, []);
 
   const goBack = useCallback(() => {
-    setHeaderMeta(null);
-    setHistoryState((prev) => {
-      if (prev.index <= 0) return prev;
-      const nextIndex = prev.index - 1;
-      const target = prev.entries[nextIndex];
-      if (target) {
-        try {
-          writeKitePref('settingsTab', target.tab);
-        } catch {
-          // Ignore
+    React.startTransition(() => {
+      setHeaderMeta(null);
+      setHistoryState((prev) => {
+        if (prev.index <= 0) return prev;
+        const nextIndex = prev.index - 1;
+        const target = prev.entries[nextIndex];
+        if (target) {
+          try {
+            writeKitePref('settingsTab', target.tab);
+          } catch {
+            // Ignore
+          }
         }
-      }
-      return { ...prev, index: nextIndex };
+        return { ...prev, index: nextIndex };
+      });
     });
   }, []);
 
   const goForward = useCallback(() => {
-    setHeaderMeta(null);
-    setHistoryState((prev) => {
-      if (prev.index >= prev.entries.length - 1) return prev;
-      const nextIndex = prev.index + 1;
-      const target = prev.entries[nextIndex];
-      if (target) {
-        try {
-          writeKitePref('settingsTab', target.tab);
-        } catch {
-          // Ignore
+    React.startTransition(() => {
+      setHeaderMeta(null);
+      setHistoryState((prev) => {
+        if (prev.index >= prev.entries.length - 1) return prev;
+        const nextIndex = prev.index + 1;
+        const target = prev.entries[nextIndex];
+        if (target) {
+          try {
+            writeKitePref('settingsTab', target.tab);
+          } catch {
+            // Ignore
+          }
         }
-      }
-      return { ...prev, index: nextIndex };
+        return { ...prev, index: nextIndex };
+      });
     });
   }, []);
 
@@ -618,15 +537,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }, [activeTab, activeSubviewKey]);
 
-  // Defer Voice/Dictation IPC discovery strictly until the modal is open on the Voice tab
+  // Pre-warm all lazy tab chunks, Voice dictation snapshot, and Settings IPC caches on open
+  useEffect(() => {
+    if (isOpen === false) return;
+    const cancelChunkPrewarm = prewarmAllTabChunks();
+    void loadDictationSnapshot().then((snapshot) => {
+      setDictationAvailability(snapshot.availability);
+      setDictationSettings(snapshot.settings);
+      setDictationDevices(snapshot.devices);
+    });
+    void prewarmSettingsData();
+    return cancelChunkPrewarm;
+  }, [isOpen]);
+
+  // Keep Voice tab synced with cached/prewarmed dictation snapshot when opened or switched to
   const isVoiceTab = activeTab === 'voice' || (activeTab as string) === 'dictation';
   useEffect(() => {
     if (isOpen === false || !isVoiceTab) return;
 
-    if (dictationCache.loaded) {
-      setDictationAvailability(dictationCache.availability);
-      setDictationSettings(dictationCache.settings);
-      setDictationDevices(dictationCache.devices);
+    const cached = getDictationCache();
+    if (cached.loaded) {
+      setDictationAvailability(cached.availability);
+      setDictationSettings(cached.settings);
+      setDictationDevices(cached.devices);
       return;
     }
 
@@ -910,7 +843,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const saveDictationSettings = async (next: DictationSettings) => {
     setDictationSettings(next);
-    dictationCache = { ...dictationCache, settings: next };
+    patchDictationCache({ settings: next });
     try {
       const updated = await invokeCommand<DictationSettings>('update_dictation_settings', {
         supportedSchemaVersion: 1,
@@ -918,7 +851,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       if (updated) {
         setDictationSettings(updated);
-        dictationCache = { ...dictationCache, settings: updated };
+        patchDictationCache({ settings: updated });
       }
     } catch (err) {
       console.warn('[SettingsView] Failed to update dictation settings:', err);
@@ -951,7 +884,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       if (devices && devices.devices && devices.devices.length > 0) {
         setDictationDevices(devices.devices);
-        dictationCache = { ...dictationCache, devices: devices.devices };
+        patchDictationCache({ devices: devices.devices });
       }
     } catch (err) {
       console.warn('[SettingsView] Failed to refresh dictation devices:', err);
@@ -965,7 +898,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       if (avail) {
         setDictationAvailability(avail);
-        dictationCache = { ...dictationCache, availability: avail };
+        patchDictationCache({ availability: avail });
       }
     } catch (err) {
       console.warn('[SettingsView] Failed to choose a Whisper model:', err);
@@ -980,7 +913,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       if (avail) {
         setDictationAvailability(avail);
-        dictationCache = { ...dictationCache, availability: avail };
+        patchDictationCache({ availability: avail });
       }
     } catch (err) {
       console.warn('[SettingsView] Failed to request microphone permission:', err);
@@ -1248,7 +1181,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }`}
                 aria-hidden={activeSubviewKey ? 'true' : undefined}
                 hidden={Boolean(activeSubviewKey)}
-                initial={reduceMotion ? false : { opacity: 0 }}
+                initial={false}
                 animate={{ opacity: 1 }}
                 transition={reduceMotion ? tweens.instant : tweens.fade}
               >

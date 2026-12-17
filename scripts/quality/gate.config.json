@@ -457,7 +457,6 @@
           "src/components/views/subagents/inspector.css": 1268,
           "src/hooks/useRemoteNodeSession.ts": 1434,
           "src/lib/accounts/accountVaultStore.ts": 1558,
-          "src/lib/changelogData.ts": 2307,
           "src/lib/i18n/messages/agentConfigSkills.ts": 1042,
           "src/lib/i18n/messages/modsPrimary.ts": 1067,
           "src/lib/ipc/chat.ts": 1314,

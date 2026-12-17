@@ -1,0 +1,382 @@
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+const MAX_READ_POOL_CONNS: usize = 4;
+
+pub(crate) const DOMAIN_WORKSPACES: u8 = 1 << 0;
+pub(crate) const DOMAIN_AGENTS: u8 = 1 << 1;
+pub(crate) const DOMAIN_ROUTINES: u8 = 1 << 2;
+pub(crate) const DOMAIN_NOTIFICATIONS: u8 = 1 << 3;
+pub(crate) const DOMAIN_APP_STATE: u8 = 1 << 4;
+pub(crate) const DOMAIN_THREADS: u8 = 1 << 5;
+pub(crate) const DOMAIN_ALL: u8 = DOMAIN_WORKSPACES
+    | DOMAIN_AGENTS
+    | DOMAIN_ROUTINES
+    | DOMAIN_NOTIFICATIONS
+    | DOMAIN_APP_STATE
+    | DOMAIN_THREADS;
+
+static DIRTY_DOMAINS: AtomicU8 = AtomicU8::new(DOMAIN_ALL);
+
+pub fn mark_app_state_dirty() {
+    DIRTY_DOMAINS.fetch_or(DOMAIN_APP_STATE, Ordering::Release);
+}
+
+pub fn mark_all_domains_dirty() {
+    DIRTY_DOMAINS.fetch_or(DOMAIN_ALL, Ordering::Release);
+}
+
+pub(crate) fn mark_threads_dirty() {
+    DIRTY_DOMAINS.fetch_or(DOMAIN_THREADS, Ordering::Release);
+}
+
+pub(crate) fn take_dirty_domains() -> u8 {
+    DIRTY_DOMAINS.swap(0, Ordering::AcqRel)
+}
+
+pub(crate) fn restore_dirty_domains(mask: u8) {
+    if mask != 0 {
+        DIRTY_DOMAINS.fetch_or(mask, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn dirty_domains_snapshot_for_test() -> u8 {
+    DIRTY_DOMAINS.load(Ordering::Acquire)
+}
+
+pub fn open_read_only_wal_conn(path: &Path) -> Result<Connection, rusqlite::Error> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA query_only = ON;
+         PRAGMA cache_size = -32000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA mmap_size = 67108864;",
+    )?;
+    Ok(conn)
+}
+
+struct ReadConnPool {
+    active_path: PathBuf,
+    conns: Vec<Connection>,
+}
+
+impl ReadConnPool {
+    fn new() -> Self {
+        Self {
+            active_path: PathBuf::new(),
+            conns: Vec::new(),
+        }
+    }
+
+    fn borrow(&mut self, path: &Path) -> Option<Connection> {
+        if self.active_path != path {
+            self.conns.clear();
+            self.active_path = path.to_path_buf();
+        }
+        if let Some(conn) = self.conns.pop() {
+            return Some(conn);
+        }
+        open_read_only_wal_conn(path).ok()
+    }
+
+    fn release(&mut self, path: &Path, conn: Connection) {
+        if self.active_path == path && self.conns.len() < MAX_READ_POOL_CONNS {
+            self.conns.push(conn);
+        }
+    }
+}
+
+fn read_pool() -> &'static Mutex<ReadConnPool> {
+    static POOL: OnceLock<Mutex<ReadConnPool>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(ReadConnPool::new()))
+}
+
+pub(crate) fn with_read_conn<T, F: FnOnce(&Connection) -> Option<T>>(f: F) -> Option<T> {
+    let path = super::db_path();
+    let borrowed = {
+        let mut pool = read_pool().lock().ok()?;
+        pool.borrow(&path)
+    };
+    if let Some(conn) = borrowed {
+        let result = f(&conn);
+        if let Ok(mut pool) = read_pool().lock() {
+            pool.release(&path, conn);
+        }
+        return result;
+    }
+    let conn = super::db_connection().lock().ok()?;
+    f(&conn)
+}
+
+struct PersistWorkerState {
+    pending: bool,
+    flushing: bool,
+    flush_now: bool,
+}
+
+static PERSIST_WORKER: OnceLock<Arc<(Mutex<PersistWorkerState>, Condvar)>> = OnceLock::new();
+
+fn persist_worker_pair() -> &'static Arc<(Mutex<PersistWorkerState>, Condvar)> {
+    PERSIST_WORKER.get_or_init(|| {
+        let pair = Arc::new((
+            Mutex::new(PersistWorkerState {
+                pending: false,
+                flushing: false,
+                flush_now: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_pair = Arc::clone(&pair);
+        let _ = std::thread::Builder::new()
+            .name("kite-persist-worker".to_string())
+            .spawn(move || {
+                let (lock, cv) = &*worker_pair;
+                loop {
+                    {
+                        let mut st = lock.lock().unwrap();
+                        while !st.pending {
+                            st = cv.wait(st).unwrap();
+                        }
+                        if !st.flush_now {
+                            let wait_dur =
+                                Duration::from_millis(super::PERSIST_ASYNC_COALESCE_MS);
+                            let (after, _) = cv
+                                .wait_timeout_while(st, wait_dur, |s| s.pending && !s.flush_now)
+                                .unwrap();
+                            st = after;
+                        }
+                        st.pending = false;
+                        st.flush_now = false;
+                        st.flushing = true;
+                    }
+                    super::persist_dirty_now();
+                    {
+                        let mut st = lock.lock().unwrap();
+                        st.flushing = false;
+                        cv.notify_all();
+                    }
+                }
+            });
+        pair
+    })
+}
+
+pub(crate) fn schedule_persist_async() {
+    let (lock, cv) = &**persist_worker_pair();
+    let mut st = lock.lock().unwrap();
+    if !st.pending {
+        st.pending = true;
+        cv.notify_all();
+    }
+}
+
+pub fn persist_app_state_async() {
+    mark_app_state_dirty();
+    schedule_persist_async();
+}
+
+pub fn persist_threads_only_async() {
+    mark_threads_dirty();
+    schedule_persist_async();
+}
+
+pub(crate) fn flush_persist_async_impl() {
+    if !super::stores_initialized() {
+        return;
+    }
+    if let Some(pair) = PERSIST_WORKER.get() {
+        let (lock, cv) = &**pair;
+        let mut st = lock.lock().unwrap();
+        if st.pending || st.flushing {
+            if st.pending {
+                st.flush_now = true;
+                cv.notify_all();
+            }
+            while st.pending || st.flushing {
+                st = cv.wait(st).unwrap();
+            }
+        }
+    }
+}
+
+pub fn estimate_thread_value_bytes(thread: &Value) -> usize {
+    match thread {
+        Value::Null => 4,
+        Value::Bool(_) => 5,
+        Value::Number(_) => 16,
+        Value::String(s) => s.len() + 2,
+        Value::Array(arr) => {
+            2 + arr.len()
+                + arr
+                    .iter()
+                    .map(estimate_thread_value_bytes)
+                    .sum::<usize>()
+        }
+        Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(k, v)| k.len() + 4 + estimate_thread_value_bytes(v))
+                .sum::<usize>()
+        }
+    }
+}
+
+pub(crate) fn select_eviction_victim_ids(
+    entries: &[(String, usize, bool)],
+    max_count: usize,
+    max_bytes: usize,
+) -> Vec<String> {
+    let mut remaining_count = entries.len();
+    let mut remaining_bytes: usize = entries.iter().map(|(_, b, _)| *b).sum();
+    if remaining_count <= max_count && remaining_bytes <= max_bytes {
+        return Vec::new();
+    }
+    let mut victims = Vec::new();
+    for (id, bytes, is_protected) in entries {
+        if remaining_count <= max_count && remaining_bytes <= max_bytes {
+            break;
+        }
+        if *is_protected {
+            continue;
+        }
+        victims.push(id.clone());
+        remaining_count -= 1;
+        remaining_bytes = remaining_bytes.saturating_sub(*bytes);
+    }
+    victims
+}
+
+pub(crate) fn schedule_background_eviction(keep_thread_id: &str) {
+    static EVICT_WORKER: OnceLock<Arc<(Mutex<Option<String>>, Condvar)>> = OnceLock::new();
+    let pair = EVICT_WORKER.get_or_init(|| {
+        let pair = Arc::new((Mutex::new(None::<String>), Condvar::new()));
+        let worker_pair = Arc::clone(&pair);
+        let _ = std::thread::Builder::new()
+            .name("kite-lru-evict-worker".to_string())
+            .spawn(move || {
+                let (lock, cv) = &*worker_pair;
+                loop {
+                    let keep_id = {
+                        let mut slot = lock.lock().unwrap();
+                        while slot.is_none() {
+                            slot = cv.wait(slot).unwrap();
+                        }
+                        slot.take().unwrap()
+                    };
+                    super::evict_excess_hydrated_threads(&[keep_id.as_str()]);
+                }
+            });
+        pair
+    });
+    let (lock, cv) = &**pair;
+    let mut slot = lock.lock().unwrap();
+    *slot = Some(keep_thread_id.to_string());
+    cv.notify_one();
+}
+
+pub(crate) fn apply_dirty_disk_snapshot_with_mask(
+    tx: &rusqlite::Transaction<'_>,
+    snapshot: &super::DirtyDiskSnapshot,
+    rev_cache: Option<&mut super::ThreadRevCache>,
+    mask: u8,
+) -> Result<usize, rusqlite::Error> {
+    if mask & DOMAIN_WORKSPACES != 0 {
+        super::sync_workspaces_slice(tx, &snapshot.workspaces, &snapshot.paths)?;
+    }
+    if mask & DOMAIN_AGENTS != 0 {
+        super::sync_agents(tx, &snapshot.agents)?;
+    }
+    let serialized_threads = if mask & DOMAIN_THREADS != 0 {
+        super::sync_dirty_threads(
+            tx,
+            &snapshot.dirty_threads,
+            &snapshot.live_thread_ids,
+            rev_cache,
+        )?
+    } else {
+        0
+    };
+    if mask & DOMAIN_ROUTINES != 0 {
+        super::sync_routines(tx, &snapshot.routines)?;
+    }
+    if mask & DOMAIN_NOTIFICATIONS != 0 {
+        super::sync_notifications(tx, &snapshot.notifications)?;
+    }
+    if mask & DOMAIN_APP_STATE != 0 {
+        super::sync_app_state_fields(
+            tx,
+            &snapshot.last_provider,
+            snapshot.last_model.as_deref(),
+            snapshot.last_effort.as_deref(),
+            &snapshot.grid,
+            snapshot.revision,
+        )?;
+    }
+    Ok(serialized_threads)
+}
+
+pub(crate) fn snapshot_dirty_disk_state_with_mask(mask: u8) -> super::DirtyDiskSnapshot {
+    // Lock, clone, and drop each mutex separately to prevent AB-BA deadlocks.
+    let (workspaces, paths) = if mask & DOMAIN_WORKSPACES != 0 {
+        (
+            super::workspaces().lock().unwrap().clone(),
+            super::paths().lock().unwrap().clone(),
+        )
+    } else {
+        (Vec::new(), std::collections::HashMap::new())
+    };
+    let agents = if mask & DOMAIN_AGENTS != 0 {
+        super::agents().lock().unwrap().clone()
+    } else {
+        Vec::new()
+    };
+    let (dirty_threads, live_thread_ids) = if mask & DOMAIN_THREADS != 0 {
+        let known_revs = super::persisted_thread_revs().lock().unwrap().clone();
+        let threads_guard = super::threads().lock().unwrap();
+        super::collect_dirty_threads(&threads_guard, &known_revs)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let (last_provider, last_model, last_effort, grid, revision) = if mask & DOMAIN_APP_STATE != 0
+    {
+        let lp = super::last_provider().lock().unwrap().clone();
+        let lm = super::last_model().lock().unwrap().clone();
+        let le = super::last_effort().lock().unwrap().clone();
+        let g = super::grid_slot().lock().unwrap().clone();
+        let rev = *super::revision_counter().lock().unwrap();
+        (lp, lm, le, g, rev)
+    } else {
+        (String::new(), None, None, Value::Null, 0)
+    };
+    let routines = if mask & DOMAIN_ROUTINES != 0 {
+        super::routines().lock().unwrap().clone()
+    } else {
+        Vec::new()
+    };
+    let notifications = if mask & DOMAIN_NOTIFICATIONS != 0 {
+        super::notifications().lock().unwrap().clone()
+    } else {
+        Vec::new()
+    };
+    super::DirtyDiskSnapshot {
+        workspaces,
+        paths,
+        agents,
+        dirty_threads,
+        live_thread_ids,
+        last_provider,
+        last_model,
+        last_effort,
+        grid,
+        revision,
+        routines,
+        notifications,
+    }
+}

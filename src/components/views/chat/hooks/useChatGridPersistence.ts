@@ -674,17 +674,21 @@ export const loadSavedGrid = async (initialThreadId?: string | null): Promise<Sa
   );
 };
 
+export interface LoadThreadOptions { tailLimit?: number; beforeIndex?: number; }
+
 export const loadThreadWithFallback = async (
   tid: string,
-  agentId?: string | null
+  agentId?: string | null,
+  options?: LoadThreadOptions
 ): Promise<ExtendedChatThread | null> => {
-  if (isEphemeralDraftId(tid)) {
-    return null;
-  }
+  if (isEphemeralDraftId(tid)) return null;
   try {
+    const tailPayload: Record<string, unknown> = {};
+    if (options?.tailLimit !== undefined) tailPayload.tailLimit = options.tailLimit;
+    if (options?.beforeIndex !== undefined) tailPayload.beforeIndex = options.beforeIndex;
     const t = agentId
-      ? await invokeCommand<ExtendedChatThread | null>('load_agent_chat_thread', { agentId, threadId: tid })
-      : await invokeCommand<ExtendedChatThread | null>('load_chat_thread', { threadId: tid });
+      ? await invokeCommand<ExtendedChatThread | null>('load_agent_chat_thread', { agentId, threadId: tid, ...tailPayload })
+      : await invokeCommand<ExtendedChatThread | null>('load_chat_thread', { threadId: tid, ...tailPayload });
     if (t === null) {
       return null;
     }
@@ -753,6 +757,11 @@ export function useChatGridPersistence({
   focusedLeafIdRef.current = focusedLeafId;
   const maximizedLeafIdRef = useRef<string | null>(maximizedLeafId);
   maximizedLeafIdRef.current = maximizedLeafId;
+  const saveGridTimerRef = useRef<number | null>(null);
+  const pendingGridPayloadRef = useRef<Record<string, unknown> | null>(null);
+  useEffect(() => () => {
+    if (saveGridTimerRef.current !== null && typeof window !== 'undefined') window.clearTimeout(saveGridTimerRef.current);
+  }, []);
 
   const gridThreadIds = useMemo(() => getThreadIdsInTree(splitTree), [splitTree]);
 
@@ -821,30 +830,20 @@ export function useChatGridPersistence({
       const focused = resolvedLeaf?.threadId ?? ids[0] ?? null;
       const resolvedLeafId = resolvedLeaf?.id ?? null;
 
-      try {
-        localStorage.setItem(
-          CHAT_GRID_STORAGE_KEY,
-          JSON.stringify({
-            schemaVersion: 2,
-            threadIds: ids,
-            focusedThreadId: focused,
-            root: persistedTree,
-            focusedLeafId: resolvedLeafId,
-          })
-        );
-      } catch {}
-      try {
-        await invokeCommand<void>('save_thread_grid', {
-          grid: {
-            schemaVersion: 2,
-            threadIds: ids,
-            focusedThreadId: focused ?? '11111111-1111-4111-8111-111111111111',
-            root: persistedTree,
-            focusedLeafId: resolvedLeafId,
-          },
-        });
-      } catch (err) {
-        console.warn('[ChatView] save_thread_grid notice:', err);
+      const baseGrid = { schemaVersion: 2, threadIds: ids, focusedThreadId: focused, root: persistedTree, focusedLeafId: resolvedLeafId };
+      try { localStorage.setItem(CHAT_GRID_STORAGE_KEY, JSON.stringify(baseGrid)); } catch {}
+      const gridPayload = { ...baseGrid, focusedThreadId: focused ?? '11111111-1111-4111-8111-111111111111' };
+      pendingGridPayloadRef.current = gridPayload;
+      if (typeof window !== 'undefined') {
+        if (saveGridTimerRef.current !== null) window.clearTimeout(saveGridTimerRef.current);
+        saveGridTimerRef.current = window.setTimeout(() => {
+          saveGridTimerRef.current = null;
+          const latest = pendingGridPayloadRef.current;
+          pendingGridPayloadRef.current = null;
+          if (latest) void invokeCommand<void>('save_thread_grid', { grid: latest }).catch((err) => console.warn('[ChatView] save_thread_grid notice:', err));
+        }, 120);
+      } else {
+        try { await invokeCommand<void>('save_thread_grid', { grid: gridPayload }); } catch (err) { console.warn('[ChatView] save_thread_grid notice:', err); }
       }
       await persistAgentTabOrder(ids);
     },

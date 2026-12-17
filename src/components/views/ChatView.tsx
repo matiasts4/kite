@@ -606,6 +606,8 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       onUpdateConfig={handleUpdateConfig}
       onApprovalDecision={handleApprovalDecision}
       onRewindThread={handleRewindThread}
+      onLoadEarlierItems={session.loadEarlierItems}
+      onEnsureFullHydrated={session.ensureFullThreadHydrated}
       onDropThread={session.handleDropThread}
       onDropThreadOnLeaf={session.handleDropThreadOnLeaf}
     />

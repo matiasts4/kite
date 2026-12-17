@@ -45,7 +45,13 @@ import {
   emitMarkThreadRead,
   emitSessionThreadTouched,
   evictExcessHydratedThreads,
+  mergeEarlierThreadPage,
 } from './threadCache';
+import {
+  DEFAULT_TAIL_LIMIT,
+  loadThreadDeduplicated,
+  readPrefetchedThread,
+} from './threadPrefetch';
 
 export interface UseThreadHydrationParams {
   agentId: string | null | undefined;
@@ -331,9 +337,21 @@ export function useThreadHydration({
     threadId: string,
     options?: { userInitiated?: boolean }
   ) => {
+    const rawCached = isEphemeralDraftId(threadId)
+      ? null
+      : (threadsMapRef.current[threadId] ??
+        readPrefetchedThread(threadId) ??
+        readCachedThread(threadId));
+    const cached = threadMatchesAgentScope(rawCached, agentId) ? rawCached : null;
+    const knownSummary = knownThreadsListRef.current.find((entry) => entry.id === threadId);
+
     if (options?.userInitiated) {
       emitSessionThreadTouched(threadId);
-      emitMarkThreadRead(threadId);
+      const alreadyRead =
+        knownSummary?.unread === false && (cached ? cached.unread === false : true);
+      if (!alreadyRead) {
+        emitMarkThreadRead(threadId);
+      }
       setKnownThreadsList((prev) =>
         prev.some((entry) => entry.id === threadId && entry.unread)
           ? prev.map((entry) =>
@@ -364,9 +382,8 @@ export function useThreadHydration({
       return;
     }
 
-    const rawCached = threadsMapRef.current[threadId] ?? readCachedThread(threadId);
-    const cached = threadMatchesAgentScope(rawCached, agentId) ? rawCached : null;
     const hasImmediateSnapshot = Boolean(cached && cached.id);
+    let hasFrame0Layout = hasImmediateSnapshot;
     if (cached && cached.id) {
       const resolvedCached =
         options?.userInitiated && cached.unread
@@ -376,11 +393,27 @@ export function useThreadHydration({
         updateLayout: true,
         persistLayout: !agentId,
       });
+    } else if (knownSummary && threadMatchesAgentScope(knownSummary, agentId)) {
+      hasFrame0Layout = true;
+      const optimisticShell: ExtendedChatThread = {
+        ...knownSummary,
+        items: [],
+        isHydratingTail: true,
+        ...(options?.userInitiated && knownSummary.unread
+          ? { unread: false, isSettled: true }
+          : {}),
+      };
+      applySwitchedThread(threadId, optimisticShell, {
+        updateLayout: true,
+        persistLayout: !agentId,
+      });
     }
 
     const sendSeqAtStart = sendSeqRef.current[threadId] ?? 0;
     try {
-      const fresh = await loadThreadWithFallback(threadId, agentId);
+      const fresh = await loadThreadDeduplicated(threadId, agentId, {
+        tailLimit: DEFAULT_TAIL_LIMIT,
+      });
       if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) {
         return;
       }
@@ -392,24 +425,38 @@ export function useThreadHydration({
         return;
       }
       if (fresh && fresh.id && threadMatchesAgentScope(fresh, agentId)) {
-        const resolvedFresh =
+        const resolvedFresh: ExtendedChatThread =
           options?.userInitiated && fresh.unread
-            ? { ...fresh, unread: false, isSettled: true }
-            : fresh;
+            ? { ...fresh, unread: false, isSettled: true, isHydratingTail: false }
+            : { ...fresh, isHydratingTail: false };
         applySwitchedThread(threadId, resolvedFresh, {
-          updateLayout: !hasImmediateSnapshot,
-          persistLayout: !agentId && !hasImmediateSnapshot,
+          updateLayout: !hasFrame0Layout,
+          persistLayout: !agentId && !hasFrame0Layout,
         });
         if (resolvedFresh.status === 'running' && !activePollThreadsRef.current.has(threadId)) {
           void checkLiveRunsRef.current();
         }
       } else if (!hasImmediateSnapshot && switchRequestSeqRef.current === requestSeq) {
+        if (hasFrame0Layout) {
+          setThreadsMap((prev) => {
+            const cur = prev[threadId];
+            if (!cur?.isHydratingTail) return prev;
+            return { ...prev, [threadId]: { ...cur, isHydratingTail: false } };
+          });
+        }
         activeSwitchTargetRef.current = null;
         setSwitchRejectedSeq((n) => n + 1);
       }
     } catch (err) {
       console.error('[ChatView] Failed to load chat thread:', err);
       if (isMountedRef.current && !hasImmediateSnapshot && switchRequestSeqRef.current === requestSeq) {
+        if (hasFrame0Layout) {
+          setThreadsMap((prev) => {
+            const cur = prev[threadId];
+            if (!cur?.isHydratingTail) return prev;
+            return { ...prev, [threadId]: { ...cur, isHydratingTail: false } };
+          });
+        }
         activeSwitchTargetRef.current = null;
         setSwitchRejectedSeq((n) => n + 1);
       }
@@ -419,6 +466,56 @@ export function useThreadHydration({
       }
     }
   };
+
+  const loadEarlierItems = useCallback(
+    async (threadId: string) => {
+      const current = threadsMapRef.current[threadId];
+      if (!current || !current.hasEarlierItems || isEphemeralDraftId(threadId)) {
+        return;
+      }
+      try {
+        const earlier = await loadThreadDeduplicated(threadId, agentId, {
+          beforeIndex: current.loadedFromIndex ?? 0,
+          tailLimit: 100,
+        });
+        if (!isMountedRef.current || !earlier || !earlier.id) return;
+        setThreadsMap((prev) => {
+          const latest = prev[threadId];
+          if (!latest) return prev;
+          return {
+            ...prev,
+            [threadId]: mergeEarlierThreadPage(latest, earlier),
+          };
+        });
+      } catch (err) {
+        console.warn('[ChatView] loadEarlierItems notice:', err);
+      }
+    },
+    [agentId]
+  );
+
+  const ensureFullThreadHydrated = useCallback(
+    async (threadId: string) => {
+      const current = threadsMapRef.current[threadId];
+      if (!current || !current.hasEarlierItems || isEphemeralDraftId(threadId)) {
+        return;
+      }
+      try {
+        const full = await loadThreadDeduplicated(threadId, agentId);
+        if (!isMountedRef.current || !full || !full.id) return;
+        if (threadMatchesAgentScope(full, agentId)) {
+          applySwitchedThread(
+            threadId,
+            { ...full, isHydratingTail: false, hasEarlierItems: false, loadedFromIndex: 0 },
+            { updateLayout: false, persistLayout: false }
+          );
+        }
+      } catch (err) {
+        console.warn('[ChatView] ensureFullThreadHydrated notice:', err);
+      }
+    },
+    [agentId]
+  );
 
   const reconcileThread = useCallback(
     async (threadId: string) => {
@@ -880,6 +977,8 @@ export function useThreadHydration({
     applySwitchedThread,
     ensureThreadLoaded,
     switchToThread,
+    loadEarlierItems,
+    ensureFullThreadHydrated,
     reconcileThread,
     syncFocusedThreadToApp,
   };

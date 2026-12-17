@@ -77,11 +77,8 @@ import {
 } from '../chat/voiceTranscript';
 import { VoiceTeleprompterDock } from '../chat/composer/VoiceTeleprompterDock';
 import { VoiceTranscriptCard } from '../chat/VoiceTranscriptCard';
-import {
-  ensureVoiceCallReceiptsHook,
-  listVoiceCallReceipts,
-  type VoiceCallReceipt,
-} from '../../../lib/operator/voice/voiceCallReceipts';
+import { ensureVoiceCallReceiptsHook, listVoiceCallReceipts, type VoiceCallReceipt } from '../../../lib/operator/voice/voiceCallReceipts';
+import { getThreadPrefetchHandlers } from '../chat/session/threadPrefetch';
 import { ensureVoiceSessionPrewarmHook } from '../../../lib/operator/voice/sessionPrewarm';
 import { getActiveVoiceAudioTime } from '../../../lib/operator/voice/pcm24kPlayer';
 import { clampVoicePlaybackSpeed } from '../../../lib/operator/voice/callResilience';
@@ -968,28 +965,17 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
 
   useEffect(() => {
     let active = true;
-    const refreshReceipt = async () => {
-      try {
-        const list = await listVoiceCallReceipts(15);
-        if (!active) return;
-        const match = list.find((item) => item.boundThreadId === effectiveThreadId) ?? null;
-        setLatestThreadReceipt(match);
-      } catch (err) {
-        console.warn('[AgentChatShell] Failed to load thread voice receipt:', err);
-      }
-    };
-    void refreshReceipt();
+    void listVoiceCallReceipts(15)
+      .then((list) => {
+        if (active) setLatestThreadReceipt(list.find((item) => item.boundThreadId === effectiveThreadId) ?? null);
+      })
+      .catch((err) => console.warn('[AgentChatShell] Failed to load thread voice receipt:', err));
     const handleUpdated = (ev: Event) => {
       const custom = ev as CustomEvent<VoiceCallReceipt>;
-      if (custom.detail?.boundThreadId === effectiveThreadId) {
-        setLatestThreadReceipt(custom.detail);
-      }
+      if (custom.detail?.boundThreadId === effectiveThreadId) setLatestThreadReceipt(custom.detail);
     };
     window.addEventListener('kite:voice-receipt-updated', handleUpdated);
-    return () => {
-      active = false;
-      window.removeEventListener('kite:voice-receipt-updated', handleUpdated);
-    };
+    return () => { active = false; window.removeEventListener('kite:voice-receipt-updated', handleUpdated); };
   }, [effectiveThreadId, voiceSessionEndedAt]);
 
   useEffect(() => {
@@ -1234,7 +1220,12 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     effectiveThreadId,
     latestThreadReceipt,
   ]);
-  const effectiveIsDraft = isDraft && timelineItems.length === 0 && voiceTurns.length === 0 && !liveVoiceTurn;
+  const effectiveIsDraft =
+    isDraft &&
+    timelineItems.length === 0 &&
+    voiceTurns.length === 0 &&
+    !liveVoiceTurn &&
+    !activeThread?.isHydratingTail;
   const [detectedInspectorVisible, setDetectedInspectorVisible] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const widthOk = window.innerWidth >= 1120;
@@ -1556,6 +1547,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             tabs={tabs}
             selectedId={selectedId}
             onSelect={onSelect}
+            getTabPrefetchHandlers={(tabId) => getThreadPrefetchHandlers(tabId, agentId)}
             onNew={onNew}
             onRename={onRename}
             onArchive={onArchive}

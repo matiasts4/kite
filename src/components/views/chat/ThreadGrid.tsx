@@ -98,6 +98,8 @@ export interface ThreadGridProps {
   onToggleHistory: () => void;
   onNewThread: () => void;
   onSelectHistoryThread: (id: string) => void;
+  onLoadEarlierItems?: (threadId: string) => void | Promise<void>;
+  onEnsureFullHydrated?: (threadId: string) => void | Promise<void>;
   onPinThread: (id: string, e: React.MouseEvent) => void;
   onArchiveThread: (id: string, e: React.MouseEvent) => void;
   onStartRename: (id: string, currentTitle: string) => void;
@@ -385,6 +387,8 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
   onToggleHistory,
   onNewThread,
   onSelectHistoryThread,
+  onLoadEarlierItems,
+  onEnsureFullHydrated,
   onPinThread,
   onArchiveThread,
   onStartRename,
@@ -795,14 +799,8 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         onFocus={paneCb.onFocus}
         onSplit={onSplitLeaf ? paneCb.onSplit : undefined}
         onSwapPane={onSwapPane && isMulti ? paneCb.onSwapPane : undefined}
-        onEqualizePanes={
-          onEqualizePanes && isMulti ? onEqualizePanes : undefined
-        }
-        onToggleMaximize={
-          onToggleMaximizePane && isMulti
-            ? paneCb.onToggleMaximize
-            : undefined
-        }
+        onEqualizePanes={onEqualizePanes && isMulti ? onEqualizePanes : undefined}
+        onToggleMaximize={onToggleMaximizePane && isMulti ? paneCb.onToggleMaximize : undefined}
         onClosePane={paneCb.onClosePane}
         onToggleHistory={onToggleHistory}
         onNewThread={onNewThread}
@@ -835,6 +833,8 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         onApprovalDecision={paneCb.onApprovalDecision}
         onChildApprovalDecision={paneCb.onChildApprovalDecision}
         onRewindThread={paneCb.onRewindThread}
+        onLoadEarlierItems={onLoadEarlierItems ? () => onLoadEarlierItems(tid) : undefined}
+        onEnsureFullHydrated={onEnsureFullHydrated ? () => onEnsureFullHydrated(tid) : undefined}
       />
     );
   };

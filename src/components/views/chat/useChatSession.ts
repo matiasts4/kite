@@ -363,6 +363,8 @@ export function useChatSession({
   const {
     ensureThreadLoaded,
     switchToThread,
+    loadEarlierItems,
+    ensureFullThreadHydrated,
     reconcileThread,
     syncFocusedThreadToApp,
   } = useThreadHydration({
@@ -575,6 +577,7 @@ export function useChatSession({
     activePollThreadsRef,
     inFlightSendsRef,
     checkLiveRunsRef,
+    reconcileThreadRef,
     setThreadsMap,
     setKnownThreadsList,
     stageDroppedAttachments,
@@ -629,6 +632,8 @@ export function useChatSession({
     handleCreateNewThread,
     handleCreateNewThreadInLeaf,
     handleLoadThread,
+    loadEarlierItems,
+    ensureFullThreadHydrated,
     handleFocusLeaf: handleFocusLeafWithSync,
     handleSplitLeaf,
     handleOpenThreadInSplit: handleOpenThreadInSplitWithSync,

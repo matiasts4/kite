@@ -26,6 +26,7 @@ export interface UseStreamSubscriptionsParams {
   activePollThreadsRef: MutableRefObject<Map<string, string>>;
   inFlightSendsRef: MutableRefObject<Map<string, InFlightSendEntry>>;
   checkLiveRunsRef: MutableRefObject<() => Promise<void>>;
+  reconcileThreadRef?: MutableRefObject<(threadId: string) => Promise<void>>;
   setThreadsMap: Dispatch<SetStateAction<Record<string, ExtendedChatThread>>>;
   setKnownThreadsList: Dispatch<SetStateAction<ExtendedChatThread[]>>;
   stageDroppedAttachments: (threadId: string, paths: string[]) => Promise<void>;
@@ -54,6 +55,7 @@ export function useStreamSubscriptions({
   activePollThreadsRef,
   inFlightSendsRef,
   checkLiveRunsRef,
+  reconcileThreadRef,
   setThreadsMap,
   setKnownThreadsList,
   stageDroppedAttachments,
@@ -180,6 +182,45 @@ export function useStreamSubscriptions({
       unlisten?.();
     };
   }, [isMountedRef, markRecentlyUpdatedTitle, setKnownThreadsList, setThreadsMap]);
+
+  useEffect(() => {
+    const tauriInternals = (
+      window as unknown as { __TAURI_INTERNALS__?: { transformCallback?: unknown } }
+    ).__TAURI_INTERNALS__;
+    if (!isTauriEnvironment() || typeof tauriInternals?.transformCallback !== 'function') return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ threadId?: string }>('chat-thread-repaired', (event) => {
+          if (cancelled || !isMountedRef.current) return;
+          const targetId = event.payload?.threadId;
+          if (!targetId) return;
+          if (inFlightSendsRef.current.has(targetId) || activePollThreadsRef.current.has(targetId)) {
+            return;
+          }
+          if (
+            focusedThreadIdRef.current === targetId ||
+            gridThreadIdsRef.current.includes(targetId)
+          ) {
+            void reconcileThreadRef?.current(targetId);
+          }
+        })
+      )
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch((err) => {
+        console.warn('[ChatView] Failed to subscribe to chat-thread-repaired:', err);
+      });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [activePollThreadsRef, focusedThreadIdRef, gridThreadIdsRef, inFlightSendsRef, isMountedRef, reconcileThreadRef]);
 
   useEffect(() => {
     const tauriInternals = (

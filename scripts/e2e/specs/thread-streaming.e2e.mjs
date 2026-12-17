@@ -461,6 +461,33 @@ export async function run(ctx) {
     );
   }
 
+  // Measure live warm thread-switch click-to-DOM-paint latency between Thread B and Thread A.
+  const warmSwitchSamplesMs = [];
+  for (const [targetTitle, expectedSnippet] of [
+    [threadBTitle, 'SWITCH_B_OK'],
+    [threadATitle, 'SWITCH_A_COMPLETE'],
+    [threadBTitle, 'SWITCH_B_OK'],
+    [threadATitle, 'SWITCH_A_COMPLETE'],
+  ]) {
+    const t0 = Date.now();
+    await switchToSidebarThread(page, targetTitle);
+    await page.waitForFunction(
+      (snippet) =>
+        Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+          (el.textContent || '').includes(snippet),
+        ),
+      expectedSnippet,
+      { timeout: 10_000 },
+    );
+    warmSwitchSamplesMs.push(Date.now() - t0);
+  }
+  const sortedWarm = [...warmSwitchSamplesMs].sort((a, b) => a - b);
+  const warmMedianMs = sortedWarm[Math.floor(sortedWarm.length / 2)];
+  console.log(`[THREAD-STREAM-01] Live warm thread-switch latency samples (ms): ${JSON.stringify(warmSwitchSamplesMs)}, median=${warmMedianMs}ms`);
+  if (warmMedianMs > 1500) {
+    throw new Error(`Warm thread switch latency regression: median ${warmMedianMs}ms > 1500ms (${JSON.stringify(warmSwitchSamplesMs)})`);
+  }
+
   const driverCalls = await readDriverCallLog(sandbox);
   const claudeTurns = driverCalls.filter((c) => c.driver === 'claude' && !c.args.includes('--version'));
   if (claudeTurns.length < 3) {

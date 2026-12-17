@@ -8,7 +8,25 @@ import {
 import { isEphemeralDraftId } from '../ephemeralDraft';
 import { getSavedSelectedProvider } from '../modelPersistence';
 
-export const MAX_HYDRATED_THREADS_IN_MEMORY = 8;
+export const MAX_HYDRATED_THREADS_IN_MEMORY = 24;
+export const MAX_HYDRATED_BYTES_IN_MEMORY = 32 * 1024 * 1024;
+
+export function estimateThreadByteSize(thread: ExtendedChatThread | null | undefined): number {
+  if (!thread) return 0;
+  let bytes = 512;
+  const items = thread.items ?? [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    bytes +=
+      256 +
+      ((item.text?.length ?? 0) + (item.detail?.length ?? 0) + (item.title?.length ?? 0)) * 2 +
+      (item.attachments?.length ?? 0) * 256;
+  }
+  if (thread.diff?.rawPatch) {
+    bytes += thread.diff.rawPatch.length * 2;
+  }
+  return bytes;
+}
 
 export function emitSessionThreadTouched(threadId: string | null | undefined): void {
   if (!threadId || isEphemeralDraftId(threadId) || typeof window === 'undefined') return;
@@ -33,10 +51,18 @@ export function evictExcessHydratedThreads(
   map: Record<string, ExtendedChatThread>,
   protectedIds: Iterable<string>,
   lruOrder: readonly string[],
-  maxHydrated: number = MAX_HYDRATED_THREADS_IN_MEMORY
+  maxHydrated: number = MAX_HYDRATED_THREADS_IN_MEMORY,
+  maxBytes: number = MAX_HYDRATED_BYTES_IN_MEMORY
 ): Record<string, ExtendedChatThread> {
   const keys = Object.keys(map);
-  if (keys.length <= maxHydrated) return map;
+  let totalBytes = 0;
+  const sizeById: Record<string, number> = {};
+  for (const key of keys) {
+    const sz = estimateThreadByteSize(map[key]);
+    sizeById[key] = sz;
+    totalBytes += sz;
+  }
+  if (keys.length <= maxHydrated && totalBytes <= maxBytes) return map;
 
   const keep = new Set<string>();
   for (const id of protectedIds) {
@@ -65,10 +91,17 @@ export function evictExcessHydratedThreads(
     }
   }
 
-  const excess = keys.length - maxHydrated;
-  if (excess <= 0 || evictable.length === 0) return map;
+  if (evictable.length === 0) return map;
 
-  const toDrop = new Set(evictable.slice(0, excess));
+  let remainingCount = keys.length;
+  let remainingBytes = totalBytes;
+  const toDrop = new Set<string>();
+  for (const id of evictable) {
+    if (remainingCount <= maxHydrated && remainingBytes <= maxBytes) break;
+    toDrop.add(id);
+    remainingCount -= 1;
+    remainingBytes -= sizeById[id] ?? 0;
+  }
   if (toDrop.size === 0) return map;
 
   const next: Record<string, ExtendedChatThread> = {};
@@ -139,6 +172,49 @@ export function areThreadSnapshotsEquivalent(
 ): boolean {
   if (!current || current.id !== incoming.id) return false;
   if (
+    current.id === incoming.id &&
+    Boolean(current.revision) &&
+    current.revision === incoming.revision &&
+    current.updatedAtUnixMs === incoming.updatedAtUnixMs &&
+    (current.items?.length ?? 0) === (incoming.items?.length ?? 0) &&
+    (current.loadedFromIndex ?? 0) === (incoming.loadedFromIndex ?? 0) &&
+    current.status === incoming.status &&
+    current.title === incoming.title &&
+    current.model === incoming.model &&
+    current.mode === incoming.mode &&
+    current.effort === incoming.effort &&
+    current.plan === incoming.plan &&
+    current.provider === incoming.provider &&
+    current.workspaceId === incoming.workspaceId &&
+    (current.connectionId ?? null) === (incoming.connectionId ?? null) &&
+    current.pinned === incoming.pinned &&
+    current.stoppedByBuilder === incoming.stoppedByBuilder &&
+    current.unread === incoming.unread &&
+    !current.isHydratingTail &&
+    !incoming.isHydratingTail &&
+    !current.pendingApproval &&
+    !incoming.pendingApproval &&
+    !current.pendingUserInput &&
+    !incoming.pendingUserInput &&
+    !current.turnFailure &&
+    !incoming.turnFailure &&
+    !current.swarmState &&
+    !incoming.swarmState &&
+    !current.quotaHandoffOffer &&
+    !incoming.quotaHandoffOffer &&
+    !current.reflectionCandidate &&
+    !incoming.reflectionCandidate &&
+    (current.queuedRuns?.length ?? 0) === 0 &&
+    (incoming.queuedRuns?.length ?? 0) === 0 &&
+    areOrchestratorSelectionsEqual(current.orchestrator, incoming.orchestrator) &&
+    areSubagentRunsEquivalent(current.subagentRuns, incoming.subagentRuns)
+  ) {
+    return true;
+  }
+  if (
+    Boolean(current.isHydratingTail) !== Boolean(incoming.isHydratingTail) ||
+    (current.loadedFromIndex ?? 0) !== (incoming.loadedFromIndex ?? 0) ||
+    current.unread !== incoming.unread ||
     current.status !== incoming.status ||
     current.title !== incoming.title ||
     current.model !== incoming.model ||
@@ -198,6 +274,30 @@ export function areThreadSnapshotsEquivalent(
     }
   }
   return true;
+}
+
+export function mergeEarlierThreadPage(
+  current: ExtendedChatThread,
+  earlier: ExtendedChatThread
+): ExtendedChatThread {
+  const existingIds = new Set((current.items ?? []).map((item) => item.id));
+  const prepended = (earlier.items ?? []).filter((item) => !existingIds.has(item.id));
+  const mergedItems = [...prepended, ...(current.items ?? [])];
+  const nextLoadedFromIndex = earlier.loadedFromIndex ?? 0;
+  const nextHasEarlier = earlier.hasEarlierItems ?? nextLoadedFromIndex > 0;
+  const nextTotal = Math.max(
+    current.totalItemsCount ?? 0,
+    earlier.totalItemsCount ?? 0,
+    mergedItems.length
+  );
+  return {
+    ...current,
+    items: mergedItems,
+    loadedFromIndex: nextLoadedFromIndex,
+    hasEarlierItems: nextHasEarlier,
+    totalItemsCount: nextTotal,
+    isHydratingTail: false,
+  };
 }
 
 export function mergeThreadConfigUpdate(

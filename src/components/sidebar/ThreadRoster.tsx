@@ -30,13 +30,9 @@ import {
   type TriageSectionId,
 } from './triageInboxModel';
 import './sidebar-layout-modes.css';
+import { getThreadPrefetchHandlers } from '../views/chat/session/threadPrefetch';
 import type { Workspace } from '../../types';
-import type {
-  ChatThreadSummary,
-  ContextMenuState,
-  MenuItem,
-  SidebarChildSubagentItem,
-} from './types';
+import type { ChatThreadSummary, ContextMenuState, MenuItem, SidebarChildSubagentItem } from './types';
 import type { ThreadStatusFilter } from './SidebarQuickNav';
 import { engineDisplayNames, formatRelativeTime, formatThreadTrailing } from './types';
 import {
@@ -1499,7 +1495,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           aria-expanded={isMenuOpen}
           aria-haspopup="menu"
           aria-label={`${thread.title}, ${trailingText}`}
-          className="chat-thread-row__select"
+          className="chat-thread-row__select" {...getThreadPrefetchHandlers(thread.id)}
           onClick={(e) => {
             if (e.ctrlKey || e.metaKey) {
               e.preventDefault();
@@ -2024,7 +2020,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             type="button"
             aria-current={isSelected ? 'page' : undefined}
             aria-label={`${thread.title}, ${trailingLabel}`}
-            className="triage-inbox__row-select"
+            className="triage-inbox__row-select" {...getThreadPrefetchHandlers(thread.id)}
             onClick={() => onSelectThread?.(thread.id)}
             onContextMenu={(e) => handleOpenThreadMenu(thread, e)}
             title={wsName ? `${thread.title} · ${wsName}` : thread.title}

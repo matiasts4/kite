@@ -28,6 +28,11 @@ export interface AgentChatSwitcherProps {
   onArchive: (id: string) => void;
   onTogglePin?: (id: string, pinned: boolean) => void;
   onOpenArchived: () => void;
+  getTabPrefetchHandlers?: (tabId: string) => {
+    onPointerEnter?: () => void;
+    onPointerLeave?: () => void;
+    onPointerDown?: () => void;
+  };
 }
 
 type TabStatusKind = 'running' | 'waiting' | 'failed' | null;
@@ -73,6 +78,11 @@ interface AgentChatSwitcherPopoverProps {
   onTogglePin?: (id: string, pinned: boolean) => void;
   onOpenArchived: () => void;
   onClose: () => void;
+  getTabPrefetchHandlers?: (tabId: string) => {
+    onPointerEnter?: () => void;
+    onPointerLeave?: () => void;
+    onPointerDown?: () => void;
+  };
 }
 
 const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
@@ -90,6 +100,7 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
   onTogglePin,
   onOpenArchived,
   onClose,
+  getTabPrefetchHandlers,
 }) => {
   const { locale, t } = useMessages(agentShellHubMessages);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -384,6 +395,7 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
                           type="button"
                           className="agent-chat-switcher__row-btn"
                           aria-current={selected ? 'page' : undefined}
+                          {...(getTabPrefetchHandlers ? getTabPrefetchHandlers(tab.id) : {})}
                           onClick={() => {
                             onSelect(tab.id);
                             onClose();
@@ -467,6 +479,7 @@ const AgentChatSwitcherPopover: React.FC<AgentChatSwitcherPopoverProps> = ({
                           type="button"
                           className="agent-chat-switcher__row-btn"
                           aria-current={selected ? 'page' : undefined}
+                          {...(getTabPrefetchHandlers ? getTabPrefetchHandlers(tab.id) : {})}
                           onClick={() => {
                             onSelect(tab.id);
                             onClose();
@@ -547,6 +560,7 @@ export const AgentChatSwitcher: React.FC<AgentChatSwitcherProps> = ({
   onArchive,
   onTogglePin,
   onOpenArchived,
+  getTabPrefetchHandlers,
 }) => {
   const { t } = useMessages(agentShellHubMessages);
   const [open, setOpen] = useState(false);
@@ -648,6 +662,7 @@ export const AgentChatSwitcher: React.FC<AgentChatSwitcherProps> = ({
           onTogglePin={onTogglePin}
           onOpenArchived={onOpenArchived}
           onClose={() => setOpen(false)}
+          getTabPrefetchHandlers={getTabPrefetchHandlers}
         />
       ) : null}
     </div>

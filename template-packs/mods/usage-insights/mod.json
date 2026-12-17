@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 3,
+  "id": "usage-insights",
+  "name": "Usage Insights & Cache Radar",
+  "version": "1.0.0",
+  "description": "53-week local token activity heatmap, 26-week stacked model chart, pace-ticked quota bars, cost leaderboard, and TitleBar prompt-cache expiry countdown.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "telemetry",
+  "runtimeKind": "declarative",
+  "tags": [
+    "usage",
+    "heatmap",
+    "quotas",
+    "cache",
+    "tokens",
+    "telemetry"
+  ],
+  "iconName": "flame",
+  "allowedRegions": [
+    "right-dock",
+    "status-bar",
+    "sidebar"
+  ],
+  "defaultRegion": "right-dock",
+  "allowedSlots": [
+    "right-dock",
+    "titlebar.pill",
+    "bottom-drawer",
+    "sidebar.mod-dock",
+    "status-bar"
+  ],
+  "defaultSlots": [
+    "right-dock",
+    "titlebar.pill"
+  ],
+  "dataSources": [
+    "quotas",
+    "context",
+    "session",
+    "threads"
+  ],
+  "dataSlices": [
+    "quotas",
+    "context",
+    "session",
+    "threads"
+  ],
+  "defaultScope": "global",
+  "overlay": {
+    "kind": "dialog",
+    "widthPx": 920,
+    "heightPx": 620,
+    "anchor": "center",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "usage-insights-open",
+      "title": "Open Usage Insights",
+      "subtitle": "Inspect 53-week token heatmap, quotas, and prompt-cache radar",
+      "keywords": [
+        "usage",
+        "tokens",
+        "heatmap",
+        "quotas",
+        "cache"
+      ],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "usage-insights",
+        "title": "Usage Insights & Cache Radar",
+        "widthPx": 920,
+        "heightPx": 620,
+        "overlayKind": "dialog"
+      }
+    },
+    {
+      "id": "usage-insights-recap",
+      "title": "Clear + Recap Context",
+      "subtitle": "Compact active thread context before prompt cache expires",
+      "keywords": [
+        "compact",
+        "recap",
+        "cache",
+        "context"
+      ],
+      "intent": {
+        "type": "prompt.insert",
+        "text": "/compact",
+        "submit": true
+      }
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "warnThresholdPct",
+      "label": "Context warning threshold (%)",
+      "description": "Context occupancy percentage at which the TitleBar pill highlights in amber.",
+      "kind": "number",
+      "defaultValue": 75,
+      "min": 50,
+      "max": 95,
+      "step": 5,
+      "scope": "global"
+    },
+    {
+      "key": "cacheTtlSeconds",
+      "label": "Prompt cache TTL (seconds)",
+      "description": "Expected provider prompt-cache warm window used for the expiry countdown.",
+      "kind": "number",
+      "defaultValue": 300,
+      "min": 60,
+      "max": 1800,
+      "step": 30,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "usage-cache-meter",
+      "kind": "progress-meter",
+      "label": "Context & Cache Radar",
+      "dataKey": "context.occupancyPct",
+      "secondaryDataKey": "context.savedPct",
+      "tone": "ok",
+      "toneRules": [
+        {
+          "when": {
+            "key": "context.occupancyPct",
+            "op": "gte",
+            "value": 90
+          },
+          "tone": "danger"
+        },
+        {
+          "when": {
+            "key": "context.occupancyPct",
+            "op": "gt",
+            "value": 75
+          },
+          "tone": "warn"
+        }
+      ],
+      "intent": {
+        "type": "prompt.insert",
+        "text": "/compact",
+        "submit": true
+      },
+      "actionLabel": "Clear + Recap",
+      "compactInStatusBar": true
+    }
+  ]
+}

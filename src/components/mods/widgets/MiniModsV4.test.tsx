@@ -66,11 +66,44 @@ vi.mock('../../../lib/ipc/browser', async () => {
   };
 });
 
+function makeLegacyContextRadarFixture(): KiteModManifest {
+  const res = validateModManifest({
+    schemaVersion: 2,
+    id: 'context-radar',
+    name: 'Context Radar',
+    version: '1.0.0',
+    description: 'Legacy Context Radar compatibility fixture.',
+    author: 'Kite Code',
+    minKiteVersion: '0.1.0',
+    category: 'telemetry',
+    runtimeKind: 'declarative',
+    tags: ['context'],
+    iconName: 'gauge',
+    allowedRegions: ['right-dock', 'sidebar', 'status-bar'],
+    defaultRegion: 'status-bar',
+    allowedSlots: ['titlebar.pill', 'right-dock', 'sidebar.mod-dock', 'status-bar'],
+    defaultSlots: ['titlebar.pill'],
+    dataSources: ['workspace'],
+    dataSlices: ['context', 'session'],
+    widgets: [
+      { id: 'ctx-pill', kind: 'status-pill', label: 'Context', dataKey: 'context.occupancyPct', tone: 'accent' },
+    ],
+  });
+  if (!res.ok) throw new Error(`Invalid fixture: ${res.errors.join(', ')}`);
+  return res.manifest;
+}
+
 async function loadModManifest(modId: string): Promise<KiteModManifest> {
   const fs = (await import(/* @vite-ignore */ ['node', 'fs'].join(':'))) as {
     readFileSync: (p: string, enc: 'utf8') => string;
   };
-  const raw = fs.readFileSync(`template-packs/mods/${modId}/mod.json`, 'utf8');
+  let raw: string;
+  try {
+    raw = fs.readFileSync(`template-packs/mods/${modId}/mod.json`, 'utf8');
+  } catch {
+    if (modId === 'context-radar') return makeLegacyContextRadarFixture();
+    throw new Error(`Missing manifest for ${modId}`);
+  }
   const res = validateModManifest(JSON.parse(raw), new TextEncoder().encode(raw).byteLength);
   if (!res.ok) throw new Error(`Invalid manifest ${modId}: ${res.errors.join(', ')}`);
   return res.manifest;
@@ -176,17 +209,18 @@ describe('Native Mini-Mods v4 (mcp-hub & context-radar — T7)', () => {
     vi.restoreAllMocks();
   });
 
-  it('registers lazy renderers and validates both mcp-hub and context-radar manifests', async () => {
-    const [mcpManifest, ctxManifest] = await Promise.all([
+  it('registers lazy renderers and validates mcp-hub and usage-insights manifests', async () => {
+    const [mcpManifest, usageManifest] = await Promise.all([
       loadModManifest('mcp-hub'),
-      loadModManifest('context-radar'),
+      loadModManifest('usage-insights'),
     ]);
     expect(mcpManifest.defaultSlots).toEqual(['titlebar.pill']);
-    expect(ctxManifest.defaultSlots).toEqual(['titlebar.pill']);
+    expect(usageManifest.defaultSlots).toContain('titlebar.pill');
     expect(mcpManifest.dataSlices).toContain('mcp');
-    expect(ctxManifest.dataSlices).toContain('context');
+    expect(usageManifest.dataSlices).toContain('context');
     expect(hasModRenderer('mcp-hub')).toBe(true);
     expect(hasModRenderer('context-radar')).toBe(true);
+    expect(hasModRenderer('usage-insights')).toBe(true);
   });
 
   it('McpHubMiniMod lists real MCP servers, runs live connection probe, and opens Add Custom MCP modal', async () => {

@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 3,
+  "id": "services-hub",
+  "name": "Services & Process Hub",
+  "version": "1.0.0",
+  "description": "Unified workspace service runner and live port monitor with start/stop/restart controls, exit codes, 1-click Browser launch, and inline stdout/stderr log streaming.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": [
+    "services",
+    "processes",
+    "scripts",
+    "ports",
+    "logs",
+    "dev"
+  ],
+  "iconName": "activity",
+  "allowedRegions": [
+    "right-dock",
+    "sidebar",
+    "status-bar"
+  ],
+  "defaultRegion": "right-dock",
+  "allowedSlots": [
+    "right-dock",
+    "bottom-drawer",
+    "sidebar.mod-dock",
+    "status-bar"
+  ],
+  "defaultSlots": [
+    "right-dock",
+    "status-bar"
+  ],
+  "dataSources": [
+    "workspace"
+  ],
+  "dataSlices": [
+    "ports",
+    "session"
+  ],
+  "defaultScope": "workspace",
+  "overlay": {
+    "kind": "dialog",
+    "widthPx": 920,
+    "heightPx": 600,
+    "anchor": "center",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "services-hub-open",
+      "title": "Open Services & Process Hub",
+      "subtitle": "Manage workspace dev servers, inspect live logs, and open listening ports",
+      "keywords": [
+        "services",
+        "processes",
+        "ports",
+        "scripts",
+        "logs",
+        "mprocs"
+      ],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "services-hub",
+        "title": "Services & Process Hub",
+        "widthPx": 920,
+        "heightPx": 600,
+        "anchor": "center",
+        "closeOnBackdrop": true,
+        "overlayKind": "dialog"
+      }
+    }
+  ],
+  "widgets": [
+    {
+      "id": "services-hub-ports",
+      "kind": "item-list",
+      "label": "Active Services & Ports",
+      "itemsSource": "ports",
+      "maxItems": 6,
+      "tone": "ok",
+      "intent": {
+        "type": "overlay.open",
+        "modId": "services-hub",
+        "widthPx": 920,
+        "heightPx": 600,
+        "anchor": "center",
+        "closeOnBackdrop": true,
+        "overlayKind": "dialog"
+      },
+      "actionLabel": "Open Hub",
+      "compactInStatusBar": true
+    }
+  ]
+}

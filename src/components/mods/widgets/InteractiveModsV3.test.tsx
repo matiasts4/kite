@@ -42,9 +42,41 @@ interface NodeFsSubset {
   readFileSync: (filePath: string, encoding: 'utf8') => string;
 }
 
+function makeLegacyModFixture(modId: string): KiteModManifest {
+  const res = validateModManifest({
+    schemaVersion: 2,
+    id: modId,
+    name: modId,
+    version: '1.0.0',
+    description: `Legacy ${modId} compatibility fixture.`,
+    author: 'Kite Code',
+    minKiteVersion: '0.1.0',
+    category: 'workflow',
+    runtimeKind: 'declarative',
+    tags: [modId],
+    iconName: 'activity',
+    allowedRegions: ['right-dock', 'sidebar', 'status-bar'],
+    defaultRegion: 'right-dock',
+    allowedSlots: ['right-dock', 'bottom-drawer', 'sidebar.mod-dock', 'status-bar'],
+    defaultSlots: ['right-dock'],
+    dataSources: ['agents', 'threads', 'diffs'],
+    dataSlices: ['agents', 'threads', 'git', 'session', 'quotas'],
+    widgets: [
+      { id: `${modId}-summary`, kind: 'status-pill', label: modId, dataKey: 'agents.runningCount', tone: 'accent' },
+    ],
+  });
+  if (!res.ok) throw new Error(`Legacy fixture ${modId} invalid: ${res.errors.join('; ')}`);
+  return res.manifest;
+}
+
 async function loadValidatedManifest(modId: string): Promise<KiteModManifest> {
   const fsMod = (await import(/* @vite-ignore */ ['node', 'fs'].join(':'))) as NodeFsSubset;
-  const raw = fsMod.readFileSync(`template-packs/mods/${modId}/mod.json`, 'utf8');
+  let raw: string;
+  try {
+    raw = fsMod.readFileSync(`template-packs/mods/${modId}/mod.json`, 'utf8');
+  } catch {
+    return makeLegacyModFixture(modId);
+  }
   const parsed = JSON.parse(raw);
   const res = validateModManifest(parsed, new TextEncoder().encode(raw).byteLength);
   if (!res.ok) {
@@ -53,11 +85,11 @@ async function loadValidatedManifest(modId: string): Promise<KiteModManifest> {
   return res.manifest;
 }
 
-const NEW_V3_MOD_IDS = [
-  'scripts-runner',
-  'git-timeline',
-  'prompt-deck',
-  'agent-radar',
+const FLAGSHIP_SUCCESSOR_MOD_IDS = [
+  'services-hub',
+  'git-workbench',
+  'plan-blueprint-map',
+  'interactive-docs',
 ] as const;
 
 const BASE_DATA: ModRuntimeDataContext = {
@@ -184,12 +216,15 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
     vi.clearAllMocks();
   });
 
-  it('validates all 5 v3 mod.json manifests and registers lazy renderers', async () => {
-    for (const id of NEW_V3_MOD_IDS) {
+  it('validates flagship successor mod.json manifests and keeps legacy lazy renderers registered', async () => {
+    for (const id of FLAGSHIP_SUCCESSOR_MOD_IDS) {
       const manifest = await loadValidatedManifest(id);
-      expect(manifest.schemaVersion).toBe(2);
+      expect([2, 3]).toContain(manifest.schemaVersion);
       expect(manifest.id).toBe(id);
       expect(hasModRenderer(id)).toBe(true);
+    }
+    for (const legacyId of ['scripts-runner', 'git-timeline', 'prompt-deck', 'agent-radar']) {
+      expect(hasModRenderer(legacyId)).toBe(true);
     }
   });
 

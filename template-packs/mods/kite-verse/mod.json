@@ -1,42 +1,114 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "kite-verse",
-  "name": "KiteVerse (Showcase)",
-  "version": "2.0.0",
-  "description": "Observatorio visual opcional en modo Showcase conectado a agentes y aprobaciones en vivo con salto directo en 1 clic.",
+  "name": "KiteVerse Studio",
+  "version": "3.0.0",
+  "description": "Living tiled pixel engineering studio with coordinator desks, intern subagent stools, 7-slot escalation states, search dimming, and an optional 72px ambient companion strip.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "category": "telemetry",
   "runtimeKind": "declarative",
-  "tags": ["showcase", "observatorio", "agentes", "telemetria"],
+  "tags": [
+    "studio",
+    "observatory",
+    "agents",
+    "telemetry",
+    "ambient-strip"
+  ],
   "iconName": "sparkles",
-  "allowedRegions": ["right-dock", "sidebar", "status-bar"],
+  "allowedRegions": [
+    "right-dock",
+    "sidebar",
+    "status-bar"
+  ],
   "defaultRegion": "right-dock",
-  "allowedSlots": ["right-dock", "sidebar.mod-dock", "status-bar"],
-  "defaultSlots": ["right-dock"],
-  "dataSources": ["agents", "subagents", "threads", "workspace"],
-  "dataSlices": ["agents", "asks", "threads"],
+  "allowedSlots": [
+    "right-dock",
+    "bottom-drawer",
+    "sidebar.mod-dock",
+    "status-bar"
+  ],
+  "defaultSlots": [
+    "right-dock"
+  ],
+  "dataSources": [
+    "agents",
+    "subagents",
+    "threads",
+    "workspace",
+    "skills"
+  ],
+  "dataSlices": [
+    "agents",
+    "asks",
+    "threads",
+    "mcp",
+    "session"
+  ],
+  "overlay": {
+    "kind": "dialog",
+    "widthPx": 980,
+    "heightPx": 620,
+    "anchor": "center",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "kite-verse-open",
+      "title": "Open KiteVerse Studio",
+      "subtitle": "Launch the tiled pixel engineering studio dialog",
+      "keywords": [
+        "kiteverse",
+        "studio",
+        "agents",
+        "observatory"
+      ],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "kite-verse",
+        "widthPx": 980,
+        "heightPx": 620,
+        "overlayKind": "dialog"
+      }
+    },
+    {
+      "id": "kite-verse-toggle-strip",
+      "title": "Toggle KiteVerse Ambient Strip",
+      "subtitle": "Show the 72px bottom companion strip with collision-free nameplates",
+      "keywords": [
+        "kiteverse",
+        "ambient",
+        "strip",
+        "companions"
+      ],
+      "intent": {
+        "type": "shared.set",
+        "key": "kite-verse.ambient-strip",
+        "value": true
+      }
+    }
+  ],
   "widgets": [
     {
       "id": "live-agent-pods",
       "kind": "metric-row",
-      "label": "Agentes activos",
+      "label": "Active agents",
       "dataKey": "agents.runningCount",
       "secondaryDataKey": "agents.totalCount",
       "tone": "accent",
       "action": "panel.open:agents",
-      "actionLabel": "Agentes",
+      "actionLabel": "Agents",
       "compactInStatusBar": true
     },
     {
       "id": "waiting-agent-pods",
       "kind": "status-pill",
-      "label": "Requieren atención",
+      "label": "Needs attention",
       "dataKey": "agents.needsYouCount",
       "secondaryDataKey": "threads.totalCount",
       "tone": "warn",
       "action": "stage.open:command-center",
-      "actionLabel": "Centro de mando",
+      "actionLabel": "Command Center",
       "compactInStatusBar": true,
       "showWhen": {
         "key": "agents.needsYouCount",

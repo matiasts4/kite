@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 3,
+  "id": "interactive-docs",
+  "name": "Interactive Docs & Guided Tour",
+  "version": "1.0.0",
+  "description": "Floating Markdown, Mermaid, and Math viewer with double-click inline block editing, agent-conflict protection, agent notes, and stop-by-stop Guided Code Tours.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": ["docs", "markdown", "mermaid", "math", "guided-tour", "specs"],
+  "iconName": "notebook-pen",
+  "allowedRegions": ["right-dock", "bottom-drawer", "sidebar.mod-dock"],
+  "defaultRegion": "right-dock",
+  "allowedSlots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"],
+  "defaultSlots": ["right-dock"],
+  "dataSources": ["tasks", "diffs", "workspace"],
+  "dataSlices": ["oddSpecs", "git", "session"],
+  "defaultScope": "workspace",
+  "overlay": {
+    "kind": "dialog",
+    "widthPx": 920,
+    "heightPx": 640,
+    "anchor": "center",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "interactive-docs-open",
+      "title": "Open Interactive Docs & Specs",
+      "subtitle": "Read and inline-edit Markdown, Mermaid, and Math specs with conflict guard",
+      "keywords": ["docs", "markdown", "specs", "odd", "mermaid", "math", "notes"],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "interactive-docs",
+        "overlayKind": "dialog",
+        "title": "Interactive Docs & Guided Tour",
+        "widthPx": 920,
+        "heightPx": 640,
+        "anchor": "center",
+        "closeOnBackdrop": true
+      }
+    },
+    {
+      "id": "interactive-docs-tour",
+      "title": "Start Guided Code Tour",
+      "subtitle": "Step through branch diffs stop by stop with rationale and editor jumps",
+      "keywords": ["tour", "walkthrough", "diff", "review", "stops", "code"],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "interactive-docs",
+        "overlayKind": "dialog",
+        "title": "Guided Code Tour",
+        "widthPx": 920,
+        "heightPx": 640,
+        "anchor": "center",
+        "closeOnBackdrop": true
+      }
+    }
+  ],
+  "widgets": [
+    {
+      "id": "interactive-docs-specs-list",
+      "kind": "item-list",
+      "label": "Workspace Specs",
+      "itemsSource": "oddSpecs",
+      "maxItems": 6,
+      "tone": "accent",
+      "itemAction": {
+        "type": "file.open",
+        "params": { "path": "{{item.relativePath}}" },
+        "label": "Open"
+      },
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"]
+    },
+    {
+      "id": "interactive-docs-launch",
+      "kind": "action-bar",
+      "label": "Interactive Docs Overlay",
+      "tone": "accent",
+      "actionLabel": "Open Docs",
+      "intent": {
+        "type": "overlay.open",
+        "modId": "interactive-docs",
+        "overlayKind": "dialog",
+        "widthPx": 920,
+        "heightPx": 640,
+        "anchor": "center"
+      },
+      "compactInStatusBar": false,
+      "slots": ["right-dock", "bottom-drawer", "sidebar.mod-dock"]
+    }
+  ]
+}

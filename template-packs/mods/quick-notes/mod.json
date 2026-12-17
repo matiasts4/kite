@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 3,
+  "id": "quick-notes",
+  "name": "Quick Notes & Ideas",
+  "version": "1.0.0",
+  "description": "Fast TitleBar and Dock idea-capture inbox synced with Kite Mobile and visible to Evolution Architect & Argos for investigation and suggestion handoff.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "category": "workflow",
+  "runtimeKind": "declarative",
+  "tags": [
+    "notes",
+    "ideas",
+    "inbox",
+    "mobile",
+    "evolution",
+    "argos",
+    "titlebar"
+  ],
+  "iconName": "notebook-pen",
+  "allowedRegions": [
+    "right-dock",
+    "sidebar",
+    "status-bar"
+  ],
+  "defaultRegion": "right-dock",
+  "allowedSlots": [
+    "titlebar.pill",
+    "right-dock",
+    "sidebar.mod-dock",
+    "bottom-drawer",
+    "status-bar"
+  ],
+  "defaultSlots": [
+    "titlebar.pill",
+    "right-dock"
+  ],
+  "dataSources": [
+    "agents",
+    "threads"
+  ],
+  "dataSlices": [
+    "agents",
+    "threads",
+    "session"
+  ],
+  "defaultScope": "global",
+  "overlay": {
+    "kind": "popup",
+    "widthPx": 420,
+    "heightPx": 540,
+    "anchor": "right",
+    "closeOnBackdrop": true
+  },
+  "paletteCommands": [
+    {
+      "id": "quick-notes-open",
+      "title": "Open Quick Notes & Ideas",
+      "subtitle": "Capture quick product or UI ideas for Evolution Architect & Argos",
+      "keywords": [
+        "notes",
+        "ideas",
+        "inbox",
+        "quick",
+        "todo",
+        "evolution",
+        "argos"
+      ],
+      "intent": {
+        "type": "overlay.open",
+        "modId": "quick-notes",
+        "title": "Quick Notes & Ideas",
+        "widthPx": 420,
+        "heightPx": 540,
+        "overlayKind": "popup"
+      }
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "defaultTargetAgent",
+      "label": "Default agent target",
+      "description": "Agent automatically pre-selected when capturing a new quick note (auto, evolution-architect, or argos).",
+      "kind": "enum",
+      "defaultValue": "auto",
+      "options": [
+        {
+          "value": "auto",
+          "label": "Any proactive agent"
+        },
+        {
+          "value": "evolution-architect",
+          "label": "Evolution Architect"
+        },
+        {
+          "value": "argos",
+          "label": "Argos"
+        }
+      ],
+      "scope": "global"
+    },
+    {
+      "key": "scopeToWorkspaceByDefault",
+      "label": "Tag active workspace by default",
+      "description": "Automatically attach the current workspace ID to new notes captured in Desktop.",
+      "kind": "boolean",
+      "defaultValue": true,
+      "scope": "global"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "quick-notes-pill",
+      "kind": "status-pill",
+      "label": "Quick Notes",
+      "tone": "accent",
+      "intent": {
+        "type": "overlay.open",
+        "modId": "quick-notes",
+        "title": "Quick Notes & Ideas",
+        "widthPx": 420,
+        "heightPx": 540,
+        "overlayKind": "popup"
+      },
+      "actionLabel": "Capture",
+      "compactInStatusBar": true,
+      "slots": [
+        "titlebar.pill",
+        "status-bar"
+      ]
+    }
+  ]
+}

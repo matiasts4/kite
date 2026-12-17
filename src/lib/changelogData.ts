@@ -22,6 +22,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.140',
+    tag: 'v0.1.140',
+    date: 'Dec 17, 2026',
+    title: 'Instant Thread Switching, Tray Persistence & Flagship Mods v3',
+    items: [
+      {
+        kind: 'added',
+        description: 'Instant thread switching engine with dedicated SQLite WAL read pool (63.5x faster reads under write), domain-dirty async persistence, non-blocking background repairs, tail-first IPC paging, frame-0 summary shell, hover prefetch, and 32-thread/48MB Rust + 24-thread/32MB UI LRU caches',
+      },
+      {
+        kind: 'added',
+        description: 'Background System Tray persistence with close-to-tray, visibility and battery-saver throttling, Smart Quit Guard, Ctrl/Cmd+Shift+T undo-close reattach, unclean-exit crash recovery, and Master Remote Control plus granular context/memory sync controls',
+      },
+      {
+        kind: 'added',
+        description: 'Always-on daemon gateway lifecycle, multi-node hub, lazy media detachment for mobile conversation fluidity, Quick Notes & Ideas Inbox mod with CLI/MCP, OmniSearch, navigation history, session revive/fork, and inline diff line-comment batching',
+      },
+      {
+        kind: 'changed',
+        description: 'Add bounded LRU Markdown parse cache (3.19x faster revisit), shared event-driven voice receipt cache, coalesced thread summary refreshes, stable App shell callbacks, and non-blocking RightDock deferred transitions',
+      },
+      {
+        kind: 'changed',
+        description: 'Rebuild flagship v3 layouts and developer/studio instrument mods (Git Workbench, Plan Map, Decisions Inbox, Browser Annotator, living KiteVerse v3) with synced offline catalog and previews',
+      },
+    ],
+  },
+  {
     version: '0.1.139',
     tag: 'v0.1.139',
     date: 'Dec 16, 2026',

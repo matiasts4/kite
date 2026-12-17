@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, act, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ModelPricingSection } from './ModelPricingSection';
+import {
+  ModelPricingSection,
+  resetModelPricingCacheForTest,
+} from './ModelPricingSection';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const samplePricing = [
@@ -24,6 +27,14 @@ const samplePricing = [
 ];
 
 describe('ModelPricingSection', () => {
+  beforeEach(() => {
+    resetModelPricingCacheForTest();
+  });
+
+  afterEach(() => {
+    resetModelPricingCacheForTest();
+  });
+
   it('loads preset values and saves updated model pricing', async () => {
     const user = userEvent.setup();
     const onSaveModelPricing = vi.fn().mockResolvedValue({ ok: true });
@@ -104,5 +115,42 @@ describe('ModelPricingSection', () => {
     } finally {
       resetAppLocaleForTests();
     }
+  });
+
+  it('hydrates from module cache on remount without overwriting user edits', async () => {
+    const user = userEvent.setup();
+    const loadPricing = vi.fn().mockResolvedValue({ pricing: samplePricing });
+
+    const { unmount } = render(<ModelPricingSection loadPricing={loadPricing} />);
+    await waitFor(() => {
+      expect(loadPricing).toHaveBeenCalledTimes(1);
+    });
+    expect((screen.getByTestId('settings-pricing-input-usd') as HTMLInputElement).value).toBe('0.3');
+
+    unmount();
+
+    let resolveRefresh!: (val: { pricing: typeof samplePricing }) => void;
+    const delayedRefresh = new Promise<{ pricing: typeof samplePricing }>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const refreshMock = vi.fn().mockReturnValue(delayedRefresh);
+
+    render(<ModelPricingSection loadPricing={refreshMock} />);
+    // Synchronously hydrated from cache
+    expect((screen.getByTestId('settings-pricing-input-usd') as HTMLInputElement).value).toBe('0.3');
+
+    const inputEl = screen.getByTestId('settings-pricing-input-usd') as HTMLInputElement;
+    await user.clear(inputEl);
+    await user.type(inputEl, '0.77');
+
+    await act(async () => {
+      resolveRefresh({
+        pricing: [{ ...samplePricing[0], inputUsdPer1m: 0.45 }],
+      });
+      await delayedRefresh;
+    });
+
+    // User edit must be preserved
+    expect((screen.getByTestId('settings-pricing-input-usd') as HTMLInputElement).value).toBe('0.77');
   });
 });

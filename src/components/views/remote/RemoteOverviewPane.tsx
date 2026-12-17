@@ -29,6 +29,7 @@ import type {
 } from '../../../lib/ipc/remote';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
+import { RemoteHubBanner } from './RemoteHubBanner';
 import { RemoteOverviewOperationsPanels } from './RemoteOverviewOperationsPanels';
 import {
   RemoteOverviewSideColumn,
@@ -432,6 +433,10 @@ export const RemoteOverviewPane: React.FC<RemoteOverviewPaneProps> = ({
               {bootstrap?.estop?.reason && <span>{bootstrap.estop.reason}</span>}
             </div>
           </div>
+        )}
+
+        {activeNode && canonicalStatus === 'connected' && (
+          <RemoteHubBanner nodeId={activeNode.id} />
         )}
 
         {hasSyncControls && (

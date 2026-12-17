@@ -7,10 +7,7 @@ use crate::dispatch::presence::PresenceState;
 use crate::dispatch::types::{DispatchError, Family};
 
 use super::protocol::mark_pane_shown;
-use super::server::{
-    direct_op, execute_command, resolve_command_with_subagent_settings,
-    validate_live_command_models_with_settings,
-};
+use super::server::{direct_op, execute_command, resolve_command_with_subagent_settings};
 
 fn req_value(request: Option<Value>) -> Value {
     let Some(request) = request else {
@@ -263,13 +260,20 @@ pub fn dispatch_run(request: Option<Value>) -> Value {
         .lock()
         .map(|g| super::online_flag(&g))
         .unwrap_or(false);
-    if online {
-        if let Err(detail) = validate_live_command_models_with_settings(&request, &resolved, &settings) {
-            let (_, receipt) =
-                cli::render_detailed_error(&id, "run", DispatchError::BadArgs, &detail);
-            return serde_json::to_value(receipt).unwrap_or(Value::Null);
+    let resolved = if online {
+        match super::model_fallback::resolve_live_command_models_or_fallback(
+            &request, &resolved, &settings,
+        ) {
+            Ok((cmd, _)) => cmd,
+            Err(detail) => {
+                let (_, receipt) =
+                    cli::render_detailed_error(&id, "run", DispatchError::BadArgs, &detail);
+                return serde_json::to_value(receipt).unwrap_or(Value::Null);
+            }
         }
-    }
+    } else {
+        resolved
+    };
     serde_json::to_value(execute_command(&request, &resolved, &id)).unwrap_or(Value::Null)
 }
 

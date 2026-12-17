@@ -96,7 +96,7 @@ pub fn compose_manual_with(
         "\
 Kite Dispatch
 
-Call this CLI only when KITE_DISPATCH=1 is set in the environment.
+Call this CLI when KITE_DISPATCH=1 or KITE_THREAD_MODE=1 is set in the environment (even when KITE_ADDRESS is empty in multiplexed daemons); never fall back to native `invoke_subagent`.
 Outside that environment the CLI still works for a person.
 
 Start another agent in one line:
@@ -154,11 +154,11 @@ Live Provider & Model Discovery (Run Before Picking a Custom Provider):
   kite dispatch providers [--refresh]
   kite dispatch models <provider> [--refresh]
 - If a connected provider's CLI manages models dynamically (`claude`, `gemini`) or when using the configured default delegation, omit `--model`.
-- Use `--override-stack` only when the user explicitly requests a provider/model outside the curated `Settings -> Subagents` stack (`ask` override policy).{config_section}
+- When the user explicitly requests a specific model or provider outside the curated stack (`ask` override policy), pass `--override-stack` (or `override_stack: true` in MCP); if an explicit model/provider is unavailable, Kite automatically falls back to configured defaults.{config_section}
 
 Cross-provider subagents (`--via thread` & `kite_subagent_*` MCP tools):
-- First-class MCP tools (`kite dispatch mcp`): prefer `kite_subagent_run` (`task`, `tasks`, `n`, `role`, `host` [optional paired remote node ID/name; omit for local], `provider`, `model`, `effort`, `workspace`, `wait`, `timeout_ms` [default 120000, max 150000], `override_stack`), `kite_subagent_send` (`target`, `message`, `wait`, `timeout_ms`), `kite_subagent_wait` (`targets`, `children`, `timeout_ms` — if a wait slice elapses while subagents are still active, call `kite_subagent_wait` again instead of polling `kite_subagent_read`), `kite_subagent_read` (`target`, `last`, `lines`; bounded to 8000 chars), and `kite_swarm` (`action`, `members`, `fork`, `wait_for`, `until`, `merge`, `analytics`) when available.
-- Inside Thread Mode (`KITE_ADDRESS=thread:<id>`), `--via` defaults to `thread` (or pass `--via thread` explicitly). Keep the main orchestrator on a heavy reasoning model and delegate focused tasks to the user's configured default subagent or curated stack (`--provider`, `--model`, optional `--effort minimal|low|medium|high|xhigh|max|ultra`).
+- First-class MCP tools (`kite dispatch mcp`; schemas under `mcp/kite-dispatch/`): prefer `kite_subagent_run` (`task`, `tasks`, `n`, `role`, `host` [optional paired remote node ID/name; omit for local], `provider`, `model`, `effort`, `workspace`, `wait`, `timeout_ms` [default 120000, max 150000], `override_stack`), `kite_subagent_send` (`target`, `message`, `wait`, `timeout_ms`), `kite_subagent_wait` (`targets`, `children`, `timeout_ms` — if a wait slice elapses while subagents are still active, call `kite_subagent_wait` again instead of polling `kite_subagent_read`), `kite_subagent_read` (`target`, `last`, `lines`; bounded to 8000 chars), and `kite_swarm` (`action`, `members`, `fork`, `wait_for`, `until`, `merge`, `analytics`) when available.
+- Inside Thread Mode (`KITE_DISPATCH=1` / `KITE_THREAD_MODE=1`, even if `KITE_ADDRESS` is empty), `--via` defaults to `thread` (or pass `--via thread` explicitly) and never falls back to native `invoke_subagent`. Keep the main orchestrator on a heavy reasoning model and delegate focused tasks to the user's configured default subagent or curated stack (`--provider`, `--model`, optional `--effort minimal|low|medium|high|xhigh|max|ultra`).
 - Always pass a crisp `--role \"<title>\"` (or a configured role slug from `Settings -> Subagents`) and quote prompts cleanly (never embed shell redirections like `2>&1` or pipes as unquoted prompt words).
 - Single blocking call using configured default (`--wait` prints the child's final reply and `[subagent_id: thread:<id>]`):
   kite dispatch run --via thread --role \"Fast Executor\" --workspace inherit --wait \"<task>\"
@@ -389,8 +389,8 @@ pub fn compose_thread_rules_markdown_with(
 <!-- kite-dispatch:start -->
 ## Kite Subagents & Swarms (`kite-dispatch`)
 
-When `KITE_DISPATCH=1` (`KITE_ADDRESS=thread:<id>`), use Kite (`RightDock`):
-- MCP:
+When `KITE_DISPATCH=1` or `KITE_THREAD_MODE=1` (even if `KITE_ADDRESS` is empty), use Kite (`RightDock`); NEVER fall back to native `invoke_subagent`. Omit `provider`/`model` by default to use `Settings -> Subagents` defaults; pass explicit `model` + `override_stack: true` when requested (auto-falls back to defaults if unavailable).
+- MCP (`mcp/kite-dispatch/`):
   - `kite_subagent_run` (`task|tasks`, `n:1..8`, `role`, `host`, `workspace: inherit|share|branch`, `wait`, `provider`, `model`, `effort`, `override_stack`)
   - `kite_subagent_send` (`target:\"thread:<id>\"`, `message`, `wait:true`)
   - `kite_subagent_wait` (`targets` | `children: all|any`)
@@ -503,6 +503,26 @@ mod tests {
         assert!(skill.contains("parallel multi-agent fan-outs"));
         assert!(skill.contains("on-demand wake"));
         assert!(skill.contains("10. `close`: close disposable tabs"));
+    }
+
+    #[test]
+    fn thread_rules_and_manual_document_thread_mode_env_override_stack_and_budget() {
+        let settings = crate::subagent_settings::SubagentSettings::default();
+        let rules = compose_thread_rules_markdown_with(&settings, &[]);
+        assert!(rules.contains("KITE_THREAD_MODE=1"));
+        assert!(rules.contains("KITE_ADDRESS"));
+        assert!(rules.contains("override_stack"));
+        assert!(rules.contains("mcp/kite-dispatch/"));
+        assert!(
+            rules.len() < 2048,
+            "thread rules markdown must stay under 2 KB, got {} bytes",
+            rules.len()
+        );
+
+        let manual = compose_manual_with(&settings, &[]);
+        assert!(manual.contains("KITE_THREAD_MODE=1"));
+        assert!(manual.contains("KITE_ADDRESS"));
+        assert!(manual.contains("override_stack"));
     }
 }
 

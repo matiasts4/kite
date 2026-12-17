@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod commands;
+mod model_fallback;
 pub mod protocol;
 pub mod server;
 

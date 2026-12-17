@@ -1044,7 +1044,7 @@ fn requires_thread_subagent_redirect(
         return Some(format!("{}/{}", entry.provider.trim(), entry.model.trim()));
     }
     if tool_name == "invoke_subagent" {
-        return Some("antigravity/gemini-4-hydrogen".to_string());
+        return Some("Kite Thread Mode default routing".to_string());
     }
     None
 }
@@ -1233,9 +1233,9 @@ pub fn evaluate_subagent_hook_with_context(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Fast Executor");
-            let msg = format!(
-                "Native `{tool_name}` is blocked because Kite Subagents is configured for `{target_stack}`. Call the `kite_subagent_run` MCP tool or run `kite dispatch run --via thread --role \"{role}\" --wait \"<Prompt>\"` so Kite routes the subagent to your configured stack and renders it in RightDock."
-            );
+            let msg = if target_stack == "Kite Thread Mode default routing" {
+                format!("Native `{tool_name}` is blocked in Kite Thread Mode (KITE_DISPATCH=1 / KITE_THREAD_MODE=1, even if KITE_ADDRESS is empty). Call the `kite_subagent_run` MCP tool or run `kite dispatch run --via thread --role \"{role}\" --wait \"<Prompt>\"` so Kite routes the subagent via Settings -> Subagents and renders it in RightDock.")
+            } else { format!("Native `{tool_name}` is blocked because Kite Subagents is configured for `{target_stack}`. Call the `kite_subagent_run` MCP tool or run `kite dispatch run --via thread --role \"{role}\" --wait \"<Prompt>\"` so Kite routes the subagent to your configured stack and renders it in RightDock.") };
             return deny_with_reason(inferred_agent, &msg);
         }
 
@@ -2021,10 +2021,9 @@ mod tests {
             out_thread_default["decision"], "deny",
             "Thread Mode must redirect Antigravity native invoke_subagent to kite_subagent_run"
         );
-        assert!(out_thread_default["reason"]
-            .as_str()
-            .unwrap_or("")
-            .contains("kite_subagent_run"));
+        let default_reason = out_thread_default["reason"].as_str().unwrap_or("");
+        assert!(default_reason.contains("kite_subagent_run"));
+        assert!(!default_reason.contains("gemini-4-hydrogen"));
 
         let out_standalone_default = evaluate_subagent_hook(
             Some("antigravity"),

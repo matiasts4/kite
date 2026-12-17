@@ -259,7 +259,7 @@ where
     extract(thread)
 }
 
-fn lookup_thread_provider(from: &str) -> Option<String> {
+pub(super) fn lookup_thread_provider(from: &str) -> Option<String> {
     let tid = from.strip_prefix("thread:").unwrap_or(from).trim();
     if tid.is_empty() {
         return None;
@@ -272,7 +272,7 @@ fn lookup_thread_provider(from: &str) -> Option<String> {
     })
 }
 
-fn lookup_swarm_member_provider(from: &str, member_name: &str) -> Option<String> {
+pub(super) fn lookup_swarm_member_provider(from: &str, member_name: &str) -> Option<String> {
     if member_name.eq_ignore_ascii_case("coordinator") {
         return lookup_thread_provider(from);
     }
@@ -380,7 +380,7 @@ pub(crate) fn resolve_request_workspace_path(request: &Value) -> Option<PathBuf>
     None
 }
 
-fn effective_run_via(request: &Value, via: Family, explicit_via: bool) -> Family {
+pub(super) fn effective_run_via(request: &Value, via: Family, explicit_via: bool) -> Family {
     let from = request.get("from").and_then(Value::as_str).unwrap_or("");
     if explicit_via {
         via
@@ -790,108 +790,6 @@ where
         }
         other => other,
     }
-}
-
-pub(crate) fn validate_live_command_models_with_settings(
-    request: &Value,
-    command: &cli::Command,
-    settings: &crate::subagent_settings::SubagentSettings,
-) -> Result<(), String> {
-    let from = request.get("from").and_then(Value::as_str).unwrap_or("");
-    match command {
-        cli::Command::Run {
-            via,
-            explicit_via,
-            engine,
-            provider,
-            model,
-            override_stack,
-            explicit_role,
-            program,
-            ..
-        } => {
-            if effective_run_via(request, *via, *explicit_via) != Family::Thread {
-                return Ok(());
-            }
-            let mut explicit_provider = provider.clone().or_else(|| engine.clone());
-            if let Some(word) = program {
-                if !*explicit_role && explicit_provider.is_none() {
-                    if let Some(canon) = cli::canonical_thread_provider(word) {
-                        explicit_provider = Some(canon.to_string());
-                    }
-                }
-            }
-            let effective_provider = explicit_provider.clone().or_else(|| lookup_thread_provider(from));
-            crate::subagent_settings::check_stack_policy(
-                settings,
-                effective_provider.as_deref(),
-                model.as_deref(),
-                *override_stack,
-            )?;
-            if let Some(ref p) = explicit_provider {
-                crate::chat::models::validate_provider_connection(p)?;
-            }
-            if let Some(ref m) = model {
-                if let Some(ref p) = effective_provider {
-                    crate::chat::models::validate_provider_model_selection(p, m)?;
-                } else if !crate::chat::models::model_id_ok(m) {
-                    return Err(format!("Invalid model id `{m}`."));
-                }
-            }
-        }
-        cli::Command::Swarm(cli::SwarmCommand::Add {
-            provider,
-            model,
-            override_stack,
-            ..
-        }) => {
-            let effective_provider = provider.clone().or_else(|| lookup_thread_provider(from));
-            crate::subagent_settings::check_stack_policy(
-                settings,
-                effective_provider.as_deref(),
-                model.as_deref(),
-                *override_stack,
-            )?;
-            if let Some(ref p) = provider {
-                crate::chat::models::validate_provider_connection(p)?;
-            }
-            if let Some(ref m) = model {
-                if let Some(ref p) = effective_provider {
-                    crate::chat::models::validate_provider_model_selection(p, m)?;
-                } else if !crate::chat::models::model_id_ok(m) {
-                    return Err(format!("Invalid model id `{m}`."));
-                }
-            }
-        }
-        cli::Command::Swarm(cli::SwarmCommand::Model {
-            name,
-            provider,
-            model,
-            override_stack,
-            ..
-        }) => {
-            let effective_provider = provider
-                .clone()
-                .or_else(|| lookup_swarm_member_provider(from, name))
-                .or_else(|| lookup_thread_provider(from));
-            crate::subagent_settings::check_stack_policy(
-                settings,
-                effective_provider.as_deref(),
-                Some(model.as_str()),
-                *override_stack,
-            )?;
-            if let Some(ref p) = provider {
-                crate::chat::models::validate_provider_connection(p)?;
-            }
-            if let Some(ref p) = effective_provider {
-                crate::chat::models::validate_provider_model_selection(p, model)?;
-            } else if !crate::chat::models::model_id_ok(model) {
-                return Err(format!("Invalid model id `{model}`."));
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -3775,19 +3673,14 @@ fn execute_argv_dispatch(request: &Value, id: &str, argv: &[String]) -> Value {
                     .map(|g| online_flag(&g))
                     .unwrap_or(false);
                 if online {
-                    if let Err(detail) =
-                        validate_live_command_models_with_settings(request, &resolved, &settings)
-                    {
-                        let (code, receipt) = cli::render_detailed_error(
-                            id,
-                            "dispatch",
-                            DispatchError::BadArgs,
-                            &detail,
-                        );
-                        return json!({ "exit": code, "receipt": receipt });
+                    match super::model_fallback::resolve_live_command_models_or_fallback(request, &resolved, &settings) {
+                        Ok((cmd, _)) => cmd,
+                        Err(detail) => {
+                            let (code, receipt) = cli::render_detailed_error(id, "dispatch", DispatchError::BadArgs, &detail);
+                            return json!({ "exit": code, "receipt": receipt });
+                        }
                     }
-                }
-                resolved
+                } else { resolved }
             };
             let response = match command {
                 cli::Command::Swarm(ref swarm_cmd) => execute_swarm_command(request, id, swarm_cmd),
@@ -3990,9 +3883,13 @@ pub(crate) fn execute_remote_subagent_run_local(
         .lock()
         .map(|g| online_flag(&g))
         .unwrap_or(false);
-    if online {
-        validate_live_command_models_with_settings(request, &resolved, &settings)?;
-    }
+    let resolved = if online {
+        super::model_fallback::resolve_live_command_models_or_fallback(
+            request, &resolved, &settings,
+        )?.0
+    } else {
+        resolved
+    };
     Ok(execute_command(request, &resolved, id))
 }
 

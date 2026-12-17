@@ -1637,6 +1637,91 @@ describe('SingleThreadPane component', () => {
     expect(screen.getByTestId('thread-tail-skeleton')).toBeInTheDocument();
     expect(screen.getByTestId('thread-composer-region')).toBeInTheDocument();
   });
+
+  it('reveals the entire conversation in a single click on Show earlier messages (>248 local rows and backend tail)', async () => {
+    const buildItems = (start: number, count: number): ChatItem[] =>
+      Array.from({ length: count }, (_, idx) => {
+        const n = start + idx;
+        return {
+          id: `bulk-msg-${n}`,
+          kind: (n % 2 === 1 ? 'user' : 'assistant') as 'user' | 'assistant',
+          text: `Conversation message #${n}`,
+          title: null,
+          detail: null,
+          status: 'completed',
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 1000 + n,
+          attachments: [],
+        };
+      });
+
+    // Case 1: 320 local rows (> 48 initial + 200 old step) must ALL appear on a single click
+    const fullLocalThread = createThread({
+      id: 'thread-full-one-click-local',
+      items: buildItems(1, 320),
+      hasEarlierItems: false,
+      loadedFromIndex: 0,
+      totalItemsCount: 320,
+    });
+    const { unmount } = render(
+      <SingleThreadPane {...defaultProps} thread={fullLocalThread} />
+    );
+
+    expect(screen.queryByText('Conversation message #1')).not.toBeInTheDocument();
+    expect(screen.getByText('Conversation message #320')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Show earlier messages/i }));
+
+    expect(screen.getByText('Conversation message #1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show earlier messages/i })).not.toBeInTheDocument();
+    unmount();
+
+    // Case 2: Tail-sliced thread (60 items loaded of 320 total, 48 initially visible) must trigger
+    // full hydration AND unlock all rows in a single click with no second click needed.
+    const onLoadEarlierItems = vi.fn();
+    const onEnsureFullHydrated = vi.fn().mockResolvedValue(undefined);
+    const tailThread = createThread({
+      id: 'thread-full-one-click-tail',
+      items: buildItems(261, 60),
+      hasEarlierItems: true,
+      loadedFromIndex: 260,
+      totalItemsCount: 320,
+    });
+    const { rerender } = render(
+      <SingleThreadPane
+        {...defaultProps}
+        thread={tailThread}
+        onLoadEarlierItems={onLoadEarlierItems}
+        onEnsureFullHydrated={onEnsureFullHydrated}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Show earlier messages/i }));
+
+    expect(onEnsureFullHydrated).toHaveBeenCalledTimes(1);
+    expect(onLoadEarlierItems).not.toHaveBeenCalled();
+
+    // Once backend full hydration resolves with all 320 items, message #1 must already be rendered
+    // with zero extra clicks.
+    rerender(
+      <SingleThreadPane
+        {...defaultProps}
+        thread={createThread({
+          id: 'thread-full-one-click-tail',
+          items: buildItems(1, 320),
+          hasEarlierItems: false,
+          loadedFromIndex: 0,
+          totalItemsCount: 320,
+        })}
+        onLoadEarlierItems={onLoadEarlierItems}
+        onEnsureFullHydrated={onEnsureFullHydrated}
+      />
+    );
+
+    expect(screen.getByText('Conversation message #1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show earlier messages/i })).not.toBeInTheDocument();
+  });
 });
 
 describe('threadTurnHelpers', () => {

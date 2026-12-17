@@ -19,6 +19,7 @@ import { pollTurnUpdates } from '../turnPolling';
 import { readThreadSendBinding } from './useChatConnectionBindings';
 import { pruneThreadsMapLru } from './useChatGridPersistence';
 import { DEFAULT_TAIL_LIMIT } from '../session/threadPrefetch';
+import { resolveLoadTailOptions } from '../session/threadCache';
 
 export function createClientUserItemId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -402,6 +403,7 @@ export function useChatTurnActions({
       const displayPromptField =
         promptText !== expandedPrompt ? { displayPrompt: expandedPrompt } : {};
 
+      const sendTailOptions = resolveLoadTailOptions(threadsMapRef?.current[threadId], DEFAULT_TAIL_LIMIT);
       if (agentId) {
         res = await invokeCommand('start_agent_chat_turn', {
           agentId,
@@ -414,7 +416,7 @@ export function useChatTurnActions({
           ...(thread.orchestrator ? { orchestrator: thread.orchestrator } : {}),
           attachments: currentAttachments,
           planAction,
-          tailLimit: DEFAULT_TAIL_LIMIT,
+          ...(sendTailOptions ?? {}),
           ...sendBinding,
         });
       } else {
@@ -430,7 +432,7 @@ export function useChatTurnActions({
           ...(thread.orchestrator ? { orchestrator: thread.orchestrator } : {}),
           attachments: currentAttachments,
           planAction,
-          tailLimit: DEFAULT_TAIL_LIMIT,
+          ...(sendTailOptions ?? {}),
           ...sendBinding,
         });
       }

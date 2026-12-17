@@ -661,6 +661,48 @@ describe('useRemoteNodeSession', () => {
     expect(result.current.activeThread?.model).toBe('gpt-5');
   });
 
+  it('loads the entire remote thread in a single loadEarlierMessages click even when totalItems far exceeds 320', async () => {
+    mockRemoteNodeLoadThread
+      .mockResolvedValueOnce(
+        makeThreadDetail({
+          truncated: true,
+          totalItems: 800,
+          items: [
+            { id: 'item-681', kind: 'user', text: 'Recent prompt' },
+            { id: 'item-682', kind: 'assistant', text: 'Recent reply' },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeThreadDetail({
+          truncated: false,
+          totalItems: 800,
+          items: [
+            { id: 'item-1', kind: 'user', text: 'Very first prompt' },
+            { id: 'item-681', kind: 'user', text: 'Recent prompt' },
+            { id: 'item-682', kind: 'assistant', text: 'Recent reply' },
+          ],
+        })
+      );
+
+    const { result } = renderHook(() => useRemoteNodeSession('node-1'));
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.truncated).toBe(true);
+    });
+
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    // Must omit tailItems immediately to fetch all 800 items in ONE click (no +200 stepping)
+    expect(mockRemoteNodeLoadThread).toHaveBeenLastCalledWith('node-1', 'th-1', {
+      subscribe: true,
+    });
+    expect(result.current.activeThread?.truncated).toBe(false);
+    expect(result.current.activeThread?.items[0]?.id).toBe('item-1');
+  });
+
   it('loads real overview telemetry on demand, survives optional RPC failures, captures upstream, and runs real actions', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     mockRemoteNodeWorkspaceChanges.mockResolvedValueOnce({

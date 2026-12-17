@@ -733,4 +733,78 @@ describe('useChatTurnActions', () => {
     );
     unmount();
   });
+
+  it('omits tailLimit on start_chat_turn when the thread is already fully hydrated so sending never re-truncates history', async () => {
+    const fullItems = Array.from({ length: 65 }, (_, idx) => ({
+      id: `full-item-${idx + 1}`,
+      kind: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      title: null,
+      text: `Message ${idx + 1}`,
+      detail: null,
+      status: 'completed',
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 1000 + idx,
+      attachments: [],
+    }));
+    const fullThread: ExtendedChatThread = {
+      id: 't-full-expanded',
+      provider: 'codex',
+      mode: 'agent',
+      status: 'idle',
+      workspaceId: 'ws-1',
+      items: fullItems,
+      hasEarlierItems: false,
+      loadedFromIndex: 0,
+      totalItemsCount: 65,
+    } as unknown as ExtendedChatThread;
+
+    let threadsMap: Record<string, ExtendedChatThread> = { 't-full-expanded': fullThread };
+    const threadsMapRef = { current: threadsMap };
+    const setThreadsMap = vi.fn((updater: any) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+      threadsMapRef.current = threadsMap;
+    });
+    const invokedPayloads: Array<{ cmd: string; payload: any }> = [];
+    (invokeCommand as any).mockImplementation(async (cmd: string, payload: any) => {
+      invokedPayloads.push({ cmd, payload });
+      if (cmd === 'start_chat_turn') {
+        return {
+          schemaVersion: 1,
+          runId: 'run-full-1',
+          thread: { ...fullThread, status: 'running' },
+        };
+      }
+      return undefined;
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useChatTurnActions({
+        agentId: null,
+        threadsMap,
+        threadsMapRef,
+        setThreadsMap,
+        promptMap: { 't-full-expanded': 'Follow-up after loading full history' },
+        setPromptMap: vi.fn(),
+        attachmentsMap: {},
+        writeAttachments: vi.fn(),
+        threadWithResolvedBinding: (t) => t,
+        notifyThreadsChanged: vi.fn(),
+        isMountedRef: { current: true },
+        activePollRunsRef: { current: new Set<string>() },
+        activePollThreadsRef: { current: new Map<string, string>() },
+        inFlightSendsRef: { current: new Map() },
+        sendSeqRef: { current: {} },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSendPrompt('t-full-expanded');
+    });
+
+    const startCall = invokedPayloads.find((c) => c.cmd === 'start_chat_turn');
+    expect(startCall).toBeDefined();
+    expect(startCall?.payload).not.toHaveProperty('tailLimit');
+    unmount();
+  });
 });

@@ -45,7 +45,7 @@ import {
   emitMarkThreadRead,
   emitSessionThreadTouched,
   evictExcessHydratedThreads,
-  mergeEarlierThreadPage,
+  mergeFullHydratedThread,
   resolveLoadTailOptions,
 } from './threadCache';
 import {
@@ -473,33 +473,6 @@ export function useThreadHydration({
     }
   };
 
-  const loadEarlierItems = useCallback(
-    async (threadId: string) => {
-      const current = threadsMapRef.current[threadId];
-      if (!current || !current.hasEarlierItems || isEphemeralDraftId(threadId)) {
-        return;
-      }
-      try {
-        const earlier = await loadThreadDeduplicated(threadId, agentId, {
-          beforeIndex: current.loadedFromIndex ?? 0,
-          tailLimit: 100,
-        });
-        if (!isMountedRef.current || !earlier || !earlier.id) return;
-        setThreadsMap((prev) => {
-          const latest = prev[threadId];
-          if (!latest) return prev;
-          return {
-            ...prev,
-            [threadId]: mergeEarlierThreadPage(latest, earlier),
-          };
-        });
-      } catch (err) {
-        console.warn('[ChatView] loadEarlierItems notice:', err);
-      }
-    },
-    [agentId]
-  );
-
   const ensureFullThreadHydrated = useCallback(
     async (threadId: string) => {
       const current = threadsMapRef.current[threadId];
@@ -508,20 +481,32 @@ export function useThreadHydration({
       }
       try {
         const full = await loadThreadDeduplicated(threadId, agentId);
-        if (!isMountedRef.current || !full || !full.id) return;
-        if (threadMatchesAgentScope(full, agentId)) {
-          applySwitchedThread(
-            threadId,
-            { ...full, isHydratingTail: false, hasEarlierItems: false, loadedFromIndex: 0 },
-            { updateLayout: false, persistLayout: false }
-          );
+        if (!isMountedRef.current || !full || !full.id || !threadMatchesAgentScope(full, agentId)) {
+          return;
         }
+        const boundFull = threadWithResolvedBinding(full);
+        const inFlightQueue = pendingQueuedRunsRef.current[threadId];
+        const fullWithQueue =
+          inFlightQueue !== undefined ? { ...boundFull, queuedRuns: inFlightQueue } : boundFull;
+        const hasLiveTail =
+          activePollThreadsRef.current.has(threadId) || inFlightSendsRef.current.has(threadId);
+        setThreadsMap((prev) => {
+          const latest = prev[threadId];
+          if (!latest) return prev;
+          const merged = mergeFullHydratedThread(latest, fullWithQueue, {
+            preserveLiveTail: hasLiveTail || latest.status === 'running',
+          });
+          touchHydratedLru(threadId);
+          return { ...prev, [threadId]: merged };
+        });
       } catch (err) {
         console.warn('[ChatView] ensureFullThreadHydrated notice:', err);
       }
     },
     [agentId]
   );
+
+  const loadEarlierItems = ensureFullThreadHydrated;
 
   const reconcileThread = useCallback(
     async (threadId: string) => {

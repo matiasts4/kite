@@ -8,6 +8,7 @@ import {
   estimateThreadByteSize,
   evictExcessHydratedThreads,
   mergeEarlierThreadPage,
+  mergeFullHydratedThread,
 } from './threadCache';
 
 function makeItem(id: string, kind: ChatItem['kind'], text: string): ChatItem {
@@ -135,6 +136,38 @@ describe('threadCache', () => {
     expect(merged.loadedFromIndex).toBe(0);
     expect(merged.hasEarlierItems).toBe(false);
     expect(merged.totalItemsCount).toBe(4);
+    expect(merged.isHydratingTail).toBe(false);
+  });
+
+  it('merges full hydrated history while preserving live streaming tail items', () => {
+    const current = makeThread('t-stream', {
+      status: 'running',
+      items: [
+        makeItem('m51', 'user', 'latest prompt'),
+        { ...makeItem('m52', 'assistant', 'Live streaming tokens ahead of disk'), streaming: true, status: 'running' },
+      ],
+      loadedFromIndex: 50,
+      hasEarlierItems: true,
+      totalItemsCount: 52,
+    });
+    const full = makeThread('t-stream', {
+      status: 'running',
+      items: [
+        makeItem('m1', 'user', 'oldest prompt'),
+        makeItem('m2', 'assistant', 'oldest reply'),
+        makeItem('m51', 'user', 'latest prompt'),
+        { ...makeItem('m52', 'assistant', 'Stale shorter disk snapshot'), streaming: true, status: 'running' },
+      ],
+      loadedFromIndex: 0,
+      hasEarlierItems: false,
+      totalItemsCount: 52,
+    });
+
+    const merged = mergeFullHydratedThread(current, full, { preserveLiveTail: true });
+    expect(merged.items.map((i) => i.id)).toEqual(['m1', 'm2', 'm51', 'm52']);
+    expect(merged.items[3].text).toBe('Live streaming tokens ahead of disk');
+    expect(merged.loadedFromIndex).toBe(0);
+    expect(merged.hasEarlierItems).toBe(false);
     expect(merged.isHydratingTail).toBe(false);
   });
 });

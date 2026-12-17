@@ -107,6 +107,12 @@ export const ComposerTopDock: React.FC<ComposerTopDockProps> = ({
         </div>
       ) : null}
 
+      {hasQueuedStrip ? (
+        <div className="kite-composer-top-strip-wrap kite-composer-top-strip-wrap--queued">
+          {queuedRunsSlot}
+        </div>
+      ) : null}
+
       <AnimatePresence initial={false}>
         {changedFiles.length > 0 && (
           <motion.div
@@ -146,15 +152,6 @@ export const ComposerTopDock: React.FC<ComposerTopDockProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
-
-      {hasQueuedStrip ? (
-        <div
-          className="kite-composer-top-strip-wrap kite-composer-top-strip-wrap--queued"
-          data-stacked={changedFiles.length > 0 ? 'true' : undefined}
-        >
-          {queuedRunsSlot}
-        </div>
-      ) : null}
     </>
   );
 };

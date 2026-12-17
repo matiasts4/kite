@@ -512,8 +512,9 @@ describe('SingleThreadPane component', () => {
 
     const queueRegion = screen.getByRole('region', { name: 'Queued messages' });
     expect(container.querySelector('.kite-composer-shell')?.contains(queueRegion)).toBe(true);
-    expect(queueRegion).toHaveAttribute('data-slot', 'composer-top-strip');
-    expect(within(queueRegion).getByText('Queued (4)')).toBeInTheDocument();
+    expect(queueRegion).toHaveAttribute('data-slot', 'queued-runs-card');
+    expect(within(queueRegion).getByText('Queued Messages')).toBeInTheDocument();
+    expect(queueRegion.querySelector('.queued-runs__count')?.textContent?.trim()).toBe('4');
     expect(within(queueRegion).getByText('First queued message')).toBeInTheDocument();
     expect(within(queueRegion).getByText('mockup.png')).toBeInTheDocument();
     expect(within(queueRegion).queryByText('Fourth queued message')).not.toBeInTheDocument();
@@ -717,7 +718,7 @@ describe('SingleThreadPane component', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Queue' }));
     expect(onQueuePrompt).toHaveBeenCalledWith('Unsent current draft', []);
-    expect(within(queueRegion).getByText('Queued (1)')).toBeInTheDocument();
+    expect(queueRegion.querySelector('.queued-runs__count')?.textContent?.trim()).toBe('1');
   });
 
   it('allows launching Voice Mode in a fresh thread while running and keeps ChatPlanPanel disabled while running', async () => {

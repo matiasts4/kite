@@ -63,65 +63,7 @@
   color: var(--text-faint, var(--text-secondary, #71717a));
 }
 
-/* 3. Attachment Chips */
-.kite-composer-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  padding: 0.75rem 1rem 0.25rem;
-  box-sizing: border-box;
-}
-
-.kite-composer-attachment-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  height: 1.75rem; /* 28px */
-  padding: 0 0.625rem;
-  border-radius: var(--control-radius, 8px);
-  background: var(--glass-composer-strip-bg, var(--composer, #1e1e24));
-  border: 1px solid var(--glass-border, var(--vl-stroke, rgba(255, 255, 255, 0.08)));
-  font-size: 0.75rem;
-  color: var(--text-primary, #f4f4f5);
-  max-width: 220px;
-}
-
-.kite-composer-attachment-thumb {
-  width: 18px;
-  height: 18px;
-  border-radius: var(--vl-radius-xs, 4px);
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-.kite-composer-attachment-chip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.kite-composer-attachment-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-width: 0;
-  flex: 1;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  text-align: left;
-}
-
-.kite-composer-attachment-open:hover {
-  color: var(--accent);
-}
-
-.kite-composer-attachment-folder-icon {
-  color: var(--warning);
-}
+/* 3. Attachment styles live in ../styles/composer-attachments.css */
 
 /* 4. Footer Bar */
 .kite-composer-footer {

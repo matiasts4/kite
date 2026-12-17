@@ -616,9 +616,10 @@ export async function run(ctx) {
     await captureArtifactScreenshot(page, artifactsDir, tag);
   }
 
-  // Verify redesigned QueuedRunsControl recessed TopStrip live while a turn is running
-  // (flush-docked inside .kite-composer-shell, solid hairline border, rest-hidden ghost actions,
-  // hover reveal, edit/cancel flow, and 1366x840 + 960x680 captures).
+  // Verify redesigned minimalist QueuedRunsControl card live while a turn is running
+  // (full-width rounded card inside .kite-composer-shell, header count pill + subtitle + collapse chevron,
+  // zero per-row numbering, solid hairline border, delicate -> / edit / trash actions, edit/cancel flow,
+  // plus image attachment preview tile & circular corner close badge across 1366x840 + 960x680).
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(180);
   await submitThreadPrompt(page, 'E2E queued strip run');
@@ -633,8 +634,8 @@ export async function run(ctx) {
 
   const composerTextarea = page.locator('.chat-surface--thread textarea.kite-composer-textarea').first();
   for (const queuedText of [
-    'Refactor queued tray into recessed top strip',
-    'Verify light mode border contrast and hover icons',
+    'Refactor queued card to minimalist layout',
+    'Verify image attachment tile and circular close badge',
   ]) {
     await composerTextarea.click();
     await composerTextarea.fill(queuedText);
@@ -644,43 +645,122 @@ export async function run(ctx) {
   }
 
   const queueRegion = page
-    .locator('.chat-surface--thread .kite-composer-shell section.queued-runs[data-slot="composer-top-strip"]')
+    .locator('.chat-surface--thread .kite-composer-shell section.queued-runs[data-slot="queued-runs-card"]')
     .first();
   await queueRegion.waitFor({ state: 'visible', timeout: 8_000 });
   await page.mouse.move(40, 40);
   await page.waitForTimeout(220);
 
-  const restMetrics = await queueRegion.evaluate((stripEl) => {
-    const shell = stripEl.closest('.kite-composer-shell');
+  const restMetrics = await queueRegion.evaluate((cardEl) => {
+    const shell = cardEl.closest('.kite-composer-shell');
     const main = shell?.querySelector('[data-slot="composer-main"]');
-    const title = stripEl.querySelector('.queued-runs__title');
-    const firstRow = stripEl.querySelector('.queued-runs__row');
+    const title = cardEl.querySelector('.queued-runs__title');
+    const countPill = cardEl.querySelector('.queued-runs__count');
+    const subtitle = cardEl.querySelector('.queued-runs__subtitle');
+    const firstRow = cardEl.querySelector('.queued-runs__row');
     const firstActions = firstRow?.querySelector('.queued-runs__actions');
-    const stripRect = stripEl.getBoundingClientRect();
+    const cardRect = cardEl.getBoundingClientRect();
     const mainRect = main?.getBoundingClientRect();
-    const stripStyle = window.getComputedStyle(stripEl);
+    const cardStyle = window.getComputedStyle(cardEl);
     const titleStyle = title ? window.getComputedStyle(title) : null;
     const actionsStyle = firstActions ? window.getComputedStyle(firstActions) : null;
     return {
-      insideShell: Boolean(shell?.contains(stripEl)),
-      seamGapPx: mainRect ? Math.abs(mainRect.top - stripRect.bottom) : 999,
-      borderTopStyle: stripStyle.borderTopStyle,
+      insideShell: Boolean(shell?.contains(cardEl)),
+      widthDiffPx: mainRect ? Math.abs(mainRect.width - cardRect.width) : 999,
+      gapPx: mainRect ? mainRect.top - cardRect.bottom : -1,
+      borderTopStyle: cardStyle.borderTopStyle,
       titleTransform: titleStyle?.textTransform ?? null,
+      countText: countPill?.textContent?.trim() ?? null,
+      hasSubtitle: Boolean(subtitle?.textContent?.trim()),
+      hasRowIndex: Boolean(cardEl.querySelector('.queued-runs__index')),
       restActionsOpacity: actionsStyle ? Number(actionsStyle.opacity) : -1,
-      rowCount: stripEl.querySelectorAll('.queued-runs__row').length,
+      rowCount: cardEl.querySelectorAll('.queued-runs__row').length,
     };
   });
   if (
     !restMetrics.insideShell ||
-    restMetrics.seamGapPx > 2 ||
+    restMetrics.widthDiffPx > 2 ||
+    restMetrics.gapPx < 4 ||
+    restMetrics.gapPx > 14 ||
     restMetrics.borderTopStyle !== 'solid' ||
     restMetrics.titleTransform === 'uppercase' ||
-    restMetrics.restActionsOpacity !== 0 ||
+    restMetrics.countText !== '2' ||
+    !restMetrics.hasSubtitle ||
+    restMetrics.hasRowIndex ||
+    restMetrics.restActionsOpacity < 0.5 ||
     restMetrics.rowCount !== 2
   ) {
-    throw new Error(`QueuedRunsControl TopStrip rest contract failed: ${JSON.stringify(restMetrics)}`);
+    throw new Error(`Minimalist QueuedRunsControl card contract failed: ${JSON.stringify(restMetrics)}`);
   }
+
+  // Verify collapse/expand chevron folds and unfolds queued list cleanly
+  const collapseBtn = queueRegion.locator('button.queued-runs__collapse-btn').first();
+  await assertVisibleAndClickableRect(collapseBtn, 'Queued card collapse chevron');
+  await collapseBtn.click();
+  await page.waitForFunction(
+    () => !document.querySelector('section.queued-runs ul.queued-runs__list'),
+    null,
+    { timeout: 3_000 },
+  );
+  await collapseBtn.click();
+  await page.waitForFunction(
+    () => Boolean(document.querySelector('section.queued-runs ul.queued-runs__list')),
+    null,
+    { timeout: 3_000 },
+  );
+  await page.mouse.move(40, 40);
+  await page.waitForTimeout(160);
+
+  // Paste a real PNG into composer while queued card is visible so we capture both together
+  await composerTextarea.click();
+  await composerTextarea.evaluate((ta) => {
+    const b64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAP0lEQVR4nO3PQQ0AAAjDMO5fNCCk52o0wX22ZwIAAAAAAAAAAAAAAAAAAAAAAAAAAAB8mQH0WwEAAAAAAAAAwF8L2QAB0V6d2wAAAABJRU5ErkJggg==';
+    const raw = atob(b64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+    const file = new File([bytes], 'screenshot.png', { type: 'image/png' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    const event = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+    ta.dispatchEvent(event);
+  });
+
+  const imageTile = page.locator('.chat-surface--thread .kite-composer-attachment-tile').first();
+  await imageTile.waitFor({ state: 'visible', timeout: 8_000 });
+  const tileRemoveBtn = imageTile.locator('button.kite-composer-attachment-remove--tile').first();
+  await assertVisibleAndClickableRect(tileRemoveBtn, 'Image attachment circular close badge');
+  const tileMetrics = await imageTile.evaluate((tileEl) => {
+    const btn = tileEl.querySelector('button.kite-composer-attachment-remove--tile');
+    const tileRect = tileEl.getBoundingClientRect();
+    const btnRect = btn?.getBoundingClientRect();
+    const btnStyle = btn ? window.getComputedStyle(btn) : null;
+    return {
+      tileWidth: Math.round(tileRect.width),
+      tileHeight: Math.round(tileRect.height),
+      btnWidth: btnRect ? Math.round(btnRect.width) : 0,
+      btnHeight: btnRect ? Math.round(btnRect.height) : 0,
+      btnRadius: btnStyle ? parseFloat(btnStyle.borderTopLeftRadius) : 0,
+      hasImg: Boolean(tileEl.querySelector('img.kite-composer-attachment-thumb--tile')),
+    };
+  });
+  if (
+    tileMetrics.tileWidth < 44 ||
+    tileMetrics.tileHeight < 44 ||
+    tileMetrics.btnWidth > 22 ||
+    tileMetrics.btnHeight > 22 ||
+    tileMetrics.btnRadius < 8 ||
+    !tileMetrics.hasImg
+  ) {
+    throw new Error(`Image attachment tile contract failed: ${JSON.stringify(tileMetrics)}`);
+  }
+  await page.mouse.move(40, 40);
+  await page.waitForTimeout(160);
   await captureArtifactScreenshot(page, artifactsDir, '08-queued-strip-rest-1366x840');
+
+  // Remove the attached image via the circular corner close badge and confirm clean detach
+  await tileRemoveBtn.click();
+  await imageTile.waitFor({ state: 'detached', timeout: 5_000 });
 
   const firstQueuedRow = queueRegion.locator('.queued-runs__row').first();
   await firstQueuedRow.hover();
@@ -704,7 +784,7 @@ export async function run(ctx) {
     () => {
       const editingRow = document.querySelector('.queued-runs__row[data-editing="true"]');
       const ta = document.querySelector('.chat-surface--thread textarea.kite-composer-textarea');
-      return Boolean(editingRow && ta && ta.value === 'Refactor queued tray into recessed top strip');
+      return Boolean(editingRow && ta && ta.value === 'Refactor queued card to minimalist layout');
     },
     null,
     { timeout: 5_000 },

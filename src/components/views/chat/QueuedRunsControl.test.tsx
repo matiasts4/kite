@@ -24,7 +24,7 @@ const sampleAttachment: ChatAttachment = {
 };
 
 const fourRows: QueuedRunRow[] = [
-  { id: 'q-1', text: 'Refactor queued tray into recessed top strip', attachments: [sampleAttachment] },
+  { id: 'q-1', text: 'Refactor queued card to minimalist layout', attachments: [sampleAttachment] },
   { id: 'q-2', text: 'Verify light mode border contrast' },
   { id: 'q-3', text: 'Run Tier 3 desktop E2E capture' },
   { id: 'q-4', text: 'Fourth hidden queued follow-up' },
@@ -49,7 +49,7 @@ describe('QueuedRunsControl', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('renders as a ComposerSurface.TopStrip ordered list with compact rows, tabular indices, and ghost icon actions', () => {
+  it('renders a minimalist card with header count pill, subtitle, collapse chevron, unnumbered rows, and delicate actions', () => {
     const onToggle = vi.fn();
     const onSendNow = vi.fn();
     const onEdit = vi.fn();
@@ -67,31 +67,46 @@ describe('QueuedRunsControl', () => {
     );
 
     const region = screen.getByRole('region', { name: 'Queued messages' });
-    expect(region).toHaveAttribute('data-slot', 'composer-top-strip');
-    expect(region.className).toContain('kite-composer-top-strip');
+    expect(region).toHaveAttribute('data-slot', 'queued-runs-card');
     expect(region.className).toContain('queued-runs');
 
-    // Sentence-case title and quiet toggle for overflow
-    expect(within(region).getByText('Queued (4)')).toBeInTheDocument();
+    // Header carries title, single numeric pill count, muted subtitle, and collapse chevron
+    expect(within(region).getByText('Queued Messages')).toBeInTheDocument();
+    const countBadge = region.querySelector('.queued-runs__count');
+    expect(countBadge).not.toBeNull();
+    expect(countBadge?.textContent?.trim()).toBe('4');
+    expect(within(region).getByText('Sends after agent finishes working')).toBeInTheDocument();
+
+    // Collapse chevron folds and unfolds the list cleanly
+    const collapseBtn = within(region).getByRole('button', { name: 'Collapse' });
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(collapseBtn);
+    expect(within(region).queryByRole('list')).not.toBeInTheDocument();
+    const expandBtn = within(region).getByRole('button', { name: 'Expand' });
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(expandBtn);
+    expect(within(region).getByRole('list')).toBeInTheDocument();
+
+    // Show more toggle remains accessible when > 3 rows exist
     const toggleBtn = within(region).getByRole('button', { name: 'Show 1 more' });
-    expect(toggleBtn.className).toContain('kite-composer-top-strip__btn');
     fireEvent.click(toggleBtn);
     expect(onToggle).toHaveBeenCalledTimes(1);
 
-    // Ordered list with 3 visible rows and plain numeric indices (no boxed #1 badge)
+    // Unnumbered list (<ul>) with zero per-row index labels (no "1" or "#1" inside rows)
     const list = within(region).getByRole('list');
-    expect(list.tagName).toBe('OL');
+    expect(list.tagName).toBe('UL');
     const items = within(list).getAllByRole('listitem');
     expect(items).toHaveLength(3);
-    expect(within(items[0]).getByText('1')).toBeInTheDocument();
+    expect(items[0].querySelector('.queued-runs__index')).toBeNull();
+    expect(within(items[0]).queryByText('1')).not.toBeInTheDocument();
     expect(within(items[0]).queryByText('#1')).not.toBeInTheDocument();
 
     // Message text keeps full tooltip title and renders compact attachment chip
-    const firstText = within(items[0]).getByText('Refactor queued tray into recessed top strip');
-    expect(firstText).toHaveAttribute('title', 'Refactor queued tray into recessed top strip');
+    const firstText = within(items[0]).getByText('Refactor queued card to minimalist layout');
+    expect(firstText).toHaveAttribute('title', 'Refactor queued card to minimalist layout');
     expect(within(items[0]).getByText('architecture.png')).toBeInTheDocument();
 
-    // Ghost icon buttons preserve accessible names without legacy bordered primary pill
+    // Delicate borderless ghost icon buttons (Send now ->, Edit, Remove trash)
     const sendNowBtn = within(items[0]).getByRole('button', { name: 'Send now' });
     const editBtn = within(items[0]).getByRole('button', { name: 'Edit' });
     const removeBtn = within(items[0]).getByRole('button', { name: 'Remove' });
@@ -134,7 +149,7 @@ describe('QueuedRunsControl', () => {
     expect(onCancelEdit).toHaveBeenCalledTimes(1);
   });
 
-  it('enforces solid hairline TopStrip CSS contract with zero dashed borders, zero uppercase headers, and hover-revealed ghost actions', () => {
+  it('enforces minimalist full-width card CSS contract with zero dashed borders, zero uppercase headers, and zero row dividers', () => {
     const dedicatedCssPath = path.resolve('src/components/views/chat/styles/queued-runs.css');
     const chatCoreCssPath = path.resolve('src/components/views/chat/styles/chat-core.css');
 
@@ -145,10 +160,10 @@ describe('QueuedRunsControl', () => {
     expect(queuedCss).not.toMatch(/\bdashed\b/i);
     expect(queuedCss).not.toMatch(/text-transform\s*:\s*uppercase/i);
     expect(queuedCss).not.toMatch(/transition\s*:\s*all\b/i);
-    expect(queuedCss).toMatch(/\.queued-runs__actions[\s\S]*?opacity\s*:\s*0/);
-    expect(queuedCss).toMatch(/:hover\s+\.queued-runs__actions|:focus-within\s+\.queued-runs__actions/);
-    expect(queuedCss).toMatch(/@media\s*\(hover:\s*none\)/);
-    expect(queuedCss).toMatch(/var\(--vl-control-sm/);
+    expect(queuedCss).not.toMatch(/\.queued-runs__row\s*\+\s*\.queued-runs__row/);
+    expect(queuedCss).not.toMatch(/\.queued-runs__actions[\s\S]*?opacity\s*:\s*0\s*;/);
+    expect(queuedCss).toMatch(/\.queued-runs__count\b/);
+    expect(queuedCss).toMatch(/var\(--card-radius/);
     expect(queuedCss).toMatch(/var\(--control-radius/);
 
     // Legacy dashed rules must be removed from chat-core.css

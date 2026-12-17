@@ -1,6 +1,7 @@
 import React from 'react';
+import '../styles/composer-attachments.css';
 import { CloseIcon, FileCodeIcon, FolderIcon } from '../ChatIcons';
-import { AttachmentPreviewThumb } from '../attachmentPreview';
+import { AttachmentPreviewThumb, isImageAttachment } from '../attachmentPreview';
 import { formatBytes, type ChatAttachment } from '../types';
 import { openFileInRightDock } from '../../../../lib/filePreviewNav';
 import { useMessages } from '../../../../lib/i18n/react';
@@ -26,12 +27,55 @@ export const ComposerAttachments: React.FC<ComposerAttachmentsProps> = ({
     <div className="kite-composer-attachments">
       {attachments.map((att) => {
         const isDir = Boolean(att.isDirectory);
+        const isImg = isImageAttachment(att);
         const openCandidate = (att.path || att.displayName || '').trim();
+        const openAttachment = () => {
+          if (!openCandidate) return;
+          openFileInRightDock({
+            candidate: openCandidate,
+            workspaceId: workspaceId ?? null,
+          });
+        };
+
+        if (isImg) {
+          const tileTitle = att.byteSize
+            ? `${att.displayName} (${formatBytes(att.byteSize)})`
+            : att.displayName;
+          return (
+            <div key={att.resourceId} className="kite-composer-attachment-tile">
+              <button
+                type="button"
+                className="kite-composer-attachment-tile-open"
+                data-path-kind="file"
+                title={openCandidate ? `${tileTitle} — ${tCore('clickOpenFile')}` : tileTitle}
+                onClick={openAttachment}
+              >
+                <AttachmentPreviewThumb
+                  attachment={att}
+                  alt={att.displayName}
+                  className="kite-composer-attachment-thumb kite-composer-attachment-thumb--tile"
+                  fallback={<FileCodeIcon size={16} className="kite-composer-attachment-file-icon" />}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => onRemoveAttachment(att.resourceId)}
+                title={t('removeAttachment')}
+                aria-label={t('removeAttachment')}
+                className="kite-composer-attachment-remove kite-composer-attachment-remove--tile"
+              >
+                <CloseIcon size={10} strokeWidth={2.2} />
+              </button>
+            </div>
+          );
+        }
+
         const fallbackIcon = isDir ? (
-          <FolderIcon size={13} className="kite-composer-attachment-folder-icon shrink-0" />
+          <FolderIcon size={13} className="kite-composer-attachment-folder-icon" />
         ) : (
-          <FileCodeIcon size={13} className="text-muted-foreground shrink-0" />
+          <FileCodeIcon size={13} className="kite-composer-attachment-file-icon" />
         );
+
         return (
           <div
             key={att.resourceId}
@@ -50,13 +94,7 @@ export const ComposerAttachments: React.FC<ComposerAttachmentsProps> = ({
                   ? `${att.displayName} — ${isDir ? tCore('clickOpenFolder') : tCore('clickOpenFile')}`
                   : att.displayName
               }
-              onClick={() => {
-                if (!openCandidate) return;
-                openFileInRightDock({
-                  candidate: openCandidate,
-                  workspaceId: workspaceId ?? null,
-                });
-              }}
+              onClick={openAttachment}
             >
               <AttachmentPreviewThumb
                 attachment={att}
@@ -64,21 +102,21 @@ export const ComposerAttachments: React.FC<ComposerAttachmentsProps> = ({
                 className="kite-composer-attachment-thumb"
                 fallback={fallbackIcon}
               />
-              <span>{att.displayName}</span>
-              {att.byteSize && (
-                <span className="text-2xs opacity-60 shrink-0">
+              <span className="kite-composer-attachment-name">{att.displayName}</span>
+              {att.byteSize ? (
+                <span className="kite-composer-attachment-size">
                   {formatBytes(att.byteSize)}
                 </span>
-              )}
+              ) : null}
             </button>
             <button
               type="button"
               onClick={() => onRemoveAttachment(att.resourceId)}
               title={t('removeAttachment')}
               aria-label={t('removeAttachment')}
-              className="size-4 rounded-xs inline-flex items-center justify-center text-muted-foreground hover:text-foreground border-0 bg-transparent cursor-pointer ml-0.5"
+              className="kite-composer-attachment-remove"
             >
-              <CloseIcon size={11} />
+              <CloseIcon size={11} strokeWidth={2} />
             </button>
           </div>
         );

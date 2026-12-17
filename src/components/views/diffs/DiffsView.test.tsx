@@ -8,6 +8,16 @@ import type { WorkspaceChanges } from '../files/gitTypes';
 import type { DiffData } from '../chat/types';
 import { MOTION_EXIT_MS } from '../../../motion/contract';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
+import {
+  addDiffComment,
+  resetDiffCommentsStoreForTests,
+  type DiffPromptDispatchDetail,
+} from './DiffInlineComments';
+import {
+  resetExtensionSharedBusForTests,
+  setShared,
+} from '../../../lib/extensions/extensionSharedBus';
+import { DIFFS_REQUESTED_PATCH_KEY } from './DiffCommentBar';
 
 // Mock git service
 function getShadowCodeTexts(root: ParentNode): string[] {
@@ -115,6 +125,8 @@ describe('DiffsView Component Tests', () => {
   beforeEach(() => {
     localStorage.clear();
     resetAppLocaleForTests('en');
+    resetDiffCommentsStoreForTests();
+    resetExtensionSharedBusForTests();
     consumePendingDiffPreview();
     useWorkspaceGitSpy.mockReset();
     useWorkspaceGitSpy.mockImplementation(defaultWorkspaceGitState);
@@ -677,6 +689,113 @@ describe('DiffsView Component Tests', () => {
 
     expect(screen.getByRole('button', { name: /^All/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copied index.html' })).toBeInTheDocument();
+  });
+
+  it('reveals gutter + button on line hover, saves inline comments, and batches them via bottom review bar', async () => {
+    localStorage.setItem('kite.diffs.viewmode.v1', 'focused');
+    const dispatched: DiffPromptDispatchDetail[] = [];
+    const onPrompt = (ev: Event) => {
+      dispatched.push((ev as CustomEvent<DiffPromptDispatchDetail>).detail);
+    };
+    window.addEventListener('kite:insert-prompt', onPrompt);
+
+    try {
+      const { container } = render(<DiffsView workspaceId="ws-test" />);
+
+      let lineEl: HTMLElement | null = null;
+      await waitFor(
+        () => {
+          const shadowRoot = container.querySelector('diffs-container')?.shadowRoot;
+          lineEl = shadowRoot?.querySelector<HTMLElement>('[data-line="2"]') ?? null;
+          expect(lineEl).not.toBeNull();
+        },
+        { timeout: 5000 }
+      );
+
+      // Hover diff line in Shadow DOM -> reveals 20px + button
+      fireEvent.mouseOver(lineEl!);
+      const addBtn = await screen.findByTestId('diff-gutter-comment-btn');
+      fireEvent.click(addBtn);
+
+      // Inline composer opens; Enter saves draft
+      const textarea = screen.getByTestId('diff-inline-composer-input');
+      fireEvent.change(textarea, { target: { value: 'Ensure title reflects active workspace.' } });
+      fireEvent.keyDown(textarea, { key: 'Enter' });
+
+      // Saved inline Studio comment card appears + bottom review bar appears
+      expect(screen.getByTestId('diff-inline-comment-2')).toBeInTheDocument();
+      expect(screen.getByText('Ensure title reflects active workspace.')).toBeInTheDocument();
+      expect(screen.getByTestId('diffs-comment-bar')).toBeInTheDocument();
+      expect(screen.getByText('1 line comment queued')).toBeInTheDocument();
+
+      // Insert into prompt (submit: false) keeps queue
+      fireEvent.click(screen.getByTestId('diffs-comment-bar-insert'));
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0].source).toBe('diff-inline-comments');
+      expect(dispatched[0].submit).toBe(false);
+      expect(dispatched[0].text).toContain('Ensure title reflects active workspace.');
+
+      // Edit inline comment
+      fireEvent.click(screen.getByLabelText('Edit comment on line 2'));
+      const editInput = screen.getByTestId('diff-inline-edit-input');
+      fireEvent.change(editInput, { target: { value: 'Updated review note.' } });
+      fireEvent.keyDown(editInput, { key: 'Enter' });
+      expect(screen.getByText('Updated review note.')).toBeInTheDocument();
+
+      // Send to agent (submit: true) dispatches and clears queue
+      fireEvent.click(screen.getByTestId('diffs-comment-bar-send'));
+      expect(dispatched).toHaveLength(2);
+      expect(dispatched[1].submit).toBe(true);
+      expect(dispatched[1].text).toContain('Updated review note.');
+      expect(screen.queryByTestId('diffs-comment-bar')).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener('kite:insert-prompt', onPrompt);
+    }
+  });
+
+  it('clears queued comments when Clear is clicked on the review bar', () => {
+    addDiffComment('ws-test', {
+      filePath: 'index.html',
+      lineNumber: 2,
+      side: 'new',
+      linePreview: '<title>New Clean Diff</title>',
+      body: 'Quick note',
+    });
+
+    render(<DiffsView workspaceId="ws-test" />);
+    expect(screen.getByText('1 line comment queued')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('diffs-comment-bar-clear'));
+    expect(screen.queryByTestId('diffs-comment-bar')).not.toBeInTheDocument();
+  });
+
+  it('renders and dismisses handoff banner from extensionSharedBus diffs.requested-patch', async () => {
+    setShared(DIFFS_REQUESTED_PATCH_KEY, {
+      title: 'PR #42: Code Studio inline comments',
+      filePath: 'index.html',
+      prNumber: 42,
+      commitHash: 'a6d5a79abcdef',
+      patch: [
+        'diff --git a/index.html b/index.html',
+        '--- a/index.html',
+        '+++ b/index.html',
+        '@@ -1,2 +1,2 @@',
+        ' <!DOCTYPE html>',
+        '-<title>Old</title>',
+        '+<title>Handoff Patch Title</title>',
+      ].join('\n'),
+    });
+
+    render(<DiffsView workspaceId="ws-test" />);
+
+    const banner = screen.getByTestId('diffs-handoff-banner');
+    expect(banner).toBeInTheDocument();
+    expect(screen.getByText(/PR #42: Code Studio inline comments/i)).toBeInTheDocument();
+    expect(screen.getByText('a6d5a79')).toBeInTheDocument();
+
+    // Dismissing clears the banner
+    fireEvent.click(screen.getByLabelText('Dismiss handoff banner'));
+    expect(screen.queryByTestId('diffs-handoff-banner')).not.toBeInTheDocument();
   });
 });
 

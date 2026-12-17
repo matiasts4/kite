@@ -1,0 +1,499 @@
+/* ==========================================================================
+   Inline Diff Line Commenting, Bottom Review Bar & Handoff Banner (Code Studio)
+   100% semantic design tokens — zero hardcoded hex colors or arbitrary radii.
+   ========================================================================== */
+.diff-code-viewer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.diff-gutter-comment-btn {
+  position: absolute;
+  left: 4px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--block-stroke));
+  border-radius: var(--vl-radius-xs);
+  background: var(--pane);
+  color: var(--accent);
+  box-shadow: var(--vl-inset);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+
+.diff-gutter-comment-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--pane);
+  transform: scale(1.06);
+}
+
+.diff-gutter-comment-btn:active {
+  transform: scale(0.95);
+}
+
+.diff-inline-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 10px;
+  padding: 10px 12px;
+  background: var(--glass-elevated-bg, var(--pane));
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--block-stroke));
+  border-radius: var(--control-radius);
+  box-shadow: var(--vl-inset);
+}
+
+.diff-inline-composer__header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.diff-inline-composer__preview {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.diff-inline-composer__input {
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 10px;
+  background: var(--block-fill);
+  border: 1px solid var(--vl-stroke);
+  border-radius: var(--control-radius);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 120ms ease;
+}
+
+.diff-inline-composer__input:focus {
+  border-color: var(--accent);
+}
+
+.diff-inline-composer__input::placeholder {
+  color: var(--text-faint, var(--text-secondary));
+}
+
+.diff-inline-composer__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diff-inline-composer__hint {
+  font-size: 10.5px;
+  color: var(--text-faint, var(--text-secondary));
+}
+
+.diff-inline-composer__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.diff-inline-composer__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--vl-control-sm);
+  padding: 0 10px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.diff-inline-composer__btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.diff-inline-composer__btn--save {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--block-stroke));
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.diff-inline-composer__btn--save:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--text-primary);
+}
+
+.diff-inline-composer__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.diff-inline-comments-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--pane) 92%, var(--bg));
+}
+
+.diff-inline-comment-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--pane);
+  border: 1px solid var(--block-stroke);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--control-radius);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.diff-inline-comment-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--block-stroke));
+}
+
+.diff-inline-comment-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.diff-inline-comment-card__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.diff-inline-comment-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.diff-inline-comment-side {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--vl-radius-xs);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.diff-inline-comment-side--new {
+  background: color-mix(in srgb, var(--diff-addition, var(--status-running)) 14%, transparent);
+  color: var(--diff-addition, var(--status-running));
+}
+
+.diff-inline-comment-side--old {
+  background: color-mix(in srgb, var(--diff-deletion, var(--status-failed)) 14%, transparent);
+  color: var(--diff-deletion, var(--status-failed));
+}
+
+.diff-inline-comment-card__quote {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-faint, var(--text-secondary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.diff-inline-comment-card__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  flex-shrink: 0;
+}
+
+.diff-inline-comment-card:hover .diff-inline-comment-card__actions,
+.diff-inline-comment-card:focus-within .diff-inline-comment-card__actions {
+  opacity: 1;
+}
+
+.diff-inline-comment-card__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm);
+  height: var(--vl-control-sm);
+  border: none;
+  border-radius: var(--vl-radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.diff-inline-comment-card__icon-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.diff-inline-comment-card__icon-btn--danger:hover {
+  background: var(--danger-fill);
+  color: var(--status-failed);
+}
+
+.diff-inline-comment-card__body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-inline-comment-card__edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Sticky Bottom Inline Review Bar */
+.diffs-comment-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--glass-sticky-pane-bg, var(--pane));
+  border-top: 1px solid color-mix(in srgb, var(--accent) 30%, var(--separator));
+  z-index: 15;
+  flex-wrap: wrap;
+}
+
+.diffs-comment-bar__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.diffs-comment-bar__icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.diffs-comment-bar__count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.diffs-comment-bar__files {
+  color: var(--text-secondary);
+}
+
+.diffs-comment-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diffs-comment-bar__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--vl-control-sm);
+  padding: 0 10px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.diffs-comment-bar__btn:hover {
+  background: var(--hover-fill);
+  border-color: var(--control-stroke-hover);
+}
+
+.diffs-comment-bar__btn--primary {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--block-stroke));
+  background: color-mix(in srgb, var(--accent) 18%, var(--pane));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.diffs-comment-bar__btn--primary:hover {
+  background: color-mix(in srgb, var(--accent) 28%, var(--pane));
+  color: var(--text-primary);
+}
+
+.diffs-comment-bar__btn--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.diffs-comment-bar__btn--ghost:hover {
+  background: var(--danger-fill);
+  color: var(--status-failed);
+}
+
+/* Handoff Patch Banner (from extensionSharedBus) */
+.diffs-handoff-wrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--separator);
+}
+
+.diffs-handoff-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--pane));
+  font-size: 11.5px;
+}
+
+.diffs-handoff-banner__left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.diffs-handoff-banner__icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.diffs-handoff-banner__label {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diffs-handoff-banner__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs);
+  background: var(--chip-fill);
+  border: 1px solid var(--block-stroke);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.diffs-handoff-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.diffs-handoff-banner__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm);
+  padding: 0 8px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.diffs-handoff-banner__btn:hover {
+  background: var(--hover-fill);
+}
+
+.diffs-handoff-banner__dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm);
+  height: var(--vl-control-sm);
+  border: none;
+  border-radius: var(--vl-radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.diffs-handoff-banner__dismiss:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.diffs-handoff-patch {
+  max-height: 320px;
+  overflow-y: auto;
+  background: var(--pane);
+  border-top: 1px solid var(--separator);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .diff-gutter-comment-btn,
+  .diff-inline-composer__btn,
+  .diff-inline-comment-card,
+  .diff-inline-comment-card__actions,
+  .diff-inline-comment-card__icon-btn,
+  .diffs-comment-bar__btn,
+  .diffs-handoff-banner__btn {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}

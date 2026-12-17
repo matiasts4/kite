@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { BrowserTab } from './BrowserTab';
+import { BrowserTab, resetBrowserPolicyCacheForTest } from './BrowserTab';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const ipcMocks = vi.hoisted(() => ({
@@ -50,6 +50,7 @@ vi.mock('../../../lib/ipc', async () => {
 describe('Settings BrowserTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetBrowserPolicyCacheForTest();
     localStorage.clear();
     resetAppLocaleForTests();
     ipcMocks.isTauriEnvironment.mockReturnValue(true);
@@ -189,6 +190,38 @@ describe('Settings BrowserTab', () => {
     // Model pricing, context economy & harness sections were relocated out of Browser settings
     expect(screen.queryByTestId('settings-model-pricing')).not.toBeInTheDocument();
     expect(screen.queryByTestId('harness-settings-section')).not.toBeInTheDocument();
+  });
+
+  it('renders switch knobs on all switches and hydrates from cache on remount', async () => {
+    const { container, unmount } = render(<BrowserTab />);
+
+    const switches = container.querySelectorAll('button[role="switch"].ui-switch');
+    expect(switches).toHaveLength(3);
+    switches.forEach((sw) => {
+      expect(sw.querySelector('.ui-switch__knob')).not.toBeNull();
+    });
+
+    await waitFor(() => {
+      expect(ipcMocks.getBrowserPolicy).toHaveBeenCalledTimes(1);
+    });
+
+    unmount();
+
+    // Remount with pending IPC should render cached policy immediately (switches enabled)
+    let resolveDelayed!: (val: unknown) => void;
+    ipcMocks.getBrowserPolicy.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDelayed = resolve;
+      })
+    );
+    const remounted = render(<BrowserTab />);
+    const remountSwitches = remounted.container.querySelectorAll('button[role="switch"].ui-switch');
+    expect(remountSwitches[1]).not.toBeDisabled();
+    expect(screen.getAllByText('localhost:5173').length).toBeGreaterThan(0);
+
+    await act(async () => {
+      resolveDelayed({ ok: true, policy: { rules: [], autoAllowDiscoveredLoopback: true } });
+    });
   });
 
   afterEach(() => {

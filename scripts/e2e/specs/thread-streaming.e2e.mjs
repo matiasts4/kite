@@ -488,6 +488,47 @@ export async function run(ctx) {
     throw new Error(`Warm thread switch latency regression: median ${warmMedianMs}ms > 1500ms (${JSON.stringify(warmSwitchSamplesMs)})`);
   }
 
+  // Verify composer footer popovers (Model Picker + Permission Picker) open visibly at opacity=1
+  // and remain interactive even when :root[data-window-throttled="true"] is active.
+  await page.evaluate(() => {
+    document.documentElement.dataset.windowThrottled = 'true';
+  });
+  try {
+    const modelTrigger = page.locator('.chat-surface--thread .kite-composer-model-trigger').first();
+    await modelTrigger.click();
+    const modelCard = page.locator('.kite-model-picker-card').first();
+    await modelCard.waitFor({ state: 'visible', timeout: 5_000 });
+    const modelMetrics = await modelCard.evaluate((el) => {
+      const style = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return { opacity: Number(style.opacity), width: rect.width, height: rect.height };
+    });
+    if (modelMetrics.opacity < 0.99 || modelMetrics.width < 200 || modelMetrics.height < 120) {
+      throw new Error(
+        `ModelPickerPopover must remain visible under data-window-throttled="true", got ${JSON.stringify(modelMetrics)}`,
+      );
+    }
+    await page.keyboard.press('Escape');
+    await modelCard.waitFor({ state: 'detached', timeout: 3_000 });
+
+    const permTrigger = page.locator('.chat-surface--thread [data-testid="composer-permission-trigger"]').first();
+    await permTrigger.click();
+    const permMenu = page.locator('.kite-floating-card.kite-context-menu').first();
+    await permMenu.waitFor({ state: 'visible', timeout: 5_000 });
+    const permOpacity = await permMenu.evaluate((el) => Number(window.getComputedStyle(el).opacity));
+    if (permOpacity < 0.99) {
+      throw new Error(
+        `PermissionPickerPopover must remain opacity=1 under data-window-throttled="true", got ${permOpacity}`,
+      );
+    }
+    await page.keyboard.press('Escape');
+    await permMenu.waitFor({ state: 'detached', timeout: 3_000 });
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.dataset.windowThrottled = 'false';
+    });
+  }
+
   const driverCalls = await readDriverCallLog(sandbox);
   const claudeTurns = driverCalls.filter((c) => c.driver === 'claude' && !c.args.includes('--version'));
   if (claudeTurns.length < 3) {

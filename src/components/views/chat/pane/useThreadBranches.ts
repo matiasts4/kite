@@ -33,11 +33,33 @@ export interface UseThreadBranchesResult {
   handleCreateBranch: (branchName?: string) => Promise<void>;
 }
 
+interface CachedWorkspaceBranchSnapshot {
+  isRepo: boolean;
+  gitBranch: string | null;
+  branches: string[];
+}
+
+const workspaceBranchCache = new Map<string, CachedWorkspaceBranchSnapshot>();
+let activeBranchHookSubscribers = 0;
+
+function updateWorkspaceBranchCache(
+  workspaceId: string,
+  patch: Partial<CachedWorkspaceBranchSnapshot>
+): void {
+  const prev = workspaceBranchCache.get(workspaceId) ?? {
+    isRepo: false,
+    gitBranch: null,
+    branches: [],
+  };
+  workspaceBranchCache.set(workspaceId, { ...prev, ...patch });
+}
+
 export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): UseThreadBranchesResult {
-  const [isRepo, setIsRepo] = useState(false);
-  const [gitBranch, setGitBranch] = useState<string | null>(null);
+  const initialCached = workspaceId ? workspaceBranchCache.get(workspaceId) : undefined;
+  const [isRepo, setIsRepo] = useState(() => initialCached?.isRepo ?? false);
+  const [gitBranch, setGitBranch] = useState<string | null>(() => initialCached?.gitBranch ?? null);
   const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
-  const [branches, setBranches] = useState<string[]>([]);
+  const [branches, setBranches] = useState<string[]>(() => initialCached?.branches ?? []);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchSearch, setBranchSearch] = useState('');
   const [isCreatingBranch, setIsCreatingBranch] = useState(false);
@@ -46,11 +68,27 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
   const branchDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    activeBranchHookSubscribers += 1;
+    return () => {
+      activeBranchHookSubscribers = Math.max(0, activeBranchHookSubscribers - 1);
+      if (activeBranchHookSubscribers === 0) {
+        workspaceBranchCache.clear();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!workspaceId) {
       setIsRepo(false);
       setGitBranch(null);
       setBranches([]);
       return;
+    }
+    const cached = workspaceBranchCache.get(workspaceId);
+    if (cached) {
+      setIsRepo(cached.isRepo);
+      setGitBranch(cached.gitBranch);
+      setBranches(cached.branches);
     }
     let active = true;
     void invokeCommand<{ isRepo: boolean; branch?: string }>(
@@ -59,7 +97,12 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
     )
       .then((res) => {
         if (!active || !res) return;
-        setIsRepo(Boolean(res.isRepo));
+        const repoFlag = Boolean(res.isRepo);
+        setIsRepo(repoFlag);
+        updateWorkspaceBranchCache(workspaceId, {
+          isRepo: repoFlag,
+          ...(res.branch ? { gitBranch: res.branch } : {}),
+        });
         if (res.branch) setGitBranch(res.branch);
       })
       .catch(() => {});
@@ -69,6 +112,10 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
         if (!active || !res) return;
         if (res.branches) setBranches(res.branches);
         if (res.current) setGitBranch(res.current);
+        updateWorkspaceBranchCache(workspaceId, {
+          ...(res.branches ? { branches: res.branches } : {}),
+          ...(res.current ? { gitBranch: res.current } : {}),
+        });
       })
       .catch(() => {});
 
@@ -84,8 +131,13 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
     try {
       const res = await listWorkspaceBranches(workspaceId);
       if (res) {
-        setBranches(res.branches || []);
+        const nextBranches = res.branches || [];
+        setBranches(nextBranches);
         if (res.current) setGitBranch(res.current);
+        updateWorkspaceBranchCache(workspaceId, {
+          branches: nextBranches,
+          ...(res.current ? { gitBranch: res.current } : {}),
+        });
       }
     } catch (err: any) {
       setBranchError(err?.message || 'Failed to list branches');
@@ -101,6 +153,10 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
       const res = await switchWorkspaceBranch(workspaceId, b);
       if (res?.current) setGitBranch(res.current);
       if (res?.branches) setBranches(res.branches);
+      updateWorkspaceBranchCache(workspaceId, {
+        ...(res?.current ? { gitBranch: res.current } : {}),
+        ...(res?.branches ? { branches: res.branches } : {}),
+      });
       setBranchDropdownOpen(false);
     } catch (err: any) {
       setBranchError(err?.message || `Failed to switch to ${b}`);
@@ -115,6 +171,10 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
       const res = await createWorkspaceBranch(workspaceId, name);
       if (res?.current) setGitBranch(res.current);
       if (res?.branches) setBranches(res.branches);
+      updateWorkspaceBranchCache(workspaceId, {
+        ...(res?.current ? { gitBranch: res.current } : {}),
+        ...(res?.branches ? { branches: res.branches } : {}),
+      });
       setNewBranchInput('');
       setIsCreatingBranch(false);
       setBranchDropdownOpen(false);

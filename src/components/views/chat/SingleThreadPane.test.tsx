@@ -1603,6 +1603,40 @@ describe('SingleThreadPane component', () => {
       resetAppLocaleForTests();
     }
   });
+
+  it('renders cleanly inside ErrorBoundary when a cold summary thread carries a backend changedFilesSummary object', async () => {
+    const { ErrorBoundary } = await import('../../ui/ErrorBoundary');
+    const summaryThread = createThread({
+      id: 'thread-summary-obj',
+      items: [],
+      isHydratingTail: true,
+      changedFilesSummary: {
+        filesCount: 2,
+        addedLines: 14,
+        removedLines: 3,
+        paths: ['src/boot.ts', 'src/other.ts'],
+        files: [
+          { path: 'src/boot.ts', additions: 10, deletions: 1 },
+          { path: 'src/other.ts', additions: 4, deletions: 2 },
+        ],
+      },
+    });
+    // Simulate a backend summary payload without `mode` set yet.
+    delete (summaryThread as Partial<ExtendedChatThread>).mode;
+
+    render(
+      <ErrorBoundary name="ChatView">
+        <SingleThreadPane
+          {...defaultProps}
+          thread={summaryThread}
+        />
+      </ErrorBoundary>
+    );
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('thread-tail-skeleton')).toBeInTheDocument();
+    expect(screen.getByTestId('thread-composer-region')).toBeInTheDocument();
+  });
 });
 
 describe('threadTurnHelpers', () => {

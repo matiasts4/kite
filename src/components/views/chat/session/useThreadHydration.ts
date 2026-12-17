@@ -397,6 +397,7 @@ export function useThreadHydration({
       hasFrame0Layout = true;
       const optimisticShell: ExtendedChatThread = {
         ...knownSummary,
+        mode: knownSummary.mode ?? 'acceptEdits',
         items: [],
         isHydratingTail: true,
         ...(options?.userInitiated && knownSummary.unread

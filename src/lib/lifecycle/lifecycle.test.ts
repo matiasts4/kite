@@ -55,6 +55,39 @@ describe('windowVisibilityStore', () => {
     expect(resumed.throttled).toBe(false);
     expect(resumed.lastResumedAtMs).toBe(12345);
   });
+
+  it('clears hidden and throttling when focus returns after hide-to-tray even if hidden was omitted', () => {
+    setWindowVisibilityState({ hidden: true, minimized: false, focused: false });
+    expect(getWindowVisibilityState().throttled).toBe(true);
+    expect(document.documentElement.dataset.windowThrottled).toBe('true');
+
+    setWindowVisibilityState({ minimized: false, focused: true });
+    expect(getWindowVisibilityState().hidden).toBe(false);
+    expect(getWindowVisibilityState().throttled).toBe(false);
+    expect(document.documentElement.dataset.windowThrottled).toBe('false');
+  });
+
+  it('self-heals hidden state in AppLifecycleBridge on window focus and keeps composer popovers visible under throttling', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const lifecycleCss = fs.readFileSync('src/components/lifecycle/app-lifecycle.css', 'utf8');
+    expect(lifecycleCss).toMatch(
+      /:root\[data-window-throttled="true"\]\s+\.kite-floating-card[\s\S]*animation:\s*none\s*!important/
+    );
+    expect(lifecycleCss).toMatch(
+      /:root\[data-window-throttled="true"\]\s+\.composer-command-menu[\s\S]*animation:\s*none\s*!important/
+    );
+
+    setWindowVisibilityState({ hidden: true, minimized: false, focused: false });
+    expect(getWindowVisibilityState().throttled).toBe(true);
+    render(React.createElement(AppLifecycleBridge, {}));
+    fireEvent(window, new Event('focus'));
+    expect(getWindowVisibilityState().hidden).toBe(false);
+    expect(getWindowVisibilityState().throttled).toBe(false);
+    cleanup();
+  });
 });
 
 describe('undoCloseStore', () => {

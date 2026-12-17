@@ -9,6 +9,17 @@
   animation-play-state: paused !important;
 }
 
+/* Never trap one-shot opacity 0 -> 1 interactive popovers, menus, dialogs, or turn entrances at frame 0. */
+:root[data-window-throttled="true"] .kite-floating-card,
+:root[data-window-throttled="true"] .composer-command-menu,
+:root[data-window-throttled="true"] .chat-turn-activity,
+:root[data-window-throttled="true"] [role="dialog"],
+:root[data-window-throttled="true"] [role="alertdialog"],
+:root[data-window-throttled="true"] [role="menu"],
+:root[data-window-throttled="true"] [role="listbox"] {
+  animation: none !important;
+}
+
 .kite-lifecycle-overlay {
   position: fixed;
   inset: 0;

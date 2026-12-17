@@ -243,23 +243,62 @@ export function changedFilesForTurn(
   return [...files.values()];
 }
 
+export function normalizeChangedFilesSummary(
+  summary?: ExtendedChatThread['changedFilesSummary'],
+): ChangedFile[] {
+  if (!summary) return [];
+  if (Array.isArray(summary)) {
+    return summary
+      .filter((f) => Boolean(f && typeof f.path === 'string' && f.path.trim().length > 0))
+      .map((f) => ({
+        path: f.path,
+        additions: f.additions ?? 0,
+        deletions: f.deletions ?? 0,
+      }));
+  }
+  if (typeof summary === 'object') {
+    const files = Array.isArray(summary.files) ? summary.files : [];
+    if (files.length > 0) {
+      return files
+        .filter((f) => Boolean(f && typeof f.path === 'string' && f.path.trim().length > 0))
+        .map((f) => ({
+          path: f.path,
+          additions: f.additions ?? 0,
+          deletions: f.deletions ?? 0,
+        }));
+    }
+    const paths = Array.isArray(summary.paths)
+      ? summary.paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    if (paths.length === 1) {
+      return [
+        {
+          path: paths[0]!,
+          additions: summary.addedLines ?? 0,
+          deletions: summary.removedLines ?? 0,
+        },
+      ];
+    }
+    if (paths.length > 1) {
+      return paths.map((path) => ({ path, additions: 0, deletions: 0 }));
+    }
+  }
+  return [];
+}
+
 /** Shared composer changed-files strip props opening RightDock Diffs scoped to the turn. */
 export function buildComposerChangedFilesProps(
   items: ExtendedChatThread['items'],
   workspaceId?: string | null,
   workspaceName?: string | null,
   subagentRuns?: SubagentRun[] | null,
-  changedFilesSummary?: Array<{ path: string; additions: number; deletions: number }> | null,
+  changedFilesSummary?: ExtendedChatThread['changedFilesSummary'],
 ) {
   const fromItems = changedFilesForTurn(items, { subagentRuns, workspaceName });
   const changedFiles =
     fromItems.length > 0
       ? fromItems
-      : (changedFilesSummary ?? []).map((f) => ({
-          path: f.path,
-          additions: f.additions ?? 0,
-          deletions: f.deletions ?? 0,
-        }));
+      : normalizeChangedFilesSummary(changedFilesSummary);
   return {
     changedFiles,
     changedFilesWorkspaceName: workspaceName ?? null,

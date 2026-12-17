@@ -13,17 +13,8 @@ const MENU_QUIT_ID: &str = "tray_quit";
 
 fn restore_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        // `present_main_window` shows, focuses, and emits `kite:window-state` + `kite:window-resumed`.
         crate::window::present_main_window(&window, false);
-        let _ = window.emit(
-            "kite:window-state",
-            serde_json::json!({
-                "hidden": false,
-                "minimized": false,
-                "focused": true,
-                "powerState": detect_power_state(),
-            }),
-        );
-        let _ = window.emit("kite:window-resumed", serde_json::json!({}));
     }
 }
 

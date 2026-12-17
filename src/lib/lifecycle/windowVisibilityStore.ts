@@ -76,7 +76,11 @@ export function setWindowVisibilityState(
     >
   >
 ): WindowVisibilityState {
-  const nextBase = { ...currentState, ...patch };
+  const normalizedPatch =
+    patch.focused === true && patch.hidden === undefined && patch.minimized !== true
+      ? { ...patch, hidden: false }
+      : patch;
+  const nextBase = { ...currentState, ...normalizedPatch };
   const throttled = computeThrottled(nextBase);
   currentState = { ...nextBase, throttled };
   syncDomDataset(throttled);

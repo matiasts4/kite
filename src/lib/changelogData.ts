@@ -22,6 +22,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.141',
+    tag: 'v0.1.141',
+    date: 'Dec 17, 2026',
+    title: 'Fluidity Hardening, Zero Post-Send Freezes & Reliable Live Status',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'Eliminate post-send freezes on large SQLite databases by adding an O(log N) thread_search_fts_map rowid index (removing per-save FTS5 full table scans), raising WAL truncate threshold to 32 MB with a 60s cooldown, removing 48 MB lock-held clones in list_filtered_summaries, and caching O(1) hydrated thread byte sizes',
+      },
+      {
+        kind: 'fixed',
+        description: 'Keep composer footer popovers (Model Picker, Local/Remote, Permissions), conversation loading spinners, and live Working elapsed timer visible and animated across tray restores and battery-saver throttling',
+      },
+      {
+        kind: 'fixed',
+        description: 'Resolve initial-boot ChatView changedFilesSummary mapping crash and eliminate thread-switch flicker on Port to node, Local/Remote host selector, and Git branch controls',
+      },
+      {
+        kind: 'fixed',
+        description: 'Detect failed planner steps and demote false-green turns accurately',
+      },
+      {
+        kind: 'changed',
+        description: 'Project and tail-slice start_chat_turn and thread reconciliation payloads, skip redundant launch-choice persistence on unchanged sends, and keep live streaming markdown prefixes out of the settled LRU cache',
+      },
+    ],
+  },
+  {
     version: '0.1.140',
     tag: 'v0.1.140',
     date: 'Dec 17, 2026',

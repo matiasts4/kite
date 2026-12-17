@@ -1,4 +1,5 @@
 pub mod antigravity_fallback;
+pub mod antigravity_planner_error;
 pub mod pipeline;
 pub mod post_reply;
 pub mod settle;

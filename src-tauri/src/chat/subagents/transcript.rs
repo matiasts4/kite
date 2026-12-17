@@ -76,6 +76,27 @@ fn parse_transcript_line(line: &str, idx: usize, subagent_id: &str) -> Vec<Value
                     );
                 }
             }
+            let planner_failed = val
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(crate::chat::runtime::antigravity_planner_error::is_failed_planner_status);
+            if planner_failed {
+                let err_msg = val
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        val.get("content")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("Planner step failed");
+                let id = format!("sub_{subagent_id}_e_{idx}");
+                upsert_nested_item(&mut items, &chat_item(&id, "error", err_msg, false));
+                return items;
+            }
             if let Some(tool_calls) = val.get("tool_calls").and_then(Value::as_array) {
                 for (t_idx, tc) in tool_calls.iter().enumerate() {
                     let raw_name = tc

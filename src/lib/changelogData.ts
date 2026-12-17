@@ -22,6 +22,38 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.142',
+    tag: 'v0.1.142',
+    date: 'Dec 17, 2026',
+    title: 'Subagent Routing Resilience, Instant Settings & Queued Runs Strip',
+    items: [
+      {
+        kind: 'added',
+        description: 'Redesign queued messages as a flush-docked composer top strip with minimalist queued cards and image attachment preview tiles',
+      },
+      {
+        kind: 'added',
+        description: 'Redesign Providers pricing and Context Economy settings views with consistent switch knobs and shared hydration caching',
+      },
+      {
+        kind: 'changed',
+        description: 'Make Settings instantaneous across Subagents, Harness, Remote, Quotas, Lifecycle, Plugins, and Browser tabs with two-phase hydration, shared caching, dictation prewarming, transition tab switching, and detached dispatch skill sync',
+      },
+      {
+        kind: 'fixed',
+        description: 'Normalize human subagent model aliases before stack policy checks, add graceful fallback to configured defaults when an explicit target is unavailable, and remove multiplexed KITE_ADDRESS and hardcoded hook redirect traps',
+      },
+      {
+        kind: 'fixed',
+        description: 'Protect local subagent settings from being overwritten by empty or partial remote config sync payloads',
+      },
+      {
+        kind: 'fixed',
+        description: 'Load entire conversations in one click on Show earlier messages, pin crash/undo/quit overlays above StageBackdrop while clearing the running sentinel on updates, eliminate VPS header collisions and Harness vertical voids, and restore Browser switch knobs and Tier-1 thread glass parity',
+      },
+    ],
+  },
+  {
     version: '0.1.141',
     tag: 'v0.1.141',
     date: 'Dec 17, 2026',

@@ -6,6 +6,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.142] - 2026-12-17
+
+> Subagent Routing Resilience, Instant Settings & Queued Runs Strip
+
+### Added
+- Redesign queued messages as a flush-docked composer top strip with minimalist queued cards and image attachment preview tiles
+- Redesign Providers pricing and Context Economy settings views with consistent switch knobs and shared hydration caching
+
+### Changed
+- Make Settings instantaneous across Subagents, Harness, Remote, Quotas, Lifecycle, Plugins, and Browser tabs with two-phase hydration, shared caching, dictation prewarming, transition tab switching, and detached dispatch skill sync
+
+### Fixed
+- Normalize human subagent model aliases before stack policy checks, add graceful fallback to configured defaults when an explicit target is unavailable, and remove multiplexed KITE_ADDRESS and hardcoded hook redirect traps
+- Protect local subagent settings from being overwritten by empty or partial remote config sync payloads
+- Load entire conversations in one click on Show earlier messages, pin crash/undo/quit overlays above StageBackdrop while clearing the running sentinel on updates, eliminate VPS header collisions and Harness vertical voids, and restore Browser switch knobs and Tier-1 thread glass parity
+
+---
+
 ## [0.1.141] - 2026-12-17
 
 > Fluidity Hardening, Zero Post-Send Freezes & Reliable Live Status

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserActuationPolicy, BrowserDomainRule } from '../../../types';
 import {
   clearBrowserSessionData,
@@ -27,6 +27,30 @@ const DEFAULT_POLICY: BrowserActuationPolicy = {
   downloadDir: null,
 };
 
+let cachedBrowserPolicy: BrowserActuationPolicy | null = null;
+let prewarmBrowserPolicyPromise: Promise<void> | null = null;
+
+export function resetBrowserPolicyCacheForTest(): void {
+  cachedBrowserPolicy = null;
+  prewarmBrowserPolicyPromise = null;
+}
+
+export function prewarmBrowserPolicyCache(): void {
+  if (!isTauriEnvironment() || cachedBrowserPolicy !== null || prewarmBrowserPolicyPromise) return;
+  prewarmBrowserPolicyPromise = getBrowserPolicy()
+    .then((res) => {
+      if (res?.policy) {
+        cachedBrowserPolicy = { ...DEFAULT_POLICY, ...res.policy };
+      }
+    })
+    .catch((err) => {
+      console.warn('[BrowserTab] Failed to prewarm browser policy:', err);
+    })
+    .finally(() => {
+      prewarmBrowserPolicyPromise = null;
+    });
+}
+
 function ruleDecisionKind(rule: BrowserDomainRule): 'allow' | 'deny' | 'ask' {
   if (rule.decision === 'allow') return 'allow';
   if (typeof rule.decision === 'object' && rule.decision !== null) {
@@ -38,8 +62,10 @@ function ruleDecisionKind(rule: BrowserDomainRule): 'allow' | 'deny' | 'ask' {
 
 export const BrowserTab: React.FC = () => {
   const { locale, t } = useMessages(settingsRuntimeMessages);
-  const [policy, setPolicy] = useState<BrowserActuationPolicy>(DEFAULT_POLICY);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [policy, setPolicy] = useState<BrowserActuationPolicy>(
+    () => cachedBrowserPolicy ?? DEFAULT_POLICY
+  );
+  const [loading, setLoading] = useState<boolean>(() => cachedBrowserPolicy === null);
   const [saving, setSaving] = useState<boolean>(false);
   const [clearingSession, setClearingSession] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +75,7 @@ export const BrowserTab: React.FC = () => {
   );
   const [domainInput, setDomainInput] = useState<string>('');
   const [downloadDomainInput, setDownloadDomainInput] = useState<string>('');
+  const mutationEpochRef = useRef<number>(0);
 
   const jsEvalOptions = useMemo<Array<{ id: 'ask' | 'allow' | 'deny'; label: string }>>(
     () => [
@@ -60,8 +87,11 @@ export const BrowserTab: React.FC = () => {
   );
 
   const loadPolicy = useCallback(async () => {
-    setLoading(true);
+    if (cachedBrowserPolicy === null) {
+      setLoading(true);
+    }
     setError(null);
+    const loadEpoch = mutationEpochRef.current;
     try {
       if (!isTauriEnvironment()) {
         setPolicy(DEFAULT_POLICY);
@@ -69,7 +99,11 @@ export const BrowserTab: React.FC = () => {
       }
       const res = await getBrowserPolicy();
       if (res?.policy) {
-        setPolicy({ ...DEFAULT_POLICY, ...res.policy });
+        const next = { ...DEFAULT_POLICY, ...res.policy };
+        if (mutationEpochRef.current === loadEpoch) {
+          cachedBrowserPolicy = next;
+          setPolicy(next);
+        }
       }
     } catch (err) {
       console.warn('[BrowserTab] Failed to load browser policy:', err);
@@ -87,10 +121,13 @@ export const BrowserTab: React.FC = () => {
     setSaving(true);
     setError(null);
     setNotice(null);
+    mutationEpochRef.current += 1;
     try {
       const res = await updateBrowserPolicy(patch);
       if (res?.policy) {
-        setPolicy({ ...DEFAULT_POLICY, ...res.policy });
+        const next = { ...DEFAULT_POLICY, ...res.policy };
+        cachedBrowserPolicy = next;
+        setPolicy(next);
       }
       if (successMessage) setNotice(successMessage);
     } catch (err) {
@@ -195,7 +232,9 @@ export const BrowserTab: React.FC = () => {
                 className="ui-switch"
                 data-testid="browser-setting-open-links-switch"
                 onClick={handleToggleBuiltInLinks}
-              />
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
             </div>
           </div>
 
@@ -217,7 +256,9 @@ export const BrowserTab: React.FC = () => {
                     autoAllowDiscoveredLoopback: !policy.autoAllowDiscoveredLoopback,
                   })
                 }
-              />
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
             </div>
           </div>
 
@@ -239,7 +280,9 @@ export const BrowserTab: React.FC = () => {
                     allowCrossOriginIframes: !policy.allowCrossOriginIframes,
                   })
                 }
-              />
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
             </div>
           </div>
         </div>

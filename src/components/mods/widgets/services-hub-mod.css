@@ -1,0 +1,393 @@
+/* Services & Process Hub — Studio Instrument stylesheet
+   Complies with AGENTS.md §1 (4-tier radii), §2 (26/28/32px controls), zero raw hex/rgb/rgba literals. */
+
+.sh-shell {
+  min-height: 0;
+}
+
+.sh-split {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 660px) {
+  .sh-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(170px, 44%) minmax(0, 1fr);
+  }
+}
+
+.sh-process-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--vl-stroke);
+  background: color-mix(in srgb, var(--text-primary) 1.5%, transparent);
+  overflow-y: auto;
+}
+
+@media (max-width: 660px) {
+  .sh-process-pane {
+    border-right: 0;
+    border-bottom: 1px solid var(--vl-stroke);
+  }
+}
+
+.sh-log-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid var(--vl-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: var(--vl-surface-raised, var(--pane));
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.sh-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 7%, var(--vl-surface-raised, var(--pane)));
+  border-color: var(--vl-stroke-strong, var(--vl-stroke));
+}
+
+.sh-btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+.sh-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sh-btn--icon {
+  width: var(--vl-control-sm, 26px);
+  padding: 0;
+}
+
+.sh-btn--ok {
+  border-color: color-mix(in srgb, var(--status-running, var(--success)) 42%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--status-running, var(--success)) 12%, transparent);
+  color: var(--status-running, var(--success));
+}
+
+.sh-btn--danger {
+  border-color: color-mix(in srgb, var(--status-failed, var(--danger-ink)) 42%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--status-failed, var(--danger-ink)) 12%, transparent);
+  color: var(--status-failed, var(--danger-ink));
+}
+
+.sh-btn--accent {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.sh-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
+}
+
+.sh-filter-btn {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sh-filter-btn[aria-pressed='true'] {
+  background: var(--vl-surface-raised, var(--pane));
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.sh-status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sh-status-dot[data-status='running'] {
+  background: var(--status-running, var(--success));
+}
+
+.sh-status-dot[data-status='error'] {
+  background: var(--status-failed, var(--danger-ink));
+}
+
+.sh-status-dot[data-status='exited'] {
+  background: var(--warning, var(--status-warn));
+}
+
+.sh-primary-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sh-runner-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 9.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.sh-exit-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 9.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.sh-exit-pill[data-tone='danger'] {
+  background: color-mix(in srgb, var(--status-failed, var(--danger-ink)) 16%, transparent);
+  color: var(--status-failed, var(--danger-ink));
+}
+
+.sh-exit-pill[data-tone='ok'] {
+  background: color-mix(in srgb, var(--status-running, var(--success)) 15%, transparent);
+  color: var(--status-running, var(--success));
+}
+
+.sh-secondary-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sh-cmd-text {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.sh-port-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--status-running, var(--success)) 38%, var(--vl-stroke));
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--status-running, var(--success)) 11%, transparent);
+  color: var(--status-running, var(--success));
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sh-port-chip:hover {
+  background: color-mix(in srgb, var(--status-running, var(--success)) 20%, transparent);
+}
+
+.sh-port-chip:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+/* Log viewer */
+.sh-log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--vl-stroke);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+  flex-shrink: 0;
+}
+
+.sh-log-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sh-log-meta {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.sh-log-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sh-log-stream {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--vl-surface-canvas, var(--background));
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  line-height: 1.48;
+}
+
+.sh-log-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 1px 0;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.sh-log-ts {
+  color: var(--text-muted);
+  font-size: 10px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.sh-log-text {
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.sh-log-line[data-stream='stderr'] .sh-log-text {
+  color: var(--status-failed, var(--danger-ink));
+}
+
+.sh-log-line[data-stream='system'] .sh-log-text {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.sh-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 10px 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--status-failed, var(--danger-ink)) 40%, var(--vl-stroke));
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--status-failed, var(--danger-ink)) 10%, transparent);
+  color: var(--status-failed, var(--danger-ink));
+  font-size: 11px;
+}
+
+/* Status-bar & sidebar compact summaries */
+.sh-statusbar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid var(--vl-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  color: var(--text-primary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sh-statusbar-chip:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.sh-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--vl-stroke);
+  border-radius: var(--card-radius, 12px);
+  background: var(--vl-surface-raised, var(--pane));
+}
+
+.sh-sidebar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sh-sidebar__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sh-sidebar__summary {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sh-btn {
+    transition: none;
+  }
+}

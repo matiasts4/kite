@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -17,6 +17,7 @@ import {
   sortCardsForPriorityCycle,
   type LayoutBandBaseProps,
 } from './layoutComposerTypes';
+import { formatZenRescueLabel, useZenChromeShortcut } from './ZenBarBand';
 
 export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
   workspaces,
@@ -31,6 +32,10 @@ export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
   const options = useLayoutOptions('zen');
   const isSplit = layout.stageArrangement === 'split-pair';
   const expandedLabels = options['rail-labels'] === 'expanded';
+  const [chromeHidden] = useZenChromeShortcut();
+  const [isHovered, setIsHovered] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+  const isRevealed = isHovered || isFocused;
 
   const liveAsks = useModHostSlice('asks');
   const liveAgents = useModHostSlice('agents');
@@ -88,25 +93,42 @@ export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
     setLayoutOption('zen', 'stage-view', isSplit ? 'single' : 'split-pair');
   };
 
+  const restingOpacity = chromeHidden ? 0.08 : 0.28;
+
   return (
     <aside
       aria-label="Zen thread rail"
       className={`lsc-zen-rail${expandedLabels ? ' lsc-zen-rail--expanded' : ''}`}
+      data-chrome-hidden={chromeHidden ? 'true' : 'false'}
+      data-hover-reveal="true"
+      data-revealed={isRevealed ? 'true' : 'false'}
       data-testid="layout-companion-zen-rail"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsFocused(false);
+        }
+      }}
+      onFocus={() => setIsFocused(true)}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      style={{
+        opacity: isRevealed ? 1 : restingOpacity,
+        transition: 'opacity 160ms ease',
+      }}
     >
       {otherBlocked.length > 0 && (
         <div className="lsc-zen-rail__alert-wrap">
           <button
-            aria-label={`${otherBlocked.length} threads need you — jump to ${otherBlocked[0].title}`}
+            aria-label={`${formatZenRescueLabel(otherBlocked.length)} to ${otherBlocked[0].title}`}
             className="lsc-zen-rail__needs"
             data-testid="zen-needs-you-pill"
             onClick={() => onSelectThread(otherBlocked[0].threadId)}
-            title={`${otherBlocked.length} needs you — jump to ${otherBlocked[0].title}`}
+            title={`${formatZenRescueLabel(otherBlocked.length)} (${otherBlocked[0].title})`}
             type="button"
           >
             <AlertTriangle size={12} aria-hidden="true" />
             <span className="lsc-zen-rail__needs-count">
-              {expandedLabels ? `${otherBlocked.length} needs you` : otherBlocked.length}
+              {expandedLabels ? formatZenRescueLabel(otherBlocked.length) : otherBlocked.length}
             </span>
           </button>
         </div>
@@ -243,14 +265,15 @@ export const ZenNeedsYouPill: React.FC<LayoutBandBaseProps> = ({
 
   return (
     <button
+      aria-label={`${formatZenRescueLabel(otherBlocked.length)} to ${otherBlocked[0].title}`}
       className="lsc-zen-floating-needs"
-      data-testid="zen-needs-you-pill"
+      data-testid="zen-rescue-pill"
       onClick={() => onSelectThread(otherBlocked[0].threadId)}
       title={`Jump to ${otherBlocked[0].title}`}
       type="button"
     >
       <AlertTriangle size={12} aria-hidden="true" />
-      <span>{otherBlocked.length} needs you</span>
+      <span>{formatZenRescueLabel(otherBlocked.length)}</span>
     </button>
   );
 };

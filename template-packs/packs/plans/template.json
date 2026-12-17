@@ -1,12 +1,12 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "plans",
-  "name": "Plans & Execution",
-  "version": "3.1.0",
-  "description": "Three-column planning and execution workspace: vertical Plans & Specs navigator on the left, full-height live thread in the center, and collapsible Spec Preview on the right.",
+  "name": "Architecture & Plans",
+  "version": "3.2.0",
+  "description": "Architecture & Plans workspace: interactive pan/zoom Plan DAG canvas and formatted Markdown/Mermaid spec pane paired with the live workspace and right Specs & Roadmap stack.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
-  "tags": ["plans", "specs", "tasks", "odd", "live-workspace"],
+  "tags": ["plans", "architecture", "dag", "specs", "odd", "live-workspace"],
   "preview": {
     "wireframe": {
       "sidebarPosition": "left",
@@ -24,7 +24,7 @@
       "bottomBand": "none",
       "workspaceCompanion": "plans-split",
       "frameWorkspace": false,
-      "recommendedMods": ["git-timeline", "scripts-runner"],
+      "recommendedMods": ["plan-blueprint-map", "interactive-docs", "decisions-inbox"],
       "accent": "#e07a5f",
       "surface": "#12100e",
       "ink": "#f5efe6",
@@ -70,28 +70,253 @@
       "companionRatioPct": 30,
       "frameWorkspace": false
     },
-    "recommendedMods": ["git-timeline", "scripts-runner"],
+    "surfaceTree": {
+      "kind": "row",
+      "id": "plans-root",
+      "chrome": "canvas",
+      "children": [
+        {
+          "kind": "column",
+          "id": "plans-main-col",
+          "size": { "weight": 1.35 },
+          "children": [
+            {
+              "kind": "surface",
+              "id": "plans-dag-pane",
+              "surface": "band:plan-dag-surface",
+              "size": { "px": 260 },
+              "minPx": 160,
+              "maxPx": 480,
+              "resizable": true,
+              "props": { "orientation": "top" }
+            },
+            {
+              "kind": "surface",
+              "id": "plans-workspace",
+              "surface": "workspace",
+              "size": { "weight": 1 },
+              "minPx": 300
+            }
+          ]
+        },
+        {
+          "kind": "stack",
+          "id": "plans-spec-stack",
+          "activeId": "plans-odd-tracker",
+          "stateKey": "plans.right-surface",
+          "size": { "weight": 1 },
+          "minPx": 300,
+          "children": [
+            {
+              "kind": "surface",
+              "id": "plans-odd-tracker",
+              "surface": "odd-tracker",
+              "title": "Specs"
+            },
+            {
+              "kind": "surface",
+              "id": "plans-roadmap",
+              "surface": "project-roadmap",
+              "title": "Roadmap"
+            }
+          ]
+        }
+      ]
+    },
+    "recommendedMods": ["plan-blueprint-map", "interactive-docs", "decisions-inbox"],
     "defaultDockPanels": ["files", "diffs", "tasks"]
   },
   "options": [
     {
-      "id": "spec-pane",
-      "label": "Spec preview",
+      "id": "dag-layout",
+      "label": "Plan DAG placement",
       "kind": "choice",
-      "defaultValue": "open",
+      "defaultValue": "top-canvas",
       "choices": [
-        { "value": "open", "label": "Open", "patch": {} },
-        { "value": "collapsed", "label": "Collapsed", "patch": {} }
+        {
+          "value": "top-canvas",
+          "label": "Top Canvas",
+          "patch": {
+            "surfaceTree": {
+              "kind": "row",
+              "id": "plans-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "column",
+                  "id": "plans-main-col",
+                  "size": { "weight": 1.35 },
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "plans-dag-pane",
+                      "surface": "band:plan-dag-surface",
+                      "size": { "px": 260 },
+                      "minPx": 160,
+                      "maxPx": 480,
+                      "resizable": true,
+                      "props": { "orientation": "top" }
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "plans-workspace",
+                      "surface": "workspace",
+                      "size": { "weight": 1 },
+                      "minPx": 300
+                    }
+                  ]
+                },
+                {
+                  "kind": "stack",
+                  "id": "plans-spec-stack",
+                  "activeId": "plans-odd-tracker",
+                  "stateKey": "plans.right-surface",
+                  "size": { "weight": 1 },
+                  "minPx": 300,
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "plans-odd-tracker",
+                      "surface": "odd-tracker",
+                      "title": "Specs"
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "plans-roadmap",
+                      "surface": "project-roadmap",
+                      "title": "Roadmap"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "value": "side-canvas",
+          "label": "Side Canvas",
+          "patch": {
+            "surfaceTree": {
+              "kind": "row",
+              "id": "plans-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "plans-dag-pane",
+                  "surface": "band:plan-dag-surface",
+                  "size": { "px": 340 },
+                  "minPx": 240,
+                  "maxPx": 560,
+                  "resizable": true,
+                  "props": { "orientation": "side" }
+                },
+                {
+                  "kind": "surface",
+                  "id": "plans-workspace",
+                  "surface": "workspace",
+                  "size": { "weight": 1.35 },
+                  "minPx": 300
+                },
+                {
+                  "kind": "stack",
+                  "id": "plans-spec-stack",
+                  "activeId": "plans-odd-tracker",
+                  "stateKey": "plans.right-surface",
+                  "size": { "weight": 1 },
+                  "minPx": 300,
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "plans-odd-tracker",
+                      "surface": "odd-tracker",
+                      "title": "Specs"
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "plans-roadmap",
+                      "surface": "project-roadmap",
+                      "title": "Roadmap"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
       ]
     },
     {
-      "id": "source-default",
-      "label": "Navigator filter",
+      "id": "spec-pane",
+      "label": "Spec stack",
       "kind": "choice",
-      "defaultValue": "all",
+      "defaultValue": "expanded",
       "choices": [
-        { "value": "all", "label": "Specs + Tasks", "patch": {} },
-        { "value": "spec", "label": "Specs Only", "patch": {} }
+        {
+          "value": "expanded",
+          "label": "Expanded",
+          "patch": {}
+        },
+        {
+          "value": "collapsed",
+          "label": "Collapsed",
+          "patch": {
+            "surfaceTree": {
+              "kind": "row",
+              "id": "plans-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "column",
+                  "id": "plans-main-col",
+                  "size": { "weight": 1.35 },
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "plans-dag-pane",
+                      "surface": "band:plan-dag-surface",
+                      "size": { "px": 260 },
+                      "minPx": 160,
+                      "maxPx": 480,
+                      "resizable": true,
+                      "props": { "orientation": "top" }
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "plans-workspace",
+                      "surface": "workspace",
+                      "size": { "weight": 1 },
+                      "minPx": 300
+                    }
+                  ]
+                },
+                {
+                  "kind": "stack",
+                  "id": "plans-spec-stack",
+                  "activeId": "plans-odd-tracker",
+                  "stateKey": "plans.right-surface",
+                  "size": { "weight": 1 },
+                  "minPx": 300,
+                  "hidden": true,
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "plans-odd-tracker",
+                      "surface": "odd-tracker",
+                      "title": "Specs"
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "plans-roadmap",
+                      "surface": "project-roadmap",
+                      "title": "Roadmap"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
       ]
     }
   ],

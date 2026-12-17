@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import {
   TEMPLATE_CHANGED_EVENT,
   applyTemplateToDocument,
@@ -225,7 +225,9 @@ describe('LayoutShellComposer (Live-Workspace Layouts v3)', () => {
     expect(screen.getByTestId('layout-band-zen-dots')).toBeInTheDocument();
     expect(screen.getByTestId('live-stage')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('zen-needs-you-pill'));
+    fireEvent.click(
+      within(screen.getByTestId('layout-band-zen-bar')).getByTestId('zen-rescue-pill')
+    );
     expect(onSelectThread).toHaveBeenCalledWith('th-blocked');
 
     fireEvent.click(screen.getByTestId('zen-dot-th-done'));

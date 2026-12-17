@@ -44,66 +44,82 @@ export const LEGACY_V1_LAYOUT_REPLACEMENTS: Readonly<Record<string, LegacyV1Layo
   'mission-control': {
     id: 'mission-control',
     legacyName: 'Mission Control (v2)',
-    replacementId: 'mission',
-    replacementName: 'Mission Control',
+    replacementId: 'board',
+    replacementName: 'Orchestrator Deck',
     reason:
-      'Layout v2 reemplazado por Mission Control v3 con feeds vivos en el centro y matriz táctica inferior.',
+      'Layout v2 consolidado en Orchestrator Deck v3 (jerarquía coordinador/subagentes, modo Focus y telemetría de caché).',
+  },
+  mission: {
+    id: 'mission',
+    legacyName: 'Mission Control (v3 legacy)',
+    replacementId: 'board',
+    replacementName: 'Orchestrator Deck',
+    reason:
+      'Consolidado en Orchestrator Deck v3 con opciones Top, Side y Split Telemetry.',
+  },
+  review: {
+    id: 'review',
+    legacyName: 'Review Split (v3 legacy)',
+    replacementId: 'workbench',
+    replacementName: 'Code Studio',
+    reason:
+      'Consolidado en Code Studio v3 con selector en vivo Code | Review y comentarios inline en DiffsView.',
   },
   'threads-inbox': {
     id: 'threads-inbox',
     legacyName: 'Threads & Review (v2)',
     replacementId: 'threads',
-    replacementName: 'Threads Inbox',
+    replacementName: 'Calm Inbox',
     reason:
-      'Layout v2 reemplazado por Threads Inbox v3 con bandeja de triaje y panel de revisión bajo demanda.',
+      'Layout v2 reemplazado por Calm Inbox v3 con bandejas plegables y revisión bajo demanda.',
   },
   'focus-studio': {
     id: 'focus-studio',
     legacyName: 'Focus Studio (v2)',
     replacementId: 'zen',
-    replacementName: 'Zen Focus',
+    replacementName: 'Zen Canvas',
     reason:
-      'Layout v2 reemplazado por Zen Focus v3 con barra superior mínima y tira inferior de puntos.',
+      'Layout v2 reemplazado por Zen Canvas v3 con riel mínimo en hover, Ctrl+Shift+Enter y píldora única de rescate.',
   },
   'ide-workbench': {
     id: 'ide-workbench',
     legacyName: 'IDE Workbench (v2)',
     replacementId: 'workbench',
-    replacementName: 'Code Workbench',
+    replacementName: 'Code Studio',
     reason:
-      'Layout v2 reemplazado por Code Workbench v3 con explorador, visor de código superior y agente vivo abajo.',
+      'Layout v2 reemplazado por Code Studio v3 con FilesView + DiffsView nativos y comentarios inline.',
   },
   'review-studio': {
     id: 'review-studio',
     legacyName: 'Review Studio (v2)',
-    replacementId: 'review',
-    replacementName: 'Review Split',
+    replacementId: 'workbench',
+    replacementName: 'Code Studio',
     reason:
-      'Layout v2 reemplazado por Review Split v3 con diff amplio a la izquierda y conversación viva a la derecha.',
+      'Layout v2 consolidado en Code Studio v3 con DiffsView nativo y comentarios inline.',
   },
   'plans-workspace': {
     id: 'plans-workspace',
     legacyName: 'Plans & Board (v2)',
     replacementId: 'plans',
-    replacementName: 'Plans & Execution',
+    replacementName: 'Architecture & Plans',
     reason:
-      'Layout v2 reemplazado por Plans & Execution v3 con tablero superior, workspace vivo y vista previa de spec.',
+      'Layout v2 reemplazado por Architecture & Plans v3 con canvas DAG interactivo y editor de specs.',
   },
   'code-cockpit': {
     id: 'code-cockpit',
     legacyName: 'Code Cockpit (v2)',
     replacementId: 'workbench',
-    replacementName: 'Code Workbench',
+    replacementName: 'Code Studio',
     reason:
-      'Layout v2 retirado por solapamiento; consolidado en Code Workbench v3.',
+      'Layout v2 retirado por solapamiento; consolidado en Code Studio v3.',
   },
   'swarm-deck': {
     id: 'swarm-deck',
     legacyName: 'Swarm Deck (v2)',
-    replacementId: 'mission',
-    replacementName: 'Mission Control',
+    replacementId: 'board',
+    replacementName: 'Orchestrator Deck',
     reason:
-      'Layout v2 retirado por solapamiento; consolidado en Mission Control v3 (con opción Dual Feed).',
+      'Layout v2 consolidado en Orchestrator Deck v3 con jerarquía de subagentes y modo Focus.',
   },
 };
 

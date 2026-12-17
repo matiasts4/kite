@@ -1,12 +1,12 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "board",
-  "name": "Agent Board",
-  "version": "3.1.0",
-  "description": "Full-height side-by-side Agent Board on the left (Needs you, Working, Done, Idle) with your live conversation or terminal flush on the right.",
+  "name": "Orchestrator Deck",
+  "version": "3.2.0",
+  "description": "Coordinator-to-subagent Orchestrator Deck with rolled-up ask counts, workflow step badges, Focus (F) dim mode, and live context & prompt-cache telemetry beside your workspace.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
-  "tags": ["board", "kanban", "triage", "live-workspace", "agents"],
+  "tags": ["orchestrator", "board", "subagents", "telemetry", "live-workspace"],
   "preview": {
     "wireframe": {
       "sidebarPosition": "left",
@@ -17,20 +17,20 @@
       "readingMeasure": "fluid",
       "statusBar": "hidden",
       "sidebarVariant": "compact-rail",
-      "sidebarMode": "hidden",
+      "sidebarMode": "icon-rail",
       "sideDockSplit": false,
       "bottomDrawerVisibility": "closed",
-      "topBand": "none",
+      "topBand": "agent-board",
       "bottomBand": "none",
-      "workspaceCompanion": "agent-board-left",
+      "workspaceCompanion": "none",
       "frameWorkspace": false,
-      "recommendedMods": ["approvals-triage", "agent-radar"],
+      "recommendedMods": ["plan-blueprint-map", "decisions-inbox", "usage-insights"],
       "accent": "#818cf8",
       "surface": "#0b1120",
       "ink": "#e2e8f0",
       "muted": "#162033",
       "palette": ["#0b1120", "#162033", "#818cf8", "#e2e8f0"],
-      "badge": "Board"
+      "badge": "Deck"
     },
     "swatches": ["#0b1120", "#162033", "#818cf8", "#38bdf8", "#e2e8f0"]
   },
@@ -50,8 +50,8 @@
     "readingMeasure": "fluid",
     "sidebarPosition": "left",
     "sidebarVariant": "compact-rail",
-    "sidebarMode": "hidden",
-    "sidebarVisibility": "hidden",
+    "sidebarMode": "icon-rail",
+    "sidebarVisibility": "visible",
     "dockPosition": "right",
     "dockVisibility": "hidden",
     "sideDockSplit": false,
@@ -67,34 +67,224 @@
       "bottomDockHeightPx": 210
     },
     "shellComposition": {
-      "topBand": "none",
+      "topBand": "agent-board",
+      "topBandHeightPx": 210,
       "bottomBand": "none",
-      "workspaceCompanion": "agent-board-left",
-      "companionRatioPct": 46,
+      "workspaceCompanion": "none",
+      "companionRatioPct": 44,
       "frameWorkspace": false
     },
-    "recommendedMods": ["approvals-triage", "agent-radar"],
-    "defaultDockPanels": ["diffs", "files", "show"]
+    "surfaceTree": {
+      "kind": "column",
+      "id": "orchestrator-root",
+      "chrome": "canvas",
+      "children": [
+        {
+          "kind": "surface",
+          "id": "orchestrator-deck-pane",
+          "surface": "band:orchestrator-deck",
+          "title": "Orchestrator Deck",
+          "size": { "px": 210 },
+          "minPx": 140,
+          "maxPx": 380,
+          "resizable": true,
+          "props": { "orientation": "top" }
+        },
+        {
+          "kind": "surface",
+          "id": "orchestrator-workspace",
+          "surface": "workspace",
+          "size": { "weight": 1 },
+          "minPx": 320,
+          "paneHeader": {
+            "visible": true,
+            "showContextPct": true,
+            "showSubagentCount": true,
+            "revealOnHover": false
+          }
+        }
+      ]
+    },
+    "recommendedMods": ["plan-blueprint-map", "decisions-inbox", "usage-insights"],
+    "defaultDockPanels": ["agents", "diffs", "show"]
   },
   "options": [
     {
-      "id": "board-density",
-      "label": "Board layout",
+      "id": "deck-position",
+      "label": "Deck layout",
       "kind": "choice",
-      "defaultValue": "2-col",
+      "defaultValue": "top",
       "choices": [
-        { "value": "2-col", "label": "2 Columns", "patch": {} },
-        { "value": "lanes", "label": "Vertical Lanes", "patch": {} }
+        {
+          "value": "top",
+          "label": "Top Deck",
+          "patch": {
+            "shellComposition": {
+              "topBand": "agent-board",
+              "topBandHeightPx": 210,
+              "workspaceCompanion": "none",
+              "frameWorkspace": false
+            },
+            "surfaceTree": {
+              "kind": "column",
+              "id": "orchestrator-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "orchestrator-deck-pane",
+                  "surface": "band:orchestrator-deck",
+                  "title": "Orchestrator Deck",
+                  "size": { "px": 210 },
+                  "minPx": 140,
+                  "maxPx": 380,
+                  "resizable": true,
+                  "props": { "orientation": "top" }
+                },
+                {
+                  "kind": "surface",
+                  "id": "orchestrator-workspace",
+                  "surface": "workspace",
+                  "size": { "weight": 1 },
+                  "minPx": 320,
+                  "paneHeader": {
+                    "visible": true,
+                    "showContextPct": true,
+                    "showSubagentCount": true,
+                    "revealOnHover": false
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "value": "side",
+          "label": "Side Deck",
+          "patch": {
+            "shellComposition": {
+              "topBand": "none",
+              "workspaceCompanion": "agent-board-left",
+              "companionRatioPct": 42,
+              "frameWorkspace": false
+            },
+            "surfaceTree": {
+              "kind": "row",
+              "id": "orchestrator-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "orchestrator-deck-pane",
+                  "surface": "band:orchestrator-deck",
+                  "title": "Orchestrator Deck",
+                  "size": { "px": 340 },
+                  "minPx": 260,
+                  "maxPx": 520,
+                  "resizable": true,
+                  "props": { "orientation": "side" }
+                },
+                {
+                  "kind": "surface",
+                  "id": "orchestrator-workspace",
+                  "surface": "workspace",
+                  "size": { "weight": 1 },
+                  "minPx": 360,
+                  "paneHeader": {
+                    "visible": true,
+                    "showContextPct": true,
+                    "showSubagentCount": true,
+                    "revealOnHover": false
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "value": "split-telemetry",
+          "label": "Split Telemetry",
+          "patch": {
+            "shellComposition": {
+              "topBand": "none",
+              "workspaceCompanion": "agent-board-left",
+              "companionRatioPct": 34,
+              "frameWorkspace": false
+            },
+            "surfaceTree": {
+              "kind": "row",
+              "id": "orchestrator-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "orchestrator-deck-pane",
+                  "surface": "band:orchestrator-deck",
+                  "title": "Orchestrator Deck",
+                  "size": { "px": 310 },
+                  "minPx": 240,
+                  "maxPx": 460,
+                  "resizable": true,
+                  "props": { "orientation": "side" }
+                },
+                {
+                  "kind": "surface",
+                  "id": "orchestrator-workspace",
+                  "surface": "workspace",
+                  "size": { "weight": 1 },
+                  "minPx": 360,
+                  "paneHeader": {
+                    "visible": true,
+                    "showContextPct": true,
+                    "showSubagentCount": true,
+                    "revealOnHover": false
+                  }
+                },
+                {
+                  "kind": "stack",
+                  "id": "orchestrator-telemetry-stack",
+                  "activeId": "orchestrator-agents-tab",
+                  "stateKey": "orchestrator.telemetry.tab",
+                  "size": { "px": 300 },
+                  "minPx": 220,
+                  "maxPx": 480,
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "orchestrator-agents-tab",
+                      "surface": "agents",
+                      "title": "Agents"
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "orchestrator-show-tab",
+                      "surface": "show",
+                      "title": "Show"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
       ]
     },
     {
-      "id": "stage-view",
-      "label": "Live workspace",
+      "id": "sidebar-mode",
+      "label": "Left sidebar",
       "kind": "choice",
-      "defaultValue": "single",
+      "defaultValue": "icon-rail",
       "choices": [
-        { "value": "single", "label": "Single", "patch": { "stageArrangement": "single" } },
-        { "value": "split-pair", "label": "Split Pair", "patch": { "stageArrangement": "split-pair" } }
+        {
+          "value": "icon-rail",
+          "label": "Icon Rail",
+          "patch": { "sidebarMode": "icon-rail", "sidebarVisibility": "visible" }
+        },
+        {
+          "value": "workspace-tree",
+          "label": "Workspaces",
+          "patch": { "sidebarMode": "workspace-tree", "sidebarVisibility": "visible" }
+        }
       ]
     }
   ],

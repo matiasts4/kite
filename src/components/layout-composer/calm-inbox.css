@@ -1,0 +1,524 @@
+/* ==========================================================================
+   Kite Code — Calm Inbox Band (`threads` v3)
+   Studio hairline attention-triage header, decision cards & folded shelves.
+   100% semantic design tokens, 4-tier radii, 3-tier heights, zero raw hex.
+   ========================================================================== */
+
+.ci-band {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--pane);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+}
+
+/* 36px Studio hairline header bar */
+.ci-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: transparent;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.ci-header__left,
+.ci-header__right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ci-header__right {
+  flex: 0 0 auto;
+}
+
+/* Segmented Inbox <-> Workspaces toggle */
+.ci-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  flex: 0 0 auto;
+}
+
+.ci-seg__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ci-seg__btn:hover {
+  color: var(--text-primary);
+}
+
+.ci-seg__btn[aria-selected='true'] {
+  background: var(--surface-elevated, var(--bg));
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ci-seg__btn:focus-visible,
+.ci-drawer-btn:focus-visible,
+.ci-card__btn:focus-visible,
+.ci-shelf__toggle:focus-visible,
+.ci-shelf-row:focus-visible,
+.ci-ws-pill:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+/* Live Needs You pill — only accented when > 0 */
+.ci-needs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-muted);
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 500;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.ci-needs-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--text-faint, var(--text-muted));
+  flex: 0 0 auto;
+}
+
+.ci-needs-pill[data-active='true'] {
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 15%, transparent));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ci-needs-pill[data-active='true'] .ci-needs-pill__dot {
+  background: var(--accent);
+}
+
+.ci-needs-pill__count {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-weight: 600;
+}
+
+/* Right-drawer quick toggles */
+.ci-drawer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ci-drawer-btn:hover {
+  background: var(--hover-fill, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  color: var(--text-primary);
+}
+
+.ci-drawer-btn[aria-pressed='true'] {
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 14%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  color: var(--text-primary);
+}
+
+.ci-drawer-btn--quiet {
+  color: var(--text-muted);
+}
+
+.ci-drawer-btn__count {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+/* Scrollable calm body beneath header */
+.ci-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+/* Expanded Needs You decision cards */
+.ci-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.ci-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--block-stroke, var(--separator));
+  background: var(--surface-elevated, var(--bg));
+  min-width: 0;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.ci-card:hover,
+.ci-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--block-stroke, var(--separator)));
+}
+
+.ci-card[data-selected='true'] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--block-stroke, var(--separator)));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-elevated, var(--bg)));
+}
+
+.ci-card__main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ci-card__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ci-card__title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-card__summary {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-card__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.ci-ws-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-age {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* Hover / focus-within revealed card actions */
+.ci-card__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease, visibility 120ms ease;
+}
+
+.ci-card:hover .ci-card__actions,
+.ci-card:focus-within .ci-card__actions {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.ci-card__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid var(--block-stroke, var(--separator));
+  border-radius: var(--control-radius, 8px);
+  background: var(--pane);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ci-card__btn:hover {
+  background: var(--hover-fill, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  color: var(--text-primary);
+}
+
+.ci-card__btn--primary {
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 16%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ci-card__btn--primary:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text-primary);
+}
+
+/* Folded Shelves (Working / Snoozed / Settled) */
+.ci-shelves {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ci-shelf {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ci-shelf__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ci-shelf__toggle:hover {
+  background: var(--hover-fill, color-mix(in srgb, var(--text-primary) 5%, transparent));
+  color: var(--text-primary);
+}
+
+.ci-shelf__label-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ci-shelf__count {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+
+.ci-shelf__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 4px 18px;
+  min-width: 0;
+}
+
+.ci-shelf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 120ms ease;
+}
+
+.ci-shelf-row:hover,
+.ci-shelf-row:focus-within {
+  background: var(--hover-fill, color-mix(in srgb, var(--text-primary) 5%, transparent));
+}
+
+.ci-shelf-row[data-selected='true'] {
+  background: var(--selected-fill, color-mix(in srgb, var(--accent) 12%, transparent));
+}
+
+.ci-shelf-row__left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ci-shelf-row__title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-shelf-row__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.ci-shelf-row__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease, visibility 120ms ease;
+}
+
+.ci-shelf-row:hover .ci-shelf-row__actions,
+.ci-shelf-row:focus-within .ci-shelf-row__actions {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.ci-shelf__empty {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Workspaces quick-switch view */
+.ci-workspaces {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ci-ws-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-row, 28px);
+  padding: 0 10px;
+  border: 1px solid var(--block-stroke, var(--separator));
+  border-radius: var(--control-radius, 8px);
+  background: var(--surface-elevated, var(--bg));
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ci-ws-pill:hover {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--block-stroke, var(--separator)));
+}
+
+.ci-ws-pill[data-selected='true'] {
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 14%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ci-seg__btn,
+  .ci-drawer-btn,
+  .ci-card,
+  .ci-card__actions,
+  .ci-card__btn,
+  .ci-shelf__toggle,
+  .ci-shelf-row,
+  .ci-shelf-row__actions,
+  .ci-ws-pill {
+    transition: none;
+  }
+}

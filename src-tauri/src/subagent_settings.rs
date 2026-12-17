@@ -371,11 +371,11 @@ pub fn load_subagent_settings() -> SubagentSettings {
 
 pub fn save_subagent_settings(input: SubagentSettings) -> Result<SubagentSettings, String> {
     let normalized = normalize_settings(input)?;
-    let encoded = serde_json::to_string(&normalized)
-        .map_err(|err| format!("Failed to serialize subagent settings: {err}"))?;
-    app_state_set_checked(SUBAGENT_SETTINGS_KEY, &encoded)
-        .map_err(|err| format!("Failed to save subagent settings: {err}"))?;
-    let _ = crate::dispatch::cli::install_dispatch_skill();
+    let encoded = serde_json::to_string(&normalized).map_err(|err| format!("Failed to serialize subagent settings: {err}"))?;
+    app_state_set_checked(SUBAGENT_SETTINGS_KEY, &encoded).map_err(|err| format!("Failed to save subagent settings: {err}"))?;
+    if !cfg!(test) {
+        let _ = std::thread::Builder::new().name("kite-install-dispatch-skill".into()).spawn(|| { let _ = crate::dispatch::cli::install_dispatch_skill(); });
+    }
     Ok(normalized)
 }
 

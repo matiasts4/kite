@@ -812,4 +812,127 @@ describe('SubagentsTab', () => {
     });
     expect(await screen.findByText('Free-lane daily budget saved.')).toBeInTheDocument();
   });
+
+  it('renders calm loading copy and disables Section 2 stack controls while initial load is pending', async () => {
+    let resolveInitial!: (value: unknown) => void;
+    const baseImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, any>) => {
+      if (cmd === 'get_subagent_settings' && args?.cachedOnly) {
+        return new Promise((resolve) => {
+          resolveInitial = resolve;
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(<SubagentsTab />);
+
+    expect(screen.getByText('Loading curated stack…')).toBeInTheDocument();
+    expect(screen.queryByText('No models in the curated stack yet')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Add to stack/i })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Provider' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Model' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Effort' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /New role/i })).toBeDisabled();
+
+    await act(async () => {
+      resolveInitial({
+        ...structuredClone(INITIAL_SNAPSHOT),
+        settings: { ...INITIAL_SNAPSHOT.settings, stack: [], defaultDelegation: null },
+      });
+    });
+
+    expect(await screen.findByText('No models in the curated stack yet')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Provider' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /New role/i })).toBeEnabled();
+  });
+
+  it('updates providers in Phase 2 background refresh without overwriting user-edited settings', async () => {
+    const user = userEvent.setup();
+    let resolveRefresh!: (value: unknown) => void;
+    const baseImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, any>) => {
+      if (cmd === 'get_subagent_settings' && args?.refreshProviders) {
+        return new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(<SubagentsTab />);
+
+    expect(await screen.findByRole('button', { name: 'Strict' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Strict' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Strict' })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'get_subagent_settings',
+      expect.objectContaining({ refreshProviders: true })
+    );
+
+    const staleSettingsWithNewProvider = structuredClone(INITIAL_SNAPSHOT);
+    staleSettingsWithNewProvider.settings.overridePolicy = 'ask';
+    staleSettingsWithNewProvider.providers.push({
+      provider: 'codex',
+      state: 'ready',
+      binaryPresent: true,
+      signedIn: true,
+      supportsModelDiscovery: true,
+      modelCount: 1,
+      sampleModels: ['gpt-5.4'],
+      inStack: false,
+      stackModels: [],
+      isDefaultDelegation: false,
+    });
+
+    await act(async () => {
+      resolveRefresh(staleSettingsWithNewProvider);
+    });
+
+    expect(screen.getByRole('button', { name: 'Strict' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('combobox', { name: 'Provider' }));
+    expect(await screen.findByRole('option', { name: /Codex/i })).toBeInTheDocument();
+  });
+
+  it('prevents a delayed initial get_subagent_settings response from overwriting a newer saved setting', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<SubagentsTab />);
+    expect(await screen.findByRole('button', { name: 'Strict' })).toBeEnabled();
+    unmount();
+
+    let resolveDelayedInitial!: (value: unknown) => void;
+    const baseImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, any>) => {
+      if (cmd === 'get_subagent_settings' && args?.cachedOnly) {
+        return new Promise((resolve) => {
+          resolveDelayedInitial = resolve;
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(<SubagentsTab />);
+
+    const strictBtn = screen.getByRole('button', { name: 'Strict' });
+    expect(strictBtn).toBeEnabled();
+    await user.click(strictBtn);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'save_subagent_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ overridePolicy: 'strict' }),
+        })
+      );
+    });
+    expect(strictBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await act(async () => {
+      resolveDelayedInitial(structuredClone(INITIAL_SNAPSHOT));
+    });
+
+    expect(screen.getByRole('button', { name: 'Strict' })).toHaveAttribute('aria-pressed', 'true');
+  });
 });

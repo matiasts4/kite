@@ -1042,10 +1042,7 @@ export async function listChatProviderModels(
   };
 }
 
-export async function getSubagentSettings(params?: {
-  workspacePath?: string | null;
-  workspaceId?: string | null;
-}): Promise<SubagentSettingsSnapshot> {
+export async function getSubagentSettings(params?: { workspacePath?: string | null; workspaceId?: string | null; cachedOnly?: boolean; refreshProviders?: boolean }): Promise<SubagentSettingsSnapshot> {
   const res = await invokeCommand<{
     ok?: boolean;
     error?: string;
@@ -1054,8 +1051,9 @@ export async function getSubagentSettings(params?: {
     roles?: SubagentRoleRecord[];
     workspacePath?: string | null;
   }>('get_subagent_settings', {
-    workspacePath: params?.workspacePath ?? null,
-    workspaceId: params?.workspaceId ?? null,
+    workspacePath: params?.workspacePath ?? null, workspaceId: params?.workspaceId ?? null,
+    ...(params?.cachedOnly !== undefined ? { cachedOnly: params.cachedOnly } : {}),
+    ...(params?.refreshProviders !== undefined ? { refreshProviders: params.refreshProviders } : {}),
   });
   const unwrapped = unwrapSubagentCommandResult(res, 'Failed to load subagent settings');
   return {

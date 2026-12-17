@@ -5,6 +5,13 @@ import { settingsRuntimeEs } from './settingsRuntime.es';
 export const settingsRuntimeMessages = defineMessages({
   en: {
     ...settingsRuntimeEn,
+    subagentsPolicyAllowDesc:
+      'Omitting a model uses your configured default/stack; explicitly requesting another model runs directly, falling back to your configured defaults if unavailable.',
+    subagentsPolicyAskDesc:
+      'Omitting a model uses your configured default/stack; explicitly requesting another model requires --override-stack and falls back to your configured defaults if unavailable.',
+    subagentsStackLoadingTitle: 'Loading curated stack…',
+    subagentsStackLoadingDesc:
+      'Fetching your configured subagent models and connected providers.',
     subagentsWorkspaceAutoCommitGroupTitle: 'Per-workspace routine local commit & merge',
     subagentsWorkspaceAutoCommitDesc:
       'Off by default. Opting in lets full-access routines commit and merge locally ONLY on non-protected feature branches. Protected branches (main/master), force-push, clean-room sanitizer, and git push remain strictly guarded.',
@@ -29,6 +36,13 @@ export const settingsRuntimeMessages = defineMessages({
   },
   es: {
     ...settingsRuntimeEs,
+    subagentsPolicyAllowDesc:
+      'Si omites un modelo se usa tu predeterminado/stack configurado; solicitar otro modelo explícitamente se ejecuta directo y vuelve a tus predeterminados si no está disponible.',
+    subagentsPolicyAskDesc:
+      'Si omites un modelo se usa tu predeterminado/stack configurado; solicitar otro modelo explícitamente requiere --override-stack y vuelve a tus predeterminados si no está disponible.',
+    subagentsStackLoadingTitle: 'Cargando stack curado…',
+    subagentsStackLoadingDesc:
+      'Obteniendo tus modelos de subagentes configurados y proveedores conectados.',
     subagentsWorkspaceAutoCommitGroupTitle: 'Commit y merge local automático por espacio de trabajo',
     subagentsWorkspaceAutoCommitDesc:
       'Desactivado por defecto. Al activarlo, las rutinas con acceso completo pueden hacer commit y merge local SOLO en ramas de funcionalidad no protegidas. Las ramas protegidas (main/master), force-push, el sanitizador y git push siguen bloqueados en código.',

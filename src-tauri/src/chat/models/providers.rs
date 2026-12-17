@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const THREAD_PROVIDERS_CACHE_TTL: Duration = Duration::from_secs(10);
+const THREAD_PROVIDERS_CACHE_TTL: Duration = Duration::from_secs(60);
 
 use crate::chat::normalize::catalog_cache_key;
 use crate::chat::utils::{binary_exists, resolve_bin};
@@ -558,6 +558,22 @@ impl ThreadProvidersCache {
         }
     }
 
+    fn peek_matching(&self, settings_key: &str, refresh: bool, bypass_time_ttl: bool) -> Option<Value> {
+        if refresh || bypass_time_ttl { return None; }
+        let guard = self.state.lock().unwrap();
+        guard.as_ref().filter(|(k, at, _)| k == settings_key && at.elapsed() < self.ttl).map(|(_, _, v)| v.clone())
+    }
+
+    pub(super) fn peek_raw(&self, enforce_ttl: bool, bypass_time_ttl: bool) -> Option<Value> {
+        if bypass_time_ttl { return None; }
+        let guard = self.state.lock().unwrap();
+        guard.as_ref().filter(|(_, at, _)| !enforce_ttl || at.elapsed() < self.ttl).map(|(_, _, v)| v.clone())
+    }
+
+    pub(super) fn store(&self, key: String, val: Value) {
+        *self.state.lock().unwrap() = Some((key, Instant::now(), val));
+    }
+
     pub(crate) fn get_or_compute(
         &self,
         settings_key: &str,
@@ -565,30 +581,11 @@ impl ThreadProvidersCache {
         bypass_time_ttl: bool,
         compute: impl FnOnce() -> Value,
     ) -> Value {
-        if !refresh && !bypass_time_ttl {
-            let guard = self.state.lock().unwrap();
-            if let Some((cached_key, cached_at, val)) = guard.as_ref() {
-                if cached_key == settings_key && cached_at.elapsed() < self.ttl {
-                    return val.clone();
-                }
-            }
-        }
-
+        if let Some(val) = self.peek_matching(settings_key, refresh, bypass_time_ttl) { return val; }
         let _singleflight = self.fetch_lock.lock().unwrap();
-        if !refresh && !bypass_time_ttl {
-            let guard = self.state.lock().unwrap();
-            if let Some((cached_key, cached_at, val)) = guard.as_ref() {
-                if cached_key == settings_key && cached_at.elapsed() < self.ttl {
-                    return val.clone();
-                }
-            }
-        }
-
+        if let Some(val) = self.peek_matching(settings_key, refresh, bypass_time_ttl) { return val; }
         let fresh = compute();
-        if !bypass_time_ttl {
-            *self.state.lock().unwrap() =
-                Some((settings_key.to_string(), Instant::now(), fresh.clone()));
-        }
+        if !bypass_time_ttl { self.store(settings_key.to_string(), fresh.clone()); }
         fresh
     }
 
@@ -599,7 +596,7 @@ impl ThreadProvidersCache {
 
 static THREAD_PROVIDERS_CACHE: OnceLock<ThreadProvidersCache> = OnceLock::new();
 
-fn thread_providers_cache() -> &'static ThreadProvidersCache {
+pub(super) fn thread_providers_cache() -> &'static ThreadProvidersCache {
     THREAD_PROVIDERS_CACHE
         .get_or_init(|| ThreadProvidersCache::new(THREAD_PROVIDERS_CACHE_TTL))
 }

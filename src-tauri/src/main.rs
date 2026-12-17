@@ -15,6 +15,7 @@ pub fn get_app_handle() -> Option<&'static tauri::AppHandle> {
 pub mod logger;
 pub use kite_exec as hidden_exec;
 pub mod persist;
+pub mod app_lifecycle;
 pub mod window;
 pub mod session;
 pub mod session_resolver;
@@ -91,23 +92,17 @@ pub mod voice_audio;
 pub mod voice_realtime;
 pub mod remote;
 pub mod native_agent;
-pub mod workspace_mods_ipc;
+pub mod workspace_mods_ipc; pub mod git_workbench_ipc; pub mod db_explorer_ipc; pub mod services_hub_ipc; pub mod notifications_focus; pub mod android_grpc_stream;
 pub mod host_events;
 pub mod headless_server;
 pub mod mandates;
 pub mod argos_brief;
+pub mod quick_notes;
 
 use logger::{log_fatal, log_trace};
 use tauri::Manager;
-use acp::*;
-use agent_maintenance::*;
-use odd_tasks::*;
-use show_canvas::commands::*;
-use operator_runtime::*;
-use audio_ducking::*;
-use agent_inbox::*;
-use connections::*;
-use credentials::*;
+use crate::{acp::*, agent_maintenance::*, odd_tasks::*, show_canvas::commands::*, operator_runtime::*};
+use crate::{audio_ducking::*, agent_inbox::*, connections::*, credentials::*};
 
 use account_switcher::*;
 use agent_campaigns::*;
@@ -585,8 +580,9 @@ fn main() {
 
     #[cfg(not(debug_assertions))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             log_trace("Single instance hook triggered: focusing main window");
+            crate::app_lifecycle::crash_and_launch::record_and_emit_launch_intent(app, &args, &cwd);
             if let Some(w) = app.get_webview_window("main") {
                 crate::window::present_main_window(&w, false);
             }
@@ -696,8 +692,6 @@ fn main() {
             crate::core_daemon::mark_core_daemon_startup_pending();
             std::thread::spawn(|| {
                 let startup_guard = crate::core_daemon::CoreDaemonStartupGuard::new();
-                // A detached core owns terminal PTYs and background dispatch; connect eagerly
-                // so daemon-emitted events reach the WebView from startup.
                 let external_owner = crate::core_daemon::ensure_core_daemon_started();
                 drop(startup_guard);
                 if external_owner {
@@ -705,32 +699,32 @@ fn main() {
                 } else {
                     crate::dispatch_wire::start_background();
                 }
+                let force_gui = std::env::var("KITE_GUI_HOST_REMOTE_GATEWAY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                if crate::core_daemon::lifecycle::should_gui_host_remote_gateway(external_owner, force_gui) {
+                    crate::remote::start_remote_gateway_if_enabled();
+                }
             });
             crate::system_metrics::init_benchmark_from_env();
             let shortcut_handle = app.handle().clone();
             std::thread::spawn(move || {
                 crate::window::init_companion_global_shortcut(shortcut_handle);
-                crate::remote::start_remote_gateway_if_enabled();
                 crate::remote::start_auto_connect_remote_nodes();
             });
+            crate::app_lifecycle::init_app_lifecycle_on_setup(app.handle());
             crate::plugin_runtime::init_plugin_runtime_background();
             let windows = app.webview_windows();
-            log_trace(&format!("Windows count in setup: {}", windows.len()));
-            for (label, w) in &windows {
-                log_trace(&format!("Window label: {}, is_visible: {:?}", label, w.is_visible()));
-            }
-            log_trace(&format!(
-                "Setup hook finished (setup_done: {}ms)",
-                startup_t0.elapsed().as_millis()
-            ));
+            log_trace(&format!("Setup finished: windows={}, setup_done={}ms", windows.len(), startup_t0.elapsed().as_millis()));
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
-                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
-                        crate::core_daemon::on_client_window_close();
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        if !crate::app_lifecycle::tray::handle_main_window_close_requested(window, api) {
+                            crate::core_daemon::on_client_window_close();
+                        }
                     }
+                    tauri::WindowEvent::Destroyed => { crate::core_daemon::on_client_window_close(); }
                     tauri::WindowEvent::Focused(focused) => {
                         use tauri::Emitter;
                         let minimized = window.is_minimized().unwrap_or(false);
@@ -1157,8 +1151,8 @@ fn main() {
             get_android_cost_metrics,
             get_ctx_economy_config,
             set_ctx_economy_config,
-            workspace_mods_ipc::list_workspace_scripts,
-            workspace_mods_ipc::list_git_timeline_snapshot,
+            workspace_mods_ipc::list_workspace_scripts, workspace_mods_ipc::list_git_timeline_snapshot,
+            git_workbench_ipc::git_workbench_commit_detail, git_workbench_ipc::git_workbench_run_action, git_workbench_ipc::git_workbench_pr_summary, db_explorer_ipc::db_explorer_discover, db_explorer_ipc::db_explorer_sqlite_schema, db_explorer_ipc::db_explorer_sqlite_query, services_hub_ipc::services_hub_list, services_hub_ipc::services_hub_start, services_hub_ipc::services_hub_stop, services_hub_ipc::services_hub_logs, notifications_focus::notification_focus_target, android_grpc_stream::android_stream_start, android_grpc_stream::android_stream_stop, android_grpc_stream::android_stream_status,
             get_android_qa_state,
             takeover_android_qa,
             resume_android_qa,
@@ -1255,6 +1249,11 @@ fn main() {
             template_catalog::mod_commands::write_mod_state,
             template_catalog::mod_commands::delete_mod_state,
             template_catalog::mod_commands::sideload_local_mod_pack,
+            quick_notes::commands::list_quick_notes,
+            quick_notes::commands::create_quick_note,
+            quick_notes::commands::update_quick_note,
+            quick_notes::commands::delete_quick_note,
+            quick_notes::commands::dispatch_quick_note,
             template_catalog::character_commands::list_character_pack_catalog,
             template_catalog::character_commands::list_installed_character_packs,
             template_catalog::character_commands::install_character_pack,
@@ -1469,20 +1468,13 @@ fn main() {
             argos_brief::list_argos_reminders,
             argos_brief::cancel_argos_reminder,
             argos_brief::evaluate_due_argos_reminders,
+            app_lifecycle::app_lifecycle_get_settings, app_lifecycle::app_lifecycle_update_settings, app_lifecycle::app_lifecycle_quit_summary, app_lifecycle::app_lifecycle_hide_to_tray, app_lifecycle::app_lifecycle_request_quit,
+            app_lifecycle::app_lifecycle_power_state, app_lifecycle::app_lifecycle_crash_report_get, app_lifecycle::app_lifecycle_crash_report_dismiss, app_lifecycle::app_lifecycle_consume_launch_intent, remote::sync_controls::remote_sync_policy_get, remote::sync_controls::remote_sync_policy_set,
         ]);
         let mut context = tauri::generate_context!();
-        if cfg!(debug_assertions) {
-            context.config_mut().identifier = "dev.kite.code.dev".to_string();
-        }
-        log_trace(&format!(
-            "[PID {}] Building Tauri context with identifier = {}",
-            pid,
-            context.config().identifier
-        ));
-
-        let app = builder
-            .build(context)
-            .expect("error while building Kite Code application");
+        if cfg!(debug_assertions) { context.config_mut().identifier = "dev.kite.code.dev".to_string(); }
+        log_trace(&format!("[PID {}] Building Tauri context id={}", pid, context.config().identifier));
+        let app = builder.build(context).expect("error while building Kite Code application");
 
     log_trace(&format!("[PID {}] Tauri application built successfully, running event loop", pid));
 
@@ -1493,12 +1485,13 @@ fn main() {
                 crate::audio_ducking::restore_audio_immediate();
                 crate::voice_audio::offline_stt::shutdown_warm_whisper_server();
                 crate::browser_cdp::shutdown_managed_headless_chromium();
-                crate::plugin_runtime::shutdown_plugin_runtime();
+                crate::plugin_runtime::shutdown_plugin_runtime(); crate::services_hub_ipc::shutdown_all_managed_services(); crate::android_grpc_stream::shutdown_all_android_streams();
                 crate::remote::shutdown_remote_node_sessions();
                 crate::remote::shutdown_remote_gateway();
                 crate::operator_runtime::shutdown_warm_operator_sessions();
                 crate::chat::title_gen::shutdown_warm_title_worker();
                 crate::dispatch_wire::shutdown_gui_bridge();
+                crate::persist::flush_persist_async();
                 crate::core_daemon::on_client_window_close();
             }
             tauri::RunEvent::Exit => {
@@ -1506,18 +1499,17 @@ fn main() {
                 crate::audio_ducking::restore_audio_immediate();
                 crate::voice_audio::offline_stt::shutdown_warm_whisper_server();
                 crate::browser_cdp::shutdown_managed_headless_chromium();
-                crate::plugin_runtime::shutdown_plugin_runtime();
+                crate::plugin_runtime::shutdown_plugin_runtime(); crate::services_hub_ipc::shutdown_all_managed_services(); crate::android_grpc_stream::shutdown_all_android_streams();
                 crate::remote::shutdown_remote_node_sessions();
                 crate::remote::shutdown_remote_gateway();
                 crate::operator_runtime::shutdown_warm_operator_sessions();
                 crate::chat::title_gen::shutdown_warm_title_worker();
                 crate::dispatch_wire::shutdown_gui_bridge();
+                crate::persist::flush_persist_async();
+                crate::app_lifecycle::crash_and_launch::clear_running_sentinel();
                 crate::core_daemon::on_client_window_close();
             }
-            tauri::RunEvent::MainEventsCleared => {
-                // Do NOT log MainEventsCleared. It triggers dozens of times per second,
-                // and writing synchronously to app.log on disk blocks the main UI message pump.
-            }
+            tauri::RunEvent::MainEventsCleared => {}
             _other => {}
         }
     });

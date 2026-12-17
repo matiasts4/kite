@@ -353,26 +353,22 @@ pub fn handle_control_rpc_request(
             let p = params.unwrap_or_else(|| json!({}));
             Ok(crate::terminal::read_terminal_output_local_sync(p))
         }
-
         "session.restart_autopilot" => {
             let p = params.unwrap_or_else(|| json!({}));
             Ok(crate::terminal::restart_agent_terminal_for_autopilot_local_sync(p))
         }
-
         "session.inspect_provider" => {
             let p = params.unwrap_or_else(|| json!({}));
             let provider = p.get("provider").and_then(|v| v.as_str()).unwrap_or("");
             let report = crate::terminal::inspect_provider_sessions_local(provider);
             serde_json::to_value(report).map_err(|e| e.to_string())
         }
-
         "session.quiesce_provider" => {
             let p = params.unwrap_or_else(|| json!({}));
             let provider = p.get("provider").and_then(|v| v.as_str()).unwrap_or("");
             let list = crate::terminal::quiesce_provider_terminals_local(provider);
             serde_json::to_value(list).map_err(|e| e.to_string())
         }
-
         "session.respawn_provider" => {
             let p = params.unwrap_or_else(|| json!({}));
             let provider = p.get("provider").and_then(|v| v.as_str()).unwrap_or("");
@@ -385,7 +381,6 @@ pub fn handle_control_rpc_request(
             crate::terminal::respawn_provider_terminals_local(provider, label, email, &quiesced);
             Ok(json!({ "ok": true }))
         }
-
         "core.status" => {
             let active = get_terminals().lock().map(|m| m.len()).unwrap_or(0);
             let plane = crate::terminal::get_terminal_data_plane_local_snapshot();
@@ -464,16 +459,19 @@ pub fn handle_control_rpc_request(
             }))
         }
 
-        "core.shutdown" => {
-            log_trace("core.shutdown requested: snapshotting and terminating all background terminals");
-            crate::terminal::snapshot_and_shutdown_all_terminals("core_shutdown");
+        "core.shutdown" | "daemon.shutdown" => {
+            let preserve = params.as_ref().and_then(|p| p.get("preserveSessions")).and_then(|v| v.as_bool()).unwrap_or(false);
+            log_trace(&format!("daemon shutdown requested (preserveSessions={preserve})"));
+            if preserve {
+                crate::terminal::flush_all_terminal_scrollbacks();
+            } else {
+                crate::terminal::snapshot_and_shutdown_all_terminals("core_shutdown");
+            }
             CORE_DAEMON_RUNNING.store(false, Ordering::SeqCst);
-            // Wake the accept loop so the daemon exits immediately instead of
-            // waiting for the next client connection.
             daemon_shutdown_notify().notify_one();
-            Ok(json!({ "shuttingDown": true }))
+            Ok(json!({ "shuttingDown": true, "preserveSessions": preserve }))
         }
-
+        "remote.gateway.sync" => super::lifecycle::handle_daemon_remote_gateway_sync(params.as_ref()),
         unknown => Err(format!("Unknown JSON-RPC method: {}", unknown)),
     }
 }
@@ -568,6 +566,7 @@ pub fn run_core_daemon_main() {
     // Loopback agent dispatch lives inside the daemon so an external script can
     // dispatch while no GUI window is open (S5).
     crate::dispatch_wire::start_background();
+    super::lifecycle::start_daemon_hosted_remote_gateway();
     let resource_settings = crate::native_agent::load_runtime_resource_settings();
     if should_start_mcp_http_hub_with(
         &resource_settings,

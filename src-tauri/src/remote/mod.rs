@@ -7,12 +7,19 @@ pub mod events;
 pub mod file_preview;
 pub mod gallery_sync;
 pub mod host_profile;
+pub mod hub;
+pub mod media_detach;
 pub mod memory_sync;
 pub mod mobile_update;
+pub mod notify;
 pub mod preview_proxy;
+pub mod push;
+pub mod push_quota_rpc;
 pub mod receipts;
 pub mod rpc;
 pub mod server;
+pub mod session_lifecycle;
+pub mod sync_controls;
 pub mod tailscale;
 pub mod terminal;
 pub mod terminal_sanitize;
@@ -21,6 +28,14 @@ pub mod voice;
 pub mod ws_transport;
 #[cfg(test)]
 pub mod tests;
+#[cfg(test)]
+mod hub_tests;
+#[cfg(test)]
+mod media_detach_tests;
+#[cfg(test)]
+mod push_tests;
+#[cfg(test)]
+mod sync_controls_tests;
 #[cfg(test)]
 mod terminal_tests;
 #[cfg(test)]
@@ -435,12 +450,46 @@ fn devices_snapshot_with_connected(rt: &RemoteGatewayRuntime) -> Vec<PairedDevic
 }
 
 pub fn start_remote_gateway_if_enabled() {
+    if !sync_controls::is_remote_control_enabled() {
+        return;
+    }
     let rt = Arc::clone(runtime());
-    ensure_realtime_event_bridge(&rt);
-    if rt.auth.config_snapshot().enabled {
+    let cfg = rt.auth.config_snapshot();
+    if cfg.enabled || cfg.auto_start {
+        ensure_realtime_event_bridge(&rt);
         tauri::async_runtime::spawn(async move {
             if let Err(err) = rt.sync_server_with_config().await {
                 crate::logger::log_trace(&format!("remote gateway startup failed: {err}"));
+            }
+        });
+    }
+}
+
+pub(crate) fn persist_gateway_enabled_only(enabled: bool) -> Result<(), String> {
+    let rt = runtime();
+    let _ = rt.auth.configure_full(Some(enabled), None, None, Some(enabled), None, None)?;
+    Ok(())
+}
+
+pub fn sync_daemon_remote_gateway(enabled: Option<bool>) {
+    let rt = Arc::clone(runtime());
+    if let Some(flag) = enabled {
+        let _ = sync_controls::global_sync_policy_store().update_local(Some(flag), None, None, None);
+        let _ = rt.auth.configure_full(Some(flag), None, None, Some(flag), None, None);
+    }
+    if sync_controls::is_remote_control_enabled() {
+        ensure_realtime_event_bridge(&rt);
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            if let Err(err) = rt.sync_server_with_config().await {
+                crate::logger::log_trace(&format!("daemon remote gateway sync failed: {err}"));
+            }
+        });
+    } else {
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = rt.sync_server_with_config().await {
+                crate::logger::log_trace(&format!("daemon remote gateway sync failed: {err}"));
             }
         });
     }

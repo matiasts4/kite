@@ -640,5 +640,38 @@ pub(super) fn service_tool_definitions() -> Vec<Value> {
                 "required": ["action"]
             }
         }),
+        json!({
+            "name": "kite_notes",
+            "description": "List, inspect, create, update, or delete Quick Notes & Ideas Inbox entries shared across Desktop, Mobile, and proactive agents (Evolution Architect, Argos). Use to capture voice/chat ideas or link investigated notes to Suggestions/Campaigns.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "get", "create", "update", "delete"]
+                    },
+                    "id": { "type": "string", "description": "Quick note identifier (e.g. qn-...)." },
+                    "title": { "type": "string", "description": "Optional short title (auto-derived from first line if omitted)." },
+                    "text": { "type": "string", "description": "Quick note / idea body." },
+                    "workspace_id": { "type": "string", "description": "Optional workspace scope id." },
+                    "target_agent": { "type": "string", "description": "Optional target agent slug or id (e.g. evolution-architect, argos)." },
+                    "status": {
+                        "type": "string",
+                        "enum": ["open", "investigating", "suggested", "done", "archived"]
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["desktop", "mobile", "voice", "agent"]
+                    },
+                    "linked_suggestion_id": { "type": "string", "description": "Linked agent suggestion id." },
+                    "linked_campaign_id": { "type": "string", "description": "Linked Evolution campaign id." },
+                    "linked_thread_id": { "type": "string", "description": "Linked investigation thread id." },
+                    "agent_feedback": { "type": "string", "description": "Concise 1-2 line outcome or suggestion summary returned by the agent." },
+                    "include_archived": { "type": "boolean" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["action"]
+            }
+        }),
     ]
 }

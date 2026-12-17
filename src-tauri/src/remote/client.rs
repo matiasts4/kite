@@ -3241,7 +3241,7 @@ async fn run_persistent_session(
                     }
                 }
                 _ = memory_sync_interval.tick() => {
-                    if store.node_supports_memory_sync(&node_id) {
+                    if super::sync_controls::is_background_memory_sync_enabled() && store.node_supports_memory_sync(&node_id) {
                         let store_mem = store.clone();
                         let node_id_mem = node_id.clone();
                         spawn_background(async move {
@@ -4143,6 +4143,7 @@ fn save_nodes_to_disk(path: &Path, file_data: &RemoteNodesFile) -> Result<(), St
 }
 
 pub fn start_auto_connect_remote_nodes() {
+    if !super::sync_controls::is_auto_connect_remote_nodes_enabled() { return; }
     default_store().start_auto_connect_sessions();
 }
 
@@ -4507,6 +4508,7 @@ pub async fn remote_node_list_previews() -> Result<Value, String> {
 
 pub fn schedule_context_mirror_sync_debounced() {
     super::memory_sync::schedule_memory_sync_debounced();
+    if !super::sync_controls::is_background_context_sync_enabled() { return; }
     let Some(store) = DEFAULT_STORE.get() else {
         return;
     };
@@ -4559,6 +4561,7 @@ pub async fn remote_node_context_mirror_status(
 }
 
 pub(crate) fn schedule_memory_sync_debounced_inner() {
+    if !super::sync_controls::is_background_memory_sync_enabled() { return; }
     let Some(store) = DEFAULT_STORE.get() else {
         return;
     };

@@ -746,13 +746,50 @@ fn spawn_detached_core_daemon() -> bool {
     command.spawn().is_ok()
 }
 
+fn maybe_replace_older_daemon() -> bool {
+    let Ok(status) = send_core_daemon_rpc("core.status", None) else {
+        return false;
+    };
+    let running_version = status.get("coreVersion").and_then(|v| v.as_str());
+    if !super::lifecycle::should_replace_running_daemon(
+        running_version,
+        super::pipe::CORE_VERSION,
+    ) {
+        return false;
+    }
+    log_trace(&format!(
+        "Replacing older kite-core daemon ({}) with bundled version {}",
+        running_version.unwrap_or("unknown"),
+        super::pipe::CORE_VERSION
+    ));
+    let params = Some(json!({ "preserveSessions": true }));
+    if let Err(err) = send_core_daemon_rpc("daemon.shutdown", params.clone()) {
+        if err.contains("Unknown JSON-RPC method") {
+            let _ = send_core_daemon_rpc("core.shutdown", params);
+        }
+    }
+    if let Ok(mut guard) = core_connection_slot().lock() {
+        *guard = None;
+    }
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(50));
+        if !probe_core_daemon_pipe() {
+            break;
+        }
+    }
+    if let Ok(mut guard) = core_connection_slot().lock() {
+        *guard = None;
+    }
+    true
+}
+
 /// Starts (or discovers) the background core.
 ///
 /// Returns true when an out-of-process daemon owns the pipe, so the caller can
 /// skip starting a second loopback dispatch listener in the GUI process.
 pub fn ensure_core_daemon_started() -> bool {
     *CORE_DAEMON_OWNER.get_or_init(|| {
-        if probe_core_daemon_pipe() {
+        if probe_core_daemon_pipe() && !maybe_replace_older_daemon() {
             log_trace("Connected to an existing kite-core daemon");
             return true;
         }

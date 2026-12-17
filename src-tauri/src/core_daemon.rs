@@ -1,5 +1,6 @@
 pub mod client;
 pub mod credits;
+pub mod lifecycle;
 pub mod pipe;
 pub mod server;
 #[cfg(test)]

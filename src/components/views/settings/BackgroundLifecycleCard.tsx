@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   appLifecycleGetSettings,
   appLifecycleUpdateSettings,
@@ -7,6 +7,14 @@ import {
   type UpdateAppLifecycleSettingsArgs,
 } from '../../../lib/ipc/appLifecycle';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
+import {
+  areSettingsSnapshotsEqual,
+  bumpBackgroundLifecycleEpoch,
+  getBackgroundLifecycleCache,
+  getBackgroundLifecycleEpoch,
+  loadBackgroundLifecycleSnapshot,
+  setBackgroundLifecycleCache,
+} from './settingsHydrationCache';
 
 const DEFAULT_SETTINGS: AppLifecycleSettings = {
   closeBehavior: 'ask',
@@ -22,22 +30,32 @@ const CLOSE_OPTIONS: Array<{ value: CloseBehavior; label: string }> = [
 ];
 
 export const BackgroundLifecycleCard: React.FC = () => {
-  const [settings, setSettings] = useState<AppLifecycleSettings>(DEFAULT_SETTINGS);
-  const [loading, setLoading] = useState(true);
+  const [settings, setSettings] = useState<AppLifecycleSettings>(
+    () => getBackgroundLifecycleCache() ?? DEFAULT_SETTINGS
+  );
+  const [loading, setLoading] = useState(() => getBackgroundLifecycleCache() === null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   useEffect(() => {
     let active = true;
-    void appLifecycleGetSettings()
-      .then((res) => {
-        if (active) {
+    const startEpoch = getBackgroundLifecycleEpoch();
+    void loadBackgroundLifecycleSnapshot({
+      force: true,
+      fetcher: appLifecycleGetSettings,
+    })
+      .then(({ settings: res }) => {
+        if (!active) return;
+        if (startEpoch !== getBackgroundLifecycleEpoch()) return;
+        if (!areSettingsSnapshotsEqual(settingsRef.current, res)) {
           setSettings(res);
-          setError(null);
         }
+        setError(null);
       })
       .catch((err: unknown) => {
-        if (active) {
+        if (active && getBackgroundLifecycleCache() === null) {
           const msg = err instanceof Error ? err.message : 'Failed to load lifecycle settings.';
           if (!/running in a web browser/i.test(msg)) {
             setError(msg);
@@ -54,12 +72,15 @@ export const BackgroundLifecycleCard: React.FC = () => {
 
   const applyPatch = async (patch: UpdateAppLifecycleSettingsArgs) => {
     if (saving) return;
+    bumpBackgroundLifecycleEpoch();
     const prev = settings;
-    setSettings({ ...prev, ...patch });
+    const optimistic = { ...prev, ...patch };
+    setSettings(optimistic);
     setSaving(true);
     setError(null);
     try {
       const updated = await appLifecycleUpdateSettings(patch);
+      setBackgroundLifecycleCache(updated);
       setSettings(updated);
     } catch (err: unknown) {
       setSettings(prev);

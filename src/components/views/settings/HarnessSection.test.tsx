@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { HarnessSection } from './HarnessSection';
+import { resetAllSettingsHydrationCachesForTest } from './settingsHydrationCache';
 import {
   HARNESS_HOSTS,
   type ApplyReport,
@@ -153,6 +154,7 @@ const SAMPLE_PREFLIGHT: CutoverPreflight = {
 describe('HarnessSection & HarnessBackupDrawer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAllSettingsHydrationCachesForTest();
     resetAppLocaleForTests();
   });
 

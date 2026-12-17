@@ -13,6 +13,7 @@ vi.mock('../../../lib/ipc/remoteSyncPolicy', () => ({
 }));
 
 import { RemoteSyncControlsCard } from './RemoteSyncControlsCard';
+import { resetAllSettingsHydrationCachesForTest } from './settingsHydrationCache';
 
 const BASE_POLICY: RemoteSyncPolicy = {
   remoteControlEnabled: false,
@@ -25,6 +26,7 @@ const BASE_POLICY: RemoteSyncPolicy = {
 describe('RemoteSyncControlsCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAllSettingsHydrationCachesForTest();
     mockGetPolicy.mockResolvedValue(BASE_POLICY);
     mockSetPolicy.mockImplementation(async (args) => ({ ...BASE_POLICY, ...args }));
   });

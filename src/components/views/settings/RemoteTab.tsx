@@ -31,105 +31,26 @@ import { generateQrSvgData } from '../../../lib/remote/qrSvg';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { CheckIcon, CopyIcon, RefreshCwIcon } from './icons';
 import { RemoteSyncControlsCard } from './RemoteSyncControlsCard';
+import {
+  areSettingsSnapshotsEqual,
+  bumpRemoteTabEpoch,
+  getRemoteTabEpoch,
+  getRemoteTabHydrationCache,
+  setRemoteTabHydrationCache,
+} from './settingsHydrationCache';
+import {
+  DEFAULT_GATEWAY_STATUS,
+  DEFAULT_TAILSCALE_STATUS,
+  extractErrorMessage,
+  formatCountdown,
+  formatLastSeen,
+  formatLocaleDateTime,
+  formatMemorySyncTimestamp,
+  formatPlatformLabel,
+  formatPublishedAt,
+} from './remoteTabHelpers';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
-const DEFAULT_MOBILE_UPDATE: MobileUpdateStatus = {
-  available: false,
-  feedDir: '',
-  versionName: null,
-  versionCode: null,
-  filename: null,
-  sha256: null,
-  sizeBytes: null,
-  releaseNotes: null,
-  publishedAtUnixMs: null,
-  downloadPath: '/mobile/app/latest.apk',
-};
-
-const DEFAULT_TAILSCALE_STATUS: RemoteTailscaleStatus = {
-  installed: false,
-  cliPath: null,
-  backendState: 'NotInstalled',
-  running: false,
-  ipv4: null,
-  dnsName: null,
-  magicDnsSuffix: null,
-  funnelCapable: false,
-  configuredMode: 'off',
-  activeMode: 'off',
-  httpsUrl: null,
-  directIpUrl: null,
-  approvalUrl: null,
-  lastError: null,
-};
-
-const DEFAULT_GATEWAY_STATUS: RemoteGatewayStatus = {
-  enabled: false,
-  running: false,
-  port: 17420,
-  bindMode: 'lan',
-  autoStart: false,
-  publicUrl: null,
-  tailscaleMode: 'off',
-  connectedClients: 0,
-  mobileUpdate: DEFAULT_MOBILE_UPDATE,
-};
-
-function extractErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message.trim()) return err.message;
-  if (typeof err === 'string' && err.trim()) return err;
-  return fallback;
-}
-
-function formatCountdown(totalSeconds: number): string {
-  const clamped = Math.max(0, Math.floor(totalSeconds));
-  const mins = Math.floor(clamped / 60);
-  const secs = clamped % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-function formatPlatformLabel(platform: string, locale?: AppLocale): string {
-  const normalized = platform.trim().toLowerCase();
-  if (normalized === 'android') return 'Android';
-  if (normalized === 'ios') return 'iOS';
-  if (normalized === 'web') return 'Web';
-  return platform || translate(settingsRuntimeMessages, 'remoteDeviceFallback', undefined, locale);
-}
-
-function formatLocaleDateTime(unixMs: number, locale?: AppLocale): string {
-  try {
-    const tag = locale === 'es' ? 'es-ES' : 'en-US';
-    return new Intl.DateTimeFormat(tag, { dateStyle: 'short', timeStyle: 'short' }).format(
-      new Date(unixMs)
-    );
-  } catch (err) {
-    console.warn('[RemoteTab] Failed to format timestamp:', err);
-    return new Date(unixMs).toLocaleString();
-  }
-}
-
-function formatLastSeen(unixMs: number, locale?: AppLocale): string {
-  if (!Number.isFinite(unixMs) || unixMs <= 0) {
-    return translate(settingsRuntimeMessages, 'remoteJustPaired', undefined, locale);
-  }
-  return formatLocaleDateTime(unixMs, locale);
-}
-
-function formatPublishedAt(unixMs: number | null | undefined, locale?: AppLocale): string | null {
-  if (unixMs == null || !Number.isFinite(unixMs) || unixMs <= 0) return null;
-  return formatLocaleDateTime(unixMs, locale);
-}
-
-function formatMemorySyncTimestamp(
-  unixTs: number | null | undefined,
-  locale?: AppLocale
-): string {
-  if (unixTs == null || !Number.isFinite(unixTs) || unixTs <= 0) {
-    return translate(settingsRuntimeMessages, 'remoteNodesMemorySyncNever', undefined, locale);
-  }
-  const unixMs = unixTs < 1_000_000_000_000 ? unixTs * 1000 : unixTs;
-  return formatLocaleDateTime(unixMs, locale);
-}
 
 function sanitizeRemoteMemoryBaseUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -308,16 +229,29 @@ function dispatchRemoteNodeUpsert(node: RemoteNodeInfo): void {
 
 export const RemoteTab: React.FC = () => {
   const { locale, t } = useMessages(settingsRuntimeMessages);
-  const [status, setStatus] = useState<RemoteGatewayStatus>(DEFAULT_GATEWAY_STATUS);
-  const [devices, setDevices] = useState<RemotePairedDevice[]>([]);
-  const [bindMode, setBindMode] = useState<RemoteBindMode>('lan');
-  const [portInput, setPortInput] = useState<string>('17420');
-  const [publicUrlInput, setPublicUrlInput] = useState<string>('');
-  const [tailscaleOverride, setTailscaleOverride] = useState<RemoteTailscaleStatus | null>(null);
+  const initialCached = getRemoteTabHydrationCache();
+  const [status, setStatus] = useState<RemoteGatewayStatus>(
+    () => initialCached?.status ?? DEFAULT_GATEWAY_STATUS
+  );
+  const [devices, setDevices] = useState<RemotePairedDevice[]>(
+    () => initialCached?.devices ?? []
+  );
+  const [bindMode, setBindMode] = useState<RemoteBindMode>(
+    () => initialCached?.status.bindMode ?? 'lan'
+  );
+  const [portInput, setPortInput] = useState<string>(
+    () => String(initialCached?.status.port ?? 17420)
+  );
+  const [publicUrlInput, setPublicUrlInput] = useState<string>(
+    () => initialCached?.status.publicUrl ?? ''
+  );
+  const [tailscaleOverride, setTailscaleOverride] = useState<RemoteTailscaleStatus | null>(
+    () => initialCached?.tailscaleStatus ?? initialCached?.status.tailscale ?? null
+  );
   const [tailscaleBusy, setTailscaleBusy] = useState<boolean>(false);
   const [tailscaleError, setTailscaleError] = useState<string | null>(null);
   const [publicUrlSavedNotice, setPublicUrlSavedNotice] = useState<boolean>(false);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(() => initialCached === null);
   const [saving, setSaving] = useState<boolean>(false);
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
   const [pairing, setPairing] = useState<RemotePairingSession | null>(null);
@@ -371,9 +305,16 @@ export const RemoteTab: React.FC = () => {
   const publicUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pairedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const previousDeviceIdsRef = useRef<Set<string>>(new Set());
+  const previousDeviceIdsRef = useRef<Set<string>>(
+    new Set((initialCached?.devices ?? []).map((d) => d.id))
+  );
   const pairingRef = useRef<RemotePairingSession | null>(null);
   pairingRef.current = pairing;
+  const mutationEpochRef = useRef(0);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
 
   const applyStatusSnapshot = useCallback((next: RemoteGatewayStatus, syncInputs = true) => {
     setStatus(next);
@@ -390,6 +331,8 @@ export const RemoteTab: React.FC = () => {
   const loadSnapshot = useCallback(
     async (options?: { silent?: boolean }) => {
       const silent = Boolean(options?.silent);
+      const startEpoch = mutationEpochRef.current;
+      const startCacheEpoch = getRemoteTabEpoch();
       if (!silent) {
         setLoading(true);
       }
@@ -398,6 +341,14 @@ export const RemoteTab: React.FC = () => {
           getRemoteGatewayStatus(),
           listRemoteDevices(),
         ]);
+        if (startEpoch !== mutationEpochRef.current || startCacheEpoch !== getRemoteTabEpoch()) {
+          return;
+        }
+        setRemoteTabHydrationCache({
+          status: gatewayRes,
+          tailscaleStatus: gatewayRes.tailscale ?? null,
+          devices: devicesRes,
+        });
         const prevIds = previousDeviceIdsRef.current;
         const newlyPaired = devicesRes.find((d) => !prevIds.has(d.id));
         previousDeviceIdsRef.current = new Set(devicesRes.map((d) => d.id));
@@ -411,8 +362,12 @@ export const RemoteTab: React.FC = () => {
           pairedTimerRef.current = setTimeout(() => setPairedNotice(null), 5000);
         }
 
-        applyStatusSnapshot(gatewayRes, !silent);
-        setDevices(devicesRes);
+        if (!silent || !areSettingsSnapshotsEqual(statusRef.current, gatewayRes)) {
+          applyStatusSnapshot(gatewayRes, !silent);
+        }
+        if (!silent || !areSettingsSnapshotsEqual(devicesRef.current, devicesRes)) {
+          setDevices(devicesRes);
+        }
         setError(null);
       } catch (err) {
         console.warn('[RemoteTab] Failed to load remote gateway snapshot:', err);
@@ -434,13 +389,14 @@ export const RemoteTab: React.FC = () => {
   );
 
   useEffect(() => {
-    void loadSnapshot();
+    void loadSnapshot({ silent: Boolean(initialCached) });
     return () => {
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
       if (publicUrlTimerRef.current) clearTimeout(publicUrlTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (pairedTimerRef.current) clearTimeout(pairedTimerRef.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadSnapshot]);
 
   useEffect(() => {
@@ -486,11 +442,18 @@ export const RemoteTab: React.FC = () => {
       notifySaved = false
     ) => {
       if (saving || loading) return;
+      mutationEpochRef.current += 1;
+      bumpRemoteTabEpoch();
       setSaving(true);
       setError(null);
       try {
         const updated = await configureRemoteGateway(patch);
         applyStatusSnapshot(updated);
+        setRemoteTabHydrationCache({
+          status: updated,
+          tailscaleStatus: updated.tailscale ?? tailscaleOverride,
+          devices: devicesRef.current,
+        });
         if (notifySaved) {
           setSavedNotice(true);
           if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
@@ -503,7 +466,7 @@ export const RemoteTab: React.FC = () => {
         setSaving(false);
       }
     },
-    [applyStatusSnapshot, loading, saving]
+    [applyStatusSnapshot, loading, saving, tailscaleOverride]
   );
 
   const handleToggleEnabled = () => {

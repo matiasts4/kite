@@ -23,6 +23,11 @@ import { usePluginConnections } from './plugins/usePluginConnections';
 import { useAgentPluginCoverage } from './plugins/useAgentPluginCoverage';
 import { useInstalledPlugins } from './plugins/useInstalledPlugins';
 import { useSettingsNavigation } from './settings/settingsNavigation';
+import {
+  areSettingsSnapshotsEqual,
+  getPluginsHydrationCache,
+  setPluginsHydrationCache,
+} from './settings/settingsHydrationCache';
 import './plugins/plugins.css';
 
 export interface PluginsViewProps {
@@ -82,19 +87,42 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
   const [customMcpModalOpen, setCustomMcpModalOpen] = useState(false);
   const [savingRoots, setSavingRoots] = useState(false);
   const [legacyActionError, setLegacyActionError] = useState<string | null>(null);
-  const [coreModules, setCoreModules] = useState<KiteCoreModuleDto[]>(() => [
-    ...DEFAULT_KITE_CORE_MODULES,
-  ]);
+  const cachedPluginsSnapshot = getPluginsHydrationCache();
+  const [coreModules, setCoreModules] = useState<KiteCoreModuleDto[]>(
+    () => cachedPluginsSnapshot?.coreModules ?? [...DEFAULT_KITE_CORE_MODULES]
+  );
 
   const { connections, action: legacyAction } = usePluginConnections();
   const coverage = useAgentPluginCoverage();
   const installedRuntime = useInstalledPlugins();
 
+  const resolvedPlugins =
+    installedRuntime.loading &&
+    installedRuntime.plugins.length === 0 &&
+    cachedPluginsSnapshot
+      ? cachedPluginsSnapshot.plugins
+      : installedRuntime.plugins;
+  const resolvedPluginSettings =
+    installedRuntime.loading && cachedPluginsSnapshot
+      ? cachedPluginsSnapshot.settings
+      : installedRuntime.settings;
+  const resolvedPluginsLoading = installedRuntime.loading && !cachedPluginsSnapshot;
+
+  useEffect(() => {
+    if (!installedRuntime.loading) {
+      setPluginsHydrationCache({
+        plugins: installedRuntime.plugins,
+        settings: installedRuntime.settings,
+        coreModules,
+      });
+    }
+  }, [installedRuntime.loading, installedRuntime.plugins, installedRuntime.settings, coreModules]);
+
   useEffect(() => {
     let mounted = true;
     void listKiteCoreModules().then((modules) => {
       if (mounted && Array.isArray(modules) && modules.length > 0) {
-        setCoreModules(modules);
+        setCoreModules((prev) => (areSettingsSnapshotsEqual(prev, modules) ? prev : modules));
       }
     });
     return () => {
@@ -154,25 +182,25 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
 
   const deferredExtensionSearch = useDeferredValue(extensionSearchQuery);
   const filteredExtensions = useMemo(
-    () => filterInstalledPlugins(installedRuntime.plugins, deferredExtensionSearch),
-    [installedRuntime.plugins, deferredExtensionSearch]
+    () => filterInstalledPlugins(resolvedPlugins, deferredExtensionSearch),
+    [resolvedPlugins, deferredExtensionSearch]
   );
 
   const activeInstalledPlugin = useMemo(() => {
     if (!activeInstalledDirId) return null;
-    return installedRuntime.plugins.find((p) => p.dirId === activeInstalledDirId) ?? null;
-  }, [installedRuntime.plugins, activeInstalledDirId]);
+    return resolvedPlugins.find((p) => p.dirId === activeInstalledDirId) ?? null;
+  }, [resolvedPlugins, activeInstalledDirId]);
 
   useEffect(() => {
     if (
       useInlineNav &&
       activeInstalledDirId &&
-      !installedRuntime.loading &&
+      !resolvedPluginsLoading &&
       !activeInstalledPlugin
     ) {
       settingsNav.exitSubview({ replace: true });
     }
-  }, [useInlineNav, activeInstalledDirId, installedRuntime.loading, activeInstalledPlugin, settingsNav]);
+  }, [useInlineNav, activeInstalledDirId, resolvedPluginsLoading, activeInstalledPlugin, settingsNav]);
 
   const handleUninstallInstalled = useCallback(
     async (dirId: string) => {
@@ -298,7 +326,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
           >
             <div className="plugin-section__header">
               <h3 className="plugin-section__title">{t('pluginsInstalledSectionTitle')}</h3>
-              <span className="plugin-section__count">{installedRuntime.plugins.length}</span>
+              <span className="plugin-section__count">{resolvedPlugins.length}</span>
             </div>
 
             <div className="plugin-toolbar">
@@ -332,7 +360,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
                 <button
                   type="button"
                   className="secondary-button plugin-refresh-btn"
-                  disabled={installedRuntime.loading}
+                  disabled={resolvedPluginsLoading}
                   onClick={() => void installedRuntime.refresh(true)}
                 >
                   <RefreshIcon size={12} />
@@ -347,20 +375,20 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
               </div>
             ) : null}
 
-            {installedRuntime.plugins.length === 0 ? (
+            {resolvedPlugins.length === 0 ? (
               <div className="plugin-empty-card" data-testid="plugins-empty-state">
                 <span aria-hidden="true" className="plugin-empty-card__icon">
                   <PuzzleIcon size={18} />
                 </span>
                 <h3 className="plugin-empty-card__title">
-                  {installedRuntime.loading
+                  {resolvedPluginsLoading
                     ? t('pluginsExtensionsLoadingTitle')
                     : t('pluginsExtensionsEmptyTitle')}
                 </h3>
                 <p className="plugin-empty-card__copy">
                   {t('pluginsExtensionsEmptyDesc')}
                 </p>
-                {!installedRuntime.loading ? (
+                {!resolvedPluginsLoading ? (
                   <div className="plugin-empty-card__actions">
                     <button
                       type="button"
@@ -416,7 +444,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
               type="button"
               role="switch"
               aria-label={t('pluginsSharedRootsAria')}
-              aria-checked={installedRuntime.settings.enableSharedSystemRoots}
+              aria-checked={resolvedPluginSettings.enableSharedSystemRoots}
               className="ui-switch"
               disabled={savingRoots}
               onClick={() => void handleToggleSharedRoots()}
@@ -519,7 +547,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({ embedded = false }) =>
           <LayersIcon size={12} />
           <span>
             {t('pluginsHeaderCountPill', {
-              installed: installedRuntime.plugins.length,
+              installed: resolvedPlugins.length,
               core: coreModules.length,
             })}
           </span>

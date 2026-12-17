@@ -13,6 +13,7 @@ vi.mock('../../../lib/ipc/appLifecycle', () => ({
 }));
 
 import { BackgroundLifecycleCard } from './BackgroundLifecycleCard';
+import { resetAllSettingsHydrationCachesForTest } from './settingsHydrationCache';
 
 const BASE_SETTINGS: AppLifecycleSettings = {
   closeBehavior: 'ask',
@@ -24,6 +25,7 @@ const BASE_SETTINGS: AppLifecycleSettings = {
 describe('BackgroundLifecycleCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAllSettingsHydrationCachesForTest();
     mockGetSettings.mockResolvedValue(BASE_SETTINGS);
     mockUpdateSettings.mockImplementation(async (args) => ({ ...BASE_SETTINGS, ...args }));
   });

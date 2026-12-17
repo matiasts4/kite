@@ -3,14 +3,23 @@ import {
   Activity,
   AlertCircle,
   Bot,
+  CheckCircle2,
   Coffee,
   Cpu,
   GitBranch,
   GitCompareArrows,
+  GraduationCap,
   MessageSquare,
+  Monitor,
+  PanelBottom,
   Radar,
+  Search,
+  Server,
   ShieldAlert,
+  Sparkles,
+  X,
 } from 'lucide-react';
+import { useExtensionSharedState } from '../../../lib/extensions/extensionSharedBus';
 import { useMessages } from '../../../lib/i18n';
 import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
@@ -20,8 +29,8 @@ import { useCharacterPackRegistryVersion } from '../../../lib/pack/characterPack
 import { mapKiteArchetypeToPixel } from '../../../lib/pack/packPixelPack';
 import { resolvePackCharacter } from '../../../lib/packCharacters';
 import { toPixelFxSpriteBudgetMode, usePixelFxBudget } from '../../../lib/pixelfx/pixelFxPrefs';
-import type { ModRuntimeDataContext } from '../DeclarativeModRenderer';
 import type { KiteCharacterV2State } from '../../../lib/pixelfx/kiteCharactersManifest.generated';
+import type { ModRuntimeDataContext } from '../DeclarativeModRenderer';
 import {
   PixelCharacterV2Sprite,
   isBakedPixelCharacterPreset,
@@ -29,6 +38,19 @@ import {
 } from '../../pixelfx/PixelFxCharacterStage';
 import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import { PanelCard, PanelHeader, PanelShell } from '../../ui/PanelPrimitives';
+import { KiteVerseAmbientStrip } from './KiteVerseAmbientStrip';
+import {
+  AMBIENT_STRIP_BUS_KEY,
+  ESCALATION_META,
+  ESCALATION_ORDER,
+  buildKiteVerseStudioModel,
+  buildKiteVerseZones,
+  type KiteVerseEscalationState,
+  type StudioCoordinatorDesk,
+  type StudioInternStool,
+  type StudioPod,
+  type StudioZoneId,
+} from './kiteVerseStudioModel';
 import './kite-verse-mod.css';
 
 export interface InteractiveModProps {
@@ -39,50 +61,8 @@ export interface InteractiveModProps {
   workspaceId?: string | null;
 }
 
-type StudioZoneId = 'command' | 'lab' | 'review' | 'lounge';
-type PodTone = 'running' | 'attention' | 'idle' | 'command';
-
-interface StudioPod {
-  id: string;
-  label: string;
-  tone: PodTone;
-  detail: string;
-  agentId?: string;
-  threadId?: string | null;
-  agentStatus?: string;
-}
-
-interface StudioZoneModel {
-  id: StudioZoneId;
-  title: string;
-  count: number;
-  overflow: number;
-  tone: PodTone;
-  pods: StudioPod[];
-  metricSummary: string;
-}
-
-const MAX_VISIBLE_PODS = 6;
-
-function buildFallbackPods(
-  prefix: string,
-  count: number,
-  tone: PodTone,
-  roleLabel: string,
-  detail: string
-) {
-  const safeCount = Math.max(0, count);
-  const visible = Math.min(MAX_VISIBLE_PODS, safeCount);
-  const pods: StudioPod[] = Array.from({ length: visible }, (_, idx) => ({
-    id: `${prefix}-${idx + 1}`,
-    label: `${roleLabel} #${idx + 1}`,
-    tone,
-    detail,
-  }));
-  return { pods, overflow: Math.max(0, safeCount - visible) };
-}
-
 function mapPodToPixelState(pod: StudioPod): KiteCharacterV2State {
+  if (pod.escalation) return ESCALATION_META[pod.escalation].pixelState;
   if (pod.agentStatus === 'error') return 'issue';
   if (pod.tone === 'running' || pod.tone === 'command') return 'working';
   if (pod.tone === 'attention') return 'needs_you';
@@ -90,27 +70,21 @@ function mapPodToPixelState(pod: StudioPod): KiteCharacterV2State {
 }
 
 const StudioCharacterSprite: React.FC<{
-  pod: StudioPod;
+  label: string;
+  isCoordinator: boolean;
+  pixelState: KiteCharacterV2State;
+  toneClass: string;
+  size?: number;
   preset: BakedCharacterPreset;
   budgetMode: ReturnType<typeof toPixelFxSpriteBudgetMode>;
   casting?: boolean;
   castKey?: number;
-}> = ({ pod, preset, budgetMode, casting = false, castKey = 0 }) => {
-  const isCoordinator = pod.tone === 'command';
-  const meta = resolvePackCharacter({ name: pod.label, isCoordinator });
+}> = ({ label, isCoordinator, pixelState, toneClass, size = 42, preset, budgetMode, casting = false, castKey = 0 }) => {
+  const meta = resolvePackCharacter({ name: label, isCoordinator });
   const archetype = mapKiteArchetypeToPixel(meta.id, isCoordinator);
-  const pixelState = mapPodToPixelState(pod);
   return (
-    <span className={`kv-pod__pad kv-pod__pad--${pod.tone}`} aria-hidden="true">
-      <PixelCharacterV2Sprite
-        archetype={archetype}
-        state={pixelState}
-        preset={preset}
-        size={48}
-        budgetMode={budgetMode}
-        casting={casting}
-        castKey={castKey}
-      />
+    <span className={`kv-pod__pad ${toneClass}`} aria-hidden="true">
+      <PixelCharacterV2Sprite archetype={archetype} state={pixelState} preset={preset} size={size} budgetMode={budgetMode} casting={casting} castKey={castKey} />
     </span>
   );
 };
@@ -122,23 +96,16 @@ function renderZoneIcon(zoneId: StudioZoneId): React.ReactNode {
   return <Coffee size={13} aria-hidden="true" />;
 }
 
-function focusPodTarget(pod: StudioPod): void {
-  if (pod.agentId) {
+function focusTarget(target: { agentId?: string; threadId?: string | null }): void {
+  if (target.agentId) {
     dispatchModIntent(
-      {
-        type: 'agent.focus',
-        agentId: pod.agentId,
-        ...(pod.threadId ? { threadId: pod.threadId } : {}),
-      },
+      { type: 'agent.focus', agentId: target.agentId, ...(target.threadId ? { threadId: target.threadId } : {}) },
       { explicitUserGesture: true, sourceModId: 'kite-verse' }
     );
     return;
   }
-  if (pod.threadId) {
-    dispatchModIntent(
-      { type: 'thread.focus', threadId: pod.threadId },
-      { explicitUserGesture: true, sourceModId: 'kite-verse' }
-    );
+  if (target.threadId) {
+    dispatchModIntent({ type: 'thread.focus', threadId: target.threadId }, { explicitUserGesture: true, sourceModId: 'kite-verse' });
   }
 }
 
@@ -153,6 +120,11 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
   const liveAgents = useModHostSlice('agents');
   const liveAsks = useModHostSlice('asks');
   const liveThreads = useModHostSlice('threads');
+  const liveMcp = useModHostSlice('mcp');
+  const [ambientStripOpen, setAmbientStripOpen] = useExtensionSharedState<boolean>(
+    AMBIENT_STRIP_BUS_KEY,
+    false
+  );
   const [storedPreset] = usePackPixelPreset();
   useCharacterPackRegistryVersion();
   const [budget] = usePixelFxBudget();
@@ -160,265 +132,77 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
   const activePreset: BakedCharacterPreset = isBakedPixelCharacterPreset(storedPreset)
     ? storedPreset
     : 'pack';
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [stateFilter, setStateFilter] = useState<KiteVerseEscalationState | 'all'>('all');
   const [selectedZoneId, setSelectedZoneId] = useState<StudioZoneId>('lab');
   const [selectedPodId, setSelectedPodId] = useState<string | null>(null);
+  const [selectedSeat, setSelectedSeat] = useState<{
+    kind: 'desk' | 'intern';
+    desk?: StudioCoordinatorDesk;
+    intern?: StudioInternStool;
+  } | null>(null);
   const [castingPodId, setCastingPodId] = useState<string | null>(null);
   const [castSeq, setCastSeq] = useState<number>(0);
   const castTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
-      if (castTimerRef.current !== null) {
-        window.clearTimeout(castTimerRef.current);
-      }
+      if (castTimerRef.current !== null) window.clearTimeout(castTimerRef.current);
     };
   }, []);
 
   const triggerPodCast = (podId: string) => {
     setCastingPodId(podId);
     setCastSeq((seq) => seq + 1);
-    if (castTimerRef.current !== null) {
-      window.clearTimeout(castTimerRef.current);
-    }
+    if (castTimerRef.current !== null) window.clearTimeout(castTimerRef.current);
     castTimerRef.current = window.setTimeout(() => {
       setCastingPodId((current) => (current === podId ? null : current));
     }, 1000);
   };
 
-  const hasLiveRecords = liveAgents.length > 0 || liveAsks.length > 0;
   const workspaceLabel = data.workspaceName || t('workspaceFallback');
   const threadLabel = data.threadsActiveTitle || t('kvNoActiveThread');
+  const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const { runningCount, needsYouCount, waitingCount, threadsCount, isStandby, zones } = useMemo(() => {
-    if (hasLiveRecords) {
-      const runningAgents = liveAgents.filter((agent) => agent.status === 'running');
-      const attentionAgents = liveAgents.filter(
-        (agent) => agent.status === 'needs-you' || agent.status === 'error'
-      );
-      const idleAgents = liveAgents.filter(
-        (agent) => agent.status === 'idle' || agent.status === 'completed'
-      );
+  const studioModel = useMemo(
+    () => buildKiteVerseStudioModel({ agents: liveAgents, threads: liveThreads, asks: liveAsks, mcp: liveMcp, workspaceName: workspaceLabel, searchQuery, stateFilter }),
+    [liveAgents, liveAsks, liveMcp, liveThreads, searchQuery, stateFilter, workspaceLabel]
+  );
 
-      const labAll: StudioPod[] = runningAgents.map((agent) => ({
-        id: `agent-${agent.id}`,
-        label: agent.name,
-        tone: 'running',
-        detail: [agent.model, agent.tool].filter(Boolean).join(' · ') || t('kvRunningInWorkspace', { workspace: workspaceLabel }),
-        agentId: agent.id,
-        threadId: agent.threadId ?? null,
-      }));
-
-      const askAgentIds = new Set(liveAsks.map((ask) => ask.agentId).filter(Boolean));
-      const reviewAll: StudioPod[] = [
-        ...liveAsks.map<StudioPod>((ask) => ({
-          id: `ask-${ask.id}`,
-          label: ask.title,
-          tone: 'attention',
-          detail: ask.threadTitle || ask.summary || t('kvAwaitingApproval'),
-          agentId: ask.agentId ?? undefined,
-          threadId: ask.threadId,
-        })),
-        ...attentionAgents
-          .filter((agent) => !askAgentIds.has(agent.id))
-          .map<StudioPod>((agent) => ({
-            id: `agent-${agent.id}`,
-            label: agent.name,
-            tone: 'attention',
-            detail: agent.tool || agent.model || t('kvNeedsAttention'),
-            agentId: agent.id,
-            threadId: agent.threadId ?? null,
-            agentStatus: agent.status,
-          })),
-      ];
-
-      const loungeAll: StudioPod[] = idleAgents.map((agent) => ({
-        id: `agent-${agent.id}`,
-        label: agent.name,
-        tone: 'idle',
-        detail: agent.model || t('kvReadyForTasks'),
-        agentId: agent.id,
-        threadId: agent.threadId ?? null,
-      }));
-
-      const coordinators = liveAgents.filter((agent) => !agent.parentId);
-      const tCount = Math.max(liveThreads.length, data.threadsTotalCount);
-      const commandPods: StudioPod[] =
-        coordinators.length > 0
-          ? coordinators.slice(0, MAX_VISIBLE_PODS).map((agent) => ({
-              id: `coord-${agent.id}`,
-              label: agent.name,
-              tone: 'command',
-              detail: t('kvThreadsDetail', { count: tCount, target: agent.model || threadLabel }),
-              agentId: agent.id,
-              threadId: agent.threadId ?? null,
-            }))
-          : tCount > 0
-            ? [{ id: 'command-core', label: t('kvCoordinator'), tone: 'command', detail: t('kvThreadsDetail', { count: tCount, target: threadLabel }) }]
-            : [];
-
-      const commandCount = coordinators.length > 0 ? coordinators.length : commandPods.length;
-      const builtZones: StudioZoneModel[] = [
-        {
-          id: 'command',
-          title: t('kvZoneCommand'),
-          count: commandCount,
-          overflow: Math.max(0, coordinators.length - MAX_VISIBLE_PODS),
-          tone: 'command',
-          pods: commandPods,
-          metricSummary: t('kvMetricCommand', { count: tCount }),
-        },
-        {
-          id: 'lab',
-          title: t('kvZoneLab'),
-          count: labAll.length,
-          overflow: Math.max(0, labAll.length - MAX_VISIBLE_PODS),
-          tone: 'running',
-          pods: labAll.slice(0, MAX_VISIBLE_PODS),
-          metricSummary: t(labAll.length === 1 ? 'kvMetricLabOne' : 'kvMetricLabMany', { count: labAll.length }),
-        },
-        {
-          id: 'review',
-          title: t('kvZoneReview'),
-          count: reviewAll.length,
-          overflow: Math.max(0, reviewAll.length - MAX_VISIBLE_PODS),
-          tone: 'attention',
-          pods: reviewAll.slice(0, MAX_VISIBLE_PODS),
-          metricSummary: t(reviewAll.length === 1 ? 'kvMetricReviewAlertOne' : 'kvMetricReviewAlertMany', { count: reviewAll.length }),
-        },
-        {
-          id: 'lounge',
-          title: t('kvZoneLounge'),
-          count: loungeAll.length,
-          overflow: Math.max(0, loungeAll.length - MAX_VISIBLE_PODS),
-          tone: 'idle',
-          pods: loungeAll.slice(0, MAX_VISIBLE_PODS),
-          metricSummary: t(loungeAll.length === 1 ? 'kvMetricLoungeOne' : 'kvMetricLoungeMany', { count: loungeAll.length }),
-        },
-      ];
-
-      return {
-        runningCount: labAll.length,
-        needsYouCount: reviewAll.length,
-        waitingCount: loungeAll.length,
-        threadsCount: tCount,
-        isStandby: false,
-        zones: builtZones,
-      };
-    }
-
-    const rCount = Math.max(0, data.agentsRunningCount);
-    const nCount = Math.max(0, data.agentsNeedsYouCount);
-    const wCount = Math.max(0, data.agentsTotalCount - rCount - nCount);
-    const labPods = buildFallbackPods('lab', rCount, 'running', t('kvFallbackActiveAgent'), t('kvRunningInWorkspace', { workspace: workspaceLabel }));
-    const reviewPods = buildFallbackPods('review', nCount, 'attention', t('kvFallbackInReview'), t('kvFallbackReviewDetail'));
-    const loungePods = buildFallbackPods('lounge', wCount, 'idle', t('kvFallbackIdle'), t('kvFallbackLoungeDetail'));
-    const commandPods: StudioPod[] =
-      data.threadsTotalCount > 0
-        ? [{ id: 'command-core', label: t('kvCoordinator'), tone: 'command', detail: t('kvThreadsDetail', { count: data.threadsTotalCount, target: threadLabel }) }]
-        : [];
-
-    const builtZones: StudioZoneModel[] = [
-      {
-        id: 'command',
-        title: t('kvZoneCommand'),
-        count: commandPods.length,
-        overflow: 0,
-        tone: 'command',
-        pods: commandPods,
-        metricSummary: t('kvMetricCommand', { count: data.threadsTotalCount }),
-      },
-      {
-        id: 'lab',
-        title: t('kvZoneLab'),
-        count: rCount,
-        overflow: labPods.overflow,
-        tone: 'running',
-        pods: labPods.pods,
-        metricSummary: t(rCount === 1 ? 'kvMetricLabOne' : 'kvMetricLabMany', { count: rCount }),
-      },
-      {
-        id: 'review',
-        title: t('kvZoneReview'),
-        count: nCount,
-        overflow: reviewPods.overflow,
-        tone: 'attention',
-        pods: reviewPods.pods,
-        metricSummary: t(nCount === 1 ? 'kvMetricReviewAgentOne' : 'kvMetricReviewAgentMany', { count: nCount }),
-      },
-      {
-        id: 'lounge',
-        title: t('kvZoneLounge'),
-        count: wCount,
-        overflow: loungePods.overflow,
-        tone: 'idle',
-        pods: loungePods.pods,
-        metricSummary: t(wCount === 1 ? 'kvMetricLoungeOne' : 'kvMetricLoungeMany', { count: wCount }),
-      },
-    ];
-
-    return {
-      runningCount: rCount,
-      needsYouCount: nCount,
-      waitingCount: wCount,
-      threadsCount: data.threadsTotalCount,
-      isStandby: data.agentsTotalCount === 0,
-      zones: builtZones,
-    };
-  }, [
-    data.agentsNeedsYouCount,
-    data.agentsRunningCount,
-    data.agentsTotalCount,
-    data.threadsTotalCount,
-    hasLiveRecords,
-    liveAgents,
-    liveAsks,
-    liveThreads.length,
-    t,
-    threadLabel,
-    workspaceLabel,
-  ]);
+  const { runningCount, needsYouCount, waitingCount, threadsCount, isStandby, zones } = useMemo(
+    () =>
+      buildKiteVerseZones({
+        liveAgents, liveAsks, liveThreadsCount: liveThreads.length,
+        agentsRunningCount: data.agentsRunningCount, agentsNeedsYouCount: data.agentsNeedsYouCount,
+        agentsTotalCount: data.agentsTotalCount, threadsTotalCount: data.threadsTotalCount,
+        workspaceLabel, threadLabel, normalizedQuery,
+        t: t as (key: never, vars?: Record<string, string | number>) => string,
+      }),
+    [data.agentsNeedsYouCount, data.agentsRunningCount, data.agentsTotalCount, data.threadsTotalCount, liveAgents, liveAsks, liveThreads.length, normalizedQuery, t, threadLabel, workspaceLabel]
+  );
 
   const activeZone = zones.find((z) => z.id === selectedZoneId) ?? zones[1];
-  const activePod = selectedPodId ? zones.flatMap((z) => z.pods).find((p) => p.id === selectedPodId) ?? null : null;
+  const activePod = selectedPodId
+    ? zones.flatMap((z) => z.pods).find((p) => p.id === selectedPodId) ?? null
+    : null;
 
   if (region === 'status-bar') {
     return (
-      <button
-        type="button"
-        className="kv-statusbar-pill"
-        data-testid="mod-kite-verse-statusbar"
-        data-attention={needsYouCount > 0 ? 'true' : 'false'}
-        onClick={() => onOpenInDock?.()}
-        title={t('kvStatusBarTitle', { running: runningCount, attention: needsYouCount })}
-      >
+      <button type="button" className="kv-statusbar-pill" data-testid="mod-kite-verse-statusbar" data-attention={needsYouCount > 0 ? 'true' : 'false'} onClick={() => onOpenInDock?.()} title={t('kvStatusBarTitle', { running: runningCount, attention: needsYouCount })}>
         <Radar size={12} className="kv-statusbar-pill__icon" aria-hidden="true" />
         <span className="kv-statusbar-pill__text">{t('kvStatusBarText', { count: runningCount })}</span>
-        {needsYouCount > 0 && (
-          <span className="kv-statusbar-pill__alert" aria-label={t('kvNeedsAttentionCount', { count: needsYouCount })}>
-            {needsYouCount}
-          </span>
-        )}
+        {needsYouCount > 0 && <span className="kv-statusbar-pill__alert" aria-label={t('kvNeedsAttentionCount', { count: needsYouCount })}>{needsYouCount}</span>}
       </button>
     );
   }
 
   if (region === 'sidebar') {
     return (
-      <button
-        type="button"
-        className="kv-sidebar-card"
-        data-testid="mod-kite-verse-sidebar"
-        onClick={() => onOpenInDock?.()}
-        title={t('kvOpenInPanelTitle')}
-      >
+      <button type="button" className="kv-sidebar-card" data-testid="mod-kite-verse-sidebar" onClick={() => onOpenInDock?.()} title={t('kvOpenInPanelTitle')}>
         <div className="kv-sidebar-card__top">
-          <span className="kv-sidebar-card__title">
-            <Radar size={12} className="kv-sidebar-card__icon" aria-hidden="true" />
-            <span>KiteVerse</span>
-          </span>
-          <span className={`kv-sidebar-card__badge ${isStandby ? 'kv-sidebar-card__badge--idle' : ''}`}>
-            {isStandby ? t('kvStandbyBadge') : t('kvActiveCount', { count: runningCount })}
-          </span>
+          <span className="kv-sidebar-card__title"><Radar size={12} className="kv-sidebar-card__icon" aria-hidden="true" /><span>KiteVerse</span></span>
+          <span className={`kv-sidebar-card__badge ${isStandby ? 'kv-sidebar-card__badge--idle' : ''}`}>{isStandby ? t('kvStandbyBadge') : t('kvActiveCount', { count: runningCount })}</span>
         </div>
         <div className="kv-sidebar-card__pods" aria-hidden="true">
           <span className="kv-dot kv-dot--running" /><span>{runningCount}</span>
@@ -430,8 +214,37 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
     );
   }
 
+  const activeSeatTitle = selectedSeat?.intern
+    ? `${selectedSeat.intern.name} · ${selectedSeat.intern.role}`
+    : selectedSeat?.desk
+      ? `Desk #${selectedSeat.desk.deskIndex} · ${selectedSeat.desk.name}`
+      : activePod
+        ? `${activeZone.title} · ${activePod.label}`
+        : activeZone.metricSummary;
+
+  const activeSeatDetail = selectedSeat?.intern
+    ? selectedSeat.intern.detail
+    : selectedSeat?.desk
+      ? selectedSeat.desk.detail
+      : activePod?.detail ?? null;
+
+  const activeSeatAskId = selectedSeat?.desk?.askId ?? activePod?.askId ?? null;
+  const activeSeatFocusTarget = selectedSeat?.intern
+    ? { agentId: selectedSeat.intern.agentId, threadId: selectedSeat.intern.threadId }
+    : selectedSeat?.desk
+      ? { agentId: selectedSeat.desk.agentId, threadId: selectedSeat.desk.threadId }
+      : activePod
+        ? { agentId: activePod.agentId, threadId: activePod.threadId }
+        : null;
+
   return (
-    <PanelShell surface="nested" padded className="kv-mod" data-testid="mod-kite-verse" data-workspace-id={workspaceId ?? undefined}>
+    <PanelShell
+      surface="nested"
+      padded
+      className="kv-mod"
+      data-testid="mod-kite-verse"
+      data-workspace-id={workspaceId ?? undefined}
+    >
       <PanelHeader
         compact
         className="kv-mod__header"
@@ -439,10 +252,23 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
         title="KiteVerse"
         subtitle={t('kvHeaderSubtitle', { workspace: workspaceLabel })}
         actions={
-          <span className="kv-workspace-pill" title={t('kvChangedFilesTitle', { count: data.workspaceChangedCount })}>
-            <GitBranch size={11} aria-hidden="true" />
-            <span>{t('kvChangedCount', { count: data.workspaceChangedCount })}</span>
-          </span>
+          <div className="kv-header-actions">
+            <button
+              type="button"
+              className={`kv-strip-toggle ${ambientStripOpen ? 'kv-strip-toggle--active' : ''}`}
+              data-testid="kv-ambient-strip-toggle"
+              aria-pressed={ambientStripOpen}
+              title="Toggle 72px Ambient Companion Strip"
+              onClick={() => setAmbientStripOpen(!ambientStripOpen)}
+            >
+              <PanelBottom size={12} aria-hidden="true" />
+              <span>Strip</span>
+            </button>
+            <span className="kv-workspace-pill" title={t('kvChangedFilesTitle', { count: data.workspaceChangedCount })}>
+              <GitBranch size={11} aria-hidden="true" />
+              <span>{t('kvChangedCount', { count: data.workspaceChangedCount })}</span>
+            </span>
+          </div>
         }
       />
 
@@ -473,7 +299,153 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
           </div>
         </section>
 
-        <section className="kv-observatory" aria-label={t('kvObservatoryAria')}>
+        <div className="kv-studio-toolbar">
+          <label className="kv-search-box" aria-label="Filter studio seats">
+            <Search size={12} className="kv-search-box__icon" aria-hidden="true" />
+            <input
+              type="text"
+              className="kv-search-box__input"
+              data-testid="kv-studio-search"
+              placeholder="Filter agents, tools, threads..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {searchQuery ? (
+              <button type="button" className="kv-search-box__clear" aria-label="Clear filter" onClick={() => setSearchQuery('')}>
+                <X size={11} aria-hidden="true" />
+              </button>
+            ) : null}
+          </label>
+
+          <div className="kv-legend-pills" role="group" aria-label="7-slot escalation states">
+            {ESCALATION_ORDER.map((stateKey) => {
+              const meta = ESCALATION_META[stateKey];
+              const count = studioModel.stateCounts[stateKey];
+              const active = stateFilter === stateKey;
+              return (
+                <button
+                  key={stateKey}
+                  type="button"
+                  className={`kv-legend-pill kv-legend-pill--${stateKey} ${active ? 'kv-legend-pill--active' : ''}`}
+                  data-testid={`kv-state-pill-${stateKey}`}
+                  aria-pressed={active}
+                  title={`${meta.label}: ${count}`}
+                  onClick={() => setStateFilter((curr) => (curr === stateKey ? 'all' : stateKey))}
+                >
+                  <span className={`kv-state-dot kv-state-dot--${stateKey}`} aria-hidden="true" />
+                  <span>{meta.shortLabel}</span>
+                  <span className="kv-legend-pill__count">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <section className="kv-observatory kv-studio-canvas" aria-label={t('kvObservatoryAria')}>
+          <div className="kv-rack-bar" data-testid="kv-server-rack">
+            <span className="kv-rack-bar__label">
+              <Server size={12} aria-hidden="true" />
+              <span>Studio Rack</span>
+            </span>
+            <span className="kv-rack-bar__meta">
+              MCP {studioModel.serverRack.readyServers}/{studioModel.serverRack.totalServers} · {runningCount} active
+            </span>
+            <div className="kv-rack-leds" aria-label="Server rack status LEDs">
+              {studioModel.serverRack.leds.map((led) => (
+                <span key={led.id} className={`kv-rack-led kv-rack-led--${led.tone} ${led.active ? 'kv-rack-led--pulse' : ''}`} title={led.label} />
+              ))}
+            </div>
+          </div>
+
+          {studioModel.desks.length > 0 ? (
+            <div className="kv-desks-grid" data-testid="kv-desks-grid">
+              {studioModel.desks.map((desk) => {
+                const deskMeta = ESCALATION_META[desk.state];
+                const isDeskSelected = selectedSeat?.kind === 'desk' && selectedSeat.desk?.id === desk.id;
+                return (
+                  <div
+                    key={desk.id}
+                    className={`kv-desk-cluster ${desk.dimmed && !desk.hasMatchingIntern ? 'kv-seat--dimmed' : ''}`}
+                    data-testid={`kv-desk-cluster-${desk.id}`}
+                    data-dimmed={desk.dimmed ? 'true' : 'false'}
+                  >
+                    <button
+                      type="button"
+                      className={`kv-desk kv-desk--${desk.state} ${isDeskSelected ? 'kv-desk--selected' : ''} ${desk.dimmed ? 'kv-seat--dimmed' : ''}`}
+                      data-testid={`kv-desk-${desk.id}`}
+                      data-state={desk.state}
+                      data-dimmed={desk.dimmed ? 'true' : 'false'}
+                      onClick={() => {
+                        setSelectedSeat({ kind: 'desk', desk });
+                        setSelectedPodId(null);
+                        triggerPodCast(desk.podId);
+                        focusTarget({ agentId: desk.agentId, threadId: desk.threadId });
+                      }}
+                    >
+                      <div className="kv-desk__monitors" aria-hidden="true">
+                        <span className={`kv-monitor kv-monitor--${desk.monitorGlow}`}>
+                          <Monitor size={10} />
+                          <span className="kv-monitor__code">{desk.activeFile || desk.activeTool || deskMeta.shortLabel}</span>
+                        </span>
+                        <span className={`kv-monitor kv-monitor--secondary kv-monitor--${desk.monitorGlow}`} />
+                      </div>
+                      <div className="kv-desk__surface">
+                        <StudioCharacterSprite label={desk.name} isCoordinator pixelState={deskMeta.pixelState} toneClass={`kv-pod__pad--${desk.state}`} size={40} preset={activePreset} budgetMode={budgetMode} casting={castingPodId === desk.podId} castKey={castSeq} />
+                        <div className="kv-desk__info">
+                          <span className="kv-desk__name">{desk.name}</span>
+                          <span className="kv-desk__sub">
+                            <span className={`kv-state-dot kv-state-dot--${desk.state}`} aria-hidden="true" />
+                            <span>{deskMeta.shortLabel}</span>
+                            {desk.activeTool ? <span>· {desk.activeTool}</span> : null}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+
+                    {desk.interns.length > 0 ? (
+                      <div className="kv-intern-row" data-testid={`kv-interns-${desk.id}`}>
+                        {desk.interns.map((intern) => {
+                          const internMeta = ESCALATION_META[intern.state];
+                          const isInternSelected = selectedSeat?.kind === 'intern' && selectedSeat.intern?.id === intern.id;
+                          return (
+                            <button
+                              key={intern.id}
+                              type="button"
+                              className={`kv-intern-stool kv-intern-stool--${intern.state} ${isInternSelected ? 'kv-intern-stool--selected' : ''} ${intern.dimmed ? 'kv-seat--dimmed' : ''}`}
+                              data-testid={`kv-intern-${intern.id}`}
+                              data-state={intern.state}
+                              data-graduating={intern.graduating ? 'true' : 'false'}
+                              data-dimmed={intern.dimmed ? 'true' : 'false'}
+                              title={`${intern.name} (${intern.role}) · ${internMeta.label}`}
+                              onClick={() => {
+                                setSelectedSeat({ kind: 'intern', intern, desk });
+                                setSelectedPodId(null);
+                                triggerPodCast(intern.podId);
+                                focusTarget({ agentId: intern.agentId, threadId: intern.threadId });
+                              }}
+                            >
+                              <StudioCharacterSprite label={intern.name} isCoordinator={false} pixelState={internMeta.pixelState} toneClass={`kv-pod__pad--${intern.state}`} size={28} preset={activePreset} budgetMode={budgetMode} />
+                              <span className="kv-intern-stool__meta">
+                                <span className="kv-intern-stool__name">{intern.name}</span>
+                                <span className="kv-intern-stool__role">{intern.role}</span>
+                              </span>
+                              {intern.graduating ? (
+                                <span className="kv-graduation-badge" data-testid={`kv-grad-badge-${intern.id}`} title="Graduated subagent">
+                                  <GraduationCap size={10} aria-hidden="true" />
+                                  <Sparkles size={9} aria-hidden="true" />
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
           <div className="kv-zones-grid">
             {zones.map((zone) => {
               const isSelected = zone.id === activeZone.id;
@@ -483,7 +455,11 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                     type="button"
                     className="kv-zone__header"
                     aria-pressed={isSelected}
-                    onClick={() => { setSelectedZoneId(zone.id); setSelectedPodId(null); }}
+                    onClick={() => {
+                      setSelectedZoneId(zone.id);
+                      setSelectedPodId(null);
+                      setSelectedSeat(null);
+                    }}
                   >
                     <span className="kv-zone__title-row">
                       <span className="kv-zone__icon">{renderZoneIcon(zone.id)}</span>
@@ -501,25 +477,21 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                           <button
                             key={pod.id}
                             type="button"
-                            className={`kv-pod ${selectedPodId === pod.id ? 'kv-pod--selected' : ''} ${castingPodId === pod.id ? 'kv-pod--casting' : ''}`}
+                            className={`kv-pod ${selectedPodId === pod.id ? 'kv-pod--selected' : ''} ${castingPodId === pod.id ? 'kv-pod--casting' : ''} ${pod.dimmed ? 'kv-seat--dimmed' : ''}`}
                             data-testid={`kv-pod-${pod.id}`}
                             data-casting={castingPodId === pod.id ? 'true' : 'false'}
+                            data-dimmed={pod.dimmed ? 'true' : 'false'}
                             title={`${pod.label}: ${pod.detail}`}
                             aria-label={t('kvPodInZoneAria', { label: pod.label, zone: zone.title })}
                             onClick={() => {
                               setSelectedZoneId(zone.id);
                               setSelectedPodId(pod.id);
+                              setSelectedSeat(null);
                               triggerPodCast(pod.id);
-                              focusPodTarget(pod);
+                              focusTarget({ agentId: pod.agentId, threadId: pod.threadId });
                             }}
                           >
-                            <StudioCharacterSprite
-                              pod={pod}
-                              preset={activePreset}
-                              budgetMode={budgetMode}
-                              casting={castingPodId === pod.id}
-                              castKey={castSeq}
-                            />
+                            <StudioCharacterSprite label={pod.label} isCoordinator={pod.tone === 'command'} pixelState={mapPodToPixelState(pod)} toneClass={`kv-pod__pad--${pod.tone}`} size={42} preset={activePreset} budgetMode={budgetMode} casting={castingPodId === pod.id} castKey={castSeq} />
                           </button>
                         ))}
                         {zone.overflow > 0 && (
@@ -553,9 +525,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
           <div className="kv-inspector__top">
             <div className="kv-inspector__title-group">
               <span className={`kv-dot kv-dot--${activePod ? activePod.tone : activeZone.tone}`} aria-hidden="true" />
-              <strong className="kv-inspector__title">
-                {activePod ? `${activeZone.title} · ${activePod.label}` : activeZone.metricSummary}
-              </strong>
+              <strong className="kv-inspector__title">{activeSeatTitle}</strong>
             </div>
             {needsYouCount > 0 && (
               <span className="kv-attention-chip">
@@ -576,23 +546,39 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             </span>
           </div>
 
-          {activePod && <p className="kv-inspector__detail">{activePod.detail}</p>}
+          {activeSeatDetail && <p className="kv-inspector__detail">{activeSeatDetail}</p>}
 
           <div className="kv-inspector__actions">
-            {activePod && (activePod.agentId || activePod.threadId) && (
+            {activeSeatAskId ? (
               <button
                 type="button"
                 className="kv-action-btn kv-action-btn--accent"
-                onClick={() => focusPodTarget(activePod)}
-                data-testid="kv-focus-pod-btn"
+                data-testid="kv-resolve-ask-btn"
+                onClick={() =>
+                  dispatchModIntent(
+                    {
+                      type: 'approval.resolve',
+                      approvalId: activeSeatAskId,
+                      decision: 'approve',
+                      ...(activeSeatFocusTarget?.threadId ? { threadId: activeSeatFocusTarget.threadId } : {}),
+                    },
+                    { explicitUserGesture: true, sourceModId: 'kite-verse' }
+                  )
+                }
               >
+                <CheckCircle2 size={12} aria-hidden="true" />
+                <span>Approve</span>
+              </button>
+            ) : null}
+            {activeSeatFocusTarget && (activeSeatFocusTarget.agentId || activeSeatFocusTarget.threadId) && (
+              <button type="button" className="kv-action-btn kv-action-btn--accent" onClick={() => focusTarget(activeSeatFocusTarget)} data-testid="kv-focus-pod-btn">
                 <Bot size={12} aria-hidden="true" />
-                <span>{activePod.agentId ? t('kvFocusAgent') : t('kvGoToThread')}</span>
+                <span>{activeSeatFocusTarget.agentId ? t('kvFocusAgent') : t('kvGoToThread')}</span>
               </button>
             )}
             <button
               type="button"
-              className={`kv-action-btn${activePod && (activePod.agentId || activePod.threadId) ? '' : ' kv-action-btn--accent'}`}
+              className={`kv-action-btn${activeSeatFocusTarget && (activeSeatFocusTarget.agentId || activeSeatFocusTarget.threadId) ? '' : ' kv-action-btn--accent'}`}
               onClick={() => onAction('panel.open:agents')}
               data-testid="kv-open-agents-btn"
             >
@@ -605,6 +591,8 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             </button>
           </div>
         </PanelCard>
+
+        {ambientStripOpen ? <KiteVerseAmbientStrip actors={studioModel.ambientActors} /> : null}
       </div>
     </PanelShell>
   );

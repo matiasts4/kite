@@ -81,15 +81,15 @@ function loadAllLayoutManifests(): LayoutManifestLike[] {
 }
 
 describe('Layout & Mods Quality Bar', () => {
-  it('passes assertDistinctLayoutCatalog for all 7 rebuilt live-workspace layouts and verifies zero workspace-hiding stages', () => {
+  it('passes assertDistinctLayoutCatalog for all 5 flagship live-workspace layouts and verifies zero workspace-hiding stages', () => {
     const manifests = loadAllLayoutManifests();
-    expect(manifests).toHaveLength(7);
+    expect(manifests).toHaveLength(5);
 
     const { entries, pairs } = assertDistinctLayoutCatalog(manifests);
-    expect(entries.length).toBe(8); // 7 packs + default
+    expect(entries.length).toBe(6); // 5 flagship packs + default
     expect(pairs.length).toBeGreaterThan(0);
 
-    const expectedIds = ['board', 'mission', 'plans', 'review', 'threads', 'workbench', 'zen'];
+    const expectedIds = ['board', 'plans', 'threads', 'workbench', 'zen'];
     expect(manifests.map((m) => m.id).sort()).toEqual(expectedIds);
 
     for (const manifest of manifests) {
@@ -100,12 +100,15 @@ describe('Layout & Mods Quality Bar', () => {
 
     const byId = new Map(manifests.map((m) => [m.id, m]));
     const boardSig = computeLayoutStructuralSignature(byId.get('board'));
-    const missionSig = computeLayoutStructuralSignature(byId.get('mission'));
+    const plansSig = computeLayoutStructuralSignature(byId.get('plans'));
+    const threadsSig = computeLayoutStructuralSignature(byId.get('threads'));
     const workbenchSig = computeLayoutStructuralSignature(byId.get('workbench'));
-    const reviewSig = computeLayoutStructuralSignature(byId.get('review'));
+    const zenSig = computeLayoutStructuralSignature(byId.get('zen'));
 
-    expect(computeStructuralDistance(boardSig, missionSig).distance).toBeGreaterThanOrEqual(2);
-    expect(computeStructuralDistance(workbenchSig, reviewSig).distance).toBeGreaterThanOrEqual(3);
+    expect(computeStructuralDistance(boardSig, plansSig).distance).toBeGreaterThanOrEqual(2);
+    expect(computeStructuralDistance(boardSig, workbenchSig).distance).toBeGreaterThanOrEqual(2);
+    expect(computeStructuralDistance(threadsSig, zenSig).distance).toBeGreaterThanOrEqual(2);
+    expect(computeStructuralDistance(workbenchSig, plansSig).distance).toBeGreaterThanOrEqual(2);
   });
 
   it('rejects a synthetic cosmetic-only theme/color clone in assertDistinctLayoutCatalog', () => {
@@ -147,7 +150,7 @@ describe('Layout & Mods Quality Bar', () => {
     );
   });
 
-  it('normalizes themeDefaults across all 7 shipped packs', () => {
+  it('normalizes themeDefaults across all 5 shipped flagship packs', () => {
     const manifests = loadAllLayoutManifests();
     const legacyKeys = ['translucent', 'opacity', 'blur', 'contrast'];
     const canonicalKeys = ['surfaceTranslucent', 'surfaceOpacity', 'surfaceBlur', 'surfaceContrast'];

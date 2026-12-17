@@ -1,9 +1,9 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "zen",
-  "name": "Zen Focus",
-  "version": "3.1.0",
-  "description": "Distraction-free single-agent focus: whisper-quiet vertical dot rail on the far left and a full-height centered conversation with zero top or bottom bars.",
+  "name": "Zen Canvas",
+  "version": "3.2.0",
+  "description": "Typography-first focused reading canvas with a whisper-quiet hover-only edge rail, instant Ctrl+Shift+Enter chrome toggle, and a single rescue pill when another agent needs you.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["zen", "focus", "minimal", "single-agent", "live-workspace"],
@@ -24,7 +24,7 @@
       "bottomBand": "none",
       "workspaceCompanion": "zen-rail-left",
       "frameWorkspace": false,
-      "recommendedMods": ["focus-timer"],
+      "recommendedMods": ["interactive-docs", "usage-insights", "kite-verse"],
       "accent": "#a78bfa",
       "surface": "#0e1018",
       "ink": "#f3f4f6",
@@ -68,18 +68,120 @@
       "workspaceCompanion": "zen-rail-left",
       "frameWorkspace": false
     },
-    "recommendedMods": ["focus-timer"],
+    "surfaceTree": {
+      "kind": "column",
+      "id": "zen-root",
+      "chrome": "canvas",
+      "children": [
+        {
+          "kind": "surface",
+          "id": "zen-top-bar",
+          "surface": "band:zen-bar",
+          "size": { "px": 36 }
+        },
+        {
+          "kind": "row",
+          "id": "zen-stage",
+          "size": { "weight": 1 },
+          "children": [
+            {
+              "kind": "surface",
+              "id": "zen-rail",
+              "surface": "band:zen-dot-rail",
+              "size": { "px": 34 }
+            },
+            {
+              "kind": "surface",
+              "id": "zen-workspace",
+              "surface": "workspace",
+              "size": { "weight": 1 },
+              "minPx": 400
+            }
+          ]
+        }
+      ]
+    },
+    "recommendedMods": ["interactive-docs", "usage-insights", "kite-verse"],
     "defaultDockPanels": ["agents", "diffs", "files"]
   },
   "options": [
     {
-      "id": "rail-labels",
-      "label": "Left rail",
+      "id": "thread-rail",
+      "label": "Thread rail",
       "kind": "choice",
-      "defaultValue": "dots",
+      "defaultValue": "edge-dots",
       "choices": [
-        { "value": "dots", "label": "Minimal Dots", "patch": {} },
-        { "value": "expanded", "label": "Named Rail", "patch": {} }
+        {
+          "value": "edge-dots",
+          "label": "Edge Dots",
+          "patch": {
+            "surfaceTree": {
+              "kind": "column",
+              "id": "zen-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "zen-top-bar",
+                  "surface": "band:zen-bar",
+                  "size": { "px": 36 }
+                },
+                {
+                  "kind": "row",
+                  "id": "zen-stage",
+                  "size": { "weight": 1 },
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "zen-rail",
+                      "surface": "band:zen-dot-rail",
+                      "size": { "px": 34 }
+                    },
+                    {
+                      "kind": "surface",
+                      "id": "zen-workspace",
+                      "surface": "workspace",
+                      "size": { "weight": 1 },
+                      "minPx": 400
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "value": "bottom-dots",
+          "label": "Bottom Dots",
+          "patch": {
+            "surfaceTree": {
+              "kind": "column",
+              "id": "zen-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "zen-top-bar",
+                  "surface": "band:zen-bar",
+                  "size": { "px": 36 }
+                },
+                {
+                  "kind": "surface",
+                  "id": "zen-workspace",
+                  "surface": "workspace",
+                  "size": { "weight": 1 },
+                  "minPx": 400
+                },
+                {
+                  "kind": "surface",
+                  "id": "zen-bottom-dots",
+                  "surface": "band:zen-dots",
+                  "size": { "px": 36 }
+                }
+              ]
+            }
+          }
+        }
       ]
     },
     {

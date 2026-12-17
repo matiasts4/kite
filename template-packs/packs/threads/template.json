@@ -1,9 +1,9 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "threads",
-  "name": "Threads Inbox",
-  "version": "3.1.0",
-  "description": "Calm side-by-side triage inbox with Needs you, Snooze, Settle, and Undo on the left, flush live thread on the right, and a slim utility strip for Diffs, Files, and Terminal.",
+  "name": "Calm Inbox",
+  "version": "3.2.0",
+  "description": "Attention-triage inbox with expanded Needs You decision cards, folded Working, Snoozed, and Settled shelves, a focused 760px reading column, and an on-demand Diffs and Files review stack.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["threads", "inbox", "triage", "calm", "live-workspace"],
@@ -14,18 +14,18 @@
       "surfaceStyle": "islands",
       "stagePreset": "default",
       "stageArrangement": "single",
-      "readingMeasure": "fluid",
+      "readingMeasure": "focused",
       "statusBar": "hidden",
       "sidebarVariant": "full",
       "sidebarMode": "triage-inbox",
       "sideDockSplit": false,
       "bottomDrawerVisibility": "closed",
-      "dockRatioPct": 42,
+      "dockRatioPct": 40,
       "topBand": "threads-header",
       "bottomBand": "none",
       "workspaceCompanion": "none",
       "frameWorkspace": false,
-      "recommendedMods": ["approvals-triage", "git-timeline"],
+      "recommendedMods": ["decisions-inbox", "usage-insights", "interactive-docs"],
       "accent": "#60a5fa",
       "surface": "#0b0d12",
       "ink": "#f3f4f6",
@@ -48,7 +48,7 @@
   "layout": {
     "stagePreset": "default",
     "stageArrangement": "single",
-    "readingMeasure": "fluid",
+    "readingMeasure": "focused",
     "sidebarPosition": "left",
     "sidebarVariant": "full",
     "sidebarMode": "triage-inbox",
@@ -64,7 +64,7 @@
     "statusBar": "hidden",
     "proportions": {
       "sidebarWidthPx": 284,
-      "dockRatioPct": 42,
+      "dockRatioPct": 40,
       "bottomDockHeightPx": 220
     },
     "shellComposition": {
@@ -74,18 +74,169 @@
       "workspaceCompanion": "none",
       "frameWorkspace": false
     },
-    "recommendedMods": ["approvals-triage", "git-timeline"],
+    "surfaceTree": {
+      "kind": "column",
+      "id": "calm-inbox-root",
+      "chrome": "canvas",
+      "children": [
+        {
+          "kind": "surface",
+          "id": "calm-inbox-triage",
+          "surface": "band:calm-inbox",
+          "title": "Calm Inbox",
+          "size": { "px": 96 },
+          "minPx": 40,
+          "maxPx": 260,
+          "resizable": true
+        },
+        {
+          "kind": "row",
+          "id": "calm-inbox-stage",
+          "size": { "weight": 1 },
+          "children": [
+            {
+              "kind": "surface",
+              "id": "calm-inbox-workspace",
+              "surface": "workspace",
+              "size": { "weight": 1.5 },
+              "minPx": 420
+            },
+            {
+              "kind": "stack",
+              "id": "calm-inbox-review-stack",
+              "activeId": "calm-inbox-diffs",
+              "stateKey": "calm-inbox.right-surface",
+              "size": { "weight": 1 },
+              "minPx": 300,
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "calm-inbox-diffs",
+                  "surface": "diffs",
+                  "title": "Diffs"
+                },
+                {
+                  "kind": "surface",
+                  "id": "calm-inbox-files",
+                  "surface": "files",
+                  "title": "Files"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "recommendedMods": ["decisions-inbox", "usage-insights", "interactive-docs"],
     "defaultDockPanels": ["diffs", "files", "agents"]
   },
   "options": [
     {
-      "id": "review-panel",
-      "label": "Review dock",
+      "id": "review-pane",
+      "label": "Review pane",
       "kind": "choice",
-      "defaultValue": "on-demand",
+      "defaultValue": "open",
       "choices": [
-        { "value": "on-demand", "label": "On Demand", "patch": { "dockVisibility": "hidden" } },
-        { "value": "open", "label": "Open", "patch": { "dockVisibility": "visible" } }
+        {
+          "value": "open",
+          "label": "Open",
+          "patch": {
+            "dockVisibility": "hidden",
+            "readingMeasure": "focused",
+            "surfaceTree": {
+              "kind": "column",
+              "id": "calm-inbox-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "calm-inbox-triage",
+                  "surface": "band:calm-inbox",
+                  "title": "Calm Inbox",
+                  "size": { "px": 96 },
+                  "minPx": 40,
+                  "maxPx": 260,
+                  "resizable": true
+                },
+                {
+                  "kind": "row",
+                  "id": "calm-inbox-stage",
+                  "size": { "weight": 1 },
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "calm-inbox-workspace",
+                      "surface": "workspace",
+                      "size": { "weight": 1.5 },
+                      "minPx": 420
+                    },
+                    {
+                      "kind": "stack",
+                      "id": "calm-inbox-review-stack",
+                      "activeId": "calm-inbox-diffs",
+                      "stateKey": "calm-inbox.right-surface",
+                      "size": { "weight": 1 },
+                      "minPx": 300,
+                      "children": [
+                        {
+                          "kind": "surface",
+                          "id": "calm-inbox-diffs",
+                          "surface": "diffs",
+                          "title": "Diffs"
+                        },
+                        {
+                          "kind": "surface",
+                          "id": "calm-inbox-files",
+                          "surface": "files",
+                          "title": "Files"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "value": "on-demand",
+          "label": "On Demand",
+          "patch": {
+            "dockVisibility": "hidden",
+            "readingMeasure": "focused",
+            "surfaceTree": {
+              "kind": "column",
+              "id": "calm-inbox-root",
+              "chrome": "canvas",
+              "children": [
+                {
+                  "kind": "surface",
+                  "id": "calm-inbox-triage",
+                  "surface": "band:calm-inbox",
+                  "title": "Calm Inbox",
+                  "size": { "px": 96 },
+                  "minPx": 40,
+                  "maxPx": 260,
+                  "resizable": true
+                },
+                {
+                  "kind": "row",
+                  "id": "calm-inbox-stage",
+                  "size": { "weight": 1 },
+                  "children": [
+                    {
+                      "kind": "surface",
+                      "id": "calm-inbox-workspace",
+                      "surface": "workspace",
+                      "size": { "weight": 1 },
+                      "minPx": 420
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
       ]
     },
     {

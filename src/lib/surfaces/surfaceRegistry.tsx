@@ -11,9 +11,12 @@ import { RegionModHost } from '../../components/mods/RegionModHost';
 import { BrowserView } from '../../components/views/BrowserView';
 import { TicketsView } from '../../components/views/TicketsView';
 import { AgentBoardBand } from '../../components/layout-composer/AgentBoardBand';
+import { CalmInboxBand } from '../../components/layout-composer/CalmInboxBand';
 import { IdeStatusBand } from '../../components/layout-composer/IdeStatusBand';
 import { MissionArrayBand } from '../../components/layout-composer/MissionArrayBand';
 import { MissionHeaderBand } from '../../components/layout-composer/MissionHeaderBand';
+import { OrchestratorDeckBand } from '../../components/layout-composer/OrchestratorDeckBand';
+import { PlanDagSurface } from '../../components/layout-composer/PlanDagSurface';
 import { PlansStripBand } from '../../components/layout-composer/PlansStripBand';
 import { ThreadsHeaderBand } from '../../components/layout-composer/ThreadsHeaderBand';
 import { ZenBarBand } from '../../components/layout-composer/ZenBarBand';
@@ -141,8 +144,19 @@ function renderBandSurface(
           orientation={resolveOrientationProp(nodeProps?.orientation, 'top') === 'side' ? 'side' : 'top'}
         />
       );
+    case 'calm-inbox':
+      return <CalmInboxBand {...bandProps} />;
     case 'ide-status-strip':
       return <IdeStatusBand {...bandProps} />;
+    case 'orchestrator-deck':
+      return (
+        <OrchestratorDeckBand
+          {...bandProps}
+          orientation={resolveOrientationProp(nodeProps?.orientation, 'top') === 'side' ? 'side' : 'top'}
+        />
+      );
+    case 'plan-dag-surface':
+      return <PlanDagSurface {...bandProps} />;
     case 'mission-array':
       return (
         <MissionArrayBand

@@ -555,20 +555,51 @@ describe('templateSchema (S1)', () => {
     const packsDir = path.resolve('template-packs', 'packs');
     const packIds = [
       'board',
-      'mission',
-      'threads',
-      'zen',
-      'workbench',
-      'review',
       'plans',
+      'threads',
+      'workbench',
+      'zen',
     ] as const;
+
+    const activeModIds = new Set([
+      'browser-annotator',
+      'database-explorer',
+      'decisions-inbox',
+      'git-workbench',
+      'interactive-docs',
+      'kite-verse',
+      'mcp-hub',
+      'plan-blueprint-map',
+      'services-hub',
+      'usage-insights',
+    ]);
 
     for (const id of packIds) {
       const raw = JSON.parse(
         fs.readFileSync(path.join(packsDir, id, 'template.json'), 'utf8')
       ) as Record<string, unknown>;
+      const normalized = sanitizeTemplateManifest(raw);
+      const validated = validateTemplateManifest(normalized);
+      expect(
+        validated.ok,
+        `pack '${id}' failed validateTemplateManifest after normalization: ${validated.ok ? '' : validated.errors.join('; ')}`
+      ).toBe(true);
       expect(raw.slots, `pack '${id}' should not include dead slots config`).toBeUndefined();
       const layout = raw.layout as Record<string, unknown> | undefined;
+      const layoutRecs = Array.isArray(layout?.recommendedMods)
+        ? (layout?.recommendedMods as string[])
+        : [];
+      const wireframeRecs = Array.isArray(
+        (raw.preview as { wireframe?: { recommendedMods?: unknown } } | undefined)?.wireframe
+          ?.recommendedMods
+      )
+        ? ((raw.preview as { wireframe: { recommendedMods: string[] } }).wireframe.recommendedMods)
+        : [];
+      expect(layoutRecs.length, `pack '${id}' must declare layout.recommendedMods`).toBeGreaterThan(0);
+      expect(wireframeRecs, `pack '${id}' preview.wireframe.recommendedMods must match layout.recommendedMods`).toEqual(layoutRecs);
+      for (const modId of layoutRecs) {
+        expect(activeModIds.has(modId), `pack '${id}' recommends retired/unknown mod '${modId}'`).toBe(true);
+      }
       expect(layout?.stagePreset, `pack '${id}' must preserve live workspace stage`).toBe('default');
       const comp = layout?.shellComposition as Record<string, unknown> | undefined;
       expect(comp, `pack '${id}' must declare shellComposition`).toBeDefined();

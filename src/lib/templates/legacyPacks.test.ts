@@ -29,6 +29,8 @@ describe('legacyPacks (S9 + v3 rebuild)', () => {
     expect(isLegacyV1LayoutId('agent-kanban')).toBe(true);
     expect(isLegacyV1LayoutId('code-cockpit')).toBe(true);
     expect(isLegacyV1LayoutId('swarm-deck')).toBe(true);
+    expect(isLegacyV1LayoutId('mission')).toBe(true);
+    expect(isLegacyV1LayoutId('review')).toBe(true);
     expect(isLegacyV1LayoutId('board')).toBe(false);
     expect(isLegacyV1LayoutId('zen')).toBe(false);
     expect(isLegacyV1LayoutId('workbench')).toBe(false);
@@ -37,7 +39,9 @@ describe('legacyPacks (S9 + v3 rebuild)', () => {
     expect(getLegacyV1LayoutInfo('obsidian-grid')?.replacementId).toBe('workbench');
     expect(getLegacyV1LayoutInfo('prism-liquid')?.replacementId).toBe('board');
     expect(getLegacyV1LayoutInfo('code-cockpit')?.replacementId).toBe('workbench');
-    expect(getLegacyV1LayoutInfo('swarm-deck')?.replacementId).toBe('mission');
+    expect(getLegacyV1LayoutInfo('swarm-deck')?.replacementId).toBe('board');
+    expect(getLegacyV1LayoutInfo('mission')?.replacementId).toBe('board');
+    expect(getLegacyV1LayoutInfo('review')?.replacementId).toBe('workbench');
     expect(getLegacyV1LayoutInfo('agent-kanban')?.replacementId).toBe('board');
     expect(getLegacyV1LayoutInfo('default')).toBeNull();
   });

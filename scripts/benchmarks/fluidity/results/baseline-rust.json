@@ -1,0 +1,39 @@
+{
+  "generatedAt": "2026-12-17T01:25:48.314Z",
+  "rust": {
+    "errors": 0,
+    "metrics": {
+      "sqlite_cold_load_150": {
+        "maxMs": 29.529,
+        "medianMs": 23.918,
+        "minMs": 18.183,
+        "p95Ms": 29.529,
+        "trials": 7
+      },
+      "sqlite_cold_load_20": {
+        "maxMs": 8.244,
+        "medianMs": 5.239,
+        "minMs": 2.248,
+        "p95Ms": 8.244,
+        "trials": 7
+      },
+      "sqlite_cold_load_800": {
+        "maxMs": 131.69,
+        "medianMs": 113.656,
+        "minMs": 103.616,
+        "p95Ms": 131.69,
+        "trials": 7
+      },
+      "sqlite_read_under_write_single_mutex": {
+        "maxMs": 135.915,
+        "medianMs": 124.902,
+        "minMs": 119.536,
+        "p95Ms": 135.915,
+        "trials": 7
+      }
+    },
+    "mode": "debug",
+    "payloadBytes800": 1125827
+  },
+  "frontend": null
+}

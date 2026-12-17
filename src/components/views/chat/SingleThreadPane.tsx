@@ -33,11 +33,8 @@ import {
 } from './voiceTranscript';
 import { VoiceTeleprompterDock } from './composer/VoiceTeleprompterDock';
 import { VoiceTranscriptCard } from './VoiceTranscriptCard';
-import {
-  ensureVoiceCallReceiptsHook,
-  listVoiceCallReceipts,
-  type VoiceCallReceipt,
-} from '../../../lib/operator/voice/voiceCallReceipts';
+import { ensureVoiceCallReceiptsHook } from '../../../lib/operator/voice/voiceCallReceipts';
+import { useThreadVoiceReceipt } from '../../../lib/voice/voiceReceiptCache';
 import { ensureVoiceSessionPrewarmHook } from '../../../lib/operator/voice/sessionPrewarm';
 import { getActiveVoiceAudioTime } from '../../../lib/operator/voice/pcm24kPlayer';
 import { clampVoicePlaybackSpeed } from '../../../lib/operator/voice/callResilience';
@@ -222,6 +219,8 @@ export interface SingleThreadPaneProps {
     reqId: string
   ): void;
   onRewindThread?: (messageId: string) => Promise<void>;
+  onLoadEarlierItems?: () => void | Promise<void>;
+  onEnsureFullHydrated?: () => void | Promise<void>;
   embedded?: boolean;
   showRightDockToggle?: boolean;
 }
@@ -295,6 +294,9 @@ interface SingleThreadTranscriptProps {
   timelineItems: ExtendedChatThread['items'];
   displayedRows: ReturnType<typeof groupTranscriptRows>;
   totalRows: number;
+  hasEarlierItems?: boolean;
+  totalItemsCount?: number;
+  isHydratingTail?: boolean;
   liveWorkIdx: number;
   running: boolean;
   pendingApproval: ExtendedChatThread['pendingApproval'];
@@ -333,6 +335,9 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   timelineItems,
   displayedRows,
   totalRows,
+  hasEarlierItems = false,
+  totalItemsCount,
+  isHydratingTail = false,
   liveWorkIdx,
   running,
   pendingApproval,
@@ -382,29 +387,25 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
         onScroll={onScroll}
       >
         <div className="chat-transcript__column">
-          {displayedRows.length < totalRows && (
-            <div
-              className="chat-transcript__earlier"
-              style={{
-                display: 'flex',
-                justifyContent: 'center',
-                padding: '12px 0',
-              }}
-            >
+          {(displayedRows.length < totalRows || hasEarlierItems) && (
+            <div className="chat-transcript__earlier" style={{ display: 'flex', justifyContent: 'center', padding: '12px 0' }}>
               <button
                 type="button"
                 className="secondary-button chat-transcript__earlier-btn"
                 onClick={onShowEarlier}
-                style={{
-                  fontSize: '12px',
-                  padding: '6px 14px',
-                  borderRadius: 'var(--control-radius, 8px)',
-                }}
+                style={{ fontSize: '12px', padding: '6px 14px', borderRadius: 'var(--control-radius, 8px)' }}
               >
-                {t('showEarlierMessages', { shown: displayedRows.length, total: totalRows })}
+                {t('showEarlierMessages', { shown: displayedRows.length, total: hasEarlierItems ? (totalItemsCount ?? totalRows) : totalRows })}
               </button>
             </div>
           )}
+          {isHydratingTail && displayedRows.length === 0 ? (
+            <div className="chat-transcript__skeleton" data-testid="thread-tail-skeleton" role="status" aria-busy="true" aria-label="Loading conversation">
+              <div className="chat-transcript__skeleton-line chat-transcript__skeleton-line--short" />
+              <div className="chat-transcript__skeleton-line chat-transcript__skeleton-line--card" />
+              <div className="chat-transcript__skeleton-line chat-transcript__skeleton-line--mid" />
+            </div>
+          ) : null}
 
           {displayedRows.map((row, rowIdx) => {
             const rowKey =
@@ -591,6 +592,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   onApprovalDecision,
   onChildApprovalDecision,
   onRewindThread,
+  onLoadEarlierItems,
+  onEnsureFullHydrated,
   isRefreshingModels,
   onRefreshModels,
 }) => {
@@ -1042,7 +1045,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   const voiceEyebrowLabel = t(VOICE_EYEBROW_KEYS[voiceHeroState]);
 
-  const [latestThreadReceipt, setLatestThreadReceipt] = useState<VoiceCallReceipt | null>(null);
+  const latestThreadReceipt = useThreadVoiceReceipt(thread.id, voiceSessionEndedAt);
 
   // Voice turns are projected as regular chat items so they render with the exact same rows,
   // widths and spacing as any other conversation.
@@ -1106,32 +1109,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     saveOperatorConfig({ ttsRate: next });
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const refreshReceipt = async () => {
-      try {
-        const list = await listVoiceCallReceipts(15);
-        if (!active) return;
-        const match = list.find((item) => item.boundThreadId === thread.id) ?? null;
-        setLatestThreadReceipt(match);
-      } catch (err) {
-        console.warn('[SingleThreadPane] Failed to load thread voice receipt:', err);
-      }
-    };
-    void refreshReceipt();
-    const handleUpdated = (ev: Event) => {
-      const custom = ev as CustomEvent<VoiceCallReceipt>;
-      if (custom.detail?.boundThreadId === thread.id) {
-        setLatestThreadReceipt(custom.detail);
-      }
-    };
-    window.addEventListener('kite:voice-receipt-updated', handleUpdated);
-    return () => {
-      active = false;
-      window.removeEventListener('kite:voice-receipt-updated', handleUpdated);
-    };
-  }, [thread.id, voiceSessionEndedAt]);
-
   const boundAgentMeta = React.useMemo(() => {
     const profileId = (thread as ExtendedChatThread & { profileId?: string | null }).profileId;
     if (!profileId) {
@@ -1188,7 +1165,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     }
   }, [thread.id, transcriptItems.length, voiceTurns.length, running, onNewThread, onEnsurePersistedThread, boundAgentMeta]);
 
-  const isDraft = timelineItems.length === 0 && !running;
+  const isDraft = timelineItems.length === 0 && !running && !thread.isHydratingTail;
   const [toolVisibility, setToolVisibility] = useState<ToolVisibilityMode>(() => readToolVisibility());
   const [queuedRuns, setQueuedRuns] = useState<QueuedRunRow[]>(thread.queuedRuns ?? []);
   const [queueExpanded, setQueueExpanded] = useState(false);
@@ -1423,6 +1400,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     if (!target) {
       if (displayedRows.length < totalRows) {
         setVisibleLimit(totalRows + 200);
+      } else if (thread.hasEarlierItems && onEnsureFullHydrated) {
+        void onEnsureFullHydrated();
       }
       return;
     }
@@ -1451,22 +1430,25 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       searchHighlightTimerRef.current = null;
     }, 1800);
     setPendingScrollItem(null);
-  }, [pendingScrollItem, thread.id, timelineItems.length, displayedRows.length, totalRows, pauseLiveEdge]);
+  }, [pendingScrollItem, thread.id, thread.hasEarlierItems, onEnsureFullHydrated, timelineItems.length, displayedRows.length, totalRows, pauseLiveEdge]);
   const handleShowEarlier = useCallback(() => {
     pauseLiveEdge();
-    if (!transcriptRef.current) {
-      setVisibleLimit((prev) => prev + 200);
+    const prevScrollHeight = transcriptRef.current?.scrollHeight ?? 0;
+    const preserveScroll = () => {
+      requestAnimationFrame(() => {
+        if (transcriptRef.current && prevScrollHeight > 0) {
+          const diff = transcriptRef.current.scrollHeight - prevScrollHeight;
+          if (diff > 0) transcriptRef.current.scrollTop += diff;
+        }
+      });
+    };
+    if (displayedRows.length >= totalRows && thread.hasEarlierItems && onLoadEarlierItems) {
+      void Promise.resolve(onLoadEarlierItems()).then(preserveScroll);
       return;
     }
-    const prevScrollHeight = transcriptRef.current.scrollHeight;
     setVisibleLimit((prev) => prev + 200);
-    requestAnimationFrame(() => {
-      if (transcriptRef.current) {
-        const diff = transcriptRef.current.scrollHeight - prevScrollHeight;
-        transcriptRef.current.scrollTop += diff;
-      }
-    });
-  }, [pauseLiveEdge]);
+    if (prevScrollHeight > 0) preserveScroll();
+  }, [pauseLiveEdge, displayedRows.length, totalRows, thread.hasEarlierItems, onLoadEarlierItems]);
   const handleDismissReflection = useCallback((note: string | null) => {
     setDismissedReflectionNote(note);
   }, []);
@@ -1477,8 +1459,9 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         activeWsId,
         effectiveWorkspaceName,
         thread.subagentRuns,
+        thread.changedFilesSummary,
       ),
-    [timelineItems, activeWsId, effectiveWorkspaceName, thread.subagentRuns]
+    [timelineItems, activeWsId, effectiveWorkspaceName, thread.subagentRuns, thread.changedFilesSummary]
   );
   const workspaceOptions = React.useMemo(
     () => workspaces?.map((w) => ({ id: w.id, name: w.displayName || w.name || t('workspaceFallback') })),
@@ -1584,6 +1567,9 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                       timelineItems={timelineItems}
                       displayedRows={displayedRows}
                       totalRows={totalRows}
+                      hasEarlierItems={Boolean(thread.hasEarlierItems)}
+                      totalItemsCount={thread.totalItemsCount}
+                      isHydratingTail={Boolean(thread.isHydratingTail)}
                       liveWorkIdx={liveWorkIdx}
                       running={running}
                       pendingApproval={effectivePendingApproval}

@@ -645,16 +645,24 @@ export function useAppGlobalEvents({
   }, [loadBootstrap, selectedAgentId, setAgents, setSelectedAgentId]);
 
   useEffect(() => {
-    const handleThreadsChanged = () => {
-      void loadThreads();
+    let inFlight = false, pending = false, disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const start = () => {
+      if (disposed) return;
+      inFlight = true;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; if (!disposed && pending && !inFlight) { pending = false; start(); } }, 50);
+      void Promise.resolve(loadThreads()).catch(() => undefined).finally(() => {
+        inFlight = false;
+        if (!disposed && pending && timer === null) { pending = false; start(); }
+      });
     };
-    const handleWorkspacesChanged = () => {
-      void loadBootstrap();
-      void loadThreads();
-    };
+    const handleThreadsChanged = () => { if (inFlight || timer !== null) pending = true; else start(); };
+    const handleWorkspacesChanged = () => { void loadBootstrap(); handleThreadsChanged(); };
     window.addEventListener('kite:threads-changed', handleThreadsChanged);
     window.addEventListener('kite:workspaces-changed', handleWorkspacesChanged);
     return () => {
+      disposed = true; if (timer !== null) clearTimeout(timer);
       window.removeEventListener('kite:threads-changed', handleThreadsChanged);
       window.removeEventListener('kite:workspaces-changed', handleWorkspacesChanged);
     };
@@ -1176,27 +1184,19 @@ export function useAppGlobalEvents({
 
     void Promise.resolve()
       .then(async () => {
-        const stopThreadCreated = await listen<ThreadCreatedPayload>(
-          'chat:thread-created',
-          (event) => {
-            const payload = event?.payload;
-            void loadThreadsRef.current();
-            window.dispatchEvent(new CustomEvent('kite:threads-changed'));
-            if (payload?.open && payload?.threadId) {
-              setWorkMode('chat');
-              setSelectedThreadId(payload.threadId);
-              setSettingsOpen(false);
-              setRoutinesOpen(false);
-            }
-          }
-        );
-        register(stopThreadCreated);
-
-        const stopThreadUpdated = await listen<unknown>('chat:thread-updated', () => {
-          void loadThreadsRef.current();
+        register(await listen<ThreadCreatedPayload>('chat:thread-created', (event) => {
+          const payload = event?.payload;
           window.dispatchEvent(new CustomEvent('kite:threads-changed'));
-        });
-        register(stopThreadUpdated);
+          if (payload?.open && payload?.threadId) {
+            setWorkMode('chat');
+            setSelectedThreadId(payload.threadId);
+            setSettingsOpen(false);
+            setRoutinesOpen(false);
+          }
+        }));
+        register(await listen<unknown>('chat:thread-updated', () => {
+          window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+        }));
 
         const stopAnnounce = await listen<AgentAnnouncePayload>(
           'kite:agent-announce',
@@ -1221,7 +1221,6 @@ export function useAppGlobalEvents({
         for (const eventName of bridgedAgentEvents) {
           const stopBridged = await listen<unknown>(eventName, (event) => {
             if (eventName === 'kite:thread-settled' || eventName === 'kite:agent-turn-settled') {
-              void loadThreadsRef.current();
               window.dispatchEvent(new CustomEvent('kite:threads-changed'));
             }
             window.dispatchEvent(new CustomEvent(eventName, { detail: event?.payload }));

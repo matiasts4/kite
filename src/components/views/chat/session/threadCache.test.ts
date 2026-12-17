@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'vitest';
+import type { ChatItem } from '../../../../types';
+import type { ExtendedChatThread } from '../types';
+import {
+  MAX_HYDRATED_BYTES_IN_MEMORY,
+  MAX_HYDRATED_THREADS_IN_MEMORY,
+  areThreadSnapshotsEquivalent,
+  estimateThreadByteSize,
+  evictExcessHydratedThreads,
+  mergeEarlierThreadPage,
+} from './threadCache';
+
+function makeItem(id: string, kind: ChatItem['kind'], text: string): ChatItem {
+  return {
+    id,
+    kind,
+    title: '',
+    text,
+    detail: '',
+    status: 'completed',
+    streaming: false,
+    exitCode: null,
+    attachments: [],
+    createdAtUnixMs: 1000,
+  };
+}
+
+function makeThread(id: string, overrides: Partial<ExtendedChatThread> = {}): ExtendedChatThread {
+  return {
+    schemaVersion: 1,
+    id,
+    title: `Thread ${id}`,
+    provider: 'antigravity',
+    model: 'gemini-4-hydrogen',
+    mode: 'fullAccess',
+    plan: false,
+    status: 'idle',
+    items: [makeItem(`u-${id}`, 'user', 'hello')],
+    plans: [],
+    createdAtUnixMs: 1000,
+    updatedAtUnixMs: 1000,
+    revision: '1',
+    ...overrides,
+  } as ExtendedChatThread;
+}
+
+describe('threadCache', () => {
+  it('uses 24-thread and 32MB default LRU limits', () => {
+    expect(MAX_HYDRATED_THREADS_IN_MEMORY).toBe(24);
+    expect(MAX_HYDRATED_BYTES_IN_MEMORY).toBe(32 * 1024 * 1024);
+  });
+
+  it('evicts oldest idle threads when byte budget is exceeded while preserving protected/running threads', () => {
+    const bigText = 'x'.repeat(2000);
+    const t1 = makeThread('t-old', { items: [makeItem('i1', 'user', bigText)] });
+    const t2 = makeThread('t-running', {
+      status: 'running',
+      items: [makeItem('i2', 'user', bigText)],
+    });
+    const t3 = makeThread('t-protected', { items: [makeItem('i3', 'user', bigText)] });
+    const t4 = makeThread('t-new', { items: [makeItem('i4', 'user', bigText)] });
+
+    const singleSize = estimateThreadByteSize(t1);
+    expect(singleSize).toBeGreaterThan(4000);
+
+    const map = {
+      't-old': t1,
+      't-running': t2,
+      't-protected': t3,
+      't-new': t4,
+    };
+
+    const evicted = evictExcessHydratedThreads(
+      map,
+      ['t-protected'],
+      ['t-old', 't-running', 't-protected', 't-new'],
+      24,
+      singleSize * 3
+    );
+
+    expect(evicted['t-old']).toBeUndefined();
+    expect(evicted['t-running']).toBeDefined();
+    expect(evicted['t-protected']).toBeDefined();
+    expect(evicted['t-new']).toBeDefined();
+  });
+
+  it('uses O(1) fast path in areThreadSnapshotsEquivalent when revision & metadata match', () => {
+    const a = makeThread('t-1', {
+      revision: '42',
+      updatedAtUnixMs: 5000,
+      unread: false,
+      loadedFromIndex: 10,
+      items: [makeItem('m1', 'user', 'first')],
+    });
+    const b = makeThread('t-1', {
+      revision: '42',
+      updatedAtUnixMs: 5000,
+      unread: false,
+      loadedFromIndex: 10,
+      // Different item ref with same length should still short-circuit when revision matches
+      items: [makeItem('m1', 'user', 'first')],
+    });
+    expect(areThreadSnapshotsEquivalent(a, b)).toBe(true);
+
+    expect(areThreadSnapshotsEquivalent(a, { ...b, isHydratingTail: true })).toBe(false);
+    expect(areThreadSnapshotsEquivalent(a, { ...b, loadedFromIndex: 0 })).toBe(false);
+    expect(areThreadSnapshotsEquivalent(a, { ...b, unread: true })).toBe(false);
+  });
+
+  it('merges earlier thread page without duplicate item IDs', () => {
+    const current = makeThread('t-paged', {
+      items: [
+        makeItem('m3', 'user', 'three'),
+        makeItem('m4', 'assistant', 'four'),
+      ],
+      loadedFromIndex: 2,
+      hasEarlierItems: true,
+      totalItemsCount: 4,
+      isHydratingTail: true,
+    });
+    const earlier = makeThread('t-paged', {
+      items: [
+        makeItem('m1', 'user', 'one'),
+        makeItem('m2', 'assistant', 'two'),
+        makeItem('m3', 'user', 'three-dup'),
+      ],
+      loadedFromIndex: 0,
+      hasEarlierItems: false,
+      totalItemsCount: 4,
+    });
+
+    const merged = mergeEarlierThreadPage(current, earlier);
+    expect(merged.items.map((i) => i.id)).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(merged.items[2].text).toBe('three');
+    expect(merged.loadedFromIndex).toBe(0);
+    expect(merged.hasEarlierItems).toBe(false);
+    expect(merged.totalItemsCount).toBe(4);
+    expect(merged.isHydratingTail).toBe(false);
+  });
+});

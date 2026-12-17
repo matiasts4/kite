@@ -12,6 +12,7 @@ import {
   MAX_HYDRATED_THREADS_IN_MEMORY,
   useChatSession,
 } from './useChatSession';
+import { clearThreadPrefetchCache } from './session/threadPrefetch';
 import type { AgentProfile } from '../../../types';
 import type { ExtendedChatThread } from './types';
 import { invokeCommand } from '../../../lib/ipc';
@@ -55,6 +56,7 @@ vi.mock('@tauri-apps/api/webview', () => ({
 describe('useChatSession instant hydration', () => {
   beforeEach(() => {
     localStorage.clear();
+    clearThreadPrefetchCache();
     vi.clearAllMocks();
   });
 
@@ -272,10 +274,11 @@ describe('useChatSession instant hydration', () => {
       expect(result.current.focusedThreadId).toBe('t-1');
     });
 
-    // Click t-2 (cold): stay cleanly on t-1 without spinner flash or missing-thread cell
+    // Click t-2 (cold): switches on frame 0 with optimistic summary shell while IPC loads
     rerender({ threadId: 't-2' });
     expect(result.current.isLoadingInitial).toBe(false);
-    expect(result.current.gridThreadIds).toEqual(['t-1']);
+    expect(result.current.gridThreadIds).toEqual(['t-2']);
+    expect(result.current.threadsMap['t-2']?.isHydratingTail).toBe(true);
 
     // Rapidly click t-3 before t-2 finishes
     rerender({ threadId: 't-3' });
@@ -1948,6 +1951,7 @@ describe('areSubagentRunsEquivalent', () => {
 describe('useChatSession split view', () => {
   beforeEach(() => {
     localStorage.clear();
+    clearThreadPrefetchCache();
     vi.clearAllMocks();
   });
 
@@ -2031,10 +2035,12 @@ describe('useChatSession split view', () => {
       expect(result.current.focusedThreadId).toBe('t-2');
     });
 
-    const lastSaved = savedGrids[savedGrids.length - 1];
-    expect(lastSaved?.schemaVersion).toBe(2);
-    expect(lastSaved?.threadIds).toEqual(['t-3', 't-2']);
-    expect(lastSaved?.root).toBeTruthy();
+    await waitFor(() => {
+      const lastSaved = savedGrids[savedGrids.length - 1];
+      expect(lastSaved?.schemaVersion).toBe(2);
+      expect(lastSaved?.threadIds).toEqual(['t-3', 't-2']);
+      expect(lastSaved?.root).toBeTruthy();
+    });
   });
 
   it('opens a second thread in split, loads its messages, and removes only the closed pane', async () => {
@@ -2583,7 +2589,7 @@ describe('useChatSession split view', () => {
   });
 
   it('evicts oldest idle hydrated threads above MAX_HYDRATED_THREADS_IN_MEMORY while keeping protected, running, waiting, and draft threads', () => {
-    expect(MAX_HYDRATED_THREADS_IN_MEMORY).toBe(8);
+    expect(MAX_HYDRATED_THREADS_IN_MEMORY).toBe(24);
     const makeThread = (id: string, status: 'idle' | 'running' | 'waiting' = 'idle') =>
       ({
         id,
@@ -2596,7 +2602,7 @@ describe('useChatSession split view', () => {
 
     const map: Record<string, any> = {};
     const lruOrder: string[] = [];
-    for (let i = 1; i <= 10; i += 1) {
+    for (let i = 1; i <= 26; i += 1) {
       const id = `t-idle-${i}`;
       map[id] = makeThread(id, 'idle');
       lruOrder.push(id);
@@ -2617,11 +2623,11 @@ describe('useChatSession split view', () => {
     expect(evicted['t-running']).toBeDefined();
     expect(evicted['t-waiting']).toBeDefined();
     expect(evicted['draft-active']).toBeDefined();
-    // Oldest unprotected idle threads (2..6) evicted; newest idle threads (7..10) kept
+    // Oldest unprotected idle threads (2..6) evicted; newest idle threads (7..26) kept
     expect(evicted['t-idle-2']).toBeUndefined();
     expect(evicted['t-idle-6']).toBeUndefined();
     expect(evicted['t-idle-7']).toBeDefined();
-    expect(evicted['t-idle-10']).toBeDefined();
+    expect(evicted['t-idle-26']).toBeDefined();
   });
 
   it('does not fire kite:threads-changed on no-op reconcileThread and emits kite:session-thread-touched only on user-initiated switch', async () => {

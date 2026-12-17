@@ -1,6 +1,7 @@
-import React, { useContext, useState } from 'react';
+import React, { useContext, useMemo, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { getCachedMarkdownTree } from './markdownCache';
 import { CheckIcon, CopyIcon, FolderIcon } from './ChatIcons';
 import { openFileInRightDock } from '../../../lib/filePreviewNav';
 import {
@@ -1059,18 +1060,15 @@ const MARKDOWN_COMPONENTS: Components = {
 export const MarkdownMessage: React.FC<{ text: string; workspaceId?: string | null }> = React.memo(
   ({ text, workspaceId = null }) => {
     const workspaceEntries = useWorkspaceEntries(workspaceId);
+    const renderedMarkdown = useMemo(
+      () => getCachedMarkdownTree(text, () =>
+        ReactMarkdown({ remarkPlugins: REMARK_PLUGINS, urlTransform: identityUrlTransform, components: MARKDOWN_COMPONENTS, children: text })),
+      [text],
+    );
     return (
       <MarkdownWorkspaceContext.Provider value={workspaceId ?? null}>
         <MarkdownWorkspaceEntriesContext.Provider value={workspaceEntries}>
-          <div className="md-body">
-            <ReactMarkdown
-              remarkPlugins={REMARK_PLUGINS}
-              urlTransform={identityUrlTransform}
-              components={MARKDOWN_COMPONENTS}
-            >
-              {text}
-            </ReactMarkdown>
-          </div>
+          <div className="md-body">{renderedMarkdown}</div>
         </MarkdownWorkspaceEntriesContext.Provider>
       </MarkdownWorkspaceContext.Provider>
     );

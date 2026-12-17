@@ -1221,4 +1221,80 @@ describe('useAppGlobalEvents Hook', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('coalesces rapid kite:threads-changed bursts and avoids duplicate Tauri thread refresh calls', async () => {
+    try {
+      (window as any).__TAURI_INTERNALS__ = {};
+      const loadThreads = vi.fn().mockResolvedValue(undefined);
+
+      renderHook(() =>
+        useAppGlobalEvents({
+          setWorkMode: vi.fn(),
+          setSettingsOpen: vi.fn(),
+          setRoutinesOpen: vi.fn(),
+          setSelectedWorkspaceId: vi.fn(),
+          setSelectedAgentId: vi.fn(),
+          setSelectedThreadId: vi.fn(),
+          setRightDockVisible: vi.fn(),
+          setIsCommandPaletteOpen: vi.fn(),
+          onAddWorkspace: vi.fn(),
+          loadBootstrap: vi.fn(),
+          loadThreads,
+          setAgents: vi.fn(),
+          selectedAgentId: null,
+        })
+      );
+
+      await waitFor(() => {
+        expect(tauriMocks.listeners.get('chat:thread-created')?.length).toBeGreaterThan(0);
+        expect(tauriMocks.listeners.get('kite:thread-settled')?.length).toBeGreaterThan(0);
+        expect(tauriMocks.listeners.get('kite:agent-turn-settled')?.length).toBeGreaterThan(0);
+      });
+
+      vi.useFakeTimers();
+
+      // Rapid burst of 6 kite:threads-changed events collapses to 1 leading + 1 trailing
+      act(() => {
+        for (let i = 0; i < 6; i += 1) {
+          window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+        }
+      });
+      expect(loadThreads).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+      expect(loadThreads).toHaveBeenCalledTimes(2);
+
+      // Let the second call's 50ms cooldown expire before testing Tauri listeners
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+
+      // Tauri thread-created + thread-settled + agent-turn-settled do not double-fire
+      loadThreads.mockClear();
+      act(() => {
+        for (const h of tauriMocks.listeners.get('chat:thread-created') ?? []) {
+          h({ payload: { threadId: 't-new', open: false } });
+        }
+        for (const h of tauriMocks.listeners.get('kite:thread-settled') ?? []) {
+          h({ payload: { threadId: 't-new' } });
+        }
+        for (const h of tauriMocks.listeners.get('kite:agent-turn-settled') ?? []) {
+          h({ payload: { agentId: 'a1', threadId: 't-new' } });
+        }
+      });
+      expect(loadThreads).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+      expect(loadThreads).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

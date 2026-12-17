@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue, Suspense, lazy } from 'react';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar, WorkMode } from './components/Sidebar';
 import type { WorkspaceSessionTab, ChatThreadSummary } from './components/sidebar/types';
@@ -23,6 +23,7 @@ import {
   type OpenRightDockSidecarDetail,
 } from './lib/sidecarNav';
 import { ArgosStageOverlay } from './components/ArgosStageOverlay';
+import { AppLifecycleBridge } from './components/lifecycle/AppLifecycleBridge';
 const ArgosCompanionBar = lazy(() =>
   import('./components/ArgosCompanionBar').then((m) => ({ default: m.ArgosCompanionBar }))
 );
@@ -173,6 +174,7 @@ export const App: React.FC = () => {
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
 
   const activeDockThreadId = isViewingAgent ? selectedAgentThreadId : selectedThreadId;
+  const deferredDockThreadId = useDeferredValue(activeDockThreadId);
   const dockScopeKey = resolveDockScopeKey(workMode, activeDockThreadId);
   const dockScopeKeyRef = useRef<DockScopeKey>(dockScopeKey);
   dockScopeKeyRef.current = dockScopeKey;
@@ -1397,6 +1399,11 @@ export const App: React.FC = () => {
     },
     [setSelectedThreadId, setThreadSurface, setWorkMode, markThreadReadIfNeeded],
   );
+  const handleStageSelectWorkspace = useCallback((id: string) => { closeWorkspaceStage(); handleSelectWorkspace(id); }, [closeWorkspaceStage, handleSelectWorkspace]);
+  const handleStageSelectAgent = useCallback((id: string) => { closeWorkspaceStage(); handleSelectAgent(id); }, [closeWorkspaceStage, handleSelectAgent]);
+  const handleStageSelectAgentThread = useCallback((agentId: string, threadId: string) => { closeWorkspaceStage(); handleSelectAgentThread(agentId, threadId); }, [closeWorkspaceStage, handleSelectAgentThread]);
+  const handleStageSelectThread = useCallback((id: string) => { closeWorkspaceStage(); handleSelectThread(id); }, [closeWorkspaceStage, handleSelectThread]);
+  const handleToggleRightDock = useCallback(() => setRightDockVisible((prev) => !prev), [setRightDockVisible]);
 
   const handleNewAgent = useCallback(() => {
     setThreadSurface('agent');
@@ -2244,25 +2251,13 @@ export const App: React.FC = () => {
             agents={agents}
             threads={threads}
             selectedWorkspaceId={selectedWorkspaceId}
-            onSelectWorkspace={(id) => {
-              closeWorkspaceStage();
-              handleSelectWorkspace(id);
-            }}
+            onSelectWorkspace={handleStageSelectWorkspace}
             selectedAgentId={selectedAgentId}
             selectedAgentThreadId={selectedAgentThreadId}
-            onSelectAgent={(id) => {
-              closeWorkspaceStage();
-              handleSelectAgent(id);
-            }}
-            onSelectAgentThread={(agentId, threadId) => {
-              closeWorkspaceStage();
-              handleSelectAgentThread(agentId, threadId);
-            }}
+            onSelectAgent={handleStageSelectAgent}
+            onSelectAgentThread={handleStageSelectAgentThread}
             selectedThreadId={selectedThreadId}
-            onSelectThread={(id) => {
-              closeWorkspaceStage();
-              handleSelectThread(id);
-            }}
+            onSelectThread={handleStageSelectThread}
             selectedRemoteThreadKey={selectedRemoteThreadKey}
             onSelectRemoteThread={handleSelectRemoteThread}
             accountName={accountName}
@@ -2355,15 +2350,15 @@ export const App: React.FC = () => {
             activeLayoutId={effectiveLayoutManifest.id}
             suppressed={routinesOpen || campaignsOpen || marketplaceOpen || remoteWorkspaceMode === 'node-ops'}
             rightDockOpen={rightDockVisible}
-            onToggleRightDock={() => setRightDockVisible((prev) => !prev)}
+            onToggleRightDock={handleToggleRightDock}
             scopeKey={dockScopeKey} isOccluded={shellOccluded}
             modRuntimeData={modRuntimeData} onModAction={handleModAction}
             onOpenFile={handleOpenModFile} onStartAgent={handleStartAgentFromDock}
             onOpenBrowserUrl={handleModOpenBrowserUrl}
             workspaces={workspaces} threads={threads} agents={agents}
             selectedWorkspaceId={selectedWorkspaceId} selectedThreadId={selectedThreadId} workMode={workMode}
-            onSelectThread={(id) => { closeWorkspaceStage(); handleSelectThread(id); }}
-            onSelectWorkspace={(id) => { closeWorkspaceStage(); handleSelectWorkspace(id); }}
+            onSelectThread={handleStageSelectThread}
+            onSelectWorkspace={handleStageSelectWorkspace}
             onNewChat={handleNewGlobalChat}
           >
             <ErrorBoundary name="WorkspaceStage">
@@ -2426,7 +2421,7 @@ export const App: React.FC = () => {
             <BottomDrawerHost
               scopeKey={dockScopeKey}
               workspaceId={effectiveDockWorkspaceId}
-              selectedThreadId={activeDockThreadId}
+              selectedThreadId={deferredDockThreadId}
               workspaces={workspaces}
               onSelectWorkspace={setSelectedWorkspaceId}
               onStartAgent={handleStartAgentFromDock}
@@ -2450,7 +2445,7 @@ export const App: React.FC = () => {
                   visible={rightDockVisible}
                   onClose={handleCloseRightDock}
                   workspaceId={effectiveDockWorkspaceId}
-                  selectedThreadId={activeDockThreadId}
+                  selectedThreadId={deferredDockThreadId}
                   scopeKey={dockScopeKey}
                   isOccluded={shellOccluded}
                   workspaces={workspaces}
@@ -2533,6 +2528,7 @@ export const App: React.FC = () => {
           }}
           isSshModalOpen={isSshModalOpen} onCloseSshModal={() => setIsSshModalOpen(false)}
           workspaceId={effectiveModWorkspaceId} threadId={activeDockThreadId}
+          workspaces={workspaces} threads={threads} onSelectThread={handleSelectThread} onSelectWorkspace={handleSelectWorkspace}
           modRuntimeData={modRuntimeData} onModAction={handleModAction} onOpenFile={handleOpenModFile}
           onConnectSsh={(ws) => {
             setIsSshModalOpen(false);
@@ -2668,6 +2664,10 @@ export const App: React.FC = () => {
           </Suspense>
         )}
 
+        <AppLifecycleBridge
+          onLaunchIntent={(intent) => { if (intent.threadId) { setSettingsOpen(false); handleSelectThread(intent.threadId); } }}
+          onReopenEntry={(r) => { if (r.entry.kind === 'thread' && r.entry.id) handleSelectThread(r.entry.id); }}
+        />
         <AppIntro open={!introDismissed} />
 
         {/* Ambient Sileo Toast System */}

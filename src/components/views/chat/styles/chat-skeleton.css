@@ -1,0 +1,49 @@
+/* Frame-0 cold thread transcript skeleton (compositor-only, reduced-motion & throttle aware) */
+.chat-transcript__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 0;
+}
+
+.chat-transcript__skeleton-line {
+  background: var(--vl-surface-2, var(--bg-elevated));
+  border-radius: var(--vl-radius-sm);
+  opacity: 0.72;
+  animation: chat-skeleton-breathe 1.4s ease-in-out infinite;
+}
+
+.chat-transcript__skeleton-line--short {
+  height: 14px;
+  width: 38%;
+}
+
+.chat-transcript__skeleton-line--card {
+  height: 44px;
+  width: 78%;
+  border-radius: var(--card-radius);
+}
+
+.chat-transcript__skeleton-line--mid {
+  height: 14px;
+  width: 54%;
+}
+
+@keyframes chat-skeleton-breathe {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-transcript__skeleton-line {
+    animation: none;
+  }
+}
+
+:root[data-window-throttled="true"] .chat-transcript__skeleton-line {
+  animation: none;
+}

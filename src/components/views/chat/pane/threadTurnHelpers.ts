@@ -249,8 +249,17 @@ export function buildComposerChangedFilesProps(
   workspaceId?: string | null,
   workspaceName?: string | null,
   subagentRuns?: SubagentRun[] | null,
+  changedFilesSummary?: Array<{ path: string; additions: number; deletions: number }> | null,
 ) {
-  const changedFiles = changedFilesForTurn(items, { subagentRuns, workspaceName });
+  const fromItems = changedFilesForTurn(items, { subagentRuns, workspaceName });
+  const changedFiles =
+    fromItems.length > 0
+      ? fromItems
+      : (changedFilesSummary ?? []).map((f) => ({
+          path: f.path,
+          additions: f.additions ?? 0,
+          deletions: f.deletions ?? 0,
+        }));
   return {
     changedFiles,
     changedFilesWorkspaceName: workspaceName ?? null,

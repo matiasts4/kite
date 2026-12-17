@@ -62,6 +62,7 @@ export interface UseThreadActionsParams {
   ) => void;
   persistGrid: (nextTreeOrIds: ThreadSplitNode | string[] | null, nextFocused: string | null) => Promise<void>;
   persistAgentTabOrder: (orderedIds: string[]) => Promise<void>;
+  ensureFullThreadHydrated?: (threadId: string) => Promise<void>;
   hydratedLruRef: MutableRefObject<string[]>;
   touchHydratedLru: (threadId: string | null | undefined) => void;
   getProtectedThreadIds: (extraId?: string | null) => string[];
@@ -109,6 +110,7 @@ export function useThreadActions({
   commitSplitState,
   persistGrid,
   persistAgentTabOrder,
+  ensureFullThreadHydrated,
   hydratedLruRef,
   touchHydratedLru,
   getProtectedThreadIds,
@@ -620,6 +622,9 @@ export function useThreadActions({
     async (threadId: string, messageId: string): Promise<void> => {
       if (!threadId || !messageId || isEphemeralDraftId(threadId)) {
         throw new Error('That thread is not stored.');
+      }
+      if (threadsMapRef.current[threadId]?.hasEarlierItems && ensureFullThreadHydrated) {
+        await ensureFullThreadHydrated(threadId);
       }
       const trackedRunId = activePollThreadsRef.current.get(threadId);
       if (trackedRunId) {

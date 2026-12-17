@@ -238,6 +238,11 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   usageReported?: boolean;
   contextWindowTokens?: number;
   queuedRuns?: QueuedRunItem[];
+  totalItemsCount?: number;
+  loadedFromIndex?: number;
+  hasEarlierItems?: boolean;
+  changedFilesSummary?: Array<{ path: string; additions: number; deletions: number }>;
+  isHydratingTail?: boolean;
   pendingUserInput?: {
     requestId?: string;
     questions?: Array<{

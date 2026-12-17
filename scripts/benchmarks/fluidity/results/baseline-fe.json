@@ -1,0 +1,32 @@
+{
+  "generatedAt": "2026-12-17T01:14:41.480Z",
+  "rust": null,
+  "frontend": {
+    "errors": 0,
+    "lruMaxHydrated": 8,
+    "lru16RotationHitRate": 0,
+    "metrics": {
+      "snapshot_equiv_800_x40": {
+        "trials": 7,
+        "medianMs": 2.888,
+        "p95Ms": 6.685,
+        "minMs": 1.639,
+        "maxMs": 6.685
+      },
+      "markdown_48_rows_first_mount": {
+        "trials": 7,
+        "medianMs": 226.23,
+        "p95Ms": 645.716,
+        "minMs": 174.825,
+        "maxMs": 645.716
+      },
+      "markdown_48_rows_revisit_mount": {
+        "trials": 7,
+        "medianMs": 253.439,
+        "p95Ms": 557.445,
+        "minMs": 180.119,
+        "maxMs": 557.445
+      }
+    }
+  }
+}

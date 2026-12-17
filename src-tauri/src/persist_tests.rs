@@ -779,7 +779,7 @@ fn test_sqlite_pragmas_and_wal_checkpoint() {
     conn.execute_batch(SCHEMA_SQL).unwrap();
 
     let cache_size: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
-    assert_eq!(cache_size, -8000);
+    assert_eq!(cache_size, -32000);
     let journal_mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
     assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
 
@@ -1188,12 +1188,15 @@ fn test_hydrate_thread_restores_full_items_and_clears_stub() {
 
 #[test]
 fn test_hydrate_lru_flushes_dirty_and_dehydrates_oldest_non_running() {
-    assert_eq!(MAX_HYDRATED_THREADS, 8);
+    assert_eq!(MAX_HYDRATED_THREADS, 32);
     let mut conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA_SQL).unwrap();
 
+    let total_threads = MAX_HYDRATED_THREADS + 2;
+    let trigger_idx = MAX_HYDRATED_THREADS + 1;
+    let trigger_tid = format!("th-{trigger_idx}");
     let mut full_threads = Vec::new();
-    for idx in 1..=10 {
+    for idx in 1..=total_threads {
         let status = match idx {
             1 => "running",
             2 => "waiting",
@@ -1233,7 +1236,7 @@ fn test_hydrate_lru_flushes_dirty_and_dehydrates_oldest_non_running() {
         let tid = format!("th-{idx}");
         assert!(hydrate_thread_in_state(&mut conn, &mut mem_threads, &mut lru, &mut rev_cache, &tid));
     }
-    assert!(mem_threads.iter().take(8).all(|t| !is_thread_stub(t)));
+    assert!(mem_threads.iter().take(MAX_HYDRATED_THREADS).all(|t| !is_thread_stub(t)));
 
     // Mutate th-3 (oldest idle thread) in memory without calling persist() first.
     {
@@ -1247,39 +1250,39 @@ fn test_hydrate_lru_flushes_dirty_and_dehydrates_oldest_non_running() {
         t3["updatedAtUnixMs"] = json!(9999);
     }
 
-    // Hydrate th-9 -> exceeds MAX_HYDRATED_THREADS; must skip th-1 (running) & th-2 (waiting),
+    // Hydrate trigger_tid -> exceeds MAX_HYDRATED_THREADS; must skip th-1 (running) & th-2 (waiting),
     // flush dirty th-3 to SQLite, and dehydrate th-3 to a stub.
-    assert!(hydrate_thread_in_state(&mut conn, &mut mem_threads, &mut lru, &mut rev_cache, "th-9"));
+    assert!(hydrate_thread_in_state(&mut conn, &mut mem_threads, &mut lru, &mut rev_cache, &trigger_tid));
 
     let t1 = mem_threads.iter().find(|t| t["id"] == "th-1").unwrap();
     let t2 = mem_threads.iter().find(|t| t["id"] == "th-2").unwrap();
     let t3 = mem_threads.iter().find(|t| t["id"] == "th-3").unwrap();
-    let t9 = mem_threads.iter().find(|t| t["id"] == "th-9").unwrap();
+    let t_trig = mem_threads.iter().find(|t| t["id"] == trigger_tid.as_str()).unwrap();
     assert!(!is_thread_stub(t1), "running thread must never be dehydrated");
     assert!(!is_thread_stub(t2), "waiting thread must never be dehydrated");
     assert!(is_thread_stub(t3), "oldest idle thread must be dehydrated beyond MAX_HYDRATED_THREADS");
     assert_eq!(t3["itemCount"], json!(2));
     assert_eq!(t3["items"], json!([]));
-    assert!(!is_thread_stub(t9));
+    assert!(!is_thread_stub(t_trig));
 
     let persisted_t3 = find_thread_from_conn(&conn, "th-3").unwrap();
     assert_eq!(persisted_t3["revision"], json!("rev-3-dirty"));
     assert_eq!(persisted_t3["items"].as_array().unwrap().len(), 2);
     assert_eq!(persisted_t3["items"][1]["text"], json!("unsaved reply"));
 
-    // Now dehydrate all idle threads except th-9 via dehydrate_idle_threads_in_state.
+    // Now dehydrate all idle threads except trigger_tid via dehydrate_idle_threads_in_state.
     let dehydrated = dehydrate_idle_threads_in_state(
         &mut conn,
         &mut mem_threads,
         &mut lru,
         &mut rev_cache,
-        &["th-9"],
+        &[trigger_tid.as_str()],
     );
-    assert_eq!(dehydrated, 5, "th-4..=th-8 should dehydrate while th-1 (running), th-2 (waiting), th-9 (keep_ids) stay hydrated");
+    assert_eq!(dehydrated, MAX_HYDRATED_THREADS - 3, "th-4..=MAX should dehydrate while th-1 (running), th-2 (waiting), trigger_tid (keep_ids) stay hydrated");
     assert!(!is_thread_stub(mem_threads.iter().find(|t| t["id"] == "th-1").unwrap()));
     assert!(!is_thread_stub(mem_threads.iter().find(|t| t["id"] == "th-2").unwrap()));
-    assert!(!is_thread_stub(mem_threads.iter().find(|t| t["id"] == "th-9").unwrap()));
-    for idx in 3..=8 {
+    assert!(!is_thread_stub(mem_threads.iter().find(|t| t["id"] == trigger_tid.as_str()).unwrap()));
+    for idx in 3..=MAX_HYDRATED_THREADS {
         assert!(is_thread_stub(
             mem_threads.iter().find(|t| t["id"] == format!("th-{idx}")).unwrap()
         ));
@@ -1288,14 +1291,15 @@ fn test_hydrate_lru_flushes_dirty_and_dehydrates_oldest_non_running() {
 
 #[test]
 fn test_dehydrate_excess_idle_threads_keeps_active_and_newest_idle_and_rehydrates_cleanly() {
-    assert_eq!(MAX_HYDRATED_THREADS, 8);
-    assert_eq!(MAX_IDLE_HYDRATED_THREADS, 4);
+    assert_eq!(MAX_HYDRATED_THREADS, 32);
+    assert_eq!(MAX_IDLE_HYDRATED_THREADS, 16);
 
     let mut conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA_SQL).unwrap();
 
+    let total_excess = MAX_IDLE_HYDRATED_THREADS + 4; // 2 active (1, 2) + (MAX_IDLE + 2) idle
     let mut full_threads = Vec::new();
-    for idx in 1..=8 {
+    for idx in 1..=total_excess {
         let status = match idx {
             1 => "running",
             2 => "waiting",
@@ -1330,7 +1334,7 @@ fn test_dehydrate_excess_idle_threads_keeps_active_and_newest_idle_and_rehydrate
 
     let mut mem_threads: Vec<Value> = full_threads.iter().map(to_thread_stub).collect();
     let mut lru = std::collections::VecDeque::new();
-    for idx in 1..=8 {
+    for idx in 1..=total_excess {
         let tid = format!("th-excess-{idx}");
         assert!(hydrate_thread_in_state(&mut conn, &mut mem_threads, &mut lru, &mut rev_cache, &tid));
     }
@@ -1346,9 +1350,9 @@ fn test_dehydrate_excess_idle_threads_keeps_active_and_newest_idle_and_rehydrate
         t3["revision"] = json!("rev-ex-3-dirty");
     }
 
-    // 6 idle hydrated threads exist (3..=8); capping to MAX_IDLE_HYDRATED_THREADS (4)
+    // (MAX_IDLE + 2) idle hydrated threads exist (3..=total_excess); capping to MAX_IDLE_HYDRATED_THREADS
     // must dehydrate oldest 2 idle threads (3, 4) while keeping running (1), waiting (2),
-    // and newest 4 idle threads (5..=8) hydrated.
+    // and newest MAX_IDLE_HYDRATED_THREADS idle threads (5..=total_excess) hydrated.
     let dehydrated = dehydrate_excess_idle_threads_in_state(
         &mut conn,
         &mut mem_threads,
@@ -1358,7 +1362,7 @@ fn test_dehydrate_excess_idle_threads_keeps_active_and_newest_idle_and_rehydrate
     );
     assert_eq!(dehydrated, 2);
 
-    for keep_idx in [1, 2, 5, 6, 7, 8] {
+    for keep_idx in [1, 2].into_iter().chain(5..=total_excess) {
         let t = mem_threads
             .iter()
             .find(|t| t["id"] == format!("th-excess-{keep_idx}"))
@@ -2118,5 +2122,277 @@ fn test_migrate_agents_routines_full_access_v1() {
         .unwrap();
     assert_eq!(preserved_ro, "readOnly");
 }
+
+fn build_synthetic_bench_thread(id: &str, item_count: usize) -> Value {
+    let mut items = Vec::with_capacity(item_count);
+    for idx in 0..item_count {
+        let kind = match idx % 4 {
+            0 => "user",
+            1 => "tool",
+            2 => "command",
+            _ => "assistant",
+        };
+        let payload = format!(
+            "Synthetic turn #{idx} touching `src/components/views/chat/SingleThreadPane.tsx` and `src-tauri/src/persist.rs` with payload {}",
+            "x".repeat(if kind == "tool" || kind == "command" { 1800 } else { 420 })
+        );
+        items.push(json!({
+            "id": format!("{id}-item-{idx}"),
+            "kind": kind,
+            "title": format!("Step {idx}"),
+            "status": "completed",
+            "streaming": false,
+            "text": payload,
+            "detail": if kind == "tool" { format!("diff --git a/src/file_{idx}.ts b/src/file_{idx}.ts\n+const v = {idx};") } else { String::new() },
+            "createdAtUnixMs": 1_700_000_000_000i64 + (idx as i64) * 1000,
+        }));
+    }
+    json!({
+        "schemaVersion": 1,
+        "revision": format!("{:064x}", item_count + 1),
+        "id": id,
+        "profileId": Value::Null,
+        "provider": "antigravity",
+        "providerSessionId": Value::Null,
+        "title": format!("Bench Thread {item_count}"),
+        "items": items,
+        "plans": [],
+        "mode": "fullAccess",
+        "plan": false,
+        "model": "claude-sonnet-4-5",
+        "providerOptions": [],
+        "status": "idle",
+        "unread": false,
+        "usage": { "inputTokens": item_count * 120, "outputTokens": item_count * 45, "costUsd": 0.01 },
+        "workspaceId": "ws-bench",
+        "pinned": false,
+        "pendingApproval": Value::Null,
+        "parentThreadId": Value::Null,
+        "parentToolCallId": Value::Null,
+        "startedByAgent": false,
+        "sideChat": false,
+        "subagentRole": Value::Null,
+        "workspaceMode": Value::Null,
+        "swarmId": Value::Null,
+        "swarmMemberName": Value::Null,
+        "subagentRuns": [],
+        "swarmState": Value::Null,
+        "availableCommands": [],
+        "createdAtUnixMs": 1_700_000_000_000i64,
+        "updatedAtUnixMs": 1_700_000_050_000i64
+    })
+}
+
+fn bench_stats_ms(samples: &mut [f64]) -> Value {
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = samples.len();
+    let median = if n == 0 {
+        0.0
+    } else if n % 2 == 1 {
+        samples[n / 2]
+    } else {
+        (samples[n / 2 - 1] + samples[n / 2]) / 2.0
+    };
+    let p95_idx = (((n as f64) * 0.95).ceil() as usize).saturating_sub(1);
+    let p95 = samples.get(p95_idx.min(n.saturating_sub(1))).copied().unwrap_or(0.0);
+    let min = samples.first().copied().unwrap_or(0.0);
+    let max = samples.last().copied().unwrap_or(0.0);
+    json!({
+        "trials": n,
+        "medianMs": (median * 1000.0).round() / 1000.0,
+        "p95Ms": (p95 * 1000.0).round() / 1000.0,
+        "minMs": (min * 1000.0).round() / 1000.0,
+        "maxMs": (max * 1000.0).round() / 1000.0,
+    })
+}
+
+#[test]
+fn fluidity_bench_suite() {
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::Instant;
+
+    let full_bench = std::env::var("KITE_FLUIDITY_BENCH").as_deref() == Ok("1");
+    let trials: usize = if full_bench { 7 } else { 1 };
+
+    let dir = std::env::temp_dir().join(format!(
+        "kite-fluidity-bench-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_file = dir.join("bench.sqlite");
+
+    let mut writer_conn = Connection::open(&db_file).unwrap();
+    configure_sqlite_pragmas(&writer_conn).unwrap();
+    writer_conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    let th_small = build_synthetic_bench_thread("th-bench-20", 20);
+    let th_med = build_synthetic_bench_thread("th-bench-150", 150);
+    let th_large = build_synthetic_bench_thread("th-bench-800", 800);
+    let mut seed_threads = vec![th_small.clone(), th_med.clone(), th_large.clone()];
+    for i in 0..40 {
+        seed_threads.push(build_synthetic_bench_thread(&format!("th-extra-{i}"), 12));
+    }
+
+    let state = DiskState {
+        workspaces: vec![Workspace {
+            id: "ws-bench".into(),
+            display_name: "Bench WS".into(),
+            created_at_unix_ms: 1,
+            last_opened_at_unix_ms: 2,
+            pinned: false,
+            available: true,
+        }],
+        paths: HashMap::from([("ws-bench".into(), dir.to_string_lossy().to_string())]),
+        agents: vec![],
+        threads: seed_threads.clone(),
+        last_provider: "antigravity".into(),
+        last_model: None,
+        last_effort: None,
+        grid: json!({ "threadIds": ["th-bench-20"], "focusedThreadId": "th-bench-20" }),
+        revision: 10,
+        routines: vec![],
+        notifications: vec![],
+    };
+    write_disk_state(&mut writer_conn, &state).unwrap();
+
+    let mut cold_20 = Vec::with_capacity(trials);
+    let mut cold_150 = Vec::with_capacity(trials);
+    let mut cold_800 = Vec::with_capacity(trials);
+    let mut cold_800_tail50 = Vec::with_capacity(trials);
+    let mut read_under_write = Vec::with_capacity(trials);
+    let mut read_under_write_wal_pool = Vec::with_capacity(trials);
+    let mut total_payload_bytes_800 = 0usize;
+    let mut total_payload_bytes_800_tail50 = 0usize;
+    let mut errors = 0usize;
+
+    let read_conn = persist_pool::open_read_only_wal_conn(&db_file).unwrap();
+
+    // Alternating A/B trials for cold load (A: full 800-item IPC vs B: tailLimit=50 IPC)
+    for _ in 0..trials {
+        for (tid, bucket, expected_len) in [
+            ("th-bench-20", &mut cold_20, 20usize),
+            ("th-bench-150", &mut cold_150, 150usize),
+            ("th-bench-800", &mut cold_800, 800usize),
+        ] {
+            let t0 = Instant::now();
+            let loaded = find_thread_from_conn(&writer_conn, tid);
+            if let Some(mut val) = loaded {
+                crate::chat::threads::hydrate_thread_binding(&mut val);
+                let projected = crate::chat::subagents::project_thread_for_ipc(val);
+                let bytes = serde_json::to_vec(&projected).unwrap_or_default();
+                if tid == "th-bench-800" {
+                    total_payload_bytes_800 = bytes.len();
+                }
+                let count = projected
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if count != expected_len || bytes.is_empty() {
+                    errors += 1;
+                }
+            } else {
+                errors += 1;
+            }
+            bucket.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        // B: Tail-first load (tailLimit=50) via WAL read-only connection
+        let t_tail = Instant::now();
+        let loaded_tail = find_thread_from_conn(&read_conn, "th-bench-800");
+        if let Some(mut val) = loaded_tail {
+            crate::chat::threads::hydrate_thread_binding(&mut val);
+            let projected = crate::chat::subagents::project_thread_for_ipc(val);
+            let projected = crate::chat::thread_cache::apply_tail_slice(projected, Some(50), None);
+            let bytes = serde_json::to_vec(&projected).unwrap_or_default();
+            total_payload_bytes_800_tail50 = bytes.len();
+            let count = projected
+                .get("items")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if count != 50 || projected["hasEarlierItems"] != json!(true) || bytes.is_empty() {
+                errors += 1;
+            }
+        } else {
+            errors += 1;
+        }
+        cold_800_tail50.push(t_tail.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Alternating A/B read-under-write contention:
+    // A = single shared Mutex<Connection>, B = dedicated SQLite WAL read-only connection.
+    let shared_conn = Arc::new(StdMutex::new(writer_conn));
+    for trial_idx in 0..trials {
+        // Trial A: single writer mutex blocks reader
+        {
+            let writer_arc = Arc::clone(&shared_conn);
+            let mut write_state = state.clone();
+            write_state.revision = 20 + trial_idx as u64 * 2;
+            write_state.grid = json!({ "threadIds": ["th-bench-800"], "focusedThreadId": "th-bench-800", "seq": trial_idx * 2 });
+            let handle = std::thread::spawn(move || {
+                let mut guard = writer_arc.lock().unwrap();
+                let _ = write_disk_state(&mut guard, &write_state);
+                let _ = checkpoint_wal_on_conn(&guard, None, false);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let t0 = Instant::now();
+            let read_ok = {
+                let guard = shared_conn.lock().unwrap();
+                find_thread_from_conn(&guard, "th-bench-150").is_some()
+            };
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let _ = handle.join();
+            if !read_ok {
+                errors += 1;
+            }
+            read_under_write.push(elapsed_ms);
+        }
+
+        // Trial B: dedicated WAL read-only connection reads concurrently without waiting for writer mutex
+        {
+            let writer_arc = Arc::clone(&shared_conn);
+            let mut write_state = state.clone();
+            write_state.revision = 21 + trial_idx as u64 * 2;
+            write_state.grid = json!({ "threadIds": ["th-bench-800"], "focusedThreadId": "th-bench-800", "seq": trial_idx * 2 + 1 });
+            let handle = std::thread::spawn(move || {
+                let mut guard = writer_arc.lock().unwrap();
+                let _ = write_disk_state(&mut guard, &write_state);
+                let _ = checkpoint_wal_on_conn(&guard, None, false);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let t0 = Instant::now();
+            let read_ok = find_thread_from_conn(&read_conn, "th-bench-150").is_some();
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let _ = handle.join();
+            if !read_ok {
+                errors += 1;
+            }
+            read_under_write_wal_pool.push(elapsed_ms);
+        }
+    }
+    drop(read_conn);
+    drop(shared_conn);
+
+    assert_eq!(errors, 0, "fluidity bench must produce zero errors");
+    if full_bench {
+        let report = json!({
+            "mode": if cfg!(debug_assertions) { "debug" } else { "release" },
+            "errors": errors,
+            "payloadBytes800": total_payload_bytes_800,
+            "payloadBytes800Tail50": total_payload_bytes_800_tail50,
+            "metrics": {
+                "sqlite_cold_load_20": bench_stats_ms(&mut cold_20),
+                "sqlite_cold_load_150": bench_stats_ms(&mut cold_150),
+                "sqlite_cold_load_800": bench_stats_ms(&mut cold_800),
+                "sqlite_cold_load_800_tail50": bench_stats_ms(&mut cold_800_tail50),
+                "sqlite_read_under_write_single_mutex": bench_stats_ms(&mut read_under_write),
+                "sqlite_read_under_write_wal_pool": bench_stats_ms(&mut read_under_write_wal_pool),
+            }
+        });
+        println!("FLUIDITY_RUST_BENCH_JSON:{report}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 

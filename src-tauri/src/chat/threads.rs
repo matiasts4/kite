@@ -296,7 +296,7 @@ pub fn load_thread(thread_id: &str, profile_id: Option<&str>, title: &str) -> Va
     thread
 }
 
-fn has_live_subagent_activity(thread_id: &str, thread: &Value) -> bool {
+pub(crate) fn has_live_subagent_activity(thread_id: &str, thread: &Value) -> bool {
     let live_run = thread
         .get("subagentRuns")
         .and_then(Value::as_array)
@@ -964,16 +964,14 @@ pub(crate) fn replace_thread(thread: &Value) {
         crate::persist::hydrate_thread(id);
     }
     let mut items = threads().lock().unwrap();
-    if let Some(slot) = items
-        .iter_mut()
-        .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id))
-    {
+    if let Some(slot) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id)) {
         *slot = thread.clone();
     } else {
         items.push(thread.clone());
     }
     drop(items);
     crate::chat::thread_index::index_thread(thread);
+    crate::chat::thread_cache::invalidate_thread_projection_cache(id);
     persist();
 }
 
@@ -983,6 +981,7 @@ pub(crate) fn touch(thread: &mut Value) {
         object.insert("updatedAtUnixMs".into(), json!(now_ms()));
     }
     crate::chat::thread_index::index_thread(thread);
+    if let Some(id) = thread.get("id").and_then(Value::as_str) { crate::chat::thread_cache::invalidate_thread_projection_cache(id); }
 }
 
 pub(crate) fn archived_at_ms(thread: &Value) -> Option<i64> {
@@ -1475,11 +1474,9 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
 }
 
 pub fn remove_thread(thread_id: &str) -> Value {
-    threads()
-        .lock()
-        .unwrap()
-        .retain(|thread| thread.get("id").and_then(|v| v.as_str()) != Some(thread_id));
+    threads().lock().unwrap().retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(thread_id));
     crate::chat::thread_index::remove_from_index(thread_id);
+    crate::chat::thread_cache::invalidate_thread_projection_cache(thread_id);
     persist();
     history(None)
 }

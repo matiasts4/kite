@@ -1,10 +1,10 @@
 use crate::chat::{
-    apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, history, live_turns,
-    load_thread, parse_attachments, provider_models_for, provider_ok, read_turn_updates, recover_thread,
-    regenerate_thread_title, release_staged_attachment, remove_thread, rename_thread_with_origin,
-    set_agent_model,
-    set_agent_plan, set_pinned, stage_blob_attachment, stage_dropped_path, stage_dropped_paths,
-    start_turn_with_binding, touch, SendBinding, ThreadEventLog,
+    apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, live_turns,
+    load_chat_thread_projected, load_thread, parse_attachments, provider_models_for, provider_ok,
+    read_turn_updates, recover_thread, regenerate_thread_title, release_staged_attachment,
+    remove_thread, rename_thread_with_origin, set_agent_model, set_agent_plan, set_pinned,
+    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_binding,
+    touch, SendBinding, ThreadEventLog,
 };
 use crate::persist::{body, load_grid, persist, save_grid, threads};
 use serde_json::{json, Value};
@@ -156,12 +156,26 @@ pub fn create_agent_chat(request: Option<Value>) -> Value {
     thread
 }
 
+fn parse_tail_slice_args(req: Option<&Value>) -> (Option<usize>, Option<usize>) {
+    let tail_limit = req
+        .and_then(|r| r.get("tailLimit").or_else(|| r.get("tailItems")))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let before_index = req
+        .and_then(|r| r.get("beforeIndex"))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    (tail_limit, before_index)
+}
+
 pub fn load_chat_thread(request: Option<Value>) -> Value {
-    let thread_id = body(&request)
+    let req = body(&request);
+    let thread_id = req
         .and_then(|r| r.get("threadId"))
         .and_then(|v| v.as_str())
         .unwrap_or("11111111-1111-4111-8111-111111111111");
-    crate::chat::subagents::project_thread_for_ipc(load_thread(thread_id, None, "Chat Thread"))
+    let (tail_limit, before_index) = parse_tail_slice_args(req);
+    load_chat_thread_projected(thread_id, None, "Chat Thread", tail_limit, before_index)
 }
 
 pub fn load_agent_chat_thread(request: Option<Value>) -> Value {
@@ -179,7 +193,8 @@ pub fn load_agent_chat_thread(request: Option<Value>) -> Value {
             }
         }
     }
-    crate::chat::subagents::project_thread_for_ipc(load_thread(thread_id, Some(agent_id), "Agent Chat Thread"))
+    let (tail_limit, before_index) = parse_tail_slice_args(req);
+    load_chat_thread_projected(thread_id, Some(agent_id), "Agent Chat Thread", tail_limit, before_index)
 }
 
 /// Reopens a thread from its durable event log without starting a provider.
@@ -277,142 +292,11 @@ pub fn update_chat_configuration(request: Option<Value>) -> Value {
     configure_thread(thread_id, req.unwrap_or(&Value::Null))
 }
 
-struct FlatThreadMeta {
-    side_chat: bool,
-    started_by_agent: bool,
-    has_parent: bool,
-    parent_id: Option<String>,
-    archived: bool,
-    status: String,
-    has_approval: bool,
-    has_user_input: bool,
-}
-
-fn filter_flat_history(mut res: Value, is_agent_chat: bool) -> Value {
-    let raw_meta: std::collections::HashMap<String, FlatThreadMeta> = threads()
-        .lock()
-        .ok()
-        .map(|all| {
-            all.iter()
-                .filter_map(|t| {
-                    let id = t.get("id").and_then(Value::as_str)?.to_string();
-                    let side_chat = t.get("sideChat").and_then(Value::as_bool).unwrap_or(false);
-                    let started_by_agent = t
-                        .get("startedByAgent")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let parent_id = t
-                        .get("parentThreadId")
-                        .and_then(Value::as_str)
-                        .map(|p| p.trim().to_string())
-                        .filter(|p| !p.is_empty());
-                    let has_parent = parent_id.is_some();
-                    let archived = archived_at_ms(t).is_some();
-                    let status = t
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("idle")
-                        .to_string();
-                    let has_approval = t
-                        .get("pendingApproval")
-                        .is_some_and(|v| !v.is_null());
-                    let has_user_input = t
-                        .get("pendingUserInput")
-                        .is_some_and(|v| !v.is_null());
-                    Some((
-                        id,
-                        FlatThreadMeta {
-                            side_chat,
-                            started_by_agent,
-                            has_parent,
-                            parent_id,
-                            archived,
-                            status,
-                            has_approval,
-                            has_user_input,
-                        },
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let has_archived_ancestor = |start_parent: Option<&str>| -> bool {
-        let mut cursor = start_parent;
-        let mut hops = 0usize;
-        while let Some(pid) = cursor {
-            if hops >= 16 {
-                break;
-            }
-            hops += 1;
-            let Some(meta) = raw_meta.get(pid) else {
-                break;
-            };
-            if meta.archived {
-                return true;
-            }
-            cursor = meta.parent_id.as_deref();
-        }
-        false
-    };
-
-    if let Some(arr) = res.get_mut("summaries").and_then(Value::as_array_mut) {
-        arr.retain(|s| {
-            let id = s.get("id").and_then(Value::as_str).unwrap_or("");
-            let raw = raw_meta.get(id);
-            let parent_id = s
-                .get("parentThreadId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .or_else(|| raw.and_then(|r| r.parent_id.as_deref()));
-            if raw.is_some_and(|r| r.archived) || has_archived_ancestor(parent_id) {
-                return false;
-            }
-            let side_chat = s
-                .get("sideChat")
-                .and_then(Value::as_bool)
-                .or_else(|| raw.map(|r| r.side_chat))
-                .unwrap_or(false);
-            let started_by_agent = s
-                .get("startedByAgent")
-                .and_then(Value::as_bool)
-                .or_else(|| raw.map(|r| r.started_by_agent))
-                .unwrap_or(false);
-            let has_parent = parent_id.is_some() || raw.is_some_and(|r| r.has_parent);
-
-            if is_agent_chat {
-                return !side_chat && !(started_by_agent && has_parent);
-            }
-
-            if !side_chat && !(started_by_agent && has_parent) {
-                return true;
-            }
-            let status = s
-                .get("status")
-                .and_then(Value::as_str)
-                .or_else(|| raw.map(|r| r.status.as_str()))
-                .unwrap_or("idle");
-            let has_pending_approval = s
-                .get("pendingApproval")
-                .is_some_and(|v| !v.is_null())
-                || raw.is_some_and(|r| r.has_approval);
-            let has_pending_user_input = s
-                .get("pendingUserInput")
-                .is_some_and(|v| !v.is_null())
-                || raw.is_some_and(|r| r.has_user_input);
-            has_parent
-                && (started_by_agent || side_chat)
-                && (matches!(status, "running" | "waiting" | "pendingApproval")
-                    || has_pending_approval
-                    || has_pending_user_input)
-        });
-    }
-    res
-}
-
 pub fn list_chat_summaries(_request: Option<Value>) -> Value {
-    filter_flat_history(history(None), false)
+    crate::chat::thread_cache::list_filtered_summaries(
+        crate::chat::thread_cache::SummaryScope::TopLevel,
+        false,
+    )
 }
 
 pub fn list_agent_chat_summaries(request: Option<Value>) -> Value {
@@ -422,10 +306,17 @@ pub fn list_agent_chat_summaries(request: Option<Value>) -> Value {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut res = if all_agents {
-        filter_flat_history(crate::chat::threads::all_agent_history(), true)
+        crate::chat::thread_cache::list_filtered_summaries(
+            crate::chat::thread_cache::SummaryScope::AllAgents,
+            true,
+        )
     } else {
         let agent_id = req.and_then(|req| req.get("agentId")).and_then(|v| v.as_str());
-        filter_flat_history(history(agent_id), true)
+        let scope = match agent_id {
+            Some(id) => crate::chat::thread_cache::SummaryScope::Agent(id),
+            None => crate::chat::thread_cache::SummaryScope::TopLevel,
+        };
+        crate::chat::thread_cache::list_filtered_summaries(scope, true)
     };
 
     let offset = req
@@ -539,8 +430,11 @@ pub fn mark_chat_thread_read(request: Option<Value>) -> Value {
         }
     }
 
+    if thread_changed {
+        crate::chat::thread_cache::invalidate_thread_projection_cache(&thread_id);
+    }
     if thread_changed || notifs_changed {
-        persist();
+        crate::persist::persist_async();
     }
     if notifs_changed {
         crate::notifications::emit_notifications_updated();
@@ -674,7 +568,10 @@ pub fn archive_chat_thread(request: Option<Value>) -> Value {
     }
     json!({
         "deleted": true,
-        "history": filter_flat_history(history(None), false)
+        "history": crate::chat::thread_cache::list_filtered_summaries(
+            crate::chat::thread_cache::SummaryScope::TopLevel,
+            false,
+        )
     })
 }
 
@@ -683,9 +580,13 @@ pub fn archive_agent_chat_thread(request: Option<Value>) -> Value {
         archive_thread(&thread_id);
     }
     let agent_id = body(&request).and_then(|req| req.get("agentId")).and_then(|v| v.as_str());
+    let scope = match agent_id {
+        Some(id) => crate::chat::thread_cache::SummaryScope::Agent(id),
+        None => crate::chat::thread_cache::SummaryScope::TopLevel,
+    };
     json!({
         "deleted": true,
-        "history": filter_flat_history(history(agent_id), true)
+        "history": crate::chat::thread_cache::list_filtered_summaries(scope, true)
     })
 }
 
@@ -693,16 +594,23 @@ pub fn delete_chat_thread(request: Option<Value>) -> Value {
     forget_thread(&request);
     json!({
         "deleted": true,
-        "history": filter_flat_history(history(None), false)
+        "history": crate::chat::thread_cache::list_filtered_summaries(
+            crate::chat::thread_cache::SummaryScope::TopLevel,
+            false,
+        )
     })
 }
 
 pub fn delete_agent_chat_thread(request: Option<Value>) -> Value {
     forget_thread(&request);
     let agent_id = body(&request).and_then(|req| req.get("agentId")).and_then(|v| v.as_str());
+    let scope = match agent_id {
+        Some(id) => crate::chat::thread_cache::SummaryScope::Agent(id),
+        None => crate::chat::thread_cache::SummaryScope::TopLevel,
+    };
     json!({
         "deleted": true,
-        "history": filter_flat_history(history(agent_id), true)
+        "history": crate::chat::thread_cache::list_filtered_summaries(scope, true)
     })
 }
 
@@ -738,7 +646,7 @@ pub fn reorder_agent_chat_tabs(request: Option<Value>) -> Value {
             }
         }
     }
-    persist();
+    crate::persist::persist_async();
     Value::Null
 }
 
@@ -1599,6 +1507,7 @@ mod tests {
         let res_hydrated = mark_chat_thread_read(Some(json!({ "threadId": tid_hydrated })));
         assert_eq!(res_hydrated["ok"], json!(true));
         assert_eq!(res_hydrated["changed"], json!(true));
+        crate::persist::flush_persist_async();
 
         let disk_hydrated = crate::persist::find_thread_direct(&tid_hydrated)
             .expect("hydrated thread must remain in SQLite");
@@ -1630,6 +1539,7 @@ mod tests {
         let res_stub = mark_chat_thread_read(Some(json!({ "threadId": tid_stub })));
         assert_eq!(res_stub["ok"], json!(true));
         assert_eq!(res_stub["changed"], json!(true));
+        crate::persist::flush_persist_async();
 
         let disk_stub = crate::persist::find_thread_direct(&tid_stub)
             .expect("stubbed thread must remain in SQLite");

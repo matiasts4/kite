@@ -9,12 +9,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+#[path = "persist_pool.rs"]
+mod persist_pool;
+
+pub use persist_pool::{
+    mark_all_domains_dirty, mark_app_state_dirty, persist_app_state_async,
+    persist_threads_only_async,
+};
+
 static PERSIST_CALLS: AtomicU64 = AtomicU64::new(0);
 static SQLITE_FLUSH_COUNT: AtomicU64 = AtomicU64::new(0);
 static STORES_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-pub const MAX_HYDRATED_THREADS: usize = 8;
-pub const MAX_IDLE_HYDRATED_THREADS: usize = 4;
+pub const MAX_HYDRATED_THREADS: usize = 32;
+pub const MAX_IDLE_HYDRATED_THREADS: usize = 16;
+pub const MAX_HYDRATED_BYTES: usize = 48 * 1024 * 1024;
 
 #[cfg(test)]
 thread_local! {
@@ -530,7 +539,9 @@ pub(crate) fn configure_sqlite_pragmas(conn: &Connection) -> Result<(), rusqlite
         "PRAGMA busy_timeout = 5000;
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA cache_size = -8000;
+         PRAGMA cache_size = -32000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA mmap_size = 67108864;
          PRAGMA wal_autocheckpoint = 1000;",
     )
 }
@@ -816,8 +827,7 @@ pub fn list_workspaces_direct() -> Vec<Workspace> {
 }
 
 pub fn load_workspace_path_direct(id: &str) -> Option<String> {
-    let conn = db_connection().lock().unwrap();
-    read_workspace_path_from_conn(&conn, id)
+    persist_pool::with_read_conn(|conn| read_workspace_path_from_conn(conn, id))
 }
 
 pub(crate) fn all_workspace_paths_from_conn(conn: &Connection) -> HashMap<String, String> {
@@ -837,10 +847,8 @@ pub(crate) fn all_workspace_paths_from_conn(conn: &Connection) -> HashMap<String
 }
 
 pub fn all_workspace_paths_direct() -> HashMap<String, String> {
-    let Ok(conn) = db_connection().lock() else {
-        return HashMap::new();
-    };
-    all_workspace_paths_from_conn(&conn)
+    persist_pool::with_read_conn(|conn| Some(all_workspace_paths_from_conn(conn)))
+        .unwrap_or_default()
 }
 
 pub fn is_thread_stub(thread: &Value) -> bool {
@@ -902,8 +910,7 @@ pub(crate) fn find_thread_from_conn(conn: &Connection, thread_id: &str) -> Optio
 }
 
 pub fn find_thread_direct(thread_id: &str) -> Option<Value> {
-    let conn = db_connection().lock().ok()?;
-    find_thread_from_conn(&conn, thread_id)
+    persist_pool::with_read_conn(|conn| find_thread_from_conn(conn, thread_id))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2730,25 +2737,31 @@ fn evict_excess_hydrated_in_state(
             .find(|t| json_row_id(t) == Some(id.as_str()))
             .is_some_and(|t| !is_thread_stub(t))
     });
-    if lru.len() <= MAX_HYDRATED_THREADS {
+    let mut entries: Vec<(String, usize, bool)> = Vec::with_capacity(lru.len());
+    for id in lru.iter() {
+        if let Some(thread) = threads.iter().find(|t| json_row_id(t) == Some(id.as_str())) {
+            let bytes = persist_pool::estimate_thread_value_bytes(thread);
+            let protected = keep_set.contains(id.as_str()) || is_thread_active_status(thread);
+            entries.push((id.clone(), bytes, protected));
+        }
+    }
+    let victim_ids = persist_pool::select_eviction_victim_ids(
+        &entries,
+        MAX_HYDRATED_THREADS,
+        MAX_HYDRATED_BYTES,
+    );
+    if victim_ids.is_empty() {
         return 0;
     }
-    let target_evictions = lru.len() - MAX_HYDRATED_THREADS;
-    let mut victim_indices: Vec<(String, usize)> = Vec::new();
-    for id in lru.iter() {
-        if victim_indices.len() >= target_evictions {
-            break;
-        }
-        if keep_set.contains(id.as_str()) {
-            continue;
-        }
-        if let Some(idx) = threads.iter().position(|t| json_row_id(t) == Some(id.as_str())) {
-            let thread = &threads[idx];
-            if !is_thread_stub(thread) && !is_thread_active_status(thread) {
-                victim_indices.push((id.clone(), idx));
-            }
-        }
-    }
+    let victim_indices: Vec<(String, usize)> = victim_ids
+        .into_iter()
+        .filter_map(|id| {
+            threads
+                .iter()
+                .position(|t| json_row_id(t) == Some(id.as_str()))
+                .map(|idx| (id, idx))
+        })
+        .collect();
     flush_and_stub_indices_in_state(
         conn,
         threads,
@@ -2878,59 +2891,54 @@ fn flush_and_dehydrate_candidates(candidates: Vec<DehydrateCandidate>, keep_ids:
     dehydrated_ids.len()
 }
 
-fn evict_excess_hydrated_threads(keep_ids: &[&str]) -> usize {
+pub(crate) fn evict_excess_hydrated_threads(keep_ids: &[&str]) -> usize {
     let lru_order: Vec<String> = {
         let Ok(lru) = hydrated_lru().lock() else {
             return 0;
         };
         lru.iter().cloned().collect()
     };
-    if lru_order.len() <= MAX_HYDRATED_THREADS {
+    if lru_order.is_empty() {
         return 0;
     }
 
     let keep_set: HashSet<&str> = keep_ids.iter().copied().collect();
     let mut stale_ids: Vec<String> = Vec::new();
-    let mut valid_ids: Vec<String> = Vec::with_capacity(lru_order.len());
     let candidates: Vec<DehydrateCandidate> = {
         let Ok(threads_guard) = threads().lock() else {
             return 0;
         };
+        let mut entries: Vec<(String, usize, bool)> = Vec::with_capacity(lru_order.len());
+        let mut by_id: HashMap<&str, &Value> = HashMap::with_capacity(lru_order.len());
         for id in &lru_order {
-            let is_hydrated = threads_guard
+            if let Some(t) = threads_guard
                 .iter()
-                .find(|t| json_row_id(t) == Some(id.as_str()))
-                .is_some_and(|t| !is_thread_stub(t));
-            if is_hydrated {
-                valid_ids.push(id.clone());
+                .find(|t| json_row_id(t) == Some(id.as_str()) && !is_thread_stub(t))
+            {
+                let bytes = persist_pool::estimate_thread_value_bytes(t);
+                let protected = keep_set.contains(id.as_str()) || is_thread_active_status(t);
+                entries.push((id.clone(), bytes, protected));
+                by_id.insert(id.as_str(), t);
             } else {
                 stale_ids.push(id.clone());
             }
         }
-        if valid_ids.len() <= MAX_HYDRATED_THREADS {
-            Vec::new()
-        } else {
-            let target_evictions = valid_ids.len() - MAX_HYDRATED_THREADS;
-            let mut picked = Vec::with_capacity(target_evictions);
-            for id in &valid_ids {
-                if picked.len() >= target_evictions {
-                    break;
-                }
-                if keep_set.contains(id.as_str()) {
-                    continue;
-                }
-                if let Some(t) = threads_guard.iter().find(|t| json_row_id(t) == Some(id.as_str())) {
-                    if !is_thread_stub(t) && !is_thread_active_status(t) {
-                        picked.push(DehydrateCandidate {
-                            id: id.clone(),
-                            snapshot: t.clone(),
-                            stamp: thread_sync_stamp(t),
-                        });
-                    }
-                }
-            }
-            picked
-        }
+        let victim_ids = persist_pool::select_eviction_victim_ids(
+            &entries,
+            MAX_HYDRATED_THREADS,
+            MAX_HYDRATED_BYTES,
+        );
+        victim_ids
+            .into_iter()
+            .filter_map(|id| {
+                let t = by_id.get(id.as_str()).copied()?;
+                Some(DehydrateCandidate {
+                    id,
+                    snapshot: t.clone(),
+                    stamp: thread_sync_stamp(t),
+                })
+            })
+            .collect()
     };
 
     if !stale_ids.is_empty() {
@@ -2956,15 +2964,10 @@ pub fn hydrate_thread(thread_id: &str) -> bool {
             .is_some_and(|t| !is_thread_stub(t))
     };
     if already_hydrated {
-        let need_evict = if let Ok(mut lru) = hydrated_lru().lock() {
+        if let Ok(mut lru) = hydrated_lru().lock() {
             touch_hydrated_lru(&mut lru, thread_id);
-            lru.len() > MAX_HYDRATED_THREADS
-        } else {
-            false
-        };
-        if need_evict {
-            evict_excess_hydrated_threads(&[thread_id]);
         }
+        persist_pool::schedule_background_eviction(thread_id);
         return true;
     }
 
@@ -3007,15 +3010,10 @@ pub fn hydrate_thread(thread_id: &str) -> bool {
         }
     }
 
-    let need_evict = if let Ok(mut lru) = hydrated_lru().lock() {
+    if let Ok(mut lru) = hydrated_lru().lock() {
         touch_hydrated_lru(&mut lru, thread_id);
-        lru.len() > MAX_HYDRATED_THREADS
-    } else {
-        false
-    };
-    if need_evict {
-        evict_excess_hydrated_threads(&[thread_id]);
     }
+    persist_pool::schedule_background_eviction(thread_id);
     true
 }
 
@@ -3291,25 +3289,7 @@ fn apply_dirty_disk_snapshot(
     snapshot: &DirtyDiskSnapshot,
     rev_cache: Option<&mut ThreadRevCache>,
 ) -> Result<usize, rusqlite::Error> {
-    sync_workspaces_slice(tx, &snapshot.workspaces, &snapshot.paths)?;
-    sync_agents(tx, &snapshot.agents)?;
-    let serialized_threads = sync_dirty_threads(
-        tx,
-        &snapshot.dirty_threads,
-        &snapshot.live_thread_ids,
-        rev_cache,
-    )?;
-    sync_routines(tx, &snapshot.routines)?;
-    sync_notifications(tx, &snapshot.notifications)?;
-    sync_app_state_fields(
-        tx,
-        &snapshot.last_provider,
-        snapshot.last_model.as_deref(),
-        snapshot.last_effort.as_deref(),
-        &snapshot.grid,
-        snapshot.revision,
-    )?;
-    Ok(serialized_threads)
+    persist_pool::apply_dirty_disk_snapshot_with_mask(tx, snapshot, rev_cache, persist_pool::DOMAIN_ALL)
 }
 
 pub(crate) fn write_disk_state_with_cache(
@@ -3332,9 +3312,23 @@ pub(crate) fn write_dirty_disk_state_with_cache(
     snapshot: &DirtyDiskSnapshot,
     rev_cache: Option<&mut ThreadRevCache>,
 ) -> Result<usize, rusqlite::Error> {
+    write_dirty_disk_state_with_mask(conn, snapshot, rev_cache, persist_pool::DOMAIN_ALL)
+}
+
+pub(crate) fn write_dirty_disk_state_with_mask(
+    conn: &mut Connection,
+    snapshot: &DirtyDiskSnapshot,
+    rev_cache: Option<&mut ThreadRevCache>,
+    mask: u8,
+) -> Result<usize, rusqlite::Error> {
     let mut staged_cache = rev_cache.as_deref().cloned();
     let tx = conn.transaction()?;
-    let serialized_threads = apply_dirty_disk_snapshot(&tx, snapshot, staged_cache.as_mut())?;
+    let serialized_threads = persist_pool::apply_dirty_disk_snapshot_with_mask(
+        &tx,
+        snapshot,
+        staged_cache.as_mut(),
+        mask,
+    )?;
     tx.commit()?;
     if let (Some(cache), Some(staged)) = (rev_cache, staged_cache) {
         *cache = staged;
@@ -3357,15 +3351,20 @@ pub fn save_disk_to_sqlite(state: &DiskState) {
     }
 }
 
-fn save_dirty_disk_to_sqlite(snapshot: &DirtyDiskSnapshot) {
+fn save_dirty_disk_to_sqlite_with_mask(snapshot: &DirtyDiskSnapshot, mask: u8) -> bool {
     let mut conn_guard = db_connection().lock().unwrap();
     let mut rev_guard = persisted_thread_revs().lock().unwrap();
-    if let Err(error) =
-        write_dirty_disk_state_with_cache(&mut conn_guard, snapshot, Some(&mut rev_guard))
-    {
+    if let Err(error) = write_dirty_disk_state_with_mask(
+        &mut conn_guard,
+        snapshot,
+        Some(&mut rev_guard),
+        mask,
+    ) {
         log_trace(&format!("Failed to commit sqlite transaction: {error}"));
+        false
     } else {
         maybe_checkpoint_wal(&conn_guard);
+        true
     }
 }
 
@@ -3458,84 +3457,31 @@ pub fn notifications() -> &'static Mutex<Vec<Value>> {
     &stores().notifications
 }
 
-fn snapshot_dirty_disk_state() -> DirtyDiskSnapshot {
-    // CRITICAL: Lock, clone, and drop each mutex in its own separate statement.
-    // Never construct `DirtyDiskSnapshot { workspaces: workspaces().lock()..., threads: threads().lock()... }`
-    // inline, because Rust keeps all temporary MutexGuards alive until the terminating semicolon,
-    // which holds all mutexes simultaneously and creates AB-BA deadlocks with callers that hold
-    // `threads()` while querying `paths()`, `last_provider()`, `last_model()`, or `revision_counter()`.
-    let known_revs = persisted_thread_revs().lock().unwrap().clone();
-    let workspaces = workspaces().lock().unwrap().clone();
-    let paths = paths().lock().unwrap().clone();
-    let agents = agents().lock().unwrap().clone();
-    let (dirty_threads, live_thread_ids) = {
-        let threads_guard = threads().lock().unwrap();
-        collect_dirty_threads(&threads_guard, &known_revs)
-    };
-    let last_provider = last_provider().lock().unwrap().clone();
-    let last_model = last_model().lock().unwrap().clone();
-    let last_effort = last_effort().lock().unwrap().clone();
-    let grid = grid_slot().lock().unwrap().clone();
-    let revision = *revision_counter().lock().unwrap();
-    let routines = routines().lock().unwrap().clone();
-    let notifications = notifications().lock().unwrap().clone();
-    DirtyDiskSnapshot {
-        workspaces,
-        paths,
-        agents,
-        dirty_threads,
-        live_thread_ids,
-        last_provider,
-        last_model,
-        last_effort,
-        grid,
-        revision,
-        routines,
-        notifications,
+pub(crate) fn persist_dirty_now() {
+    let mask = persist_pool::take_dirty_domains();
+    if mask == 0 {
+        return;
+    }
+    PERSIST_CALLS.fetch_add(1, Ordering::Relaxed);
+    let snapshot = persist_pool::snapshot_dirty_disk_state_with_mask(mask);
+    if !save_dirty_disk_to_sqlite_with_mask(&snapshot, mask) {
+        persist_pool::restore_dirty_domains(mask);
     }
 }
 
 pub fn persist() {
-    PERSIST_CALLS.fetch_add(1, Ordering::Relaxed);
-    let snapshot = snapshot_dirty_disk_state();
-    save_dirty_disk_to_sqlite(&snapshot);
+    persist_pool::mark_all_domains_dirty();
+    persist_dirty_now();
 }
 
-/// Schedules a coalesced background SQLite flush for high-frequency mid-turn updates
-/// (such as streaming tool completions and background git diff line counts) so neither
-/// the transport pump thread nor the diff worker stalls on synchronous disk I/O.
+/// Schedules a coalesced background SQLite flush for high-frequency mid-turn updates.
 pub fn persist_async() {
-    static WORKER: std::sync::OnceLock<std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>> =
-        std::sync::OnceLock::new();
-    let pair = WORKER.get_or_init(|| {
-        let pair = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let worker_pair = std::sync::Arc::clone(&pair);
-        let _ = std::thread::Builder::new()
-            .name("kite-persist-worker".to_string())
-            .spawn(move || {
-                let (lock, cv) = &*worker_pair;
-                loop {
-                    let mut dirty = lock.lock().unwrap();
-                    while !*dirty {
-                        dirty = cv.wait(dirty).unwrap();
-                    }
-                    drop(dirty);
-                    std::thread::sleep(std::time::Duration::from_millis(PERSIST_ASYNC_COALESCE_MS));
-                    {
-                        let mut d = lock.lock().unwrap();
-                        *d = false;
-                    }
-                    persist();
-                }
-            });
-        pair
-    });
-    let (lock, cv) = &**pair;
-    let mut dirty = lock.lock().unwrap();
-    if !*dirty {
-        *dirty = true;
-        cv.notify_one();
-    }
+    persist_pool::mark_all_domains_dirty();
+    persist_pool::schedule_persist_async();
+}
+
+pub fn flush_persist_async() {
+    persist_pool::flush_persist_async_impl();
 }
 
 pub fn next_revision() -> String {
@@ -3584,7 +3530,7 @@ pub fn remember_workspace(workspace: Workspace, folder: PathBuf) -> Value {
 
 pub fn save_grid(grid: Value) {
     *grid_slot().lock().unwrap() = grid;
-    persist();
+    persist_pool::persist_app_state_async();
 }
 
 pub fn load_grid() -> Value {
@@ -3600,15 +3546,14 @@ pub fn body<'a>(request: &'a Option<Value>) -> Option<&'a Value> {
 }
 
 pub fn app_state_get(key: &str) -> Option<String> {
-    db_connection()
-        .lock()
-        .unwrap()
-        .query_row(
+    persist_pool::with_read_conn(|conn| {
+        conn.query_row(
             "SELECT value FROM app_state WHERE key = ?1",
             params![key],
             |row| row.get(0),
         )
         .ok()
+    })
 }
 
 pub fn app_state_set_checked(key: &str, value: &str) -> Result<(), rusqlite::Error> {
@@ -3627,6 +3572,10 @@ pub fn app_state_set(key: &str, value: &str) {
 #[cfg(test)]
 #[path = "persist_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "persist_pool_tests.rs"]
+mod persist_pool_tests;
 
 #[cfg(test)]
 mod provenance_tests {

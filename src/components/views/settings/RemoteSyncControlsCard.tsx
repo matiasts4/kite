@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isTauriEnvironment } from '../../../lib/ipc/core';
 import {
@@ -7,6 +7,14 @@ import {
   type RemoteSyncPolicy,
   type UpdateRemoteSyncPolicyArgs,
 } from '../../../lib/ipc/remoteSyncPolicy';
+import {
+  areSettingsSnapshotsEqual,
+  bumpRemoteSyncPolicyEpoch,
+  getRemoteSyncPolicyCache,
+  getRemoteSyncPolicyEpoch,
+  loadRemoteSyncPolicySnapshot,
+  setRemoteSyncPolicyCache,
+} from './settingsHydrationCache';
 
 const DEFAULT_POLICY: RemoteSyncPolicy = {
   remoteControlEnabled: false,
@@ -19,23 +27,33 @@ const DEFAULT_POLICY: RemoteSyncPolicy = {
 type PolicyToggleKey = keyof UpdateRemoteSyncPolicyArgs;
 
 export const RemoteSyncControlsCard: React.FC = () => {
-  const [policy, setPolicy] = useState<RemoteSyncPolicy>(DEFAULT_POLICY);
-  const [loading, setLoading] = useState(true);
+  const [policy, setPolicy] = useState<RemoteSyncPolicy>(
+    () => getRemoteSyncPolicyCache() ?? DEFAULT_POLICY
+  );
+  const [loading, setLoading] = useState(() => getRemoteSyncPolicyCache() === null);
   const [savingKey, setSavingKey] = useState<PolicyToggleKey | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const policyRef = useRef(policy);
+  policyRef.current = policy;
 
   useEffect(() => {
     let active = true;
     let unlisten: UnlistenFn | null = null;
-    void remoteSyncPolicyGet()
-      .then((res) => {
-        if (active) {
+    const startEpoch = getRemoteSyncPolicyEpoch();
+    void loadRemoteSyncPolicySnapshot({
+      force: true,
+      fetcher: remoteSyncPolicyGet,
+    })
+      .then(({ policy: res }) => {
+        if (!active) return;
+        if (startEpoch !== getRemoteSyncPolicyEpoch()) return;
+        if (!areSettingsSnapshotsEqual(policyRef.current, res)) {
           setPolicy(res);
-          setError(null);
         }
+        setError(null);
       })
       .catch((err: unknown) => {
-        if (active) {
+        if (active && getRemoteSyncPolicyCache() === null) {
           const msg = err instanceof Error ? err.message : 'Failed to load remote sync policy.';
           if (!/running in a web browser/i.test(msg)) {
             setError(msg);
@@ -48,7 +66,12 @@ export const RemoteSyncControlsCard: React.FC = () => {
     if (isTauriEnvironment()) {
       void listen<{ remoteControlEnabled?: boolean }>('kite:remote-control-changed', (e) => {
         if (active && typeof e.payload?.remoteControlEnabled === 'boolean') {
-          setPolicy((prev) => ({ ...prev, remoteControlEnabled: e.payload.remoteControlEnabled! }));
+          bumpRemoteSyncPolicyEpoch();
+          setPolicy((prev) => {
+            const next = { ...prev, remoteControlEnabled: e.payload.remoteControlEnabled! };
+            setRemoteSyncPolicyCache(next);
+            return next;
+          });
         }
       })
         .then((fn) => {
@@ -65,6 +88,7 @@ export const RemoteSyncControlsCard: React.FC = () => {
 
   const handleToggle = async (key: PolicyToggleKey) => {
     if (savingKey !== null) return;
+    bumpRemoteSyncPolicyEpoch();
     const prev = policy;
     const nextValue = !prev[key];
     const optimistic: RemoteSyncPolicy = { ...prev, [key]: nextValue };
@@ -73,6 +97,7 @@ export const RemoteSyncControlsCard: React.FC = () => {
     setError(null);
     try {
       const updated = await remoteSyncPolicySet({ [key]: nextValue });
+      setRemoteSyncPolicyCache(updated);
       setPolicy(updated);
     } catch (err: unknown) {
       setPolicy(prev);

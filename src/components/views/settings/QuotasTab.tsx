@@ -52,6 +52,12 @@ import { useAgentUpdates } from '../../../lib/agentUpdates';
 import { StarIcon, ChevronDownIcon, ChevronUpIcon } from './icons';
 import { ModelPricingSection } from './ModelPricingSection';
 import { ContextEconomySection } from './ContextEconomySection';
+import {
+  areSettingsSnapshotsEqual,
+  patchQuotasTabSwrCache,
+  readQuotasTabSwrCache,
+  type QuotasTabSwrCache,
+} from './settingsHydrationCache';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
@@ -97,39 +103,6 @@ const Switch: React.FC<{ checked: boolean; label: string; onChange: () => void }
     <span aria-hidden="true" className="ui-switch__knob" />
   </button>
 );
-
-const QUOTAS_TAB_SWR_KEY = 'kite_quotas_tab_swr_v1';
-
-interface QuotasTabSwrCache {
-  cliAccounts?: DetectedCliAccount[];
-  verifiedConnections?: ConnectionSummary[];
-  vaultCredentials?: Record<string, CredentialStatusItem>;
-}
-
-function readQuotasTabSwrCache(): QuotasTabSwrCache {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = localStorage.getItem(QUOTAS_TAB_SWR_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function patchQuotasTabSwrCache(patch: Partial<QuotasTabSwrCache>): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const next = { ...readQuotasTabSwrCache(), ...patch };
-    const serialized = JSON.stringify(next);
-    if (localStorage.getItem(QUOTAS_TAB_SWR_KEY) !== serialized) {
-      localStorage.setItem(QUOTAS_TAB_SWR_KEY, serialized);
-    }
-  } catch {
-    /* ignore storage errors */
-  }
-}
 
 export const QuotasTab: React.FC = () => {
   const { locale, t } = useMessages(settingsRuntimeMessages);
@@ -198,7 +171,9 @@ export const QuotasTab: React.FC = () => {
     try {
       const creds = await fetchVaultCredentials();
       patchQuotasTabSwrCache({ vaultCredentials: creds });
-      if (mountedRef.current) setVaultCredentials(creds);
+      if (mountedRef.current) {
+        setVaultCredentials((prev) => (areSettingsSnapshotsEqual(prev, creds) ? prev : creds));
+      }
     } catch {
       /* ignore */
     }
@@ -208,7 +183,9 @@ export const QuotasTab: React.FC = () => {
     try {
       const accounts = await listDetectedCliAccounts();
       patchQuotasTabSwrCache({ cliAccounts: accounts });
-      if (mountedRef.current) setCliAccounts(accounts);
+      if (mountedRef.current) {
+        setCliAccounts((prev) => (areSettingsSnapshotsEqual(prev, accounts) ? prev : accounts));
+      }
     } catch {
       /* ignore */
     }
@@ -220,7 +197,11 @@ export const QuotasTab: React.FC = () => {
     let cancelled = false;
     void listQuotaConnections().then((connections) => {
       patchQuotasTabSwrCache({ verifiedConnections: connections });
-      if (!cancelled) setVerifiedConnections(connections);
+      if (!cancelled) {
+        setVerifiedConnections((prev) =>
+          areSettingsSnapshotsEqual(prev, connections) ? prev : connections
+        );
+      }
     });
     return () => {
       cancelled = true;
@@ -229,7 +210,9 @@ export const QuotasTab: React.FC = () => {
 
   useEffect(() => {
     if (typeof subscriptionQuotaManager?.subscribe !== 'function') return;
-    return subscriptionQuotaManager.subscribe((data) => setQuotas(data));
+    return subscriptionQuotaManager.subscribe((data) =>
+      setQuotas((prev) => (areSettingsSnapshotsEqual(prev, data) ? prev : data))
+    );
   }, []);
 
   useEffect(() => {

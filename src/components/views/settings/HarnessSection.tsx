@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -45,6 +45,14 @@ import { useMessages } from '../../../lib/i18n';
 import { harnessSettingsMessages } from '../../../lib/i18n/messages/harnessSettings';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { HarnessBackupDrawer } from './HarnessBackupDrawer';
+import {
+  areSettingsSnapshotsEqual,
+  bumpHarnessMutationEpoch,
+  getHarnessHydrationCache,
+  getHarnessMutationEpoch,
+  loadHarnessHydrationSnapshot,
+  setHarnessHydrationCache,
+} from './settingsHydrationCache';
 import './harness-settings.css';
 
 const DEFAULT_WARNING_CAP_BYTES = 24 * 1024;
@@ -101,13 +109,23 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
   onMigrateMemory = migrateHarnessMemory,
 }) => {
   const { t } = useMessages(harnessSettingsMessages);
-  const [doctor, setDoctor] = useState<HarnessDoctorReport | null>(initialDoctor ?? null);
-  const [plan, setPlan] = useState<HarnessPlan | null>(initialPlan ?? null);
-  const [backups, setBackups] = useState<BackupManifest[]>(initialBackups ?? []);
-  const [profile, setProfile] = useState<HarnessProfile>(() =>
-    normalizeHarnessProfile(initialPlan?.profile ?? 'balanced')
+  const hasInitialProps = Boolean(initialDoctor || initialPlan || initialBackups);
+  const initialCached = hasInitialProps ? null : getHarnessHydrationCache(cwd);
+  const [doctor, setDoctor] = useState<HarnessDoctorReport | null>(
+    () => initialDoctor ?? initialCached?.doctor ?? null
   );
-  const [includeGuardrails, setIncludeGuardrails] = useState<boolean>(false);
+  const [plan, setPlan] = useState<HarnessPlan | null>(
+    () => initialPlan ?? initialCached?.plan ?? null
+  );
+  const [backups, setBackups] = useState<BackupManifest[]>(
+    () => initialBackups ?? initialCached?.backups ?? []
+  );
+  const [profile, setProfile] = useState<HarnessProfile>(() =>
+    normalizeHarnessProfile(initialPlan?.profile ?? initialCached?.profile ?? 'balanced')
+  );
+  const [includeGuardrails, setIncludeGuardrails] = useState<boolean>(
+    () => initialCached?.includeGuardrails ?? false
+  );
   const [loading, setLoading] = useState<boolean>(false);
   const [planning, setPlanning] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
@@ -126,33 +144,92 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
 
+  const mutationEpochRef = useRef(0);
+  const doctorRef = useRef(doctor);
+  doctorRef.current = doctor;
+  const planRef = useRef(plan);
+  planRef.current = plan;
+  const backupsRef = useRef(backups);
+  backupsRef.current = backups;
+
+  const persistCache = useCallback(
+    (patch: {
+      doctor?: HarnessDoctorReport | null;
+      plan?: HarnessPlan | null;
+      backups?: BackupManifest[];
+      profile?: HarnessProfile;
+      includeGuardrails?: boolean;
+    }) => {
+      if (hasInitialProps) return;
+      setHarnessHydrationCache({
+        cwd,
+        doctor: patch.doctor !== undefined ? patch.doctor : doctorRef.current,
+        plan: patch.plan !== undefined ? patch.plan : planRef.current,
+        backups: patch.backups !== undefined ? patch.backups : backupsRef.current,
+        profile: patch.profile ?? profile,
+        includeGuardrails: patch.includeGuardrails ?? includeGuardrails,
+      });
+    },
+    [cwd, hasInitialProps, includeGuardrails, profile]
+  );
+
   const refreshState = useCallback(
-    async (nextProfile: HarnessProfile, nextGuardrails: boolean) => {
+    async (
+      nextProfile: HarnessProfile,
+      nextGuardrails: boolean,
+      options?: { silent?: boolean }
+    ) => {
       if (!isTauriEnvironment()) return;
-      setLoading(true);
-      setError(null);
+      const silent = Boolean(options?.silent);
+      const startEpoch = mutationEpochRef.current;
+      const startCacheEpoch = getHarnessMutationEpoch();
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
       try {
-        const [doctorRes, planRes, backupsRes] = await Promise.all([
-          onRunDoctor(cwd),
-          onPlanHarness({ profile: nextProfile, includePermissionGuardrails: nextGuardrails }),
-          onListBackups(),
-        ]);
-        setDoctor(doctorRes);
-        setPlan(planRes);
-        setBackups(backupsRes);
+        const { snapshot } = await loadHarnessHydrationSnapshot({
+          cwd,
+          profile: nextProfile,
+          includeGuardrails: nextGuardrails,
+          force: true,
+          fetchDoctor: onRunDoctor,
+          fetchPlan: onPlanHarness,
+          fetchBackups: onListBackups,
+        });
+        if (
+          startEpoch !== mutationEpochRef.current ||
+          startCacheEpoch !== getHarnessMutationEpoch()
+        ) {
+          return;
+        }
+        if (!areSettingsSnapshotsEqual(doctorRef.current, snapshot.doctor)) {
+          setDoctor(snapshot.doctor);
+        }
+        if (!areSettingsSnapshotsEqual(planRef.current, snapshot.plan)) {
+          setPlan(snapshot.plan);
+        }
+        if (!areSettingsSnapshotsEqual(backupsRef.current, snapshot.backups)) {
+          setBackups(snapshot.backups);
+        }
       } catch (err) {
         console.warn('[HarnessSection] Failed to refresh harness status:', err);
-        setError(t('doctorLoadError'));
+        if (!silent) {
+          setError(t('doctorLoadError'));
+        }
       } finally {
-        setLoading(false);
+        if (!silent) {
+          setLoading(false);
+        }
       }
     },
     [cwd, onListBackups, onPlanHarness, onRunDoctor, t]
   );
 
   useEffect(() => {
-    if (initialDoctor || initialPlan || initialBackups || !isTauriEnvironment()) return;
-    void refreshState(profile, includeGuardrails);
+    if (hasInitialProps || !isTauriEnvironment()) return;
+    const isWarm = Boolean(initialCached?.doctor || initialCached?.plan);
+    void refreshState(profile, includeGuardrails, { silent: isWarm });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -194,6 +271,8 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
 
   const handleProfileChange = async (nextProfile: HarnessProfile) => {
     if (savingProfile || nextProfile === profile) return;
+    mutationEpochRef.current += 1;
+    bumpHarnessMutationEpoch();
     setSavingProfile(true);
     setError(null);
     setNotice(null);
@@ -203,7 +282,12 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
       setProfile(resolved);
       const label = profileOptions.find((opt) => opt.id === resolved)?.label ?? resolved;
       setNotice(t('profileUpdatedNotice', { profile: label }));
-      setPlan(await onPlanHarness({ profile: resolved, includePermissionGuardrails: includeGuardrails }));
+      const nextPlan = await onPlanHarness({
+        profile: resolved,
+        includePermissionGuardrails: includeGuardrails,
+      });
+      setPlan(nextPlan);
+      persistCache({ profile: resolved, plan: nextPlan });
     } catch (err) {
       console.warn('[HarnessSection] Failed to update harness profile:', err);
       setError(t('profileUpdateError'));
@@ -213,13 +297,18 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
   };
 
   const handleToggleGuardrails = async () => {
+    mutationEpochRef.current += 1;
+    bumpHarnessMutationEpoch();
     const nextValue = !includeGuardrails;
     setIncludeGuardrails(nextValue);
+    persistCache({ includeGuardrails: nextValue });
     if (!showPlanPreview) return;
     setPlanning(true);
     setError(null);
     try {
-      setPlan(await onPlanHarness({ profile, includePermissionGuardrails: nextValue }));
+      const nextPlan = await onPlanHarness({ profile, includePermissionGuardrails: nextValue });
+      setPlan(nextPlan);
+      persistCache({ plan: nextPlan, includeGuardrails: nextValue });
     } catch (err) {
       console.warn('[HarnessSection] Failed to refresh plan after guardrails toggle:', err);
       setError(t('planError'));
@@ -248,6 +337,8 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
 
   const handleSyncAll = async () => {
     if (syncing) return;
+    mutationEpochRef.current += 1;
+    bumpHarnessMutationEpoch();
     setSyncing(true);
     setError(null);
     setNotice(null);
@@ -262,6 +353,7 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
       const [doctorRes, backupsRes] = await Promise.all([onRunDoctor(cwd), onListBackups()]);
       setDoctor(doctorRes);
       setBackups(backupsRes);
+      persistCache({ doctor: doctorRes, plan: report.plan, backups: backupsRes });
     } catch (err) {
       console.warn('[HarnessSection] Failed to sync hosts:', err);
       setError(t('syncError'));
@@ -283,6 +375,8 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
   };
 
   const handleRollback = async (backupId: string) => {
+    mutationEpochRef.current += 1;
+    bumpHarnessMutationEpoch();
     setRollingBackId(backupId);
     setDrawerError(null);
     setError(null);
@@ -304,6 +398,7 @@ export const HarnessSection: React.FC<HarnessSectionProps> = ({
       setDoctor(doctorRes);
       setPlan(planRes);
       setBackups(backupsRes);
+      persistCache({ doctor: doctorRes, plan: planRes, backups: backupsRes });
       setDrawerOpen(false);
     } catch (err) {
       console.warn('[HarnessSection] Failed to roll back harness backup:', err);

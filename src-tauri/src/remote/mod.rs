@@ -19,6 +19,7 @@ pub mod receipts;
 pub mod rpc;
 pub mod server;
 pub mod session_lifecycle;
+pub(crate) mod subagent_sync;
 pub mod sync_controls;
 pub mod tailscale;
 pub mod terminal;

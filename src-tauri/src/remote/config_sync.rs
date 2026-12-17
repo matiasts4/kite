@@ -20,8 +20,10 @@ use crate::persist::{
 };
 use crate::remote::auth::{host_name, now_unix_ms};
 use crate::remote::{current_app_locale, normalize_app_locale, set_app_locale};
+use crate::subagent_settings::SubagentSettings;
+#[cfg(test)]
 use crate::subagent_settings::{
-    normalize_settings, parse_subagent_settings_json, SubagentSettings, SUBAGENT_SETTINGS_KEY,
+    normalize_settings, parse_subagent_settings_json, SUBAGENT_SETTINGS_KEY,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -2787,7 +2789,9 @@ fn apply_campaigns_section(
 
 fn apply_preferences_section(
     raw_preferences: &Value,
+    replace_mode: bool,
     dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
     counts: &mut ConfigSyncCounts,
     skipped_sensitive_count: &mut usize,
     warnings: &mut Vec<String>,
@@ -2825,25 +2829,21 @@ fn apply_preferences_section(
     }
 
     if let Some(sub_val) = obj.get("subagentSettings").filter(|v| !v.is_null()) {
-        match serde_json::from_value::<SubagentSettings>(sub_val.clone())
-            .map_err(|e| e.to_string())
-            .and_then(normalize_settings)
-        {
-            Ok(normalized) => {
-                let current = load_portable_subagent_settings();
-                if normalized != current {
-                    if !dry_run {
-                        if let Err(err) = save_portable_subagent_settings(normalized) {
-                            warnings.push(format!("Failed saving subagentSettings: {err}"));
-                            return;
-                        }
-                    }
-                    counts.preferences_updated += 1;
+        use crate::remote::subagent_sync::{resolve_subagent_settings_sync, SubagentSyncOutcome};
+        match serde_json::from_value::<SubagentSettings>(sub_val.clone()).map_err(|e| e.to_string()).and_then(|parsed| {
+            let current = load_portable_subagent_settings();
+            resolve_subagent_settings_sync(&current, &parsed, replace_mode, should_keep_local(resolutions, "preferences", "subagentSettings"))
+        }) {
+            Ok(SubagentSyncOutcome::NoChange) => {}
+            Ok(SubagentSyncOutcome::PreserveLocal { warning }) => if let Some(w) = warning { warnings.push(w); },
+            Ok(SubagentSyncOutcome::Apply { settings, warning }) => {
+                if let Some(w) = warning { warnings.push(w); }
+                if !dry_run {
+                    if let Err(err) = save_portable_subagent_settings(settings) { warnings.push(format!("Failed saving subagentSettings: {err}")); return; }
                 }
+                counts.preferences_updated += 1;
             }
-            Err(err) => warnings.push(format!(
-                "Ignored invalid subagentSettings in preferences: {err}"
-            )),
+            Err(err) => warnings.push(format!("Ignored invalid subagentSettings in preferences: {err}")),
         }
     }
 }
@@ -3468,13 +3468,7 @@ pub fn apply_portable_config_snapshot_with_resolutions(
         &mut conflicts_skipped,
         &mut warnings,
     )?;
-    apply_preferences_section(
-        &snapshot.preferences,
-        dry_run,
-        &mut counts,
-        &mut skipped_sensitive_count,
-        &mut warnings,
-    );
+    apply_preferences_section(&snapshot.preferences, replace_mode, dry_run, resolutions, &mut counts, &mut skipped_sensitive_count, &mut warnings);
 
     Ok(ConfigSyncApplyResult {
         applied: !dry_run,

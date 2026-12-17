@@ -113,6 +113,7 @@ import {
 } from './pane/threadTurnHelpers';
 import { useThreadBranches } from './pane/useThreadBranches';
 import { SingleThreadHeader } from './pane/SingleThreadHeader';
+import { useTranscriptFullHistory } from './hooks/useTranscriptFullHistory';
 
 export { composeRewoundPrompt, changedFilesForTurn };
 
@@ -296,6 +297,7 @@ interface SingleThreadTranscriptProps {
   totalRows: number;
   hasEarlierItems?: boolean;
   totalItemsCount?: number;
+  loadingEarlier?: boolean;
   lastTurnAtUnixMs?: number | null;
   isHydratingTail?: boolean;
   liveWorkIdx: number;
@@ -338,6 +340,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   totalRows,
   hasEarlierItems = false,
   totalItemsCount,
+  loadingEarlier = false,
   lastTurnAtUnixMs = null,
   isHydratingTail = false,
   liveWorkIdx,
@@ -394,6 +397,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
               <button
                 type="button"
                 className="secondary-button chat-transcript__earlier-btn"
+                disabled={loadingEarlier}
                 onClick={onShowEarlier}
                 style={{ fontSize: '12px', padding: '6px 14px', borderRadius: 'var(--control-radius, 8px)' }}
               >
@@ -1379,9 +1383,20 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     transcriptRef,
     composerRegionRef,
   });
-  const handleEnsureAllVisible = useCallback(() => {
-    setVisibleLimit(totalRows + 200);
-  }, [totalRows]);
+  const {
+    loadingEarlier,
+    showAllMessages: handleShowEarlier,
+    ensureAllVisible: handleEnsureAllVisible,
+  } = useTranscriptFullHistory({
+    threadId: thread.id,
+    displayedRowsLength: displayedRows.length,
+    hasEarlierItems: Boolean(thread.hasEarlierItems),
+    transcriptRef,
+    pauseLiveEdge,
+    setVisibleLimit,
+    onEnsureFullHydrated,
+    onFallbackLoadEarlier: onLoadEarlierItems,
+  });
 
   useEffect(() => {
     if (!pendingScrollItem) return;
@@ -1402,8 +1417,9 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     const target = root.querySelector<HTMLElement>(`[data-message-id="${escapedId}"]`);
     if (!target) {
       if (displayedRows.length < totalRows) {
-        setVisibleLimit(totalRows + 200);
+        setVisibleLimit(Number.POSITIVE_INFINITY);
       } else if (thread.hasEarlierItems && onEnsureFullHydrated) {
+        setVisibleLimit(Number.POSITIVE_INFINITY);
         void onEnsureFullHydrated();
       }
       return;
@@ -1434,24 +1450,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     }, 1800);
     setPendingScrollItem(null);
   }, [pendingScrollItem, thread.id, thread.hasEarlierItems, onEnsureFullHydrated, timelineItems.length, displayedRows.length, totalRows, pauseLiveEdge]);
-  const handleShowEarlier = useCallback(() => {
-    pauseLiveEdge();
-    const prevScrollHeight = transcriptRef.current?.scrollHeight ?? 0;
-    const preserveScroll = () => {
-      requestAnimationFrame(() => {
-        if (transcriptRef.current && prevScrollHeight > 0) {
-          const diff = transcriptRef.current.scrollHeight - prevScrollHeight;
-          if (diff > 0) transcriptRef.current.scrollTop += diff;
-        }
-      });
-    };
-    if (displayedRows.length >= totalRows && thread.hasEarlierItems && onLoadEarlierItems) {
-      void Promise.resolve(onLoadEarlierItems()).then(preserveScroll);
-      return;
-    }
-    setVisibleLimit((prev) => prev + 200);
-    if (prevScrollHeight > 0) preserveScroll();
-  }, [pauseLiveEdge, displayedRows.length, totalRows, thread.hasEarlierItems, onLoadEarlierItems]);
   const handleDismissReflection = useCallback((note: string | null) => {
     setDismissedReflectionNote(note);
   }, []);
@@ -1572,6 +1570,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                       totalRows={totalRows}
                       hasEarlierItems={Boolean(thread.hasEarlierItems)}
                       totalItemsCount={thread.totalItemsCount}
+                      loadingEarlier={loadingEarlier}
                       lastTurnAtUnixMs={thread.lastTurnAtUnixMs ?? null}
                       isHydratingTail={Boolean(thread.isHydratingTail)}
                       liveWorkIdx={liveWorkIdx}

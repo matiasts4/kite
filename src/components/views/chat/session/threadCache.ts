@@ -313,6 +313,40 @@ export function mergeEarlierThreadPage(
   };
 }
 
+export function mergeFullHydratedThread(
+  current: ExtendedChatThread | undefined,
+  full: ExtendedChatThread,
+  options?: { preserveLiveTail?: boolean }
+): ExtendedChatThread {
+  const preservedQueue =
+    current?.queuedRuns && current.queuedRuns.length > 0 && (full.queuedRuns?.length ?? 0) === 0
+      ? current.queuedRuns
+      : full.queuedRuns;
+  const fullItems = full.items ?? [];
+  const curItems = current?.items ?? [];
+  const preserveTail = Boolean(options?.preserveLiveTail && current && curItems.length > 0);
+  let mergedItems = fullItems;
+  if (preserveTail) {
+    const curIds = new Set(curItems.map((item) => item.id));
+    const firstOverlapIdx = fullItems.findIndex((item) => curIds.has(item.id));
+    const earlierPrefix =
+      firstOverlapIdx >= 0
+        ? fullItems.slice(0, firstOverlapIdx)
+        : fullItems.filter((item) => !curIds.has(item.id));
+    mergedItems = [...earlierPrefix, ...curItems];
+  }
+  const nextTotal = Math.max(full.totalItemsCount ?? 0, mergedItems.length);
+  return {
+    ...(preserveTail && current ? { ...full, status: current.status } : full),
+    ...(preservedQueue !== undefined ? { queuedRuns: preservedQueue } : {}),
+    items: mergedItems,
+    loadedFromIndex: 0,
+    hasEarlierItems: false,
+    totalItemsCount: nextTotal,
+    isHydratingTail: false,
+  };
+}
+
 export function mergeThreadConfigUpdate(
   existing: ExtendedChatThread | undefined,
   mergedThread: ExtendedChatThread,

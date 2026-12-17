@@ -49,6 +49,7 @@ import type { DriverDeclaration, SessionProjection } from '../../../lib/session/
 import { ArchivedChatsModal } from '../modals/ArchivedChatsModal';
 import { QuotaHandoffBanner } from '../../chat/QuotaHandoffBanner';
 import { useThreadFailureBanner } from '../chat/ThreadErrorBanner';
+import { useTranscriptFullHistory } from '../chat/hooks/useTranscriptFullHistory';
 import { AgentAvatar } from '../../AgentAvatar';
 import { translate, useMessages } from '../../../lib/i18n';
 import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
@@ -216,6 +217,7 @@ export interface AgentChatSurfaceProps {
   }) => void;
   onApprovalDecision?(decision: ApprovalDecision, reqId: string): void;
   onRewindThread?: (messageId: string) => Promise<void>;
+  onEnsureFullHydrated?: () => void | Promise<void>;
 }
 
 interface AgentTranscriptMotionProps {
@@ -302,6 +304,9 @@ interface AgentChatTranscriptContentProps {
   activeItems: ExtendedChatThread['items'];
   transcriptRows: ReturnType<typeof groupTranscriptRows>;
   totalRows: number;
+  hasEarlierItems?: boolean;
+  totalItemsCount?: number;
+  loadingEarlier?: boolean;
   onShowEarlier: () => void;
   liveAt: number;
   running: boolean;
@@ -336,6 +341,9 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
   activeItems,
   transcriptRows,
   totalRows,
+  hasEarlierItems = false,
+  totalItemsCount,
+  loadingEarlier = false,
   onShowEarlier,
   liveAt,
   running,
@@ -365,7 +373,7 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
   const { t } = useMessages(agentShellHubMessages);
   return (
     <div className="chat-transcript__column">
-      {transcriptRows.length < totalRows && (
+      {(transcriptRows.length < totalRows || hasEarlierItems) && (
         <div
           className="chat-transcript__earlier"
           style={{
@@ -377,6 +385,7 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
           <button
             type="button"
             className="secondary-button chat-transcript__earlier-btn rounded-control"
+            disabled={loadingEarlier}
             onClick={onShowEarlier}
             style={{
               height: 'var(--control-row)',
@@ -386,7 +395,7 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
               fontSize: 'var(--text-row)',
             }}
           >
-            {t('showEarlierMessages', { shown: transcriptRows.length, total: totalRows })}
+            {t('showEarlierMessages', { shown: transcriptRows.length, total: hasEarlierItems ? (totalItemsCount ?? totalRows) : totalRows })}
           </button>
         </div>
       )}
@@ -567,6 +576,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   onUpdateConfig,
   onApprovalDecision,
   onRewindThread,
+  onEnsureFullHydrated,
 }) => {
   const { t } = useMessages(agentShellHubMessages);
   const effectiveWsId = activeThread
@@ -1446,22 +1456,15 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     transcriptRef,
     composerRegionRef,
   });
-  const handleShowEarlier = useCallback(() => {
-    pauseLiveEdge();
-    const el = transcriptRef.current;
-    if (!el) {
-      setVisibleLimit((prev) => prev + 200);
-      return;
-    }
-    const prevScrollHeight = el.scrollHeight;
-    setVisibleLimit((prev) => prev + 200);
-    requestAnimationFrame(() => {
-      if (transcriptRef.current) {
-        const diff = transcriptRef.current.scrollHeight - prevScrollHeight;
-        transcriptRef.current.scrollTop += diff;
-      }
-    });
-  }, [pauseLiveEdge]);
+  const { loadingEarlier, showAllMessages: handleShowEarlier } = useTranscriptFullHistory({
+    threadId: effectiveThreadId,
+    displayedRowsLength: displayedTranscriptRows.length,
+    hasEarlierItems: Boolean(activeThread?.hasEarlierItems),
+    transcriptRef,
+    pauseLiveEdge,
+    setVisibleLimit,
+    onEnsureFullHydrated,
+  });
   const onChangePromptRef = useRef(onChangePrompt);
   onChangePromptRef.current = onChangePrompt;
   const promptRef = useRef(prompt);
@@ -1859,6 +1862,9 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                     activeItems={timelineItems}
                     transcriptRows={displayedTranscriptRows}
                     totalRows={activeTranscriptRows.length}
+                    hasEarlierItems={Boolean(activeThread?.hasEarlierItems)}
+                    totalItemsCount={activeThread?.totalItemsCount}
+                    loadingEarlier={loadingEarlier}
                     onShowEarlier={handleShowEarlier}
                     liveAt={activeLiveAt}
                     running={running}

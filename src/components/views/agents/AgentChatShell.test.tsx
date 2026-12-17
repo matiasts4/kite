@@ -871,6 +871,127 @@ describe('AgentChatSurface chrome hygiene (S6)', () => {
     ).toBeInTheDocument();
   });
 
+  it('loads the entire agent conversation in a single click (>248 rows and backend tail-sliced threads)', () => {
+    const buildItems = (id: string, start: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const n = start + idx;
+        return {
+          id: `${id}-msg-${n}`,
+          kind: (n % 2 === 1 ? 'user' : 'assistant') as 'user' | 'assistant',
+          text: `${id} entry #${n}`,
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 1000 + n,
+          attachments: [],
+        };
+      });
+
+    const veryLongThread: ExtendedChatThread = {
+      ...createAgentThread('very-long', 'Very Long'),
+      items: buildItems('very-long', 1, 320),
+      hasEarlierItems: false,
+      loadedFromIndex: 0,
+      totalItemsCount: 320,
+    };
+    const tailSlicedThread: ExtendedChatThread = {
+      ...createAgentThread('tail-agent', 'Tail Agent'),
+      items: buildItems('tail-agent', 261, 40),
+      hasEarlierItems: true,
+      loadedFromIndex: 260,
+      totalItemsCount: 300,
+    };
+    const onEnsureFullHydrated = vi.fn().mockResolvedValue(undefined);
+    const sharedProps = {
+      agentId: 'agent-1',
+      agentName: 'Builder',
+      engineLabel: 'Claude',
+      workspaceId: 'ws-1',
+      workspaceName: 'Workspace',
+      workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+      tabs: [
+        { id: veryLongThread.id, title: veryLongThread.title },
+        { id: tailSlicedThread.id, title: tailSlicedThread.title },
+      ],
+      isDraft: false,
+      running: false,
+      prompt: '',
+      attachments: [],
+      totalTokens: 0,
+      dynamicModels: [],
+      onNew: vi.fn(),
+      onSelect: vi.fn(),
+      onRename: vi.fn(),
+      onArchive: vi.fn(),
+      onChangePrompt: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onPickAttachments: vi.fn(),
+      onStageFiles: vi.fn(),
+      onStagePaths: vi.fn(),
+      onRemoveAttachment: vi.fn(),
+      onUpdateConfig: vi.fn(),
+      onEnsureFullHydrated,
+    };
+
+    const { rerender } = render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...sharedProps,
+          selectedId: veryLongThread.id,
+          activeThread: veryLongThread,
+        })
+      )
+    );
+
+    expect(screen.queryByText('very-long entry #1')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Show earlier messages/i }));
+    expect(screen.getByText('very-long entry #1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show earlier messages/i })).not.toBeInTheDocument();
+
+    // Switch to a backend tail-sliced thread (40 rows loaded <= 48 window, hasEarlierItems = true)
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...sharedProps,
+          selectedId: tailSlicedThread.id,
+          activeThread: tailSlicedThread,
+        })
+      )
+    );
+
+    const tailBtn = screen.getByRole('button', { name: /Show earlier messages \(40 of 300 shown\)/i });
+    fireEvent.click(tailBtn);
+    expect(onEnsureFullHydrated).toHaveBeenCalledTimes(1);
+
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...sharedProps,
+          selectedId: tailSlicedThread.id,
+          activeThread: {
+            ...tailSlicedThread,
+            items: buildItems('tail-agent', 1, 300),
+            hasEarlierItems: false,
+            loadedFromIndex: 0,
+            totalItemsCount: 300,
+          },
+        })
+      )
+    );
+
+    expect(screen.getByText('tail-agent entry #1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show earlier messages/i })).not.toBeInTheDocument();
+  });
+
   it('renders the agent living AgentAvatar hero in draft state and tracks composer curious mood', () => {
     const draftProps = {
       agentId: 'agent-orion',

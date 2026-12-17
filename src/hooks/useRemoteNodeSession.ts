@@ -94,7 +94,6 @@ export interface UseRemoteNodeSessionResult extends BaseUseRemoteNodeSessionResu
 }
 
 const INITIAL_THREAD_TAIL_ITEMS = 120;
-const LOAD_OLDER_STEP_ITEMS = 200;
 const EMPTY_ARRAY: never[] = [];
 
 /**
@@ -656,25 +655,13 @@ export function useRemoteNodeSession(
 
     const epoch = sessionEpochRef.current;
     const olderSeq = ++loadOlderSeqRef.current;
-    const currentItems = Array.isArray(current?.items) ? current.items.length : INITIAL_THREAD_TAIL_ITEMS;
-    const prevTail = threadTailLimitRef.current.has(targetThreadId)
-      ? threadTailLimitRef.current.get(targetThreadId) ?? null
-      : Math.max(INITIAL_THREAD_TAIL_ITEMS, currentItems);
-    const total = typeof current?.totalItems === 'number' ? current.totalItems : null;
 
-    let nextTail: number | null;
-    if (prevTail === null) {
-      nextTail = null;
-    } else {
-      const candidate = prevTail + LOAD_OLDER_STEP_ITEMS;
-      nextTail = total !== null && candidate >= total ? null : candidate;
-    }
-
-    threadTailLimitRef.current.set(targetThreadId, nextTail);
+    // Load the entire conversation in a single click instead of incremental +200 stepping.
+    threadTailLimitRef.current.set(targetThreadId, null);
     setLoadingOlder(true);
     setActionError(null);
     try {
-      return await loadThreadInternal(targetNodeId, targetThreadId, epoch, undefined, nextTail, true);
+      return await loadThreadInternal(targetNodeId, targetThreadId, epoch, undefined, null, true);
     } finally {
       if (
         mountedRef.current &&

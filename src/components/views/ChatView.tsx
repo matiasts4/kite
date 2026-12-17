@@ -473,6 +473,11 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
             ? (messageId) => sessionRef.current.handleRewindThread(activeThreadId, messageId)
             : undefined
         }
+        onEnsureFullHydrated={
+          activeThreadId
+            ? () => session.ensureFullThreadHydrated(activeThreadId)
+            : undefined
+        }
       />
     );
   }

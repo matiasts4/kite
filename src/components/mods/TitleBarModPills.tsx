@@ -28,6 +28,7 @@ import { DeclarativeModRenderer, getModIconComponent } from './DeclarativeModRen
 import { openInstalledModInDock } from './RegionModHost';
 import { refreshContextRadarTelemetry } from './widgets/ContextRadarMiniMod';
 import { refreshMcpHubSlice } from './widgets/McpHubMiniMod';
+import { refreshQuickNotes, useQuickNotesStore } from './widgets/quickNotesStore';
 import './titlebar-mod-pills.css';
 
 export interface TitleBarModPillsProps {
@@ -64,6 +65,7 @@ const TitleBarPillButton: React.FC<{
   const ports = useModHostSlice('ports');
   const git = useModHostSlice('git');
   const timerState = useFocusTimerStore();
+  const quickNotes = useQuickNotesStore();
 
   const activeThread = useMemo(
     () =>
@@ -92,6 +94,9 @@ const TitleBarPillButton: React.FC<{
         threadContextPct: activeThreadContextPct,
         activeThreadId,
       });
+    }
+    if (mod.manifest.id === 'quick-notes') {
+      void refreshQuickNotes();
     }
     return undefined;
   }, [mod.manifest.id, activeThreadId, activeThreadContextPct]);
@@ -190,6 +195,24 @@ const TitleBarPillButton: React.FC<{
           tone: git.changedCount > 0 ? 'warn' : git.ahead > 0 ? 'accent' : 'ok',
         };
       }
+      case 'quick-notes': {
+        const openCount = quickNotes.counts.open;
+        const activeCount = quickNotes.counts.investigating;
+        const suggestedCount = quickNotes.counts.suggested;
+        const tone: ModTone =
+          activeCount > 0 ? 'warn' : suggestedCount > 0 ? 'ok' : openCount > 0 ? 'accent' : 'neutral';
+        const tooltip =
+          locale === 'es'
+            ? `${localizedTitle} · ${openCount} pendientes · ${suggestedCount} sugeridas`
+            : `${localizedTitle} · ${openCount} open · ${suggestedCount} suggested`;
+        return {
+          label: locale === 'es' ? 'Notas' : 'Ideas',
+          value: String(openCount),
+          ...(suggestedCount > 0 ? { suffix: `✦${suggestedCount}` } : {}),
+          tooltip,
+          tone,
+        };
+      }
       default:
         return {
           label: localizedTitle,
@@ -213,6 +236,9 @@ const TitleBarPillButton: React.FC<{
     mcp.totalCount,
     mod.manifest,
     ports,
+    quickNotes.counts.investigating,
+    quickNotes.counts.open,
+    quickNotes.counts.suggested,
     session.activeThreadId,
     threads,
     timerState,

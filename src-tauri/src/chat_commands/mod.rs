@@ -8,6 +8,13 @@ mod turns_cmd;
 
 pub(crate) use threads_cmd::forget_thread;
 pub(crate) use threads_cmd::mark_chat_thread_read as mark_chat_thread_read_direct;
+pub(crate) use threads_cmd::{
+    create_agent_chat as create_agent_chat_sync,
+    rename_agent_chat_thread as rename_agent_chat_thread_sync,
+};
+pub(crate) use turns_cmd::start_agent_chat_turn as start_agent_chat_turn_sync;
+#[cfg(test)]
+pub(crate) use threads_cmd::load_chat_thread as load_chat_thread_sync;
 #[cfg(test)]
 pub(crate) use turns_cmd::respond_chat_approval as respond_chat_approval_sync;
 

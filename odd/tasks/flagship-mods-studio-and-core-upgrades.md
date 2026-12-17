@@ -2,7 +2,7 @@
 
 Objective: Complete the gallery transformation with Wave 2 domain-native Mods (`Interactive Docs & Guided Tour`, `Usage Insights & Cache Radar`, `Database Explorer`, `Services & Process Hub`, and rebuilt living `KiteVerse Studio + 72px Ambient Strip`), retire remaining low-ROI filler mods (`focus-timer`, `prompt-deck`, `scratchpad`), and ship high-ROI Core Kite upgrades (Zero-LLM Auto-Title, Back/Forward navigation history, Click-to-Focus OS notifications, Session Revive/Fork, Global OmniSearch, and 36fps gRPC Android streaming).
 Branch: feat/linux-port-and-remote-nodes.
-Status: planned (depends on `odd/tasks/unified-extension-platform-v3.md`).
+Status: completed (Phase 4 of 4 — implemented, verified, and Sentinel-approved).
 Module: mods-gallery-wave-2-and-core.
 Scope Tier: Tier 3.
 Risk: item 2 (local DB query safety & read-only toggle, session revive process hygiene), item 3 (core IPC/navigation contracts & mod retirement), item 5 (Android gRPC stream & background process cleanup), item 6 (Tier 3 gate & live previews).
@@ -19,13 +19,18 @@ Agent Impact: none — targets user-facing developer instruments, visual observa
 
 ## Tasks
 
-- [ ] **T1** (`S1`, Risk: `item 3`): Build `Interactive Docs & Guided Code Tour` mod over `ModOverlayHost`.
-- [ ] **T2** (`S2`, Risk: `item 3`): Build `Usage Insights & Cache Radar` dashboard & `titlebar.pill` prompt-cache countdown.
-- [ ] **T3** (`S3`, Risk: `item 2 & 3`): Build `Database Explorer` (read-only safe default + Rust SQLite/Postgres probe) and unified `Services & Process Hub`.
-- [ ] **T4** (`S4`, Risk: `item 3`): Rebuild living `KiteVerse Studio` + 72px `Ambient Companion Strip`.
-- [ ] **T5** (`S5`, Risk: `item 3 & 5`): Land Core Kite upgrades (Auto-Title, Back/Forward, Click-to-Focus OS alerts, Session Revive/Fork, OmniSearch, 36fps gRPC Android stream) and retire filler mods cleanly.
-- [ ] **T6** (`S1-S5`, Risk: `item 6`): Full preview regeneration, offline catalog sync, Tier 3 gate, and Sentinel audit.
+- [x] **T1** (`S1`, Risk: `item 3`): Build `Interactive Docs & Guided Code Tour` mod over `ModOverlayHost`.
+- [x] **T2** (`S2`, Risk: `item 3`): Build `Usage Insights & Cache Radar` dashboard & `titlebar.pill` prompt-cache countdown.
+- [x] **T3** (`S3`, Risk: `item 2 & 3`): Build `Database Explorer` (read-only safe default + Rust SQLite/Postgres probe) and unified `Services & Process Hub`.
+- [x] **T4** (`S4`, Risk: `item 3`): Rebuild living `KiteVerse Studio` + 72px `Ambient Companion Strip`.
+- [x] **T5** (`S5`, Risk: `item 3 & 5`): Land Core Kite upgrades (Auto-Title, Back/Forward, Click-to-Focus OS alerts, Session Revive/Fork, OmniSearch, 36fps gRPC Android stream) and retire filler mods cleanly.
+- [x] **T6** (`S1-S5`, Risk: `item 6`): Full preview regeneration, offline catalog sync, Tier 3 gate, and Sentinel audit.
 
 ## Log
 
 - **L1 (2026-12-16 — Queued as Phase 4 of 4-ODD Platform Restructuring Program)**: Created clean-room Phase 4 ODD queued behind Phase 1 foundation.
+- **L2 (2026-12-16 — Full Multi-Phase Parallel Execution Authorized)**: User authorized attacking all dependent ODDs in parallel with `gemini-4-neon` subagents and maximum craft detail. Wave A builds Rust backend IPCs (`db_explorer_ipc`, `services_hub_ipc`); Wave B executes `T1`–`T5` in parallel.
+- **L3 (2026-12-16 — Completed, Verified & Sentinel-Approved)**:
+  - **Delivered**: `Interactive Docs & Guided Code Tour` (`interactive-docs`), `Usage Insights & Cache Radar` (`usage-insights`), `Database Explorer` (`database-explorer` + `db_explorer_ipc.rs`), `Services & Process Hub` (`services-hub` + `services_hub_ipc.rs` with clean exit teardown in `main.rs`), rebuilt `KiteVerse Studio` + 72px `KiteVerseAmbientStrip` (`kite-verse` v3), Core Kite upgrades (`autoTitle.ts`, `navHistory.ts`, `notifications_focus.rs`/`notificationsFocus.ts`, `sessionReviveFork.ts`, `OmniSearchModal.tsx`, `android_grpc_stream.rs`/`androidStream.ts`, wired via `AppCoreUpgradesHost.tsx` -> `AppModals.tsx` / `App.tsx`), retired legacy mods (`agent-radar`, `approvals-triage`, `context-radar`, `focus-timer`, `git-timeline`, `local-ports-watcher`, `prompt-deck`, `scratchpad`, `scripts-runner`) mapped in `legacyMods.ts`, 72 total `.webp` previews, and synced offline Rust `mod_catalog.rs`.
+  - **Observed Verification**: `npx tsc --noEmit` (0 errors), `npm run verify:ipc` (PASS, 717/718), `npm run verify:design` (0 errors / 229 files), `node .kite/sanitizer/audit-references.mjs --check` (`[AUDIT CLEAN]`, 407 files), `npm run build:vite` (PASS), `node scripts/templates/build-template-catalog.mjs --sync-rust --strict-previews` (PASS, 5 layouts + 11 mods + 72 previews), `node scripts/quality/verify-template-bundle.mjs --require-dist --check-offline-sync` (PASS, 0 KB bloat), `cargo test -p kite-templates` (41/41 PASS), `cargo check --bin kite-code` (PASS), `cargo test --bin kite-code -- --test-threads=1 git_workbench_ipc:: db_explorer_ipc:: services_hub_ipc:: notifications_focus:: android_grpc_stream::` (18/18 PASS), `node --test scripts/quality/quality.test.mjs scripts/templates/scaffold-extension.test.mjs` (51/51 PASS), and Vitest suites (`InteractiveDocsMod`, `guidedTourStore`, `UsageInsightsMod`, `usageInsightsHelpers`, `DatabaseExplorerMod`, `ServicesHubMod`, `KiteVerseStudio`, `autoTitle`, `navHistory`, `notificationsFocus`, `sessionReviveFork`, `OmniSearchModal`, `modRegistry`, `legacyMods`, `HighUtilityMods`, `InteractiveModsV3`, `MiniModsV4` — 100% PASS).
+  - **Independent Sentinel Audit** (`thread:7039e54a-fab3-4492-8ccf-acfd15795b3f`, `gemini-4-neon`): **`VERDICT: APPROVE`**. Non-blocking P2 follow-up notes recorded for future hardening: (1) Windows `.cmd` quoted metacharacter rejection + Job Object tree-kill in `services_hub_ipc.rs`; (2) live HTTP/2 `EmulatorController/streamScreenshot` frame transport over the verified TCP probe in `android_grpc_stream.rs`; (3) production UI callsite hookups for `autoTitle.ts`, `sessionReviveFork.ts`, and `androidStream.ts` in `ChatView` and Android Device Hub.

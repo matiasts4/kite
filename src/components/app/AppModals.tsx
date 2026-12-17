@@ -1,7 +1,9 @@
 import React, { Suspense, lazy } from 'react';
 import { ResumeHost } from '../modals/ResumeHost';
+import type { OmniSearchThreadItem } from '../modals/OmniSearchModal';
 import type { ModRuntimeDataContext } from '../mods/DeclarativeModRenderer';
 import { ModOverlayHost } from '../mods/ModOverlayHost';
+import { AppCoreUpgradesHost } from './AppCoreUpgradesHost';
 import { PromptProjectileOverlay } from '../code/PromptProjectileOverlay';
 import type { ModWidgetAction } from '../../lib/mods/modTypes';
 import { openSettingsTab } from '../../lib/settingsNav';
@@ -62,6 +64,10 @@ export interface AppModalsProps {
   modRuntimeData?: ModRuntimeDataContext;
   onModAction?: (action: ModWidgetAction) => void;
   onOpenFile?: (relativePath: string, line?: number) => void;
+  workspaces?: Workspace[];
+  threads?: OmniSearchThreadItem[];
+  onSelectThread?: (threadId: string) => void;
+  onSelectWorkspace?: (workspaceId: string) => void;
 }
 
 export const AppModals: React.FC<AppModalsProps> = ({
@@ -101,6 +107,10 @@ export const AppModals: React.FC<AppModalsProps> = ({
   modRuntimeData,
   onModAction,
   onOpenFile,
+  workspaces,
+  threads,
+  onSelectThread,
+  onSelectWorkspace,
 }) => {
   return (
     <>
@@ -225,6 +235,30 @@ export const AppModals: React.FC<AppModalsProps> = ({
         threadId={threadId}
         modRuntimeData={modRuntimeData}
         onModAction={onModAction}
+        onOpenFile={onOpenFile}
+      />
+
+      {/* Core Upgrades Host: OmniSearch (Ctrl+Shift+F), Docs Overlay (Ctrl+Shift+M), Nav History, OS Focus, Ambient Strip */}
+      <AppCoreUpgradesHost
+        workspaces={workspaces}
+        threads={threads}
+        agents={agents}
+        workspaceId={workspaceId}
+        threadId={threadId}
+        workMode={workMode}
+        onSelectThread={onSelectThread}
+        onSelectWorkspace={onSelectWorkspace}
+        onSelectAgent={(aid) => {
+          setSelectedAgentId(aid);
+          setWorkMode('agent');
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+        }}
+        onSelectMode={(mode) => {
+          setWorkMode(mode);
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+        }}
         onOpenFile={onOpenFile}
       />
 

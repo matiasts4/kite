@@ -203,8 +203,9 @@ describe('AgentChatSurface thread transitions', () => {
 
     const queueRegion = screen.getByRole('region', { name: 'Queued messages' });
     expect(container.querySelector('.kite-composer-shell')?.contains(queueRegion)).toBe(true);
-    expect(queueRegion).toHaveAttribute('data-slot', 'composer-top-strip');
-    expect(within(queueRegion).getByText('Queued (1)')).toBeInTheDocument();
+    expect(queueRegion).toHaveAttribute('data-slot', 'queued-runs-card');
+    expect(within(queueRegion).getByText('Queued Messages')).toBeInTheDocument();
+    expect(queueRegion.querySelector('.queued-runs__count')?.textContent?.trim()).toBe('1');
     expect(within(queueRegion).getByText('Follow-up after current task')).toBeInTheDocument();
 
     const queueBtn = screen.getByRole('button', { name: 'Queue' });
@@ -456,7 +457,7 @@ describe('AgentChatSurface thread transitions', () => {
     // Queueing delegates to onQueuePrompt without inflating local queue count
     fireEvent.click(screen.getByRole('button', { name: 'Queue' }));
     expect(onQueuePrompt).toHaveBeenCalledWith('Unsent agent draft', []);
-    expect(within(queueRegion).getByText('Queued (1)')).toBeInTheDocument();
+    expect(queueRegion.querySelector('.queued-runs__count')?.textContent?.trim()).toBe('1');
 
     // Ctrl+Enter steers even on antigravity while running
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Steer antigravity agent' } });

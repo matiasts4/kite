@@ -339,6 +339,8 @@ export const chatViewCoreMessages = defineMessages({
 
     // QueuedRunsControl
     queuedMessagesAria: 'Queued messages',
+    queuedMessagesTitle: 'Queued Messages',
+    queuedSendsAfterSubtitle: 'Sends after agent finishes working',
     queuedCountTitle: 'Queued ({count})',
     showNMore: 'Show {count} more',
     editing: 'Editing',
@@ -800,6 +802,8 @@ export const chatViewCoreMessages = defineMessages({
 
     // QueuedRunsControl
     queuedMessagesAria: 'Mensajes en cola',
+    queuedMessagesTitle: 'Mensajes en cola',
+    queuedSendsAfterSubtitle: 'Se envía cuando el agente termine',
     queuedCountTitle: 'En cola ({count})',
     showNMore: 'Mostrar {count} más',
     editing: 'Editando',

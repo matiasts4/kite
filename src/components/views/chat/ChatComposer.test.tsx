@@ -1269,7 +1269,7 @@ describe('ChatComposer - Behavioral Tests', () => {
     expect(onOpenTurnDiff).toHaveBeenCalledTimes(1);
   });
 
-  it('docks queuedRunsSlot flush atop ComposerSurface.Main and stacks seamlessly with changedFiles and approvals', () => {
+  it('docks queuedRunsSlot inside .kite-composer-shell above changedFiles and ComposerSurface.Main', () => {
     const queuedNode = (
       <QueuedRunsControl
         rows={[{ id: 'q-slot-1', text: 'Follow-up docked inside shell' }]}
@@ -1295,10 +1295,10 @@ describe('ChatComposer - Behavioral Tests', () => {
     expect(shell).not.toBeNull();
     expect(mainCard).not.toBeNull();
     expect(shell!.contains(queueRegion)).toBe(true);
-    expect(queueRegion).toHaveAttribute('data-slot', 'composer-top-strip');
+    expect(queueRegion).toHaveAttribute('data-slot', 'queued-runs-card');
     expect(queueRegion.compareDocumentPosition(mainCard!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
-    // Coexistence with changedFiles keeps changedFiles above queuedRunsSlot, both above composer-main
+    // Coexistence with changedFiles keeps queued card cleanly above the flush changedFiles strip
     rerender(
       <ChatComposer
         {...defaultProps}
@@ -1307,14 +1307,13 @@ describe('ChatComposer - Behavioral Tests', () => {
         queuedRunsSlot={queuedNode}
       />,
     );
-    const strips = Array.from(shell!.querySelectorAll('[data-slot="composer-top-strip"]'));
-    expect(strips).toHaveLength(2);
-    expect(strips[0].getAttribute('aria-label')).toBe('1 changed file');
-    expect(strips[1].getAttribute('aria-label')).toBe('Queued messages');
-    expect(strips[0].compareDocumentPosition(strips[1])).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(strips[1].compareDocumentPosition(mainCard!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const changedFilesStrip = shell!.querySelector('[data-slot="composer-top-strip"]');
+    expect(changedFilesStrip).not.toBeNull();
+    expect(changedFilesStrip!.getAttribute('aria-label')).toBe('1 changed file');
+    expect(queueRegion.compareDocumentPosition(changedFilesStrip!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(changedFilesStrip!.compareDocumentPosition(mainCard!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
-    // Docked approval card does not claim flushTop when queuedRunsSlot occupies the top strip
+    // Docked approval card does not claim flushTop when queuedRunsSlot sits above composer
     rerender(
       <ChatComposer
         {...defaultProps}

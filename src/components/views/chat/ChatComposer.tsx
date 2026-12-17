@@ -1,11 +1,10 @@
 import React, { useCallback, useId, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence } from 'motion/react';
 import './composer/composer.css';
 import { useMessages } from '../../../lib/i18n/react';
 import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { eases, tweens } from '../../../motion/standard/tokens';
 import {
   ChatProvider,
   ChatMode,
@@ -40,8 +39,6 @@ import {
 } from './mentionChip';
 import type { DriverDeclaration } from '../../../lib/session/types';
 import {
-  ChatApprovalCard,
-  ChatApprovalSlimBar,
   type ApprovalDecision,
 } from './ChatApprovalCard';
 import type { ApprovalPlacement } from './approvalPlacement';
@@ -54,6 +51,7 @@ import {
   type ConnectionCandidate,
 } from './connectionBinding';
 import { ComposerSurface } from './composer/ComposerSurface';
+import { ComposerTopDock } from './composer/ComposerTopDock';
 import { ComposerContextStripMotion } from './DraftTransitionMotion';
 import { ComposerCommandMenu } from './ComposerCommandMenu';
 import {
@@ -110,7 +108,7 @@ import { remoteNodeStore } from '../../../lib/remote/remoteNodeStore';
 import { normalizeWorkspaceBasename } from '../../../lib/remote/workspaceMatcher';
 import type { UnregisteredWorkingDir } from '../../../lib/workspacePathLabel';
 import { usePromptHistory } from './composer/usePromptHistory';
-import { ChangedFilesCard, type ChangedFile } from './ChangedFilesCard';
+import type { ChangedFile } from './ChangedFilesCard';
 import { FileCodeIcon, FolderIcon } from './ChatIcons';
 import { ComposerModToolbar } from '../../mods/ComposerModToolbar';
 
@@ -212,6 +210,8 @@ export interface ChatComposerProps {
   changedFilesWorkspaceName?: string | null;
   onOpenTurnDiff?: () => void;
   onOpenChangedFile?: (path: string) => void;
+  /** Optional recessed top-strip node (e.g. QueuedRunsControl) docked flush atop ComposerSurface.Main. */
+  queuedRunsSlot?: React.ReactNode;
   /** Optional controlled execution host node id (`null` = Local). */
   executionHostNodeId?: string | null;
   /** Called when the user switches the execution host selector pill. */
@@ -291,6 +291,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   changedFilesWorkspaceName,
   onOpenTurnDiff,
   onOpenChangedFile,
+  queuedRunsSlot,
   executionHostNodeId,
   onExecutionHostChange,
   onHeightChange,
@@ -1433,90 +1434,30 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       className="kite-composer-shell"
       style={{ boxSizing: 'border-box' }}
     >
-      {/* Approval Dock or Slim Scroll-Away Bar nested flush atop Composer */}
-      {pendingApproval && onApprovalDecision && approvalDisplay === 'docked' && (
-        <div className="kite-composer-top-strip-wrap">
-          <ChatApprovalCard
-            approval={pendingApproval}
-            threadMode={threadMode}
-            variant="docked"
-            flushTop={changedFiles.length === 0}
-            placement={approvalPlacement}
-            onChangePlacement={onChangeApprovalPlacement}
-            onDecision={onApprovalDecision}
-          />
-        </div>
-      )}
-      {pendingApproval && onApprovalDecision && approvalDisplay === 'slim' && (
-        <div className="kite-composer-top-strip-wrap">
-          <ChatApprovalSlimBar
-            approval={pendingApproval}
-            flushTop={changedFiles.length === 0}
-            onDecision={onApprovalDecision}
-            onJumpToCard={onJumpToApproval}
-          />
-        </div>
-      )}
-
-      {compactNoticeUnsupported ? (
-        <p className="chat-note-row" role="status">
-          {t('compactUnsupportedNotice')}
-        </p>
-      ) : null}
-      {commandNoticeModel ? (
-        <p className="chat-note-row" role="status">
-          {t('modelSwitchedTo', { model: commandNoticeModel })}
-        </p>
-      ) : null}
-      {newSessionArmed ? (
-        <div className="chat-note-row" role="status">
-          <span>{t('newSessionArmed')}</span>
-          <button type="button" onClick={() => setNewSessionArmed(false)}>
-            {t('dismiss')}
-          </button>
-        </div>
-      ) : null}
-
-      {/* Tier 0: Recessed Upper Changed-Files Strip (flush atop main composer) */}
-      <AnimatePresence initial={false}>
-        {changedFiles.length > 0 && (
-          <motion.div
-            key="composer-changed-files-strip"
-            className="kite-composer-top-strip-wrap"
-            initial={reduceMotion ? false : { opacity: 0, height: 0, y: 6 }}
-            animate={{
-              opacity: 1,
-              height: 'auto',
-              y: 0,
-              transition: reduceMotion ? tweens.instant : tweens.disclosure,
-            }}
-            exit={
-              reduceMotion
-                ? { opacity: 0, height: 0, transition: tweens.instant }
-                : {
-                    opacity: 0,
-                    height: 0,
-                    y: 8,
-                    transition: {
-                      height: { duration: 0.24, ease: eases.out },
-                      y: { duration: 0.2, ease: eases.out },
-                      opacity: { duration: 0.14, ease: eases.leave },
-                    },
-                  }
-            }
-            style={{ overflow: 'hidden' }}
-          >
-            <ChangedFilesCard
-              key={threadId}
-              variant="composer-top"
-              files={changedFiles}
-              workspaceName={changedFilesWorkspaceName ?? threadWorkspaceName}
-              onOpenTurnDiff={onOpenTurnDiff}
-              onOpenFile={onOpenChangedFile}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <ComposerTopDock
+        threadId={threadId}
+        threadMode={threadMode}
+        pendingApproval={pendingApproval}
+        approvalDisplay={approvalDisplay}
+        approvalPlacement={approvalPlacement}
+        onChangeApprovalPlacement={onChangeApprovalPlacement}
+        onJumpToApproval={onJumpToApproval}
+        onApprovalDecision={onApprovalDecision}
+        compactNoticeUnsupported={compactNoticeUnsupported}
+        compactUnsupportedLabel={t('compactUnsupportedNotice')}
+        commandNoticeModel={commandNoticeModel}
+        modelSwitchedLabel={commandNoticeModel ? t('modelSwitchedTo', { model: commandNoticeModel }) : ''}
+        newSessionArmed={newSessionArmed}
+        newSessionArmedLabel={t('newSessionArmed')}
+        dismissLabel={t('dismiss')}
+        onDismissNewSession={() => setNewSessionArmed(false)}
+        changedFiles={changedFiles}
+        changedFilesWorkspaceName={changedFilesWorkspaceName ?? threadWorkspaceName}
+        onOpenTurnDiff={onOpenTurnDiff}
+        onOpenChangedFile={onOpenChangedFile}
+        queuedRunsSlot={queuedRunsSlot}
+        reduceMotion={reduceMotion}
+      />
 
       {/* Tier 1: Main Floating Card */}
       <div

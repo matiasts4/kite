@@ -495,7 +495,7 @@ describe('SingleThreadPane component', () => {
       queuedRuns: [],
     });
 
-    const { rerender } = render(
+    const { rerender, container } = render(
       createElement(SingleThreadPane, {
         ...defaultProps,
         thread: threadA,
@@ -511,6 +511,8 @@ describe('SingleThreadPane component', () => {
     );
 
     const queueRegion = screen.getByRole('region', { name: 'Queued messages' });
+    expect(container.querySelector('.kite-composer-shell')?.contains(queueRegion)).toBe(true);
+    expect(queueRegion).toHaveAttribute('data-slot', 'composer-top-strip');
     expect(within(queueRegion).getByText('Queued (4)')).toBeInTheDocument();
     expect(within(queueRegion).getByText('First queued message')).toBeInTheDocument();
     expect(within(queueRegion).getByText('mockup.png')).toBeInTheDocument();

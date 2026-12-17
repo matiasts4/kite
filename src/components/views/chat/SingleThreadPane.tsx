@@ -1858,17 +1858,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
             <BackgroundTasksPill threadId={thread.id} />
 
-            <QueuedRunsControl
-              rows={queuedRuns}
-              expanded={queueExpanded}
-              editingId={editingQueuedId}
-              onToggle={() => setQueueExpanded((v) => !v)}
-              onSendNow={handleSendNowQueued}
-              onEdit={handleStartQueueEdit}
-              onCancelEdit={handleCancelQueueEdit}
-              onRemove={handleRemoveQueuedRun}
-            />
-
             <ConsultativeDraftCard
               threadId={thread.id}
               onConfirm={() => handleSendVoiceTurn('confirmar')}
@@ -1923,6 +1912,20 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               threadItems={transcriptItems}
               conversationStarted={!isDraft || queuedRuns.length > 0}
               {...composerChangedFilesProps}
+              queuedRunsSlot={
+                queuedRuns.length > 0 ? (
+                  <QueuedRunsControl
+                    rows={queuedRuns}
+                    expanded={queueExpanded}
+                    editingId={editingQueuedId}
+                    onToggle={() => setQueueExpanded((v) => !v)}
+                    onSendNow={handleSendNowQueued}
+                    onEdit={handleStartQueueEdit}
+                    onCancelEdit={handleCancelQueueEdit}
+                    onRemove={handleRemoveQueuedRun}
+                  />
+                ) : null
+              }
               agentName={agentName}
               engineLabel={engineLabel}
               threadMode={thread.mode}

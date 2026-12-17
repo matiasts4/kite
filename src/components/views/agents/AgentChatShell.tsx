@@ -1980,17 +1980,6 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
 
             <BackgroundTasksPill threadId={effectiveThreadId} />
 
-            <QueuedRunsControl
-              rows={queuedRuns}
-              expanded={queueExpanded}
-              editingId={editingQueuedId}
-              onToggle={() => setQueueExpanded((v) => !v)}
-              onSendNow={handleSendNowQueued}
-              onEdit={handleStartQueueEdit}
-              onCancelEdit={handleCancelQueueEdit}
-              onRemove={handleRemoveQueuedRun}
-            />
-
             <ConsultativeDraftCard
               threadId={effectiveThreadId}
               onConfirm={() => handleSendVoiceTurn(t('voiceConfirmPrompt'))}
@@ -2045,6 +2034,18 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               threadItems={timelineItems}
               conversationStarted={!effectiveIsDraft || queuedRuns.length > 0}
               {...composerChangedFilesProps}
+              queuedRunsSlot={queuedRuns.length > 0 ? (
+                <QueuedRunsControl
+                  rows={queuedRuns}
+                  expanded={queueExpanded}
+                  editingId={editingQueuedId}
+                  onToggle={() => setQueueExpanded((v) => !v)}
+                  onSendNow={handleSendNowQueued}
+                  onEdit={handleStartQueueEdit}
+                  onCancelEdit={handleCancelQueueEdit}
+                  onRemove={handleRemoveQueuedRun}
+                />
+              ) : null}
               agentName={agentName}
               engineLabel={engineLabel}
               threadMode={activeThread ? activeThread.mode : draftMode ?? 'fullAccess'}

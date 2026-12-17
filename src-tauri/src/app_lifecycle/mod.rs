@@ -321,6 +321,7 @@ pub fn app_lifecycle_request_quit(app: tauri::AppHandle, force: Option<bool>) ->
     let summary = collect_quit_summary();
     if force == Some(true) || !summary.should_confirm {
         allow_explicit_quit();
+        crash_and_launch::clear_running_sentinel();
         app.exit(0);
     } else {
         let _ = app.emit("kite:quit-guard-requested", &summary);

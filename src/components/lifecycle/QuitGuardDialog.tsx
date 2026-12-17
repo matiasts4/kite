@@ -36,24 +36,24 @@ export const QuitGuardDialog: React.FC<QuitGuardDialogProps> = ({
     <div
       aria-labelledby="quit-guard-dialog-title"
       aria-modal="true"
-      className="legal-notice"
+      className="kite-lifecycle-overlay legal-notice"
       data-testid="quit-guard-dialog"
       role="dialog"
     >
       <div
-        className="legal-notice__panel ui-card"
+        className="kite-lifecycle-dialog legal-notice__panel"
         onClick={(event) => event.stopPropagation()}
       >
-        <h3 className="legal-notice__title" id="quit-guard-dialog-title">
+        <h3 className="kite-lifecycle-dialog__title legal-notice__title" id="quit-guard-dialog-title">
           Active sessions running
         </h3>
-        <div className="legal-notice__body">
+        <div className="kite-lifecycle-dialog__body legal-notice__body">
           {summary.continuesInDaemonLabels.length > 0 && (
-            <div className="ui-card__row" data-testid="quit-guard-daemon-list">
-              <p className="settings-row__title">
+            <div className="kite-lifecycle-dialog__section" data-testid="quit-guard-daemon-list">
+              <p className="kite-lifecycle-dialog__section-title">
                 Continues in background daemon ({summary.continuesInDaemonCount})
               </p>
-              <ul>
+              <ul className="kite-lifecycle-dialog__list">
                 {summary.continuesInDaemonLabels.map((label, idx) => (
                   <li key={`${label}-${idx}`}>{label}</li>
                 ))}
@@ -63,14 +63,14 @@ export const QuitGuardDialog: React.FC<QuitGuardDialogProps> = ({
 
           {summary.stopsLocallyLabels.length > 0 && (
             <div
-              className="remote-ws__alert"
+              className="kite-lifecycle-dialog__section kite-lifecycle-dialog__section--warn"
               data-testid="quit-guard-local-list"
               role="alert"
             >
-              <p className="settings-row__title">
+              <p className="kite-lifecycle-dialog__section-title">
                 Stops when window closes ({summary.stopsLocallyCount})
               </p>
-              <ul>
+              <ul className="kite-lifecycle-dialog__list">
                 {summary.stopsLocallyLabels.map((label, idx) => (
                   <li key={`${label}-${idx}`}>{label}</li>
                 ))}
@@ -79,9 +79,9 @@ export const QuitGuardDialog: React.FC<QuitGuardDialogProps> = ({
           )}
         </div>
 
-        <div className="legal-notice__actions settings-row__control--actions">
+        <div className="kite-lifecycle-dialog__actions legal-notice__actions">
           <button
-            className="primary-button settings-action-btn"
+            className="primary-button kite-lifecycle-btn"
             data-testid="quit-guard-hide-btn"
             disabled={busy}
             onClick={onHideToTray}
@@ -90,7 +90,7 @@ export const QuitGuardDialog: React.FC<QuitGuardDialogProps> = ({
             Hide to Tray
           </button>
           <button
-            className="secondary-button settings-action-btn"
+            className="secondary-button kite-lifecycle-btn"
             data-testid="quit-guard-confirm-btn"
             disabled={busy}
             onClick={onConfirmQuit}
@@ -99,7 +99,7 @@ export const QuitGuardDialog: React.FC<QuitGuardDialogProps> = ({
             Quit (Keep Daemon)
           </button>
           <button
-            className="secondary-button settings-action-btn"
+            className="secondary-button kite-lifecycle-btn"
             data-testid="quit-guard-cancel-btn"
             disabled={busy}
             onClick={onCancel}

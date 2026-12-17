@@ -23,6 +23,10 @@ export interface QuitSummary {
 export interface CrashRecoveryReport {
   reportId?: string;
   crashedAtMs?: number;
+  detectedAtMs?: number;
+  previousPid?: number;
+  previousVersion?: string;
+  previousStartedAtMs?: number;
   reason?: string;
   crashLogTail: string;
 }

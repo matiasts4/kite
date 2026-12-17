@@ -124,11 +124,14 @@ pub fn init_running_sentinel() {
     }
 }
 
-pub fn clear_running_sentinel() {
-    let path = running_sentinel_path();
+pub fn clear_running_sentinel_in(path: &Path) {
     if path.exists() {
         let _ = fs::remove_file(path);
     }
+}
+
+pub fn clear_running_sentinel() {
+    clear_running_sentinel_in(&running_sentinel_path());
 }
 
 pub fn get_crash_recovery_report() -> Option<CrashRecoveryReport> {

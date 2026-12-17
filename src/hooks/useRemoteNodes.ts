@@ -60,6 +60,19 @@ interface RemoteNodesLocalSyncDetail {
 }
 
 let nextHookInstanceSeq = 1;
+let sharedNodesCache: RemoteNodeInfo[] = [];
+let sharedLastSyncCache: Record<string, RemoteNodeConfigSyncResult> = {};
+let hasHydratedSharedNodes = false;
+let activeHookSubscribers = 0;
+let inFlightListPromise: Promise<RemoteNodeInfo[]> | null = null;
+
+export function resetRemoteNodesCacheForTests(): void {
+  sharedNodesCache = [];
+  sharedLastSyncCache = {};
+  hasHydratedSharedNodes = false;
+  activeHookSubscribers = 0;
+  inFlightListPromise = null;
+}
 
 function getOptionalRemoteFn<K extends keyof typeof remoteIpc>(
   key: K
@@ -122,24 +135,30 @@ function dispatchLocalSync(detail: RemoteNodesLocalSyncDetail): void {
  * Subscribes to `remote:nodes-changed` Tauri events and local cross-component mutations with zero polling.
  */
 export function useRemoteNodes(): UseRemoteNodesResult {
-  const [nodes, setNodes] = useState<RemoteNodeInfo[]>([]);
+  const [nodes, setNodes] = useState<RemoteNodeInfo[]>(() =>
+    hasHydratedSharedNodes ? sharedNodesCache : []
+  );
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [busyNodeId, setBusyNodeId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<RemoteNodeBusyAction>(null);
   const [lastSyncByNodeId, setLastSyncByNodeId] = useState<
     Record<string, RemoteNodeConfigSyncResult>
-  >({});
+  >(() => (hasHydratedSharedNodes ? sharedLastSyncCache : {}));
 
   const mountedRef = useRef<boolean>(true);
   const busyNodeIdRef = useRef<string | null>(null);
-  const nodesRef = useRef<RemoteNodeInfo[]>([]);
-  const lastSyncRef = useRef<Record<string, RemoteNodeConfigSyncResult>>({});
+  const nodesRef = useRef<RemoteNodeInfo[]>(hasHydratedSharedNodes ? sharedNodesCache : []);
+  const lastSyncRef = useRef<Record<string, RemoteNodeConfigSyncResult>>(
+    hasHydratedSharedNodes ? sharedLastSyncCache : {}
+  );
   const instanceIdRef = useRef<string>(`useRemoteNodes-${nextHookInstanceSeq++}`);
 
   const commitNodes = useCallback((nextNodes: RemoteNodeInfo[], broadcast = false) => {
     const mergedNodes = mergeNodesPreservingMetadata(nodesRef.current, nextNodes);
     nodesRef.current = mergedNodes;
+    sharedNodesCache = mergedNodes;
+    hasHydratedSharedNodes = true;
     if (mountedRef.current) {
       setNodes(mergedNodes);
     }
@@ -152,8 +171,11 @@ export function useRemoteNodes(): UseRemoteNodesResult {
     (nodeId: string, result: RemoteNodeConfigSyncResult, nextNodes?: RemoteNodeInfo[]) => {
       const nextSyncMap = { ...lastSyncRef.current, [nodeId]: result };
       lastSyncRef.current = nextSyncMap;
+      sharedLastSyncCache = nextSyncMap;
       if (nextNodes) {
         nodesRef.current = nextNodes;
+        sharedNodesCache = nextNodes;
+        hasHydratedSharedNodes = true;
       }
       if (mountedRef.current) {
         setLastSyncByNodeId(nextSyncMap);
@@ -181,13 +203,26 @@ export function useRemoteNodes(): UseRemoteNodesResult {
   const refresh = useCallback(async () => {
     const listNodesFn = getOptionalRemoteFn('listRemoteNodes');
     if (!listNodesFn) return;
+    const isInitialLoad = !hasHydratedSharedNodes;
     if (mountedRef.current) {
-      setLoading(true);
+      if (isInitialLoad) setLoading(true);
       setError(null);
     }
     try {
-      const fetched = await listNodesFn();
-      const nextNodes = Array.isArray(fetched) ? fetched : [];
+      let pending = inFlightListPromise;
+      if (!pending) {
+        pending = Promise.resolve()
+          .then(() => listNodesFn())
+          .then((fetched) => (Array.isArray(fetched) ? fetched : []));
+        inFlightListPromise = pending;
+        const clearPending = () => {
+          if (inFlightListPromise === pending) {
+            inFlightListPromise = null;
+          }
+        };
+        pending.then(clearPending, clearPending);
+      }
+      const nextNodes = await pending;
       commitNodes(nextNodes, true);
     } catch (err) {
       console.warn('[useRemoteNodes] Failed to list remote nodes:', err);
@@ -203,10 +238,16 @@ export function useRemoteNodes(): UseRemoteNodesResult {
 
   useEffect(() => {
     mountedRef.current = true;
+    activeHookSubscribers += 1;
     let cancelled = false;
     let unlistenTauri: (() => void) | null = null;
 
-    void refresh();
+    if (!hasHydratedSharedNodes) {
+      void refresh();
+    } else if (nodesRef.current !== sharedNodesCache) {
+      nodesRef.current = sharedNodesCache;
+      setNodes(sharedNodesCache);
+    }
 
     const subscribeFn = getOptionalRemoteFn('onRemoteNodesChanged');
     if (subscribeFn) {
@@ -234,12 +275,16 @@ export function useRemoteNodes(): UseRemoteNodesResult {
 
       if (Array.isArray(detail.nodes)) {
         nodesRef.current = detail.nodes;
+        sharedNodesCache = detail.nodes;
+        hasHydratedSharedNodes = true;
         if (mountedRef.current) {
           setNodes(detail.nodes);
         }
       } else if (detail.upsertNode) {
         const nextNodes = upsertRemoteNode(nodesRef.current, detail.upsertNode);
         nodesRef.current = nextNodes;
+        sharedNodesCache = nextNodes;
+        hasHydratedSharedNodes = true;
         if (mountedRef.current) {
           setNodes(nextNodes);
         }
@@ -247,6 +292,7 @@ export function useRemoteNodes(): UseRemoteNodesResult {
 
       if (detail.lastSyncByNodeId) {
         lastSyncRef.current = detail.lastSyncByNodeId;
+        sharedLastSyncCache = detail.lastSyncByNodeId;
         if (mountedRef.current) {
           setLastSyncByNodeId(detail.lastSyncByNodeId);
         }
@@ -260,6 +306,13 @@ export function useRemoteNodes(): UseRemoteNodesResult {
     return () => {
       cancelled = true;
       mountedRef.current = false;
+      activeHookSubscribers = Math.max(0, activeHookSubscribers - 1);
+      if (activeHookSubscribers === 0) {
+        sharedNodesCache = [];
+        sharedLastSyncCache = {};
+        hasHydratedSharedNodes = false;
+        inFlightListPromise = null;
+      }
       if (unlistenTauri) {
         unlistenTauri();
       }

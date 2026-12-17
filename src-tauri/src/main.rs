@@ -728,35 +728,32 @@ fn main() {
                     tauri::WindowEvent::Focused(focused) => {
                         use tauri::Emitter;
                         let minimized = window.is_minimized().unwrap_or(false);
+                        let visible = window.is_visible().unwrap_or(true);
                         let _ = window.emit(
                             "kite:window-state",
-                            serde_json::json!({ "minimized": minimized, "focused": *focused }),
+                            crate::window::build_window_state_payload(visible, minimized, *focused, None),
                         );
                     }
                     tauri::WindowEvent::Resized(_) => {
                         use tauri::Emitter;
-                        let _ = crate::browser::refresh_main_window_scale_factor(Some(
-                            window.app_handle(),
-                        ));
+                        let _ = crate::browser::refresh_main_window_scale_factor(Some(window.app_handle()));
                         let minimized = window.is_minimized().unwrap_or(false);
+                        let visible = window.is_visible().unwrap_or(true);
                         let focused = window.is_focused().unwrap_or(!minimized);
                         let _ = window.emit(
                             "kite:window-state",
-                            serde_json::json!({ "minimized": minimized, "focused": focused }),
+                            crate::window::build_window_state_payload(visible, minimized, focused, None),
                         );
                     }
                     tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                         use tauri::Emitter;
                         crate::browser::set_cached_window_scale_factor(*scale_factor);
                         let minimized = window.is_minimized().unwrap_or(false);
+                        let visible = window.is_visible().unwrap_or(true);
                         let focused = window.is_focused().unwrap_or(!minimized);
                         let _ = window.emit(
                             "kite:window-state",
-                            serde_json::json!({
-                                "minimized": minimized,
-                                "focused": focused,
-                                "scaleFactor": *scale_factor
-                            }),
+                            crate::window::build_window_state_payload(visible, minimized, focused, Some(*scale_factor)),
                         );
                     }
                     _ => {}

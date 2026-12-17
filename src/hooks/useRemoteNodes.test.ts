@@ -210,4 +210,23 @@ describe('useRemoteNodes', () => {
     expect(result.current.lastSyncByNodeId['node-1']).toEqual(syncResult);
     expect(result.current.nodes[0].lastSyncedAtUnixMs).toBe(1_760_010_000_000);
   });
+
+  it('hydrates newly mounted consumers synchronously on frame 0 without duplicate IPC calls', async () => {
+    const sidebar = renderHook(() => useRemoteNodes());
+    await waitFor(() => {
+      expect(sidebar.result.current.nodes).toHaveLength(1);
+    });
+    expect(mockListRemoteNodes).toHaveBeenCalledTimes(1);
+
+    // Simulates SingleThreadHeader / HostSelectorPill mounting on a thread switch:
+    // nodes must be available synchronously on frame 0 with zero extra IPC.
+    const switchedPane = renderHook(() => useRemoteNodes());
+    expect(switchedPane.result.current.nodes).toHaveLength(1);
+    expect(switchedPane.result.current.nodes[0].id).toBe('node-1');
+    expect(switchedPane.result.current.loading).toBe(false);
+    expect(mockListRemoteNodes).toHaveBeenCalledTimes(1);
+
+    switchedPane.unmount();
+    sidebar.unmount();
+  });
 });

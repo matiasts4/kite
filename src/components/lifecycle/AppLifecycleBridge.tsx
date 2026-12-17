@@ -72,6 +72,20 @@ export const AppLifecycleBridge: React.FC<AppLifecycleBridgeProps> = ({
   }, [onReopenEntry]);
 
   useEffect(() => {
+    const syncVisible = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setWindowVisibilityState({ hidden: false, minimized: false });
+      }
+    };
+    window.addEventListener('focus', syncVisible);
+    document.addEventListener('visibilitychange', syncVisible);
+    return () => {
+      window.removeEventListener('focus', syncVisible);
+      document.removeEventListener('visibilitychange', syncVisible);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isTauriEnvironment()) return;
     let cancelled = false;
     const unlisteners: UnlistenFn[] = [];

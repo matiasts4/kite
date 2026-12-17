@@ -1,6 +1,7 @@
 import type {
   ActiveSubagentSummary,
   ChatThread,
+  SubagentChangedFilesSummary,
   SubagentMeta,
   SwarmMeta,
   SubagentRun,
@@ -241,7 +242,7 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   totalItemsCount?: number;
   loadedFromIndex?: number;
   hasEarlierItems?: boolean;
-  changedFilesSummary?: Array<{ path: string; additions: number; deletions: number }>;
+  changedFilesSummary?: SubagentChangedFilesSummary | Array<{ path: string; additions: number; deletions: number }> | null;
   isHydratingTail?: boolean;
   pendingUserInput?: {
     requestId?: string;

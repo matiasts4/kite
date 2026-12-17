@@ -203,11 +203,39 @@ pub fn present_background_window(window: &tauri::WebviewWindow) {
 #[cfg(not(windows))]
 pub fn present_background_window(_window: &tauri::WebviewWindow) {}
 
+/// Builds a consistent `kite:window-state` event payload. A focused, non-minimized
+/// window is always treated as visible (`hidden: false`) so close-to-tray throttling
+/// can never remain stuck after single-instance, hotkey, or taskbar activation.
+pub fn build_window_state_payload(
+    visible: bool,
+    minimized: bool,
+    focused: bool,
+    scale_factor: Option<f64>,
+) -> serde_json::Value {
+    let hidden = if focused && !minimized {
+        false
+    } else {
+        !visible
+    };
+    let mut payload = serde_json::json!({
+        "hidden": hidden,
+        "minimized": minimized,
+        "focused": focused,
+    });
+    if let Some(sf) = scale_factor {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("scaleFactor".to_string(), serde_json::json!(sf));
+        }
+    }
+    payload
+}
+
 /// Reveals and focuses the main window without unmaximizing an already-visible
 /// maximized window on Windows (`unminimize` runs only when actually minimized).
 /// When `ensure_maximized` is true (initial startup / post-update launch),
 /// guarantees the window opens maximized.
 pub fn present_main_window(window: &tauri::WebviewWindow, ensure_maximized: bool) {
+    use tauri::Emitter;
     if is_background_window_mode() {
         present_background_window(window);
         return;
@@ -220,6 +248,16 @@ pub fn present_main_window(window: &tauri::WebviewWindow, ensure_maximized: bool
     }
     let _ = window.show();
     let _ = window.set_focus();
+    let _ = window.emit(
+        "kite:window-state",
+        serde_json::json!({
+            "hidden": false,
+            "minimized": false,
+            "focused": true,
+            "powerState": crate::app_lifecycle::detect_power_state(),
+        }),
+    );
+    let _ = window.emit("kite:window-resumed", serde_json::json!({}));
 }
 
 /// Returns true when the OS global Companion hotkey should raise/focus the main
@@ -856,5 +894,21 @@ mod tests {
         assert_eq!(next_ex & WS_EX_APPWINDOW, 0);
         assert_ne!(next_ex & WS_EX_TOOLWINDOW, 0);
         assert_ne!(next_ex & WS_EX_NOACTIVATE, 0);
+    }
+
+    #[test]
+    fn window_state_payload_clears_hidden_when_visible_or_focused() {
+        let focused = build_window_state_payload(false, false, true, None);
+        assert_eq!(focused["hidden"], serde_json::json!(false));
+        assert_eq!(focused["minimized"], serde_json::json!(false));
+        assert_eq!(focused["focused"], serde_json::json!(true));
+        assert!(focused.get("scaleFactor").is_none());
+
+        let hidden = build_window_state_payload(false, false, false, None);
+        assert_eq!(hidden["hidden"], serde_json::json!(true));
+
+        let scaled = build_window_state_payload(true, false, true, Some(1.25));
+        assert_eq!(scaled["hidden"], serde_json::json!(false));
+        assert_eq!(scaled["scaleFactor"], serde_json::json!(1.25));
     }
 }

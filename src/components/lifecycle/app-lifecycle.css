@@ -3,16 +3,28 @@
   --decorative-loop: paused;
 }
 
-:root[data-window-throttled="true"] *,
-:root[data-window-throttled="true"] *::before,
-:root[data-window-throttled="true"] *::after {
+/* Pause decorative ambient loops only when throttled; never freeze functional status spinners
+   (AgentStatusIndicator pauses only when minimized) or one-shot opacity 0 -> 1 entrances. */
+:root[data-window-throttled="true"] .pack-shimmer-text,
+:root[data-window-throttled="true"] .pack-pedestal__glow--pulse,
+:root[data-window-throttled="true"] .pack-pixel__eyes--blink,
+:root[data-window-throttled="true"] .pack-pixel__badge--pulse,
+:root[data-window-throttled="true"] .kite-voice-transcript-card__shimmer,
+:root[data-window-throttled="true"] .chat-working-live,
+:root[data-window-throttled="true"] .chat-activity-shine,
+:root[data-window-throttled="true"] .live-tool-shine,
+:root[data-window-throttled="true"] .ap-ambient-bloom,
+:root[data-window-throttled="true"] .ap-aura__wave,
+:root[data-window-throttled="true"] .ap-orbit-ribbon,
+:root[data-window-throttled="true"] .ap-orbit-spin,
+:root[data-window-throttled="true"] .ap-spark,
+:root[data-window-throttled="true"] .chat-transcript__skeleton-line {
   animation-play-state: paused !important;
 }
 
-/* Never trap one-shot opacity 0 -> 1 interactive popovers, menus, dialogs, or turn entrances at frame 0. */
+/* Never trap one-shot opacity 0 -> 1 interactive popovers, menus, or dialogs at frame 0. */
 :root[data-window-throttled="true"] .kite-floating-card,
 :root[data-window-throttled="true"] .composer-command-menu,
-:root[data-window-throttled="true"] .chat-turn-activity,
 :root[data-window-throttled="true"] [role="dialog"],
 :root[data-window-throttled="true"] [role="alertdialog"],
 :root[data-window-throttled="true"] [role="menu"],

@@ -276,6 +276,19 @@ export function areThreadSnapshotsEquivalent(
   return true;
 }
 
+export function resolveLoadTailOptions(
+  existing: ExtendedChatThread | null | undefined,
+  defaultTailLimit: number
+): { tailLimit: number } | undefined {
+  const keepFull = Boolean(
+    existing &&
+      (existing.items?.length ?? 0) > defaultTailLimit &&
+      existing.hasEarlierItems === false &&
+      (existing.loadedFromIndex ?? 0) === 0
+  );
+  return keepFull ? undefined : { tailLimit: defaultTailLimit };
+}
+
 export function mergeEarlierThreadPage(
   current: ExtendedChatThread,
   earlier: ExtendedChatThread

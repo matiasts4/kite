@@ -220,3 +220,40 @@ fn test_flush_persist_async_drains_pending_app_state_write() {
     persist_app_state_async();
     flush_persist_async();
 }
+
+#[test]
+fn test_wal_truncate_respects_32mb_threshold_and_60s_cooldown() {
+    assert!(!should_attempt_wal_truncate(4 * 1024 * 1024, 100_000, 0));
+    assert!(!should_attempt_wal_truncate(31 * 1024 * 1024, 100_000, 0));
+    assert!(should_attempt_wal_truncate(32 * 1024 * 1024, 100_000, 0));
+    assert!(!should_attempt_wal_truncate(40 * 1024 * 1024, 130_000, 100_000));
+    assert!(should_attempt_wal_truncate(40 * 1024 * 1024, 160_000, 100_000));
+}
+
+#[test]
+fn test_hydrated_bytes_cache_and_eviction_gate() {
+    assert!(!persist_pool::should_schedule_background_eviction(
+        10,
+        12 * 1024 * 1024,
+        MAX_HYDRATED_THREADS,
+        MAX_HYDRATED_BYTES,
+    ));
+    assert!(persist_pool::should_schedule_background_eviction(
+        MAX_HYDRATED_THREADS + 1,
+        12 * 1024 * 1024,
+        MAX_HYDRATED_THREADS,
+        MAX_HYDRATED_BYTES,
+    ));
+    assert!(persist_pool::should_schedule_background_eviction(
+        4,
+        MAX_HYDRATED_BYTES + 1,
+        MAX_HYDRATED_THREADS,
+        MAX_HYDRATED_BYTES,
+    ));
+
+    let tid = format!("cache-bytes-{}", uuid::Uuid::new_v4().simple());
+    persist_pool::record_hydrated_thread_bytes(&tid, 4096);
+    assert_eq!(persist_pool::snapshot_hydrated_thread_bytes().get(&tid).copied(), Some(4096));
+    persist_pool::remove_hydrated_thread_bytes(&[tid.clone()]);
+    assert!(persist_pool::snapshot_hydrated_thread_bytes().get(&tid).is_none());
+}

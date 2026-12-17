@@ -14,6 +14,7 @@ pub mod recipe;
 pub mod recovery;
 pub mod runtime;
 pub mod search_fts;
+pub mod search_fts_map;
 pub mod session;
 pub mod subagents;
 pub mod swarm;

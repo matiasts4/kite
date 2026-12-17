@@ -247,16 +247,10 @@ pub fn start_chat_turn(request: Option<Value>) -> Value {
     let attachments = parse_attachments(req);
     crate::chat::consume_staged_attachments(&attachments);
     let binding = send_binding(req);
-    start_turn_with_display_prompt_and_user_id(
-        thread_id,
-        None,
-        prompt,
-        display_prompt,
-        attachments,
-        None,
-        Some(&binding),
-        user_item_id.as_deref(),
-    )
+    let started = start_turn_with_display_prompt_and_user_id(
+        thread_id, None, prompt, display_prompt, attachments, None, Some(&binding), user_item_id.as_deref(),
+    );
+    crate::chat::thread_cache::project_started_turn_response(started, req)
 }
 
 pub fn start_agent_chat_turn(request: Option<Value>) -> Value {
@@ -271,16 +265,10 @@ pub fn start_agent_chat_turn(request: Option<Value>) -> Value {
     let attachments = parse_attachments(req);
     crate::chat::consume_staged_attachments(&attachments);
     let binding = send_binding(req);
-    start_turn_with_display_prompt_and_user_id(
-        thread_id,
-        Some(agent_id),
-        prompt,
-        display_prompt,
-        attachments,
-        None,
-        Some(&binding),
-        user_item_id.as_deref(),
-    )
+    let started = start_turn_with_display_prompt_and_user_id(
+        thread_id, Some(agent_id), prompt, display_prompt, attachments, None, Some(&binding), user_item_id.as_deref(),
+    );
+    crate::chat::thread_cache::project_started_turn_response(started, req)
 }
 
 pub fn read_chat_turn_updates(request: Option<Value>) -> Value {

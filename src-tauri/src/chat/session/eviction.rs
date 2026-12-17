@@ -107,6 +107,22 @@ impl SessionManager {
             .map(|arc| lock_session(arc).record.clone())
     }
 
+    pub fn snapshot_warm_states(&self) -> std::collections::HashMap<String, (bool, String)> {
+        self.sessions
+            .iter()
+            .map(|(tid, arc)| {
+                let rec = &lock_session(arc).record;
+                let warm = rec.is_warm();
+                let state = if warm && rec.is_idle() {
+                    "warm".to_string()
+                } else {
+                    rec.state.as_str().to_string()
+                };
+                (tid.clone(), (warm, state))
+            })
+            .collect()
+    }
+
     /// Returns the active conversation handle from either the session record or its
     /// underlying transport (surviving mid-turn account-switch handle clears on future turns).
     pub fn transport_resume_handle(&self, thread_id: &str) -> Option<String> {

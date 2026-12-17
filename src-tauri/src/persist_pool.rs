@@ -253,6 +253,51 @@ pub(crate) fn select_eviction_victim_ids(
     victims
 }
 
+fn hydrated_bytes_map() -> &'static Mutex<std::collections::HashMap<String, usize>> {
+    static BYTES: OnceLock<Mutex<std::collections::HashMap<String, usize>>> = OnceLock::new();
+    BYTES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn record_hydrated_thread_bytes(thread_id: &str, bytes: usize) {
+    if let Ok(mut map) = hydrated_bytes_map().lock() {
+        map.insert(thread_id.to_string(), bytes);
+    }
+}
+
+pub(crate) fn remove_hydrated_thread_bytes(ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = hydrated_bytes_map().lock() {
+        for id in ids {
+            map.remove(id);
+        }
+    }
+}
+
+pub(crate) fn snapshot_hydrated_thread_bytes() -> std::collections::HashMap<String, usize> {
+    hydrated_bytes_map()
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn total_cached_hydrated_bytes() -> usize {
+    hydrated_bytes_map()
+        .lock()
+        .map(|m| m.values().copied().sum())
+        .unwrap_or(0)
+}
+
+pub(crate) fn should_schedule_background_eviction(
+    lru_len: usize,
+    tracked_bytes: usize,
+    max_threads: usize,
+    max_bytes: usize,
+) -> bool {
+    lru_len > max_threads || tracked_bytes > max_bytes
+}
+
 pub(crate) fn schedule_background_eviction(keep_thread_id: &str) {
     static EVICT_WORKER: OnceLock<Arc<(Mutex<Option<String>>, Condvar)>> = OnceLock::new();
     let pair = EVICT_WORKER.get_or_init(|| {

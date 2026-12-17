@@ -229,3 +229,116 @@ fn background_repair_deduplicates_inflight_thread_ids() {
         set.remove(&tid);
     }
 }
+
+#[test]
+fn tail_slice_preserves_last_turn_at_unix_ms_when_user_message_is_sliced_off() {
+    let mut items = vec![json!({
+        "id": "u-turn-start",
+        "kind": "user",
+        "text": "Start long turn",
+        "createdAtUnixMs": 9_999_000
+    })];
+    for i in 0..8 {
+        items.push(json!({
+            "id": format!("tool-{i}"),
+            "kind": "tool",
+            "text": "step",
+            "createdAtUnixMs": 9_999_100 + i
+        }));
+    }
+    let thread = json!({
+        "id": "long-turn-thread",
+        "status": "running",
+        "items": items
+    });
+    let sliced = apply_tail_slice(thread, Some(4), None);
+    assert_eq!(sliced["items"].as_array().map(Vec::len), Some(4));
+    assert_eq!(sliced["lastTurnAtUnixMs"], json!(9_999_000));
+}
+
+#[test]
+fn launch_choices_need_configure_skips_unchanged_hydrated_thread() {
+    let tid = format!("noop-launch-{}", uuid::Uuid::new_v4().simple());
+    let mut thread = blank_thread(&tid, None, "Noop Launch", "claude", None);
+    thread["mode"] = json!("acceptEdits");
+    thread["modeSource"] = json!("user");
+    thread["model"] = json!("claude-sonnet-4");
+    thread["effort"] = json!("medium");
+    thread["orchestrator"] = Value::Null;
+    let _cleanup = push_test_thread(thread);
+
+    let same_patch = json!({
+        "provider": "claude",
+        "mode": "acceptEdits",
+        "model": "claude-sonnet-4",
+        "effort": "medium"
+    });
+    assert!(!launch_choices_need_configure(
+        &tid,
+        same_patch.as_object().unwrap()
+    ));
+
+    let changed_model = json!({
+        "provider": "claude",
+        "mode": "acceptEdits",
+        "model": "claude-opus-4",
+        "effort": "medium"
+    });
+    assert!(launch_choices_need_configure(
+        &tid,
+        changed_model.as_object().unwrap()
+    ));
+}
+
+#[test]
+fn project_started_turn_response_strips_subagent_items_and_honors_tail_limit() {
+    let items: Vec<Value> = (0..12)
+        .map(|i| json!({
+            "id": format!("it-{i}"),
+            "kind": if i == 0 { "user" } else { "assistant" },
+            "text": format!("body-{i}"),
+            "createdAtUnixMs": 5_000 + i
+        }))
+        .collect();
+    let response = json!({
+        "schemaVersion": 1,
+        "runId": "run-1",
+        "thread": {
+            "id": "th-start",
+            "status": "running",
+            "items": items,
+            "subagentRuns": [{
+                "subagentId": "sub-1",
+                "childThreadId": "child-th-1",
+                "status": "completed",
+                "items": [{ "id": "huge-1", "kind": "tool", "text": "x".repeat(4096) }]
+            }]
+        }
+    });
+
+    let sliced = project_started_turn_response(
+        response.clone(),
+        Some(&json!({ "tailLimit": 5 })),
+    );
+    assert_eq!(sliced["thread"]["items"].as_array().map(Vec::len), Some(5));
+    assert_eq!(sliced["thread"]["totalItemsCount"], json!(12));
+    assert_eq!(sliced["thread"]["hasEarlierItems"], json!(true));
+    assert_eq!(sliced["thread"]["lastTurnAtUnixMs"], json!(5_000));
+    assert!(
+        sliced["thread"]["subagentRuns"][0]
+            .get("items")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "external child-backed subagent items must be stripped by IPC projection"
+    );
+
+    // Without tailLimit, full items remain intact (backward compatible) while subagent items stay projected.
+    let full = project_started_turn_response(response, None);
+    assert_eq!(full["thread"]["items"].as_array().map(Vec::len), Some(12));
+    assert!(
+        full["thread"]["subagentRuns"][0]
+            .get("items")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    );
+}

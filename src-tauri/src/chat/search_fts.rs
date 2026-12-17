@@ -17,6 +17,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS thread_search_fts USING fts5(
     body,
     tokenize = 'unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS thread_search_fts_map (thread_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT NULL);
 ";
 
 const FTS_BACKFILL_STATE_KEY: &str = "thread_search_fts_v1";
@@ -228,11 +229,11 @@ pub fn ensure_fts_schema_and_backfill(conn: &Connection) -> Result<(), rusqlite:
         .unwrap_or(0);
 
     if has_marker && !(fts_count == 0 && threads_count > 0) {
-        return Ok(());
+        return super::search_fts_map::ensure_fts_map_ready(conn);
     }
 
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM thread_search_fts", [])?;
+    super::search_fts_map::clear_fts_tables_in_tx(&tx)?;
 
     {
         let mut stmt = tx.prepare("SELECT id, data, updated_at_unix_ms FROM threads")?;
@@ -333,22 +334,12 @@ pub fn upsert_thread_fts_in_tx(
             body
         ],
     )?;
+    super::search_fts_map::record_thread_fts_rowid(tx, thread_id, tx.last_insert_rowid())?;
     Ok(())
 }
 
-pub fn delete_thread_fts_in_tx(
-    tx: &Transaction<'_>,
-    thread_id: &str,
-) -> Result<(), rusqlite::Error> {
-    let trimmed = thread_id.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    tx.execute(
-        "DELETE FROM thread_search_fts WHERE thread_id = ?1",
-        params![trimmed],
-    )?;
-    Ok(())
+pub fn delete_thread_fts_in_tx(tx: &Transaction<'_>, thread_id: &str) -> Result<(), rusqlite::Error> {
+    super::search_fts_map::delete_thread_fts_indexed(tx, thread_id)
 }
 
 pub fn sanitize_fts_query(raw: &str) -> Option<String> {

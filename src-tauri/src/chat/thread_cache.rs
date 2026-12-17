@@ -1,6 +1,6 @@
 use crate::chat::threads::{
     apply_derived_title_if_needed, archived_at_ms, blank_thread, has_live_subagent_activity,
-    hydrate_thread_binding, is_human_user_item, is_placeholder_title, summary_of, touch,
+    hydrate_thread_binding, is_human_user_item, is_placeholder_title, summary_of_with_session, touch,
 };
 use crate::chat::utils::{clip_title, now_ms};
 use crate::persist::{last_provider, persist_async, routines, threads};
@@ -328,14 +328,21 @@ pub fn apply_tail_slice(mut thread: Value, tail_limit: Option<usize>, before_ind
     let total = full_items.map_or(0, Vec::len);
     let end = before_index.map(|b| b.min(total)).unwrap_or(total);
     let start = end.saturating_sub(limit);
-    let changed_files = if start > 0 {
-        full_items.map(|items| {
-            let turn_start = items.iter().rposition(is_human_user_item).unwrap_or(0);
-            crate::chat::subagents::summarize_changed_files_from_items_and_runs(&items[turn_start..], &[])
-                .and_then(|v| v.get("files").cloned())
-                .unwrap_or_else(|| json!([]))
-        })
-    } else { None };
+    let (changed_files, last_turn_at) = if start > 0 {
+        full_items
+            .map(|items| {
+                let turn_idx = items.iter().rposition(is_human_user_item);
+                let turn_start = turn_idx.unwrap_or(0);
+                let files = crate::chat::subagents::summarize_changed_files_from_items_and_runs(&items[turn_start..], &[])
+                    .and_then(|v| v.get("files").cloned())
+                    .unwrap_or_else(|| json!([]));
+                let ts = turn_idx.and_then(|i| items[i].get("createdAtUnixMs").and_then(Value::as_i64));
+                (Some(files), ts)
+            })
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
     let sliced = full_items.map(|items| items[start..end].to_vec()).unwrap_or_default();
     if let Some(obj) = thread.as_object_mut() {
         obj.insert("items".into(), Value::Array(sliced));
@@ -345,8 +352,79 @@ pub fn apply_tail_slice(mut thread: Value, tail_limit: Option<usize>, before_ind
         obj.insert("hasEarlierItems".into(), json!(start > 0));
         obj.insert("truncated".into(), json!(start > 0));
         if let Some(files) = changed_files { obj.insert("changedFilesSummary".into(), files); }
+        if let Some(ts) = last_turn_at { obj.insert("lastTurnAtUnixMs".into(), json!(ts)); }
     }
     thread
+}
+
+fn opt_trimmed_str<'a>(v: Option<&'a Value>) -> Option<&'a str> {
+    v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Returns true only when `patch` would actually mutate a stored hydrated thread,
+/// skipping redundant `configure_thread` + synchronous `persist()` calls on repeat sends.
+pub fn launch_choices_need_configure(
+    thread_id: &str,
+    patch: &serde_json::Map<String, Value>,
+) -> bool {
+    let Ok(items) = threads().lock() else { return true; };
+    let Some(stored) = items.iter().find(|t| str_field(t, "id") == Some(thread_id)) else {
+        return true;
+    };
+    if crate::persist::is_thread_stub(stored) {
+        return true;
+    }
+    if let Some(provider) = patch.get("provider").and_then(Value::as_str) {
+        if str_field(stored, "provider") != Some(provider) {
+            return true;
+        }
+    }
+    if let Some(mode) = patch.get("mode").and_then(Value::as_str) {
+        if str_field(stored, "mode") != Some(mode)
+            || str_field(stored, "modeSource") != Some("user")
+        {
+            return true;
+        }
+    }
+    if let Some(model) = patch.get("model") {
+        if opt_trimmed_str(Some(model)) != opt_trimmed_str(stored.get("model")) {
+            return true;
+        }
+    }
+    if let Some(effort) = patch.get("effort") {
+        if opt_trimmed_str(Some(effort)) != opt_trimmed_str(stored.get("effort")) {
+            return true;
+        }
+    }
+    if let Some(orchestrator) = patch.get("orchestrator") {
+        let stored_orch = stored.get("orchestrator").unwrap_or(&Value::Null);
+        if stored_orch != orchestrator {
+            return true;
+        }
+    }
+    false
+}
+
+/// Projects `response["thread"]` for IPC (stripping nested subagent transcript blobs)
+/// and applies optional `tailLimit` / `tailItems` slicing requested by the UI.
+pub fn project_started_turn_response(mut response: Value, req: Option<&Value>) -> Value {
+    let tail_limit = req
+        .and_then(|r| r.get("tailLimit").or_else(|| r.get("tailItems")))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .filter(|&l| l > 0);
+    if let Some(obj) = response.as_object_mut() {
+        if let Some(raw_thread) = obj.remove("thread") {
+            if raw_thread.is_object() {
+                let projected = crate::chat::subagents::project_thread_for_ipc(raw_thread);
+                let sliced = apply_tail_slice(projected, tail_limit, None);
+                obj.insert("thread".into(), sliced);
+            } else {
+                obj.insert("thread".into(), raw_thread);
+            }
+        }
+    }
+    response
 }
 
 pub fn load_chat_thread_projected(
@@ -416,7 +494,12 @@ pub fn list_filtered_summaries(scope: SummaryScope<'_>, is_agent_chat: bool) -> 
         }
     };
 
-    let (filtered, mutated): (Vec<Value>, bool) = {
+    let warm_states = crate::chat::runtime::session_manager()
+        .lock()
+        .map(|mgr| mgr.snapshot_warm_states())
+        .unwrap_or_default();
+
+    let (mut summaries, mutated): (Vec<Value>, bool) = {
         let mut items = threads().lock().unwrap();
         let mut mutated = false;
         for thread in items.iter_mut() {
@@ -444,12 +527,15 @@ pub fn list_filtered_summaries(scope: SummaryScope<'_>, is_agent_chat: bool) -> 
             let has_input = t.get("pendingUserInput").is_some_and(|v| !v.is_null());
             has_parent && (started_by_agent || side_chat)
                 && (matches!(status, "running" | "waiting" | "pendingApproval") || has_approval || has_input)
-        }).cloned().collect();
+        }).filter_map(|t| {
+            let session = str_field(t, "id")
+                .and_then(|id| warm_states.get(id).cloned())
+                .unwrap_or_else(|| (false, "sleeping".to_string()));
+            summary_of_with_session(t, session)
+        }).collect();
         (out, mutated)
     };
     if mutated { persist_async(); }
-
-    let mut summaries: Vec<Value> = filtered.iter().filter_map(summary_of).collect();
     if matches!(scope, SummaryScope::TopLevel | SummaryScope::AllAgents) {
         summaries.sort_by(|a, b| {
             let is_working = |s: &Value| -> bool {

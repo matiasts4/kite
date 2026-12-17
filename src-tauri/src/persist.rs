@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 #[path = "persist_pool.rs"]
@@ -41,8 +41,10 @@ pub(crate) fn test_thread_touched_stores() -> bool {
 }
 
 const WAL_CHECKPOINT_CADENCE: u64 = 32;
-const WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024;
+const WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+const WAL_TRUNCATE_COOLDOWN_MS: i64 = 60_000;
 pub const PERSIST_ASYNC_COALESCE_MS: u64 = 750;
+static LAST_WAL_TRUNCATE_ATTEMPT_MS: AtomicI64 = AtomicI64::new(0);
 
 #[cfg(test)]
 pub fn persist_calls_count() -> u64 {
@@ -412,6 +414,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS thread_search_fts USING fts5(
     body,
     tokenize = 'unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS thread_search_fts_map (
+    thread_id TEXT PRIMARY KEY,
+    fts_rowid INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -567,15 +573,25 @@ pub(crate) fn checkpoint_wal_on_conn(
     conn.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
 }
 
+pub(crate) fn should_attempt_wal_truncate(wal_bytes: u64, now_ms: i64, last_attempt_ms: i64) -> bool {
+    wal_bytes >= WAL_TRUNCATE_THRESHOLD_BYTES
+        && (last_attempt_ms <= 0 || now_ms.saturating_sub(last_attempt_ms) >= WAL_TRUNCATE_COOLDOWN_MS)
+}
+
 fn maybe_checkpoint_wal(conn: &Connection) {
     let flush_num = SQLITE_FLUSH_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     let wal_path = wal_path_for_db(&db_path());
-    let wal_exceeded = fs::metadata(&wal_path)
-        .ok()
-        .is_some_and(|m| m.len() >= WAL_TRUNCATE_THRESHOLD_BYTES);
-    if flush_num % WAL_CHECKPOINT_CADENCE == 0 || wal_exceeded {
-        if let Err(error) = checkpoint_wal_on_conn(conn, Some(&wal_path), wal_exceeded) {
-            log_trace(&format!("WAL checkpoint failed: {error}"));
+    let wal_bytes = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    let now = crate::chat::utils::now_ms();
+    let last_attempt = LAST_WAL_TRUNCATE_ATTEMPT_MS.load(Ordering::Relaxed);
+    if should_attempt_wal_truncate(wal_bytes, now, last_attempt) {
+        LAST_WAL_TRUNCATE_ATTEMPT_MS.store(now, Ordering::Relaxed);
+        if let Err(error) = checkpoint_wal_on_conn(conn, Some(&wal_path), true) {
+            log_trace(&format!("WAL truncate checkpoint failed: {error}"));
+        }
+    } else if flush_num % WAL_CHECKPOINT_CADENCE == 0 {
+        if let Err(error) = checkpoint_wal_on_conn(conn, None, false) {
+            log_trace(&format!("WAL passive checkpoint failed: {error}"));
         }
     }
 }
@@ -2887,6 +2903,7 @@ fn flush_and_dehydrate_candidates(candidates: Vec<DehydrateCandidate>, keep_ids:
         if let Ok(mut lru) = hydrated_lru().lock() {
             lru.retain(|id| !dehydrated_ids.iter().any(|d| d == id));
         }
+        persist_pool::remove_hydrated_thread_bytes(&dehydrated_ids);
     }
     dehydrated_ids.len()
 }
@@ -2902,8 +2919,10 @@ pub(crate) fn evict_excess_hydrated_threads(keep_ids: &[&str]) -> usize {
         return 0;
     }
 
+    let cached_bytes = persist_pool::snapshot_hydrated_thread_bytes();
     let keep_set: HashSet<&str> = keep_ids.iter().copied().collect();
     let mut stale_ids: Vec<String> = Vec::new();
+    let mut newly_estimated: Vec<(String, usize)> = Vec::new();
     let candidates: Vec<DehydrateCandidate> = {
         let Ok(threads_guard) = threads().lock() else {
             return 0;
@@ -2915,7 +2934,14 @@ pub(crate) fn evict_excess_hydrated_threads(keep_ids: &[&str]) -> usize {
                 .iter()
                 .find(|t| json_row_id(t) == Some(id.as_str()) && !is_thread_stub(t))
             {
-                let bytes = persist_pool::estimate_thread_value_bytes(t);
+                let bytes = match cached_bytes.get(id).copied() {
+                    Some(b) => b,
+                    None => {
+                        let est = persist_pool::estimate_thread_value_bytes(t);
+                        newly_estimated.push((id.clone(), est));
+                        est
+                    }
+                };
                 let protected = keep_set.contains(id.as_str()) || is_thread_active_status(t);
                 entries.push((id.clone(), bytes, protected));
                 by_id.insert(id.as_str(), t);
@@ -2941,10 +2967,14 @@ pub(crate) fn evict_excess_hydrated_threads(keep_ids: &[&str]) -> usize {
             .collect()
     };
 
+    for (id, bytes) in newly_estimated {
+        persist_pool::record_hydrated_thread_bytes(&id, bytes);
+    }
     if !stale_ids.is_empty() {
         if let Ok(mut lru) = hydrated_lru().lock() {
             lru.retain(|id| !stale_ids.iter().any(|s| s == id));
         }
+        persist_pool::remove_hydrated_thread_bytes(&stale_ids);
     }
 
     flush_and_dehydrate_candidates(candidates, keep_ids)
@@ -2967,13 +2997,13 @@ pub fn hydrate_thread(thread_id: &str) -> bool {
         if let Ok(mut lru) = hydrated_lru().lock() {
             touch_hydrated_lru(&mut lru, thread_id);
         }
-        persist_pool::schedule_background_eviction(thread_id);
         return true;
     }
 
     let Some(loaded) = find_thread_direct(thread_id) else {
         return false;
     };
+    let loaded_bytes = persist_pool::estimate_thread_value_bytes(&loaded);
 
     let (already_hydrated_raced, stamp_if_clean) = {
         let Ok(mut threads_guard) = threads().lock() else {
@@ -3008,12 +3038,24 @@ pub fn hydrate_thread(thread_id: &str) -> bool {
                 revs.insert(thread_id.to_string(), stamp);
             }
         }
+        persist_pool::record_hydrated_thread_bytes(thread_id, loaded_bytes);
     }
 
-    if let Ok(mut lru) = hydrated_lru().lock() {
+    let lru_len = if let Ok(mut lru) = hydrated_lru().lock() {
         touch_hydrated_lru(&mut lru, thread_id);
+        lru.len()
+    } else {
+        0
+    };
+    let tracked_bytes = persist_pool::total_cached_hydrated_bytes();
+    if persist_pool::should_schedule_background_eviction(
+        lru_len,
+        tracked_bytes,
+        MAX_HYDRATED_THREADS,
+        MAX_HYDRATED_BYTES,
+    ) {
+        persist_pool::schedule_background_eviction(thread_id);
     }
-    persist_pool::schedule_background_eviction(thread_id);
     true
 }
 
@@ -3117,26 +3159,16 @@ fn prune_absent_threads(
     rev_cache: Option<&mut ThreadRevCache>,
 ) -> Result<(), rusqlite::Error> {
     let payload = serde_json::to_string(live_ids).expect("row ids serialize");
-    let mut absent_ids: Vec<String> = Vec::new();
-    {
-        let mut stmt = tx.prepare(
-            "SELECT id FROM threads WHERE id NOT IN (SELECT value FROM json_each(?1))
-             UNION
-             SELECT DISTINCT thread_id FROM thread_search_fts
-             WHERE thread_id NOT IN (SELECT value FROM json_each(?1))",
+    let absent_ids = crate::chat::search_fts_map::select_absent_thread_ids(tx, &payload)?;
+    if !absent_ids.is_empty() {
+        delete_absent(
+            tx,
+            "DELETE FROM threads WHERE id NOT IN (SELECT value FROM json_each(?1))",
+            live_ids,
         )?;
-        let rows = stmt.query_map([&payload], |row| row.get::<_, String>(0))?;
-        for id in rows.flatten() {
-            absent_ids.push(id);
+        for id in &absent_ids {
+            crate::chat::search_fts::delete_thread_fts_in_tx(tx, id)?;
         }
-    }
-    delete_absent(
-        tx,
-        "DELETE FROM threads WHERE id NOT IN (SELECT value FROM json_each(?1))",
-        live_ids,
-    )?;
-    for id in &absent_ids {
-        crate::chat::search_fts::delete_thread_fts_in_tx(tx, id)?;
     }
     if let Some(cache) = rev_cache {
         let live_set: std::collections::HashSet<&str> = live_ids.iter().map(String::as_str).collect();

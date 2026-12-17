@@ -1341,23 +1341,17 @@ pub(crate) fn last_completed_at_unix_ms(thread: &Value) -> Option<i64> {
 
 pub fn summary_of(thread: &Value) -> Option<Value> {
     let thread_id = thread.get("id")?.as_str()?;
+    let session = crate::chat::runtime::session_manager().lock().ok()
+        .and_then(|mgr| mgr.status(thread_id))
+        .map(|r| (r.is_warm(), if r.is_warm() && r.is_idle() { "warm".into() } else { r.state.as_str().into() }))
+        .unwrap_or_else(|| (false, "sleeping".into()));
+    summary_of_with_session(thread, session)
+}
+
+pub fn summary_of_with_session(thread: &Value, (is_warm, session_state): (bool, String)) -> Option<Value> {
+    let thread_id = thread.get("id")?.as_str()?;
     let status_val = thread.get("status").cloned().unwrap_or(json!("idle"));
     let status_str = status_val.as_str().unwrap_or("idle");
-
-    let (is_warm, session_state) = crate::chat::runtime::session_manager()
-        .lock()
-        .ok()
-        .and_then(|mgr| mgr.status(thread_id))
-        .map(|record| {
-            let warm = record.is_warm();
-            let state = if warm && record.is_idle() {
-                "warm".to_string()
-            } else {
-                record.state.as_str().to_string()
-            };
-            (warm, state)
-        })
-        .unwrap_or_else(|| (false, "sleeping".to_string()));
 
     let has_pending_approval = thread
         .get("pendingApproval")
@@ -1825,7 +1819,7 @@ pub fn apply_launch_choices(thread_id: &str, req: Option<&Value>) {
     if let Some(orchestrator) = req.get("orchestrator") {
         patch.insert("orchestrator".to_string(), orchestrator.clone());
     }
-    if !patch.is_empty() {
+    if !patch.is_empty() && crate::chat::thread_cache::launch_choices_need_configure(thread_id, &patch) {
         configure_thread(thread_id, &Value::Object(patch));
     }
 }

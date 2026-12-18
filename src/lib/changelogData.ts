@@ -22,6 +22,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.143',
+    tag: 'v0.1.143',
+    date: 'Dec 17, 2026',
+    title: 'Instant External File Previews, Files Header Polish & Subagent Stall Supervisor',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add grouped Back and Forward file history arrows to the Files viewer header with target-file tooltips and empty-state support',
+      },
+      {
+        kind: 'added',
+        description: 'Add a 2-stage subagent silence supervisor (5m stall warning and 20m auto-stop teardown), kite_subagent_stop MCP tool, and Stalled warning badges across Subagents views',
+      },
+      {
+        kind: 'changed',
+        description: 'Align Files tree and editor headers to 36px with 26px controls, flush Rendered/Source segmented pill, collapsed external breadcrumbs, borderless utility actions with narrow overflow menu, and a subtle loading progress bar',
+      },
+      {
+        kind: 'fixed',
+        description: 'Eliminate multi-second stalls when opening external Markdown files and linked images by resolving absolute paths directly, running all 11 Files disk-I/O Tauri commands asynchronously via spawn_blocking, using bounded BFS skipping heavy directories, restoring persisted tabs active-first in parallel, and memoizing Markdown preview rendering',
+      },
+      {
+        kind: 'fixed',
+        description: 'Absorb post-reply background-task idle exits so completed one-shot subagent turns are never misclassified as errors',
+      },
+    ],
+  },
+  {
     version: '0.1.142',
     tag: 'v0.1.142',
     date: 'Dec 17, 2026',

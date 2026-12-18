@@ -2,6 +2,7 @@ import React from 'react';
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { KITE_MOTION, KITE_THEME, innerRadius } from '../theme';
 import { EditorialStageCard } from './EditorialStageCard';
+import { PixelFxMedallion } from './PixelFxMedallion';
 
 export interface AgentsBridgeHeroProps {
   /** Local frame inside Scene08AgentsBridge when specialist pillars lock (e.g. 64). */
@@ -19,6 +20,8 @@ interface SpecialistPillar {
   borderMix: string;
   parallaxSpeed: number;
   initialOffsetX: number;
+  packId: 'bots' | 'owls' | 'spirits';
+  phaseOffsetFrames: number;
 }
 
 const SPECIALIST_PILLARS: readonly SpecialistPillar[] = [
@@ -30,7 +33,9 @@ const SPECIALIST_PILLARS: readonly SpecialistPillar[] = [
     dotColor: KITE_THEME.champagneGold,
     borderMix: 'rgba(226, 192, 134, 0.36)',
     parallaxSpeed: 0.75,
-    initialOffsetX: -72,
+    initialOffsetX: -56,
+    packId: 'bots',
+    phaseOffsetFrames: 0,
   },
   {
     name: 'Evolution Architect',
@@ -40,7 +45,9 @@ const SPECIALIST_PILLARS: readonly SpecialistPillar[] = [
     dotColor: KITE_THEME.accent,
     borderMix: 'rgba(92, 143, 255, 0.40)',
     parallaxSpeed: 1.0,
-    initialOffsetX: 84,
+    initialOffsetX: 64,
+    packId: 'owls',
+    phaseOffsetFrames: 12,
   },
   {
     name: 'Release Auditor',
@@ -49,8 +56,10 @@ const SPECIALIST_PILLARS: readonly SpecialistPillar[] = [
     metric: 'Ship · Ready',
     dotColor: KITE_THEME.statusRunning,
     borderMix: 'rgba(74, 222, 128, 0.34)',
-    parallaxSpeed: 1.25,
-    initialOffsetX: 140,
+    parallaxSpeed: 1.2,
+    initialOffsetX: 108,
+    packId: 'spirits',
+    phaseOffsetFrames: 24,
   },
 ] as const;
 
@@ -76,10 +85,18 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
       ? spring({
           frame: frame - snapFrame,
           fps,
-          config: KITE_MOTION.weighted,
+          config: KITE_MOTION.glide,
         })
       : 0;
   const lockClamp = Math.max(0, Math.min(1, lockSpring));
+
+  const entryOpacity = isInstant
+    ? 1
+    : interpolate(frame, [0, 32], [0, 1], {
+        easing: KITE_MOTION.easeCinematic,
+        extrapolateLeft: 'clamp',
+        extrapolateRight: 'clamp',
+      });
 
   const glideProgress = isInstant
     ? 1
@@ -159,7 +176,7 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
             zIndex: 1,
           }}
         >
-          {SPECIALIST_PILLARS.map((pillar) => {
+          {SPECIALIST_PILLARS.map((pillar, idx) => {
             const preLockX = interpolate(
               glideProgress,
               [0, 1],
@@ -170,6 +187,13 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
               ? interpolate(lockSpring, [0, 1], [12 * pillar.parallaxSpeed, 0])
               : 0;
             const slotScale = interpolate(lockSpring, [0, 1], [0.96, 1.0]);
+            const cardFade = isInstant
+              ? 1
+              : interpolate(frame, [idx * 6, idx * 6 + 26], [0, 1], {
+                  easing: KITE_MOTION.easeCinematic,
+                  extrapolateLeft: 'clamp',
+                  extrapolateRight: 'clamp',
+                });
 
             return (
               <div
@@ -179,8 +203,9 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                   padding: 1,
                   background: `linear-gradient(180deg, ${lockClamp > 0.35 ? pillar.borderMix : 'rgba(255, 255, 255, 0.14)'} 0%, rgba(255, 255, 255, 0.05) 100%)`,
                   boxShadow: KITE_THEME.shadowCard,
+                  opacity: entryOpacity * cardFade,
                   transform: `translate3d(${currentX.toFixed(2)}px, ${currentY.toFixed(2)}px, 0) scale(${slotScale.toFixed(4)})`,
-                  willChange: 'transform',
+                  willChange: 'transform, opacity',
                   boxSizing: 'border-box',
                 }}
               >
@@ -190,8 +215,8 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                     borderRadius: cardInnerR,
                     background: 'linear-gradient(180deg, #10131a 0%, #090b0f 100%)',
                     boxShadow: KITE_THEME.insetHighlightStrong,
-                    padding: isPortrait ? '18px 20px' : '22px 22px',
-                    minHeight: isPortrait ? 96 : 198,
+                    padding: isPortrait ? '16px 20px' : '18px 20px',
+                    minHeight: isPortrait ? 98 : 220,
                     display: 'flex',
                     flexDirection: isPortrait ? 'row' : 'column',
                     alignItems: isPortrait ? 'center' : 'flex-start',
@@ -263,31 +288,80 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                     ) : null}
                   </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                    <div
-                      style={{
-                        fontFamily: KITE_THEME.fontSans,
-                        fontSize: isPortrait ? 19 : 21,
-                        fontWeight: 600,
-                        letterSpacing: '-0.025em',
-                        color: KITE_THEME.textPrimary,
-                        lineHeight: 1.15,
-                      }}
-                    >
-                      {pillar.name}
-                    </div>
-                    <div
-                      style={{
-                        fontFamily: KITE_THEME.fontSans,
-                        fontSize: isPortrait ? 13 : 13.5,
-                        fontWeight: 400,
-                        color: KITE_THEME.textSecondary,
-                        lineHeight: 1.4,
-                      }}
-                    >
-                      {pillar.subtitle}
-                    </div>
+                  {/* Animated PixelFX v2 Character + Depth-Layered Phase Aura Medallion */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 14,
+                      width: '100%',
+                    }}
+                  >
+                    <PixelFxMedallion
+                      size={64}
+                      spriteSize={48}
+                      spriteSrc={`brand/pixelfx/${pillar.packId}/sprites/coordinator-working.png`}
+                      auraBackSrc={`brand/pixelfx/${pillar.packId}/auras/coordinator-active-back.png`}
+                      auraFrontSrc={`brand/pixelfx/${pillar.packId}/auras/coordinator-active-front.png`}
+                      accent={pillar.dotColor}
+                      phaseOffsetFrames={pillar.phaseOffsetFrames}
+                    />
+                    {isPortrait ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <div
+                          style={{
+                            fontFamily: KITE_THEME.fontSans,
+                            fontSize: 19,
+                            fontWeight: 600,
+                            letterSpacing: '-0.025em',
+                            color: KITE_THEME.textPrimary,
+                            lineHeight: 1.15,
+                          }}
+                        >
+                          {pillar.name}
+                        </div>
+                        <div
+                          style={{
+                            fontFamily: KITE_THEME.fontSans,
+                            fontSize: 13,
+                            fontWeight: 400,
+                            color: KITE_THEME.textSecondary,
+                            lineHeight: 1.35,
+                          }}
+                        >
+                          {pillar.subtitle}
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
+
+                  {!isPortrait ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div
+                        style={{
+                          fontFamily: KITE_THEME.fontSans,
+                          fontSize: 20,
+                          fontWeight: 600,
+                          letterSpacing: '-0.025em',
+                          color: KITE_THEME.textPrimary,
+                          lineHeight: 1.15,
+                        }}
+                      >
+                        {pillar.name}
+                      </div>
+                      <div
+                        style={{
+                          fontFamily: KITE_THEME.fontSans,
+                          fontSize: 13,
+                          fontWeight: 400,
+                          color: KITE_THEME.textSecondary,
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        {pillar.subtitle}
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             );

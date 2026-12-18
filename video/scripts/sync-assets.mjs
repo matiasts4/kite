@@ -39,6 +39,7 @@ const VERIFIED_PLUGIN_LOGOS = [
 
 const VERIFIED_WALLPAPERS = [
   'lunar-eclipse.jpg',
+  'alpine-dusk.jpg',
 ];
 
 const ARGOS_ASSETS = [
@@ -172,6 +173,12 @@ async function main() {
       }
     }
   }
+
+  // Dedicated mobile backdrop for Spot08KiteMobile (Kite Mobile atmospheric alpine dusk)
+  await copyFileEnsureDir(
+    path.join(PUBLIC_BRAND, 'wallpapers', 'alpine-dusk.jpg'),
+    path.join(PUBLIC_BRAND, 'mobile-backdrop.jpg'),
+  );
 
   // Built-in Pack PixelFX character strips & depth-layered auras
   for (const name of BUILTIN_PIXELFX_PACK) {

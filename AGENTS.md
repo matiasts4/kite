@@ -118,7 +118,7 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
 
 ### Cloud / Browser Sandboxes (e.g., Google AI Studio Build) vs Local Machine
 - **Supported in browser/cloud sandboxes**: Reading repo files and `.agents/skills/`, authoring/updating `odd/tasks/*.md` specs and `docs/`, React/CSS/TypeScript edits, `npx tsc --noEmit`, `npx vitest run`, and Vite builds when Node deps are present.
-- **Local-only (mark `[NEEDS LOCAL VERIFICATION]` if working from cloud)**: Rust/Cargo (`cargo test --manifest-path src-tauri/Cargo.toml --workspace`), Tauri native desktop CDP tests (`npm run verify:desktop:e2e`), Windows process/Job Object checks, local Engram/CodeGraph tools, and `node .kite/sanitizer/audit-references.mjs --check`.
+- **Local-only (mark `[NEEDS LOCAL VERIFICATION]` if working from cloud)**: Rust/Cargo (`cargo test --manifest-path src-tauri/Cargo.toml --workspace`), Tauri native desktop CDP tests (`npm run verify:desktop:e2e`), Windows process/Job Object checks, local Kite Unified Memory/CodeGraph tools, and `node .kite/sanitizer/audit-references.mjs --check`.
 
 ---
 

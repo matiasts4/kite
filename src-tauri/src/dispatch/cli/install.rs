@@ -2768,11 +2768,11 @@ mod install_tests {
 
         // Exact corruption shape: Codex CLI stripped `# kite-dispatch:start` above the first
         // table, leaving an orphan `# kite-dispatch:end` before subsequent marked blocks.
-        let corrupted = r#"[mcp_servers.devhub]
+        let corrupted = r#"[mcp_servers.project-board]
 command = "npx"
-args = ["-y", "devhub-mcp"]
+args = ["-y", "project-board-mcp"]
 
-[mcp_servers.devhub.tools.get_dashboard]
+[mcp_servers.project-board.tools.get_dashboard]
 approval_mode = "approve"
 
 [mcp_servers.kite-dispatch]
@@ -2833,8 +2833,8 @@ trusted_hash = "oldhash3"
         assert!(!healed.contains("old-2"));
         assert!(!healed.contains("old-3"));
         // Unrelated user & harness tables must be preserved verbatim
-        assert!(healed.contains("[mcp_servers.devhub]"));
-        assert!(healed.contains("[mcp_servers.devhub.tools.get_dashboard]"));
+        assert!(healed.contains("[mcp_servers.project-board]"));
+        assert!(healed.contains("[mcp_servers.project-board.tools.get_dashboard]"));
         assert!(healed.contains("[mcp_servers.context7]"));
         assert!(healed.contains("# kite-harness:memory-mcp:start"));
         assert!(healed.contains("[mcp_servers.kite-memory]"));

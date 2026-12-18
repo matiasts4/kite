@@ -471,41 +471,6 @@ async function getLiveQuotas(force = false) {
     return quotaCache;
   }
   const result = {};
-  try {
-    const devhubBase = "file:///D:/devhub/src/lib/quota/server";
-    const adapters = {
-      antigravity: () => import(`${devhubBase}/antigravity.js`).then((m) => m.fetchAntigravityQuota()),
-      qoder: () => import(`${devhubBase}/qoder.js`).then((m) => m.fetchQoderQuota()),
-      grok: () => import(`${devhubBase}/grok.js`).then((m) => m.fetchGrokQuota()),
-      claude: () => import(`${devhubBase}/anthropic.js`).then((m) => m.fetchAnthropicQuota()),
-      codex: () => import(`${devhubBase}/codex.js`).then((m) => m.fetchCodexQuota()),
-      kimi: () => import(`${devhubBase}/kimi.js`).then((m) => m.fetchKimiQuota()),
-      opencode: () => import(`${devhubBase}/opencode.js`).then((m) => m.fetchOpenCodeQuota()),
-    };
-
-    const keys = Object.keys(adapters);
-    await Promise.all(
-      keys.map(async (key) => {
-        try {
-          const q = await adapters[key]();
-          if (q) result[key] = q;
-        } catch (e) {
-          result[key] = {
-            providerId: key,
-            displayName: key,
-            isAvailable: false,
-            isAuth: false,
-            primaryUsagePercent: 0,
-            primaryRemainingPercent: 100,
-            windows: [],
-            error: e.message,
-          };
-        }
-      })
-    );
-  } catch (err) {
-    console.warn("[Quota Server Fallback]", err);
-  }
   quotaCache = result;
   quotaCacheTime = Date.now();
   return result;

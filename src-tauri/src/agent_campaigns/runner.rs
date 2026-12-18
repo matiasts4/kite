@@ -1,3 +1,8 @@
+#[path = "runner_guards.rs"]
+mod runner_guards;
+
+use runner_guards::{sanitize_slug, select_next_focus_index_with_slices};
+
 use crate::agent_campaigns::debate::{
     arbitrate_debate_round, build_judge_prompt, build_scout_prompt, build_scout_revise_prompt,
     diagnostic_preview, format_internal_references_block, is_proposal_suppressed, json_get_f64,
@@ -1678,6 +1683,9 @@ where
 /// Checks for system-paused campaigns whose `active_hours` window is now active
 /// (and quota/circuit-breaker guards permit execution) and spawns their loops.
 pub fn maybe_auto_resume_scheduled_campaigns() -> usize {
+    if crate::estop::is_estop_active() {
+        return 0;
+    }
     let now = now_ms();
     let resumed_ids = {
         let Ok(conn) = db_connection().lock() else {
@@ -1926,6 +1934,9 @@ pub fn run_campaign_loop_with_store(
     for _ in 0..max_iterations {
         if cancel_flag.load(Ordering::SeqCst) {
             return Ok(());
+        }
+        if crate::estop::is_estop_active() {
+            return Err("Emergency stop (ESTOP) is active; campaign loop aborted.".to_string());
         }
 
         let Some(mut campaign) = store.get_campaign(campaign_id)? else {
@@ -2728,55 +2739,4 @@ pub fn run_campaign_loop_with_store(
     }
 
     Ok(())
-}
-
-fn select_next_focus_index_with_slices(
-    campaign: &EvolutionCampaign,
-    slices: &[CampaignSlice],
-) -> Option<usize> {
-    let mut best: Option<(i32, usize)> = None;
-    for (idx, f) in campaign.focuses.iter().enumerate() {
-        if f.status == "solid" || f.status == "paused" {
-            continue;
-        }
-        let awaiting_count = slices
-            .iter()
-            .filter(|s| s.focus_id == f.id && s.status == "awaiting_approval")
-            .count() as u32;
-        if campaign.dry_run && awaiting_count >= 1 {
-            continue;
-        }
-        if f.completed_slices + awaiting_count >= f.target_slices_max {
-            continue;
-        }
-        match best {
-            None => best = Some((f.priority, idx)),
-            Some((p, _)) if f.priority < p => best = Some((f.priority, idx)),
-            _ => {}
-        }
-    }
-    best.map(|(_, idx)| idx)
-}
-
-fn sanitize_slug(raw: &str) -> String {
-    let mut out = String::new();
-    let mut last_dash = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if !last_dash && !out.is_empty() {
-            out.push('-');
-            last_dash = true;
-        }
-        if out.len() >= 28 {
-            break;
-        }
-    }
-    let trimmed = out.trim_matches('-').to_string();
-    if trimmed.is_empty() {
-        "focus".to_string()
-    } else {
-        trimmed
-    }
 }

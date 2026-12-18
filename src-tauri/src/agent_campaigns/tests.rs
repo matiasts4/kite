@@ -3105,3 +3105,41 @@ fn scout_and_judges_inject_calibration_rubric_and_rebalanced_macro_rules() {
     assert!(judge_b.contains("Do NOT reject bold macro UX or architectural waves merely for touching multiple files"));
     assert!(judge_b.contains("flag narrow single-file refactors that missed sibling monoliths sharing the same pattern"));
 }
+
+#[test]
+fn estop_blocks_campaign_start_resume_and_loop_execution() {
+    struct EstopResetGuard {
+        was_active: bool,
+    }
+    impl Drop for EstopResetGuard {
+        fn drop(&mut self) {
+            if !self.was_active {
+                crate::estop::resume_estop_inner();
+            }
+        }
+    }
+
+    let was_active = crate::estop::is_estop_active();
+    let _guard = EstopResetGuard { was_active };
+    crate::estop::activate_estop_inner(
+        Some("unit test estop".to_string()),
+        Some("test".to_string()),
+    );
+
+    let start_err = start_agent_campaign(Some(json!({ "campaignId": "camp-estop-1" })))
+        .expect_err("start_agent_campaign must fail when ESTOP is active");
+    assert!(start_err.contains("ESTOP"));
+
+    let resume_err = resume_agent_campaign(Some(json!({ "campaignId": "camp-estop-1" })))
+        .expect_err("resume_agent_campaign must fail when ESTOP is active");
+    assert!(resume_err.contains("ESTOP"));
+
+    assert_eq!(super::runner::maybe_auto_resume_scheduled_campaigns(), 0);
+
+    let mut store = InMemoryCampaignStore::new();
+    let executor = MockExecutor::new();
+    let cancel = AtomicBool::new(false);
+    let loop_err = run_campaign_loop_with_store("camp-estop-1", &cancel, &executor, &mut store)
+        .expect_err("run_campaign_loop_with_store must abort when ESTOP is active");
+    assert!(loop_err.contains("ESTOP"));
+}

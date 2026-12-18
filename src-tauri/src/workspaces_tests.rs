@@ -328,3 +328,49 @@ fn add_workspace_by_path_registers_folder_and_adopts_matching_unassigned_threads
     crate::persist::paths().lock().unwrap().remove(&ws_id);
     let _ = std::fs::remove_dir_all(&root_tmp);
 }
+
+#[test]
+fn file_ops_confinement_blocks_unc_prefix_traversal_and_executables() {
+    let unique = Uuid::new_v4().simple().to_string();
+    let ws_dir = std::env::temp_dir().join(format!("kite-file-ops-{unique}"));
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let readme = ws_dir.join("README.md");
+    let script = ws_dir.join("evil.bat");
+    std::fs::write(&readme, "# ok\n").unwrap();
+    std::fs::write(&script, "@echo off\n").unwrap();
+
+    let ws_id = format!("ws-fileops-{unique}");
+    crate::persist::paths()
+        .lock()
+        .unwrap()
+        .insert(ws_id.clone(), ws_dir.to_string_lossy().into_owned());
+
+    // UNC paths must be rejected.
+    assert!(
+        file_ops::resolve_confined_workspace_target("\\\\attacker\\share\\x.txt", "", "", false)
+            .is_err()
+    );
+    assert!(
+        file_ops::resolve_confined_workspace_target("//attacker/share/x.txt", "", "", false)
+            .is_err()
+    );
+
+    // Prefix / drive-letter / parent traversal in relativePath must be rejected.
+    assert!(
+        file_ops::resolve_confined_workspace_target("", &ws_id, "D:\\evil.bat", false).is_err()
+    );
+    assert!(
+        file_ops::resolve_confined_workspace_target("", &ws_id, "../outside.txt", false).is_err()
+    );
+
+    // Normal workspace file resolves for both reveal (false) and open (true).
+    assert!(file_ops::resolve_confined_workspace_target("", &ws_id, "README.md", false).is_ok());
+    assert!(file_ops::resolve_confined_workspace_target("", &ws_id, "README.md", true).is_ok());
+
+    // Executable file allowed for reveal (false) but blocked for open_file_default (true).
+    assert!(file_ops::resolve_confined_workspace_target("", &ws_id, "evil.bat", false).is_ok());
+    assert!(file_ops::resolve_confined_workspace_target("", &ws_id, "evil.bat", true).is_err());
+
+    crate::persist::paths().lock().unwrap().remove(&ws_id);
+    let _ = std::fs::remove_dir_all(&ws_dir);
+}

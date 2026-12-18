@@ -178,7 +178,12 @@ fn line_ending(text: &str) -> &'static str {
     }
 }
 
-fn text_payload(resource_id: &str, entry_id: &str, text: &str, _path: &Path) -> Value {
+fn is_unc_path_str(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("\\\\") || trimmed.starts_with("//")
+}
+
+fn text_payload(resource_id: &str, entry_id: &str, text: &str, editable: bool) -> Value {
     let bytes = text.as_bytes();
     json!({
         "schemaVersion": 1,
@@ -187,12 +192,17 @@ fn text_payload(resource_id: &str, entry_id: &str, text: &str, _path: &Path) -> 
         "revision": sha256_hex(bytes),
         "encoding": "utf8",
         "lineEnding": line_ending(text),
-        "editable": true,
+        "editable": editable,
         "text": text
     })
 }
 
-fn entry_path(workspace_id: &str, resource_id: &str, entry_id: &str, want_dir: bool) -> Result<PathBuf, FilesError> {
+fn entry_path_with_editability(
+    workspace_id: &str,
+    resource_id: &str,
+    entry_id: &str,
+    want_dir: bool,
+) -> Result<(PathBuf, PathBuf, bool), FilesError> {
     let resources = files_resources().lock().unwrap();
     let Some(resource) = resources.get(resource_id) else {
         return Err(FilesError::new("files_resource_not_found", "That Files resource is no longer available."));
@@ -206,7 +216,13 @@ fn entry_path(workspace_id: &str, resource_id: &str, entry_id: &str, want_dir: b
     if want_dir && !is_dir {
         return Err(FilesError::new("files_entry_type", "That Files entry does not support this operation."));
     }
-    Ok(path.clone())
+    let editable = resource.workspace_id != "global-files" && path.starts_with(&resource.root);
+    Ok((path.clone(), resource.root.clone(), editable))
+}
+
+fn entry_path(workspace_id: &str, resource_id: &str, entry_id: &str, want_dir: bool) -> Result<PathBuf, FilesError> {
+    let (path, _, _) = entry_path_with_editability(workspace_id, resource_id, entry_id, want_dir)?;
+    Ok(path)
 }
 
 pub fn ensure_files(workspace_id: &str, resource_id: Option<&str>) -> Result<Value, FilesError> {
@@ -336,7 +352,7 @@ pub fn list_files(workspace_id: &str, resource_id: &str, parent_id: Option<&str>
 }
 
 pub fn read_text(workspace_id: &str, resource_id: &str, entry_id: &str) -> Result<Value, FilesError> {
-    let path = entry_path(workspace_id, resource_id, entry_id, false)?;
+    let (path, _, editable) = entry_path_with_editability(workspace_id, resource_id, entry_id, false)?;
     let bytes = fs::read(&path).map_err(|_| FilesError::new("files_entry_not_found", "That Files entry is no longer available."))?;
     if bytes.len() > TEXT_LIMIT {
         return Err(FilesError::new("files_text_too_large", "That file is too large to open as text."));
@@ -348,12 +364,27 @@ pub fn read_text(workspace_id: &str, resource_id: &str, entry_id: &str) -> Resul
     if !text_is_editable(&text) {
         return Err(FilesError::new("files_edit_unsupported", "This file format cannot be saved safely."));
     }
-    Ok(text_payload(resource_id, entry_id, &text, &path))
+    Ok(text_payload(resource_id, entry_id, &text, editable))
 }
 
 pub fn save_text(workspace_id: &str, resource_id: &str, entry_id: &str, expected_revision: &str, text: &str) -> Result<Value, FilesError> {
-    let path = entry_path(workspace_id, resource_id, entry_id, false)?;
-    let current = fs::read(&path).unwrap_or_default();
+    let (path, root, editable) = entry_path_with_editability(workspace_id, resource_id, entry_id, false)?;
+    if !editable {
+        return Err(FilesError::new(
+            "files_root_protected",
+            "Saving files outside the workspace root is not allowed.",
+        ));
+    }
+    let canonical = path.canonicalize().map_err(|_| {
+        FilesError::new("files_entry_not_found", "That Files entry is no longer available.")
+    })?;
+    if !canonical.starts_with(&root) {
+        return Err(FilesError::new(
+            "files_root_protected",
+            "Saving files outside the workspace root is not allowed.",
+        ));
+    }
+    let current = fs::read(&canonical).unwrap_or_default();
     let current_revision = sha256_hex(&current);
     if !expected_revision.is_empty() && expected_revision != current_revision {
         return Err(FilesError::new("files_revision_conflict", "The file changed on disk. Your draft is retained; reload the file before saving again."));
@@ -364,8 +395,8 @@ pub fn save_text(workspace_id: &str, resource_id: &str, entry_id: &str, expected
     if !text_is_editable(text) {
         return Err(FilesError::new("files_edit_unsupported", "This file format cannot be saved safely."));
     }
-    fs::write(&path, text.as_bytes()).map_err(|_| FilesError::new("files_workspace_unavailable", "That workspace folder is unavailable."))?;
-    Ok(text_payload(resource_id, entry_id, text, &path))
+    fs::write(&canonical, text.as_bytes()).map_err(|_| FilesError::new("files_workspace_unavailable", "That workspace folder is unavailable."))?;
+    Ok(text_payload(resource_id, entry_id, text, true))
 }
 
 pub fn read_preview(workspace_id: &str, resource_id: &str, entry_id: &str) -> Result<Value, FilesError> {
@@ -1338,7 +1369,7 @@ fn locate_candidate_with_root(root: &Path, candidate: &str) -> Option<(PathBuf, 
 
     for attempt in &attempts {
         let trimmed_attempt = attempt.trim_matches(|c| matches!(c, '\'' | '"' | '`' | '(' | ')' | '[' | ']' | '<' | '>'));
-        if trimmed_attempt.is_empty() {
+        if trimmed_attempt.is_empty() || is_unc_path_str(trimmed_attempt) {
             continue;
         }
         let raw = PathBuf::from(trimmed_attempt);
@@ -1414,11 +1445,11 @@ fn remember_file(resource_id: &str, root: &Path, file: &Path) -> Result<(String,
         let rel = relative_key(root, &cursor);
         let entry = entry_id(resource_id, &rel);
         resource.entries.insert(entry, (cursor.clone(), cursor.is_dir()));
-        if &cursor == root {
+        if &cursor == root || !cursor.starts_with(root) {
             break;
         }
         let Some(parent) = cursor.parent() else { break };
-        if parent == cursor {
+        if parent == cursor || !parent.starts_with(root) {
             break;
         }
         cursor = parent.to_path_buf();
@@ -1482,11 +1513,23 @@ fn resolve_link(req: &Value) -> Result<Value, FilesError> {
     if clean_raw.len() > 2 && clean_raw.ends_with('.') && !clean_raw.ends_with("..") {
         clean_raw.pop();
     }
+    if is_unc_path_str(&raw_path) || is_unc_path_str(&clean_raw) {
+        return Err(FilesError::new(
+            "file_link_unresolved",
+            "UNC network paths are not supported.",
+        ));
+    }
     if (clean_raw.starts_with('/') || clean_raw.starts_with('\\'))
         && clean_raw.len() >= 3
         && clean_raw.chars().nth(2) == Some(':')
     {
         clean_raw = clean_raw[1..].to_string();
+    }
+    if is_unc_path_str(&clean_raw) {
+        return Err(FilesError::new(
+            "file_link_unresolved",
+            "UNC network paths are not supported.",
+        ));
     }
 
     let mut resolved: Option<(String, PathBuf, PathBuf, Option<u32>, Option<u32>)> = None;
@@ -1584,8 +1627,11 @@ fn resolve_link(req: &Value) -> Result<Value, FilesError> {
 
         // Attempt 3: Temp directory fallback for bare temp/clipboard image names
         if resolved.is_none() {
-            if let Ok(temp_canon) = std::env::temp_dir().join(&clean_raw).canonicalize() {
-                if temp_canon.is_file() {
+            if let (Ok(temp_root), Ok(temp_canon)) = (
+                std::env::temp_dir().canonicalize(),
+                std::env::temp_dir().join(&clean_raw).canonicalize(),
+            ) {
+                if temp_canon.starts_with(&temp_root) && temp_canon.is_file() {
                     let (ws_id, ws_root) = fallback_workspace_for_external_file(
                         direct_workspace_id.as_deref(),
                         &temp_canon,

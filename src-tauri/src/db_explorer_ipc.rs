@@ -123,6 +123,9 @@ fn validate_workspace_dir(workspace_path: &str) -> Result<PathBuf, String> {
     if trimmed.is_empty() {
         return Err("Workspace path cannot be empty.".to_string());
     }
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return Err("Access denied: UNC workspace paths are not allowed.".to_string());
+    }
     let canonical = fs::canonicalize(Path::new(trimmed))
         .map_err(|err| format!("Invalid workspace directory '{trimmed}': {err}"))?;
     let meta = fs::metadata(&canonical)

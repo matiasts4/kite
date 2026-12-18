@@ -100,15 +100,34 @@ fn deliver_answer_to_thread(thread_id: &str, formatted_prompt: &str) -> Result<O
     }
 }
 
-pub fn read_local_image_data_url(raw_path: &str) -> Result<String, String> {
+fn allowed_image_roots() -> Vec<PathBuf> {
+    let mut roots = vec![crate::persist::roaming_app_dir()];
+    if let Ok(paths) = crate::persist::paths().lock() {
+        for raw in paths.values() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("\\\\") && !trimmed.starts_with("//") {
+                roots.push(PathBuf::from(trimmed));
+            }
+        }
+    }
+    if let Some(ws) = crate::plugin_runtime::current_workspace_dir() {
+        roots.push(ws);
+    }
+    roots
+}
+
+pub fn read_local_image_data_url_confined_in(
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<String, String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         return Err("Image path cannot be empty.".to_string());
     }
-    let path = Path::new(trimmed);
-    if !path.is_file() {
-        return Err(format!("Image file not found: {trimmed}"));
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return Err("Access denied: UNC image paths are not allowed.".to_string());
     }
+    let path = Path::new(trimmed);
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -126,7 +145,21 @@ pub fn read_local_image_data_url(raw_path: &str) -> Result<String, String> {
             ));
         }
     };
-    let meta = std::fs::metadata(path)
+    let canonical_path = std::fs::canonicalize(path)
+        .map_err(|e| format!("Image file not found or inaccessible ({trimmed}): {e}"))?;
+    if !canonical_path.is_file() {
+        return Err(format!("Image file not found: {trimmed}"));
+    }
+    let is_allowed = allowed_roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|canon_root| canonical_path.starts_with(&canon_root));
+    if !is_allowed {
+        return Err(format!(
+            "Access denied: image path '{trimmed}' is outside allowed workspace directories."
+        ));
+    }
+    let meta = std::fs::metadata(&canonical_path)
         .map_err(|e| format!("Failed to inspect image file {trimmed}: {e}"))?;
     if meta.len() > MAX_LOCAL_IMAGE_BYTES {
         return Err(format!(
@@ -134,10 +167,14 @@ pub fn read_local_image_data_url(raw_path: &str) -> Result<String, String> {
             meta.len()
         ));
     }
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("Failed to read image file {trimmed}: {e}"))?;
+    let bytes = std::fs::read(&canonical_path)
+        .map_err(|e| format!("Failed to read image file {trimmed}: {e}"))?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!("data:{mime};base64,{b64}"))
+}
+
+pub fn read_local_image_data_url(raw_path: &str) -> Result<String, String> {
+    read_local_image_data_url_confined_in(raw_path, &allowed_image_roots())
 }
 
 #[tauri::command]
@@ -329,7 +366,10 @@ pub async fn show_read_local_html(path: String) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_local_html_confined_in, read_local_image_data_url, MAX_LOCAL_HTML_BYTES};
+    use super::{
+        read_local_html_confined_in, read_local_image_data_url,
+        read_local_image_data_url_confined_in, MAX_LOCAL_HTML_BYTES,
+    };
 
     #[test]
     fn read_local_image_data_url_checks_extension_and_encodes_base64() {
@@ -337,12 +377,38 @@ mod tests {
             "kite-show-cmd-test-{}",
             uuid::Uuid::new_v4().simple()
         ));
+        let outside = std::env::temp_dir().join(format!(
+            "kite-show-cmd-outside-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::create_dir_all(&outside).expect("create outside dir");
         let png_path = dir.join("dot.png");
+        let outside_svg = outside.join("secret.svg");
         std::fs::write(&png_path, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(&outside_svg, b"<svg/>").unwrap();
+
+        let ws_id = format!("ws-show-img-{}", uuid::Uuid::new_v4().simple());
+        crate::persist::paths()
+            .lock()
+            .unwrap()
+            .insert(ws_id.clone(), dir.to_string_lossy().into_owned());
+
         let data_url = read_local_image_data_url(&png_path.to_string_lossy()).unwrap();
         assert!(data_url.starts_with("data:image/png;base64,"));
+
+        assert!(read_local_image_data_url("\\\\attacker\\share\\evil.png").is_err());
+        assert!(read_local_image_data_url("/etc/passwd.png").is_err());
+        let err_out = read_local_image_data_url_confined_in(
+            &outside_svg.to_string_lossy(),
+            &[dir.clone()],
+        )
+        .unwrap_err();
+        assert!(err_out.contains("outside allowed"), "got: {err_out}");
+
+        crate::persist::paths().lock().unwrap().remove(&ws_id);
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

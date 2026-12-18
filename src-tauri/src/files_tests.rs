@@ -573,3 +573,56 @@ fn test_find_entry_in_tree_skips_heavy_hidden_dirs_like_dot_kite() {
     close_files(&res_id);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_resolve_link_rejects_unc_and_temp_traversal_and_marks_external_read_only() {
+    let unc_req = json!({
+        "supportedSchemaVersion": 1,
+        "origin": { "kind": "global" },
+        "candidate": "\\\\attacker.example\\share\\secret.md"
+    });
+    assert!(resolve_link(&unc_req).is_err(), "UNC path must be rejected");
+
+    let unc_fwd_req = json!({
+        "supportedSchemaVersion": 1,
+        "origin": { "kind": "global" },
+        "candidate": "//attacker.example/share/secret.md"
+    });
+    assert!(resolve_link(&unc_fwd_req).is_err(), "Forward-slash UNC path must be rejected");
+
+    let (_ws_id, res_id, _root_id, root) = register_temp_resource("kite-sec-ext-ro");
+    let external_root = std::env::temp_dir().join(format!("kite-sec-ext-{}", Uuid::new_v4()));
+    fs::create_dir_all(&external_root).unwrap();
+    let external_file = external_root.join("outside.md");
+    fs::write(&external_file, "# Outside\n").unwrap();
+
+    // Temp traversal attempt using ../ from temp_dir must not resolve.
+    let traversal_req = json!({
+        "supportedSchemaVersion": 1,
+        "origin": { "kind": "global" },
+        "candidate": "../outside-nonexistent-escape.md"
+    });
+    assert!(resolve_link(&traversal_req).is_err());
+
+    let ext_req = json!({
+        "supportedSchemaVersion": 1,
+        "origin": { "kind": "global" },
+        "candidate": external_file.to_string_lossy().to_string()
+    });
+    let ext_res = resolve_link(&ext_req).expect("External file should resolve read-only");
+    let ext_ws_id = ext_res["workspaceId"].as_str().unwrap();
+    let ext_res_id = ext_res["resourceId"].as_str().unwrap();
+    let ext_entry_id = ext_res["entryId"].as_str().unwrap();
+
+    let payload = read_text(ext_ws_id, ext_res_id, ext_entry_id).expect("read_text on external file");
+    assert_eq!(payload["editable"], json!(false), "External file must be marked editable: false");
+
+    let save_err = save_text(ext_ws_id, ext_res_id, ext_entry_id, "", "pwned")
+        .expect_err("save_text must refuse external non-workspace file");
+    assert_eq!(save_err.code, "files_root_protected");
+
+    close_files(&res_id);
+    close_files(ext_res_id);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&external_root);
+}

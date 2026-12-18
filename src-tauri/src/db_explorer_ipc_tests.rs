@@ -72,6 +72,8 @@ fn blocks_path_traversal_outside_workspace() {
     assert!(db_explorer_sqlite_schema_sync(&ws, "../outside.db").is_err());
     assert!(db_explorer_sqlite_schema_sync(&ws, "/etc/passwd").is_err());
     assert!(db_explorer_sqlite_query_sync(&ws, "..\\escape.sqlite", "SELECT 1", true, None).is_err());
+    assert!(validate_workspace_dir("\\\\attacker.example\\share\\ws").is_err());
+    assert!(validate_workspace_dir("//attacker.example/share/ws").is_err());
 }
 
 #[test]

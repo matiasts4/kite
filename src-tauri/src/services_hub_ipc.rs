@@ -153,6 +153,9 @@ fn validate_workspace_dir(workspace_path: &str) -> Result<PathBuf, String> {
     if trimmed.is_empty() {
         return Err("Workspace path cannot be empty.".to_string());
     }
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return Err("Access denied: UNC workspace paths are not allowed.".to_string());
+    }
     let canonical = fs::canonicalize(Path::new(trimmed))
         .map_err(|err| format!("Invalid workspace directory '{trimmed}': {err}"))?;
     let meta = fs::metadata(&canonical)
@@ -214,6 +217,7 @@ pub(crate) fn parse_runner_args(runner: &str, command: &str) -> Result<Vec<Strin
         ));
     }
 
+    let strict_cmd_wrapper = matches!(runner, "npm" | "pnpm" | "yarn" | "bun");
     let mut tokens: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut in_single = false;
@@ -222,6 +226,16 @@ pub(crate) fn parse_runner_args(runner: &str, command: &str) -> Result<Vec<Strin
     for ch in trimmed.chars() {
         if matches!(ch, '\0' | '\n' | '\r') {
             return Err("Command cannot contain control characters.".to_string());
+        }
+        if strict_cmd_wrapper
+            && matches!(
+                ch,
+                ';' | '&' | '|' | '`' | '$' | '<' | '>' | '%' | '^' | '(' | ')' | '!'
+            )
+        {
+            return Err(format!(
+                "Command contains disallowed shell metacharacter '{ch}'."
+            ));
         }
         if !in_single && !in_double {
             if matches!(ch, ';' | '&' | '|' | '`' | '$' | '<' | '>') {

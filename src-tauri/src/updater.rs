@@ -48,15 +48,42 @@ fn classify(err: &tauri_plugin_updater::Error) -> UpdateError {
     UpdateError { code, message: message.into(), detail }
 }
 
-/// The packaged endpoint is the loopback feed. An override that points elsewhere
-/// must not open a listener on this machine.
+/// Returns true only when `KITE_UPDATE_URL` explicitly targets the loopback feed.
 fn updater_endpoint_is_loopback() -> bool {
     match std::env::var("KITE_UPDATE_URL") {
         Ok(raw) => {
             let url = raw.trim();
             url.starts_with("http://127.0.0.1:9101") || url.starts_with("http://localhost:9101")
         }
-        Err(_) => true,
+        Err(_) => cfg!(debug_assertions),
+    }
+}
+
+/// Validates a custom `KITE_UPDATE_URL`: requires `https://` for all non-loopback hosts,
+/// permitting `http://` strictly for local loopback hosts (`127.0.0.1`, `localhost`, `::1`).
+fn validate_update_override_url(raw: &str) -> Result<tauri::Url, String> {
+    let trimmed = raw.trim();
+    let url = tauri::Url::parse(trimmed).map_err(|e| format!("KITE_UPDATE_URL inválida ({trimmed}): {e}"))?;
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" => {
+            let host = url
+                .host_str()
+                .unwrap_or("")
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_ascii_lowercase();
+            if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+                Ok(url)
+            } else {
+                Err(format!(
+                    "KITE_UPDATE_URL must use https:// for non-loopback hosts (got '{trimmed}')"
+                ))
+            }
+        }
+        scheme => Err(format!(
+            "KITE_UPDATE_URL uses unsupported scheme '{scheme}': expected https://"
+        )),
     }
 }
 
@@ -105,8 +132,7 @@ fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, Updat
         crate::terminal::snapshot_and_shutdown_all_terminals("updater_on_before_exit");
     });
     if let Ok(raw) = std::env::var("KITE_UPDATE_URL") {
-        let url: tauri::Url = raw.parse().map_err(|e| {
-            let detail = format!("KITE_UPDATE_URL inválida ({raw}): {e}");
+        let url = validate_update_override_url(&raw).map_err(|detail| {
             log_trace(&format!("UPDATER ERROR [feed-not-found]: {detail}"));
             UpdateError { code: "feed-not-found", message: "La URL de actualizaciones configurada no es válida.".into(), detail }
         })?;
@@ -219,5 +245,20 @@ pub fn spawn_startup_check(app: AppHandle) {
 #[tauri::command]
 pub fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_update_override_url;
+
+    #[test]
+    fn updater_override_requires_https_for_remote_hosts_and_allows_loopback_http() {
+        assert!(validate_update_override_url("https://releases.kitecode.dev/studio/latest.json").is_ok());
+        assert!(validate_update_override_url("http://127.0.0.1:9101/studio/latest.json").is_ok());
+        assert!(validate_update_override_url("http://localhost:9101/studio/latest.json").is_ok());
+        assert!(validate_update_override_url("http://[::1]:9101/studio/latest.json").is_ok());
+        assert!(validate_update_override_url("http://evil.example.com/studio/latest.json").is_err());
+        assert!(validate_update_override_url("file:///C:/evil/latest.json").is_err());
+    }
 }
 

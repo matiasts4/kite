@@ -61,7 +61,7 @@ Reference guide documenting how **Kite Desktop** (`React 18.3.1`, `Vite 5.4.21`,
 ## 4. Verification Commands & Observed Results (2026-12-09)
 
 ```powershell
-Set-Location c:\Users\PC\Desktop\Proyectos\kite
+Set-Location <path-to-kite-repo>
 
 npx tsc --noEmit                          # PASS (exit 0)
 npm run verify:ipc                        # PASS (exit 0; 6 pre-existing legacy baseline items only)

@@ -38,6 +38,9 @@ src-tauri/.cargo/
 !.env.example
 *.key
 *.pem
+*.pfx
+*.p12
+*.sig
 
 # Benchmark & E2E Output Artifacts
 bench-results/

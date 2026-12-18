@@ -780,7 +780,7 @@ export function RealHeaderSidebarScenes({ view }: { view: CompareView }) {
                     <div className="p2-inspector-fields">
                       <div className="p2-inspector-row">
                         <span>Ruta local</span>
-                        <strong>E:/kite</strong>
+                        <strong>/workspace/kite</strong>
                       </div>
                       <div className="p2-inspector-row">
                         <span>Disponibilidad</span>

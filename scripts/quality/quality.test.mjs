@@ -1239,6 +1239,29 @@ test('release-channel parses local/public channels, validates HTTPS endpoints, a
   });
   assert.deepEqual(
     buildTauriBuildOverrideConfig({
+      channel: 'local',
+      localEndpoint: 'http://127.0.0.1:9101/studio/latest.json',
+      skipFrontend: false,
+    }),
+    {
+      plugins: {
+        updater: {
+          endpoints: ['http://127.0.0.1:9101/studio/latest.json'],
+          dangerousInsecureTransportProtocol: true,
+        },
+      },
+    },
+  );
+  assert.throws(
+    () =>
+      buildTauriBuildOverrideConfig({
+        channel: 'local',
+        localEndpoint: 'http://evil.example.com/studio/latest.json',
+      }),
+    /loopback\/localhost/,
+  );
+  assert.deepEqual(
+    buildTauriBuildOverrideConfig({
       channel: 'public',
       publicEndpoint: 'https://releases.kitecode.dev/studio/latest.json',
       skipFrontend: true,

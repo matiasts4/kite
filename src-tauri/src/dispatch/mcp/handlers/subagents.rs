@@ -70,9 +70,15 @@ pub(crate) fn format_active_subagent_wait_diagnostics<'a>(
         if collapsed.is_empty() {
             continue;
         }
-        let stall = detect_worker_stall_signal(&collapsed);
-        let excerpt: String = collapsed.chars().take(160).collect();
-        let suffix = if collapsed.chars().count() > 160 { "..." } else { "" };
+        let has_live_stall_banner = collapsed.contains("[STALL WARNING:");
+        let stall = if has_live_stall_banner {
+            None
+        } else {
+            detect_worker_stall_signal(&collapsed)
+        };
+        let cap = if has_live_stall_banner { 260 } else { 160 };
+        let excerpt: String = collapsed.chars().take(cap).collect();
+        let suffix = if collapsed.chars().count() > cap { "..." } else { "" };
         if let Some(signal) = stall {
             lines.push(format!(
                 "- {target} [STALL WARNING: {signal}] — {excerpt}{suffix}"
@@ -397,7 +403,7 @@ pub(crate) fn handle_subagent_wait(
                 .unwrap_or_else(|_| format!("{still_running:?}"));
             let diag = format_active_subagent_wait_diagnostics(&still_running, runner);
             let stall_hint = if diag.contains("[STALL WARNING:") {
-                " One or more workers triggered a stall warning above — inspect or redirect them via `kite_subagent_send` instead of waiting blindly."
+                " One or more workers triggered a stall warning above — steer them via `kite_subagent_send` or terminate hung workers cleanly via `kite_subagent_stop` instead of waiting blindly."
             } else {
                 ""
             };
@@ -487,4 +493,39 @@ pub(crate) fn handle_subagent_read(
     let (code, output) = runner(&argv);
     let bounded = truncate_tail_chars(&extract_text_from_cli_output(&output), MAX_MCP_READ_CHARS);
     tool_result(bounded, code != 0)
+}
+
+pub(crate) fn handle_subagent_stop(
+    args: &Value,
+    runner: &dyn Fn(&[String]) -> (i32, String),
+) -> Value {
+    let target_raw = args
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let target = normalize_thread_target(target_raw);
+    if target.is_empty() {
+        return tool_result("kite_subagent_stop requires a non-empty 'target'.", true);
+    }
+    let reason = args
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let argv = vec![
+        "kite".to_string(),
+        "dispatch".to_string(),
+        "kill".to_string(),
+        target.clone(),
+    ];
+    let (code, output) = runner(&argv);
+    if code != 0 {
+        return tool_result(extract_text_from_cli_output(&output), true);
+    }
+    let msg = match reason {
+        Some(r) => format!("Stopped subagent {target} ({r})."),
+        None => format!("Stopped subagent {target}."),
+    };
+    tool_result(msg, false)
 }

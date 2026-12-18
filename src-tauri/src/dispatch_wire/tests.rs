@@ -1598,6 +1598,20 @@ fn read_final_response_returns_concise_bounded_live_summary_while_running_and_bo
     assert!(!live_resp.contains("Read file #1\n"), "old tools should be omitted: {live_resp}");
     assert!(live_resp.contains("kite_subagent_wait"), "resp={live_resp}");
 
+    // When a running subagent has gone silent past soft-stall threshold (or marked stalled),
+    // read_final_response surfaces an explicit [STALL WARNING: ...] with stop guidance.
+    {
+        let mut list = threads().lock().unwrap();
+        if let Some(t) = list.iter_mut().find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str())) {
+            t["updatedAtUnixMs"] = json!(crate::chat::utils::now_ms() - 10 * 60 * 1000);
+        }
+    }
+    let stalled_resp = port
+        .read_final_response(Family::Thread, &tid)
+        .expect("read_final_response while stalled");
+    assert!(stalled_resp.contains("[STALL WARNING:"), "resp={stalled_resp}");
+    assert!(stalled_resp.contains("kite_subagent_stop"), "resp={stalled_resp}");
+
     // Oversized settled/failed thread_tail must cap around 12,000 chars while preserving turnFailure.
     {
         let mut list = threads().lock().unwrap();

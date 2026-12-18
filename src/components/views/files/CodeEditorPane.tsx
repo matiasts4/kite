@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FilesEntry } from '../../../types';
 import {
   AlertCircleIcon,
@@ -32,7 +32,7 @@ import {
   formatDuration,
   formatMediaFormatLabel,
 } from './MediaPreviewPane';
-import { tokenizeLine } from './syntax';
+import { VirtualizedCodeViewer } from './VirtualizedCodeViewer';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
@@ -131,7 +131,16 @@ function resolveTabMedia(tab: OpenFileTab | null): MediaSourceInfo | null {
   return null;
 }
 
-export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
+function countTextLines(text: string): number {
+  if (!text) return 1;
+  let count = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) count += 1;
+  }
+  return count;
+}
+
+const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
   openFiles,
   activeFileId,
   activeTab,
@@ -173,7 +182,6 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   const { locale, t } = useMessages(filesDiffsMessages);
   const gutterRef = useRef<HTMLPreElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const activeLineRef = useRef<HTMLDivElement | null>(null);
 
   const isMarkdown = Boolean(
     activeTab && !activeTab.mediaInfo && !activeTab.previewData && !activeTab.isUnsupportedBinary &&
@@ -191,7 +199,14 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
 
   const activeMedia = useMemo(() => resolveTabMedia(activeTab), [activeTab]);
   const isTextFile = Boolean(activeTab && !activeMedia && !activeTab.isUnsupportedBinary);
+  const lineCount = useMemo(
+    () => (isTextFile && activeTab ? countTextLines(activeTab.draftText) : 0),
+    [isTextFile, activeTab?.draftText]
+  );
   const revealTitle = getRevealTitle(locale);
+  const handleToggleOutline = useCallback(() => {
+    setShowOutline((prev) => !prev);
+  }, []);
 
   useEffect(() => {
     setConfirmDeleteOpen(false);
@@ -209,12 +224,6 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       }
     }
   }, [targetLine, activeTab?.entryId, isMarkdown]);
-
-  useEffect(() => {
-    if (targetLine && targetLine > 0 && mdViewMode === 'code' && activeLineRef.current) {
-      activeLineRef.current.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-    }
-  }, [targetLine, mdViewMode, activeTab?.entryId]);
 
   useEffect(() => {
     if (!tabsMenuOpen && !moreMenuOpen && !confirmDeleteOpen) return;
@@ -285,20 +294,22 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
     return (
       <div className="files-editor">
         {(workspaceName || rootEntry || hasNavControls) && (
-          <div className="files-editor-toolbar files-editor-header" data-testid="files-unified-header">
-            <div className="files-header-left">
-              {navHistoryControls}
-              <FilesBreadcrumbs
-                inline
-                workspaceName={workspaceName}
-                rootEntry={rootEntry}
-                activeTab={null}
-                activeFolderPath={activeFolderPath}
-                pathToEntryId={pathToEntryId}
-                expandedFolders={expandedFolders}
-                onSetActiveFolderPath={onSetActiveFolderPath}
-                onToggleFolder={onToggleFolder}
-              />
+          <div className="files-editor-header-shell">
+            <div className="files-editor-toolbar files-editor-header" data-testid="files-unified-header">
+              <div className="files-header-left">
+                {navHistoryControls}
+                <FilesBreadcrumbs
+                  inline
+                  workspaceName={workspaceName}
+                  rootEntry={rootEntry}
+                  activeTab={null}
+                  activeFolderPath={activeFolderPath}
+                  pathToEntryId={pathToEntryId}
+                  expandedFolders={expandedFolders}
+                  onSetActiveFolderPath={onSetActiveFolderPath}
+                  onToggleFolder={onToggleFolder}
+                />
+              </div>
             </div>
           </div>
         )}
@@ -322,8 +333,6 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
     );
   }
 
-  const lines = isTextFile ? activeTab.draftText.split(/\r?\n/) : [];
-  const lineCount = lines.length;
   const sizeLabel = formatByteSize(activeMedia?.byteSize ?? activeTab.byteSize);
   const resLabel =
     mediaTelemetry.width && mediaTelemetry.height
@@ -370,12 +379,13 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   return (
     <div className="files-editor">
       {/* Unified Single-Row Header (Breadcrumbs + Metadata + Open Tabs Switcher + Actions) */}
-      <div
-        className={`files-editor-toolbar files-editor-header${
-          isMarkdown ? ' files-editor-header--markdown' : ''
-        }`}
-        data-testid="files-unified-header"
-      >
+      <div className="files-editor-header-shell">
+        <div
+          className={`files-editor-toolbar files-editor-header${
+            isMarkdown ? ' files-editor-header--markdown' : ''
+          }`}
+          data-testid="files-unified-header"
+        >
         {!isEditMode || !isTextFile ? (
           <>
             <div className="files-header-left">
@@ -784,6 +794,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             </div>
           </>
         )}
+        </div>
       </div>
 
       {loadingContent && (
@@ -905,44 +916,10 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
           workspaceId={workspaceId}
           onNavigateInternalFile={onNavigateInternalFile}
           showOutline={showOutline}
-          onToggleOutline={() => setShowOutline((prev) => !prev)}
+          onToggleOutline={handleToggleOutline}
         />
       ) : (
-        <div className="files-code-scroll">
-          <div className="files-code">
-            <div aria-hidden="true" className="files-gutter">
-              {lines.map((_, idx) => (
-                <span
-                  key={idx}
-                  className={`files-gutter-line ${
-                    targetLine === idx + 1 ? 'files-gutter-line--active' : ''
-                  }`}
-                >
-                  {idx + 1}
-                </span>
-              ))}
-            </div>
-            <pre className="files-code-text">
-              {lines.map((line, lIdx) => {
-                const lineNum = lIdx + 1;
-                const isTarget = targetLine === lineNum;
-                return (
-                  <div
-                    key={lIdx}
-                    ref={isTarget ? activeLineRef : undefined}
-                    className={`files-code-line${isTarget ? ' files-code-line--active' : ''}`}
-                  >
-                    {tokenizeLine(line).map((tok, tIdx) => (
-                      <span key={tIdx} className={tok.className}>
-                        {tok.text}
-                      </span>
-                    ))}
-                  </div>
-                );
-              })}
-            </pre>
-          </div>
-        </div>
+        <VirtualizedCodeViewer text={activeTab.draftText} targetLine={targetLine} />
       )}
 
       <footer className="files-status-bar">
@@ -966,3 +943,5 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
     </div>
   );
 };
+
+export const CodeEditorPane = React.memo(CodeEditorPaneInner);

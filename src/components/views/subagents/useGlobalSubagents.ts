@@ -83,6 +83,9 @@ function patchGlobalEntries(
           run: {
             ...entry.run,
             ...incoming,
+            stalled: Boolean(incoming.stalled),
+            stalledSinceUnixMs: incoming.stalled ? (incoming.stalledSinceUnixMs ?? null) : null,
+            stallReason: incoming.stalled ? (incoming.stallReason ?? null) : null,
             items: [],
           },
         };
@@ -96,6 +99,9 @@ function patchGlobalEntries(
         (payload.childThreadId && entry.run.childThreadId === payload.childThreadId)
       ) {
         matched = true;
+        const stepProgressed =
+          (payload.stepCount ?? 0) > (entry.run.stepCount ?? 0) ||
+          (payload.updatedAtUnixMs ?? 0) > (entry.run.updatedAtUnixMs ?? 0);
         return {
           ...entry,
           run: {
@@ -109,6 +115,9 @@ function patchGlobalEntries(
             model: payload.model ?? entry.run.model,
             provider: payload.provider ?? entry.run.provider,
             updatedAtUnixMs: payload.updatedAtUnixMs ?? entry.run.updatedAtUnixMs,
+            ...(stepProgressed
+              ? { stalled: false, stalledSinceUnixMs: null, stallReason: null }
+              : {}),
           },
         };
       }

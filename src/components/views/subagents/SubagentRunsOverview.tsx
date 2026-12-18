@@ -8,6 +8,7 @@ import { SubagentRunCard } from './SubagentRunCard';
 import {
   isRunActive,
   isRunBlocked,
+  isRunStalled,
   isZeroStepFailedRun,
   sortRunsForOverview,
 } from './subagentInspectorHelpers';
@@ -35,19 +36,23 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
     [runs],
   );
 
-  const { sorted, activeCount, waitingCount } = useMemo(() => {
+  const { sorted, activeCount, waitingCount, stalledCount } = useMemo(() => {
     const ordered = sortRunsForOverview(visibleRuns);
     let active = 0;
     let waiting = 0;
+    let stalled = 0;
     for (const run of ordered) {
       if (isRunBlocked(run.status)) {
         waiting += 1;
+        active += 1;
+      } else if (isRunStalled(run)) {
+        stalled += 1;
         active += 1;
       } else if (isRunActive(run.status)) {
         active += 1;
       }
     }
-    return { sorted: ordered, activeCount: active, waitingCount: waiting };
+    return { sorted: ordered, activeCount: active, waitingCount: waiting, stalledCount: stalled };
   }, [visibleRuns]);
 
   const effectiveFilter = activeCount > 0 && activeCount < visibleRuns.length ? filter : 'all';
@@ -86,9 +91,17 @@ export const SubagentRunsOverview: React.FC<SubagentRunsOverviewProps> = ({
               {t('waitingCountBadge', { count: waitingCount })}
             </span>
           )}
-          {activeCount - waitingCount > 0 && (
+          {stalledCount > 0 && (
+            <span
+              className="subagent-badge subagent-badge--stalled"
+              data-testid="subagent-overview-stalled-badge"
+            >
+              {t('stalledCountBadge', { count: stalledCount })}
+            </span>
+          )}
+          {activeCount - waitingCount - stalledCount > 0 && (
             <span className="subagent-badge">
-              {t('countRunning', { count: activeCount - waitingCount })}
+              {t('countRunning', { count: activeCount - waitingCount - stalledCount })}
             </span>
           )}
         </div>

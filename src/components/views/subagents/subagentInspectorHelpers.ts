@@ -13,6 +13,8 @@ import {
 export type InspectorMode = 'subagent' | 'swarm';
 export type InspectorScope = 'all' | 'subagents' | 'thread';
 
+export const SUBAGENT_SOFT_STALL_MS = 5 * 60 * 1000;
+
 export function isRunBlocked(status?: string | null): boolean {
   const s = (status ?? '').toLowerCase();
   return s === 'waiting' || s === 'needsinput' || s === 'pendingapproval' || s === 'blocked';
@@ -21,6 +23,28 @@ export function isRunBlocked(status?: string | null): boolean {
 export function isRunActive(status?: string | null): boolean {
   const s = (status ?? '').toLowerCase();
   return s === 'running' || s === 'queued' || s === 'pending' || s === 'inprogress' || s === 'in_progress' || isRunBlocked(s);
+}
+
+export function isRunStalled(
+  run: Pick<SubagentRun, 'status' | 'stalled' | 'updatedAtUnixMs'>,
+  nowMs: number = Date.now(),
+  hasPendingApproval: boolean = false,
+): boolean {
+  if (hasPendingApproval || isRunBlocked(run.status) || !isRunActive(run.status)) {
+    return false;
+  }
+  if (run.stalled === true) {
+    return true;
+  }
+  return Boolean(run.updatedAtUnixMs && nowMs - run.updatedAtUnixMs >= SUBAGENT_SOFT_STALL_MS);
+}
+
+export function getRunSilentMinutes(
+  run: Pick<SubagentRun, 'updatedAtUnixMs' | 'stalledSinceUnixMs' | 'startedAtUnixMs'>,
+  nowMs: number = Date.now(),
+): number {
+  const anchor = run.updatedAtUnixMs || run.stalledSinceUnixMs || run.startedAtUnixMs || nowMs;
+  return Math.max(1, Math.floor(Math.max(0, nowMs - anchor) / 60_000));
 }
 
 export function runStatusPriority(status?: string | null, hasPendingApproval?: boolean): number {

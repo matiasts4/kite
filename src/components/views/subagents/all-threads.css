@@ -347,3 +347,27 @@
   background: var(--status-running);
   flex: none;
 }
+
+/* Stalled / silent subagent warning treatment */
+.subagent-badge--stalled {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warning, var(--brand-amber));
+  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 44%, transparent);
+  background: color-mix(in srgb, var(--warning, var(--brand-amber)) 12%, transparent);
+  font-weight: var(--weight-medium, 500);
+}
+
+.subagent-run-card--stalled {
+  background: color-mix(
+    in srgb,
+    var(--warning, var(--brand-amber)) 9%,
+    var(--glass-subagent-card-bg, var(--glass-elevated-bg, var(--block-fill)))
+  );
+  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 52%, var(--block-stroke));
+}
+
+.subagent-run-card__preview--stalled {
+  color: var(--warning, var(--brand-amber));
+}

@@ -42,17 +42,26 @@ function ensureVaultSyncedOnce(): Promise<OperatorConfig> | null {
   return vaultSyncInFlight;
 }
 
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)
+  );
+}
+
 function readGrokKeyFromConfig(cfg: OperatorConfig): string {
-  try {
-    return (
-      cfg.grokTranscriptionApiKey ||
-      localStorage.getItem('kite_grok_transcription_api_key') ||
-      cfg.grokApiKey ||
-      ''
-    );
-  } catch {
-    return cfg.grokTranscriptionApiKey || cfg.grokApiKey || '';
+  if (cfg.grokTranscriptionApiKey) {
+    return cfg.grokTranscriptionApiKey;
   }
+  if (!isTauriRuntime()) {
+    try {
+      const legacy = localStorage.getItem('kite_grok_transcription_api_key');
+      if (legacy) return legacy;
+    } catch {
+      // ignore
+    }
+  }
+  return cfg.grokApiKey || '';
 }
 
 export const VoiceTab: React.FC<VoiceTabProps> = ({
@@ -134,7 +143,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const handleSaveGrokKey = () => {
     const trimmed = grokKeyInput.trim();
     try {
-      localStorage.setItem('kite_grok_transcription_api_key', trimmed);
+      if (!isTauriRuntime()) {
+        localStorage.setItem('kite_grok_transcription_api_key', trimmed);
+      }
       const updated = saveOperatorConfig({ grokTranscriptionApiKey: trimmed });
       setOperatorCfg(updated);
       setSavedBadge(true);

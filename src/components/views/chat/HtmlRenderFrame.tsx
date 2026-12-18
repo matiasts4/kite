@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
 import { useMessages } from '../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
+import { preparePrototypeSrcDoc } from '../../../lib/security/htmlSandboxCsp';
 import { HtmlRenderDialog } from './HtmlRenderDialog';
 
 function withExternalLinkBridge(html: string): string {
@@ -14,13 +15,25 @@ export function HtmlRenderFrame({ html, title }: { html: string; title?: string 
   const { t } = useMessages(chatViewCoreMessages);
   const resolvedTitle = title ?? t('visualReplyTitle');
   const [open, setOpen] = useState(false);
-  const srcDoc = withExternalLinkBridge(html);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const srcDoc = withExternalLinkBridge(preparePrototypeSrcDoc(html));
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
+      const ownedWindow = iframeRef.current?.contentWindow;
+      if (!ownedWindow || event.source !== ownedWindow) return;
       const data = event.data as { type?: string; href?: string } | null;
       if (!data || data.type !== 'kite-open-external' || !data.href) return;
-      void invokeCommand('open_external_link', { url: data.href }).catch(() => undefined);
+      let parsed: URL;
+      try {
+        parsed = new URL(data.href);
+      } catch {
+        return;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      void invokeCommand('open_external_link', { url: parsed.toString() }).catch((err) => {
+        console.warn('[HtmlRenderFrame] open_external_link failed', err);
+      });
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -35,7 +48,13 @@ export function HtmlRenderFrame({ html, title }: { html: string; title?: string 
       >
         {t('expand')}
       </button>
-      <iframe title={resolvedTitle} sandbox="allow-scripts" srcDoc={srcDoc} className="html-render-frame__iframe" />
+      <iframe
+        ref={iframeRef}
+        title={resolvedTitle}
+        sandbox="allow-scripts"
+        srcDoc={srcDoc}
+        className="html-render-frame__iframe"
+      />
       {open ? <HtmlRenderDialog html={srcDoc} title={resolvedTitle} onClose={() => setOpen(false)} /> : null}
     </section>
   );

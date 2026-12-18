@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useId } from 'react';
+import DOMPurify from 'dompurify';
 import type mermaidType from 'mermaid';
 import { translate, useMessages } from '../../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
@@ -29,7 +30,7 @@ function initMermaid(mermaid: typeof mermaidType, isLight: boolean) {
 
   mermaid.initialize({
     startOnLoad: false,
-    securityLevel: 'loose',
+    securityLevel: 'strict',
     theme: isLight ? 'default' : 'dark',
     themeVariables: isLight
       ? {
@@ -57,7 +58,7 @@ function initMermaid(mermaid: typeof mermaidType, isLight: boolean) {
         },
     flowchart: {
       useMaxWidth: true,
-      htmlLabels: true,
+      htmlLabels: false,
       curve: 'basis',
     },
     sequence: {
@@ -67,6 +68,58 @@ function initMermaid(mermaid: typeof mermaidType, isLight: boolean) {
       useMaxWidth: true,
     },
   });
+}
+
+const MERMAID_FORBIDDEN_TAGS = new Set(['script', 'iframe', 'object', 'embed']);
+const MERMAID_UNSAFE_URI_RE = /^(?:javascript|vbscript|data\s*:\s*text\/html):/i;
+
+/**
+ * Sanitizes Mermaid-rendered SVG output to prevent XSS via embedded HTML/script payloads.
+ */
+export function sanitizeMermaidSvg(svg: string): string {
+  if (!svg) return '';
+  let purified = svg;
+  if (DOMPurify && typeof DOMPurify.sanitize === 'function') {
+    purified = DOMPurify.sanitize(svg, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      ADD_TAGS: ['foreignObject'],
+      FORBID_TAGS: ['script', 'iframe', 'object', 'embed'],
+      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus'],
+    });
+  }
+
+  if (typeof DOMParser !== 'undefined') {
+    try {
+      const doc = new DOMParser().parseFromString(purified, 'image/svg+xml');
+      const parseError = doc.querySelector('parsererror');
+      if (!parseError && doc.documentElement) {
+        for (const tag of MERMAID_FORBIDDEN_TAGS) {
+          doc.documentElement.querySelectorAll(tag).forEach((el) => el.remove());
+        }
+        const allElements = [doc.documentElement, ...Array.from(doc.documentElement.querySelectorAll('*'))];
+        for (const el of allElements) {
+          for (const attr of Array.from(el.attributes)) {
+            const name = attr.name.toLowerCase();
+            const val = attr.value.replace(/[\u0000-\u001F\u007F\s]/g, '').toLowerCase();
+            if (name.startsWith('on')) {
+              el.removeAttribute(attr.name);
+            } else if ((name === 'href' || name === 'xlink:href') && MERMAID_UNSAFE_URI_RE.test(val)) {
+              el.removeAttribute(attr.name);
+            }
+          }
+        }
+        return new XMLSerializer().serializeToString(doc.documentElement);
+      }
+    } catch {
+      // Fall through to regex sanitization if DOMParser fails
+    }
+  }
+
+  return purified
+    .replace(/<(script|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|iframe|object|embed)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '');
 }
 
 export interface MermaidDiagramProps {
@@ -113,10 +166,11 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
         const oldErr = document.getElementById(`d${diagramId}`);
         if (oldErr) oldErr.remove();
 
-        // Render to SVG
+        // Render to SVG and sanitize before injecting into DOM
         const { svg } = await mermaid.render(diagramId, cleanCode);
+        const safeSvg = sanitizeMermaidSvg(svg);
         if (isMounted) {
-          setSvgHtml(svg);
+          setSvgHtml(safeSvg);
           setError(null);
         }
       } catch (err: any) {

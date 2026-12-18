@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
-import { MarkdownMessage, isFileHref, isFilePathCandidate } from './MarkdownMessage';
+import { MarkdownMessage, isFileHref, isFilePathCandidate, safeMarkdownUrlTransform } from './MarkdownMessage';
 import * as filePreviewNav from '../../../lib/filePreviewNav';
 import * as sidecarNav from '../../../lib/sidecarNav';
 import * as terminalLinkNav from '../../../lib/terminalLinkNav';
@@ -333,5 +333,49 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
       <MarkdownMessage workspaceId="ws-stream" text="Streaming token chunk 1 + 2" streaming={false} />,
     );
     expect(getMarkdownCacheStats().entries).toBe(2);
+  });
+});
+
+describe('safeMarkdownUrlTransform XSS protection', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('blocks javascript:, vbscript:, data:, blob:, and mixed-case/control-char obfuscated URLs', () => {
+    expect(safeMarkdownUrlTransform('javascript:alert(1)')).toBe('');
+    expect(safeMarkdownUrlTransform('  JaVaScRiPt:alert(1)')).toBe('');
+    expect(safeMarkdownUrlTransform('java\tscript:alert(1)')).toBe('');
+    expect(safeMarkdownUrlTransform('vbscript:msgbox(1)')).toBe('');
+    expect(safeMarkdownUrlTransform('data:text/html,<script>alert(1)</script>')).toBe('');
+    expect(safeMarkdownUrlTransform('blob:https://example.com/123')).toBe('');
+  });
+
+  it('allows safe web schemes, mailto, sidecar, file, fragments, relative paths, and Windows drive paths', () => {
+    expect(safeMarkdownUrlTransform('https://kite.dev/docs')).toBe('https://kite.dev/docs');
+    expect(safeMarkdownUrlTransform('http://localhost:3000')).toBe('http://localhost:3000');
+    expect(safeMarkdownUrlTransform('mailto:dev@kite.dev')).toBe('mailto:dev@kite.dev');
+    expect(safeMarkdownUrlTransform('sidecar://android-cli-plugin/device-hub')).toBe(
+      'sidecar://android-cli-plugin/device-hub',
+    );
+    expect(safeMarkdownUrlTransform('file:///C:/repo/src/App.tsx')).toBe(
+      'file:///C:/repo/src/App.tsx',
+    );
+    expect(safeMarkdownUrlTransform('C:\\repo\\src\\app.ts')).toBe('C:\\repo\\src\\app.ts');
+    expect(safeMarkdownUrlTransform('C:/src/app.ts')).toBe('C:/src/app.ts');
+    expect(safeMarkdownUrlTransform('./README.md')).toBe('./README.md');
+    expect(safeMarkdownUrlTransform('../notes.md')).toBe('../notes.md');
+    expect(safeMarkdownUrlTransform('/Users/dev/notes.md')).toBe('/Users/dev/notes.md');
+    expect(safeMarkdownUrlTransform('src/App.tsx')).toBe('src/App.tsx');
+    expect(safeMarkdownUrlTransform('#section-1')).toBe('#section-1');
+  });
+
+  it('neutralizes dangerous markdown links in rendered output', () => {
+    render(
+      <MarkdownMessage text="[Bad](javascript:alert(1)) and [Good](https://kite.dev)" />,
+    );
+
+    expect(screen.queryByRole('link', { name: 'Bad' })).toBeNull();
+    const good = screen.getByRole('link', { name: 'Good' });
+    expect(good).toHaveAttribute('href', 'https://kite.dev');
   });
 });

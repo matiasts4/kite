@@ -159,6 +159,7 @@ let failedLocalStorageFallback: {
   config: OperatorProviderConfig;
   expectedStaleRaw: string | null;
 } | null = null;
+const inMemoryVaultCredentials: Partial<Record<keyof OperatorProviderConfig, string>> = {};
 
 function cloneOperatorConfig(cfg: OperatorProviderConfig): OperatorProviderConfig {
   return {
@@ -237,11 +238,12 @@ export function loadOperatorConfig(): OperatorProviderConfig {
     const raw = primaryRaw ?? safeGetLocalStorageItem(LEGACY_CONFIG_STORAGE_KEY);
     const legacyGrokTrans = safeGetLocalStorageItem('kite_grok_transcription_api_key') || '';
     if (!raw) {
-      return {
+      const baseCfg: OperatorProviderConfig = {
         ...DEFAULT_OPERATOR_CONFIG,
         grokTranscriptionApiKey: legacyGrokTrans || DEFAULT_OPERATOR_CONFIG.grokTranscriptionApiKey,
         persona: { ...DEFAULT_ARGOS_PERSONA },
       };
+      return isTauriRuntime() ? applyInMemoryVaultCredentials(baseCfg) : baseCfg;
     }
     const parsed = JSON.parse(raw) as Partial<OperatorProviderConfig>;
     const baseUrl = normalizeOpenCodeBaseUrl(parsed.opencodeBaseUrl);
@@ -290,9 +292,10 @@ export function loadOperatorConfig(): OperatorProviderConfig {
     }
 
     const storedElevenKey =
-      typeof parsed.elevenlabsApiKey === 'string'
+      (isTauriRuntime() ? inMemoryVaultCredentials.elevenlabsApiKey : undefined) ??
+      (typeof parsed.elevenlabsApiKey === 'string'
         ? parsed.elevenlabsApiKey
-        : DEFAULT_OPERATOR_CONFIG.elevenlabsApiKey;
+        : DEFAULT_OPERATOR_CONFIG.elevenlabsApiKey);
     const resolvedTtsEngine =
       storedElevenKey &&
       storedElevenKey.trim().length > 0 &&
@@ -301,7 +304,7 @@ export function loadOperatorConfig(): OperatorProviderConfig {
         ? 'elevenlabs'
         : parsed.ttsEngine ?? DEFAULT_OPERATOR_CONFIG.ttsEngine;
 
-    return {
+    const loaded: OperatorProviderConfig = {
       ...DEFAULT_OPERATOR_CONFIG,
       ...parsed,
       ttsEngine: resolvedTtsEngine,
@@ -347,8 +350,13 @@ export function loadOperatorConfig(): OperatorProviderConfig {
         figure: sanitizeArgosFigure(parsed.persona?.figure),
       },
     };
+    return isTauriRuntime() ? applyInMemoryVaultCredentials(loaded) : loaded;
   } catch {
-    return { ...DEFAULT_OPERATOR_CONFIG, persona: { ...DEFAULT_ARGOS_PERSONA } };
+    const fallback: OperatorProviderConfig = {
+      ...DEFAULT_OPERATOR_CONFIG,
+      persona: { ...DEFAULT_ARGOS_PERSONA },
+    };
+    return isTauriRuntime() ? applyInMemoryVaultCredentials(fallback) : fallback;
   }
 }
 
@@ -453,11 +461,42 @@ const VAULT_CREDENTIAL_FIELDS: Array<{ provider: string; field: keyof OperatorPr
   { provider: 'openai_realtime', field: 'openaiRealtimeApiKey' },
 ];
 
+function syncInMemoryVaultCredentials(cfg: OperatorProviderConfig): void {
+  for (const { field } of VAULT_CREDENTIAL_FIELDS) {
+    const val = cfg[field];
+    inMemoryVaultCredentials[field] = typeof val === 'string' ? val : '';
+  }
+}
+
+function applyInMemoryVaultCredentials(cfg: OperatorProviderConfig): OperatorProviderConfig {
+  const next = { ...cfg };
+  for (const { field } of VAULT_CREDENTIAL_FIELDS) {
+    const cached = inMemoryVaultCredentials[field];
+    if (typeof cached === 'string') {
+      (next as Record<string, unknown>)[field] = cached;
+    }
+  }
+  return next;
+}
+
+function stripVaultCredentials(cfg: OperatorProviderConfig): OperatorProviderConfig {
+  const stripped = { ...cfg };
+  for (const { field } of VAULT_CREDENTIAL_FIELDS) {
+    (stripped as Record<string, unknown>)[field] = '';
+  }
+  return stripped;
+}
+
 function persistOperatorConfigSnapshot(
   merged: OperatorProviderConfig,
   prevRaw: string | null
 ): void {
-  const serialized = JSON.stringify(merged);
+  const tauri = isTauriRuntime();
+  if (tauri) {
+    syncInMemoryVaultCredentials(merged);
+  }
+  const toPersist = tauri ? stripVaultCredentials(merged) : merged;
+  const serialized = JSON.stringify(toPersist);
   if (!writeOperatorConfigToLocalStorage(serialized)) {
     failedLocalStorageFallback = {
       config: cloneOperatorConfig(merged),
@@ -498,7 +537,7 @@ export function saveOperatorConfig(
 
   persistOperatorConfigSnapshot(merged, prevRaw);
 
-  if (effectivePatch.grokTranscriptionApiKey !== undefined) {
+  if (effectivePatch.grokTranscriptionApiKey !== undefined && !isTauriRuntime()) {
     try {
       localStorage.setItem(
         'kite_grok_transcription_api_key',
@@ -506,6 +545,12 @@ export function saveOperatorConfig(
       );
     } catch {
       // Non-critical mirror key; primary config and SQLite vault remain authoritative
+    }
+  } else if (isTauriRuntime()) {
+    try {
+      localStorage.removeItem('kite_grok_transcription_api_key');
+    } catch {
+      // Ignore storage cleanup errors
     }
   }
 
@@ -640,6 +685,9 @@ export function resetOperatorConfigDebounceForTest(): void {
   pendingFlushListeners = [];
   failedLocalStorageFallback = null;
   localSaveGeneration = 0;
+  for (const { field } of VAULT_CREDENTIAL_FIELDS) {
+    delete inMemoryVaultCredentials[field];
+  }
 }
 
 function newOpenCodeSessionId(): string {
@@ -700,6 +748,15 @@ export async function syncNativeCredentialsWithVault(): Promise<OperatorProvider
           return undefined;
         }
       );
+      syncInMemoryVaultCredentials(cfg);
+      if (hadStoredConfig) {
+        persistOperatorConfigSnapshot(cfg, safeGetLocalStorageItem(CONFIG_STORAGE_KEY));
+      }
+      try {
+        localStorage.removeItem('kite_grok_transcription_api_key');
+      } catch {
+        // ignore
+      }
     }
 
     const hydratedPatch: Partial<OperatorProviderConfig> = {};
@@ -749,13 +806,6 @@ export async function syncNativeCredentialsWithVault(): Promise<OperatorProvider
         const vaultKey = typeof res?.key === 'string' ? res.key.trim() : '';
         if (vaultKey.length > 0) {
           (hydratedPatch as any)[field] = vaultKey;
-          if (provider === 'grok_transcription') {
-            try {
-              localStorage.setItem('kite_grok_transcription_api_key', vaultKey);
-            } catch {
-              // Ignore non-critical mirror error
-            }
-          }
           if (
             provider === 'elevenlabs' &&
             !hydratedPatch.ttsEngineExplicit &&

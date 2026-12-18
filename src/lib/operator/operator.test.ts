@@ -735,7 +735,10 @@ describe('OperatorConfig SQLite Vault Sync & Protection', () => {
       provider: 'elevenlabs',
       key: 'xi_tts_secret_key',
     });
-    expect(localStorage.getItem('kite_grok_transcription_api_key')).toBe('xai-stt-secret-key');
+    expect(localStorage.getItem('kite_grok_transcription_api_key')).toBeNull();
+    const storedAfterSave = JSON.parse(localStorage.getItem(OPERATOR_CONFIG_STORAGE_KEY) || '{}');
+    expect(storedAfterSave.grokTranscriptionApiKey).toBe('');
+    expect(storedAfterSave.elevenlabsApiKey).toBe('');
 
     vi.clearAllMocks();
 
@@ -780,7 +783,13 @@ describe('OperatorConfig SQLite Vault Sync & Protection', () => {
     expect(synced.cloudflareApiToken).toBe('cf-token-123');
     expect(synced.cloudflareAccountId).toBe('cf-acc-456');
     expect(synced.ttsEngine).toBe('elevenlabs');
-    expect(localStorage.getItem('kite_grok_transcription_api_key')).toBe('xai-voice-stt-key');
+    expect(localStorage.getItem('kite_grok_transcription_api_key')).toBeNull();
+    const storedAfterSync = JSON.parse(localStorage.getItem(OPERATOR_CONFIG_STORAGE_KEY) || '{}');
+    expect(storedAfterSync.grokApiKey).toBe('');
+    expect(storedAfterSync.grokTranscriptionApiKey).toBe('');
+    expect(storedAfterSync.elevenlabsApiKey).toBe('');
+    expect(storedAfterSync.cloudflareApiToken).toBe('');
+    expect(storedAfterSync.cloudflareAccountId).toBe('');
 
     const reloaded = loadOperatorConfig();
     expect(reloaded.grokTranscriptionApiKey).toBe('xai-voice-stt-key');

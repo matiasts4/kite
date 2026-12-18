@@ -316,7 +316,7 @@ fn ensure_started_for_turn_locked(session: &mut ManagedSession) -> Result<StartM
     }
 }
 
-fn write_turn_only_locked(
+pub(super) fn write_turn_only_locked(
     session: &mut ManagedSession,
     thread_id: &str,
     command_id: &str,

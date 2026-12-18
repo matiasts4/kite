@@ -5,12 +5,14 @@
 //! provider. Driver adapters provide a [`SessionTransport`], and tests use the
 //! deterministic [`ScriptedTransport`].
 
+mod continuation;
 mod eviction;
 mod governor;
 mod manager;
 mod scripted;
 mod types;
 
+pub use continuation::*;
 pub use eviction::*;
 pub use governor::*;
 pub use manager::*;

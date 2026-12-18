@@ -1467,12 +1467,12 @@ pub fn launch_provider(
                                 Err(reason) => Err(ManagedSendError::Start(reason)),
                             }
                         };
+                        if super::session_liveness::is_run_closed_or_finished(&run_id) {
+                            return;
+                        }
                         match outcome {
                             Ok(receipt) => {
-                                commit_thread_mind_fingerprint(
-                                    &thread_id,
-                                    mind_fingerprint.as_ref(),
-                                );
+                                commit_thread_mind_fingerprint(&thread_id, mind_fingerprint.as_ref());
                                 if let Some(fb) = receipt.resume_fallback {
                                     emit_notice_item(
                                         &thread_id,
@@ -1481,10 +1481,8 @@ pub fn launch_provider(
                                     );
                                 }
                                 super::turn::pump_persistent_session_with_permit(
-                                    thread_id.clone(),
-                                    run_id.clone(),
-                                    assistant_id.clone(),
-                                    persistent_permit,
+                                    thread_id.clone(), run_id.clone(), assistant_id.clone(),
+                                    Some(receipt.generation), persistent_permit,
                                 );
                                 return;
                             }

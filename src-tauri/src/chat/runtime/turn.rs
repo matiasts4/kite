@@ -406,13 +406,14 @@ fn process_pump_activity_line(
 /// pump stops at a completed turn, a provider exit, a failure, or a run the
 /// user already finished.
 pub fn pump_persistent_session(thread_id: String, run_id: String, assistant_id: String) {
-    pump_persistent_session_with_permit(thread_id, run_id, assistant_id, None);
+    pump_persistent_session_with_permit(thread_id, run_id, assistant_id, None, None);
 }
 
 pub(crate) fn pump_persistent_session_with_permit(
     thread_id: String,
     run_id: String,
     assistant_id: String,
+    expected_generation: Option<u64>,
     permit: Option<crate::chat::session::GovernorPermit>,
 ) {
     std::thread::spawn(move || {
@@ -469,13 +470,18 @@ pub(crate) fn pump_persistent_session_with_permit(
         } else {
             (false, std::collections::HashSet::new())
         };
+        let mut liveness = super::session_liveness::PumpLivenessTracker::new(expected_generation);
         let mut had_events = false;
         loop {
             wait_before_next_poll(&thread_id, had_events);
+            if super::session_liveness::is_run_closed_or_finished(&run_id) {
+                return;
+            }
             flush_pipeline_deltas(&thread_id, &run_id, &assistant_id);
-            let (events, handle, transport_handle) =
-                crate::chat::session::poll_thread_lockfree(session_manager(), &thread_id)
-                    .unwrap_or_default();
+            let (events, handle, transport_handle, liveness_meta) =
+                super::session_liveness::extract_poll_parts(
+                    crate::chat::session::poll_thread_state_lockfree(session_manager(), &thread_id),
+                );
             had_events = !events.is_empty();
             if let Some(active_cid) = transport_handle
                 .as_deref()
@@ -707,31 +713,30 @@ pub(crate) fn pump_persistent_session_with_permit(
                     &thread_id, &run_id, &assistant_id, &driver_name, observed_conversation_id.as_deref(),
                     exited_abruptly, pending_notices, outcome, &mut loop_state,
                 ).is_continue() {
+                    liveness.reset_after_recovery();
                     continue;
                 }
                 return;
             }
-            for notice in pending_notices {
-                emit_notice_item(&thread_id, &run_id, &notice);
+            let mut loop_state = super::antigravity_recovery::PersistentPumpLoopState {
+                fallback: &mut fallback, recovery: &mut recovery,
+                turn_started_at_ms: &mut turn_started_at_ms, last_stdout_step_index: &mut last_stdout_step_index,
+                last_progress: &mut last_progress, last_stdout_event: &mut last_stdout_event,
+                last_transcript_probe: &mut last_transcript_probe, quiet_noted: &mut quiet_noted,
+            };
+            if super::session_liveness::check_and_settle_if_orphaned(
+                &mut liveness, &liveness_meta, had_events, &thread_id, &run_id, &assistant_id,
+                &driver_name, observed_conversation_id.as_deref(), pending_notices, &mut loop_state,
+            ).is_break() {
+                return;
             }
-            let finished = live_turns()
-                .lock()
-                .unwrap()
-                .runs
-                .get(&run_id)
-                .map(|run| run.finished || run.closing)
-                .unwrap_or(true);
-            if finished {
+            if super::session_liveness::is_run_closed_or_finished(&run_id) {
                 let handle = {
                     let manager = session_manager().lock().unwrap();
                     manager.status(&thread_id).and_then(|r| r.resume_handle.clone())
                 };
                 if let Some(h) = handle.as_deref() {
-                    sync_thread_provider_session_id_for_provider(
-                        &thread_id,
-                        Some(&driver_name),
-                        Some(h),
-                    );
+                    sync_thread_provider_session_id_for_provider(&thread_id, Some(&driver_name), Some(h));
                 }
                 return;
             }

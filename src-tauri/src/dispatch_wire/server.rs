@@ -2650,9 +2650,10 @@ fn execute_agent_command_inner(
                         mutated_thread = Some(thread.clone());
                     }
                 }
-                if let Ok(mut mgr) = crate::chat::runtime::session_manager().lock() {
-                    mgr.invalidate_session(&clean_tid);
-                }
+                crate::chat::runtime::session_liveness::invalidate_thread_session_and_settle_active_run(
+                    &clean_tid,
+                    "Turn stopped because the thread working directory changed.",
+                );
                 if let Some(ref t) = mutated_thread {
                     crate::chat::thread_index::index_thread(t);
                     crate::persist::persist();

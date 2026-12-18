@@ -906,14 +906,18 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.trim().is_empty());
         touch(thread);
-        let cloned = thread.clone();
+        let mut cloned = thread.clone();
         drop(items);
         if clear_risky_bypass {
             crate::chat::runtime::pipeline::clear_thread_risky_commands_approval_ram(thread_id);
         }
         if fresh_context || switched_provider || switched_workspace {
-            if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {
-                manager.invalidate_session(thread_id);
+            if let Some(refreshed) = crate::chat::runtime::session_liveness::invalidate_after_thread_reconfigure(
+                thread_id,
+                fresh_context,
+                switched_provider,
+            ) {
+                cloned = refreshed;
             }
         }
         if !preserve_global_defaults {

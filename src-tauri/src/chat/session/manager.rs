@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::json;
@@ -19,6 +20,7 @@ pub(super) struct ManagedSession {
     pub(super) reaping: bool,
     pub(super) replaced: bool,
     pub(super) handle_cleared: bool,
+    pub(super) invalidated: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +39,7 @@ enum StartMode {
 #[derive(Default)]
 pub struct SessionManager {
     pub(super) sessions: HashMap<String, Arc<Mutex<ManagedSession>>>,
+    pub(super) invalidation_flags: HashMap<String, Arc<AtomicBool>>,
     pub(super) commands: HashMap<String, CommandRecord>,
     pub(super) command_order: VecDeque<String>,
     pub(super) ephemeral_threads: HashSet<String>,
@@ -190,7 +193,7 @@ fn evaluate_existing_for_attach(
     Ok((prior_generation, carry_handle))
 }
 
-fn clear_pipeline_stop_state(thread_id: &str) {
+pub(super) fn clear_pipeline_stop_state(thread_id: &str) {
     crate::chat::runtime::pipeline::clear_acp_approval_wire(thread_id);
     crate::chat::runtime::pipeline::clear_session_auto_approved(thread_id);
 }
@@ -523,17 +526,9 @@ impl SessionManager {
             .or_else(|| replacement.and_then(|(_, carried)| carried));
         let thread_id = spec.thread_id.clone();
         let record = build_session_record(spec, generation, resume_handle);
-        self.sessions.insert(
-            thread_id,
-            Arc::new(Mutex::new(ManagedSession {
-                record,
-                transport,
-                events: VecDeque::new(),
-                reaping: false,
-                replaced: false,
-                handle_cleared: false,
-            })),
-        );
+        let (managed, flag) = ManagedSession::new(record, transport);
+        self.invalidation_flags.insert(thread_id.clone(), flag);
+        self.sessions.insert(thread_id, Arc::new(Mutex::new(managed)));
         self.prune_terminal_sessions(DEFAULT_MAX_TERMINAL_SESSIONS);
         Ok(AttachOutcome::Attached { generation })
     }
@@ -653,8 +648,19 @@ impl SessionManager {
     /// Stops and removes any active or warm session for `thread_id` so the next turn
     /// starts a brand-new provider session without carrying over a prior resume handle.
     pub fn invalidate_session(&mut self, thread_id: &str) {
-        let _ = self.stop(thread_id);
-        self.sessions.remove(thread_id);
+        if let Some(flag) = self.invalidation_flags.remove(thread_id) {
+            flag.store(true, Ordering::Release);
+        }
+        if let Some(session_arc) = self.sessions.remove(thread_id) {
+            let mut session = lock_session(&session_arc);
+            session.invalidated.store(true, Ordering::Release);
+            session.replaced = true;
+            if session.record.state != SessionState::Closed {
+                let _ = stop_session_locked(&mut session);
+            }
+        }
+        self.ephemeral_threads.remove(thread_id);
+        clear_pipeline_stop_state(thread_id);
     }
 
     pub fn stop(&mut self, thread_id: &str) -> Result<(), SessionError> {
@@ -702,15 +708,8 @@ pub fn poll_thread_lockfree(
     manager: &Mutex<SessionManager>,
     thread_id: &str,
 ) -> Result<(Vec<SessionEvent>, Option<String>, Option<String>), SessionError> {
-    let session_arc = {
-        let mgr = lock_manager(manager);
-        mgr.session_handle(thread_id)?
-    };
-    let mut session = lock_session(&session_arc);
-    let events = poll_session_locked(&mut session);
-    let record_handle = session.record.resume_handle.clone();
-    let transport_handle = session_transport_resume_handle(&session);
-    Ok((events, record_handle, transport_handle))
+    let snap = poll_thread_state_lockfree(manager, thread_id)?;
+    Ok((snap.events, snap.resume_handle, snap.transport_resume_handle))
 }
 
 /// Waits up to `timeout` for new transport events on `thread_id` without
@@ -827,14 +826,9 @@ where
                     let thread_id = spec.thread_id.clone();
                     let resume_handle = spec.resume_handle.clone();
                     let record = build_session_record(spec.clone(), 1, resume_handle);
-                    let new_arc = Arc::new(Mutex::new(ManagedSession {
-                        record,
-                        transport: new_transport,
-                        events: VecDeque::new(),
-                        reaping: false,
-                        replaced: false,
-                        handle_cleared: false,
-                    }));
+                    let (managed, flag) = ManagedSession::new(record, new_transport);
+                    let new_arc = Arc::new(Mutex::new(managed));
+                    mgr.invalidation_flags.insert(thread_id.clone(), flag);
                     mgr.sessions.insert(thread_id.clone(), Arc::clone(&new_arc));
                     mgr.prune_terminal_sessions(DEFAULT_MAX_TERMINAL_SESSIONS);
                     let lru = if spec.mode == SessionMode::Persistent {
@@ -922,14 +916,9 @@ where
                 let resume_handle = spec.resume_handle.clone().or(carry_handle);
                 let record =
                     build_session_record(spec.clone(), prior_generation + 1, resume_handle);
-                let new_arc = Arc::new(Mutex::new(ManagedSession {
-                    record,
-                    transport: new_transport,
-                    events: VecDeque::new(),
-                    reaping: false,
-                    replaced: false,
-                    handle_cleared: false,
-                }));
+                let (managed, flag) = ManagedSession::new(record, new_transport);
+                let new_arc = Arc::new(Mutex::new(managed));
+                mgr.invalidation_flags.insert(thread_id.clone(), flag);
                 mgr.sessions.insert(thread_id.clone(), Arc::clone(&new_arc));
                 mgr.prune_terminal_sessions(DEFAULT_MAX_TERMINAL_SESSIONS);
                 let lru = if spec.mode == SessionMode::Persistent {
@@ -951,13 +940,21 @@ where
 
     let receipt = {
         let mut session = lock_session(&target_arc);
-        if session.replaced {
-            return Err(LockfreeSendError::Start(SessionError::NotAttached(
+        if session.replaced || session.invalidated.load(Ordering::Acquire) {
+            return Err(LockfreeSendError::Turn(SessionError::NotAttached(
                 spec.thread_id,
             )));
         }
         let start_mode =
             ensure_started_for_turn_locked(&mut session).map_err(LockfreeSendError::Start)?;
+        if session.replaced || session.invalidated.load(Ordering::Acquire) {
+            if session.record.state != SessionState::Closed {
+                let _ = stop_session_locked(&mut session);
+            }
+            return Err(LockfreeSendError::Turn(SessionError::NotAttached(
+                spec.thread_id,
+            )));
+        }
         let (selected_prompt, resume_fallback) = match start_mode {
             StartMode::Warm => (delivery.warm_prompt, None),
             StartMode::Resumed => (delivery.resumed_prompt, None),

@@ -45,7 +45,7 @@ import {
   consumePendingFilePreview,
   FilePreviewRequest,
 } from '../../lib/filePreviewNav';
-import { externalUrlFromToken, pathCandidateFromToken } from './files/filesLinkUtils';
+import { externalUrlFromToken, matchOpenTabByCandidate, pathCandidateFromToken } from './files/filesLinkUtils';
 import { useFilesTabsPersistence } from './files/useFilesTabsPersistence';
 import {
   type DockScopeKey,
@@ -78,67 +78,21 @@ const LEGACY_BASE64_PREVIEW_RE = /\.(png|jpe?g|gif|webp|svg|ico|bmp|pdf|tiff?|av
 const UNSUPPORTED_BINARY_RE =
   /\.(flv|wmv|3gp|wma|zip|tar|gz|bz2|xz|7z|rar|iso|dmg|exe|dll|so|dylib|bin|wasm|docx?|xlsx?|pptx?)$/i;
 
-export const MAX_OPEN_FILE_TABS = 12;
-export const MAX_FOLDER_CHILDREN_CACHE = 120;
-export const MAX_PATH_TO_ENTRY_CACHE = 2000;
-
-export function pruneMapLru<K, V>(map: Map<K, V>, maxEntries: number, protectedKeys?: ReadonlySet<K>): Map<K, V> {
-  if (map.size <= maxEntries) return map;
-  const next = new Map(map);
-  for (const key of next.keys()) {
-    if (next.size <= maxEntries) break;
-    if (protectedKeys?.has(key)) continue;
-    next.delete(key);
-  }
-  // If still above limit because everything was protected, fall back to evicting oldest entries.
-  while (next.size > maxEntries) {
-    const oldest = next.keys().next().value;
-    if (oldest === undefined) break;
-    next.delete(oldest);
-  }
-  return next;
-}
-
-export function rebindOpenFileTabAfterRename(
-  tab: OpenFileTab,
-  resourceId: string,
-  newEntryId: string,
-  newName: string,
-  newRelativePath: string
-): OpenFileTab {
-  return {
-    ...tab,
-    entryId: newEntryId,
-    name: newName,
-    relativePath: newRelativePath,
-    mediaInfo: tab.mediaInfo
-      ? {
-          ...tab.mediaInfo,
-          src: buildMediaProtocolUrl(`${resourceId}/${newEntryId}/${newName}`),
-        }
-      : tab.mediaInfo,
-  };
-}
-
-export function appendOpenFileTabLru(
-  tabs: OpenFileTab[],
-  newTab: OpenFileTab,
-  maxTabs: number = MAX_OPEN_FILE_TABS
-): OpenFileTab[] {
-  const deduped = tabs.filter((t) => t.entryId !== newTab.entryId);
-  const combined = [...deduped, newTab];
-  if (combined.length <= maxTabs) return combined;
-  const next = [...combined];
-  while (next.length > maxTabs) {
-    // Prefer evicting the oldest clean (unmodified) non-newest tab so unsaved edits are preserved.
-    const cleanIdx = next.findIndex(
-      (t, idx) => idx < next.length - 1 && t.draftText === t.initialText
-    );
-    if (cleanIdx === -1) break;
-    next.splice(cleanIdx, 1);
-  }
-  return next;
-}
+export {
+  MAX_OPEN_FILE_TABS,
+  MAX_FOLDER_CHILDREN_CACHE,
+  MAX_PATH_TO_ENTRY_CACHE,
+  pruneMapLru,
+  rebindOpenFileTabAfterRename,
+  appendOpenFileTabLru,
+} from './files/filesTabHelpers';
+import {
+  MAX_FOLDER_CHILDREN_CACHE,
+  MAX_PATH_TO_ENTRY_CACHE,
+  pruneMapLru,
+  rebindOpenFileTabAfterRename,
+  appendOpenFileTabLru,
+} from './files/filesTabHelpers';
 
 export interface FilesViewProps {
   workspaceId: string | null;
@@ -336,6 +290,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [loadingContent, setLoadingContent] = useState<boolean>(false);
 
   const isResizingRef = useRef<boolean>(false);
+  const openFilesRef = useRef<OpenFileTab[]>(openFiles);
+  openFilesRef.current = openFiles;
+  const openRequestSeqRef = useRef<number>(0);
   const activeTab = openFiles.find((f) => f.entryId === activeFileId) || null;
   const isModified = activeTab ? activeTab.draftText !== activeTab.initialText : false;
 
@@ -702,39 +659,79 @@ export const FilesView: React.FC<FilesViewProps> = ({
 
   // Open File or Folder Candidate
   const openCandidate = useCallback(
-    async (req: FilePreviewRequest, options?: { recordHistory?: boolean }) => {
+    async (
+      req: FilePreviewRequest,
+      options?: { recordHistory?: boolean; activate?: boolean }
+    ) => {
       const shouldRecordHistory = options?.recordHistory !== false;
-      setMode('files');
+      const shouldActivate = options?.activate !== false;
+      const primaryCandidate = req.baseRelativePath
+        ? resolveMarkdownRelativeCandidate(req.baseRelativePath, req.candidate)
+        : req.candidate;
+
+      const candidatesToTry: string[] = [primaryCandidate];
+      if (
+        req.baseRelativePath &&
+        primaryCandidate === req.candidate &&
+        !/^(?:https?|mailto|file|sidecar):/i.test(req.candidate.trim()) &&
+        !/^[a-zA-Z]:[\\/]/.test(req.candidate.trim()) &&
+        !req.candidate.trim().startsWith('/') &&
+        !req.candidate.trim().startsWith('\\')
+      ) {
+        const normalizedBase = req.baseRelativePath.replace(/\\/g, '/');
+        const lastSlash = normalizedBase.lastIndexOf('/');
+        if (lastSlash > 0) {
+          const siblingCandidate = `${normalizedBase.slice(0, lastSlash)}/${req.candidate.trim()}`;
+          candidatesToTry.unshift(siblingCandidate);
+        }
+      }
+
+      // Fast path: switch immediately if the target file is already open in the active workspace.
+      if (!req.workspaceId || req.workspaceId === currentWsId) {
+        const fastMatch = matchOpenTabByCandidate(openFilesRef.current, candidatesToTry);
+        if (fastMatch) {
+          if (!shouldActivate) return;
+          openRequestSeqRef.current += 1;
+          setMode('files');
+          setFileError(null);
+          setLoadingContent(false);
+          setFolderRevealTarget(null);
+          if (req.collapseTree) {
+            setShowTree(false);
+          }
+          setTargetLine(fastMatch.line ?? req.line ?? null);
+          const matchedTab = fastMatch.tab;
+          if (matchedTab.mediaInfo || matchedTab.previewData || matchedTab.isUnsupportedBinary) {
+            setIsEditMode(false);
+          }
+          setActiveFileId(matchedTab.entryId);
+          if (shouldRecordHistory && currentWsId) {
+            recordNavEntry({
+              kind: 'file',
+              workspaceId: currentWsId,
+              entryId: matchedTab.entryId,
+              relativePath: matchedTab.relativePath,
+              displayName: matchedTab.name,
+            });
+          }
+          return;
+        }
+      }
+
+      const requestSeq = shouldActivate ? ++openRequestSeqRef.current : -1;
+      const isStale = () => shouldActivate && openRequestSeqRef.current !== requestSeq;
+
+      if (shouldActivate) {
+        setMode('files');
+        setLoadingContent(true);
+        setFileError(null);
+      }
       const origin = req.workspaceId || currentWsId
         ? { kind: 'workspace', workspaceId: req.workspaceId || currentWsId }
         : { kind: 'global' };
 
-      setLoadingContent(true);
-      setFileError(null);
-
       try {
-        const primaryCandidate = req.baseRelativePath
-          ? resolveMarkdownRelativeCandidate(req.baseRelativePath, req.candidate)
-          : req.candidate;
-
         let link: ResolvedFileLink | null = null;
-        const candidatesToTry: string[] = [primaryCandidate];
-        if (
-          req.baseRelativePath &&
-          primaryCandidate === req.candidate &&
-          !/^(?:https?|mailto|file|sidecar):/i.test(req.candidate.trim()) &&
-          !/^[a-zA-Z]:[\\/]/.test(req.candidate.trim()) &&
-          !req.candidate.trim().startsWith('/') &&
-          !req.candidate.trim().startsWith('\\')
-        ) {
-          const normalizedBase = req.baseRelativePath.replace(/\\/g, '/');
-          const lastSlash = normalizedBase.lastIndexOf('/');
-          if (lastSlash > 0) {
-            const siblingCandidate = `${normalizedBase.slice(0, lastSlash)}/${req.candidate.trim()}`;
-            candidatesToTry.unshift(siblingCandidate);
-          }
-        }
-
         let lastResolveErr: unknown = null;
         for (const cand of candidatesToTry) {
           try {
@@ -758,16 +755,16 @@ export const FilesView: React.FC<FilesViewProps> = ({
             translate(filesDiffsMessages, 'errResolveFile', { candidate: req.candidate })
           );
         }
+        if (isStale()) return;
 
         const switchedWorkspace =
           link.workspaceId !== currentWsId && link.workspaceId !== 'global-files';
 
         if (link.kind === 'directory') {
+          if (!shouldActivate) return;
           if (switchedWorkspace) {
             hydratedTreeWsRef.current = link.workspaceId;
-            if (onSelectWorkspace) {
-              onSelectWorkspace(link.workspaceId);
-            }
+            if (onSelectWorkspace) onSelectWorkspace(link.workspaceId);
             setCurrentWsId(link.workspaceId);
           }
           await revealFolderInTree(
@@ -776,6 +773,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
             link.relativePath,
             switchedWorkspace
           );
+          if (isStale()) return;
           if (shouldRecordHistory) {
             recordNavEntry({
               kind: 'folder',
@@ -785,23 +783,17 @@ export const FilesView: React.FC<FilesViewProps> = ({
               displayName: link.displayName || translate(filesDiffsMessages, 'workspaceFallback'),
             });
           }
-          setLoadingContent(false);
           return;
         }
 
-        setFolderRevealTarget(null);
-        if (req.collapseTree) {
-          setShowTree(false);
-        }
-
-        const effectiveLine = link.line ?? req.line ?? null;
-        setTargetLine(effectiveLine);
-
-        if (switchedWorkspace) {
-          if (onSelectWorkspace) {
-            onSelectWorkspace(link.workspaceId);
+        if (shouldActivate) {
+          setFolderRevealTarget(null);
+          if (req.collapseTree) setShowTree(false);
+          setTargetLine(link.line ?? req.line ?? null);
+          if (switchedWorkspace) {
+            if (onSelectWorkspace) onSelectWorkspace(link.workspaceId);
+            setCurrentWsId(link.workspaceId);
           }
-          setCurrentWsId(link.workspaceId);
         }
         setResourceId(link.resourceId);
 
@@ -816,49 +808,50 @@ export const FilesView: React.FC<FilesViewProps> = ({
           });
         };
 
-        const existing = openFiles.find(
+        const commitTab = (tab: OpenFileTab, isNonText: boolean) => {
+          setOpenFiles((prev) => appendOpenFileTabLru(prev, tab));
+          if (!shouldActivate || isStale()) return;
+          if (isNonText) setIsEditMode(false);
+          setActiveFileId(tab.entryId);
+          recordOpenedFile(tab.entryId, tab.relativePath, tab.name);
+        };
+
+        const existing = openFilesRef.current.find(
           (f) => f.entryId === link.entryId || f.relativePath === link.relativePath
         );
         if (existing) {
-          if (existing.mediaInfo || existing.previewData || existing.isUnsupportedBinary) {
-            setIsEditMode(false);
+          if (shouldActivate && !isStale()) {
+            if (existing.mediaInfo || existing.previewData || existing.isUnsupportedBinary) {
+              setIsEditMode(false);
+            }
+            setActiveFileId(existing.entryId);
+            recordOpenedFile(existing.entryId, existing.relativePath, existing.name);
           }
-          setActiveFileId(existing.entryId);
-          recordOpenedFile(existing.entryId, existing.relativePath, existing.name);
-          setLoadingContent(false);
           return;
         }
 
         if (STREAMABLE_MEDIA_RE.test(link.displayName)) {
           try {
-            const mediaInfo = await readFilesMediaInfo(
-              link.workspaceId,
-              link.resourceId,
-              link.entryId
-            );
-            const src = buildMediaProtocolUrl(mediaInfo.protocolPath);
-            const newTab: OpenFileTab = {
-              entryId: link.entryId,
-              name: link.displayName,
-              relativePath: link.relativePath,
-              revision: '',
-              draftText: '',
-              initialText: '',
-              byteSize: mediaInfo.byteSize,
-              mediaInfo: {
-                kind: mediaInfo.kind,
-                mime: mediaInfo.mime,
-                src,
+            const mediaInfo = await readFilesMediaInfo(link.workspaceId, link.resourceId, link.entryId);
+            commitTab(
+              {
+                entryId: link.entryId,
+                name: link.displayName,
+                relativePath: link.relativePath,
+                revision: '',
+                draftText: '',
+                initialText: '',
                 byteSize: mediaInfo.byteSize,
+                mediaInfo: {
+                  kind: mediaInfo.kind,
+                  mime: mediaInfo.mime,
+                  src: buildMediaProtocolUrl(mediaInfo.protocolPath),
+                  byteSize: mediaInfo.byteSize,
+                },
+                previewData: null,
               },
-              previewData: null,
-            };
-
-            setIsEditMode(false);
-            setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
-            setActiveFileId(link.entryId);
-            recordOpenedFile(link.entryId, link.relativePath, link.displayName);
-            setLoadingContent(false);
+              true
+            );
             return;
           } catch (err) {
             console.warn('[FilesView] Media info IPC failed, trying legacy preview fallback:', err);
@@ -872,8 +865,100 @@ export const FilesView: React.FC<FilesViewProps> = ({
                 resourceId: link.resourceId,
                 entryId: link.entryId,
               });
+              commitTab(
+                {
+                  entryId: link.entryId,
+                  name: link.displayName,
+                  relativePath: link.relativePath,
+                  revision: '',
+                  draftText: '',
+                  initialText: '',
+                  byteSize: preview.byteSize ?? link.byteSize,
+                  previewData: {
+                    mime: preview.mime,
+                    base64: preview.base64,
+                    byteSize: preview.byteSize ?? link.byteSize,
+                  },
+                },
+                true
+              );
+              return;
+            } catch (err) {
+              console.warn('[FilesView] Legacy base64 preview IPC failed:', err);
+            }
+          }
 
-              const newTab: OpenFileTab = {
+          commitTab(
+            {
+              entryId: link.entryId,
+              name: link.displayName,
+              relativePath: link.relativePath,
+              revision: '',
+              draftText: '',
+              initialText: '',
+              byteSize: link.byteSize,
+              previewData: null,
+              mediaInfo: null,
+              isUnsupportedBinary: true,
+            },
+            true
+          );
+          return;
+        }
+
+        if (UNSUPPORTED_BINARY_RE.test(link.displayName)) {
+          commitTab(
+            {
+              entryId: link.entryId,
+              name: link.displayName,
+              relativePath: link.relativePath,
+              revision: '',
+              draftText: '',
+              initialText: '',
+              byteSize: link.byteSize,
+              previewData: null,
+              mediaInfo: null,
+              isUnsupportedBinary: true,
+            },
+            true
+          );
+          return;
+        }
+
+        try {
+          const textRes = await invokeCommand<FilesTextResponse>('read_files_text', {
+            supportedSchemaVersion: 1,
+            workspaceId: link.workspaceId,
+            resourceId: link.resourceId,
+            entryId: link.entryId,
+          });
+          commitTab(
+            {
+              entryId: link.entryId,
+              name: link.displayName,
+              relativePath: link.relativePath,
+              revision: textRes.revision || '',
+              draftText: textRes.text,
+              initialText: textRes.text,
+              encoding: textRes.encoding,
+              lineEnding: textRes.lineEnding,
+              byteSize: link.byteSize,
+              previewData: null,
+              mediaInfo: null,
+            },
+            false
+          );
+        } catch (textErr) {
+          console.warn('[FilesView] Text read failed, trying preview fallback:', textErr);
+          try {
+            const preview = await invokeCommand<FilesPreviewResponse>('read_files_preview', {
+              supportedSchemaVersion: 1,
+              workspaceId: link.workspaceId,
+              resourceId: link.resourceId,
+              entryId: link.entryId,
+            });
+            commitTab(
+              {
                 entryId: link.entryId,
                 name: link.displayName,
                 relativePath: link.relativePath,
@@ -886,147 +971,43 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   base64: preview.base64,
                   byteSize: preview.byteSize ?? link.byteSize,
                 },
-              };
-
-              setIsEditMode(false);
-              setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
-              setActiveFileId(link.entryId);
-              recordOpenedFile(link.entryId, link.relativePath, link.displayName);
-              setLoadingContent(false);
-              return;
-            } catch (err) {
-              console.warn('[FilesView] Legacy base64 preview IPC failed:', err);
-            }
-          }
-
-          const fallbackTab: OpenFileTab = {
-            entryId: link.entryId,
-            name: link.displayName,
-            relativePath: link.relativePath,
-            revision: '',
-            draftText: '',
-            initialText: '',
-            byteSize: link.byteSize,
-            previewData: null,
-            mediaInfo: null,
-            isUnsupportedBinary: true,
-          };
-          setIsEditMode(false);
-          setOpenFiles((prev) => appendOpenFileTabLru(prev, fallbackTab));
-          setActiveFileId(link.entryId);
-          recordOpenedFile(link.entryId, link.relativePath, link.displayName);
-          setLoadingContent(false);
-          return;
-        }
-
-        if (UNSUPPORTED_BINARY_RE.test(link.displayName)) {
-          const newTab: OpenFileTab = {
-            entryId: link.entryId,
-            name: link.displayName,
-            relativePath: link.relativePath,
-            revision: '',
-            draftText: '',
-            initialText: '',
-            byteSize: link.byteSize,
-            previewData: null,
-            mediaInfo: null,
-            isUnsupportedBinary: true,
-          };
-
-          setIsEditMode(false);
-          setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
-          setActiveFileId(link.entryId);
-          recordOpenedFile(link.entryId, link.relativePath, link.displayName);
-          setLoadingContent(false);
-          return;
-        }
-
-        try {
-          const textRes = await invokeCommand<FilesTextResponse>('read_files_text', {
-            supportedSchemaVersion: 1,
-            workspaceId: link.workspaceId,
-            resourceId: link.resourceId,
-            entryId: link.entryId,
-          });
-
-          const newTab: OpenFileTab = {
-            entryId: link.entryId,
-            name: link.displayName,
-            relativePath: link.relativePath,
-            revision: textRes.revision || '',
-            draftText: textRes.text,
-            initialText: textRes.text,
-            encoding: textRes.encoding,
-            lineEnding: textRes.lineEnding,
-            byteSize: link.byteSize,
-            previewData: null,
-            mediaInfo: null,
-          };
-
-          setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
-          setActiveFileId(link.entryId);
-          recordOpenedFile(link.entryId, link.relativePath, link.displayName);
-        } catch (textErr) {
-          console.warn('[FilesView] Text read failed, trying preview fallback:', textErr);
-          try {
-            const preview = await invokeCommand<FilesPreviewResponse>('read_files_preview', {
-              supportedSchemaVersion: 1,
-              workspaceId: link.workspaceId,
-              resourceId: link.resourceId,
-              entryId: link.entryId,
-            });
-
-            const newTab: OpenFileTab = {
-              entryId: link.entryId,
-              name: link.displayName,
-              relativePath: link.relativePath,
-              revision: '',
-              draftText: '',
-              initialText: '',
-              byteSize: preview.byteSize ?? link.byteSize,
-              previewData: {
-                mime: preview.mime,
-                base64: preview.base64,
-                byteSize: preview.byteSize ?? link.byteSize,
               },
-            };
-
-            setIsEditMode(false);
-            setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
-            setActiveFileId(link.entryId);
-            recordOpenedFile(link.entryId, link.relativePath, link.displayName);
+              true
+            );
           } catch (previewErr) {
             console.warn('[FilesView] Binary fallback opened for non-previewable file:', previewErr);
-            const newTab: OpenFileTab = {
-              entryId: link.entryId,
-              name: link.displayName,
-              relativePath: link.relativePath,
-              revision: '',
-              draftText: '',
-              initialText: '',
-              byteSize: link.byteSize,
-              previewData: null,
-              mediaInfo: null,
-              isUnsupportedBinary: true,
-            };
-
-            setIsEditMode(false);
-            setOpenFiles((prev) => appendOpenFileTabLru(prev, newTab));
-            setActiveFileId(link.entryId);
-            recordOpenedFile(link.entryId, link.relativePath, link.displayName);
+            commitTab(
+              {
+                entryId: link.entryId,
+                name: link.displayName,
+                relativePath: link.relativePath,
+                revision: '',
+                draftText: '',
+                initialText: '',
+                byteSize: link.byteSize,
+                previewData: null,
+                mediaInfo: null,
+                isUnsupportedBinary: true,
+              },
+              true
+            );
           }
         }
       } catch (err: unknown) {
-        const errObj = err as { message?: string };
-        setFileError(
-          errObj?.message ||
-            translate(filesDiffsMessages, 'errOpenCandidate', { candidate: req.candidate })
-        );
+        if (shouldActivate && !isStale()) {
+          const errObj = err as { message?: string };
+          setFileError(
+            errObj?.message ||
+              translate(filesDiffsMessages, 'errOpenCandidate', { candidate: req.candidate })
+          );
+        }
       } finally {
-        setLoadingContent(false);
+        if (shouldActivate && !isStale()) {
+          setLoadingContent(false);
+        }
       }
     },
-    [currentWsId, onSelectWorkspace, openFiles, revealFolderInTree, recordNavEntry]
+    [currentWsId, onSelectWorkspace, revealFolderInTree, recordNavEntry]
   );
 
   const handleNavigateHistory = useCallback(
@@ -1624,18 +1605,12 @@ export const FilesView: React.FC<FilesViewProps> = ({
         mode={mode}
         showTree={showTree}
         canToggleTree={mode === 'files' && (openFiles.length > 0 || !showTree)}
-        canGoBack={canGoBackHistory(navHistory)}
-        canGoForward={canGoForwardHistory(navHistory)}
-        backLabel={backTarget?.displayName ?? null}
-        forwardLabel={forwardTarget?.displayName ?? null}
         gitChanges={gitChanges}
         gitBusy={gitBusy}
         loading={loading || gitLoading}
         statusMessage={statusMessage}
         errorMessage={errorMessage}
         onToggleTree={() => setShowTree((prev) => !prev)}
-        onGoBack={() => void handleNavigateHistory(-1)}
-        onGoForward={() => void handleNavigateHistory(1)}
         onModeChange={setMode}
         onSelectWorkspace={(wsId) => {
           try {
@@ -1764,6 +1739,12 @@ export const FilesView: React.FC<FilesViewProps> = ({
               pathToEntryId={pathToEntryId}
               expandedFolders={expandedFolders}
               canDeleteActive={Boolean(currentWsId && currentWsId !== 'global-files')}
+              canGoBack={canGoBackHistory(navHistory)}
+              canGoForward={canGoForwardHistory(navHistory)}
+              backLabel={backTarget?.displayName ?? null}
+              forwardLabel={forwardTarget?.displayName ?? null}
+              onGoBack={() => void handleNavigateHistory(-1)}
+              onGoForward={() => void handleNavigateHistory(1)}
               onSelectTab={(id) => {
                 const target = openFiles.find((t) => t.entryId === id);
                 if (target && (target.mediaInfo || target.previewData || target.isUnsupportedBinary)) {

@@ -4,6 +4,8 @@ import {
   AlertCircleIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CloseIcon,
   CodeIcon,
   CopyIcon,
@@ -81,6 +83,12 @@ export interface CodeEditorPaneProps {
   pathToEntryId?: Map<string, string>;
   expandedFolders?: Set<string>;
   canDeleteActive?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  backLabel?: string | null;
+  forwardLabel?: string | null;
+  onGoBack?: () => void;
+  onGoForward?: () => void;
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
   onSave: () => void;
@@ -141,6 +149,12 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   pathToEntryId,
   expandedFolders,
   canDeleteActive = true,
+  canGoBack = false,
+  canGoForward = false,
+  backLabel = null,
+  forwardLabel = null,
+  onGoBack,
+  onGoForward,
   onSelectTab,
   onCloseTab,
   onSave,
@@ -241,12 +255,39 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
     }
   };
 
+  const hasNavControls = Boolean(onGoBack || onGoForward);
+  const navHistoryControls = hasNavControls ? (
+    <div className="files-nav-history" role="group" aria-label={t('fileHistoryNavAria')}>
+      <button
+        type="button"
+        className="files-nav-history-btn"
+        aria-label={t('back')}
+        disabled={!canGoBack}
+        onClick={onGoBack}
+        title={backLabel ? t('backToTitle', { name: backLabel }) : t('backTitle')}
+      >
+        <ChevronLeftIcon size={13} />
+      </button>
+      <button
+        type="button"
+        className="files-nav-history-btn"
+        aria-label={t('forward')}
+        disabled={!canGoForward}
+        onClick={onGoForward}
+        title={forwardLabel ? t('forwardToTitle', { name: forwardLabel }) : t('forwardTitle')}
+      >
+        <ChevronRightIcon size={13} />
+      </button>
+    </div>
+  ) : null;
+
   if (!activeTab) {
     return (
       <div className="files-editor">
-        {(workspaceName || rootEntry) && (
+        {(workspaceName || rootEntry || hasNavControls) && (
           <div className="files-editor-toolbar files-editor-header" data-testid="files-unified-header">
             <div className="files-header-left">
+              {navHistoryControls}
               <FilesBreadcrumbs
                 inline
                 workspaceName={workspaceName}
@@ -260,6 +301,14 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
               />
             </div>
           </div>
+        )}
+        {loadingContent && (
+          <div
+            className="files-loading-bar"
+            data-testid="files-loading-bar"
+            role="progressbar"
+            aria-label={t('readingEllipsis')}
+          />
         )}
         <div className="files-empty-state">
           <FileTextIcon size={36} className="files-empty-icon" />
@@ -330,6 +379,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
         {!isEditMode || !isTextFile ? (
           <>
             <div className="files-header-left">
+              {navHistoryControls}
               {openFiles.length > 1 && (
                 <div className="files-open-tabs-wrap">
                   <button
@@ -343,7 +393,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   >
                     <LayersIcon size={12} />
                     <span>{openFiles.length}</span>
-                    <ChevronDownIcon size={10} />
+                    <ChevronDownIcon size={10} className="files-open-tabs-chevron" />
                   </button>
                   {tabsMenuOpen && (
                     <>
@@ -475,7 +525,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowOutline((prev) => !prev)}
-                  className={`files-toolbar-btn files-md-overflowable${showOutline ? ' files-toolbar-btn--active' : ''}`}
+                  className={`files-toolbar-btn files-toolbar-btn--ghost files-md-overflowable${showOutline ? ' files-toolbar-btn--active' : ''}`}
                   title={showOutline ? t('hideDocumentOutline') : t('showDocumentOutline')}
                   aria-pressed={showOutline}
                 >
@@ -484,10 +534,25 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 </button>
               )}
 
+              {isTextFile && (
+                <button
+                  type="button"
+                  onClick={onToggleEditMode}
+                  className="files-toolbar-btn files-toolbar-btn--accent files-md-narrow-overflow"
+                  aria-label={t('edit')}
+                  title={t('editThisFile')}
+                >
+                  <PencilIcon size={12} />
+                  <span className="files-edit-label">{t('edit')}</span>
+                </button>
+              )}
+
+              <span className="files-header-divider files-md-overflowable" aria-hidden="true" />
+
               <button
                 type="button"
                 onClick={handleCopyPath}
-                className="files-toolbar-btn files-toolbar-btn--icon files-toolbar-btn--copy-path files-md-overflowable"
+                className="files-toolbar-btn files-toolbar-btn--ghost files-toolbar-btn--icon files-toolbar-btn--copy-path files-md-overflowable"
                 aria-label={t('copyRelativePathLower')}
                 title={copiedPath ? t('copiedPathTitle') : t('copyRelativePathLower')}
               >
@@ -498,12 +563,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => onRevealInExplorer(activeTab.relativePath)}
-                  className="files-toolbar-btn files-toolbar-btn--compactable files-md-overflowable"
+                  className="files-toolbar-btn files-toolbar-btn--ghost files-toolbar-btn--icon files-md-overflowable"
                   aria-label={t('revealShort')}
                   title={revealTitle}
                 >
                   <FolderSearchIcon size={12} />
-                  <span className="files-btn-label">{t('revealShort')}</span>
                 </button>
               )}
 
@@ -511,25 +575,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenInDefaultApp(activeTab.relativePath)}
-                  className="files-toolbar-btn files-toolbar-btn--compactable files-md-overflowable"
+                  className="files-toolbar-btn files-toolbar-btn--ghost files-toolbar-btn--icon files-md-overflowable"
                   aria-label={t('open')}
                   title={t('openWithSystemDefaultApp')}
                 >
                   <ExternalLinkIcon size={12} />
-                  <span className="files-btn-label">{t('open')}</span>
-                </button>
-              )}
-
-              {isTextFile && (
-                <button
-                  type="button"
-                  onClick={onToggleEditMode}
-                  className="files-toolbar-btn files-toolbar-btn--accent"
-                  aria-label={t('edit')}
-                  title={t('editThisFile')}
-                >
-                  <PencilIcon size={12} />
-                  <span className="files-edit-label">{t('edit')}</span>
                 </button>
               )}
 
@@ -537,7 +587,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteOpen((prev) => !prev)}
-                  className={`files-toolbar-btn files-toolbar-btn--icon files-toolbar-btn--danger files-md-overflowable${
+                  className={`files-toolbar-btn files-toolbar-btn--ghost files-toolbar-btn--icon files-toolbar-btn--danger files-md-overflowable${
                     confirmDeleteOpen ? ' active' : ''
                   }`}
                   aria-label={t('deleteNamedFile', { name: activeTab.name })}
@@ -547,103 +597,115 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 </button>
               )}
 
-              {isMarkdown && (
-                <div className="files-header-more-wrap">
-                  <button
-                    type="button"
-                    className={`files-toolbar-btn files-toolbar-btn--icon${moreMenuOpen ? ' active' : ''}`}
-                    aria-haspopup="menu"
-                    aria-expanded={moreMenuOpen}
-                    aria-label={t('moreFileActionsAria')}
-                    title={t('moreActionsTitle')}
-                    onClick={() => setMoreMenuOpen((prev) => !prev)}
-                  >
-                    <MoreHorizontalIcon size={12} />
-                  </button>
-                  {moreMenuOpen && (
-                    <>
-                      <div
-                        className="files-popover-backdrop"
-                        onClick={() => setMoreMenuOpen(false)}
-                      />
-                      <div
-                        role="menu"
-                        aria-label={t('moreFileActionsAria')}
-                        className="ui-menu files-header-more-menu"
-                      >
-                        {mdViewMode === 'preview' && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="files-open-tab-select"
-                            onClick={() => {
-                              setMoreMenuOpen(false);
-                              setShowOutline((prev) => !prev);
-                            }}
-                          >
-                            <ListTreeIcon size={12} />
-                            <span>{showOutline ? t('hideOutline') : t('showOutline')}</span>
-                          </button>
-                        )}
+              <div className="files-header-more-wrap">
+                <button
+                  type="button"
+                  className={`files-toolbar-btn files-toolbar-btn--ghost files-toolbar-btn--icon${moreMenuOpen ? ' active' : ''}`}
+                  aria-haspopup="menu"
+                  aria-expanded={moreMenuOpen}
+                  aria-label={t('moreFileActionsAria')}
+                  title={t('moreActionsTitle')}
+                  onClick={() => setMoreMenuOpen((prev) => !prev)}
+                >
+                  <MoreHorizontalIcon size={12} />
+                </button>
+                {moreMenuOpen && (
+                  <>
+                    <div
+                      className="files-popover-backdrop"
+                      onClick={() => setMoreMenuOpen(false)}
+                    />
+                    <div
+                      role="menu"
+                      aria-label={t('moreFileActionsAria')}
+                      className="ui-menu files-header-more-menu"
+                    >
+                      {isMarkdown && mdViewMode === 'preview' && (
                         <button
                           type="button"
                           role="menuitem"
                           className="files-open-tab-select"
                           onClick={() => {
                             setMoreMenuOpen(false);
-                            handleCopyPath();
+                            setShowOutline((prev) => !prev);
                           }}
                         >
-                          <CopyIcon size={12} />
-                          <span>{t('copyRelativePathLower')}</span>
+                          <ListTreeIcon size={12} />
+                          <span>{showOutline ? t('hideOutline') : t('showOutline')}</span>
                         </button>
-                        {onRevealInExplorer && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="files-open-tab-select"
-                            onClick={() => {
-                              setMoreMenuOpen(false);
-                              onRevealInExplorer(activeTab.relativePath);
-                            }}
-                          >
-                            <FolderSearchIcon size={12} />
-                            <span>{revealTitle}</span>
-                          </button>
-                        )}
-                        {onOpenInDefaultApp && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="files-open-tab-select"
-                            onClick={() => {
-                              setMoreMenuOpen(false);
-                              onOpenInDefaultApp(activeTab.relativePath);
-                            }}
-                          >
-                            <ExternalLinkIcon size={12} />
-                            <span>{t('openWithDefaultApp')}</span>
-                          </button>
-                        )}
-                        {onDeleteEntry && canDeleteActive && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="files-open-tab-select files-header-more-danger"
-                            onClick={() => {
-                              setMoreMenuOpen(false);
-                              setConfirmDeleteOpen(true);
-                            }}
-                          >
-                            <TrashIcon size={12} />
-                            <span>{t('delete')}</span>
-                          </button>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
+                      )}
+                      {isTextFile && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="files-open-tab-select"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onToggleEditMode();
+                          }}
+                        >
+                          <PencilIcon size={12} />
+                          <span>{t('edit')}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="files-open-tab-select"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          handleCopyPath();
+                        }}
+                      >
+                        <CopyIcon size={12} />
+                        <span>{t('copyRelativePathLower')}</span>
+                      </button>
+                      {onRevealInExplorer && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="files-open-tab-select"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onRevealInExplorer(activeTab.relativePath);
+                          }}
+                        >
+                          <FolderSearchIcon size={12} />
+                          <span>{revealTitle}</span>
+                        </button>
+                      )}
+                      {onOpenInDefaultApp && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="files-open-tab-select"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onOpenInDefaultApp(activeTab.relativePath);
+                          }}
+                        >
+                          <ExternalLinkIcon size={12} />
+                          <span>{t('openWithDefaultApp')}</span>
+                        </button>
+                      )}
+                      {onDeleteEntry && canDeleteActive && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="files-open-tab-select files-header-more-danger"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setConfirmDeleteOpen(true);
+                          }}
+                        >
+                          <TrashIcon size={12} />
+                          <span>{t('delete')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           </>
         ) : (
@@ -723,6 +785,15 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
           </>
         )}
       </div>
+
+      {loadingContent && (
+        <div
+          className="files-loading-bar"
+          data-testid="files-loading-bar"
+          role="progressbar"
+          aria-label={t('readingEllipsis')}
+        />
+      )}
 
       {confirmDeleteOpen && (
         <div className="files-confirm-bar" role="alertdialog" aria-label={t('confirmDeleteAria', { name: activeTab.name })}>

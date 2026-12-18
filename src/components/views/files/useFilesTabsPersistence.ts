@@ -3,6 +3,11 @@ import type { OpenFileTab } from './CodeEditorPane';
 import type { FilePreviewRequest } from '../../../lib/filePreviewNav';
 import type { DockScopeKey } from '../../dock/dockScopeStore';
 
+export interface OpenCandidateOptions {
+  recordHistory?: boolean;
+  activate?: boolean;
+}
+
 export interface UseFilesTabsPersistenceOptions {
   currentWsId: string | null;
   scopeKey?: DockScopeKey;
@@ -14,8 +19,10 @@ export interface UseFilesTabsPersistenceOptions {
   setIsEditMode: (mode: boolean) => void;
   setOpenFiles: React.Dispatch<React.SetStateAction<OpenFileTab[]>>;
   setActiveFileId: (id: string | null) => void;
-  openCandidate: (req: FilePreviewRequest) => Promise<void>;
+  openCandidate: (req: FilePreviewRequest, options?: OpenCandidateOptions) => Promise<void>;
 }
+
+const BACKGROUND_RESTORE_CONCURRENCY = 4;
 
 function filesViewStateStorageKey(currentWsId: string, scopeKey?: DockScopeKey): string {
   if (scopeKey && scopeKey !== 'code') {
@@ -39,8 +46,10 @@ export function useFilesTabsPersistence({
 }: UseFilesTabsPersistenceOptions) {
   const isRestoringTabsRef = useRef(false);
   const restoredStorageKeyRef = useRef<string | null>(null);
+  const activeFileIdRef = useRef<string | null>(activeFileId);
+  activeFileIdRef.current = activeFileId;
 
-  // 1. Restore tabs when workspace resource is ready
+  // 1. Restore active tab first, then remaining background tabs in parallel batches
   useEffect(() => {
     if (!currentWsId || !resourceId) return;
     const storageKey = filesViewStateStorageKey(currentWsId, scopeKey);
@@ -48,31 +57,77 @@ export function useFilesTabsPersistence({
     restoredStorageKeyRef.current = storageKey;
     if (skipRestore) return;
 
+    let cancelled = false;
     try {
       const raw = localStorage.getItem(storageKey);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (!parsed || !Array.isArray(parsed.openRelativePaths) || parsed.openRelativePaths.length === 0) return;
 
+      const uniquePaths: string[] = [];
+      const seen = new Set<string>();
+      for (const item of parsed.openRelativePaths) {
+        if (typeof item === 'string' && item.trim() && !seen.has(item)) {
+          seen.add(item);
+          uniquePaths.push(item);
+        }
+      }
+      if (uniquePaths.length === 0) return;
+
       if (parsed.isEditMode !== undefined) {
         setIsEditMode(parsed.isEditMode);
       }
 
+      const activeCandidate =
+        typeof parsed.activeRelativePath === 'string' && parsed.activeRelativePath.trim()
+          ? parsed.activeRelativePath
+          : uniquePaths[0];
+      const backgroundCandidates = uniquePaths.filter((p) => p !== activeCandidate);
+
       isRestoringTabsRef.current = true;
       void (async () => {
         try {
-          for (const candidate of parsed.openRelativePaths) {
-            await openCandidate({
-              candidate,
+          // Only activate the restored primary tab if nothing else already opened on mount (e.g. Chat file link).
+          const shouldActivatePrimary = !activeFileIdRef.current;
+          await openCandidate(
+            {
+              candidate: activeCandidate,
               workspaceId: currentWsId,
               collapseTree: false,
-            });
+            },
+            {
+              recordHistory: shouldActivatePrimary,
+              activate: shouldActivatePrimary,
+            }
+          );
+
+          for (let i = 0; i < backgroundCandidates.length; i += BACKGROUND_RESTORE_CONCURRENCY) {
+            if (cancelled) break;
+            const batch = backgroundCandidates.slice(i, i + BACKGROUND_RESTORE_CONCURRENCY);
+            await Promise.allSettled(
+              batch.map((candidate) =>
+                openCandidate(
+                  {
+                    candidate,
+                    workspaceId: currentWsId,
+                    collapseTree: false,
+                  },
+                  {
+                    recordHistory: false,
+                    activate: false,
+                  }
+                )
+              )
+            );
           }
-          if (parsed.activeRelativePath) {
+
+          if (!cancelled && shouldActivatePrimary && activeCandidate) {
             setOpenFiles((currentTabs) => {
-              const match = currentTabs.find((t) => t.relativePath === parsed.activeRelativePath);
-              if (match) {
-                setActiveFileId(match.entryId);
+              if (!activeFileIdRef.current) {
+                const match = currentTabs.find((t) => t.relativePath === activeCandidate);
+                if (match) {
+                  setActiveFileId(match.entryId);
+                }
               }
               return currentTabs;
             });
@@ -82,6 +137,9 @@ export function useFilesTabsPersistence({
         }
       })();
     } catch {}
+    return () => {
+      cancelled = true;
+    };
   }, [
     currentWsId,
     scopeKey,

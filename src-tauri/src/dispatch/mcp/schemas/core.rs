@@ -151,6 +151,24 @@ pub(super) fn core_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "kite_subagent_stop",
+            "description": "Stop a running, stalled, or abandoned subagent thread cleanly (cancels its active turn and child processes without clobbering already-completed results).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Target subagent thread address ('thread:<id>' or bare '<id>')."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Optional short reason recorded in the stop receipt."
+                    }
+                },
+                "required": ["target"]
+            }
+        }),
+        json!({
             "name": "kite_swarm",
             "description": "Coordinate a multi-agent cross-provider Swarm board with reactive @mention wakeups.",
             "inputSchema": {

@@ -245,7 +245,7 @@ pub(super) fn downgrade_non_delegating_subagent_items(
         let is_send_msg = clean == "send_message";
         let is_kite_subagent_ctrl = matches!(
             clean.as_str(),
-            "kite_subagent_wait" | "kite_subagent_read" | "kite_subagent_send"
+            "kite_subagent_wait" | "kite_subagent_read" | "kite_subagent_send" | "kite_subagent_stop"
         );
         let sid_opt = it
             .pointer("/subagentMeta/subagentId")

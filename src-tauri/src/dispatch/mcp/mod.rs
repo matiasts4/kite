@@ -410,6 +410,7 @@ pub(crate) fn call_tool_with_permissions_and_context_impl<'a>(
         "kite_subagent_send" => handlers::subagents::handle_subagent_send(args, runner),
         "kite_subagent_wait" => handlers::subagents::handle_subagent_wait(args, runner),
         "kite_subagent_read" => handlers::subagents::handle_subagent_read(args, runner),
+        "kite_subagent_stop" => handlers::subagents::handle_subagent_stop(args, runner),
         "kite_swarm" => {
             handlers::swarm::handle_swarm(args, runner_mode, runner, readonly_swarm_worker)
         }

@@ -2424,7 +2424,7 @@ fn register_or_finish_in_flight_dispatch(
         "kite_subagent_run"
             | "kite_subagent_send"
             | "kite_subagent_wait"
-            | "kite_subagent_read"
+            | "kite_subagent_read" | "kite_subagent_stop"
             | "kite_swarm"
             | "kite_thread"
             | "kite_memory"

@@ -91,7 +91,7 @@ pub(crate) fn resolve_item_clean_tool_name(item: &Value) -> (Option<String>, Str
         {
             for candidate in [
                 "kite_subagent_wait",
-                "kite_subagent_read",
+                "kite_subagent_read", "kite_subagent_stop",
                 "kite_subagent_send",
                 "kite_subagent_run",
                 "kite_swarm",

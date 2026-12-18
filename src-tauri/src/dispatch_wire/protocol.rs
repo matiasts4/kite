@@ -549,10 +549,12 @@ fn thread_status(thread_id: &str) -> Option<String> {
 fn live_thread_progress_summary(thread_id: &str) -> String {
     use crate::dispatch::mcp::truncate_tail_chars;
 
-    let items_snapshot: Vec<Value> = read_thread_with(thread_id, true, |t| {
-        t.get("items").and_then(Value::as_array).cloned()
-    })
-    .unwrap_or_default();
+    let (items_snapshot, stall_warning): (Vec<Value>, Option<String>) =
+        read_thread_with(thread_id, true, |t| {
+            let items = t.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+            Some((items, crate::chat::runtime::subagent_supervisor::format_live_stall_warning(t, crate::chat::utils::now_ms(), None)))
+        })
+        .unwrap_or_default();
 
     let latest_assistant = items_snapshot
         .iter()
@@ -627,10 +629,7 @@ fn live_thread_progress_summary(thread_id: &str) -> String {
         })
         .collect();
 
-    let mut sections = vec![
-        "Status: working (subagent thread is actively running; final response not completed yet)."
-            .to_string(),
-    ];
+    let mut sections = vec![stall_warning.unwrap_or_else(|| "Status: working (subagent thread is actively running; final response not completed yet).".to_string())];
     if let Some(reasoning) = latest_reasoning {
         sections.push(format!("Latest reasoning:\n{reasoning}"));
     }

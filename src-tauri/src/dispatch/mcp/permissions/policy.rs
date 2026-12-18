@@ -253,6 +253,7 @@ impl ToolPermissions {
             | "kite_subagent_send"
             | "kite_subagent_wait"
             | "kite_subagent_read"
+            | "kite_subagent_stop"
             | "kite_swarm" => "subagents",
             _ => "custom",
         }
@@ -302,6 +303,7 @@ impl ToolPermissions {
                     | "kite_subagent_send"
                     | "kite_subagent_wait"
                     | "kite_subagent_read"
+                    | "kite_subagent_stop"
                     | "kite_swarm"
             )
         {

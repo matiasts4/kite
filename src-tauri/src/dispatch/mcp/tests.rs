@@ -12,7 +12,7 @@ fn tools_list_exposes_all_five_typed_subagent_and_swarm_tools() {
     });
     let resp = handle_jsonrpc_message(&req, &|_| (0, String::new())).expect("response");
     let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 26);
+    assert_eq!(tools.len(), 27);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -24,6 +24,7 @@ fn tools_list_exposes_all_five_typed_subagent_and_swarm_tools() {
             "kite_subagent_send",
             "kite_subagent_wait",
             "kite_subagent_read",
+            "kite_subagent_stop",
             "kite_swarm",
             "kite_thread",
             "kite_memory",
@@ -443,6 +444,61 @@ fn mcp_read_caps_long_output_to_8000_chars_keeping_tail() {
     assert!(text.contains("[truncated earlier output]"), "text={text}");
     assert!(text.ends_with("TAIL-END-MARKER"), "tail must be preserved");
     assert!(!text.contains("HEAD-"), "head should be trimmed");
+}
+
+#[test]
+fn kite_subagent_stop_dispatches_kill_and_wait_propagates_live_stall_warning() {
+    let seen = RefCell::new(Vec::<Vec<String>>::new());
+    let runner = |argv: &[String]| -> (i32, String) {
+        seen.borrow_mut().push(argv.to_vec());
+        if argv.get(2).map(String::as_str) == Some("kill") {
+            return (0, r#"{"status":"settled"}"#.to_string());
+        }
+        if argv.get(2).map(String::as_str) == Some("wait") {
+            return (1, r#"{"receipt":{"error":"timeout"}}"#.to_string());
+        }
+        (
+            0,
+            json!({
+                "receipt": {
+                    "op": "read",
+                    "status": "settled",
+                    "text": "[STALL WARNING: Silent for 12m on run_command: Godot — Assertion failed] — steer with `kite_subagent_send` or terminate cleanly with `kite_subagent_stop`."
+                }
+            })
+            .to_string(),
+        )
+    };
+
+    let bad = call_tool_with("kite_subagent_stop", &json!({ "target": "  " }), &runner);
+    assert_eq!(bad["isError"], true);
+
+    let stopped = call_tool_with(
+        "kite_subagent_stop",
+        &json!({ "target": "child-hung", "reason": "stalled on Godot" }),
+        &runner,
+    );
+    assert_eq!(stopped["isError"], false);
+    assert!(
+        stopped["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Stopped subagent thread:child-hung (stalled on Godot).")
+    );
+    assert_eq!(
+        seen.borrow()[0],
+        vec!["kite", "dispatch", "kill", "thread:child-hung"]
+    );
+
+    let wait_res = call_tool_with(
+        "kite_subagent_wait",
+        &json!({ "targets": ["child-hung"], "timeout_ms": 1000 }),
+        &runner,
+    );
+    assert_eq!(wait_res["isError"], false);
+    let wait_text = wait_res["content"][0]["text"].as_str().unwrap_or("");
+    assert!(wait_text.contains("[STALL WARNING:"), "wait_text={wait_text}");
+    assert!(wait_text.contains("kite_subagent_stop"), "wait_text={wait_text}");
 }
 
 #[test]

@@ -8,6 +8,7 @@ pub mod adapters;
 pub mod backup;
 pub mod cutover;
 pub mod doctor;
+mod legacy_cleanup;
 pub mod planner;
 pub mod profiles;
 pub mod rules;

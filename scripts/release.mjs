@@ -449,6 +449,7 @@ for (const key of selected) {
     }
     const overrideConfig = buildTauriBuildOverrideConfig({
       channel,
+      localEndpoint: channel === 'local' ? `${channelOpts.feedBase}/${key}/latest.json` : null,
       publicEndpoint: channelOpts.publicEndpoint,
       skipFrontend,
       windowsSignCommand: signingConfig.enabled ? signingConfig.signCommand : null,

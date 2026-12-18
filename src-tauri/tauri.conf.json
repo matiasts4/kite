@@ -27,7 +27,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' ipc: http://ipc.localhost https://ipc.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: https://asset.localhost http://asset.localhost https: http://127.0.0.1:* http://localhost:*; font-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: wss:; media-src 'self' blob: data: https:; frame-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'"
     }
   },
   "bundle": {
@@ -60,12 +60,12 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU5QTU5MDI1MDUzQTQ4RDQKUldUVVNEb0ZKWkNsV1liaHpUbXV0bE5yMzFETFNrblRDYnJKZFVVUldtN3hubG4wSVRSRUd2eE0K",
       "endpoints": [
-        "http://127.0.0.1:9101/studio/latest.json"
+        "https://releases.kitecode.dev/studio/latest.json"
       ],
       "windows": {
         "installMode": "quiet"
       },
-      "dangerousInsecureTransportProtocol": true
+      "dangerousInsecureTransportProtocol": false
     }
   }
 }

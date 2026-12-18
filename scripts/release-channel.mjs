@@ -153,12 +153,14 @@ export function parseReleaseChannelOptions(argv = [], env = process.env) {
  */
 export function buildTauriBuildOverrideConfig({
   channel = 'local',
+  localEndpoint = null,
   publicEndpoint = null,
   skipFrontend = false,
   windowsSignCommand = null,
 } = {}) {
   const trimmedSignCmd = typeof windowsSignCommand === 'string' ? windowsSignCommand.trim() : '';
-  if (channel === 'local' && !skipFrontend && !trimmedSignCmd) {
+  const trimmedLocalEndpoint = typeof localEndpoint === 'string' ? localEndpoint.trim() : '';
+  if (channel === 'local' && !trimmedLocalEndpoint && !skipFrontend && !trimmedSignCmd) {
     return null;
   }
 
@@ -169,6 +171,23 @@ export function buildTauriBuildOverrideConfig({
       updater: {
         endpoints: [parsed.toString()],
         dangerousInsecureTransportProtocol: false,
+      },
+    };
+  } else if (channel === 'local' && trimmedLocalEndpoint) {
+    let parsedLocal;
+    try {
+      parsedLocal = new URL(trimmedLocalEndpoint);
+    } catch {
+      throw new Error(`localEndpoint must be a valid URL (received '${trimmedLocalEndpoint}').`);
+    }
+    const localHost = parsedLocal.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (parsedLocal.protocol === 'http:' && !LOOPBACK_HOSTS.has(localHost) && !localHost.endsWith('.localhost')) {
+      throw new Error(`localEndpoint with http:// must target loopback/localhost (received '${parsedLocal.hostname}').`);
+    }
+    override.plugins = {
+      updater: {
+        endpoints: [parsedLocal.toString()],
+        dangerousInsecureTransportProtocol: parsedLocal.protocol === 'http:',
       },
     };
   }

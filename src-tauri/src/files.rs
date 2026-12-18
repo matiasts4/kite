@@ -1167,14 +1167,48 @@ fn parse_line_and_strip(path: &str) -> (String, Option<u32>, Option<u32>) {
     (text, line, column)
 }
 
+const FIND_ENTRY_MAX_VISITED: usize = 20_000;
+const FIND_ENTRY_MAX_DEPTH: usize = 12;
+
+fn target_explicitly_mentions_segment(target_trimmed: &str, segment_lower: &str) -> bool {
+    target_trimmed == segment_lower
+        || target_trimmed.starts_with(&format!("{segment_lower}/"))
+        || target_trimmed.ends_with(&format!("/{segment_lower}"))
+        || target_trimmed.contains(&format!("/{segment_lower}/"))
+}
+
+fn should_skip_tree_search_dir(name: &str, name_lower: &str, target_trimmed: &str) -> bool {
+    if name_lower == ".git" {
+        return true;
+    }
+    if should_skip_workspace_index_dir(name)
+        || matches!(name_lower, ".kite" | ".cargo" | ".codegraph")
+    {
+        return !target_explicitly_mentions_segment(target_trimmed, name_lower);
+    }
+    if name.starts_with('.') {
+        return !target_explicitly_mentions_segment(target_trimmed, name_lower);
+    }
+    false
+}
+
+fn is_absolute_candidate_path(path_str: &str) -> bool {
+    if Path::new(path_str).is_absolute() {
+        return true;
+    }
+    let bytes = path_str.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
+}
+
 fn find_entry_in_tree(root: &Path, relative_suffix: &str, prefer_dir: bool) -> Option<PathBuf> {
-    let mut stack = vec![root.to_path_buf()];
     let target_norm = relative_suffix.to_ascii_lowercase().replace('\\', "/");
     let target_trimmed = target_norm.trim_start_matches('/').trim_end_matches('/');
-    if target_trimmed.is_empty() {
+    if target_trimmed.is_empty() || is_absolute_candidate_path(target_trimmed) {
         return None;
     }
-    let wants_hidden = target_trimmed.starts_with('.') || target_trimmed.contains("/.");
     let has_slash = target_trimmed.contains('/');
     let suffix_slash = format!("/{}", target_trimmed);
     let bare_name = target_trimmed.rsplit('/').next().unwrap_or(target_trimmed);
@@ -1184,25 +1218,36 @@ fn find_entry_in_tree(root: &Path, relative_suffix: &str, prefer_dir: bool) -> O
     let mut bare_file_name = None;
     let mut bare_dir_name = None;
 
-    while let Some(dir) = stack.pop() {
+    let mut visited: usize = 0;
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0));
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if visited >= FIND_ENTRY_MAX_VISITED {
+            break;
+        }
         let Ok(read_dir) = fs::read_dir(&dir) else { continue };
         for entry in read_dir.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            let name_lower = name.to_ascii_lowercase();
-            if name == ".git"
-                || (!wants_hidden && name.starts_with('.'))
-                || name == "node_modules"
-                || name == "target"
-                || name == "dist"
-                || name == "build"
-                || name == "coverage"
-            {
+            visited += 1;
+            if visited > FIND_ENTRY_MAX_VISITED {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
                 continue;
             }
-            if path.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let name_lower = name.to_ascii_lowercase();
+            let is_dir = ft.is_dir();
+            if is_dir && should_skip_tree_search_dir(&name, &name_lower, target_trimmed) {
+                continue;
+            }
+            let path = entry.path();
+            if is_dir {
                 let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-                if exact_dir_suffix.is_none() && (norm.ends_with(&suffix_slash) || norm == target_trimmed) {
+                if exact_dir_suffix.is_none()
+                    && (norm.ends_with(&suffix_slash) || norm == target_trimmed)
+                {
                     if let Ok(canon) = path.canonicalize() {
                         if canon.starts_with(root) {
                             exact_dir_suffix = Some(canon);
@@ -1218,10 +1263,14 @@ fn find_entry_in_tree(root: &Path, relative_suffix: &str, prefer_dir: bool) -> O
                         }
                     }
                 }
-                stack.push(path);
-            } else if path.is_file() {
+                if depth + 1 < FIND_ENTRY_MAX_DEPTH {
+                    queue.push_back((path, depth + 1));
+                }
+            } else if ft.is_file() {
                 let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-                if exact_file_suffix.is_none() && (norm.ends_with(&suffix_slash) || norm == target_trimmed) {
+                if exact_file_suffix.is_none()
+                    && (norm.ends_with(&suffix_slash) || norm == target_trimmed)
+                {
                     if let Ok(canon) = path.canonicalize() {
                         if canon.starts_with(root) {
                             exact_file_suffix = Some(canon);
@@ -1231,7 +1280,9 @@ fn find_entry_in_tree(root: &Path, relative_suffix: &str, prefer_dir: bool) -> O
                         }
                     }
                 }
-                if bare_file_name.is_none() && (name_lower == bare_name || norm.ends_with(&format!("/{}", bare_name))) {
+                if bare_file_name.is_none()
+                    && (name_lower == bare_name || norm.ends_with(&format!("/{}", bare_name)))
+                {
                     if let Ok(canon) = path.canonicalize() {
                         if canon.starts_with(root) {
                             bare_file_name = Some(canon);
@@ -1240,7 +1291,9 @@ fn find_entry_in_tree(root: &Path, relative_suffix: &str, prefer_dir: bool) -> O
                 }
             }
         }
-        if (prefer_dir && exact_dir_suffix.is_some()) || (!prefer_dir && exact_file_suffix.is_some()) {
+        if (prefer_dir && exact_dir_suffix.is_some())
+            || (!prefer_dir && exact_file_suffix.is_some())
+        {
             break;
         }
     }
@@ -1270,6 +1323,8 @@ fn locate_candidate_with_root(root: &Path, candidate: &str) -> Option<(PathBuf, 
 
     let wants_dir = clean.ends_with('/') || clean.ends_with('\\');
     let trimmed_slash = clean.trim_end_matches(|c| c == '/' || c == '\\').to_string();
+    let clean_is_absolute =
+        is_absolute_candidate_path(&clean) || is_absolute_candidate_path(&trimmed_slash);
     let mut attempts = vec![
         clean.clone(),
         clean.replace('\\', "/"),
@@ -1296,6 +1351,11 @@ fn locate_candidate_with_root(root: &Path, candidate: &str) -> Option<(PathBuf, 
                 return Some((canonical, line, col));
             }
         }
+    }
+
+    // Never fall back to walking a workspace tree for an absolute OS path outside `root`.
+    if clean_is_absolute {
+        return None;
     }
 
     // Match workspace root folder by its own display name (e.g. `kite/` or `kite`)
@@ -1366,6 +1426,27 @@ fn remember_file(resource_id: &str, root: &Path, file: &Path) -> Result<(String,
     Ok((id, relative, display))
 }
 
+fn fallback_workspace_for_external_file(
+    direct_workspace_id: Option<&str>,
+    file: &Path,
+) -> (String, PathBuf) {
+    let parent_fallback = || file.parent().unwrap_or(file).to_path_buf();
+    if let Some(ws_id) = direct_workspace_id {
+        let root = workspace_root(ws_id).unwrap_or_else(|_| parent_fallback());
+        return (ws_id.to_string(), root);
+    }
+    if let Some((first_id, first_path)) = all_workspace_paths()
+        .into_iter()
+        .find(|(_, p)| std::path::Path::new(p).is_dir())
+    {
+        let root = PathBuf::from(first_path)
+            .canonicalize()
+            .unwrap_or_else(|_| parent_fallback());
+        return (first_id, root);
+    }
+    ("global-files".to_string(), parent_fallback())
+}
+
 fn resolve_link(req: &Value) -> Result<Value, FilesError> {
     if let Some(version) = req.get("supportedSchemaVersion").and_then(|value| value.as_i64()) {
         if version != 1 {
@@ -1390,85 +1471,127 @@ fn resolve_link(req: &Value) -> Result<Value, FilesError> {
         }
     }
 
-    // Attempt 1: If we have a direct workspace ID, try locating in that workspace
-    let mut resolved: Option<(String, PathBuf, PathBuf, Option<u32>, Option<u32>)> = None;
-
-    if let Some(ws_id) = &direct_workspace_id {
-        if let Ok(root) = workspace_root(ws_id) {
-            if let Some((file, line, col)) = locate_candidate_with_root(&root, &candidate) {
-                resolved = Some((ws_id.clone(), root, file, line, col));
-            }
-        }
+    // Fast path for absolute OS paths: canonicalize directly and check workspace ownership
+    // without ever triggering recursive workspace tree walks.
+    let (raw_path, parsed_line, parsed_col) = parse_line_and_strip(&candidate);
+    let mut clean_raw = raw_path
+        .trim_matches(|c| matches!(c, '\'' | '"' | '`' | '(' | ')' | '[' | ']' | '<' | '>'))
+        .trim()
+        .trim_end_matches(|c| matches!(c, ',' | ';' | '!' | '?'))
+        .to_string();
+    if clean_raw.len() > 2 && clean_raw.ends_with('.') && !clean_raw.ends_with("..") {
+        clean_raw.pop();
+    }
+    if (clean_raw.starts_with('/') || clean_raw.starts_with('\\'))
+        && clean_raw.len() >= 3
+        && clean_raw.chars().nth(2) == Some(':')
+    {
+        clean_raw = clean_raw[1..].to_string();
     }
 
-    // Attempt 2: If candidate is absolute or workspace lookup didn't match, check all registered workspaces
-    if resolved.is_none() {
-        let (raw_path, line, col) = parse_line_and_strip(&candidate);
-        let raw_buf = PathBuf::from(&raw_path);
-        let all_paths = all_workspace_paths();
+    let mut resolved: Option<(String, PathBuf, PathBuf, Option<u32>, Option<u32>)> = None;
 
-        for (ws_id, path_str) in all_paths {
-            let ws_root = PathBuf::from(&path_str);
-            if let Ok(canon_root) = ws_root.canonicalize() {
-                if let Some((file, found_line, found_col)) = locate_candidate_with_root(&canon_root, &candidate) {
-                    resolved = Some((ws_id, canon_root, file, found_line.or(line), found_col.or(col)));
-                    break;
+    if is_absolute_candidate_path(&clean_raw) {
+        let wants_dir = clean_raw.ends_with('/') || clean_raw.ends_with('\\');
+        let trimmed_slash = clean_raw
+            .trim_end_matches(|c| c == '/' || c == '\\')
+            .to_string();
+        let canon_opt = PathBuf::from(&clean_raw)
+            .canonicalize()
+            .ok()
+            .or_else(|| {
+                if !trimmed_slash.is_empty() && !trimmed_slash.ends_with(':') {
+                    PathBuf::from(&trimmed_slash).canonicalize().ok()
+                } else {
+                    None
                 }
-                if raw_buf.is_absolute() {
-                    if let Ok(canon_file) = raw_buf.canonicalize() {
-                        if (canon_file.is_file() || canon_file.is_dir()) && canon_file.starts_with(&canon_root) {
-                            resolved = Some((ws_id, canon_root, canon_file, line, col));
-                            break;
-                        }
+            });
+
+        let Some(canon_target) = canon_opt else {
+            return Err(FilesError::new(
+                "file_link_unresolved",
+                "That file link could not be resolved.",
+            ));
+        };
+        if wants_dir && !canon_target.is_dir() {
+            return Err(FilesError::new(
+                "file_link_unresolved",
+                "That file link could not be resolved.",
+            ));
+        }
+
+        if let Some(ws_id) = &direct_workspace_id {
+            if let Ok(root) = workspace_root(ws_id) {
+                if canon_target.starts_with(&root) {
+                    resolved = Some((ws_id.clone(), root, canon_target.clone(), parsed_line, parsed_col));
+                }
+            }
+        }
+
+        if resolved.is_none() {
+            for (ws_id, path_str) in all_workspace_paths() {
+                if direct_workspace_id.as_deref() == Some(ws_id.as_str()) {
+                    continue;
+                }
+                if let Ok(canon_root) = PathBuf::from(&path_str).canonicalize() {
+                    if canon_target.starts_with(&canon_root) {
+                        resolved = Some((ws_id, canon_root, canon_target.clone(), parsed_line, parsed_col));
+                        break;
                     }
                 }
             }
         }
-    }
 
-    // Attempt 3: If candidate points to an existing file anywhere on disk (e.g. Temp/clipboard image, external file)
-    if resolved.is_none() {
-        let (raw_path, line, col) = parse_line_and_strip(&candidate);
-        let mut clean = raw_path
-            .trim_matches(|c| matches!(c, '\'' | '"' | '`' | '(' | ')' | '[' | ']' | '<' | '>'))
-            .trim()
-            .to_string();
-
-        if (clean.starts_with('/') || clean.starts_with('\\'))
-            && clean.len() >= 3
-            && clean.chars().nth(2) == Some(':')
-        {
-            clean = clean[1..].to_string();
+        if resolved.is_none() && canon_target.is_file() {
+            let (ws_id, ws_root) = fallback_workspace_for_external_file(
+                direct_workspace_id.as_deref(),
+                &canon_target,
+            );
+            resolved = Some((ws_id, ws_root, canon_target, parsed_line, parsed_col));
         }
-
-        let raw_buf = PathBuf::from(&clean);
-        let mut canon_opt = if raw_buf.is_absolute() {
-            raw_buf.canonicalize().ok()
-        } else {
-            None
-        };
-
-        if canon_opt.is_none() {
-            if let Ok(temp_canon) = std::env::temp_dir().join(&clean).canonicalize() {
-                if temp_canon.is_file() {
-                    canon_opt = Some(temp_canon);
+    } else {
+        // Attempt 1: If we have a direct workspace ID, try locating in that workspace
+        if let Some(ws_id) = &direct_workspace_id {
+            if let Ok(root) = workspace_root(ws_id) {
+                if let Some((file, line, col)) = locate_candidate_with_root(&root, &candidate) {
+                    resolved = Some((ws_id.clone(), root, file, line, col));
                 }
             }
         }
 
-        if let Some(canon_file) = canon_opt {
-            if canon_file.is_file() {
-                let (ws_id, ws_root) = if let Some(ws_id) = direct_workspace_id.as_ref() {
-                    let r = workspace_root(ws_id).unwrap_or_else(|_| canon_file.parent().unwrap_or(&canon_file).to_path_buf());
-                    (ws_id.clone(), r)
-                } else if let Some((first_id, first_path)) = all_workspace_paths().into_iter().find(|(_, p)| std::path::Path::new(p).is_dir()) {
-                    let r = PathBuf::from(first_path).canonicalize().unwrap_or_else(|_| canon_file.parent().unwrap_or(&canon_file).to_path_buf());
-                    (first_id, r)
-                } else {
-                    let r = canon_file.parent().unwrap_or(&canon_file).to_path_buf();
-                    ("global-files".to_string(), r)
-                };
-                resolved = Some((ws_id, ws_root, canon_file, line, col));
+        // Attempt 2: Check remaining registered workspaces (skipping direct_workspace_id already checked)
+        if resolved.is_none() {
+            for (ws_id, path_str) in all_workspace_paths() {
+                if direct_workspace_id.as_deref() == Some(ws_id.as_str()) {
+                    continue;
+                }
+                if let Ok(canon_root) = PathBuf::from(&path_str).canonicalize() {
+                    if let Some((file, found_line, found_col)) =
+                        locate_candidate_with_root(&canon_root, &candidate)
+                    {
+                        resolved = Some((
+                            ws_id,
+                            canon_root,
+                            file,
+                            found_line.or(parsed_line),
+                            found_col.or(parsed_col),
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Attempt 3: Temp directory fallback for bare temp/clipboard image names
+        if resolved.is_none() {
+            if let Ok(temp_canon) = std::env::temp_dir().join(&clean_raw).canonicalize() {
+                if temp_canon.is_file() {
+                    let (ws_id, ws_root) = fallback_workspace_for_external_file(
+                        direct_workspace_id.as_deref(),
+                        &temp_canon,
+                    );
+                    resolved = Some((ws_id, ws_root, temp_canon, parsed_line, parsed_col));
+                }
             }
         }
     }
@@ -1521,96 +1644,132 @@ fn resolve_link(req: &Value) -> Result<Value, FilesError> {
     }))
 }
 
-#[tauri::command]
-pub fn ensure_files_resource(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str());
-    ensure_files(workspace_id, resource_id)
+async fn run_blocking_files<F>(task: F) -> Result<Value, FilesError>
+where
+    F: FnOnce() -> Result<Value, FilesError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|err| FilesError::new("files_task_failed", &format!("Files operation failed: {err}")))?
 }
 
 #[tauri::command]
-pub fn list_files_directory(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let parent_id = req
-        .and_then(|r| r.get("parentEntryId").or_else(|| r.get("entryId")))
-        .and_then(|v| v.as_str());
-    list_files(workspace_id, resource_id, parent_id)
+pub async fn ensure_files_resource(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str());
+        ensure_files(workspace_id, resource_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn read_files_text(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
-    read_text(workspace_id, resource_id, entry_id)
+pub async fn list_files_directory(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let parent_id = req
+            .and_then(|r| r.get("parentEntryId").or_else(|| r.get("entryId")))
+            .and_then(|v| v.as_str());
+        list_files(workspace_id, resource_id, parent_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_files_text(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
-    let expected = req
-        .and_then(|r| r.get("expectedRevision").or_else(|| r.get("revision")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let text = req.and_then(|r| r.get("text")).and_then(|v| v.as_str()).unwrap_or("");
-    save_text(workspace_id, resource_id, entry_id, expected, text)
+pub async fn read_files_text(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
+        read_text(workspace_id, resource_id, entry_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn read_files_preview(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
-    read_preview(workspace_id, resource_id, entry_id)
+pub async fn save_files_text(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
+        let expected = req
+            .and_then(|r| r.get("expectedRevision").or_else(|| r.get("revision")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let text = req.and_then(|r| r.get("text")).and_then(|v| v.as_str()).unwrap_or("");
+        save_text(workspace_id, resource_id, entry_id, expected, text)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn read_files_media_info(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
-    read_media_info(workspace_id, resource_id, entry_id)
+pub async fn read_files_preview(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
+        read_preview(workspace_id, resource_id, entry_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn create_files_entry(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let parent_id = req
-        .and_then(|r| r.get("parentEntryId"))
-        .and_then(|v| v.as_str());
-    let name = req.and_then(|r| r.get("name")).and_then(|v| v.as_str()).unwrap_or("");
-    let kind = req.and_then(|r| r.get("kind")).and_then(|v| v.as_str()).unwrap_or("file");
-    create_entry(workspace_id, resource_id, parent_id, name, kind)
+pub async fn read_files_media_info(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
+        read_media_info(workspace_id, resource_id, entry_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn rename_files_entry(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
-    let new_name = req.and_then(|r| r.get("newName")).and_then(|v| v.as_str()).unwrap_or("");
-    rename_entry(workspace_id, resource_id, entry_id, new_name)
+pub async fn create_files_entry(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let parent_id = req
+            .and_then(|r| r.get("parentEntryId"))
+            .and_then(|v| v.as_str());
+        let name = req.and_then(|r| r.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+        let kind = req.and_then(|r| r.get("kind")).and_then(|v| v.as_str()).unwrap_or("file");
+        create_entry(workspace_id, resource_id, parent_id, name, kind)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_files_entry(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
-    let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
-    delete_entry(workspace_id, resource_id, entry_id)
+pub async fn rename_files_entry(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
+        let new_name = req.and_then(|r| r.get("newName")).and_then(|v| v.as_str()).unwrap_or("");
+        rename_entry(workspace_id, resource_id, entry_id, new_name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_files_entry(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let resource_id = req.and_then(|r| r.get("resourceId")).and_then(|v| v.as_str()).unwrap_or("");
+        let entry_id = req.and_then(|r| r.get("entryId")).and_then(|v| v.as_str()).unwrap_or("");
+        delete_entry(workspace_id, resource_id, entry_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1741,509 +1900,67 @@ fn list_workspace_entries_for_root(
 }
 
 #[tauri::command]
-pub fn list_workspace_entries(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request);
-    let workspace_id = req
-        .and_then(|r| r.get("workspaceId"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if workspace_id.is_empty() {
-        return Err(FilesError::new("invalid_request", "workspaceId is required."));
-    }
-    let max_folders = req
-        .and_then(|r| r.get("maxFolders"))
-        .and_then(|v| v.as_u64())
-        .map(|n| (n as usize).clamp(1, 5000))
-        .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS);
-    let max_files = req
-        .and_then(|r| r.get("maxFiles"))
-        .and_then(|v| v.as_u64())
-        .map(|n| (n as usize).clamp(1, 10_000))
-        .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FILES);
+pub async fn list_workspace_entries(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request);
+        let workspace_id = req
+            .and_then(|r| r.get("workspaceId"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if workspace_id.is_empty() {
+            return Err(FilesError::new("invalid_request", "workspaceId is required."));
+        }
+        let max_folders = req
+            .and_then(|r| r.get("maxFolders"))
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(1, 5000))
+            .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS);
+        let max_files = req
+            .and_then(|r| r.get("maxFiles"))
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(1, 10_000))
+            .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FILES);
 
-    let root = workspace_root(workspace_id)?;
-    let root_path_norm = root
-        .to_string_lossy()
-        .replace('\\', "/")
-        .trim_start_matches("//?/")
-        .trim_end_matches('/')
-        .to_string();
-    let root_name = root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_string();
-    let (top_level_folders, folders, files, truncated) =
-        list_workspace_entries_for_root(&root, max_folders, max_files);
+        let root = workspace_root(workspace_id)?;
+        let root_path_norm = root
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches("//?/")
+            .trim_end_matches('/')
+            .to_string();
+        let root_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let (top_level_folders, folders, files, truncated) =
+            list_workspace_entries_for_root(&root, max_folders, max_files);
 
-    Ok(json!({
-        "schemaVersion": 1,
-        "workspaceId": workspace_id,
-        "rootPath": root_path_norm,
-        "rootName": root_name,
-        "topLevelFolders": top_level_folders,
-        "folders": folders,
-        "files": files,
-        "truncated": truncated
-    }))
+        Ok(json!({
+            "schemaVersion": 1,
+            "workspaceId": workspace_id,
+            "rootPath": root_path_norm,
+            "rootName": root_name,
+            "topLevelFolders": top_level_folders,
+            "folders": folders,
+            "files": files,
+            "truncated": truncated
+        }))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn resolve_file_link(request: Option<Value>) -> Result<Value, FilesError> {
-    let req = body(&request).ok_or_else(|| FilesError::new("invalid_request", "That file link request is invalid."))?;
-    resolve_link(req)
+pub async fn resolve_file_link(request: Option<Value>) -> Result<Value, FilesError> {
+    run_blocking_files(move || {
+        let req = body(&request).ok_or_else(|| {
+            FilesError::new("invalid_request", "That file link request is invalid.")
+        })?;
+        resolve_link(req)
+    })
+    .await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_line_and_strip_plain() {
-        let (path, line, col) = parse_line_and_strip("README.md");
-        assert_eq!(path, "README.md");
-        assert_eq!(line, None);
-        assert_eq!(col, None);
-    }
-
-    #[test]
-    fn test_parse_line_and_strip_with_line_and_col() {
-        let (path, line, col) = parse_line_and_strip("src/components/views/FilesView.tsx:120:5");
-        assert_eq!(path, "src/components/views/FilesView.tsx");
-        assert_eq!(line, Some(120));
-        assert_eq!(col, Some(5));
-    }
-
-    #[test]
-    fn test_parse_line_and_strip_with_quotes_and_brackets() {
-        let (path, line, col) = parse_line_and_strip("(\"src/App.tsx:42\")");
-        assert_eq!(path, "src/App.tsx");
-        assert_eq!(line, Some(42));
-        assert_eq!(col, None);
-    }
-
-    #[test]
-    fn test_parse_line_and_strip_markdown_anchor() {
-        let (path, line, col) = parse_line_and_strip("src/main.rs#L85-L100");
-        assert_eq!(path, "src/main.rs");
-        assert_eq!(line, Some(85));
-        assert_eq!(col, None);
-    }
-
-    #[test]
-    fn test_locate_candidate_with_root_bare_and_case_insensitive() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        let canon_root = root.canonicalize().unwrap();
-
-        // Direct root file
-        let direct = locate_candidate_with_root(&canon_root, "README.md");
-        assert!(direct.is_some(), "README.md should be located");
-
-        // Relative path with line
-        let rel = locate_candidate_with_root(&canon_root, "src/App.tsx:10");
-        assert!(rel.is_some(), "src/App.tsx should be located");
-        let (path, line, _) = rel.unwrap();
-        assert!(path.ends_with("App.tsx"));
-        assert_eq!(line, Some(10));
-
-        // Bare filename without directory
-        let bare = locate_candidate_with_root(&canon_root, "FilesView.tsx");
-        assert!(bare.is_some(), "Bare FilesView.tsx should be found via tree search");
-
-        // Case-insensitive bare filename
-        let lower = locate_candidate_with_root(&canon_root, "filesview.tsx");
-        assert!(lower.is_some(), "Case-insensitive filesview.tsx should be found");
-    }
-
-    #[test]
-    fn test_resolve_link_and_preview_external_temp_image() {
-        let temp_dir = std::env::temp_dir();
-        let sub_dir = temp_dir.join("kite-clipboard-test");
-        let _ = fs::create_dir_all(&sub_dir);
-        let test_file = sub_dir.join("sample-preview-test.png");
-        let dummy_png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82";
-        fs::write(&test_file, dummy_png_bytes).unwrap();
-
-        let req = json!({
-            "supportedSchemaVersion": 1,
-            "origin": { "kind": "global" },
-            "candidate": format!("'{}'", test_file.to_string_lossy())
-        });
-
-        let res = resolve_link(&req).expect("External temp image should resolve");
-        assert_eq!(res.get("kind").unwrap().as_str().unwrap(), "file");
-        assert_eq!(res.get("displayName").unwrap().as_str().unwrap(), "sample-preview-test.png");
-        let ws_id = res.get("workspaceId").unwrap().as_str().unwrap();
-        let resource_id = res.get("resourceId").unwrap().as_str().unwrap();
-        let entry_id = res.get("entryId").unwrap().as_str().unwrap();
-
-        let preview = read_preview(ws_id, resource_id, entry_id).expect("Preview should be readable");
-        assert_eq!(preview.get("mime").unwrap().as_str().unwrap(), "image/png");
-        assert!(!preview.get("base64").unwrap().as_str().unwrap().is_empty());
-
-        let _ = fs::remove_file(test_file);
-        let _ = fs::remove_dir(sub_dir);
-    }
-
-    fn register_temp_resource(prefix: &str) -> (String, String, String, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let canon = dir.canonicalize().unwrap();
-        let ws_id = format!("test-ws-{}", Uuid::new_v4());
-        let res_id = Uuid::new_v4().to_string();
-        let root_id = entry_id(&res_id, "");
-        let mut entries = HashMap::new();
-        entries.insert(root_id.clone(), (canon.clone(), true));
-        files_resources().lock().unwrap().insert(
-            res_id.clone(),
-            FilesResource {
-                workspace_id: ws_id.clone(),
-                root: canon.clone(),
-                root_entry_id: root_id.clone(),
-                entries,
-            },
-        );
-        (ws_id, res_id, root_id, canon)
-    }
-
-    #[test]
-    fn test_parse_byte_range_variants() {
-        assert_eq!(parse_byte_range("bytes=0-9", 100), Ok(Some((0, 9))));
-        assert_eq!(parse_byte_range("bytes=10-", 100), Ok(Some((10, 99))));
-        assert_eq!(parse_byte_range("bytes=-5", 100), Ok(Some((95, 99))));
-        assert_eq!(parse_byte_range("bytes=0-500", 100), Ok(Some((0, 99))));
-        assert_eq!(parse_byte_range("items=0-5", 100), Ok(None));
-        assert_eq!(parse_byte_range("bytes=100-110", 100), Err(()));
-        assert_eq!(parse_byte_range("bytes=20-10", 100), Err(()));
-        assert_eq!(parse_byte_range("bytes=0-0", 0), Err(()));
-        assert_eq!(parse_byte_range("bytes=-0", 100), Err(()));
-    }
-
-    #[test]
-    fn test_parse_media_protocol_segments_encoded_and_raw() {
-        assert_eq!(
-            parse_media_protocol_segments("/res-1%2Fent-2%2Fmy%20video.mp4"),
-            Some(("res-1".to_string(), "ent-2".to_string()))
-        );
-        assert_eq!(
-            parse_media_protocol_segments("/res-1/ent-2/demo.webm"),
-            Some(("res-1".to_string(), "ent-2".to_string()))
-        );
-        assert_eq!(parse_media_protocol_segments("/../secret"), None);
-        assert_eq!(parse_media_protocol_segments("/only-one"), None);
-    }
-
-    #[test]
-    fn test_handle_media_protocol_range_head_and_security() {
-        let (ws_id, res_id, root_id, root) = register_temp_resource("kite-media-test");
-        let mp4_path = root.join("demo.mp4");
-        let txt_path = root.join("secret.env");
-        let payload = b"0123456789ABCDEFGHIJ";
-        fs::write(&mp4_path, payload).unwrap();
-        fs::write(&txt_path, b"SECRET=1").unwrap();
-
-        let listed = list_files(&ws_id, &res_id, Some(&root_id)).unwrap();
-        let entries = listed["entries"].as_array().unwrap();
-        let mp4_id = entries
-            .iter()
-            .find(|e| e["displayName"] == "demo.mp4")
-            .unwrap()["entryId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let env_id = entries
-            .iter()
-            .find(|e| e["displayName"] == "secret.env")
-            .unwrap()["entryId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-
-        // read_media_info succeeds for mp4 and rejects .env
-        let info = read_media_info(&ws_id, &res_id, &mp4_id).unwrap();
-        assert_eq!(info["kind"], "video");
-        assert_eq!(info["mime"], "video/mp4");
-        assert_eq!(info["byteSize"], payload.len() as u64);
-        assert!(read_media_info(&ws_id, &res_id, &env_id).is_err());
-
-        // Range 206 Partial Content
-        let req = tauri::http::Request::builder()
-            .method("GET")
-            .uri(format!("http://kite-media.localhost/{res_id}%2F{mp4_id}%2Fdemo.mp4"))
-            .header(tauri::http::header::RANGE, "bytes=4-9")
-            .body(Vec::new())
-            .unwrap();
-        let resp = handle_media_protocol_request(req);
-        assert_eq!(resp.status(), tauri::http::StatusCode::PARTIAL_CONTENT);
-        assert_eq!(resp.body().as_slice(), b"456789");
-        assert_eq!(
-            resp.headers().get(tauri::http::header::CONTENT_RANGE).unwrap(),
-            "bytes 4-9/20"
-        );
-        assert_eq!(
-            resp.headers().get(tauri::http::header::CONTENT_TYPE).unwrap(),
-            "video/mp4"
-        );
-
-        // HEAD returns headers and empty body
-        let head_req = tauri::http::Request::builder()
-            .method("HEAD")
-            .uri(format!("http://kite-media.localhost/{res_id}/{mp4_id}/demo.mp4"))
-            .body(Vec::new())
-            .unwrap();
-        let head_resp = handle_media_protocol_request(head_req);
-        assert_eq!(head_resp.status(), tauri::http::StatusCode::OK);
-        assert!(head_resp.body().is_empty());
-        assert_eq!(
-            head_resp.headers().get(tauri::http::header::CONTENT_LENGTH).unwrap(),
-            "20"
-        );
-
-        // Out-of-bounds range -> 416
-        let bad_range = tauri::http::Request::builder()
-            .method("GET")
-            .uri(format!("http://kite-media.localhost/{res_id}/{mp4_id}"))
-            .header(tauri::http::header::RANGE, "bytes=999-1000")
-            .body(Vec::new())
-            .unwrap();
-        assert_eq!(
-            handle_media_protocol_request(bad_range).status(),
-            tauri::http::StatusCode::RANGE_NOT_SATISFIABLE
-        );
-
-        // Non-media file (.env) -> 415 Unsupported Media Type
-        let env_req = tauri::http::Request::builder()
-            .method("GET")
-            .uri(format!("http://kite-media.localhost/{res_id}/{env_id}"))
-            .body(Vec::new())
-            .unwrap();
-        assert_eq!(
-            handle_media_protocol_request(env_req).status(),
-            tauri::http::StatusCode::UNSUPPORTED_MEDIA_TYPE
-        );
-
-        // Unknown entry -> 404
-        let missing_req = tauri::http::Request::builder()
-            .method("GET")
-            .uri(format!("http://kite-media.localhost/{res_id}/does-not-exist"))
-            .body(Vec::new())
-            .unwrap();
-        assert_eq!(
-            handle_media_protocol_request(missing_req).status(),
-            tauri::http::StatusCode::NOT_FOUND
-        );
-
-        close_files(&res_id);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_list_files_sorts_folders_first_alphabetically() {
-        let (ws_id, res_id, root_id, root) = register_temp_resource("kite-sort-test");
-        fs::write(root.join("zebra.txt"), b"z").unwrap();
-        fs::write(root.join("Alpha.txt"), b"a").unwrap();
-        fs::create_dir(root.join("zeta-dir")).unwrap();
-        fs::create_dir(root.join("Beta-dir")).unwrap();
-
-        let listed = list_files(&ws_id, &res_id, Some(&root_id)).unwrap();
-        let names: Vec<&str> = listed["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["displayName"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["Beta-dir", "zeta-dir", "Alpha.txt", "zebra.txt"]);
-
-        close_files(&res_id);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_create_rename_and_delete_entries_with_guards() {
-        let (ws_id, res_id, root_id, root) = register_temp_resource("kite-crud-test");
-
-        // Reject invalid / traversal names
-        assert!(create_entry(&ws_id, &res_id, Some(&root_id), "../escape.txt", "file").is_err());
-        assert!(create_entry(&ws_id, &res_id, Some(&root_id), "bad:name.txt", "file").is_err());
-
-        // Create folder and nested file
-        let created_dir = create_entry(&ws_id, &res_id, Some(&root_id), "assets", "directory").unwrap();
-        let dir_id = created_dir["entry"]["entryId"].as_str().unwrap().to_string();
-        let created_file = create_entry(&ws_id, &res_id, Some(&dir_id), "clip.mp4", "file").unwrap();
-        let file_id = created_file["entry"]["entryId"].as_str().unwrap().to_string();
-        assert!(root.join("assets").join("clip.mp4").is_file());
-
-        // Duplicate rejected
-        assert!(create_entry(&ws_id, &res_id, Some(&dir_id), "clip.mp4", "file").is_err());
-
-        // Rename file
-        let renamed_file = rename_entry(&ws_id, &res_id, &file_id, "intro.mp4").unwrap();
-        let new_file_id = renamed_file["entry"]["entryId"].as_str().unwrap().to_string();
-        assert_eq!(renamed_file["relativePath"], "assets/intro.mp4");
-        assert!(root.join("assets").join("intro.mp4").is_file());
-
-        // Rename folder remaps descendant entries
-        let renamed_dir = rename_entry(&ws_id, &res_id, &dir_id, "media").unwrap();
-        let new_dir_id = renamed_dir["entry"]["entryId"].as_str().unwrap().to_string();
-        let moved_file_id = entry_id(&res_id, "media/intro.mp4");
-        assert!(read_media_info(&ws_id, &res_id, &moved_file_id).is_ok());
-        assert!(read_media_info(&ws_id, &res_id, &new_file_id).is_err());
-
-        // Root cannot be renamed or deleted
-        assert!(rename_entry(&ws_id, &res_id, &root_id, "other").is_err());
-        assert!(delete_entry(&ws_id, &res_id, &root_id).is_err());
-
-        // Delete file then folder
-        let del_file = delete_entry(&ws_id, &res_id, &moved_file_id).unwrap();
-        assert_eq!(del_file["deleted"], true);
-        assert!(!root.join("media").join("intro.mp4").exists());
-
-        let del_dir = delete_entry(&ws_id, &res_id, &new_dir_id).unwrap();
-        assert_eq!(del_dir["deleted"], true);
-        assert!(!root.join("media").exists());
-
-        close_files(&res_id);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_locate_candidate_resolves_workspace_folders_and_blocks_escape() {
-        let (ws_id, res_id, root_id, root) = register_temp_resource("kite-folder-link-test");
-        fs::create_dir_all(root.join("src").join("components").join("views").join("files")).unwrap();
-        fs::create_dir_all(root.join("docs")).unwrap();
-        fs::create_dir_all(root.join(".agents").join("skills")).unwrap();
-        fs::write(root.join("src").join("App.tsx"), b"export const App = () => null;").unwrap();
-
-        // Relative multi-segment folder
-        let (views_path, line, col) = locate_candidate_with_root(&root, "src/components/views")
-            .expect("Relative nested folder should resolve");
-        assert!(views_path.is_dir());
-        assert_eq!(views_path, root.join("src").join("components").join("views"));
-        assert_eq!((line, col), (None, None));
-
-        // Trailing slash top-level folder and dotted folder
-        let (docs_path, _, _) = locate_candidate_with_root(&root, "docs/")
-            .expect("Trailing slash top-level folder should resolve");
-        assert!(docs_path.is_dir());
-        assert_eq!(docs_path, root.join("docs"));
-
-        let (skills_path, _, _) = locate_candidate_with_root(&root, ".agents/skills/")
-            .expect("Hidden folder path should resolve");
-        assert!(skills_path.is_dir());
-        assert_eq!(skills_path, root.join(".agents").join("skills"));
-
-        // Suffix folder match in tree
-        let (suffix_dir, _, _) = locate_candidate_with_root(&root, "views/files")
-            .expect("Nested suffix folder should resolve via tree search");
-        assert!(suffix_dir.is_dir());
-        assert_eq!(suffix_dir, root.join("src").join("components").join("views").join("files"));
-
-        // Workspace root itself
-        let (root_match, _, _) = locate_candidate_with_root(&root, ".")
-            .expect("Workspace root '.' should resolve");
-        assert_eq!(root_match, root);
-
-        // Reject traversal escape outside workspace root
-        assert!(
-            locate_candidate_with_root(&root, "..").is_none(),
-            "Parent traversal outside workspace root must be rejected"
-        );
-
-        // Remember folder and root in resource entries cleanly
-        let (dir_id, dir_rel, dir_name) =
-            remember_file(&res_id, &root, &views_path).expect("Folder should be remembered");
-        assert_eq!(dir_rel, "src/components/views");
-        assert_eq!(dir_name, "views");
-        assert!(!dir_id.is_empty());
-
-        let (rem_root_id, root_rel, _) =
-            remember_file(&res_id, &root, &root).expect("Workspace root should be remembered");
-        assert_eq!(rem_root_id, root_id);
-        assert_eq!(root_rel, "");
-
-        // Listed directory entries via remembered folder entryId should work
-        let listed = list_files(&ws_id, &res_id, Some(&dir_id)).expect("Remembered folder should list");
-        let names: Vec<&str> = listed["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["displayName"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["files"]);
-
-        close_files(&res_id);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_resolve_link_rejects_external_directory_outside_workspaces() {
-        let external_dir = std::env::temp_dir().join(format!("kite-ext-dir-{}", Uuid::new_v4()));
-        fs::create_dir_all(&external_dir).unwrap();
-
-        let req = json!({
-            "supportedSchemaVersion": 1,
-            "origin": { "kind": "global" },
-            "candidate": external_dir.to_string_lossy().to_string()
-        });
-        assert!(
-            resolve_link(&req).is_err(),
-            "External directory outside registered workspaces should not resolve into Files"
-        );
-
-        let _ = fs::remove_dir_all(&external_dir);
-    }
-
-    #[test]
-    fn test_locate_candidate_trailing_slash_prefers_directory_and_root_name() {
-        let (_ws_id, res_id, _root_id, root) = register_temp_resource("kite-dir-pref");
-        fs::create_dir_all(root.join("src").join("docs")).unwrap();
-        fs::write(root.join("src").join("docs.ts"), "export {};").unwrap();
-        fs::create_dir_all(root.join(".agents").join("skills")).unwrap();
-
-        // Trailing slash prefers directory `src/docs` over file `src/docs.ts`
-        let (dir_match, _, _) =
-            locate_candidate_with_root(&root, "docs/").expect("docs/ should resolve to directory");
-        assert!(dir_match.is_dir());
-        assert_eq!(dir_match, root.join("src").join("docs"));
-
-        // Matching the workspace root's own name resolves to root directory
-        let root_name = root.file_name().unwrap().to_string_lossy().to_string();
-        let (root_by_name, _, _) = locate_candidate_with_root(&root, &format!("{root_name}/"))
-            .expect("Workspace root name with slash should resolve to root");
-        assert_eq!(root_by_name, root);
-
-        close_files(&res_id);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_list_workspace_entries_collects_folders_files_and_skips_heavy_dirs() {
-        let (_ws_id, res_id, _root_id, root) = register_temp_resource("kite-ws-entries");
-        fs::create_dir_all(root.join("src").join("components").join("views")).unwrap();
-        fs::create_dir_all(root.join(".agents").join("skills")).unwrap();
-        fs::create_dir_all(root.join("node_modules").join("pkg")).unwrap();
-        fs::create_dir_all(root.join(".git").join("objects")).unwrap();
-        fs::create_dir_all(root.join("target").join("debug")).unwrap();
-        fs::write(root.join("README.md"), "# Test").unwrap();
-        fs::write(root.join("src").join("App.tsx"), "export {};").unwrap();
-        fs::write(root.join("node_modules").join("pkg").join("index.js"), "").unwrap();
-
-        let (top_level, folders, files, truncated) = list_workspace_entries_for_root(&root, 100, 100);
-        assert!(!truncated);
-        assert_eq!(top_level, vec![".agents".to_string(), "src".to_string()]);
-        assert!(folders.contains(&"src".to_string()));
-        assert!(folders.contains(&"src/components".to_string()));
-        assert!(folders.contains(&"src/components/views".to_string()));
-        assert!(folders.contains(&".agents/skills".to_string()));
-        assert!(!folders.iter().any(|f| f.starts_with("node_modules") || f.starts_with(".git") || f.starts_with("target")));
-        assert!(files.contains(&"README.md".to_string()));
-        assert!(files.contains(&"src/App.tsx".to_string()));
-        assert!(!files.iter().any(|f| f.starts_with("node_modules")));
-
-        close_files(&res_id);
-        let _ = fs::remove_dir_all(&root);
-    }
-}
+#[path = "files_tests.rs"]
+mod tests;

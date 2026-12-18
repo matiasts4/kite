@@ -60,7 +60,9 @@ fn parse_transcript_line(line: &str, idx: usize, subagent_id: &str) -> Vec<Value
         "USER_INPUT" => {
             let text = val.get("content").and_then(Value::as_str).unwrap_or("");
             let cleaned = sanitize_chat_text(text);
-            if !cleaned.trim().is_empty() {
+            if !cleaned.trim().is_empty()
+                && !crate::chat::runtime::antigravity_recovery::is_internal_recovery_prompt(&cleaned)
+            {
                 let id = format!("sub_{subagent_id}_u_{idx}");
                 upsert_nested_item(&mut items, &chat_item(&id, "user", &cleaned, false));
             }

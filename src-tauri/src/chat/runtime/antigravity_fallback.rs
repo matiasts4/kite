@@ -624,7 +624,7 @@ fn format_recovery_notice_error(err: &str) -> String {
     }
 }
 
-fn is_immediate_terminal_error(msg: &str) -> bool {
+pub(crate) fn is_immediate_terminal_error(msg: &str) -> bool {
     if crate::chat::turn_pipeline::is_malformed_function_call_message(msg) {
         return false;
     }

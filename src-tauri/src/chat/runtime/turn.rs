@@ -422,7 +422,8 @@ pub(crate) fn pump_persistent_session_with_permit(
         let mut last_transcript_probe = Instant::now();
         let mut quiet_noted = false;
         let mut last_stdout_step_index: Option<i64> = None;
-        let turn_started_at_ms = live_turns()
+        let mut recovery = super::antigravity_recovery::AntigravityRecoveryState::default();
+        let mut turn_started_at_ms = live_turns()
             .lock()
             .ok()
             .and_then(|live| live.runs.get(&run_id).map(|run| run.started_at_ms))
@@ -532,16 +533,17 @@ pub(crate) fn pump_persistent_session_with_permit(
                                     Instant::now(),
                                     last_stdout_event.elapsed(),
                                 ) {
-                                    super::antigravity_fallback::reconcile_subagents_with_session(
-                                        &thread_id,
-                                        &run_id,
-                                        cid,
-                                    );
-                                    prune_quiet_turn_note(&thread_id, Some(&run_id));
-                                    if let Ok(mut manager) = session_manager().lock() {
-                                        let _ = manager.stop(&thread_id);
+                                    let mut loop_state = super::antigravity_recovery::PersistentPumpLoopState {
+                                        fallback: &mut fallback, recovery: &mut recovery,
+                                        turn_started_at_ms: &mut turn_started_at_ms, last_stdout_step_index: &mut last_stdout_step_index,
+                                        last_progress: &mut last_progress, last_stdout_event: &mut last_stdout_event,
+                                        last_transcript_probe: &mut last_transcript_probe, quiet_noted: &mut quiet_noted,
+                                    };
+                                    if super::antigravity_recovery::settle_or_recover_stalled_fallback(
+                                        &thread_id, &run_id, &assistant_id, &driver_name, cid, ok, &err_msg, &mut loop_state,
+                                    ).is_continue() {
+                                        continue;
                                     }
-                                    settle_persistent_turn_outcome(&thread_id, &run_id, ok, &err_msg);
                                     return;
                                 }
                             }
@@ -695,24 +697,18 @@ pub(crate) fn pump_persistent_session_with_permit(
                 }
             }
             if let Some(outcome) = outcome {
-                let logs_dir = observed_conversation_id
-                    .as_deref()
-                    .and_then(super::antigravity_fallback::brain_logs_dir_for_session);
-                let (ok, error) = resolve_antigravity_poll_outcome_in_dir(
-                    &thread_id,
-                    &run_id,
-                    &assistant_id,
-                    &driver_name,
-                    logs_dir.as_deref(),
-                    observed_conversation_id.as_deref(),
-                    turn_started_at_ms,
-                    last_stdout_step_index,
-                    &mut fallback,
-                    exited_abruptly,
-                    pending_notices,
-                    outcome,
-                );
-                settle_persistent_turn_outcome(&thread_id, &run_id, ok, &error);
+                let mut loop_state = super::antigravity_recovery::PersistentPumpLoopState {
+                    fallback: &mut fallback, recovery: &mut recovery,
+                    turn_started_at_ms: &mut turn_started_at_ms, last_stdout_step_index: &mut last_stdout_step_index,
+                    last_progress: &mut last_progress, last_stdout_event: &mut last_stdout_event,
+                    last_transcript_probe: &mut last_transcript_probe, quiet_noted: &mut quiet_noted,
+                };
+                if super::antigravity_recovery::settle_or_recover_persistent_outcome(
+                    &thread_id, &run_id, &assistant_id, &driver_name, observed_conversation_id.as_deref(),
+                    exited_abruptly, pending_notices, outcome, &mut loop_state,
+                ).is_continue() {
+                    continue;
+                }
                 return;
             }
             for notice in pending_notices {

@@ -3,11 +3,15 @@
 // Fallback hierarchy: User Vault (SQLite) -> Environment (.env / System) -> CLI / Local Session
 
 use crate::persist::{body, db_connection};
+use base64::Engine as _;
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,8 +39,187 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Derives a machine-and-user-bound encryption key using SHA-256.
-/// This prevents trivial extraction of secrets if the database is copied to another machine or user.
+const VAULT_V2_PREFIX: &str = "v2:";
+const VAULT_V2_AAD: &[u8] = b"kite-credentials-vault-v2";
+
+#[cfg(windows)]
+mod dpapi {
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    pub(super) fn protect(plain: &[u8]) -> Option<Vec<u8>> {
+        if plain.is_empty() || plain.len() > u32::MAX as usize {
+            return None;
+        }
+        let in_blob = DataBlob {
+            cb_data: plain.len() as u32,
+            pb_data: plain.as_ptr() as *mut u8,
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: core::ptr::null_mut(),
+        };
+        // SAFETY: `in_blob` points to valid `plain` bytes for the call duration;
+        // `out_blob` is allocated by `CryptProtectData` and freed via `LocalFree`.
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                core::ptr::null(),
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return None;
+        }
+        // SAFETY: `out_blob.pb_data` is valid for `out_blob.cb_data` bytes per Win32 DPAPI contract.
+        let result = unsafe {
+            core::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        };
+        unsafe {
+            LocalFree(out_blob.pb_data as *mut c_void);
+        }
+        Some(result)
+    }
+
+    pub(super) fn unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
+        if cipher.is_empty() || cipher.len() > u32::MAX as usize {
+            return None;
+        }
+        let in_blob = DataBlob {
+            cb_data: cipher.len() as u32,
+            pb_data: cipher.as_ptr() as *mut u8,
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: core::ptr::null_mut(),
+        };
+        // SAFETY: `in_blob` points to valid `cipher` bytes; `ppsz_data_descr` is null;
+        // `out_blob` is allocated by `CryptUnprotectData` and freed via `LocalFree`.
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return None;
+        }
+        // SAFETY: `out_blob.pb_data` is valid for `out_blob.cb_data` bytes per Win32 DPAPI contract.
+        let result = unsafe {
+            core::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        };
+        unsafe {
+            LocalFree(out_blob.pb_data as *mut c_void);
+        }
+        Some(result)
+    }
+}
+
+fn load_or_create_master_key() -> [u8; 32] {
+    let key_path = crate::persist::roaming_app_dir().join("vault.master.key");
+    if let Ok(bytes) = std::fs::read(&key_path) {
+        #[cfg(windows)]
+        if let Some(unwrapped) = dpapi::unprotect(&bytes) {
+            if unwrapped.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&unwrapped);
+                return key;
+            }
+        }
+        #[cfg(not(windows))]
+        if bytes.len() == 32 {
+            #[cfg(unix)]
+            crate::persist::set_private_file_perms(&key_path);
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            return key;
+        }
+    }
+
+    let mut key = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut key)
+        .expect("OS CSPRNG unavailable for credentials vault");
+
+    let tmp_path = key_path.with_extension("key.tmp");
+    #[cfg(windows)]
+    {
+        if let Some(protected) = dpapi::protect(&key) {
+            if let Some(parent) = key_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&tmp_path, &protected).is_ok() {
+                if std::fs::rename(&tmp_path, &key_path).is_err() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if crate::persist::write_private_file(&tmp_path, &key).is_ok() {
+            if std::fs::rename(&tmp_path, &key_path).is_ok() {
+                #[cfg(unix)]
+                crate::persist::set_private_file_perms(&key_path);
+            } else {
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+        }
+    }
+
+    key
+}
+
+fn vault_master_key() -> [u8; 32] {
+    static MASTER_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    *MASTER_KEY.get_or_init(load_or_create_master_key)
+}
+
+/// Derives a legacy machine-and-user-bound key using SHA-256 (v1 read-only migration support).
 fn derive_user_bound_key() -> [u8; 32] {
     let mut hasher = Sha256::new();
     let user_profile = std::env::var("USERPROFILE")
@@ -57,50 +240,36 @@ fn derive_user_bound_key() -> [u8; 32] {
     key
 }
 
-/// Encrypts plaintext bytes using a keystream derived from the user-bound key.
+/// Encrypts plaintext bytes using AES-256-GCM (`v2:` prefix) with a random 96-bit nonce.
 pub(crate) fn encrypt_secret(plain: &str) -> String {
-    let key = derive_user_bound_key();
-    let plain_bytes = plain.as_bytes();
-    let mut cipher = Vec::with_capacity(plain_bytes.len());
+    let mut nonce_bytes = [0u8; 12];
+    SystemRandom::new()
+        .fill(&mut nonce_bytes)
+        .expect("OS CSPRNG unavailable for credentials nonce");
 
-    for (i, &b) in plain_bytes.iter().enumerate() {
-        let k = key[i % key.len()];
-        // Shift with keystream byte and position offset
-        cipher.push(b ^ k ^ ((i as u8).wrapping_mul(31)));
-    }
+    let master = vault_master_key();
+    let unbound = UnboundKey::new(&AES_256_GCM, &master).expect("AES-256-GCM key size");
+    let key = LessSafeKey::new(unbound);
 
-    // Base64 encode for storage
-    let mut s = String::new();
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in cipher.chunks(3) {
-        let b0 = chunk[0] as usize;
-        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+    let mut in_out = plain.as_bytes().to_vec();
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce_bytes),
+        Aad::from(VAULT_V2_AAD),
+        &mut in_out,
+    )
+    .expect("AES-256-GCM seal");
 
-        s.push(CHARS[(b0 >> 2) & 0x3F] as char);
-        s.push(CHARS[((b0 << 4) | (b1 >> 4)) & 0x3F] as char);
-        if chunk.len() > 1 {
-            s.push(CHARS[((b1 << 2) | (b2 >> 6)) & 0x3F] as char);
-        } else {
-            s.push('=');
-        }
-        if chunk.len() > 2 {
-            s.push(CHARS[b2 & 0x3F] as char);
-        } else {
-            s.push('=');
-        }
-    }
-    s
+    let mut combined = Vec::with_capacity(nonce_bytes.len() + in_out.len());
+    combined.extend_from_slice(&nonce_bytes);
+    combined.extend_from_slice(&in_out);
+    format!(
+        "{VAULT_V2_PREFIX}{}",
+        base64::engine::general_purpose::STANDARD.encode(combined)
+    )
 }
 
-/// Decrypts ciphertext string using the user-bound key.
-pub(crate) fn decrypt_secret(cipher_b64: &str) -> Option<String> {
-    let trimmed = cipher_b64.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    // Simple Base64 decode
+/// Decrypts legacy v1 XOR-obfuscated ciphertext string using the user-bound key.
+fn decrypt_secret_v1(trimmed: &str) -> Option<String> {
     let mut bytes = Vec::new();
     let mut buf = 0u32;
     let mut bits = 0;
@@ -131,6 +300,35 @@ pub(crate) fn decrypt_secret(cipher_b64: &str) -> Option<String> {
     }
 
     String::from_utf8(plain_bytes).ok()
+}
+
+/// Decrypts `v2:` AES-256-GCM ciphertext (fail-closed) or legacy `v1` ciphertext.
+pub(crate) fn decrypt_secret(cipher_b64: &str) -> Option<String> {
+    let trimmed = cipher_b64.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(rest) = trimmed.strip_prefix(VAULT_V2_PREFIX) {
+        let mut raw = base64::engine::general_purpose::STANDARD.decode(rest).ok()?;
+        if raw.len() < 12 + AES_256_GCM.tag_len() {
+            return None;
+        }
+        let (nonce_slice, ct_and_tag) = raw.split_at_mut(12);
+        let nonce_arr: [u8; 12] = nonce_slice.try_into().ok()?;
+        let unbound = UnboundKey::new(&AES_256_GCM, &vault_master_key()).ok()?;
+        let key = LessSafeKey::new(unbound);
+        let plain_bytes = key
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce_arr),
+                Aad::from(VAULT_V2_AAD),
+                ct_and_tag,
+            )
+            .ok()?;
+        return String::from_utf8(plain_bytes.to_vec()).ok();
+    }
+
+    decrypt_secret_v1(trimmed)
 }
 
 /// Creates a safe preview of an API key (e.g., "xai-...3f9a")
@@ -746,238 +944,5 @@ pub async fn migrate_localstorage_credentials(request: Option<Value>) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_encryption_roundtrip() {
-        let original = "sk-test-secret-1234567890-xyz";
-        let encrypted = encrypt_secret(original);
-        assert_ne!(original, encrypted);
-        let decrypted = decrypt_secret(&encrypted).expect("decryption failed");
-        assert_eq!(original, decrypted);
-    }
-
-    #[test]
-    fn test_mask_preview() {
-        assert_eq!(mask_key_preview("xai-1234567890abcdef"), "xai-...cdef");
-        assert_eq!(mask_key_preview("sk-ant-1234567890"), "sk-...7890");
-        assert_eq!(mask_key_preview("short"), "••••••••");
-        assert_eq!(mask_key_preview(""), "");
-    }
-
-    #[test]
-    fn test_vault_persistence_and_resolution() {
-        let test_provider = "test_custom_provider";
-        let test_key = "sk-vault-test-key-5555";
-
-        // Save
-        set_vault_credential(test_provider, test_key).expect("save failed");
-
-        // Read
-        let read_back = get_vault_credential(test_provider).expect("read failed");
-        assert_eq!(read_back, test_key);
-
-        // Resolve
-        let (resolved, source) = resolve_provider_credential(test_provider).expect("resolve failed");
-        assert_eq!(resolved, test_key);
-        assert_eq!(source, CredentialSource::Vault);
-
-        // Delete
-        remove_vault_credential(test_provider).expect("delete failed");
-        assert_eq!(get_vault_credential(test_provider), None);
-    }
-
-    #[test]
-    fn test_antigravity_isolated_from_gemini_vault_api_key_fallback() {
-        let lookup_vault = |provider: &str| -> Option<String> {
-            match provider {
-                "gemini" => Some("AIza-gemini-only-key".to_string()),
-                _ => None,
-            }
-        };
-        let lookup_env = |var_name: &str| -> Option<String> {
-            match var_name {
-                "GEMINI_API_KEY" => Some("AIza-ambient-gemini-env".to_string()),
-                _ => None,
-            }
-        };
-
-        assert_eq!(
-            resolve_provider_credential_with("antigravity", &lookup_vault, &lookup_env),
-            None,
-            "antigravity must not inherit unrelated gemini vault API key or ambient GEMINI_API_KEY"
-        );
-        assert_eq!(
-            resolve_provider_credential_with("gemini", &lookup_vault, &lookup_env).map(|(k, _)| k),
-            Some("AIza-gemini-only-key".to_string())
-        );
-
-        let explicit_vault = |provider: &str| -> Option<String> {
-            match provider {
-                "antigravity" => Some("AIza-explicit-agy-key".to_string()),
-                "gemini" => Some("AIza-gemini-only-key".to_string()),
-                _ => None,
-            }
-        };
-        assert_eq!(
-            resolve_provider_credential_with("antigravity", &explicit_vault, &lookup_env)
-                .map(|(k, _)| k),
-            Some("AIza-explicit-agy-key".to_string())
-        );
-    }
-
-    #[test]
-    fn test_batch_vault_resolution_opens_fallbacks_at_most_once_without_holding_primary_lock() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Mutex;
-
-        let primary_db = Mutex::new(rusqlite::Connection::open_in_memory().unwrap());
-        {
-            let conn = primary_db.lock().unwrap();
-            ensure_credentials_table_conn(&conn);
-            let cipher = encrypt_secret("sk-primary-grok-1111");
-            conn.execute(
-                "INSERT INTO credentials_vault (provider, ciphertext, updated_at_unix_ms) VALUES (?1, ?2, ?3)",
-                params!["grok", cipher, 1i64],
-            )
-            .unwrap();
-        }
-
-        let temp_dir = std::env::temp_dir().join(format!(
-            "kite-cred-batch-test-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-
-        let sibling_path = temp_dir.join("sibling.sqlite");
-        {
-            let sib_conn = rusqlite::Connection::open(&sibling_path).unwrap();
-            ensure_credentials_table_conn(&sib_conn);
-            let cipher = encrypt_secret("ds-sibling-key-2222");
-            sib_conn
-                .execute(
-                    "INSERT INTO credentials_vault (provider, ciphertext, updated_at_unix_ms) VALUES (?1, ?2, ?3)",
-                    params!["deepseek", cipher, 1i64],
-                )
-                .unwrap();
-        }
-
-        let registry_appdata = temp_dir.join("appdata");
-        {
-            let mut reg = crate::connections::ConnectionRegistry::open_at(&registry_appdata).unwrap();
-            let opencode_conn_id = crate::connections::connection_id_for(
-                "opencode",
-                "api_key",
-                &crate::connections::AccountIdentity::default(),
-            );
-            reg.set_secret(&opencode_conn_id, "oc-registry-key-3333").unwrap();
-        }
-
-        let sibling_opens = AtomicUsize::new(0);
-        let registry_opens = AtomicUsize::new(0);
-        let providers = [
-            "grok",
-            "grok_transcription",
-            "opencode",
-            "deepseek",
-            "vercel",
-            "cloudflare",
-            "cloudflare_account_id",
-            "elevenlabs",
-            "gemini",
-            "kimi",
-            "claude",
-            "codex",
-        ];
-
-        let (resolved, to_sibling) = get_vault_credentials_batch_with(
-            &providers,
-            &primary_db,
-            true,
-            || {
-                assert!(
-                    primary_db.try_lock().is_ok(),
-                    "primary DB lock must not be held while opening sibling DB"
-                );
-                sibling_opens.fetch_add(1, Ordering::SeqCst);
-                rusqlite::Connection::open(&sibling_path).ok()
-            },
-            || {
-                assert!(
-                    primary_db.try_lock().is_ok(),
-                    "primary DB lock must not be held while opening ConnectionRegistry"
-                );
-                registry_opens.fetch_add(1, Ordering::SeqCst);
-                crate::connections::ConnectionRegistry::open_if_exists_at(&registry_appdata)
-                    .ok()
-                    .flatten()
-            },
-        );
-
-        assert_eq!(sibling_opens.load(Ordering::SeqCst), 1);
-        assert_eq!(registry_opens.load(Ordering::SeqCst), 1);
-        assert_eq!(resolved.get("grok").map(String::as_str), Some("sk-primary-grok-1111"));
-        assert_eq!(resolved.get("deepseek").map(String::as_str), Some("ds-sibling-key-2222"));
-        assert_eq!(resolved.get("opencode").map(String::as_str), Some("oc-registry-key-3333"));
-        assert_eq!(to_sibling, vec![("opencode".to_string(), "oc-registry-key-3333".to_string())]);
-
-        // Backfilled into primary DB, so subsequent reads need 0 fallback opens.
-        let sibling_opens_2 = AtomicUsize::new(0);
-        let registry_opens_2 = AtomicUsize::new(0);
-        let (resolved_2, _) = get_vault_credentials_batch_with(
-            &["grok", "deepseek", "opencode"],
-            &primary_db,
-            true,
-            || {
-                sibling_opens_2.fetch_add(1, Ordering::SeqCst);
-                rusqlite::Connection::open(&sibling_path).ok()
-            },
-            || {
-                registry_opens_2.fetch_add(1, Ordering::SeqCst);
-                crate::connections::ConnectionRegistry::open_if_exists_at(&registry_appdata)
-                    .ok()
-                    .flatten()
-            },
-        );
-        assert_eq!(sibling_opens_2.load(Ordering::SeqCst), 0);
-        assert_eq!(registry_opens_2.load(Ordering::SeqCst), 0);
-        assert_eq!(resolved_2.get("deepseek").map(String::as_str), Some("ds-sibling-key-2222"));
-        assert_eq!(resolved_2.get("opencode").map(String::as_str), Some("oc-registry-key-3333"));
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn test_async_provider_credential_commands_roundtrip() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let test_provider = "test_async_custom_provider_t1";
-        let test_key = "sk-async-vault-test-9999";
-
-        let saved = rt.block_on(save_provider_credential(Some(json!({
-            "provider": test_provider,
-            "key": test_key,
-        }))));
-        assert_eq!(saved.get("success").and_then(|v| v.as_bool()), Some(true));
-
-        let active = rt.block_on(get_active_provider_key(Some(json!({
-            "provider": test_provider,
-        }))));
-        assert_eq!(active.get("success").and_then(|v| v.as_bool()), Some(true));
-        assert_eq!(active.get("key").and_then(|v| v.as_str()), Some(test_key));
-
-        let all = rt.block_on(get_provider_credentials());
-        assert_eq!(all.get("success").and_then(|v| v.as_bool()), Some(true));
-
-        let deleted = rt.block_on(delete_provider_credential(Some(json!({
-            "provider": test_provider,
-        }))));
-        assert_eq!(deleted.get("success").and_then(|v| v.as_bool()), Some(true));
-    }
-}
+#[path = "credentials_tests.rs"]
+mod tests;

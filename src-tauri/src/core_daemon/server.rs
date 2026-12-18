@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::core_wire::{
     decode_credit_payload, decode_focus_payload, decode_resize_payload, decode_rpc_payload,
@@ -20,9 +20,11 @@ use super::credits::{
 };
 use super::pipe::{
     child_exit_state, get_core_pipe_name, get_or_create_core_token, session_facts,
-    CoreHandshakeRequest, CoreHandshakeResponse, LiveSessionSummary, CORE_PROTOCOL_VERSION,
-    CORE_VERSION,
+    LiveSessionSummary, CORE_PROTOCOL_VERSION, CORE_VERSION,
 };
+
+#[path = "handshake.rs"]
+mod handshake;
 
 static CORE_DAEMON_RUNNING: AtomicBool = AtomicBool::new(false);
 static NEXT_CHANNEL_ID: AtomicU32 = AtomicU32::new(1);
@@ -632,8 +634,14 @@ pub fn run_core_daemon_main() {
         #[cfg(not(windows))]
         {
             use tokio::net::UnixListener;
+            if let Some(parent) = std::path::Path::new(&pipe_path).parent() {
+                let _ = std::fs::create_dir_all(parent);
+                #[cfg(unix)]
+                crate::persist::set_private_dir_perms(parent);
+            }
             let _ = std::fs::remove_file(&pipe_path);
             let listener = UnixListener::bind(&pipe_path).expect("Failed to bind Unix socket");
+            handshake::restrict_unix_socket_permissions(&pipe_path);
             while CORE_DAEMON_RUNNING.load(Ordering::SeqCst) {
                 tokio::select! {
                     _ = daemon_shutdown_notify().notified() => break,
@@ -661,37 +669,12 @@ where
     let (reader, mut writer) = tokio::io::split(stream);
     let mut buf_reader = tokio::io::BufReader::new(reader);
 
-    // 1. Handshake line
-    let mut handshake_line = String::new();
-    match buf_reader.read_line(&mut handshake_line).await {
-        Ok(0) | Err(_) => return,
-        Ok(_) => {}
-    }
-    if handshake_line.trim().is_empty() {
-        return;
-    }
-
-    let Ok(req) = serde_json::from_str::<CoreHandshakeRequest>(handshake_line.trim()) else {
-        log_trace("Invalid handshake JSON line from client");
+    // 1. Handshake line (bounded to 8192 bytes)
+    let Some(_req) = handshake::read_and_authenticate_handshake(&mut buf_reader, &expected_token).await else {
         return;
     };
 
-    if req.auth_token != expected_token {
-        log_trace("Handshake authentication failed: invalid token");
-        return;
-    }
-
-    let active_count = get_terminals().lock().map(|m| m.len()).unwrap_or(0);
-    let resp = CoreHandshakeResponse {
-        protocol: CORE_PROTOCOL_VERSION.to_string(),
-        framed: true,
-        core_version: CORE_VERSION.to_string(),
-        core_pid: std::process::id(),
-        active_sessions: active_count,
-    };
-
-    let resp_bytes = format!("{}\n", serde_json::to_string(&resp).unwrap());
-    if writer.write_all(resp_bytes.as_bytes()).await.is_err() {
+    if !handshake::write_handshake_response(&mut writer).await {
         return;
     }
 

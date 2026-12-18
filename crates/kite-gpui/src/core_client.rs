@@ -265,8 +265,18 @@ pub fn pipe_name() -> String {
     }
     #[cfg(not(windows))]
     {
-        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+        if let Some(xdg) = std::env::var("XDG_RUNTIME_DIR")
+            .ok()
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty())
+        {
             format!("{xdg}/{stem}.sock")
+        } else if let Some(home) = std::env::var("HOME")
+            .ok()
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty())
+        {
+            format!("{home}/.local/state/kite/{stem}.sock")
         } else {
             format!("/tmp/{stem}.sock")
         }
@@ -274,10 +284,44 @@ pub fn pipe_name() -> String {
 }
 
 fn appdata_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata);
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                return PathBuf::from(appdata);
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return PathBuf::from(profile).join("AppData").join("Roaming");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join("AppData").join("Roaming");
+            }
+        }
+        std::env::temp_dir()
     }
-    PathBuf::from(r"C:\Users\PC\AppData\Roaming")
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg);
+            }
+        }
+        if let Ok(xdg_cfg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg_cfg.trim().is_empty() {
+                return PathBuf::from(xdg_cfg);
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join(".local").join("share");
+            }
+        }
+        std::env::temp_dir()
+    }
 }
 
 /// Reads candidate daemon tokens in priority order (`Kite Code` and `Kite Code Dev`).
@@ -718,7 +762,7 @@ mod tests {
                     "session.list" => json!({
                         "sessions": [{
                             "sessionId": "s1",
-                            "cwd": "E:/kite",
+                            "cwd": "/workspace/kite",
                             "cols": 80,
                             "rows": 24,
                             "engine": "powershell",

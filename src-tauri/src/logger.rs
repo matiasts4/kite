@@ -37,6 +37,8 @@ fn append_bounded_log_line(path: &std::path::Path, msg: &str, max_bytes: u64) {
         .unwrap_or_else(|poison| poison.into_inner());
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        #[cfg(unix)]
+        crate::persist::set_private_dir_perms(parent);
     }
     if max_bytes > 0 {
         if let Ok(meta) = std::fs::metadata(path) {
@@ -44,10 +46,14 @@ fn append_bounded_log_line(path: &std::path::Path, msg: &str, max_bytes: u64) {
                 let prev = path.with_extension("prev.log");
                 let _ = std::fs::remove_file(&prev);
                 if std::fs::rename(path, &prev).is_err() {
-                    let _ = std::fs::OpenOptions::new()
-                        .write(true)
-                        .truncate(true)
-                        .open(path);
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.write(true).truncate(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    let _ = opts.open(path);
                 }
             }
         }
@@ -58,12 +64,17 @@ fn append_bounded_log_line(path: &std::path::Path, msg: &str, max_bytes: u64) {
 fn append_log_line(path: &std::path::Path, msg: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        #[cfg(unix)]
+        crate::persist::set_private_dir_perms(parent);
     }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut file) = opts.open(path) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()

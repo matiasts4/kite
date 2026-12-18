@@ -164,25 +164,29 @@ pub fn memory_mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "mem_get_observation",
-            "description": "Fetch full untruncated observation content, revision history, and relation edges by ID.",
+            "description": "Fetch full untruncated observation content, revision history, and relation edges by ID (scoped to project unless all_projects=true).",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
                     "id": { "type": "integer", "description": "Observation ID." },
-                    "project": { "type": "string", "description": "Optional expected project key guard." }
+                    "project": { "type": "string", "description": "Canonical project key." },
+                    "cwd": { "type": "string", "description": "Workspace directory used to resolve project when omitted." },
+                    "all_projects": { "type": "boolean", "description": "Allow cross-project lookup by ID when explicitly requested." }
                 }
             }
         }),
         json!({
             "name": "mem_timeline",
-            "description": "Return chronological observations immediately before and after a focus observation within its project.",
+            "description": "Return chronological observations immediately before and after a focus observation within its project (scoped to project unless all_projects=true).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "observation_id": { "type": "integer", "description": "Focus observation ID." },
                     "id": { "type": "integer", "description": "Alias for observation_id." },
-                    "project": { "type": "string", "description": "Optional expected project key guard." },
+                    "project": { "type": "string", "description": "Canonical project key." },
+                    "cwd": { "type": "string", "description": "Workspace directory used to resolve project when omitted." },
+                    "all_projects": { "type": "boolean", "description": "Allow cross-project lookup by ID when explicitly requested." },
                     "before": { "type": "integer", "description": "Number of preceding observations (default 5)." },
                     "after": { "type": "integer", "description": "Number of following observations (default 5)." }
                 }
@@ -1053,9 +1057,19 @@ fn dispatch_tool_call(
         "mem_get_observation" => {
             let id = opt_i64(args, &["id", "observation_id"])
                 .ok_or_else(|| ToolCallError::invalid("missing required integer 'id'"))?;
-            let project = opt_str(args, &["project"]);
+            let all_projects = opt_bool(args, &["all_projects"]).unwrap_or(false);
+            let resolved_project = if all_projects {
+                opt_str(args, &["project", "expected_project"]).map(str::to_string)
+            } else {
+                let p = resolve_read_project_key(engine, default_cwd, args)?.ok_or_else(|| {
+                    ToolCallError::invalid(
+                        "project or cwd is required unless all_projects=true",
+                    )
+                })?;
+                Some(p)
+            };
             let detail = pm
-                .get_observation_for_project(id, project)
+                .get_observation_for_project(id, resolved_project.as_deref())
                 .map_err(ToolCallError::from_ctx)?
                 .ok_or_else(|| ToolCallError::not_found(format!("observation {id} not found")))?;
             serde_json::to_value(&detail).map_err(|e| ToolCallError::internal(e.to_string()))?
@@ -1063,11 +1077,21 @@ fn dispatch_tool_call(
         "mem_timeline" => {
             let obs_id = opt_i64(args, &["observation_id", "id"])
                 .ok_or_else(|| ToolCallError::invalid("missing required integer 'observation_id'"))?;
-            let project = opt_str(args, &["project"]);
+            let all_projects = opt_bool(args, &["all_projects"]).unwrap_or(false);
+            let resolved_project = if all_projects {
+                opt_str(args, &["project", "expected_project"]).map(str::to_string)
+            } else {
+                let p = resolve_read_project_key(engine, default_cwd, args)?.ok_or_else(|| {
+                    ToolCallError::invalid(
+                        "project or cwd is required unless all_projects=true",
+                    )
+                })?;
+                Some(p)
+            };
             let before = opt_usize(args, &["before"]).unwrap_or(5);
             let after = opt_usize(args, &["after"]).unwrap_or(5);
             let timeline = pm
-                .get_timeline(obs_id, project, before, after)
+                .get_timeline(obs_id, resolved_project.as_deref(), before, after)
                 .map_err(ToolCallError::from_ctx)?
                 .ok_or_else(|| {
                     ToolCallError::not_found(format!("observation {obs_id} not found"))
@@ -1573,413 +1597,5 @@ fn parse_judge_input(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::Cursor;
-
-    use tempfile::TempDir;
-
-    use super::*;
-
-    fn send_stdio(engine: &ContextEngine, cwd: &Path, requests: &[Value]) -> Vec<Value> {
-        let mut input = String::new();
-        for req in requests {
-            input.push_str(&serde_json::to_string(req).unwrap());
-            input.push('\n');
-        }
-        let reader = Cursor::new(input.into_bytes());
-        let mut out = Vec::new();
-        run_memory_mcp_stdio(engine, cwd, reader, &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        text.lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str::<Value>(l).unwrap())
-            .collect()
-    }
-
-    fn call_tool_json(engine: &ContextEngine, cwd: &Path, name: &str, args: Value) -> (Value, bool) {
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": name,
-                "arguments": args
-            }
-        });
-        let resp = handle_memory_mcp_request(engine, cwd, &req).expect("response expected");
-        assert!(resp.get("error").is_none(), "unexpected RPC error: {resp}");
-        let result = &resp["result"];
-        let is_err = result["isError"].as_bool().unwrap_or(false);
-        let text = result["content"][0]["text"].as_str().unwrap();
-        let payload: Value = serde_json::from_str(text).unwrap();
-        (payload, is_err)
-    }
-
-    #[test]
-    fn initialize_tools_list_and_content_length_framing() {
-        let engine = ContextEngine::open_in_memory().unwrap();
-        let tmp = TempDir::new().unwrap();
-        let repo = tmp.path().join("alpha-repo");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-
-        // 1. Newline-delimited JSON-RPC pipe
-        let resps = send_stdio(
-            &engine,
-            &repo,
-            &[
-                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-                json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
-                json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
-            ],
-        );
-        // Notification must emit zero response -> exactly 3 responses.
-        assert_eq!(resps.len(), 3);
-        assert_eq!(resps[0]["result"]["protocolVersion"], "2024-11-05");
-        assert_eq!(resps[0]["result"]["serverInfo"]["name"], "kite-memory");
-        assert_eq!(resps[1]["id"], 2);
-        let tools = resps[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 24);
-
-        let tool_names: Vec<&str> = tools
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        for expected in [
-            "mem_current_project",
-            "mem_context",
-            "mem_search",
-            "mem_get_observation",
-            "mem_timeline",
-            "mem_list_projects",
-            "mem_doctor",
-            "mem_save",
-            "mem_update",
-            "mem_pin",
-            "mem_unpin",
-            "mem_suggest_topic_key",
-            "mem_consolidate",
-            "mem_judge",
-            "mem_judge_many",
-            "mem_compare",
-            "mem_review",
-            "mem_capture_passive",
-            "mem_save_prompt",
-            "mem_search_prompts",
-            "mem_session_start",
-            "mem_session_summary",
-            "mem_session_end",
-            "mem_session_finalize",
-        ] {
-            assert!(
-                tool_names.contains(&expected),
-                "missing expected MCP tool '{expected}'"
-            );
-        }
-
-        // 2. Content-Length LSP-style framing
-        let ping_body = r#"{"jsonrpc":"2.0","id":99,"method":"ping"}"#;
-        let framed_in = format!("Content-Length: {}\r\n\r\n{}", ping_body.len(), ping_body);
-        let mut out = Vec::new();
-        run_memory_mcp_stdio(&engine, &repo, Cursor::new(framed_in.into_bytes()), &mut out)
-            .unwrap();
-        let out_str = String::from_utf8(out).unwrap();
-        assert!(out_str.starts_with("Content-Length: "));
-        let (_, json_part) = out_str.split_once("\r\n\r\n").unwrap();
-        let parsed: Value = serde_json::from_str(json_part).unwrap();
-        assert_eq!(parsed["id"], 99);
-    }
-
-    #[test]
-    fn current_project_auto_create_and_ambiguity_fail_closed() {
-        let engine = ContextEngine::open_in_memory().unwrap();
-        let tmp = TempDir::new().unwrap();
-
-        // Brand-new non-git folder auto-creates on save
-        let brand_new = tmp.path().join("Brand New App");
-        std::fs::create_dir_all(&brand_new).unwrap();
-        let (cur, is_err) = call_tool_json(&engine, &brand_new, "mem_current_project", json!({}));
-        assert!(!is_err);
-        assert_eq!(cur["project"], "brand-new-app");
-        assert_eq!(cur["project_source"], "dir_basename");
-        assert_eq!(cur["known_in_db"], false);
-
-        let (saved, is_err) = call_tool_json(
-            &engine,
-            &brand_new,
-            "mem_save",
-            json!({
-                "title": "Initial architecture",
-                "content": "Uses WAL SQLite for local memory",
-                "type": "architecture"
-            }),
-        );
-        assert!(!is_err, "auto-create save failed: {saved}");
-        assert_eq!(saved["project"], "brand-new-app");
-        assert_eq!(saved["created"], true);
-
-        // Multi-repo parent directory fails closed on ambiguity and recovers with token
-        let parent = tmp.path().join("workspace-root");
-        std::fs::create_dir_all(parent.join("repo-one").join(".git")).unwrap();
-        std::fs::create_dir_all(parent.join("repo-two").join(".git")).unwrap();
-
-        let (ambig, is_err) = call_tool_json(&engine, &parent, "mem_current_project", json!({}));
-        assert!(!is_err);
-        assert_eq!(ambig["project_source"], "ambiguous");
-        assert!(ambig["project"].is_null());
-        let token = ambig["recovery_token"].as_str().unwrap().to_string();
-        assert!(!token.is_empty());
-
-        // Write without token fails closed
-        let (blocked, is_err) = call_tool_json(
-            &engine,
-            &parent,
-            "mem_save",
-            json!({
-                "title": "Should fail",
-                "content": "Unresolved ambiguity"
-            }),
-        );
-        assert!(is_err);
-        assert_eq!(blocked["error"], "ambiguous_project");
-
-        // Session start on ambiguous dir also fails closed
-        let (sess_err, is_err) = call_tool_json(
-            &engine,
-            &parent,
-            "mem_session_start",
-            json!({ "session_id": "s-ambig" }),
-        );
-        assert!(is_err);
-        assert_eq!(sess_err["error"], "ambiguous_project");
-
-        // Write WITH valid recovery_token + required reason succeeds
-        let (recovered, is_err) = call_tool_json(
-            &engine,
-            &parent,
-            "mem_save",
-            json!({
-                "title": "Recovered decision",
-                "content": "Explicitly selected repo-one after ambiguity prompt",
-                "project": "repo-one",
-                "project_choice_reason": USER_SELECTED_AMBIGUOUS_REASON,
-                "recovery_token": token
-            }),
-        );
-        assert!(!is_err, "recovery save failed: {recovered}");
-        assert_eq!(recovered["project"], "repo-one");
-    }
-
-    #[test]
-    fn full_memory_mcp_stdio_roundtrip() {
-        let engine = ContextEngine::open_in_memory().unwrap();
-        let tmp = TempDir::new().unwrap();
-        let repo = tmp.path().join("kite-mcp-e2e");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-
-        // 1. Start session and save prompt
-        let (s_start, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_session_start",
-            json!({ "session_id": "sess-1", "title": "MCP Roundtrip" }),
-        );
-        assert!(!is_err, "{s_start}");
-        assert_eq!(s_start["session"]["status"], "active");
-
-        let (prm, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_save_prompt",
-            json!({ "session_id": "sess-1", "content": "How should we cache SQLite WAL connections?" }),
-        );
-        assert!(!is_err, "{prm}");
-
-        // 2. Save two overlapping observations so pending judgment candidate is proposed
-        let (obs1_res, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_save",
-            json!({
-                "title": "SQLite WAL connection pool strategy",
-                "content": "Use WAL mode with 5s busy_timeout for concurrent SQLite access across hosts.",
-                "type": "architecture",
-                "session_id": "sess-1"
-            }),
-        );
-        assert!(!is_err, "{obs1_res}");
-        let id1 = obs1_res["observation"]["id"].as_i64().unwrap();
-
-        let (obs2_res, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_save",
-            json!({
-                "title": "SQLite WAL connection busy timeout update",
-                "content": "Keep SQLite WAL busy_timeout at 5000ms and run single-writer IMMEDIATE transactions.",
-                "type": "decision",
-                "session_id": "sess-1"
-            }),
-        );
-        assert!(!is_err, "{obs2_res}");
-        let id2 = obs2_res["observation"]["id"].as_i64().unwrap();
-        assert_eq!(obs2_res["judgment_required"], true);
-        let jid = obs2_res["candidates"][0]["judgment_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-
-        // 3. Judge pending relation as compatible
-        let (judged, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_judge",
-            json!({
-                "judgment_id": jid,
-                "relation": "compatible",
-                "reason": "Complementary WAL settings",
-                "evidence": "Both apply to store.db"
-            }),
-        );
-        assert!(!is_err, "{judged}");
-        assert_eq!(judged["applied"], true);
-
-        // 4. Search + timeline + pin + update
-        let (searched, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_search",
-            json!({ "query": "SQLite WAL", "response_format": "compact" }),
-        );
-        assert!(!is_err, "{searched}");
-        assert!(searched["count"].as_u64().unwrap() >= 2);
-
-        let (tl, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_timeline",
-            json!({ "observation_id": id2, "before": 5, "after": 5 }),
-        );
-        assert!(!is_err, "{tl}");
-        assert_eq!(tl["focus"]["id"], id2);
-        assert_eq!(tl["before"].as_array().unwrap().len(), 1);
-        assert_eq!(tl["before"][0]["id"], id1);
-
-        let (_, is_err) = call_tool_json(&engine, &repo, "mem_pin", json!({ "id": id1 }));
-        assert!(!is_err);
-        let (upd, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_update",
-            json!({ "id": id1, "title": "SQLite WAL connection pool strategy v2" }),
-        );
-        assert!(!is_err, "{upd}");
-        assert_eq!(upd["observation"]["revisionCount"], 2);
-
-        // 5. Consolidate preview -> confirm round-trip
-        let (preview, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_consolidate",
-            json!({
-                "ids_to_delete": [id1, id2],
-                "new_title": "Unified SQLite WAL Policy",
-                "new_content": "Always use WAL mode, 5000ms busy_timeout, and IMMEDIATE write transactions.",
-                "type": "architecture"
-            }),
-        );
-        assert!(!is_err, "{preview}");
-        assert_eq!(preview["applied"], false);
-        let fp = preview["fingerprint"].as_str().unwrap().to_string();
-
-        let (committed, is_err) = call_tool_json(
-            &engine,
-            &repo,
-            "mem_consolidate",
-            json!({
-                "ids_to_delete": [id1, id2],
-                "new_title": "Unified SQLite WAL Policy",
-                "new_content": "Always use WAL mode, 5000ms busy_timeout, and IMMEDIATE write transactions.",
-                "type": "architecture",
-                "confirm": true,
-                "fingerprint": fp
-            }),
-        );
-        assert!(!is_err, "{committed}");
-        assert_eq!(committed["applied"], true);
-        assert!(committed["survivorId"].as_i64().is_some());
-
-        // 6. Passive capture, prompt search, context, session close, doctor over stdio pipe
-        let pipe_resps = send_stdio(
-            &engine,
-            &repo,
-            &[
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 10,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "mem_capture_passive",
-                        "arguments": {
-                            "content": "## Key Learnings:\n- Always verify FTS5 parity via mem_doctor.\n"
-                        }
-                    }
-                }),
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 11,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "mem_search_prompts",
-                        "arguments": { "query": "WAL" }
-                    }
-                }),
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 12,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "mem_session_summary",
-                        "arguments": {
-                            "session_id": "sess-1",
-                            "title": "Done",
-                            "content": "Completed MCP memory roundtrip verification."
-                        }
-                    }
-                }),
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 13,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "mem_session_finalize",
-                        "arguments": {
-                            "session_id": "sess-1",
-                            "summary": "Finalized cleanly."
-                        }
-                    }
-                }),
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 14,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "mem_doctor",
-                        "arguments": {}
-                    }
-                }),
-            ],
-        );
-        assert_eq!(pipe_resps.len(), 5);
-        for resp in &pipe_resps {
-            assert_eq!(
-                resp["result"]["isError"], false,
-                "unexpected tool error in pipe: {resp}"
-            );
-        }
-        let doctor_payload: Value =
-            serde_json::from_str(pipe_resps[4]["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(doctor_payload["healthy"], true);
-    }
-}
+#[path = "memory_mcp_tests.rs"]
+mod tests;

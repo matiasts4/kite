@@ -170,6 +170,9 @@ pub(crate) fn compute_profile_credential_health(
     profile: &SavedAccountProfile,
 ) -> (String, bool) {
     let canon = canon_provider(&profile.provider);
+    if !is_safe_profile_segment(&canon) || !is_safe_profile_segment(&profile.id) {
+        return ("missing_file".to_string(), false);
+    }
     let prof_dir = root.join(&canon).join(&profile.id);
     if canon == "agy" {
         let (status, has_refresh) = crate::quota::inspect_antigravity_credential_file(
@@ -246,9 +249,21 @@ pub(crate) fn appdata_dir() -> PathBuf {
     }
 }
 
+pub(crate) fn is_safe_profile_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.contains("..")
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 pub(crate) fn profiles_root() -> PathBuf {
     let root = crate::connections::shared_account_profiles_root();
     let _ = fs::create_dir_all(&root);
+    #[cfg(unix)]
+    crate::persist::set_private_dir_perms(&root);
     root
 }
 
@@ -257,8 +272,18 @@ pub(crate) fn registry_file_in(root: &Path) -> PathBuf {
 }
 
 pub(crate) fn profile_storage_dir_in(root: &Path, provider: &str, account_id: &str) -> PathBuf {
-    let dir = root.join(provider).join(account_id);
+    if !is_safe_profile_segment(provider) || !is_safe_profile_segment(account_id) {
+        return root.join("_invalid");
+    }
+    let prov_dir = root.join(provider);
+    let dir = prov_dir.join(account_id);
     let _ = fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        crate::persist::set_private_dir_perms(root);
+        crate::persist::set_private_dir_perms(&prov_dir);
+        crate::persist::set_private_dir_perms(&dir);
+    }
     dir
 }
 
@@ -269,7 +294,7 @@ pub(crate) fn profile_storage_dir(provider: &str, account_id: &str) -> PathBuf {
 pub(crate) fn reconcile_agy_profile_integrity(root: &Path, profiles: &mut Vec<SavedAccountProfile>) -> bool {
     let mut modified = false;
     for p in profiles.iter_mut() {
-        if canon_provider(&p.provider) == "agy" {
+        if canon_provider(&p.provider) == "agy" && is_safe_profile_segment(&p.id) {
             let prof_dir = root.join("agy").join(&p.id);
             let cred_path = prof_dir.join("gemini_antigravity_cred.json");
             if cred_path.exists() {
@@ -357,11 +382,13 @@ pub(crate) fn load_registry() -> AccountProfilesRegistry {
 
 pub(crate) fn save_registry_to(root: &Path, registry: &AccountProfilesRegistry) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+    #[cfg(unix)]
+    crate::persist::set_private_dir_perms(root);
     let file = registry_file_in(root);
     let bytes = serde_json::to_vec_pretty(registry)
         .map_err(|e| format!("cannot serialize {}: {e}", file.display()))?;
     let tmp = staged_path(&file);
-    if let Err(e) = fs::write(&tmp, bytes) {
+    if let Err(e) = crate::persist::write_private_file(&tmp, &bytes) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("cannot write {}: {e}", tmp.display()));
     }
@@ -369,6 +396,8 @@ pub(crate) fn save_registry_to(root: &Path, registry: &AccountProfilesRegistry) 
         let _ = fs::remove_file(&tmp);
         return Err(format!("cannot replace {}: {e}", file.display()));
     }
+    #[cfg(unix)]
+    crate::persist::set_private_file_perms(&file);
     Ok(())
 }
 
@@ -592,4 +621,32 @@ pub fn import_account_profiles_from(
         save_registry_to(destination_root, &registry)?;
     }
     Ok(imported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_segment_validation_blocks_traversal_and_allows_valid_ids() {
+        assert!(is_safe_profile_segment("agy"));
+        assert!(is_safe_profile_segment("a1b2c3d4-e5f6-4789-abcd-0123456789ef"));
+        assert!(is_safe_profile_segment("profile_1.v2"));
+
+        assert!(!is_safe_profile_segment(""));
+        assert!(!is_safe_profile_segment("."));
+        assert!(!is_safe_profile_segment(".."));
+        assert!(!is_safe_profile_segment("../escape"));
+        assert!(!is_safe_profile_segment("foo/bar"));
+        assert!(!is_safe_profile_segment("foo\\bar"));
+        assert!(!is_safe_profile_segment("foo\0bar"));
+        assert!(!is_safe_profile_segment("foo bar"));
+
+        let root = std::env::temp_dir().join("kite-profile-seg-test");
+        let escaped = profile_storage_dir_in(&root, "agy", "../../etc");
+        assert_eq!(escaped, root.join("_invalid"));
+        let valid = profile_storage_dir_in(&root, "agy", "acc-123");
+        assert_eq!(valid, root.join("agy").join("acc-123"));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

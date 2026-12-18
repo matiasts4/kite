@@ -57,22 +57,23 @@ fn handle_connection(stream: &mut TcpStream) -> Result<(), String> {
     let text = String::from_utf8_lossy(&buf[..n]);
     let mut lines = text.lines();
     let request = lines.next().unwrap_or("");
+    let origin = extract_origin(&text);
     let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or("/");
 
     if method == "OPTIONS" {
-        let _ = write_headers(stream, 204, "text/plain", 0, true);
+        let _ = write_headers(stream, 204, "text/plain", 0, origin, true);
         return Ok(());
     }
     if method != "GET" && method != "HEAD" {
-        let _ = write_headers(stream, 405, "text/plain", 0, false);
+        let _ = write_headers(stream, 405, "text/plain", 0, origin, false);
         return Ok(());
     }
     if path == "/health" {
         let body = b"ok";
-        write_headers(stream, 200, "text/plain", body.len(), false)?;
+        write_headers(stream, 200, "text/plain", body.len(), origin, false)?;
         if method != "HEAD" {
             let _ = stream.write_all(body);
         }
@@ -80,18 +81,18 @@ fn handle_connection(stream: &mut TcpStream) -> Result<(), String> {
     }
 
     let Some(root) = resolve_feed_dir() else {
-        let _ = write_headers(stream, 404, "text/plain", 0, false);
+        let _ = write_headers(stream, 404, "text/plain", 0, origin, false);
         return Ok(());
     };
     let Some(file_path) = feed_file_for_url(&root, path) else {
-        let _ = write_headers(stream, 404, "text/plain", 0, false);
+        let _ = write_headers(stream, 404, "text/plain", 0, origin, false);
         return Ok(());
     };
     let mut file = File::open(&file_path).map_err(|err| err.to_string())?;
     let meta = file.metadata().map_err(|err| err.to_string())?;
     let len = meta.len() as usize;
     let content_type = content_type_for(&file_path);
-    write_headers(stream, 200, content_type, len, false)?;
+    write_headers(stream, 200, content_type, len, origin, false)?;
     if method != "HEAD" {
         let mut body = Vec::with_capacity(len.min(1024 * 1024));
         file.read_to_end(&mut body).map_err(|err| err.to_string())?;
@@ -100,11 +101,49 @@ fn handle_connection(stream: &mut TcpStream) -> Result<(), String> {
     Ok(())
 }
 
+pub fn extract_origin(request_text: &str) -> Option<&str> {
+    for line in request_text.lines().skip(1) {
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("origin") {
+                return Some(value.trim());
+            }
+        }
+    }
+    None
+}
+
+pub fn is_allowed_feed_origin(origin: &str) -> bool {
+    if origin == "tauri://localhost"
+        || origin == "http://tauri.localhost"
+        || origin == "https://tauri.localhost"
+    {
+        return true;
+    }
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host != "127.0.0.1" && !host.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    match port {
+        None => true,
+        Some(p) => !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
 fn write_headers(
     stream: &mut TcpStream,
     status: u16,
     content_type: &str,
     len: usize,
+    origin: Option<&str>,
     no_body: bool,
 ) -> Result<(), String> {
     let reason = match status {
@@ -114,8 +153,12 @@ fn write_headers(
         405 => "Method Not Allowed",
         _ => "Error",
     };
+    let cors_headers = match origin.filter(|o| is_allowed_feed_origin(o)) {
+        Some(allowed) => format!("Access-Control-Allow-Origin: {allowed}\r\nVary: Origin\r\n"),
+        None => String::new(),
+    };
     let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status} {reason}\r\n{cors_headers}Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
     );
     stream
         .write_all(response.as_bytes())
@@ -139,9 +182,11 @@ fn content_type_for(path: &Path) -> &'static str {
 
 pub fn resolve_feed_dir() -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("feed"));
-        candidates.push(cwd.join("..").join("feed"));
+    if let Ok(explicit) = std::env::var("KITE_LOCAL_FEED_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed));
+        }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -150,17 +195,24 @@ pub fn resolve_feed_dir() -> Option<PathBuf> {
             candidates.push(dir.join("..").join("..").join("..").join("feed"));
         }
     }
+    if cfg!(debug_assertions) {
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("feed"));
+            candidates.push(cwd.join("..").join("feed"));
+        }
+    }
     candidates.into_iter().find(|path| path.is_dir())
 }
 
-/// Join `url_path` onto `root`. Parent segments and absolute paths are rejected.
+/// Join `url_path` onto `root`. Parent segments, absolute paths, and symlink escapes are rejected.
 pub fn feed_file_for_url(root: &Path, url_path: &str) -> Option<PathBuf> {
     let decoded = percent_decode(url_path);
     let trimmed = decoded.trim_start_matches('/');
     if trimmed.is_empty() || trimmed.contains('\0') {
         return None;
     }
-    let mut out = root.to_path_buf();
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    let mut out = canon_root.clone();
     for component in Path::new(trimmed).components() {
         match component {
             Component::Normal(part) => out.push(part),
@@ -168,8 +220,12 @@ pub fn feed_file_for_url(root: &Path, url_path: &str) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    if out.is_file() {
-        Some(out)
+    let canon_out = std::fs::canonicalize(&out).ok()?;
+    if !canon_out.starts_with(&canon_root) {
+        return None;
+    }
+    if canon_out.is_file() {
+        Some(canon_out)
     } else {
         None
     }
@@ -211,10 +267,35 @@ mod tests {
 
         assert!(feed_file_for_url(&root, "/studio/../../secret.txt").is_none());
         assert!(feed_file_for_url(&root, "/../secret.txt").is_none());
+        assert!(feed_file_for_url(&root, "/%2e%2e/secret.txt").is_none());
         assert!(feed_file_for_url(&root, "/studio/latest.json")
             .unwrap()
             .ends_with("latest.json"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn feed_cors_allows_only_tauri_and_loopback_origins() {
+        assert!(is_allowed_feed_origin("tauri://localhost"));
+        assert!(is_allowed_feed_origin("http://tauri.localhost"));
+        assert!(is_allowed_feed_origin("https://tauri.localhost"));
+        assert!(is_allowed_feed_origin("http://127.0.0.1:1420"));
+        assert!(is_allowed_feed_origin("http://localhost:1430"));
+        assert!(is_allowed_feed_origin("http://localhost"));
+
+        assert!(!is_allowed_feed_origin("*"));
+        assert!(!is_allowed_feed_origin("null"));
+        assert!(!is_allowed_feed_origin("https://evil.example"));
+        assert!(!is_allowed_feed_origin("http://127.0.0.1.evil.example:1420"));
+        assert!(!is_allowed_feed_origin("https://127.0.0.1:1420"));
+    }
+
+    #[test]
+    fn extract_origin_reads_case_insensitive_header() {
+        let req = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:9101\r\noRiGiN: http://127.0.0.1:1420\r\n\r\n";
+        assert_eq!(extract_origin(req), Some("http://127.0.0.1:1420"));
+        let req_no_origin = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:9101\r\n\r\n";
+        assert_eq!(extract_origin(req_no_origin), None);
     }
 }

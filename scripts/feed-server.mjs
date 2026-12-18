@@ -36,35 +36,105 @@ export async function ensureFeedServer() {
   return false;
 }
 
-function serve() {
-  const server = http.createServer((req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+export function isAllowedFeedOrigin(origin) {
+  if (typeof origin !== 'string' || !origin) return false;
+  if (origin === 'tauri://localhost' || origin === 'http://tauri.localhost' || origin === 'https://tauri.localhost') {
+    return true;
+  }
+  return /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(origin);
+}
+
+export function resolveFeedFile(feedDir, rawUrlPath) {
+  if (typeof rawUrlPath !== 'string') return { status: 400, file: null };
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawUrlPath.split('?')[0]);
+  } catch {
+    return { status: 400, file: null };
+  }
+  if (decoded === '/health') {
+    return { status: 200, health: true, file: null };
+  }
+  if (decoded.includes('\0')) {
+    return { status: 404, file: null };
+  }
+  let realFeedDir;
+  try {
+    realFeedDir = fs.realpathSync(feedDir);
+  } catch {
+    return { status: 404, file: null };
+  }
+  const relUrl = decoded.replace(/^\/+/, '');
+  if (!relUrl) {
+    return { status: 404, file: null };
+  }
+  const target = path.resolve(realFeedDir, relUrl);
+  const rel = path.relative(realFeedDir, target);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { status: 404, file: null };
+  }
+  if (!fs.existsSync(target)) {
+    return { status: 404, file: null };
+  }
+  let realTarget;
+  try {
+    realTarget = fs.realpathSync(target);
+  } catch {
+    return { status: 404, file: null };
+  }
+  const realRel = path.relative(realFeedDir, realTarget);
+  if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    return { status: 404, file: null };
+  }
+  if (!fs.statSync(realTarget).isFile()) {
+    return { status: 404, file: null };
+  }
+  return { status: 200, file: realTarget };
+}
+
+export function createFeedServer(feedDirResolver = getFeedDir) {
+  return http.createServer((req, res) => {
+    const origin = req.headers.origin;
+    if (isAllowedFeedOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       return res.end();
     }
 
-    const url = decodeURIComponent((req.url || '/').split('?')[0]);
-    if (url === '/health') { res.writeHead(200); return res.end('ok'); }
-    const feedDir = getFeedDir();
-    const file = path.normalize(path.join(feedDir, url));
-    if (!file.startsWith(feedDir) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
-      res.writeHead(404); return res.end('not found');
+    const resolved = resolveFeedFile(feedDirResolver(), req.url || '/');
+    if (resolved.status === 400) {
+      res.writeHead(400);
+      return res.end('bad request');
     }
-    const stat = fs.statSync(file);
+    if (resolved.health) {
+      res.writeHead(200);
+      return res.end('ok');
+    }
+    if (resolved.status !== 200 || !resolved.file) {
+      res.writeHead(404);
+      return res.end('not found');
+    }
+    const stat = fs.statSync(resolved.file);
     res.writeHead(200, {
-      'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
+      'Content-Type': TYPES[path.extname(resolved.file)] || 'application/octet-stream',
       'Content-Length': stat.size,
       'Cache-Control': 'no-store',
     });
     if (req.method === 'HEAD') {
       return res.end();
     }
-    fs.createReadStream(file).pipe(res);
+    fs.createReadStream(resolved.file).pipe(res);
   });
+}
+
+function serve() {
+  const server = createFeedServer(getFeedDir);
   server.on('error', (e) => { console.error('feed server:', e.message); process.exit(1); });
   server.listen(FEED_PORT, '127.0.0.1', () => console.log(`Feed en http://127.0.0.1:${FEED_PORT} (${getFeedDir()})`));
 }

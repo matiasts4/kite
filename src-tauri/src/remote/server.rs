@@ -150,6 +150,19 @@ fn resolve_cors_origin(raw_headers: &[(String, String)], auth: &AuthStore) -> Op
     }
 }
 
+pub(super) fn is_forwarded_https(
+    peer_ip: Option<IpAddr>,
+    raw_headers: &[(String, String)],
+) -> bool {
+    peer_ip.is_some_and(|ip| ip.is_loopback())
+        && raw_headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("x-forwarded-proto")
+                && v.split(',')
+                    .next()
+                    .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+        })
+}
+
 fn format_cors_headers(allowed_origin: Option<&str>) -> String {
     match allowed_origin {
         Some(orig) => format!("Access-Control-Allow-Origin: {orig}\r\nVary: Origin\r\n"),
@@ -401,16 +414,7 @@ fn reject_ws(status: StatusCode, message: &str) -> ErrorResponse {
 enum WsAuthCredential {
     Bearer(String),
     Ticket(String),
-    RejectedQueryToken(String),
-}
-
-fn read_staged_mobile_manifest(
-    feed_dir: Option<&Path>,
-) -> Option<crate::remote::mobile_update::MobileUpdateManifest> {
-    match feed_dir {
-        Some(dir) => crate::remote::mobile_update::read_latest_manifest_in(dir).map(|(m, _)| m),
-        None => crate::remote::mobile_update::read_latest_manifest().map(|(m, _)| m),
-    }
+    RejectedQueryToken,
 }
 
 fn extract_ws_credential(req: &Request) -> Option<WsAuthCredential> {
@@ -441,7 +445,11 @@ fn extract_ws_credential(req: &Request) -> Option<WsAuthCredential> {
             }
         }
     }
-    query_token.map(WsAuthCredential::RejectedQueryToken)
+    if query_token.is_some() {
+        Some(WsAuthCredential::RejectedQueryToken)
+    } else {
+        None
+    }
 }
 
 struct WsConnectionGuard {
@@ -472,7 +480,7 @@ async fn handle_ws_connection(
     rate_limiter: Arc<IpRateLimiter>,
     peer_ip: Option<IpAddr>,
     mut shutdown_rx: watch::Receiver<bool>,
-    mobile_feed_dir: Option<PathBuf>,
+    _mobile_feed_dir: Option<PathBuf>,
 ) {
     let authed_slot: Arc<
         Mutex<
@@ -486,11 +494,17 @@ async fn handle_ws_connection(
     let auth_c = Arc::clone(&auth);
     let limiter_c = Arc::clone(&rate_limiter);
     let slot_c = Arc::clone(&authed_slot);
-    let feed_dir_c = mobile_feed_dir;
 
     let ws_res = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request, resp: Response| {
         if req.uri().path() != "/ws" {
             return Err(reject_ws(StatusCode::NOT_FOUND, "WebSocket path must be /ws."));
+        }
+        if let Some(origin_hdr) = req.headers().get("origin") {
+            let origin = origin_hdr.to_str().map(str::trim).unwrap_or("");
+            let pub_url = auth_c.config_snapshot().public_url;
+            if !is_allowed_cors_origin(origin, pub_url.as_deref()) {
+                return Err(reject_ws(StatusCode::FORBIDDEN, "Origin not allowed."));
+            }
         }
         if let Some(retry_secs) = limiter_c.check(peer_ip) {
             return Err(reject_ws(
@@ -501,31 +515,15 @@ async fn handle_ws_connection(
         let Some(cred) = extract_ws_credential(req) else {
             return Err(reject_ws(StatusCode::UNAUTHORIZED, "Missing device token."));
         };
-        let mut staged_manifest = None;
         let verified = match cred {
             WsAuthCredential::Bearer(token) => auth_c.verify_device_token_no_io(&token),
             WsAuthCredential::Ticket(ticket) => auth_c.consume_ws_ticket(&ticket),
-            WsAuthCredential::RejectedQueryToken(raw_token) => {
-                let maybe_manifest = read_staged_mobile_manifest(feed_dir_c.as_deref());
-                let maybe_mobile = maybe_manifest.and_then(|manifest| {
-                    let (device, needs_persist) = auth_c.verify_device_token_no_io(&raw_token)?;
-                    let platform = device.platform.trim().to_ascii_lowercase();
-                    if platform == "android" || platform == "ios" {
-                        Some((device, needs_persist, manifest))
-                    } else {
-                        None
-                    }
-                });
-                if let Some((device, needs_persist, manifest)) = maybe_mobile {
-                    staged_manifest = Some(manifest);
-                    Some((device, needs_persist))
-                } else {
-                    limiter_c.record_failure(peer_ip);
-                    return Err(reject_ws(
-                        StatusCode::UNAUTHORIZED,
-                        "Query parameter 'token' is not accepted; use Authorization: Bearer or ?ticket=.",
-                    ));
-                }
+            WsAuthCredential::RejectedQueryToken => {
+                limiter_c.record_failure(peer_ip);
+                return Err(reject_ws(
+                    StatusCode::UNAUTHORIZED,
+                    "Query parameter 'token' is not accepted; use Authorization: Bearer or ?ticket=.",
+                ));
             }
         };
         let Some((device, needs_persist)) = verified else {
@@ -533,8 +531,7 @@ async fn handle_ws_connection(
             return Err(reject_ws(StatusCode::UNAUTHORIZED, "Invalid or revoked device token."));
         };
         limiter_c.record_success(peer_ip);
-        *slot_c.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((device, needs_persist, staged_manifest));
+        *slot_c.lock().unwrap_or_else(|e| e.into_inner()) = Some((device, needs_persist, None));
         Ok(resp)
     })
     .await;
@@ -846,12 +843,7 @@ async fn handle_http_connection(
 
     if method == "GET" && path == PREVIEW_BOOTSTRAP_PATH {
         let session_tok = parse_query_str(raw_query, "session");
-        let is_https = raw_headers.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("x-forwarded-proto")
-                && v.split(',')
-                    .next()
-                    .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
-        });
+        let is_https = is_forwarded_https(peer_ip, &raw_headers);
         handle_preview_bootstrap(
             &mut stream,
             session_tok.as_deref(),
@@ -865,7 +857,7 @@ async fn handle_http_connection(
 
     if method == "POST" {
         if let Some(thread_id) = parse_thread_attachments_route(path) {
-            if verify_http_token(
+            let Some(device) = verify_http_token(
                 &mut stream,
                 &auth,
                 &rate_limiter,
@@ -875,7 +867,17 @@ async fn handle_http_connection(
                 cors_origin.as_deref(),
             )
             .await
-            .is_none()
+            else {
+                return;
+            };
+            if !require_http_scope(
+                &mut stream,
+                &device,
+                "steer",
+                path,
+                cors_origin.as_deref(),
+            )
+            .await
             {
                 return;
             }
@@ -1120,7 +1122,7 @@ async fn handle_http_connection(
             .await;
         }
         ("GET", "/api/v1/mobile/update") => {
-            if verify_http_token(
+            let Some(device) = verify_http_token(
                 &mut stream,
                 &auth,
                 &rate_limiter,
@@ -1130,8 +1132,10 @@ async fn handle_http_connection(
                 cors_origin.as_deref(),
             )
             .await
-            .is_none()
-            {
+            else {
+                return;
+            };
+            if !require_http_scope(&mut stream, &device, "observe", path, cors_origin.as_deref()).await {
                 return;
             }
             let current_version_code = parse_query_u32(raw_query, "currentVersionCode");
@@ -1152,7 +1156,7 @@ async fn handle_http_connection(
             let _ = write_http(&mut stream, 200, "OK", Some(payload)).await;
         }
         ("GET" | "HEAD", "/api/v1/mobile/update/apk") => {
-            if verify_http_token(
+            let Some(device) = verify_http_token(
                 &mut stream,
                 &auth,
                 &rate_limiter,
@@ -1162,8 +1166,10 @@ async fn handle_http_connection(
                 cors_origin.as_deref(),
             )
             .await
-            .is_none()
-            {
+            else {
+                return;
+            };
+            if !require_http_scope(&mut stream, &device, "observe", path, cors_origin.as_deref()).await {
                 return;
             }
             let latest = tokio::task::spawn_blocking(crate::remote::mobile_update::read_latest_manifest)
@@ -1340,7 +1346,7 @@ async fn handle_http_connection(
             }
         }
         ("GET", "/api/v1/workspace/file/preview") => {
-            if verify_http_token(
+            let Some(device) = verify_http_token(
                 &mut stream,
                 &auth,
                 &rate_limiter,
@@ -1350,8 +1356,10 @@ async fn handle_http_connection(
                 cors_origin.as_deref(),
             )
             .await
-            .is_none()
-            {
+            else {
+                return;
+            };
+            if !require_http_scope(&mut stream, &device, "observe", path, cors_origin.as_deref()).await {
                 return;
             }
             let Some(raw_path) = parse_query_str(raw_query, "path") else {
@@ -1400,7 +1408,7 @@ async fn handle_http_connection(
             }
         }
         ("GET" | "HEAD", "/api/v1/campaigns/evidence") => {
-            if verify_http_token(
+            let Some(device) = verify_http_token(
                 &mut stream,
                 &auth,
                 &rate_limiter,
@@ -1410,8 +1418,10 @@ async fn handle_http_connection(
                 cors_origin.as_deref(),
             )
             .await
-            .is_none()
-            {
+            else {
+                return;
+            };
+            if !require_http_scope(&mut stream, &device, "observe", path, cors_origin.as_deref()).await {
                 return;
             }
             let Some(slice_id) = parse_query_str(raw_query, "sliceId").filter(|s| !s.trim().is_empty()) else {
@@ -1529,7 +1539,7 @@ async fn handle_http_connection(
             }
         }
         ("GET" | "HEAD", "/api/v1/workspace/file/raw") => {
-            if verify_http_token(
+            let Some(device) = verify_http_token(
                 &mut stream,
                 &auth,
                 &rate_limiter,
@@ -1539,8 +1549,10 @@ async fn handle_http_connection(
                 cors_origin.as_deref(),
             )
             .await
-            .is_none()
-            {
+            else {
+                return;
+            };
+            if !require_http_scope(&mut stream, &device, "observe", path, cors_origin.as_deref()).await {
                 return;
             }
             let Some(raw_path) = parse_query_str(raw_query, "path") else {
@@ -1647,7 +1659,7 @@ async fn handle_http_connection(
             | "/api/v1/marketplace/characters/preview"
             | "/api/v1/marketplace/characters/sprite",
         ) => {
-            if verify_http_token(
+            let Some(device) = verify_http_token(
                 &mut stream,
                 &auth,
                 &rate_limiter,
@@ -1657,8 +1669,10 @@ async fn handle_http_connection(
                 cors_origin.as_deref(),
             )
             .await
-            .is_none()
-            {
+            else {
+                return;
+            };
+            if !require_http_scope(&mut stream, &device, "observe", path, cors_origin.as_deref()).await {
                 return;
             }
             let Some(id) = parse_query_str(raw_query, "id").filter(|s| !s.trim().is_empty()) else {
@@ -2039,6 +2053,30 @@ fn device_has_scope(device: &PairedDeviceInfo, required: &str) -> bool {
         .scopes
         .iter()
         .any(|s| s.eq_ignore_ascii_case("admin") || s.eq_ignore_ascii_case(required))
+}
+
+async fn require_http_scope(
+    stream: &mut TcpStream,
+    device: &PairedDeviceInfo,
+    required_scope: &str,
+    path: &str,
+    cors_origin: Option<&str>,
+) -> bool {
+    if device_has_scope(device, required_scope) {
+        return true;
+    }
+    let _ = write_http_cors(
+        stream,
+        403,
+        "Forbidden",
+        Some(json!({
+            "error": format!("Device lacks required '{required_scope}' scope for '{path}'."),
+            "code": "forbidden",
+        })),
+        cors_origin,
+    )
+    .await;
+    false
 }
 
 #[allow(clippy::too_many_arguments)]

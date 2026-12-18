@@ -91,7 +91,7 @@ impl From<&PairedDevice> for PairedDeviceInfo {
 }
 
 fn default_port() -> u16 { DEFAULT_REMOTE_PORT }
-fn default_bind_mode() -> String { "lan".to_string() }
+fn default_bind_mode() -> String { "loopback".to_string() }
 fn default_tailscale_mode() -> String { "off".to_string() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -745,16 +745,6 @@ pub fn build_candidate_urls(
     let mut urls = Vec::new();
     let mut seen = HashSet::new();
 
-    if bind_mode != "loopback" {
-        for host in detected_hosts {
-            let trimmed = host.trim();
-            if trimmed.is_empty() || trimmed == "127.0.0.1" || is_tailscale_ipv4_str(trimmed) {
-                continue;
-            }
-            push_unique_trimmed(&mut urls, &mut seen, &format!("http://{trimmed}:{port}"));
-        }
-    }
-
     if let Some(https_url) = tailscale_https_url {
         push_unique_trimmed(&mut urls, &mut seen, https_url);
     }
@@ -763,6 +753,14 @@ pub fn build_candidate_urls(
     }
 
     if bind_mode != "loopback" {
+        for host in detected_hosts {
+            let trimmed = host.trim();
+            if trimmed.is_empty() || trimmed == "127.0.0.1" || is_tailscale_ipv4_str(trimmed) {
+                continue;
+            }
+            push_unique_trimmed(&mut urls, &mut seen, &format!("http://{trimmed}:{port}"));
+        }
+
         if let Some(ts_ip) = tailscale_ipv4.map(str::trim).filter(|s| !s.is_empty()) {
             push_unique_trimmed(&mut urls, &mut seen, &format!("http://{ts_ip}:{port}"));
         }
@@ -791,16 +789,6 @@ pub fn build_pairing_host_entries(
     let mut hosts = Vec::new();
     let mut seen = HashSet::new();
 
-    if bind_mode != "loopback" {
-        for host in detected_hosts {
-            let trimmed = host.trim();
-            if trimmed.is_empty() || trimmed == "127.0.0.1" || is_tailscale_ipv4_str(trimmed) {
-                continue;
-            }
-            push_unique_trimmed(&mut hosts, &mut seen, trimmed);
-        }
-    }
-
     if let Some(https_url) = tailscale_https_url {
         push_unique_trimmed(&mut hosts, &mut seen, https_url);
     }
@@ -809,6 +797,14 @@ pub fn build_pairing_host_entries(
     }
 
     if bind_mode != "loopback" {
+        for host in detected_hosts {
+            let trimmed = host.trim();
+            if trimmed.is_empty() || trimmed == "127.0.0.1" || is_tailscale_ipv4_str(trimmed) {
+                continue;
+            }
+            push_unique_trimmed(&mut hosts, &mut seen, trimmed);
+        }
+
         if let Some(ts_ip) = tailscale_ipv4.map(str::trim).filter(|s| !s.is_empty()) {
             push_unique_trimmed(&mut hosts, &mut seen, ts_ip);
         }

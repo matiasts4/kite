@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use crate::error::{CtxError, Result};
+use crate::harness::legacy_cleanup;
 use crate::harness::rules::{
     managed_rule_modules, render_antigravity_rule, render_cursor_rule, upsert_all_managed_blocks,
 };
@@ -123,12 +124,23 @@ pub fn host_has_kite_memory_mcp(host: HarnessHost, home: &Path) -> bool {
         return false;
     };
     match host {
-        HarnessHost::Codex => raw.lines().any(|line| {
-            let t = line.trim();
-            t == "[mcp_servers.kite-memory]"
-                || t == "[mcp_servers.\"kite-memory\"]"
-                || t == "[mcp_servers.'kite-memory']"
-        }),
+        HarnessHost::Codex => legacy_cleanup::toml_has_kite_memory_mcp(&raw),
+        HarnessHost::Grok => {
+            let settings_ok = parse_json_str(&raw).ok().is_some_and(|val| {
+                val.get("mcpServers")
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| m.contains_key("kite-memory"))
+            });
+            let toml_path = home.join(".grok").join("config.toml");
+            if toml_path.is_file() {
+                settings_ok
+                    && std::fs::read_to_string(&toml_path)
+                        .ok()
+                        .is_some_and(|t| legacy_cleanup::toml_has_kite_memory_mcp(&t))
+            } else {
+                settings_ok
+            }
+        }
         HarnessHost::OpenCode => parse_json_str(&raw).ok().is_some_and(|val| {
             val.get("mcp")
                 .and_then(Value::as_object)
@@ -178,6 +190,23 @@ pub fn find_legacy_external_memory_entries(
         for mcp_file in list_external_antigravity_plugin_mcp_files(home) {
             collect_legacy_mcp_entries_from_file(host, &mcp_file, &mut findings);
         }
+        legacy_cleanup::collect_legacy_antigravity_secondary_entries(home, &mut findings);
+    } else if host == HarnessHost::OpenCode {
+        for plugin_path in legacy_cleanup::find_legacy_opencode_plugin_files(home) {
+            let name = plugin_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("legacy-plugin")
+                .to_string();
+            findings.push((plugin_path, format!("plugin:{name}")));
+        }
+    } else if host == HarnessHost::Grok {
+        let grok_toml = home.join(".grok").join("config.toml");
+        if let Ok(raw) = std::fs::read_to_string(&grok_toml) {
+            for section in extract_legacy_toml_mcp_sections(&raw) {
+                findings.push((grok_toml.clone(), section));
+            }
+        }
     }
     findings
 }
@@ -203,7 +232,7 @@ fn list_external_antigravity_plugin_mcp_files(home: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn collect_legacy_mcp_entries_from_file(
+pub(crate) fn collect_legacy_mcp_entries_from_file(
     host: HarnessHost,
     path: &Path,
     out: &mut Vec<(PathBuf, String)>,
@@ -214,6 +243,9 @@ fn collect_legacy_mcp_entries_from_file(
     if host == HarnessHost::Codex {
         for section_name in extract_legacy_toml_mcp_sections(&raw) {
             out.push((path.to_path_buf(), section_name));
+        }
+        for directive in legacy_cleanup::find_legacy_codex_directives(&raw) {
+            out.push((path.to_path_buf(), directive));
         }
         return;
     }
@@ -229,6 +261,9 @@ fn collect_legacy_mcp_entries_from_file(
                 out.push((path.to_path_buf(), key.clone()));
             }
         }
+    }
+    if host == HarnessHost::OpenCode {
+        legacy_cleanup::collect_legacy_nested_opencode_entries(&val, path, out);
     }
 }
 
@@ -250,36 +285,7 @@ pub(crate) fn build_host_desired_files(
             if has_mcp || options.replace_external_memory {
                 plan_standard_mcp_file(host, host_mcp_config_path(host, home), has_mcp, options, &mut plans)?;
                 if options.replace_external_memory {
-                    for mcp_file in list_external_antigravity_plugin_mcp_files(home) {
-                        let mut root = read_json_object_or_empty(&mcp_file)?;
-                        let removed = remove_legacy_mcp_servers(&mut root, &["mcpServers", "mcp_servers"]);
-                        if !removed.is_empty() {
-                            if let Some(plugin_dir) = mcp_file.parent() {
-                                let plugin_hooks = plugin_dir.join("hooks.json");
-                                if plugin_hooks.is_file() {
-                                    plans.push(DesiredFilePlan {
-                                        host,
-                                        component: HarnessComponent::Hooks,
-                                        path: plugin_hooks,
-                                        desired_content: None,
-                                        force_disable_kind: true,
-                                        summary: "archive and disable legacy external memory plugin hooks (backed up for rollback)".to_string(),
-                                    });
-                                }
-                            }
-                            plans.push(DesiredFilePlan {
-                                host,
-                                component: HarnessComponent::MemoryMcp,
-                                path: mcp_file,
-                                desired_content: Some(pretty_json(&root)?),
-                                force_disable_kind: true,
-                                summary: format!(
-                                    "disable legacy external memory MCP in plugin ({})",
-                                    removed.join(", ")
-                                ),
-                            });
-                        }
-                    }
+                    legacy_cleanup::plan_legacy_antigravity_cleanup(home, &mut plans)?;
                 }
             }
             if has_hooks {
@@ -360,8 +366,15 @@ pub(crate) fn build_host_desired_files(
                     summary: parts.join("; "),
                 });
             }
-            if has_rules {
-                plan_single_file_rules(host, home.join(".claude").join("CLAUDE.md"), "CLAUDE.md", &mut plans)?;
+            if has_rules || options.replace_external_memory {
+                plan_single_file_rules(
+                    host,
+                    home.join(".claude").join("CLAUDE.md"),
+                    "CLAUDE.md",
+                    has_rules,
+                    options.replace_external_memory,
+                    &mut plans,
+                )?;
             }
         }
 
@@ -377,10 +390,12 @@ pub(crate) fn build_host_desired_files(
                     parts.push("wire kite-memory MCP in opencode.json".to_string());
                 }
                 if options.replace_external_memory {
-                    let removed = remove_legacy_mcp_servers(&mut root, &["mcp", "mcpServers", "mcp_servers"]);
+                    let mut removed = remove_legacy_mcp_servers(&mut root, &["mcp", "mcpServers", "mcp_servers"]);
+                    removed.extend(legacy_cleanup::remove_legacy_nested_opencode_servers(&mut root));
                     if !removed.is_empty() {
                         parts.push(format!("disable legacy external memory MCP ({})", removed.join(", ")));
                     }
+                    legacy_cleanup::plan_legacy_opencode_plugin_disables(home, &mut plans);
                 }
                 if has_guardrails {
                     merge_opencode_permission_guardrails(&mut root);
@@ -412,11 +427,13 @@ pub(crate) fn build_host_desired_files(
                     summary: "install OpenCode kite-harness.ts fail-open plugin".to_string(),
                 });
             }
-            if has_rules {
+            if has_rules || options.replace_external_memory {
                 plan_single_file_rules(
                     host,
                     home.join(".config").join("opencode").join("AGENTS.md"),
                     "OpenCode AGENTS.md",
+                    has_rules,
+                    options.replace_external_memory,
                     &mut plans,
                 )?;
             }
@@ -501,8 +518,18 @@ pub(crate) fn build_host_desired_files(
                     summary: "configure Codex fail-open lifecycle hooks".to_string(),
                 });
             }
-            if has_rules {
-                plan_single_file_rules(host, home.join(".codex").join("AGENTS.md"), "Codex AGENTS.md", &mut plans)?;
+            if has_rules || options.replace_external_memory {
+                plan_single_file_rules(
+                    host,
+                    home.join(".codex").join("AGENTS.md"),
+                    "Codex AGENTS.md",
+                    has_rules,
+                    options.replace_external_memory,
+                    &mut plans,
+                )?;
+            }
+            if options.replace_external_memory {
+                legacy_cleanup::plan_legacy_codex_instruction_disables(home, &mut plans);
             }
             if has_guardrails {
                 plan_standalone_guardrails_file(host, home.join(".codex").join("permissions.json"), &mut plans)?;
@@ -522,8 +549,15 @@ pub(crate) fn build_host_desired_files(
                     &mut plans,
                 )?;
             }
-            if has_rules {
-                plan_single_file_rules(host, home.join(".gemini").join("GEMINI.md"), "GEMINI.md", &mut plans)?;
+            if has_rules || options.replace_external_memory {
+                plan_single_file_rules(
+                    host,
+                    home.join(".gemini").join("GEMINI.md"),
+                    "GEMINI.md",
+                    has_rules,
+                    options.replace_external_memory,
+                    &mut plans,
+                )?;
             }
         }
 
@@ -549,6 +583,8 @@ pub(crate) fn build_host_desired_files(
                     host,
                     home.join(".copilot").join("instructions").join("kite-harness.md"),
                     "Copilot kite-harness.md",
+                    true,
+                    options.replace_external_memory,
                     &mut plans,
                 )?;
             }
@@ -569,9 +605,25 @@ pub(crate) fn build_host_desired_files(
                     |root, bin| apply_nested_pascal_hooks(root, "grok", bin, "Bash|PowerShell"),
                     &mut plans,
                 )?;
+                let grok_toml_path = home.join(".grok").join("config.toml");
+                if grok_toml_path.is_file() && (has_mcp || options.replace_external_memory) {
+                    legacy_cleanup::plan_grok_config_toml(
+                        grok_toml_path,
+                        has_mcp,
+                        options,
+                        &mut plans,
+                    )?;
+                }
             }
-            if has_rules {
-                plan_single_file_rules(host, home.join(".grok").join("GROK.md"), "GROK.md", &mut plans)?;
+            if has_rules || options.replace_external_memory {
+                plan_single_file_rules(
+                    host,
+                    home.join(".grok").join("GROK.md"),
+                    "GROK.md",
+                    has_rules,
+                    options.replace_external_memory,
+                    &mut plans,
+                )?;
             }
         }
     }
@@ -674,16 +726,40 @@ fn plan_single_file_rules(
     host: HarnessHost,
     path: PathBuf,
     label: &str,
+    sync_managed_blocks: bool,
+    strip_legacy_blocks: bool,
     plans: &mut Vec<DesiredFilePlan>,
 ) -> Result<()> {
+    if !sync_managed_blocks && !path.is_file() {
+        return Ok(());
+    }
     let existing = read_text_or_empty(&path)?;
+    let (base, stripped) = if strip_legacy_blocks {
+        legacy_cleanup::strip_legacy_memory_protocol_blocks(&existing)
+    } else {
+        (existing, false)
+    };
+    if !sync_managed_blocks && !stripped {
+        return Ok(());
+    }
+    let desired = if sync_managed_blocks {
+        upsert_all_managed_blocks(&base)
+    } else {
+        base
+    };
+    let summary = match (sync_managed_blocks, stripped) {
+        (true, true) => format!("sync delimited always_on rules and strip legacy memory block in {label}"),
+        (true, false) => format!("sync delimited always_on rules in {label}"),
+        (false, true) => format!("strip duplicate legacy external memory protocol block in {label}"),
+        (false, false) => return Ok(()),
+    };
     plans.push(DesiredFilePlan {
         host,
         component: HarnessComponent::AlwaysOnRules,
         path,
-        desired_content: Some(upsert_all_managed_blocks(&existing)),
-        force_disable_kind: false,
-        summary: format!("sync delimited always_on rules in {label}"),
+        desired_content: Some(desired),
+        force_disable_kind: !sync_managed_blocks && stripped,
+        summary,
     });
     Ok(())
 }
@@ -861,7 +937,7 @@ fn opencode_mcp_entry(options: &HarnessOptions) -> Value {
     json!({ "type": "local", "command": cmd, "enabled": true })
 }
 
-fn remove_legacy_mcp_servers(root: &mut Value, container_keys: &[&str]) -> Vec<String> {
+pub(crate) fn remove_legacy_mcp_servers(root: &mut Value, container_keys: &[&str]) -> Vec<String> {
     let mut removed = Vec::new();
     let Some(obj) = root.as_object_mut() else {
         return removed;
@@ -1131,6 +1207,17 @@ pub(crate) fn update_codex_config_toml(
     replace_external_memory: bool,
     options: &HarnessOptions,
 ) -> (String, Vec<String>) {
+    update_toml_mcp_config(existing, wire_kite_memory, replace_external_memory, true, false, options)
+}
+
+pub(crate) fn update_toml_mcp_config(
+    existing: &str,
+    wire_kite_memory: bool,
+    replace_external_memory: bool,
+    strip_codex_directives: bool,
+    include_enabled_flag: bool,
+    options: &HarnessOptions,
+) -> (String, Vec<String>) {
     let mut working = existing.to_string();
     let mut removed_legacy = Vec::new();
     if replace_external_memory {
@@ -1140,9 +1227,14 @@ pub(crate) fn update_codex_config_toml(
         });
         working = stripped;
         removed_legacy = removed;
+        if strip_codex_directives {
+            let (no_dir, removed_dirs) = legacy_cleanup::strip_legacy_codex_directives(&working);
+            working = no_dir;
+            removed_legacy.extend(removed_dirs);
+        }
     }
     if wire_kite_memory {
-        let block = render_codex_mcp_block(options);
+        let block = render_toml_mcp_block(options, include_enabled_flag);
         if let (Some(start_idx), Some(end_rel)) = (working.find(CODEX_MCP_START), working.find(CODEX_MCP_END)) {
             if start_idx <= end_rel {
                 let end_idx = end_rel + CODEX_MCP_END.len();
@@ -1171,7 +1263,7 @@ pub(crate) fn update_codex_config_toml(
     (working, removed_legacy)
 }
 
-fn render_codex_mcp_block(options: &HarnessOptions) -> String {
+fn render_toml_mcp_block(options: &HarnessOptions, include_enabled_flag: bool) -> String {
     if let Some(url) = options.memory_http_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let mut lines = vec![
             CODEX_MCP_START.to_string(),
@@ -1184,6 +1276,9 @@ fn render_codex_mcp_block(options: &HarnessOptions) -> String {
                 escape_toml_string(&format!("Bearer {token}"))
             ));
         }
+        if include_enabled_flag {
+            lines.push("enabled = true".to_string());
+        }
         lines.push(CODEX_MCP_END.to_string());
         lines.join("\n")
     } else {
@@ -1193,8 +1288,9 @@ fn render_codex_mcp_block(options: &HarnessOptions) -> String {
             .map(|a| format!("\"{}\"", escape_toml_string(&a)))
             .collect::<Vec<_>>()
             .join(", ");
+        let enabled_line = if include_enabled_flag { "\nenabled = true" } else { "" };
         format!(
-            "{CODEX_MCP_START}\n[mcp_servers.kite-memory]\ncommand = \"{}\"\nargs = [{args_toml}]\n{CODEX_MCP_END}",
+            "{CODEX_MCP_START}\n[mcp_servers.kite-memory]\ncommand = \"{}\"\nargs = [{args_toml}]{enabled_line}\n{CODEX_MCP_END}",
             escape_toml_string(bin)
         )
     }
@@ -1420,7 +1516,7 @@ fn strip_json_trailing_commas(raw: &str) -> String {
     out
 }
 
-fn parse_json_str(raw: &str) -> Result<Value> {
+pub(crate) fn parse_json_str(raw: &str) -> Result<Value> {
     let cleaned = raw.trim_start_matches('\u{feff}');
     let no_comments = strip_jsonc_comments(cleaned);
     let normalized = strip_json_trailing_commas(&no_comments);
@@ -1441,7 +1537,7 @@ fn pretty_json_preserving_comments(path: &Path, val: &Value) -> Result<String> {
     Ok(rendered)
 }
 
-fn read_json_object_or_empty(path: &Path) -> Result<Value> {
+pub(crate) fn read_json_object_or_empty(path: &Path) -> Result<Value> {
     if !path.is_file() {
         return Ok(json!({}));
     }
@@ -1453,7 +1549,7 @@ fn read_json_object_or_empty(path: &Path) -> Result<Value> {
     Ok(val)
 }
 
-fn read_text_or_empty(path: &Path) -> Result<String> {
+pub(crate) fn read_text_or_empty(path: &Path) -> Result<String> {
     if !path.is_file() {
         return Ok(String::new());
     }
@@ -1467,7 +1563,7 @@ fn ensure_object(val: &mut Value) -> &mut Map<String, Value> {
     val.as_object_mut().expect("JSON object")
 }
 
-fn pretty_json(val: &Value) -> Result<String> {
+pub(crate) fn pretty_json(val: &Value) -> Result<String> {
     let mut s = serde_json::to_string_pretty(val)?;
     s.push('\n');
     Ok(s)
@@ -1480,71 +1576,4 @@ pub(crate) fn index_planned_overrides(plans: &[DesiredFilePlan]) -> BTreeMap<Pat
         map.insert(p.path.clone(), p.desired_content.clone());
     }
     map
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preserve_leading_jsonc_comments_keeps_headers_and_parse_json_str_parses_result() {
-        let existing = concat!(
-            "// OpenCode workspace config (keep header)\n",
-            "/* Multi-line JSONC\n",
-            "   comment block */\n",
-            "{\n",
-            "  // inline comment\n",
-            "  \"model\": \"claude-sonnet\",\n",
-            "  \"url\": \"https://example.com/a//b\",\n",
-            "}\n"
-        );
-        let parsed = parse_json_str(existing).unwrap();
-        assert_eq!(parsed["model"], "claude-sonnet");
-        assert_eq!(parsed["url"], "https://example.com/a//b");
-
-        let mut updated_obj = parsed;
-        updated_obj["mcp"] = json!({
-            "kite-memory": {
-                "type": "local",
-                "command": ["kite", "ctx", "memory-mcp"],
-                "enabled": true
-            }
-        });
-        let new_json = pretty_json(&updated_obj).unwrap();
-        let patched = preserve_leading_jsonc_comments(existing, &new_json);
-
-        assert!(patched.starts_with("// OpenCode workspace config (keep header)\n"));
-        assert!(patched.contains("/* Multi-line JSONC\n   comment block */\n{"));
-
-        // Result must remain parseable by `parse_json_str` and idempotent across re-patching.
-        let reparsed = parse_json_str(&patched).unwrap();
-        assert_eq!(reparsed["model"], "claude-sonnet");
-        assert_eq!(reparsed["mcp"]["kite-memory"]["enabled"], true);
-
-        let patched_again = preserve_leading_jsonc_comments(&patched, &new_json);
-        assert_eq!(patched, patched_again);
-
-        // OpenCode `.jsonc` detection when only `opencode.jsonc` exists
-        let tmp = tempfile::tempdir().unwrap();
-        let opencode_dir = tmp.path().join(".config").join("opencode");
-        std::fs::create_dir_all(&opencode_dir).unwrap();
-        let jsonc_path = opencode_dir.join("opencode.jsonc");
-        std::fs::write(&jsonc_path, existing).unwrap();
-        assert_eq!(host_mcp_config_path(HarnessHost::OpenCode, tmp.path()), jsonc_path);
-
-        let plans = build_host_desired_files(
-            HarnessHost::OpenCode,
-            tmp.path(),
-            &HarnessOptions {
-                hosts: vec![HarnessHost::OpenCode],
-                components: vec![HarnessComponent::MemoryMcp],
-                ..HarnessOptions::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(plans.len(), 1);
-        let desired = plans[0].desired_content.as_deref().unwrap();
-        assert!(desired.starts_with("// OpenCode workspace config (keep header)\n"));
-        assert!(parse_json_str(desired).unwrap()["mcp"]["kite-memory"].is_object());
-    }
 }

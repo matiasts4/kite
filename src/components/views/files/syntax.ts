@@ -44,8 +44,13 @@ const TYPES = new Set([
   'float', 'bool', 'str'
 ]);
 
+export const MAX_TOKENIZE_LINE_CHARS = 4000;
+
 export function tokenizeLine(line: string): Token[] {
   if (!line) return [{ text: ' ' }];
+  if (line.length > MAX_TOKENIZE_LINE_CHARS) {
+    return [{ text: line }];
+  }
 
   const tokens: Token[] = [];
   const regex = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[a-zA-Z_$][a-zA-Z0-9_$]*|\b\d+(?:\.\d+)?\b|[{}()[\];:.<>=+\-*\/&|!?%^~#]+|\s+)/g;

@@ -427,4 +427,50 @@ describe('CodeEditorPane unified header & media integration', () => {
     expect(nav.textContent).not.toContain('Users');
     expect(nav.textContent).not.toContain('.gemini');
   });
+
+  it('scopes container-query header shell strictly to the toolbar and virtualizes large code files', () => {
+    const bigText = Array.from({ length: 2600 }, (_, i) => `export const item_${i + 1} = ${i + 1};`).join('\n');
+    const bigTab = makeTextTab({
+      entryId: 'big-tsx',
+      name: 'App.tsx',
+      relativePath: 'src/App.tsx',
+      draftText: bigText,
+      initialText: bigText,
+    });
+
+    const { container } = render(
+      <CodeEditorPane
+        openFiles={[bigTab]}
+        activeFileId={bigTab.entryId}
+        activeTab={bigTab}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+      />
+    );
+
+    const headerShell = container.querySelector('.files-editor-header-shell');
+    const header = screen.getByTestId('files-unified-header');
+    const codeScroll = container.querySelector('.files-code-scroll');
+    expect(headerShell).toBeTruthy();
+    expect(headerShell?.contains(header)).toBe(true);
+    expect(headerShell?.contains(codeScroll)).toBe(false);
+
+    expect(screen.getByTestId('files-header-meta')).toHaveTextContent('2600 lines');
+    const mountedCodeLines = container.querySelectorAll('.files-code-line');
+    expect(mountedCodeLines.length).toBeGreaterThan(20);
+    expect(mountedCodeLines.length).toBeLessThan(180);
+  });
 });

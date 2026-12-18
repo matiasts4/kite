@@ -79,7 +79,7 @@ pub async fn dispatch_frame_with_options(
             if update_only
                 && !matches!(
                     method,
-                    "system.ping" | "system.bootstrap" | "mobile.update.check"
+                    "system.ping" | "mobile.update.check"
                 )
             {
                 return Some(err_frame(

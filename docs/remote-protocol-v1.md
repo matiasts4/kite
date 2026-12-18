@@ -27,7 +27,7 @@
 
 ## 2. HTTP Endpoints (`http://<host>:<port>`)
 
-CORS headers (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Headers: Content-Type, Authorization, Range, If-Range, If-Match`, `Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`) are returned on all responses, and `OPTIONS /*` returns `204 No Content`.
+CORS headers (`Access-Control-Allow-Origin: <validatedOrigin>`, `Vary: Origin`, `Access-Control-Allow-Headers: Content-Type, Authorization, Range, If-Range, If-Match`, `Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`) are returned only when the request `Origin` matches `is_allowed_cors_origin` (loopback, Tauri localhost, Tailscale `.ts.net` / `100.64.0.0/10`, or configured `publicUrl`), and `OPTIONS /*` returns `204 No Content`.
 
 ### `GET /api/v1/health`
 Returns `200 OK`:
@@ -42,9 +42,14 @@ Returns `200 OK`:
 ```
 
 ### `GET /api/v1/session`
-Validates a paired device token via `Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`.
+Validates a paired device token via `Authorization: Bearer <deviceToken>` (or single-use `?ticket=<wsTicket>`).
 - `200 OK`: `{ "ok": true, "deviceId": "uuid-v4" }`
 - `401 Unauthorized`: `{ "error": "unauthorized" }` (used by native WebSocket clients to distinguish revoked tokens from transient LAN errors).
+
+### `POST /api/v1/ws-ticket`
+Authenticated (`Authorization: Bearer <deviceToken>`). Issues a short-lived (60s), single-use WebSocket upgrade ticket so browser clients do not pass long-lived device tokens in URLs.
+- `200 OK`: `{ "ticket": "<hex-ticket>", "expiresAtUnixMs": 1791770286543 }`
+- `401 Unauthorized`: Missing, invalid, or revoked device token.
 
 ### `POST /api/v1/pair`
 Maximum request body: `64 KiB` (`413 Payload Too Large` if exceeded).
@@ -76,29 +81,29 @@ Responses:
 - `410 Gone`: No active pairing session, expired TTL, or pairing code already consumed.
 
 ### `GET /api/v1/mobile/update`
-Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Optional query `?currentVersionCode=<u32>`.
+Authenticated (`Authorization: Bearer <deviceToken>` or `?ticket=<wsTicket>`, requires `observe` scope). Optional query `?currentVersionCode=<u32>`.
 Returns `200 OK` with `{ "available": boolean, "updateAvailable": boolean, "currentVersionCode": number | null, "downloadPath": "/api/v1/mobile/update/apk", "manifest": MobileUpdateManifest | null, "latest": MobileUpdateManifest | null }`.
 
 ### `GET | HEAD /api/v1/mobile/update/apk`
-Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Streams the published APK binary with `Content-Type: application/vnd.android.package-archive`, `Accept-Ranges: bytes`, `ETag: "<sha256>"`, `X-Kite-Apk-Sha256: <sha256>`, `Content-Disposition: attachment; filename="<filename>"`, and `Cache-Control: no-store`.
+Authenticated (`Authorization: Bearer <deviceToken>` or `?ticket=<wsTicket>`, requires `observe` scope). Streams the published APK binary with `Content-Type: application/vnd.android.package-archive`, `Accept-Ranges: bytes`, `ETag: "<sha256>"`, `X-Kite-Apk-Sha256: <sha256>`, `Content-Disposition: attachment; filename="<filename>"`, and `Cache-Control: no-store`.
 - **`If-Match` (optional, RFC 9110)**: Evaluated before `Range`. If present and neither `*` nor matching the current APK `ETag` (quoted `"<sha256>"` or unquoted `<sha256>`), returns `412 Precondition Failed` with current `ETag` and `X-Kite-Apk-Sha256` headers.
 - **`Range` + `If-Range` (optional, RFC 9110)**: When `Range` is present without `If-Range`, or when `If-Range` matches the current APK `ETag` (strong match against `"<sha256>"` or unquoted `<sha256>`), returns `206 Partial Content` with `Content-Range: bytes <start>-<end>/<total>`. When `If-Range` does not match, `Range` is ignored and the full APK is returned with `200 OK`, fresh `ETag`, and `X-Kite-Apk-Sha256`.
 - **`416 Range Not Satisfiable`**: Returned for unsatisfiable byte ranges when `Range` is evaluated, including `Content-Range: bytes */<total>`, `Accept-Ranges: bytes`, `ETag: "<sha256>"`, and `X-Kite-Apk-Sha256: <sha256>`.
 - **`404 Not Found`**: No published mobile APK manifest or binary is available.
 
 ### `GET /api/v1/workspace/file/preview` & `GET | HEAD /api/v1/workspace/file/raw`
-Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Query: `?path=<encodedPath>[&workspaceId=<id>][&relativeTo=<encodedPath>]`.
+Authenticated (`Authorization: Bearer <deviceToken>` or `?ticket=<wsTicket>`, requires `observe` scope). Query: `?path=<encodedPath>[&workspaceId=<id>][&relativeTo=<encodedPath>]`.
 - Resolves Markdown (`.md`, `.markdown`, `.mdx`, up to 1 MiB) and raster images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, up to `15 MiB`) inside registered workspace roots and allowed Kite directories.
 - Raster images stored in thread-scoped `chat-attachments/<threadId>/<resourceId>/` and Kite QA/browser screenshot artifact directories (`%TEMP%/kite-android-qa`, `kite-browser-qa`, `kite-qa`, `screenshots`, `browser-screenshots`, `qa-artifacts`) resolve with strict canonical path containment and are strictly **image-only** (non-image files inside attachment/artifact directories return `415 Unsupported Media Type`; path traversal returns `400 Bad Request`; > `15 MiB` returns `413 Payload Too Large`).
 - Raw streams return `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `Accept-Ranges: bytes`, and `Cache-Control: private, max-age=30`.
 
 ### `GET /api/v1/campaigns/evidence` (and `HEAD`)
-Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Query: `?sliceId=<sliceId>&artifactIndex=<n>`.
+Authenticated (`Authorization: Bearer <deviceToken>` or `?ticket=<wsTicket>`, requires `observe` scope). Query: `?sliceId=<sliceId>&artifactIndex=<n>`.
 - Streams a verified campaign slice evidence artifact (PNG screenshot, video, log, or diff) strictly path-jailed to `<repo>/.kite/campaigns/<campaignId>/slices/<sliceId>/evidence/`.
 - Returns `401 Unauthorized` when unauthenticated, `400 Bad Request` for missing/invalid query parameters, and `404 Not Found` when the slice or artifact index does not exist.
 
 ### `POST /api/v1/threads/:id/attachments`
-Authenticated (`Authorization: Bearer <deviceToken>` or `?token=<deviceToken>`). Maximum JSON request body: `15 MiB` (decoded binary cap: `10 MiB`).
+Authenticated (`Authorization: Bearer <deviceToken>` or `?ticket=<wsTicket>`, requires `steer` scope). Maximum JSON request body: `15 MiB` (decoded binary cap: `10 MiB`).
 - `:id` must match `[A-Za-z0-9_-]{1,80}` (`400 Bad Request` otherwise).
 - Request JSON:
   ```json
@@ -143,8 +148,8 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 
 ## 3. WebSocket Endpoint (`/ws`)
 
-- URL: `ws://<host>:<port>/ws?token=<deviceToken>` OR `Authorization: Bearer <deviceToken>` header.
-- Authentication happens during the HTTP upgrade handshake. Invalid, missing, or revoked tokens are rejected with `401 Unauthorized` before upgrading.
+- URL: `ws://<host>:<port>/ws?ticket=<wsTicket>` (obtained via `POST /api/v1/ws-ticket`) OR `Authorization: Bearer <deviceToken>` header. Query `?token=<deviceToken>` is always rejected with `401 Unauthorized`.
+- Authentication and `Origin` validation (`is_allowed_cors_origin` when an `Origin` header is present) happen during the HTTP upgrade handshake. Invalid, missing, or revoked credentials are rejected with `401 Unauthorized`, and disallowed `Origin` headers are rejected with `403 Forbidden` before upgrading.
 - Revoking a device via `remote_gateway_revoke_device` removes the stored token hash and immediately closes active WebSocket connections owned by that `deviceId`.
 
 ### Frame Envelope (UTF-8 JSON Text Frames)
@@ -436,7 +441,7 @@ The `kite-remote/v3` extension set (`odd/tasks/kite-remote-v3-mobile-sync-and-ga
 | **S9 Autonomous Action Ledger & Undo** | `thread.action_ledger` `{ threadId }`, `thread.undo_action` `{ threadId, entryId?, checkpointRef? }`, additive `actionLedger` array on `thread.load` | On `"restored": true`, broadcasts refreshed `thread.summary_updated` and `thread.snapshot`. |
 | **Remote Nodes (VPS) Discovery & Config Sync** | `remote_nodes.list` `{}`, `remote_nodes.sync_config` `{ nodeId, direction?: "push" \| "pull" \| "merge", dryRun?: boolean }` | Strictly redacts all node device tokens (`hasToken: boolean` only). |
 | **Bidirectional Appearance Sync** | `system.bootstrap.appearance`, `system.appearance.get`, `system.appearance.set` `{ appearanceMode?, darkThemeId?, lightThemeId?, wallpaperId?, translucentGlass?, pixelPreset?, pixelFxBudget? }` | Emits Desktop `remote:appearance-changed` and broadcasts `system.appearance_changed` `{ appearance, source: "desktop" \| "remote" }` without feedback loops. |
-| **On-Demand Marketplace (Characters + Wallpapers)** | `marketplace.characters.{catalog,install,uninstall}`, `marketplace.wallpapers.{catalog,install,uninstall}`; authenticated HTTP `GET \| HEAD /api/v1/marketplace/{wallpapers/preview,wallpapers/asset,characters/preview,characters/sprite}` | Reserved from `/__kite_preview__` reverse proxy. Enforces Bearer/`?token=` auth, canonical path containment, safe filename allowlists, magic-byte MIME verification (`image/png`, `image/jpeg`, `image/webp`), `nosniff`, and `Content-Security-Policy: default-src 'none'`. |
+| **On-Demand Marketplace (Characters + Wallpapers)** | `marketplace.characters.{catalog,install,uninstall}`, `marketplace.wallpapers.{catalog,install,uninstall}`; authenticated HTTP `GET \| HEAD /api/v1/marketplace/{wallpapers/preview,wallpapers/asset,characters/preview,characters/sprite}` | Reserved from `/__kite_preview__` reverse proxy. Enforces Bearer/`?ticket=` auth (`observe` scope), canonical path containment, safe filename allowlists, magic-byte MIME verification (`image/png`, `image/jpeg`, `image/webp`), `nosniff`, and `Content-Security-Policy: default-src 'none'`. |
 
 ---
 

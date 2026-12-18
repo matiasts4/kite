@@ -76,7 +76,7 @@ fn config_persistence_and_validation_isolated() {
     let initial = store.config_snapshot();
     assert!(!initial.enabled);
     assert_eq!(initial.port, DEFAULT_REMOTE_PORT);
-    assert_eq!(initial.bind_mode, "lan");
+    assert_eq!(initial.bind_mode, "loopback");
     assert!(!initial.auto_start);
 
     assert!(store.configure(None, Some(0), None, None).is_err());
@@ -2000,10 +2000,27 @@ fn candidate_urls_and_pairing_uri_preserve_https_tailscale_alongside_lan() {
     assert_eq!(
         urls,
         vec![
-            "http://192.168.1.50:17420",
             "https://desktop-kite.tail1234.ts.net",
             "https://kite-custom.example.com",
+            "http://192.168.1.50:17420",
             "http://100.64.0.12:17420",
+        ]
+    );
+
+    let host_entries = super::auth::build_pairing_host_entries(
+        "lan",
+        &["192.168.1.50".to_string(), "100.64.0.12".to_string()],
+        Some("https://desktop-kite.tail1234.ts.net"),
+        Some("https://kite-custom.example.com"),
+        Some("100.64.0.12"),
+    );
+    assert_eq!(
+        host_entries,
+        vec![
+            "https://desktop-kite.tail1234.ts.net",
+            "https://kite-custom.example.com",
+            "192.168.1.50",
+            "100.64.0.12",
         ]
     );
 
@@ -6127,7 +6144,25 @@ async fn quarantined_legacy_mobile_ota_upgrade_bridge() {
     )
     .unwrap();
 
-    // 3. Non-mobile platform (?token= with web) still rejected with 401
+    // 3. Android connects cleanly via POST /api/v1/ws-ticket + ?ticket= (before exhausting IP rate limit)
+    let client = reqwest::Client::new();
+    let ticket_resp = client
+        .post(format!("http://{addr}/api/v1/ws-ticket"))
+        .header("Authorization", format!("Bearer {android_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ticket_resp.status(), StatusCode::OK);
+    let ticket_json: Value = ticket_resp.json().await.unwrap();
+    let ticket = ticket_json["ticket"].as_str().unwrap();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/ws?ticket={ticket}"
+    ))
+    .await
+    .expect("android ticket auth connects");
+
+    // 4. Non-mobile platform (?token= with web) still rejected with 401
     let web_err =
         tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={web_token}"))
             .await
@@ -6137,40 +6172,30 @@ async fn quarantined_legacy_mobile_ota_upgrade_bridge() {
         other => panic!("expected 401 for web ?token=, got {other:?}"),
     }
 
-    // 4. Android with staged manifest connects in quarantined update_only mode
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+    // 5. Android with staged manifest is STILL rejected with 401 on legacy ?token=
+    let staged_err = tokio_tungstenite::connect_async(format!(
         "ws://{addr}/ws?token={android_token}"
     ))
     .await
-    .expect("android legacy ?token= connects when manifest staged");
+    .unwrap_err();
+    match staged_err {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+        other => panic!("expected 401 for ?token= even with staged manifest, got {other:?}"),
+    }
 
-    // 5. Invalid token rejected with 401 (after valid connect resets IP failure counter)
+    // 6. Invalid ?token= is rejected with 401 (or 429 if IP rate-limited)
     let bad_err = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=not-valid"))
         .await
         .unwrap_err();
     match bad_err {
-        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
-        other => panic!("expected 401 for invalid ?token=, got {other:?}"),
+        WsError::Http(resp) => assert!(
+            matches!(resp.status(), StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS),
+            "expected 401 or 429 for invalid ?token=, got {}",
+            resp.status()
+        ),
+        other => panic!("expected 401/429 for invalid ?token=, got {other:?}"),
     }
 
-    // Immediately receives mobile.update_available push event
-    let first_msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
-        .await
-        .expect("push timeout")
-        .expect("ws stream open")
-        .expect("valid ws frame");
-    let push_txt = match first_msg {
-        Message::Text(t) => t,
-        other => panic!("expected text push frame, got {other:?}"),
-    };
-    let push_json: Value = serde_json::from_str(&push_txt).unwrap();
-    assert_eq!(push_json["type"], "event");
-    assert_eq!(push_json["event"], "mobile.update_available");
-    assert_eq!(push_json["payload"]["versionName"], "0.6.1");
-    assert_eq!(push_json["payload"]["versionCode"], 61);
-    assert_eq!(push_json["payload"]["sha256"], "abc123sha");
-
-    // Helper to send RPC req and read matching res
     async fn send_rpc<S>(ws: &mut S, id: &str, method: &str) -> Value
     where
         S: SinkExt<Message, Error = WsError> + StreamExt<Item = Result<Message, WsError>> + Unpin,
@@ -6194,17 +6219,44 @@ async fn quarantined_legacy_mobile_ota_upgrade_bridge() {
         }
     }
 
-    // Allows system.ping and mobile.update.check
     let ping_res = send_rpc(&mut ws, "1", "system.ping").await;
     assert_eq!(ping_res["ok"], json!(true));
 
     let check_res = send_rpc(&mut ws, "2", "mobile.update.check").await;
     assert_eq!(check_res["ok"], json!(true));
 
-    // Rejects thread.send with upgrade_required
-    let send_res = send_rpc(&mut ws, "3", "thread.send").await;
-    assert_eq!(send_res["ok"], json!(false));
-    assert_eq!(send_res["error"]["code"], json!("upgrade_required"));
+    // 7. update_only RPC filter allows only system.ping and mobile.update.check (not system.bootstrap)
+    let rpc_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events: Arc::clone(&_events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: _android_dev.id.clone(),
+        preview_sessions: Arc::new(crate::remote::preview_proxy::PreviewSessionStore::new()),
+    };
+    let bootstrap_blocked: Value = serde_json::from_str(
+        &super::rpc::dispatch_frame_with_options(
+            &rpc_ctx,
+            &json!({ "type": "req", "id": "u1", "method": "system.bootstrap", "params": {} }).to_string(),
+            true,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bootstrap_blocked["ok"], json!(false));
+    assert_eq!(bootstrap_blocked["error"]["code"], json!("upgrade_required"));
+
+    let ping_allowed: Value = serde_json::from_str(
+        &super::rpc::dispatch_frame_with_options(
+            &rpc_ctx,
+            &json!({ "type": "req", "id": "u2", "method": "system.ping", "params": {} }).to_string(),
+            true,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ping_allowed["ok"], json!(true));
 }
 
 #[tokio::test]
@@ -7486,4 +7538,115 @@ async fn context_mirror_push_validates_persists_dedups_and_publishes_event() {
     assert_eq!(deduped["updated"], json!(false));
     assert_eq!(deduped["skippedNoOp"], json!(true));
     assert_eq!(deduped["checksum"], json!(unique_checksum));
+}
+
+#[tokio::test]
+async fn approve_only_device_rejected_with_403_on_http_read_and_attachment_routes() {
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_dev, approve_token) = auth
+        .verify_and_consume_pairing_with_scopes(
+            &pairing.code,
+            &pairing.secret,
+            "Approver",
+            "android",
+            Some(vec!["approve".to_string()]),
+        )
+        .unwrap();
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    for path in [
+        "/api/v1/mobile/update",
+        "/api/v1/mobile/update/apk",
+        "/api/v1/workspace/file/preview?path=README.md",
+        "/api/v1/campaigns/evidence?sliceId=s1&artifactIndex=0",
+        "/api/v1/workspace/file/raw?path=shot.png",
+        "/api/v1/marketplace/wallpapers/preview?id=w1",
+    ] {
+        let resp = client
+            .get(format!("{base}{path}"))
+            .header("Authorization", format!("Bearer {approve_token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "expected 403 for approve-only device on GET {path}"
+        );
+    }
+
+    let att_resp = client
+        .post(format!("{base}/api/v1/threads/thread-1/attachments"))
+        .header("Authorization", format!("Bearer {approve_token}"))
+        .json(&json!({
+            "displayName": "test.txt",
+            "mimeType": "text/plain",
+            "dataBase64": "aGVsbG8="
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        att_resp.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "expected 403 for approve-only device on POST /api/v1/threads/thread-1/attachments"
+    );
+}
+
+#[tokio::test]
+async fn ws_rejects_disallowed_origin_header_with_403() {
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_dev, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Phone", "android")
+        .unwrap();
+
+    let mut evil_req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    evil_req.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    evil_req
+        .headers_mut()
+        .insert("Origin", HeaderValue::from_static("https://evil.example.com"));
+
+    let evil_err = tokio_tungstenite::connect_async(evil_req).await.unwrap_err();
+    match evil_err {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::FORBIDDEN),
+        other => panic!("expected 403 for evil Origin on WS upgrade, got {other:?}"),
+    }
+
+    let mut ok_req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    ok_req.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    ok_req
+        .headers_mut()
+        .insert("Origin", HeaderValue::from_static("http://127.0.0.1:5173"));
+    let (mut ok_ws, _) = tokio_tungstenite::connect_async(ok_req)
+        .await
+        .expect("allowed loopback Origin should upgrade");
+    let _ = ok_ws.close(None).await;
+}
+
+#[test]
+fn preview_bootstrap_ignores_x_forwarded_proto_from_non_loopback_peer() {
+    let headers = vec![("X-Forwarded-Proto".to_string(), "https".to_string())];
+    assert!(super::server::is_forwarded_https(
+        Some(std::net::IpAddr::from([127, 0, 0, 1])),
+        &headers
+    ));
+    assert!(!super::server::is_forwarded_https(
+        Some(std::net::IpAddr::from([192, 168, 1, 50])),
+        &headers
+    ));
+    assert!(!super::server::is_forwarded_https(None, &headers));
 }

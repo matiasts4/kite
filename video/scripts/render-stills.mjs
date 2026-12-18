@@ -25,24 +25,23 @@ function detectBrowserExecutable() {
   return null;
 }
 
-// 16 curated v11 stills covering all 12 scenes (5248f / 87.47s @ 60fps, 112.5 BPM).
+// 15 curated v14 stills covering all 9 active spots (7626f / 127.10s @ 60fps, 90 BPM).
 const STILLS = [
-  { name: '01-cold-open.png', frame: 120 },
-  { name: '02-rich-thread-show.png', frame: 760 },
-  { name: '03-agentic-browser-qa.png', frame: 1440 },
-  { name: '04-subagents-left.png', frame: 1800 },
-  { name: '05-subagents-right.png', frame: 1984 },
-  { name: '06-swarm-bridge.png', frame: 2148 },
-  { name: '07-manada-overview.png', frame: 2380 },
-  { name: '08-manada-constellation.png', frame: 2720 },
-  { name: '09-argos-voice-surge.png', frame: 2920 },
-  { name: '10-argos-packs-v12.png', frame: 3044 },
-  { name: '11-agents-bridge.png', frame: 3176 },
-  { name: '12-agents-execute.png', frame: 3776 },
-  { name: '13-mode-switch.png', frame: 3944 },
-  { name: '14-real-agy-diffs.png', frame: 4460 },
-  { name: '15-ecosystem-matrix-8x2.png', frame: 4780 },
-  { name: '16-unified-closing.png', frame: 5080 },
+  { name: '01-cold-open.png', frame: 220 },
+  { name: '02-transition-cold-to-browser.png', frame: 336 },
+  { name: '03-ch01-agentic-browser.png', frame: 390 },
+  { name: '04-ch02-subagents.png', frame: 1510 },
+  { name: '05-ch03-swarm-bridge.png', frame: 2770 },
+  { name: '06-ch03-manada-desktop.png', frame: 2920 },
+  { name: '07-ch04-argos-voice.png', frame: 4220 },
+  { name: '08-ch04-argos-packs.png', frame: 4460 },
+  { name: '09-ch05-agents-bridge.png', frame: 4650 },
+  { name: '10-ch05-agents-execute.png', frame: 4820 },
+  { name: '11-ch06-kite-mobile.png', frame: 6120 },
+  { name: '12-ch07-mode-switch.png', frame: 6420 },
+  { name: '13-ch07-code-diffs.png', frame: 6580 },
+  { name: '14-ch08-closing-matrix.png', frame: 7220 },
+  { name: '15-ch08-closing-logo.png', frame: 7476 },
 ];
 
 async function main() {

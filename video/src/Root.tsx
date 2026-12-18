@@ -4,7 +4,6 @@ import { KiteTrailer } from './KiteTrailer';
 import { TOTAL_DURATION_FRAMES, VIDEO_FPS } from './config';
 import { DesignSystemPreview } from './scenes/DesignSystemPreview';
 import { Scene01ColdOpen } from './scenes/Scene01ColdOpen';
-import { Spot02ThreadShow } from './scenes/Spot02ThreadShow';
 import { Spot03AgenticBrowser } from './scenes/Spot03AgenticBrowser';
 import { Spot04Subagents } from './scenes/Spot04Subagents';
 import { Spot05SwarmLaManada } from './scenes/Spot05SwarmLaManada';
@@ -16,7 +15,6 @@ import { Spot10UnifiedClosing } from './scenes/Spot10UnifiedClosing';
 import {
   DESIGN_SYSTEM_PREVIEW,
   SPOT_01_COLD_OPEN,
-  SPOT_02_THREAD_SHOW,
   SPOT_03_AGENTIC_BROWSER,
   SPOT_04_SUBAGENTS,
   SPOT_05_SWARM_LA_MANADA,
@@ -56,14 +54,6 @@ export const RemotionRoot: React.FC = () => {
         width={SPOT_01_COLD_OPEN.width}
         height={SPOT_01_COLD_OPEN.height}
         defaultProps={{ showTagline: true, enableSpotAudio: true }}
-      />
-      <Composition
-        id={SPOT_02_THREAD_SHOW.id}
-        component={Spot02ThreadShow}
-        durationInFrames={SPOT_02_THREAD_SHOW.durationInFrames}
-        fps={SPOT_02_THREAD_SHOW.fps}
-        width={SPOT_02_THREAD_SHOW.width}
-        height={SPOT_02_THREAD_SHOW.height}
       />
       <Composition
         id={SPOT_03_AGENTIC_BROWSER.id}

@@ -22,17 +22,16 @@ const BPM = 90;
 const BEAT_SEC = 60 / BPM; // 0.6666667s
 const BAR_SEC = BEAT_SEC * 4; // 2.6666667s
 
-const DEFAULT_V13_ACTS = [
-  { startSec: 0.0, endSec: 5.2, mood: 'calm' },      // Spot 01: Cold Open
-  { startSec: 5.2, endSec: 26.4, mood: 'groove' },   // Spot 02: Thread + Show
-  { startSec: 26.4, endSec: 45.1, mood: 'groove' },  // Spot 03: Browser QA
-  { startSec: 45.1, endSec: 64.8, mood: 'groove' },  // Spot 04: Subagents
-  { startSec: 64.8, endSec: 90.0, mood: 'climax' },  // Spot 05: KiteSwarm La Manada
-  { startSec: 90.0, endSec: 96.2, mood: 'intimate' }, // Spot 06: Argos Voice
-  { startSec: 96.2, endSec: 116.9, mood: 'groove' }, // Spot 07: Agents Hub
-  { startSec: 116.9, endSec: 126.1, mood: 'intimate' }, // Spot 08: Kite Mobile
-  { startSec: 126.1, endSec: 139.3, mood: 'groove' }, // Spot 09: Code Mode & Diffs
-  { startSec: 139.3, endSec: 148.3, mood: 'closing' }, // Spot 10: Unified Closing
+const DEFAULT_V14_ACTS = [
+  { startSec: 0.0, endSec: 5.2, mood: 'calm' },       // Cold Open (0..312)
+  { startSec: 5.2, endSec: 23.9, mood: 'groove' },    // Ch 01: Agentic Browser (312..1434)
+  { startSec: 23.9, endSec: 43.6, mood: 'groove' },   // Ch 02: Subagents (1434..2616)
+  { startSec: 43.6, endSec: 68.8, mood: 'climax' },   // Ch 03: KiteSwarm La Manada (2616..4128)
+  { startSec: 68.8, endSec: 75.0, mood: 'intimate' }, // Ch 04: Argos Voice (4128..4500)
+  { startSec: 75.0, endSec: 95.7, mood: 'groove' },   // Ch 05: Autonomous Agents (4500..5742)
+  { startSec: 95.7, endSec: 104.9, mood: 'intimate' },// Ch 06: Kite Mobile (5742..6294)
+  { startSec: 104.9, endSec: 118.1, mood: 'groove' }, // Ch 07: Code Mode & Diffs (6294..7086)
+  { startSec: 118.1, endSec: 127.1, mood: 'closing' },// Ch 08: Unified Closing (7086..7626)
 ];
 
 const PROGRESSION = [
@@ -60,8 +59,8 @@ function classifyMood(t, acts) {
  * by exact total duration and act transition timestamps.
  */
 export function synthesizeMasterScoreBuffers({
-  totalDurationSec = 148.3,
-  actTransitionsSec = DEFAULT_V13_ACTS,
+  totalDurationSec = 127.1,
+  actTransitionsSec = DEFAULT_V14_ACTS,
 } = {}) {
   const n = Math.floor(SAMPLE_RATE * totalDurationSec);
   const dryL = new Float32Array(n);
@@ -191,9 +190,9 @@ export function synthesizeMasterScoreBuffers({
 }
 
 export async function generateMasterScore({
-  totalDurationSec = 148.3,
-  actTransitionsSec = DEFAULT_V13_ACTS,
-  outPath = path.join(AUDIO_DIR, 'v13-master-score.wav'),
+  totalDurationSec = 127.1,
+  actTransitionsSec = DEFAULT_V14_ACTS,
+  outPath = path.join(AUDIO_DIR, 'v14-master-score.wav'),
 } = {}) {
   const t0 = Date.now();
   await fs.mkdir(path.dirname(outPath), { recursive: true });
@@ -209,7 +208,7 @@ export async function generateMasterScore({
       trimSec = totalDurationSec;
     } else {
       const { outL, outR } = synthesizeMasterScoreBuffers({ totalDurationSec, actTransitionsSec });
-      sourcePath = path.join(tmpDir, 'v13-master-raw-24bit.wav');
+      sourcePath = path.join(tmpDir, 'v14-master-raw-24bit.wav');
       await fs.writeFile(sourcePath, encodeWavStereo24(outL, outR, SAMPLE_RATE));
     }
 
@@ -234,9 +233,9 @@ export async function generateMasterScore({
 }
 
 function parseCliArgs(argv) {
-  let duration = 148.3;
-  let acts = DEFAULT_V13_ACTS;
-  let out = path.join(AUDIO_DIR, 'v13-master-score.wav');
+  let duration = 127.1;
+  let acts = DEFAULT_V14_ACTS;
+  let out = path.join(AUDIO_DIR, 'v14-master-score.wav');
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];

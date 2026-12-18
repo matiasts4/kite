@@ -10,6 +10,8 @@ export interface ArgosVoiceStageProps {
   phase3Frame?: number;
   /** Total duration of the scene in frames (defaults to `useVideoConfig().durationInFrames`). */
   sceneFrames?: number;
+  /** Optional chapter kicker pill override (defaults to `"04 · ARGOS VOICE"`). */
+  kicker?: string;
 }
 
 interface PixelStripProps {
@@ -221,6 +223,7 @@ export const ArgosVoiceStage: React.FC<ArgosVoiceStageProps> = ({
   phase2Frame: phase2Override,
   phase3Frame: phase3Override,
   sceneFrames: sceneFramesOverride,
+  kicker = '04 · ARGOS VOICE',
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -279,7 +282,7 @@ export const ArgosVoiceStage: React.FC<ArgosVoiceStageProps> = ({
 
   return (
     <EditorialStageCard
-      kicker="02 · ARGOS VOICE"
+      kicker={kicker}
       title="Argos Voice"
       accentHex={statusAccent}
       telemetryLabel={statusLabel}

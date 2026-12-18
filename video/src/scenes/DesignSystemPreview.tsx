@@ -95,7 +95,7 @@ export const DesignSystemPreview: React.FC = () => {
                 01 · SWARM
               </span>
               <div style={{ zoom: 0.78 }}>
-                <SwarmBridgeHero snapFrame={0} sceneFrames={90} />
+                <SwarmBridgeHero snapFrame={0} sceneFrames={90} kicker="01 · SWARM" />
               </div>
             </div>
 
@@ -112,7 +112,12 @@ export const DesignSystemPreview: React.FC = () => {
                 02 · ARGOS VOICE
               </span>
               <div style={{ zoom: 0.78 }}>
-                <ArgosVoiceStage phase2Frame={0} phase3Frame={999} sceneFrames={90} />
+                <ArgosVoiceStage
+                  phase2Frame={0}
+                  phase3Frame={999}
+                  sceneFrames={90}
+                  kicker="02 · ARGOS VOICE"
+                />
               </div>
             </div>
           </div>
@@ -130,7 +135,7 @@ export const DesignSystemPreview: React.FC = () => {
               03 · AGENTS &amp; TOOLS
             </span>
             <div style={{ zoom: 0.78 }}>
-              <AgentsBridgeHero snapFrame={0} sceneFrames={90} />
+              <AgentsBridgeHero snapFrame={0} sceneFrames={90} kicker="03 · AGENTS & TOOLS" />
             </div>
           </div>
         </div>

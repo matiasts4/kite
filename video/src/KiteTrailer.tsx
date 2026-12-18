@@ -9,9 +9,8 @@ import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/600.css';
 
 import { TrailerAudioTrack } from './audioCues';
-import { TRANSITION_FRAMES, V13_SPOT_DURATIONS } from './config';
+import { TRANSITION_FRAMES, V14_SPOT_DURATIONS } from './config';
 import { Scene01ColdOpen } from './scenes/Scene01ColdOpen';
-import { Spot02ThreadShow } from './scenes/Spot02ThreadShow';
 import { Spot03AgenticBrowser } from './scenes/Spot03AgenticBrowser';
 import { Spot04Subagents } from './scenes/Spot04Subagents';
 import { Spot05SwarmLaManada } from './scenes/Spot05SwarmLaManada';
@@ -28,22 +27,21 @@ export interface KiteTrailerProps {
 }
 
 /**
- * Kite Code Launch Film v13 — 148.30s (`8898` exact frames @ 60fps).
+ * Kite Code Launch Film v14 — 127.10s (`7626` exact frames @ 60fps).
  *
- * Contiguous 10-Spot Narrative Arc with silky `48f` (`0.80s`) feathered `fade()`
- * cross-dissolves (`T1`–`T9`), zero double-audio (`enableSpotAudio={false}`),
+ * Contiguous 9-Spot Narrative Arc with silky `48f` (`0.80s`) feathered `fade()`
+ * cross-dissolves (`T1`–`T8`), zero double-audio (`enableSpotAudio={false}`),
  * and strictly `<= 1` `<OffthreadVideo>` decoder per frame (`0` during transitions):
  *
  *   1. `Scene01ColdOpen`        (360f  /  6.00s, global 0..360)
- *   2. `Spot02ThreadShow`       (1320f / 22.00s, global 312..1632)
- *   3. `Spot03AgenticBrowser`   (1170f / 19.50s, global 1584..2754)
- *   4. `Spot04Subagents`        (1230f / 20.50s, global 2706..3936)
- *   5. `Spot05SwarmLaManada`    (1560f / 26.00s, global 3888..5448)
- *   6. `Spot06ArgosVoicePacks`  (420f  /  7.00s, global 5400..5820)
- *   7. `Spot07AgentsCampaigns`  (1290f / 21.50s, global 5772..7062)
- *   8. `Spot08KiteMobile`       (600f  / 10.00s, global 7014..7614)
- *   9. `Spot09CodeModeDiffs`    (840f  / 14.00s, global 7566..8406)
- *  10. `Spot10UnifiedClosing`   (540f  /  9.00s, global 8358..8898)
+ *   2. `Spot03AgenticBrowser`   (1170f / 19.50s, global 312..1482)   [01 · AGENTIC BROWSER]
+ *   3. `Spot04Subagents`        (1230f / 20.50s, global 1434..2664)  [02 · SUBAGENTS]
+ *   4. `Spot05SwarmLaManada`    (1560f / 26.00s, global 2616..4176)  [03 · KITESWARM]
+ *   5. `Spot06ArgosVoicePacks`  (420f  /  7.00s, global 4128..4548)  [04 · ARGOS VOICE]
+ *   6. `Spot07AgentsCampaigns`  (1290f / 21.50s, global 4500..5790)  [05 · AUTONOMOUS AGENTS]
+ *   7. `Spot08KiteMobile`       (600f  / 10.00s, global 5742..6342)  [06 · KITE MOBILE]
+ *   8. `Spot09CodeModeDiffs`    (840f  / 14.00s, global 6294..7134)  [07 · CODE MODE & DIFFS]
+ *   9. `Spot10UnifiedClosing`   (540f  /  9.00s, global 7086..7626)  [08 · OPEN ECOSYSTEM]
  */
 export const KiteTrailer: React.FC<KiteTrailerProps> = ({ bgm = true }) => {
   const dissolveTiming = linearTiming({
@@ -57,117 +55,105 @@ export const KiteTrailer: React.FC<KiteTrailerProps> = ({ bgm = true }) => {
 
       <TransitionSeries>
         {/* 01. Cold Open (0..360, 360f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot01ColdOpen}>
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot01ColdOpen}>
           <Scene01ColdOpen
             showTagline={true}
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot01ColdOpen}
+            sceneFrames={V14_SPOT_DURATIONS.spot01ColdOpen}
           />
         </TransitionSeries.Sequence>
 
         {/* T1: 48f feathered dissolve (312..360) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* 02. Thread & Real Interactive Show (312..1632, 1320f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot02ThreadShow}>
-          <Spot02ThreadShow
-            enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot02ThreadShow}
-            disableTailFade
-          />
-        </TransitionSeries.Sequence>
-
-        {/* T2: 48f feathered dissolve (1584..1632) */}
-        <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
-
-        {/* 03. Agentic Browser QA (1584..2754, 1170f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot03AgenticBrowser}>
+        {/* Ch 01. Agentic Browser (312..1482, 1170f) */}
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot03AgenticBrowser}>
           <Spot03AgenticBrowser
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot03AgenticBrowser}
+            sceneFrames={V14_SPOT_DURATIONS.spot03AgenticBrowser}
             disableTailFade
           />
         </TransitionSeries.Sequence>
 
-        {/* T3: 48f feathered dissolve (2706..2754) */}
+        {/* T2: 48f feathered dissolve (1434..1482) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* 04. Subagents & Isolation (2706..3936, 1230f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot04Subagents}>
+        {/* Ch 02. Subagents (1434..2664, 1230f) */}
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot04Subagents}>
           <Spot04Subagents
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot04Subagents}
+            sceneFrames={V14_SPOT_DURATIONS.spot04Subagents}
             disableTailFade
           />
         </TransitionSeries.Sequence>
 
-        {/* T4: 48f feathered dissolve (3888..3936) */}
+        {/* T3: 48f feathered dissolve (2616..2664) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* 05. KiteSwarm · La Manada (3888..5448, 1560f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot05SwarmLaManada}>
+        {/* Ch 03. KiteSwarm · La Manada (2616..4176, 1560f) */}
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot05SwarmLaManada}>
           <Spot05SwarmLaManada
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot05SwarmLaManada}
+            sceneFrames={V14_SPOT_DURATIONS.spot05SwarmLaManada}
             disableTailFade
           />
         </TransitionSeries.Sequence>
 
-        {/* T5: 48f feathered dissolve (5400..5448) */}
+        {/* T4: 48f feathered dissolve (4128..4176) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* 06. Argos Voice & Character Packs (5400..5820, 420f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot06ArgosVoicePacks}>
+        {/* Ch 04. Argos Voice & Character Packs (4128..4548, 420f) */}
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot06ArgosVoicePacks}>
           <Spot06ArgosVoicePacks
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot06ArgosVoicePacks}
+            sceneFrames={V14_SPOT_DURATIONS.spot06ArgosVoicePacks}
             disableTailFade
           />
         </TransitionSeries.Sequence>
 
-        {/* T6: 48f feathered dissolve (5772..5820) */}
+        {/* T5: 48f feathered dissolve (4500..4548) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* 07. Autonomous Agents & Campaigns (5772..7062, 1290f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot07AgentsCampaigns}>
+        {/* Ch 05. Autonomous Agents & Campaigns (4500..5790, 1290f) */}
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot07AgentsCampaigns}>
           <Spot07AgentsCampaigns
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot07AgentsCampaigns}
+            sceneFrames={V14_SPOT_DURATIONS.spot07AgentsCampaigns}
             disableTailFade
           />
         </TransitionSeries.Sequence>
 
-        {/* T7: 48f feathered dissolve (7014..7062) */}
+        {/* T6: 48f feathered dissolve (5742..5790) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* 08. Kite Mobile Companion (7014..7614, 600f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot08KiteMobile}>
+        {/* Ch 06. Kite Mobile Companion (5742..6342, 600f) */}
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot08KiteMobile}>
           <Spot08KiteMobile
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot08KiteMobile}
+            sceneFrames={V14_SPOT_DURATIONS.spot08KiteMobile}
           />
         </TransitionSeries.Sequence>
 
-        {/* T8: 48f feathered dissolve (7566..7614) */}
+        {/* T7: 48f feathered dissolve (6294..6342) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* 09. Code Mode & Live Diffs (7566..8406, 840f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot09CodeModeDiffs}>
+        {/* Ch 07. Code Mode & Diffs (6294..7134, 840f) */}
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot09CodeModeDiffs}>
           <Spot09CodeModeDiffs
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot09CodeModeDiffs}
+            sceneFrames={V14_SPOT_DURATIONS.spot09CodeModeDiffs}
             disableTailFade
           />
         </TransitionSeries.Sequence>
 
-        {/* T9: 48f feathered dissolve (8358..8406) */}
+        {/* T8: 48f feathered dissolve (7086..7134) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* 10. Unified Closing & Ecosystem Matrix (8358..8898, 540f) */}
-        <TransitionSeries.Sequence durationInFrames={V13_SPOT_DURATIONS.spot10UnifiedClosing}>
+        {/* Ch 08. Open Ecosystem & Unified Closing (7086..7626, 540f) */}
+        <TransitionSeries.Sequence durationInFrames={V14_SPOT_DURATIONS.spot10UnifiedClosing}>
           <Spot10UnifiedClosing
             enableSpotAudio={false}
-            sceneFrames={V13_SPOT_DURATIONS.spot10UnifiedClosing}
+            sceneFrames={V14_SPOT_DURATIONS.spot10UnifiedClosing}
           />
         </TransitionSeries.Sequence>
       </TransitionSeries>

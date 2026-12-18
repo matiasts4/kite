@@ -9,6 +9,8 @@ export interface SwarmBridgeHeroProps {
   snapFrame?: number;
   /** Total duration of Scene05SwarmBridge in frames (defaults to 160). */
   sceneFrames?: number;
+  /** Optional chapter kicker pill override (defaults to `"03 · KITESWARM"`). */
+  kicker?: string;
 }
 
 interface PackPixelStripProps {
@@ -68,6 +70,7 @@ const PackPixelStrip: React.FC<PackPixelStripProps> = ({
 export const SwarmBridgeHero: React.FC<SwarmBridgeHeroProps> = ({
   snapFrame = 64,
   sceneFrames = 160,
+  kicker = '03 · KITESWARM',
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -224,7 +227,7 @@ export const SwarmBridgeHero: React.FC<SwarmBridgeHeroProps> = ({
 
   return (
     <EditorialStageCard
-      kicker="01 · SWARM"
+      kicker={kicker}
       title="Swarm"
       accent={igniteClamp > 0.5 ? 'emerald' : 'amber'}
       accentHex={igniteClamp > 0.5 ? KITE_THEME.statusRunning : KITE_THEME.champagneGold}

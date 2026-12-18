@@ -5,45 +5,43 @@ export const TRANSITION_FRAMES = 48; // Silky 0.80s @ 60fps feathered cross-diss
 export const BRIDGE_FRAMES = 48;     // First & last 48f of each desktop scene render crisp <Img> bridges
 
 /**
- * Locked v13 148.30s (8898 exact frames @ 60fps) 10-spot Master Timeline.
+ * Locked v14 127.10s (7626 exact frames @ 60fps) 9-spot Master Timeline.
  *
  * Frame math:
- *   Sum of 10 spots:
- *     360 + 1320 + 1170 + 1230 + 1560 + 420 + 1290 + 600 + 840 + 540 = 9330f
- *   Minus 9 silky 48f cross-dissolve transitions (9 * 48 = 432f):
- *     9330 - 432 = 8898 exact frames (148.30s @ 60fps).
+ *   Sum of 9 spots:
+ *     360 + 1170 + 1230 + 1560 + 420 + 1290 + 600 + 840 + 540 = 8010f
+ *   Minus 8 silky 48f cross-dissolve transitions (8 * 48 = 384f):
+ *     8010 - 384 = 7626 exact frames (127.10s @ 60fps).
  *
  *   Every desktop spot opens & closes with a 48f lossless <Img> Freeze-Frame Bridge
  *   (`*-first.png` / `*-last.png`) or 240f editorial bridge, guaranteeing ZERO abrupt
  *   cuts AND strictly <= 1 <OffthreadVideo> decoder active on any frame (0 decoders during
- *   all 9 transitions).
+ *   all 8 transitions).
  */
-export const V13_SPOT_DURATIONS = {
+export const V14_SPOT_DURATIONS = {
   spot01ColdOpen: 360,        // 0.00s -> 6.00s     (global 0..360)
-  spot02ThreadShow: 1320,     // 5.20s -> 27.20s    (global 312..1632)
-  spot03AgenticBrowser: 1170, // 26.40s -> 45.90s   (global 1584..2754)
-  spot04Subagents: 1230,      // 45.10s -> 65.60s   (global 2706..3936)
-  spot05SwarmLaManada: 1560,  // 64.80s -> 90.80s   (global 3888..5448)
-  spot06ArgosVoicePacks: 420, // 90.00s -> 97.00s   (global 5400..5820)
-  spot07AgentsCampaigns: 1290,// 96.20s -> 117.70s  (global 5772..7062)
-  spot08KiteMobile: 600,      // 116.90s -> 126.90s (global 7014..7614)
-  spot09CodeModeDiffs: 840,   // 126.10s -> 140.10s (global 7566..8406)
-  spot10UnifiedClosing: 540,  // 139.30s -> 148.30s (global 8358..8898)
+  spot03AgenticBrowser: 1170, // 5.20s -> 24.70s    (global 312..1482)   [01 · AGENTIC BROWSER]
+  spot04Subagents: 1230,      // 23.90s -> 44.40s   (global 1434..2664)  [02 · SUBAGENTS]
+  spot05SwarmLaManada: 1560,  // 43.60s -> 69.60s   (global 2616..4176)  [03 · KITESWARM]
+  spot06ArgosVoicePacks: 420, // 68.80s -> 75.80s   (global 4128..4548)  [04 · ARGOS VOICE]
+  spot07AgentsCampaigns: 1290,// 75.00s -> 96.50s   (global 4500..5790)  [05 · AUTONOMOUS AGENTS]
+  spot08KiteMobile: 600,      // 95.70s -> 105.70s  (global 5742..6342)  [06 · KITE MOBILE]
+  spot09CodeModeDiffs: 840,   // 104.90s -> 118.90s (global 6294..7134)  [07 · CODE MODE & DIFFS]
+  spot10UnifiedClosing: 540,  // 118.10s -> 127.10s (global 7086..7626)  [08 · OPEN ECOSYSTEM]
 } as const;
 
-export const TRANSITION_COUNT = 9;
+export const TRANSITION_COUNT = 8;
 
 export const TOTAL_DURATION_FRAMES =
-  V13_SPOT_DURATIONS.spot01ColdOpen +
-  V13_SPOT_DURATIONS.spot02ThreadShow +
-  V13_SPOT_DURATIONS.spot03AgenticBrowser +
-  V13_SPOT_DURATIONS.spot04Subagents +
-  V13_SPOT_DURATIONS.spot05SwarmLaManada +
-  V13_SPOT_DURATIONS.spot06ArgosVoicePacks +
-  V13_SPOT_DURATIONS.spot07AgentsCampaigns +
-  V13_SPOT_DURATIONS.spot08KiteMobile +
-  V13_SPOT_DURATIONS.spot09CodeModeDiffs +
-  V13_SPOT_DURATIONS.spot10UnifiedClosing -
+  V14_SPOT_DURATIONS.spot01ColdOpen +
+  V14_SPOT_DURATIONS.spot03AgenticBrowser +
+  V14_SPOT_DURATIONS.spot04Subagents +
+  V14_SPOT_DURATIONS.spot05SwarmLaManada +
+  V14_SPOT_DURATIONS.spot06ArgosVoicePacks +
+  V14_SPOT_DURATIONS.spot07AgentsCampaigns +
+  V14_SPOT_DURATIONS.spot08KiteMobile +
+  V14_SPOT_DURATIONS.spot09CodeModeDiffs +
+  V14_SPOT_DURATIONS.spot10UnifiedClosing -
   TRANSITION_FRAMES * TRANSITION_COUNT;
 
 export const SCENE_DURATIONS = {
@@ -61,23 +59,22 @@ export const SCENE_DURATIONS = {
   unifiedClosing: 640,
 } as const;
 
-/** Global & local frame indices for v13 audio/visual synchronization anchors. */
+/** Global & local frame indices for v14 audio/visual synchronization anchors. */
 export const TIMELINE_CUES = {
-  t1StartGlobal: 312,               // 5.20s -> Spot 02 Thread + Show
-  t2StartGlobal: 1584,              // 26.40s -> Spot 03 Browser QA
-  t3StartGlobal: 2706,              // 45.10s -> Spot 04 Subagents
-  t4StartGlobal: 3888,              // 64.80s -> Spot 05 Swarm La Manada
-  t5StartGlobal: 5400,              // 90.00s -> Spot 06 Argos Voice & Packs
-  t6StartGlobal: 5772,              // 96.20s -> Spot 07 Agents & Campaigns
-  t7StartGlobal: 7014,              // 116.90s -> Spot 08 Kite Mobile
-  t8StartGlobal: 7566,              // 126.10s -> Spot 09 Code Mode & Diffs
-  t9StartGlobal: 8358,              // 139.30s -> Spot 10 Unified Closing
+  t1StartGlobal: 312,               // 5.20s -> Ch 01 Agentic Browser
+  t2StartGlobal: 1434,              // 23.90s -> Ch 02 Subagents
+  t3StartGlobal: 2616,              // 43.60s -> Ch 03 KiteSwarm
+  t4StartGlobal: 4128,              // 68.80s -> Ch 04 Argos Voice
+  t5StartGlobal: 4500,              // 75.00s -> Ch 05 Autonomous Agents
+  t6StartGlobal: 5742,              // 95.70s -> Ch 06 Kite Mobile
+  t7StartGlobal: 6294,              // 104.90s -> Ch 07 Code Mode & Diffs
+  t8StartGlobal: 7086,              // 118.10s -> Ch 08 Open Ecosystem / Closing
   swarmBridgeSnapLocal: 96,
   argosVoicePhase2Local: 136,
   argosVoicePhase3Local: 276,
   agentsBridgeSnapLocal: 96,
   modePillSnapLocal: 90,
-  closingChimeGlobal: 8646,         // 8358 + 288 (144.10s)
+  closingChimeGlobal: 7374,         // 7086 + 288 (122.90s)
   closingChimeLocal: 288,
 } as const;
 

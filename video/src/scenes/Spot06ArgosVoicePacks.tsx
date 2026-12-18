@@ -146,7 +146,7 @@ export const Spot06ArgosVoicePacks: React.FC<Spot06ArgosVoicePacksProps> = ({
                     lineHeight: 1,
                   }}
                 >
-                  05 · ARGOS VOICE &amp; PACKS
+                  04 · ARGOS VOICE
                 </span>
               </div>
             </div>

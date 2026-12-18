@@ -9,6 +9,8 @@ export interface AgentsBridgeHeroProps {
   snapFrame?: number;
   /** Total duration of Scene08AgentsBridge in frames (defaults to 160). */
   sceneFrames?: number;
+  /** Optional chapter kicker pill override (defaults to `"05 · AUTONOMOUS AGENTS"`). */
+  kicker?: string;
 }
 
 interface SpecialistPillar {
@@ -73,6 +75,7 @@ const SPECIALIST_PILLARS: readonly SpecialistPillar[] = [
 export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
   snapFrame = 64,
   sceneFrames = 160,
+  kicker = '05 · AUTONOMOUS AGENTS',
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -125,7 +128,7 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
 
   return (
     <EditorialStageCard
-      kicker="03 · AGENTS & TOOLS"
+      kicker={kicker}
       title="Agents"
       accent="cobalt"
       sceneFrames={sceneFrames}

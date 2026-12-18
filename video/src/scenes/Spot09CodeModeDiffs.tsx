@@ -43,7 +43,7 @@ export const Spot09CodeModeDiffs: React.FC<Spot09CodeModeDiffsProps> = ({
       desktopProps={{
         videoSrc: 'captures/02-real-agy-code.mp4',
         tailImageSrc: 'captures/02-real-agy-code-last.png',
-        chapterLabel: '07 · CODE MODE & LIVE DIFFS',
+        chapterLabel: '07 · CODE MODE & DIFFS',
         accentColor: EDITORIAL_STAGE.accents.cobalt,
         pushStartSec: 2.2,
         liveSec: CODE_CLIP_META.bridges.liveSec,

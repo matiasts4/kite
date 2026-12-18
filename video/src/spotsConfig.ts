@@ -24,6 +24,7 @@ export const SPOT_01_COLD_OPEN: SpotCatalogEntry = {
   description: 'Unhurried obsidian breath, Argos mark + Kite Code wordmark, and tagline settle.',
 };
 
+/** Archived from v13 (removed from v14 master timeline per builder feedback). */
 export const SPOT_02_THREAD_SHOW: SpotCatalogEntry = {
   id: 'Spot02ThreadShow',
   title: 'Spot 02 · Thread + Real Interactive Show',
@@ -147,12 +148,11 @@ export const SPOT_10_UNIFIED_CLOSING: SpotCatalogEntry = {
   height: 1080,
   status: 'ready',
   description:
-    'Symmetrical 8+8 ecosystem matrix, living PixelFX agent cast, and Kite Code emblem closing lockup.',
+    'Symmetrical 8+8 ecosystem matrix, living PixelFX agent cast, and standalone Kite Code closing lockup.',
 };
 
 export const SPOTS_ROADMAP: readonly SpotCatalogEntry[] = [
   SPOT_01_COLD_OPEN,
-  SPOT_02_THREAD_SHOW,
   SPOT_03_AGENTIC_BROWSER,
   SPOT_04_SUBAGENTS,
   SPOT_05_SWARM_LA_MANADA,

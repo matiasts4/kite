@@ -82,7 +82,7 @@ export const Spot05SwarmLaManada: React.FC<Spot05SwarmLaManadaProps> = ({
       desktopProps={{
         videoSrc: 'captures/spot-05-swarm.mp4',
         tailImageSrc: 'captures/spot-05-swarm-last.png',
-        chapterLabel: '04 · KITESWARM · LA MANADA',
+        chapterLabel: '03 · KITESWARM',
         accentColor: EDITORIAL_STAGE.accents.emerald,
         pushStartSec,
         liveSec: resolvedManifest.liveSec,

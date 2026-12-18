@@ -79,7 +79,7 @@ export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
       desktopProps={{
         videoSrc: 'captures/spot-07-agents.mp4',
         tailImageSrc: 'captures/spot-07-agents-last.png',
-        chapterLabel: '06 · AGENTS HUB & CAMPAIGNS',
+        chapterLabel: '05 · AUTONOMOUS AGENTS',
         accentColor: EDITORIAL_STAGE.accents.cobalt,
         pushStartSec,
         liveSec: resolvedManifest.liveSec,

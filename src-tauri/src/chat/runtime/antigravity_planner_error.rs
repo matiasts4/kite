@@ -57,7 +57,7 @@ pub(crate) fn extract_terminal_step_error(step: &TranscriptStep) -> String {
     String::new()
 }
 
-fn strip_inline_warning_prefix(line: &str) -> Option<&str> {
+pub(crate) fn strip_inline_warning_prefix(line: &str) -> Option<&str> {
     let trimmed = line.trim();
     let rest = trimmed.strip_prefix('⚠')?;
     let rest = rest.strip_prefix('\u{fe0f}').unwrap_or(rest).trim();

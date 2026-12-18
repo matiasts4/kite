@@ -35,6 +35,8 @@ export interface ComposerConfigControlsProps {
   catalogState?: CatalogEmptyKind | null;
   connectionCandidates: ConnectionCandidate[];
   ensureDynamicModels?: (provider: ChatProvider) => void;
+  isRefreshingModels?: boolean;
+  onRefreshModels?: (provider: ChatProvider) => void;
   onUpdateConfig: (patch: {
     provider?: ChatProvider;
     mode?: ChatMode;
@@ -75,6 +77,8 @@ export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
   catalogState = null,
   connectionCandidates,
   ensureDynamicModels,
+  isRefreshingModels = false,
+  onRefreshModels,
   onUpdateConfig,
   onSelectConnection,
 }) => {
@@ -112,6 +116,8 @@ export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
         modelReason={modelReason}
         catalogState={catalogState}
         ensureDynamicModels={ensureDynamicModels}
+        isRefreshingModels={isRefreshingModels}
+        onRefreshModels={onRefreshModels}
         onSelectModel={(modelId, targetProv) => {
           if (targetProv && targetProv !== threadProvider) {
             onUpdateConfig({ provider: targetProv, model: modelId });

@@ -249,6 +249,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   prompt,
   attachments,
   catalogState = null,
+  isRefreshingModels = false,
+  onRefreshModels,
   ensureDynamicModels,
   ensureDynamicAgents,
   pendingApproval,
@@ -1745,6 +1747,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               catalogState={catalogState}
               connectionCandidates={connectionCandidates}
               ensureDynamicModels={ensureDynamicModels}
+              isRefreshingModels={isRefreshingModels}
+              onRefreshModels={onRefreshModels}
               onUpdateConfig={onUpdateConfig}
               onSelectConnection={onSelectConnection}
             />

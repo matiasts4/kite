@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import { invokeCommand } from '../../../../lib/ipc';
-import { useChatModels } from './useChatModels';
+import { MODEL_REVALIDATE_AFTER_MS, useChatModels } from './useChatModels';
 import { PROVIDER_CATALOG, type ChatProvider, type ModelOption } from '../types';
 
 vi.mock('../../../../lib/ipc', () => ({
@@ -141,6 +141,74 @@ describe('useChatModels', () => {
     });
 
     expect(result.current.dynamicModelsMap[provider]).toEqual(good);
+  });
+
+  it('revalidates with a forced fetch when ensured after the revalidation window', async () => {
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 1_000_000;
+    nowSpy.mockImplementation(() => now);
+    try {
+      const { result } = renderHook(() => useChatModels());
+      const provider = dynamicProviders[0];
+      await waitFor(() => expect(result.current.dynamicModelsMap[provider]).toBeDefined());
+
+      await act(async () => {
+        result.current.ensureDynamicModels(provider);
+      });
+      expect(invocationsFor(provider)).toHaveLength(1);
+
+      const fresh: ModelOption[] = [{ id: 'gemini-helium', name: 'Gemini Helium' }];
+      respondFrom(() => ({ models: fresh }));
+      now += MODEL_REVALIDATE_AFTER_MS;
+      await act(async () => {
+        result.current.ensureDynamicModels(provider);
+      });
+
+      await waitFor(() => expect(result.current.dynamicModelsMap[provider]).toEqual(fresh));
+      expect(invocationsFor(provider)).toHaveLength(2);
+      expect((invocationsFor(provider)[1][1] as { forceRefresh?: boolean }).forceRefresh).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('keeps a good list ready during and after an empty revalidation', async () => {
+    const { result } = renderHook(() => useChatModels());
+    const provider = dynamicProviders[0];
+    await waitFor(() => expect(result.current.catalogStateMap[provider]).toBe('ready'));
+    const good = result.current.dynamicModelsMap[provider];
+
+    let release: (value: ModelsResponse) => void = () => {};
+    vi.mocked(invokeCommand).mockImplementation(
+      (() => new Promise<ModelsResponse>((resolve) => { release = resolve; })) as unknown as typeof invokeCommand
+    );
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = result.current.fetchDynamicModels(provider, true);
+    });
+    expect(result.current.catalogStateMap[provider]).toBe('ready');
+
+    await act(async () => {
+      release({ models: [] });
+      await pending;
+    });
+    expect(result.current.catalogStateMap[provider]).toBe('ready');
+    expect(result.current.dynamicModelsMap[provider]).toEqual(good);
+  });
+
+  it('shares one in-flight call between concurrent forced refreshes', async () => {
+    const { result } = renderHook(() => useChatModels());
+    const provider = dynamicProviders[0];
+    await waitFor(() => expect(invocationsFor(provider)).toHaveLength(1));
+
+    await act(async () => {
+      await Promise.all([
+        result.current.fetchDynamicModels(provider, true),
+        result.current.refreshModels(provider),
+      ]);
+    });
+
+    expect(invocationsFor(provider)).toHaveLength(2);
   });
 
   it('fetches the active dynamic provider immediately and staggers non-active providers', async () => {

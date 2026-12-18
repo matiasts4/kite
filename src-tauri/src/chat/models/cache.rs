@@ -151,6 +151,15 @@ pub(super) fn load_provider_models_from_disk_at(
     path: &std::path::Path,
     provider: &str,
 ) -> Option<Vec<Value>> {
+    load_provider_models_from_disk_with_age_at(path, provider).map(|(models, _)| models)
+}
+
+/// Loads a disk cache entry together with its age so promoting it into the
+/// in-memory cache does not make hours-old data look fresh.
+pub(super) fn load_provider_models_from_disk_with_age_at(
+    path: &std::path::Path,
+    provider: &str,
+) -> Option<(Vec<Value>, Duration)> {
     let bytes = std::fs::read(path).ok()?;
     let val: Value = serde_json::from_slice(&bytes).ok()?;
     let entry = val.get(provider)?;
@@ -158,14 +167,28 @@ pub(super) fn load_provider_models_from_disk_at(
         return None;
     }
     let cached_at = entry.get("cachedAtUnixMs").and_then(|v| v.as_i64())?;
-    if now_unix_ms().saturating_sub(cached_at) > DISK_CACHE_TTL_MS {
+    let age_ms = now_unix_ms().saturating_sub(cached_at);
+    if age_ms > DISK_CACHE_TTL_MS {
         return None;
     }
     let models = entry.get("models")?.as_array()?.clone();
     if models.is_empty() {
         return None;
     }
-    Some(models)
+    Some((models, Duration::from_millis(age_ms.max(0) as u64)))
+}
+
+pub(super) fn load_provider_models_from_disk_with_age(provider: &str) -> Option<(Vec<Value>, Duration)> {
+    load_provider_models_from_disk_with_age_at(&models_cache_path(), provider)
+}
+
+/// In-memory `cached_at` for an entry that is already `age` old. When the
+/// monotonic clock cannot go back that far, the entry is treated as expired.
+pub(crate) fn cached_instant_for_age(age: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_sub(age)
+        .or_else(|| now.checked_sub(MODEL_CACHE_TTL))
+        .unwrap_or(now)
 }
 
 pub(super) fn load_provider_models_from_disk(provider: &str) -> Option<Vec<Value>> {

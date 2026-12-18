@@ -241,14 +241,15 @@ pub fn provider_models_for(
             }
         }
 
-        // 1b. Check disk cache if in-memory cache is cold
-        if let Some(disk_models) = load_provider_models_from_disk(&cache_key) {
+        // 1b. Check disk cache if in-memory cache is cold. The promoted entry
+        // keeps its disk age so the memory TTL does not restart for old data.
+        if let Some((disk_models, age)) = load_provider_models_from_disk_with_age(&cache_key) {
             if let Ok(mut cache) = model_cache().lock() {
                 cache.insert(
                     cache_key.clone(),
                     CachedProviderModels {
                         models: disk_models.clone(),
-                        cached_at: Instant::now(),
+                        cached_at: cached_instant_for_age(age),
                     },
                 );
             }

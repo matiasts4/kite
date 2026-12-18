@@ -470,6 +470,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
               handleCloseTab={handleCloseTab}
               effectiveScopeKeyRef={effectiveScopeKeyRef}
               viewportWidth={viewportWidth}
+              isResizing={dragging}
               isFullScreen={isFullScreen}
               setIsFullScreen={setIsFullScreen}
               canSplitDock={canSplitDock}

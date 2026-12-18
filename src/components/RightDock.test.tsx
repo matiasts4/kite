@@ -1711,5 +1711,75 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       });
     }
   });
+
+  it('defers inherited --app-browser-width updates until drag release and skips tab scrollIntoView when tabs do not overflow', async () => {
+    localStorage.clear();
+    const { resetDockScopeStoreForTest, setDockScopeWidth } = await import('./dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+
+    const scrollIntoViewSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    const OrigRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class MockRO {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallbacks.push(cb);
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      setDockScopeWidth('code', 440, 1366);
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-hotpath"
+          scopeKey="code"
+        />
+      );
+
+      const aside = screen.getByTestId('app-browser-sidebar');
+      const grip = screen.getByLabelText('Resize side panel');
+      const tablist = screen.getByRole('tablist', { name: 'Sidebar tabs' });
+
+      // Simulate non-overflowing tablist (scrollWidth === clientWidth)
+      Object.defineProperty(tablist, 'scrollWidth', { value: 200, configurable: true });
+      Object.defineProperty(tablist, 'clientWidth', { value: 400, configurable: true });
+
+      scrollIntoViewSpy.mockClear();
+      act(() => {
+        for (const cb of resizeCallbacks) cb([], {} as ResizeObserver);
+      });
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+
+      // During active drag: inline width/minWidth update live, while --app-browser-width stays deferred until release
+      expect(aside.style.getPropertyValue('--app-browser-width')).toBe('440px');
+      fireEvent.pointerDown(grip, { button: 0, clientX: 820, pointerId: 21 });
+      fireEvent.pointerMove(window, { clientX: 720 });
+      await waitFor(() => expect(aside.style.width).toBe('540px'));
+      expect(aside.style.minWidth).toBe('540px');
+      expect(aside.style.getPropertyValue('--app-browser-width')).toBe('440px');
+
+      // On pointerup: --app-browser-width settles to final width for future open/close transitions
+      fireEvent.pointerUp(window);
+      expect(aside.style.getPropertyValue('--app-browser-width')).toBe('540px');
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+      globalThis.ResizeObserver = OrigRO;
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });
 

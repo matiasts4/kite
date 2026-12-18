@@ -3,6 +3,7 @@ import { useVideoConfig } from 'remotion';
 import spot02Manifest from '../../public/captures/spot-02-manifest.json';
 import { DesktopSpotFrame } from '../components/DesktopSpotFrame';
 import { Spot02AudioTrack } from '../spotAudio';
+import { SPOT_02_THREAD_SHOW } from '../spotsConfig';
 import { KITE_THEME } from '../theme';
 
 export interface Spot02ThreadShowManifest {
@@ -16,7 +17,10 @@ export interface Spot02ThreadShowManifest {
 
 export interface Spot02ThreadShowProps {
   manifest?: Spot02ThreadShowManifest;
+  enableSpotAudio?: boolean;
   enableAudio?: boolean;
+  sceneFrames?: number;
+  disableTailFade?: boolean;
 }
 
 const CAPTURED_CUES = spot02Manifest.clip.cueEvents as {
@@ -51,9 +55,13 @@ const DEFAULT_MANIFEST: Required<Spot02ThreadShowManifest> = {
  */
 export const Spot02ThreadShow: React.FC<Spot02ThreadShowProps> = ({
   manifest,
+  enableSpotAudio = true,
   enableAudio = true,
+  sceneFrames = SPOT_02_THREAD_SHOW.durationInFrames,
+  disableTailFade = false,
 }) => {
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps } = useVideoConfig();
+  const shouldPlayAudio = enableSpotAudio && enableAudio;
   const resolvedManifest = { ...DEFAULT_MANIFEST, ...manifest };
 
   const extraClicks = (CAPTURED_CUES.clicks ?? [])
@@ -68,6 +76,7 @@ export const Spot02ThreadShow: React.FC<Spot02ThreadShowProps> = ({
   return (
     <DesktopSpotFrame
       videoSrc="captures/spot-02-thread-show.mp4"
+      firstFrameSrc="captures/spot-02-thread-show-first.png"
       tailImageSrc="captures/spot-02-thread-show-last.png"
       chapterLabel="01 · THREAD & INTERACTIVE SHOW"
       accentColor={KITE_THEME.champagneGold}
@@ -76,8 +85,10 @@ export const Spot02ThreadShow: React.FC<Spot02ThreadShowProps> = ({
       startFromSec={LEAD_IN_TRIM_SEC}
       captureWidth={spot02Manifest.clip.width}
       captureHeight={spot02Manifest.clip.height}
+      sceneFrames={sceneFrames}
+      disableTailFade={disableTailFade}
     >
-      {enableAudio ? (
+      {shouldPlayAudio ? (
         <Spot02AudioTrack
           cues={{
             typingStart: resolvedManifest.typingStart,
@@ -86,7 +97,7 @@ export const Spot02ThreadShow: React.FC<Spot02ThreadShowProps> = ({
             showOpenedSec: resolvedManifest.showOpenedSec,
             showChoiceClickSec: resolvedManifest.showChoiceClickSec,
             clicks: extraClicks,
-            durationSec: durationInFrames / fps,
+            durationSec: sceneFrames / fps,
           }}
         />
       ) : null}

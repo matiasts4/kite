@@ -3,6 +3,7 @@ import { useVideoConfig } from 'remotion';
 import spot03Manifest from '../../public/captures/spot-03-manifest.json';
 import { DesktopSpotFrame } from '../components/DesktopSpotFrame';
 import { Spot03AudioTrack } from '../spotAudio';
+import { SPOT_03_AGENTIC_BROWSER } from '../spotsConfig';
 import { EDITORIAL_STAGE } from '../theme';
 
 export interface Spot03AgenticBrowserManifest {
@@ -16,7 +17,10 @@ export interface Spot03AgenticBrowserManifest {
 
 export interface Spot03AgenticBrowserProps {
   manifest?: Spot03AgenticBrowserManifest;
+  enableSpotAudio?: boolean;
   enableAudio?: boolean;
+  sceneFrames?: number;
+  disableTailFade?: boolean;
 }
 
 const LEAD_IN_TRIM_SEC = 0.25;
@@ -50,9 +54,13 @@ const DEFAULT_MANIFEST: Required<Spot03AgenticBrowserManifest> = {
  */
 export const Spot03AgenticBrowser: React.FC<Spot03AgenticBrowserProps> = ({
   manifest,
+  enableSpotAudio = true,
   enableAudio = true,
+  sceneFrames = SPOT_03_AGENTIC_BROWSER.durationInFrames,
+  disableTailFade = false,
 }) => {
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps } = useVideoConfig();
+  const shouldPlayAudio = enableSpotAudio && enableAudio;
   const resolvedManifest = { ...DEFAULT_MANIFEST, ...manifest };
 
   const extraClicks = (CAPTURED_CUES.clicks ?? [])
@@ -67,6 +75,7 @@ export const Spot03AgenticBrowser: React.FC<Spot03AgenticBrowserProps> = ({
   return (
     <DesktopSpotFrame
       videoSrc="captures/spot-03-browser-qa.mp4"
+      firstFrameSrc="captures/spot-03-browser-qa-first.png"
       tailImageSrc="captures/spot-03-browser-qa-last.png"
       chapterLabel="02 · AGENTIC BROWSER QA"
       accentColor={EDITORIAL_STAGE.accents.cyan}
@@ -75,8 +84,10 @@ export const Spot03AgenticBrowser: React.FC<Spot03AgenticBrowserProps> = ({
       startFromSec={LEAD_IN_TRIM_SEC}
       captureWidth={spot03Manifest.clip.width}
       captureHeight={spot03Manifest.clip.height}
+      sceneFrames={sceneFrames}
+      disableTailFade={disableTailFade}
     >
-      {enableAudio ? (
+      {shouldPlayAudio ? (
         <Spot03AudioTrack
           cues={{
             typingStart: resolvedManifest.typingStart,
@@ -85,7 +96,7 @@ export const Spot03AgenticBrowser: React.FC<Spot03AgenticBrowserProps> = ({
             browserOpenedSec: resolvedManifest.browserOpenedSec,
             browserActionSec: resolvedManifest.browserActionSec,
             clicks: extraClicks,
-            durationSec: durationInFrames / fps,
+            durationSec: sceneFrames / fps,
           }}
         />
       ) : null}

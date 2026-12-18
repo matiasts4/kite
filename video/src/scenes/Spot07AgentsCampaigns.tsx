@@ -5,6 +5,7 @@ import { AgentsBridgeHero } from '../components/AgentsBridgeHero';
 import { BridgeToDesktopSpot } from '../components/BridgeToDesktopSpot';
 import { VIDEO_FPS } from '../config';
 import { Spot07AudioTrack } from '../spotAudio';
+import { SPOT_07_AGENTS_CAMPAIGNS } from '../spotsConfig';
 import { EDITORIAL_STAGE } from '../theme';
 
 export interface Spot07AgentsManifest {
@@ -17,7 +18,10 @@ export interface Spot07AgentsManifest {
 
 export interface Spot07AgentsCampaignsProps {
   manifest?: Spot07AgentsManifest;
+  enableSpotAudio?: boolean;
   enableAudio?: boolean;
+  sceneFrames?: number;
+  disableTailFade?: boolean;
 }
 
 const BRIDGE_FRAMES = 240;
@@ -51,9 +55,13 @@ const DEFAULT_MANIFEST: Required<Spot07AgentsManifest> = {
  */
 export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
   manifest,
+  enableSpotAudio = true,
   enableAudio = true,
+  sceneFrames = SPOT_07_AGENTS_CAMPAIGNS.durationInFrames,
+  disableTailFade = false,
 }) => {
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps } = useVideoConfig();
+  const shouldPlayAudio = enableSpotAudio && enableAudio;
   const resolvedManifest = { ...DEFAULT_MANIFEST, ...manifest };
   const pushStartSec = Math.max(0.8, resolvedManifest.enterSec + 0.6);
 
@@ -66,6 +74,7 @@ export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
     <BridgeToDesktopSpot
       bridgeFrames={BRIDGE_FRAMES}
       overlapFrames={OVERLAP_FRAMES}
+      sceneFrames={sceneFrames}
       bridgeNode={<AgentsBridgeHero snapFrame={96} sceneFrames={BRIDGE_FRAMES} />}
       desktopProps={{
         videoSrc: 'captures/spot-07-agents.mp4',
@@ -77,9 +86,10 @@ export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
         startFromSec: LEAD_IN_TRIM_SEC,
         captureWidth: spot07Manifest.clip.width,
         captureHeight: spot07Manifest.clip.height,
+        disableTailFade,
       }}
     >
-      {enableAudio ? (
+      {shouldPlayAudio ? (
         <Spot07AudioTrack
           cues={{
             bridgeSnapSec: 96 / VIDEO_FPS,
@@ -89,7 +99,7 @@ export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
             typingEnd: Number((BRIDGE_OFFSET_SEC + resolvedManifest.typingEnd).toFixed(3)),
             enterSec: Number((BRIDGE_OFFSET_SEC + resolvedManifest.enterSec).toFixed(3)),
             clicks: extraClicks,
-            durationSec: durationInFrames / fps,
+            durationSec: sceneFrames / fps,
           }}
         />
       ) : null}

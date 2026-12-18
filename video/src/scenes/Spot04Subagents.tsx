@@ -3,6 +3,7 @@ import { useVideoConfig } from 'remotion';
 import spot04Manifest from '../../public/captures/spot-04-manifest.json';
 import { DesktopSpotFrame } from '../components/DesktopSpotFrame';
 import { Spot04AudioTrack } from '../spotAudio';
+import { SPOT_04_SUBAGENTS } from '../spotsConfig';
 import { EDITORIAL_STAGE } from '../theme';
 
 export interface Spot04SubagentsManifest {
@@ -15,7 +16,10 @@ export interface Spot04SubagentsManifest {
 
 export interface Spot04SubagentsProps {
   manifest?: Spot04SubagentsManifest;
+  enableSpotAudio?: boolean;
   enableAudio?: boolean;
+  sceneFrames?: number;
+  disableTailFade?: boolean;
 }
 
 const LEAD_IN_TRIM_SEC = 0.25;
@@ -46,9 +50,13 @@ const DEFAULT_MANIFEST: Required<Spot04SubagentsManifest> = {
  */
 export const Spot04Subagents: React.FC<Spot04SubagentsProps> = ({
   manifest,
+  enableSpotAudio = true,
   enableAudio = true,
+  sceneFrames = SPOT_04_SUBAGENTS.durationInFrames,
+  disableTailFade = false,
 }) => {
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps } = useVideoConfig();
+  const shouldPlayAudio = enableSpotAudio && enableAudio;
   const resolvedManifest = { ...DEFAULT_MANIFEST, ...manifest };
 
   const extraClicks = (CAPTURED_CUES.clicks ?? [])
@@ -58,6 +66,7 @@ export const Spot04Subagents: React.FC<Spot04SubagentsProps> = ({
   return (
     <DesktopSpotFrame
       videoSrc="captures/spot-04-subagents.mp4"
+      firstFrameSrc="captures/spot-04-subagents-first.png"
       tailImageSrc="captures/spot-04-subagents-last.png"
       chapterLabel="03 · SUBAGENTS & ISOLATION"
       accentColor={EDITORIAL_STAGE.accents.cobalt}
@@ -66,8 +75,10 @@ export const Spot04Subagents: React.FC<Spot04SubagentsProps> = ({
       startFromSec={LEAD_IN_TRIM_SEC}
       captureWidth={spot04Manifest.clip.width}
       captureHeight={spot04Manifest.clip.height}
+      sceneFrames={sceneFrames}
+      disableTailFade={disableTailFade}
     >
-      {enableAudio ? (
+      {shouldPlayAudio ? (
         <Spot04AudioTrack
           cues={{
             typingStart: resolvedManifest.typingStart,
@@ -75,7 +86,7 @@ export const Spot04Subagents: React.FC<Spot04SubagentsProps> = ({
             enterSec: resolvedManifest.enterSec,
             subagentsSpawnSec: resolvedManifest.subagentsSpawnSec,
             clicks: extraClicks,
-            durationSec: durationInFrames / fps,
+            durationSec: sceneFrames / fps,
           }}
         />
       ) : null}

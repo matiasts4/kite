@@ -10,6 +10,9 @@ import { Spot04Subagents } from './scenes/Spot04Subagents';
 import { Spot05SwarmLaManada } from './scenes/Spot05SwarmLaManada';
 import { Spot06ArgosVoicePacks } from './scenes/Spot06ArgosVoicePacks';
 import { Spot07AgentsCampaigns } from './scenes/Spot07AgentsCampaigns';
+import { Spot08KiteMobile } from './scenes/Spot08KiteMobile';
+import { Spot09CodeModeDiffs } from './scenes/Spot09CodeModeDiffs';
+import { Spot10UnifiedClosing } from './scenes/Spot10UnifiedClosing';
 import {
   DESIGN_SYSTEM_PREVIEW,
   SPOT_01_COLD_OPEN,
@@ -19,6 +22,9 @@ import {
   SPOT_05_SWARM_LA_MANADA,
   SPOT_06_ARGOS_VOICE_PACKS,
   SPOT_07_AGENTS_CAMPAIGNS,
+  SPOT_08_KITE_MOBILE,
+  SPOT_09_CODE_MODE_DIFFS,
+  SPOT_10_UNIFIED_CLOSING,
 } from './spotsConfig';
 
 export const RemotionRoot: React.FC = () => {
@@ -98,6 +104,33 @@ export const RemotionRoot: React.FC = () => {
         fps={SPOT_07_AGENTS_CAMPAIGNS.fps}
         width={SPOT_07_AGENTS_CAMPAIGNS.width}
         height={SPOT_07_AGENTS_CAMPAIGNS.height}
+      />
+      <Composition
+        id={SPOT_08_KITE_MOBILE.id}
+        component={Spot08KiteMobile}
+        durationInFrames={SPOT_08_KITE_MOBILE.durationInFrames}
+        fps={SPOT_08_KITE_MOBILE.fps}
+        width={SPOT_08_KITE_MOBILE.width}
+        height={SPOT_08_KITE_MOBILE.height}
+        defaultProps={{ enableSpotAudio: true }}
+      />
+      <Composition
+        id={SPOT_09_CODE_MODE_DIFFS.id}
+        component={Spot09CodeModeDiffs}
+        durationInFrames={SPOT_09_CODE_MODE_DIFFS.durationInFrames}
+        fps={SPOT_09_CODE_MODE_DIFFS.fps}
+        width={SPOT_09_CODE_MODE_DIFFS.width}
+        height={SPOT_09_CODE_MODE_DIFFS.height}
+        defaultProps={{ enableSpotAudio: true }}
+      />
+      <Composition
+        id={SPOT_10_UNIFIED_CLOSING.id}
+        component={Spot10UnifiedClosing}
+        durationInFrames={SPOT_10_UNIFIED_CLOSING.durationInFrames}
+        fps={SPOT_10_UNIFIED_CLOSING.fps}
+        width={SPOT_10_UNIFIED_CLOSING.width}
+        height={SPOT_10_UNIFIED_CLOSING.height}
+        defaultProps={{ enableSpotAudio: true }}
       />
       <Composition
         id={DESIGN_SYSTEM_PREVIEW.id}

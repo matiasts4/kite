@@ -3,10 +3,14 @@ import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from 'remo
 import { ArgosVoiceStage } from '../components/ArgosVoiceStage';
 import { ObsidianCanvas } from '../components/ObsidianCanvas';
 import { Spot06AudioTrack } from '../spotAudio';
+import { SPOT_06_ARGOS_VOICE_PACKS } from '../spotsConfig';
 import { EDITORIAL_STAGE, KITE_MOTION, KITE_THEME } from '../theme';
 
 export interface Spot06ArgosVoicePacksProps {
+  enableSpotAudio?: boolean;
   enableAudio?: boolean;
+  sceneFrames?: number;
+  disableTailFade?: boolean;
 }
 
 const PHASE_2_FRAME = 136;
@@ -20,14 +24,19 @@ const PHASE_3_FRAME = 276;
  * `0.985 -> 1.015` architectural drift, opening chapter whisper pill, and `20f` tail fade.
  */
 export const Spot06ArgosVoicePacks: React.FC<Spot06ArgosVoicePacksProps> = ({
+  enableSpotAudio = true,
   enableAudio = true,
+  sceneFrames = SPOT_06_ARGOS_VOICE_PACKS.durationInFrames,
+  disableTailFade = false,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps } = useVideoConfig();
+  const totalFrames = sceneFrames;
+  const shouldPlayAudio = enableSpotAudio && enableAudio;
 
   const driftScale = interpolate(
     frame,
-    [0, Math.max(1, durationInFrames - 1)],
+    [0, Math.max(1, totalFrames - 1)],
     [0.985, 1.015],
     {
       extrapolateLeft: 'clamp',
@@ -42,26 +51,28 @@ export const Spot06ArgosVoicePacks: React.FC<Spot06ArgosVoicePacksProps> = ({
     extrapolateRight: 'clamp',
   });
 
-  // Crisp 20f fade-to-black tail
-  const tailFadeOpacity = interpolate(
-    frame,
-    [Math.max(0, durationInFrames - 20), durationInFrames],
-    [1, 0],
-    {
-      easing: KITE_MOTION.easeCinematic,
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    },
-  );
+  // Crisp 20f fade-to-black tail (disabled when TransitionSeries handles dissolve)
+  const tailFadeOpacity = disableTailFade
+    ? 1
+    : interpolate(
+        frame,
+        [Math.max(0, totalFrames - 20), totalFrames],
+        [1, 0],
+        {
+          easing: KITE_MOTION.easeCinematic,
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        },
+      );
 
   return (
     <ObsidianCanvas mood="neutral">
-      {enableAudio ? (
+      {shouldPlayAudio ? (
         <Spot06AudioTrack
           cues={{
             phase2Sec: Number((PHASE_2_FRAME / fps).toFixed(3)),
             phase3Sec: Number((PHASE_3_FRAME / fps).toFixed(3)),
-            durationSec: durationInFrames / fps,
+            durationSec: totalFrames / fps,
           }}
         />
       ) : null}
@@ -82,7 +93,7 @@ export const Spot06ArgosVoicePacks: React.FC<Spot06ArgosVoicePacksProps> = ({
           <ArgosVoiceStage
             phase2Frame={PHASE_2_FRAME}
             phase3Frame={PHASE_3_FRAME}
-            sceneFrames={durationInFrames}
+            sceneFrames={totalFrames}
           />
         </div>
 

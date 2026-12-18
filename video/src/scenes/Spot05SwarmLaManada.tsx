@@ -5,6 +5,7 @@ import { BridgeToDesktopSpot } from '../components/BridgeToDesktopSpot';
 import { SwarmBridgeHero } from '../components/SwarmBridgeHero';
 import { VIDEO_FPS } from '../config';
 import { Spot05AudioTrack } from '../spotAudio';
+import { SPOT_05_SWARM_LA_MANADA } from '../spotsConfig';
 import { EDITORIAL_STAGE } from '../theme';
 
 export interface Spot05SwarmManifest {
@@ -17,7 +18,10 @@ export interface Spot05SwarmManifest {
 
 export interface Spot05SwarmLaManadaProps {
   manifest?: Spot05SwarmManifest;
+  enableSpotAudio?: boolean;
   enableAudio?: boolean;
+  sceneFrames?: number;
+  disableTailFade?: boolean;
 }
 
 const BRIDGE_FRAMES = 240;
@@ -51,9 +55,13 @@ const DEFAULT_MANIFEST: Required<Spot05SwarmManifest> = {
  */
 export const Spot05SwarmLaManada: React.FC<Spot05SwarmLaManadaProps> = ({
   manifest,
+  enableSpotAudio = true,
   enableAudio = true,
+  sceneFrames = SPOT_05_SWARM_LA_MANADA.durationInFrames,
+  disableTailFade = false,
 }) => {
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps } = useVideoConfig();
+  const shouldPlayAudio = enableSpotAudio && enableAudio;
   const resolvedManifest = { ...DEFAULT_MANIFEST, ...manifest };
   const pushStartSec = Math.max(
     0.8,
@@ -69,6 +77,7 @@ export const Spot05SwarmLaManada: React.FC<Spot05SwarmLaManadaProps> = ({
     <BridgeToDesktopSpot
       bridgeFrames={BRIDGE_FRAMES}
       overlapFrames={OVERLAP_FRAMES}
+      sceneFrames={sceneFrames}
       bridgeNode={<SwarmBridgeHero snapFrame={96} sceneFrames={BRIDGE_FRAMES} />}
       desktopProps={{
         videoSrc: 'captures/spot-05-swarm.mp4',
@@ -80,9 +89,10 @@ export const Spot05SwarmLaManada: React.FC<Spot05SwarmLaManadaProps> = ({
         startFromSec: LEAD_IN_TRIM_SEC,
         captureWidth: spot05Manifest.clip.width,
         captureHeight: spot05Manifest.clip.height,
+        disableTailFade,
       }}
     >
-      {enableAudio ? (
+      {shouldPlayAudio ? (
         <Spot05AudioTrack
           cues={{
             bridgeSnapSec: 96 / VIDEO_FPS,
@@ -92,7 +102,7 @@ export const Spot05SwarmLaManada: React.FC<Spot05SwarmLaManadaProps> = ({
             enterSec: Number((BRIDGE_OFFSET_SEC + resolvedManifest.enterSec).toFixed(3)),
             swarmOpenedSec: Number((BRIDGE_OFFSET_SEC + resolvedManifest.swarmOpenedSec).toFixed(3)),
             clicks: extraClicks,
-            durationSec: durationInFrames / fps,
+            durationSec: sceneFrames / fps,
           }}
         />
       ) : null}

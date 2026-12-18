@@ -3,6 +3,7 @@ import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from 'remo
 import { ArgosEmblem } from '../components/ArgosEmblem';
 import { ObsidianCanvas } from '../components/ObsidianCanvas';
 import { Spot01AudioTrack } from '../spotAudio';
+import { SPOT_01_COLD_OPEN } from '../spotsConfig';
 import { KITE_MOTION, KITE_THEME } from '../theme';
 
 export interface Scene01ColdOpenProps {
@@ -12,6 +13,8 @@ export interface Scene01ColdOpenProps {
   tagline?: string;
   /** Play the dedicated Spot 1 studio audio bed (enabled only for standalone Spot01ColdOpen composition). */
   enableSpotAudio?: boolean;
+  /** Explicit local sequence duration in frames (overrides `useVideoConfig().durationInFrames` inside `TransitionSeries`). */
+  sceneFrames?: number;
 }
 
 /**
@@ -27,20 +30,22 @@ export const Scene01ColdOpen: React.FC<Scene01ColdOpenProps> = ({
   showTagline,
   tagline = 'Autonomous Engineering Workspace',
   enableSpotAudio = false,
+  sceneFrames = SPOT_01_COLD_OPEN.durationInFrames,
 }) => {
   const frame = useCurrentFrame();
-  const { width, height, durationInFrames } = useVideoConfig();
+  const { width, height } = useVideoConfig();
   const isPortrait = height > width;
+  const totalFrames = sceneFrames;
 
-  // Scale keyframes smoothly to `durationInFrames` (360f for Spot 1, 288f for KiteTrailer)
-  const scaleF = (f360: number) => Math.round((f360 / 360) * durationInFrames);
+  // Scale keyframes smoothly to `totalFrames` (360f for Spot 1)
+  const scaleF = (f360: number) => Math.round((f360 / 360) * totalFrames);
   const breathEnd = scaleF(45);
   const markStart = scaleF(45);
   const markEnd = scaleF(165);
   const taglineStart = scaleF(165);
   const taglineEnd = scaleF(270);
 
-  const shouldShowTagline = showTagline ?? durationInFrames >= 320;
+  const shouldShowTagline = showTagline ?? totalFrames >= 320;
 
   // Weighted 2.5D sculptural rise after the opening breath
   const riseProgress = interpolate(frame, [markStart * 0.4, markEnd], [0, 1], {
@@ -84,7 +89,7 @@ export const Scene01ColdOpen: React.FC<Scene01ColdOpenProps> = ({
   });
   const keySweepOpacity = interpolate(
     frame,
-    [0, breathEnd + 15, taglineStart, Math.max(taglineStart + 45, durationInFrames - 30)],
+    [0, breathEnd + 15, taglineStart, Math.max(taglineStart + 45, totalFrames - 30)],
     [0, 0.78, 0.42, 0],
     {
       extrapolateLeft: 'clamp',
@@ -93,14 +98,14 @@ export const Scene01ColdOpen: React.FC<Scene01ColdOpenProps> = ({
   );
 
   // Calm breathing drift across the full duration
-  const lockupDrift = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [1.0, 1.016], {
+  const lockupDrift = interpolate(frame, [0, Math.max(1, totalFrames - 1)], [1.0, 1.016], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
   return (
     <ObsidianCanvas mood="neutral">
-      {enableSpotAudio ? <Spot01AudioTrack durationSec={durationInFrames / 60} /> : null}
+      {enableSpotAudio ? <Spot01AudioTrack durationSec={totalFrames / 60} /> : null}
       {keySweepOpacity > 0.005 ? (
         <AbsoluteFill
           style={{

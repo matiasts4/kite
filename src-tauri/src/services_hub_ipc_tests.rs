@@ -45,6 +45,16 @@ fn enforces_runner_allowlist_and_blocks_shell_injection() {
     assert!(parse_runner_args("node", "node app.js; rm -rf /").is_err());
     assert!(parse_runner_args("python", "python -c 'x' | cat").is_err());
     assert!(parse_runner_args("cargo", "cargo test > out.txt").is_err());
+
+    // Quoted metacharacters must be rejected for .cmd-wrapped runners.
+    assert!(parse_runner_args("npm", "npm run \"dev & calc\"").is_err());
+    assert!(parse_runner_args("pnpm", "pnpm test 'a|b'").is_err());
+    assert!(parse_runner_args("yarn", "yarn run \"a%PATH%\"").is_err());
+    assert!(parse_runner_args("bun", "bun run \"a^b(c)!d\"").is_err());
+
+    // UNC workspace paths must be rejected before canonicalize.
+    assert!(validate_workspace_dir("\\\\attacker.example\\share\\ws").is_err());
+    assert!(validate_workspace_dir("//attacker.example/share/ws").is_err());
 }
 
 #[test]

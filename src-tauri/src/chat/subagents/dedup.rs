@@ -67,6 +67,7 @@ struct LiveChildRunMeta {
     model: Option<String>,
     updated_at_unix_ms: i64,
     has_items: bool,
+    stall: crate::chat::runtime::subagent_supervisor::ChildStallSnapshot,
 }
 
 /// True when one ID is a live streamed provider tool call (`call_*`) and the other is its
@@ -838,9 +839,8 @@ pub(crate) fn build_standalone_subagent_run(child: &Value) -> Value {
         "updatedAtUnixMs": updated_at,
         "items": [],
     });
-    if matches!(status, "completed" | "failed" | "killed") && updated_at > 0 {
-        run["completedAtUnixMs"] = json!(updated_at);
-    }
+    crate::chat::runtime::subagent_supervisor::ChildStallSnapshot::from_thread(child).apply_to_run(&mut run, matches!(status, "completed" | "failed" | "killed"));
+    if matches!(status, "completed" | "failed" | "killed") && updated_at > 0 { run["completedAtUnixMs"] = json!(updated_at); }
     run
 }
 
@@ -957,21 +957,9 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
                             .get("updatedAtUnixMs")
                             .and_then(Value::as_i64)
                             .unwrap_or(0);
-                        let has_items = t
-                            .get("items")
-                            .and_then(Value::as_array)
-                            .is_some_and(|arr| !arr.is_empty());
-                        Some((
-                            id,
-                            LiveChildRunMeta {
-                                status,
-                                has_pending_approval,
-                                provider,
-                                model,
-                                updated_at_unix_ms,
-                                has_items,
-                            },
-                        ))
+                        let has_items = t.get("items").and_then(Value::as_array).is_some_and(|arr| !arr.is_empty());
+                        let stall = crate::chat::runtime::subagent_supervisor::ChildStallSnapshot::from_thread(t);
+                        Some((id, LiveChildRunMeta { status, has_pending_approval, provider, model, updated_at_unix_ms, has_items, stall }))
                     })
                     .collect()
             };
@@ -1071,11 +1059,10 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
                                 run["model"] = json!(m);
                             }
                         }
-                        if run.get("provider").and_then(Value::as_str).is_none() {
-                            if let Some(ref p) = child_meta.provider {
-                                run["provider"] = json!(p);
-                            }
-                        }
+                        if run.get("provider").and_then(Value::as_str).is_none() { if let Some(ref p) = child_meta.provider { run["provider"] = json!(p); } }
+                        let is_active_unblocked = !has_pending_approval && matches!(run.get("status").and_then(Value::as_str), Some("running" | "queued" | "pending" | "inProgress" | "in_progress"));
+                        child_meta.stall.apply_to_run(&mut run, !is_active_unblocked);
+                        if child_meta.stall.stalled && is_active_unblocked && child_meta.updated_at_unix_ms > 0 { run["updatedAtUnixMs"] = json!(child_meta.updated_at_unix_ms); }
                     }
                 }
                 // Strip large step transcripts so the cross-thread summary remains fast.

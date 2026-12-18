@@ -814,40 +814,13 @@ fn sync_child_thread_to_parent_inner(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let child_worktree_path = child
-            .get("worktreePath")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        (
-            parent_tid,
-            child_status,
-            child_items,
-            child_subagent_runs,
-            child_model,
-            child_provider,
-            child_failure,
-            child_usage,
-            child_git_branch,
-            child_workspace_mode,
-            child_worktree_path,
-        )
+        let child_worktree_path = child.get("worktreePath").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let child_stall = crate::chat::runtime::subagent_supervisor::ChildStallSnapshot::from_thread(child);
+        let child_updated_at = child.get("updatedAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
+        (parent_tid, child_status, child_items, child_subagent_runs, child_model, child_provider, child_failure, child_usage, child_git_branch, child_workspace_mode, child_worktree_path, child_stall, child_updated_at)
     };
 
-    let (
-        parent_tid,
-        child_status,
-        child_items,
-        child_subagent_runs,
-        child_model,
-        child_provider,
-        child_failure,
-        child_usage,
-        child_git_branch,
-        child_workspace_mode,
-        child_worktree_path,
-    ) = snapshot;
+    let (parent_tid, child_status, child_items, child_subagent_runs, child_model, child_provider, child_failure, child_usage, child_git_branch, child_workspace_mode, child_worktree_path, child_stall, child_updated_at) = snapshot;
     let is_killed = crate::chat::kill_registry::is_thread_killed(child_thread_id);
     let run_status = if is_killed {
         "killed"
@@ -1030,7 +1003,8 @@ fn sync_child_thread_to_parent_inner(
                     if let Some(ref p) = child_provider {
                         run["provider"] = json!(p);
                     }
-                    run["updatedAtUnixMs"] = json!(now);
+                    child_stall.apply_to_run(run, is_terminal);
+                    run["updatedAtUnixMs"] = json!(if child_stall.stalled && !is_terminal && child_updated_at > 0 { child_updated_at } else { now });
                     if is_terminal {
                         if run.get("completedAtUnixMs").is_none_or(Value::is_null) {
                             run["completedAtUnixMs"] = json!(now);
@@ -1600,6 +1574,7 @@ pub fn cancel_subagent_thread(thread_id: &str, subagent_id: &str) -> Result<Valu
                         }
                         run["status"] = json!("killed");
                         run["latestActivity"] = json!("Stopped by user");
+                        crate::chat::runtime::subagent_supervisor::clear_stall_fields(run);
                         run["updatedAtUnixMs"] = json!(now);
                         run["completedAtUnixMs"] = json!(now);
                         updated_run = Some(run.clone());

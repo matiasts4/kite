@@ -441,10 +441,9 @@ pub fn finish_run_with_options(
         let mut items = threads().lock().unwrap();
         if let Some(thread) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id.as_str())) {
             waiting_for_permission = has_pending_approval_or_input(thread);
-            if ok && !stopped && !waiting_for_permission {
-                if let Some(obj) = thread.as_object_mut() {
-                    obj.remove("turnFailure");
-                }
+            if !waiting_for_permission {
+                super::subagent_supervisor::clear_stall_fields(thread);
+                if ok && !stopped { if let Some(obj) = thread.as_object_mut() { obj.remove("turnFailure"); } }
             }
             if !ok && !stopped && !waiting_for_permission && error_item.is_none() {
                 let transient_failure_msg = match thread.pointer("/turnFailure/kind").and_then(Value::as_str) {

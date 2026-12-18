@@ -3,6 +3,7 @@ pub mod antigravity_planner_error;
 pub mod antigravity_recovery;
 pub mod pipeline;
 pub mod post_reply;
+pub mod session_liveness;
 pub mod settle;
 pub mod spawn;
 pub mod state;

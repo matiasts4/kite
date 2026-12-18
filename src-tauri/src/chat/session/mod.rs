@@ -8,6 +8,7 @@
 mod continuation;
 mod eviction;
 mod governor;
+mod liveness;
 mod manager;
 mod scripted;
 mod types;
@@ -15,6 +16,7 @@ mod types;
 pub use continuation::*;
 pub use eviction::*;
 pub use governor::*;
+pub use liveness::*;
 pub use manager::*;
 pub use scripted::*;
 pub use types::*;

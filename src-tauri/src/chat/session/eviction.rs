@@ -496,6 +496,7 @@ impl SessionManager {
         let mut removed = 0;
         for (thread_id, _) in terminal.into_iter().take(to_remove) {
             if self.sessions.remove(&thread_id).is_some() {
+                self.invalidation_flags.remove(&thread_id);
                 self.ephemeral_threads.remove(&thread_id);
                 removed += 1;
             }

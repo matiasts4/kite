@@ -346,13 +346,7 @@ pub(crate) fn call_kite_web_fetch_in_process(args: &Value, ctx: &McpCallContext)
             .map(str::to_string),
         fresh: args.get("fresh").and_then(Value::as_bool).unwrap_or(false),
         max_bytes,
-        allow_cidrs: args
-            .get("allowCidrs")
-            .or_else(|| args.get("allow_cidrs"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
+        allow_cidrs: None,
     };
     let engine = open_mcp_ctx_engine();
     match kite_ctx::web_fetch::execute_web_fetch(engine.as_ref(), &req) {

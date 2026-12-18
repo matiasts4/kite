@@ -257,6 +257,132 @@ pub async fn prewarm_operator_agent(request: Value) -> Value {
         })
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let clean = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean == "localhost" || clean.ends_with(".localhost") {
+        return true;
+    }
+    match clean.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback(),
+        Err(_) => false,
+    }
+}
+
+fn is_forbidden_operator_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    if v4.is_loopback() {
+        return false;
+    }
+    let o = v4.octets();
+    v4.is_unspecified()
+        || v4.is_link_local()
+        || v4.is_private()
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || (o[0] == 100 && (o[1] & 0xC0) == 64) // CGNAT 100.64.0.0/10
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // Benchmarking 198.18.0.0/15
+}
+
+fn validate_operator_url(parsed: &reqwest::Url) -> Result<(), String> {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL userinfo is not allowed in operator HTTP requests".to_string());
+    }
+
+    let raw_host = parsed
+        .host_str()
+        .ok_or_else(|| "URL must include a valid host".to_string())?;
+    let clean_host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean_host.is_empty() {
+        return Err("URL host is empty".to_string());
+    }
+
+    let loopback = is_loopback_host(&clean_host);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        "http" => {
+            return Err("Plaintext http:// is only allowed for local loopback providers".to_string());
+        }
+        other => {
+            return Err(format!("Unsupported URL scheme '{other}'"));
+        }
+    }
+
+    if clean_host == "metadata"
+        || clean_host == "metadata.google.internal"
+        || clean_host.ends_with(".metadata.google.internal")
+        || clean_host == "metadata.goog"
+        || clean_host == "metadata.azure.internal"
+        || clean_host == "instance-data"
+        || clean_host == "internal"
+        || clean_host.ends_with(".internal")
+        || clean_host == "local"
+        || clean_host.ends_with(".local")
+    {
+        return Err(format!("Blocked internal/metadata host '{clean_host}'"));
+    }
+
+    if let Ok(ip) = clean_host.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                if is_forbidden_operator_ipv4(v4) {
+                    return Err(format!("Blocked non-public IPv4 address '{v4}'"));
+                }
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    if is_forbidden_operator_ipv4(mapped) {
+                        return Err(format!("Blocked mapped IPv4 address '{v6}'"));
+                    }
+                } else {
+                    let seg = v6.segments();
+                    if seg[0..6] == [0, 0, 0, 0, 0, 0] && !v6.is_unspecified() && !v6.is_loopback() {
+                        let compat = std::net::Ipv4Addr::from(((seg[6] as u32) << 16) | (seg[7] as u32));
+                        if is_forbidden_operator_ipv4(compat) {
+                            return Err(format!("Blocked IPv4-compatible address '{v6}'"));
+                        }
+                    } else if !v6.is_loopback()
+                        && (v6.is_unspecified()
+                            || v6.is_multicast()
+                            || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                            || (seg[0] & 0xfe00) == 0xfc00) // fc00::/7 ULA (incl. fd00:ec2::254)
+                    {
+                        return Err(format!("Blocked non-public IPv6 address '{v6}'"));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn is_opencode_go_endpoint(parsed: &reqwest::Url) -> bool {
+    parsed.scheme() == "https"
+        && parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("opencode.ai"))
+        && parsed.port_or_known_default() == Some(443)
+}
+
+fn is_elevenlabs_endpoint(parsed: &reqwest::Url) -> bool {
+    parsed.scheme() == "https"
+        && parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("api.elevenlabs.io"))
+        && parsed.port_or_known_default() == Some(443)
+}
+
 fn shared_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
@@ -266,6 +392,24 @@ fn shared_http_client() -> Result<&'static reqwest::Client, String> {
                 .pool_max_idle_per_host(8)
                 .tcp_keepalive(Duration::from_secs(30))
                 .connect_timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 5 {
+                        return attempt.stop();
+                    }
+                    let next = attempt.url();
+                    if validate_operator_url(next).is_err() {
+                        return attempt.stop();
+                    }
+                    if let Some(prev) = attempt.previous().first() {
+                        if prev.scheme() != next.scheme()
+                            || prev.host_str() != next.host_str()
+                            || prev.port_or_known_default() != next.port_or_known_default()
+                        {
+                            return attempt.stop();
+                        }
+                    }
+                    attempt.follow()
+                }))
                 .build()
                 .map_err(|e| format!("Failed to create pooled HTTP client: {e}"))
         })
@@ -289,8 +433,24 @@ struct PreparedOperatorHttpRequest {
 }
 
 fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequest, Value> {
+    prepare_operator_http_request_with_resolvers(
+        req,
+        crate::quota::resolve_opencode_go_api_key,
+        || crate::credentials::get_vault_credential("elevenlabs"),
+    )
+}
+
+fn prepare_operator_http_request_with_resolvers<FOpenCode, FElevenLabs>(
+    req: &Value,
+    resolve_opencode_key: FOpenCode,
+    resolve_elevenlabs_key: FElevenLabs,
+) -> Result<PreparedOperatorHttpRequest, Value>
+where
+    FOpenCode: FnOnce() -> Option<(String, String)>,
+    FElevenLabs: FnOnce() -> Option<String>,
+{
     let url = match req.get("url").and_then(|v| v.as_str()) {
-        Some(u) if !u.trim().is_empty() => u.to_string(),
+        Some(u) if !u.trim().is_empty() => u.trim().to_string(),
         _ => {
             return Err(json!({
                 "success": false,
@@ -299,6 +459,25 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
             }));
         }
     };
+
+    let parsed_url = match reqwest::Url::parse(&url) {
+        Ok(u) => u,
+        Err(e) => {
+            return Err(json!({
+                "success": false,
+                "error": format!("Invalid 'url' parameter: {e}"),
+                "latencyMs": 0
+            }));
+        }
+    };
+
+    if let Err(reason) = validate_operator_url(&parsed_url) {
+        return Err(json!({
+            "success": false,
+            "error": reason,
+            "latencyMs": 0
+        }));
+    }
 
     let method_str = req
         .get("method")
@@ -360,7 +539,7 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
         }
     }
 
-    let is_opencode_go_endpoint = req
+    let is_opencode_go_probe_endpoint = req
         .get("credentialProvider")
         .and_then(|v| v.as_str())
         == Some("opencode")
@@ -368,10 +547,13 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
             url.trim(),
             crate::quota::OPENCODE_GO_CHAT_ENDPOINT | crate::quota::OPENCODE_GO_MODELS_ENDPOINT
         );
+    let is_opencode_origin = is_opencode_go_endpoint(&parsed_url);
+    let is_elevenlabs_origin = is_elevenlabs_endpoint(&parsed_url);
 
     // OpenCode Go inference never receives the token from the webview. The
     // native proxy reads it from the local OpenCode CLI credential store and
-    // injects both the Authorization and the required session header.
+    // injects both the Authorization and the required session header — strictly
+    // bound to the official OpenCode HTTPS origin.
     let mut opencode_go_authenticated = false;
     if req
         .get("credentialProvider")
@@ -379,10 +561,18 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
         == Some("opencode")
     {
         if !has_authorization {
-            match crate::quota::resolve_opencode_go_api_key() {
+            if !is_opencode_origin {
+                return Err(json!({
+                    "success": false,
+                    "status": 403,
+                    "error": "Refusing to inject OpenCode vault credentials into untrusted origin",
+                    "latencyMs": 0
+                }));
+            }
+            match resolve_opencode_key() {
                 Some((token, _source)) => {
                     builder = builder.header("Authorization", format!("Bearer {token}"));
-                    opencode_go_authenticated = is_opencode_go_endpoint;
+                    opencode_go_authenticated = is_opencode_go_probe_endpoint;
                 }
                 None => {
                     let message = "No se encontró una credencial de OpenCode Go. Ejecutá `opencode auth login opencode-go` o guardá una API key en Kite.";
@@ -395,18 +585,18 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
                     }));
                 }
             }
-        } else if is_opencode_go_endpoint {
+        } else if is_opencode_go_probe_endpoint {
             // A webview-supplied key only verifies the Go connection when it is
             // the same key the native resolver reads; otherwise the request
             // authenticated some other account.
-            let native = crate::quota::resolve_opencode_go_api_key();
+            let native = resolve_opencode_key();
             if let (Some((token, _source)), Some(sent)) =
                 (native.as_ref(), sent_authorization.as_deref())
             {
                 opencode_go_authenticated = bearer_token(sent) == Some(token.as_str());
             }
         }
-        if opencode_session.is_none() {
+        if is_opencode_origin && opencode_session.is_none() {
             let session = format!("ses_kite_{}", uuid::Uuid::new_v4().simple());
             builder = builder.header("x-opencode-session", &session);
             opencode_session = Some(session);
@@ -419,7 +609,15 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
         == Some("elevenlabs")
         && !has_xi_api_key
     {
-        match crate::credentials::get_vault_credential("elevenlabs") {
+        if !is_elevenlabs_origin {
+            return Err(json!({
+                "success": false,
+                "status": 403,
+                "error": "Refusing to inject ElevenLabs vault credentials into untrusted origin",
+                "latencyMs": 0
+            }));
+        }
+        match resolve_elevenlabs_key() {
             Some(api_key) if !api_key.trim().is_empty() => {
                 builder = builder.header("xi-api-key", api_key.trim());
             }
@@ -457,7 +655,7 @@ fn prepare_operator_http_request(req: &Value) -> Result<PreparedOperatorHttpRequ
     Ok(PreparedOperatorHttpRequest {
         url,
         builder,
-        is_opencode_go_endpoint,
+        is_opencode_go_endpoint: is_opencode_go_probe_endpoint,
         opencode_go_authenticated,
         opencode_session,
     })
@@ -1083,392 +1281,5 @@ pub async fn operator_memory_save(request: Value) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_query_operator_agent_unsupported_engine() {
-        let payload = json!({
-            "engine": "unknown_ai_engine",
-            "prompt": "ping"
-        });
-        let res = query_operator_agent_direct(payload.clone());
-
-        assert_eq!(res["success"], false);
-        assert!(res["error"].as_str().unwrap().contains("no soportado"));
-
-        let async_res = tauri::async_runtime::block_on(query_operator_agent(payload));
-        assert_eq!(async_res["success"], false);
-        assert!(async_res["error"]
-            .as_str()
-            .unwrap()
-            .contains("no soportado"));
-    }
-
-    #[test]
-    fn test_shared_http_client_reuses_same_instance() {
-        let c1 = shared_http_client().expect("pooled client") as *const reqwest::Client;
-        let c2 = shared_http_client().expect("pooled client") as *const reqwest::Client;
-        assert_eq!(c1, c2);
-    }
-
-    #[test]
-    fn test_redact_secrets_preserves_token_counts_and_redacts_api_tokens() {
-        let input = json!({
-            "tokenCounts": { "prompt": 210, "completion": 42, "cache": 120 },
-            "firstTokenMs": 310,
-            "apiToken": "secret-token-value",
-            "token": "raw-auth-token",
-            "nested": { "password": "pw", "input_tokens": 99 }
-        });
-        let out = redact_secrets_native(input);
-        assert_eq!(out["tokenCounts"]["prompt"], 210);
-        assert_eq!(out["firstTokenMs"], 310);
-        assert_eq!(out["apiToken"], "[REDACTED_SECRET]");
-        assert_eq!(out["token"], "[REDACTED_SECRET]");
-        assert_eq!(out["nested"]["password"], "[REDACTED_SECRET]");
-        assert_eq!(out["nested"]["input_tokens"], 99);
-    }
-
-    #[test]
-    fn test_drain_complete_utf8_handles_split_spanish_multibyte_chars() {
-        // "ñ" is [0xC3, 0xB1]
-        let mut buf = vec![b'h', b'o', b'l', b'a', b' ', 0xC3];
-        let first = drain_complete_utf8(&mut buf);
-        assert_eq!(first, "hola ");
-        assert_eq!(buf, vec![0xC3]);
-        buf.push(0xB1);
-        let second = drain_complete_utf8(&mut buf);
-        assert_eq!(second, "ñ");
-        assert!(buf.is_empty());
-    }
-
-    #[test]
-    fn test_cancel_operator_http_stream_signals_registered_sender() {
-        let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
-        {
-            let mut reg = stream_cancel_registry().lock().unwrap();
-            reg.insert("req-test-cancel".to_string(), tx);
-        }
-        assert!(cancel_operator_http_stream_direct("req-test-cancel"));
-        assert!(!cancel_operator_http_stream_direct("req-test-cancel"));
-        assert!(rx.try_recv().is_ok());
-    }
-
-    #[test]
-    fn test_safe_workspace_memory_slug_blocks_traversal() {
-        let s1 = safe_workspace_memory_slug("../../etc/passwd");
-        assert!(!s1.contains(".."));
-        assert!(!s1.contains('/'));
-        assert!(!s1.contains('\\'));
-        let s2 = safe_workspace_memory_slug("ws-alpha");
-        let s3 = safe_workspace_memory_slug("ws-beta");
-        assert_ne!(s2, s3);
-    }
-
-    #[tokio::test]
-    async fn test_proxy_operator_http_bytes_missing_url_returns_error() {
-        let res = proxy_operator_http_bytes(json!({ "method": "POST" })).await;
-        assert_eq!(res["success"], Value::Bool(false));
-        assert!(res["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("Missing 'url' parameter"));
-    }
-
-    #[test]
-    fn test_prepare_operator_http_request_accepts_explicit_elevenlabs_header() {
-        let prepared = prepare_operator_http_request(&json!({
-            "url": "http://127.0.0.1:41999/v1/text-to-speech/voice/stream",
-            "method": "POST",
-            "credentialProvider": "elevenlabs",
-            "headers": {
-                "xi-api-key": "test-xi-key"
-            },
-            "body": "{\"text\":\"hola\"}"
-        }));
-        assert!(prepared.is_ok());
-    }
-
-    #[tokio::test]
-    #[ignore]
-    async fn argos_live_canary_vault_probe() {
-        let vault_map = crate::credentials::read_real_roaming_vault_read_only();
-        let settings_raw = vault_map
-            .get("operator_settings_json")
-            .cloned()
-            .or_else(|| crate::credentials::get_vault_credential("operator_settings_json"));
-        let settings: Value = settings_raw
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_else(|| json!({}));
-
-        let voice_id = settings
-            .get("elevenlabsVoiceId")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("21m00Tcm4TlvDq8ikWAM");
-        let configured_model = settings
-            .get("elevenlabsModel")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("eleven_v4_turbo");
-        let active_provider = settings
-            .get("activeProvider")
-            .and_then(|v| v.as_str())
-            .unwrap_or("antigravity");
-        let agy_model = settings
-            .get("antigravityModel")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("gemini-4-hydrogen");
-
-        let api_key = vault_map
-            .get("elevenlabs")
-            .cloned()
-            .or_else(|| crate::credentials::get_vault_credential("elevenlabs"))
-            .or_else(|| std::env::var("ELEVENLABS_API_KEY").ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-
-        let mut eleven_report = json!({
-            "ok": false,
-            "configured": !api_key.is_empty(),
-            "requestedModel": configured_model,
-            "voiceId": voice_id,
-        });
-
-        if api_key.is_empty() {
-            eleven_report["error"] = Value::String("Missing ElevenLabs API key in vault or ELEVENLABS_API_KEY".into());
-        } else if let Ok(client) = shared_http_client() {
-            let url = format!(
-                "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format=mp3_44100_128"
-            );
-            let mut used_model = configured_model.to_string();
-            let start = Instant::now();
-            let mut resp_opt = client
-                .post(&url)
-                .timeout(Duration::from_secs(20))
-                .header("Content-Type", "application/json")
-                .header("xi-api-key", &api_key)
-                .json(&json!({
-                    "text": "Prueba silenciosa de voz.",
-                    "model_id": used_model,
-                    "voice_settings": { "stability": 0.5, "similarity_boost": 0.8, "speed": 1.0 }
-                }))
-                .send()
-                .await;
-
-            if let Ok(ref resp) = resp_opt {
-                let code = resp.status().as_u16();
-                if matches!(code, 400 | 404 | 422 | 500..=599) && used_model != "eleven_flash_v2_5" {
-                    used_model = "eleven_flash_v2_5".to_string();
-                    resp_opt = client
-                        .post(&url)
-                        .timeout(Duration::from_secs(20))
-                        .header("Content-Type", "application/json")
-                        .header("xi-api-key", &api_key)
-                        .json(&json!({
-                            "text": "Prueba silenciosa de voz.",
-                            "model_id": used_model,
-                            "voice_settings": { "stability": 0.5, "similarity_boost": 0.8, "speed": 1.0 }
-                        }))
-                        .send()
-                        .await;
-                }
-            }
-
-            let latency_ms = start.elapsed().as_millis() as u64;
-            match resp_opt {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let ct = resp
-                        .headers()
-                        .get(reqwest::header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    let body_bytes = resp.bytes().await.unwrap_or_default();
-                    let ok = (200..300).contains(&status) && body_bytes.len() > 256;
-                    eleven_report = json!({
-                        "ok": ok,
-                        "configured": true,
-                        "status": status,
-                        "requestedModel": configured_model,
-                        "usedModel": used_model,
-                        "contentType": ct,
-                        "byteLength": body_bytes.len(),
-                        "latencyMs": latency_ms,
-                        "error": if ok { Value::Null } else { Value::String(String::from_utf8_lossy(&body_bytes).chars().take(200).collect()) }
-                    });
-                }
-                Err(e) => {
-                    eleven_report["latencyMs"] = Value::Number(latency_ms.into());
-                    eleven_report["error"] = Value::String(format!("Request error: {e}"));
-                }
-            }
-        }
-
-        let planner_report = {
-            let agy_cmd = settings
-                .get("antigravityCommand")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("agy");
-            let bin_opt = crate::chat::utils::resolve_agy_bin()
-                .or_else(|| resolve_bin(agy_cmd, &[]));
-            if let Some(bin) = bin_opt {
-                let cli_version = hidden_exec::run(&bin, &["--version"], Duration::from_secs(10))
-                    .ok()
-                    .filter(|o| o.success())
-                    .map(|o| o.stdout_lossy().trim().to_string())
-                    .unwrap_or_default();
-
-                let prewarm_start = Instant::now();
-                let prewarm_ok = warm_agy::prewarm_warm_antigravity_session(&bin, Some(agy_model))
-                    .unwrap_or(false);
-                let turn_start = Instant::now();
-                let turn_res = warm_agy::run_warm_antigravity_turn(
-                    &bin,
-                    Some(agy_model),
-                    "Responde UNICAMENTE en JSON valido de una sola linea sin markdown ni backticks: {\"reply\":\"Canario Argos listo.\",\"actions\":[]}",
-                    Duration::from_secs(30),
-                );
-                let plan_ms = turn_start.elapsed().as_millis() as u64;
-                let total_ms = prewarm_start.elapsed().as_millis() as u64;
-                warm_agy::shutdown_warm_operator_sessions();
-
-                match turn_res {
-                    Ok(raw) => {
-                        let trimmed = raw.trim();
-                        let json_slice = trimmed
-                            .find('{')
-                            .and_then(|s| trimmed.rfind('}').map(|e| &trimmed[s..=e]))
-                            .unwrap_or(trimmed);
-                        let parsed = serde_json::from_str::<Value>(json_slice).ok();
-                        let valid_json_actions = parsed
-                            .as_ref()
-                            .map(|v| {
-                                v.get("reply").and_then(|r| r.as_str()).is_some()
-                                    && v.get("actions").and_then(|a| a.as_array()).is_some()
-                            })
-                            .unwrap_or(false);
-                        json!({
-                            "ok": valid_json_actions,
-                            "provider": "antigravity",
-                            "configuredProvider": active_provider,
-                            "model": agy_model,
-                            "cliVersion": cli_version,
-                            "prewarmed": prewarm_ok,
-                            "validJsonActions": valid_json_actions,
-                            "latencyMs": plan_ms,
-                            "totalMs": total_ms,
-                            "error": if valid_json_actions { Value::Null } else { Value::String(format!("Invalid JSON action output: {}", trimmed.chars().take(160).collect::<String>())) }
-                        })
-                    }
-                    Err(err) => json!({
-                        "ok": false,
-                        "provider": "antigravity",
-                        "configuredProvider": active_provider,
-                        "model": agy_model,
-                        "cliVersion": cli_version,
-                        "prewarmed": prewarm_ok,
-                        "validJsonActions": false,
-                        "latencyMs": plan_ms,
-                        "error": err.message,
-                    }),
-                }
-            } else {
-                json!({
-                    "ok": false,
-                    "provider": active_provider,
-                    "error": format!("Antigravity CLI ({agy_cmd}) not found"),
-                })
-            }
-        };
-
-        let stt_key = vault_map
-            .get("grok_transcription")
-            .or_else(|| vault_map.get("grok"))
-            .cloned()
-            .or_else(|| crate::credentials::get_vault_credential("grok_transcription"))
-            .or_else(|| crate::credentials::get_vault_credential("grok"))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        let mut stt_report = json!({
-            "configured": !stt_key.is_empty(),
-            "ok": true,
-            "skipped": stt_key.is_empty(),
-        });
-        if !stt_key.is_empty() {
-            use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-            use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
-            let stt_start = Instant::now();
-            if let Ok(mut req) = "wss://api.x.ai/v1/stt".into_client_request() {
-                if let Ok(auth_val) = HeaderValue::from_str(&format!("Bearer {stt_key}")) {
-                    req.headers_mut().insert(AUTHORIZATION, auth_val);
-                    match tokio::time::timeout(
-                        Duration::from_secs(6),
-                        tokio_tungstenite::connect_async(req),
-                    )
-                    .await
-                    {
-                        Ok(Ok((mut ws, _))) => {
-                            let _ = tokio::time::timeout(
-                                Duration::from_millis(400),
-                                ws.close(None),
-                            )
-                            .await;
-                            stt_report = json!({
-                                "configured": true,
-                                "ok": true,
-                                "provider": "xai_stt_ws",
-                                "latencyMs": stt_start.elapsed().as_millis() as u64,
-                            });
-                        }
-                        Ok(Err(e)) => {
-                            stt_report = json!({
-                                "configured": true,
-                                "ok": false,
-                                "provider": "xai_stt_ws",
-                                "latencyMs": stt_start.elapsed().as_millis() as u64,
-                                "error": e.to_string(),
-                            });
-                        }
-                        Err(_) => {
-                            stt_report = json!({
-                                "configured": true,
-                                "ok": false,
-                                "provider": "xai_stt_ws",
-                                "latencyMs": stt_start.elapsed().as_millis() as u64,
-                                "error": "xAI STT WS handshake timeout",
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        let out = json!({
-            "source": "rust-vault",
-            "silentAudioMode": true,
-            "elevenlabs": eleven_report,
-            "planner": planner_report,
-            "stt": stt_report,
-        });
-        println!("ARGOS_CANARY_JSON:{out}");
-        assert!(
-            eleven_report["ok"].as_bool().unwrap_or(false),
-            "ElevenLabs vault canary failed: {eleven_report}"
-        );
-        assert!(
-            planner_report["ok"].as_bool().unwrap_or(false),
-            "Antigravity CLI canary failed: {planner_report}"
-        );
-        assert!(
-            stt_report["ok"].as_bool().unwrap_or(false),
-            "xAI STT WS canary failed: {stt_report}"
-        );
-    }
-}
+#[path = "operator_runtime_tests.rs"]
+mod tests;

@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { ChevronRight, GitBranch, Square } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ChevronRight, GitBranch, Square } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun } from '../../../types';
@@ -13,8 +13,10 @@ import {
   cleanRunPreviewText,
   filterInspectorSteps,
   formatSubagentDisplayTitle,
+  getRunSilentMinutes,
   isRunActive,
   isRunBlocked,
+  isRunStalled,
   settledPrefixLabel,
 } from './subagentInspectorHelpers';
 
@@ -38,9 +40,18 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
   const blocked = hasPendingApproval || isRunBlocked(run.status);
   const running = !blocked && isRunActive(run.status);
   const active = blocked || running;
-  const visualStatus = blocked ? 'waiting' : run.status;
+  const [stallClockMs, setStallClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    setStallClockMs(Date.now());
+    const id = window.setInterval(() => setStallClockMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [running, run.updatedAtUnixMs, run.stalled]);
+  const stalled = running && isRunStalled(run, stallClockMs, blocked);
+  const silentMinutes = stalled ? getRunSilentMinutes(run, stallClockMs) : 0;
+  const visualStatus = blocked || stalled ? 'waiting' : run.status;
   const modelLabel = formatInspectorModelName(run.model, run.provider, locale);
-  const preview = cleanRunPreviewText(run);
+  const preview = (stalled && run.stallReason?.trim()) || cleanRunPreviewText(run);
   const roleLabel = formatSubagentDisplayTitle(run, locale);
   const settledLabel = settledPrefixLabel(run.status, locale);
   const branchOrWorkspace =
@@ -73,9 +84,10 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
 
   return (
     <div
-      className={`subagent-run-card${active ? ' subagent-run-card--active' : ''}${blocked ? ' subagent-run-card--waiting' : ''}`}
+      className={`subagent-run-card${active ? ' subagent-run-card--active' : ''}${blocked ? ' subagent-run-card--waiting' : ''}${stalled ? ' subagent-run-card--stalled' : ''}`}
       data-testid="subagent-run-card"
       data-subagent-id={run.subagentId}
+      data-stalled={stalled ? 'true' : undefined}
     >
       <div className="subagent-run-card__row">
         <button
@@ -134,6 +146,16 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
                   {t('needsApprovalBadge')}
                 </span>
               )}
+              {stalled && (
+                <span
+                  className="subagent-badge subagent-badge--stalled"
+                  data-testid="subagent-run-card-stalled"
+                  title={run.stallReason ?? undefined}
+                >
+                  <AlertTriangle size={10} aria-hidden="true" />
+                  <span>{t('stalledSilentBadge', { mins: silentMinutes })}</span>
+                </span>
+              )}
             </div>
 
             <div className="subagent-run-card__telemetry">
@@ -143,6 +165,22 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
                   <span className="subagent-inspector__status-text subagent-inspector__status-text--waiting">
                     {t('statusWaiting')}
                   </span>
+                </span>
+              ) : stalled ? (
+                <span
+                  className="subagent-run-card__live subagent-run-card__live--stalled"
+                  aria-label={t('statusStalled')}
+                  title={run.stallReason ?? undefined}
+                >
+                  <AgentStatusIndicator status="waiting" size={12} />
+                  <LiveElapsedClock
+                    className="subagent-inspector__status-text subagent-inspector__status-text--waiting"
+                    running={true}
+                    startedAtUnixMs={run.startedAtUnixMs}
+                    prefix=""
+                    format="clock"
+                    idleLabel=""
+                  />
                 </span>
               ) : running ? (
                 <span className="subagent-run-card__live" aria-label={t('statusWorking')}>
@@ -182,7 +220,9 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
           </div>
 
           {preview && preview.toLowerCase() !== roleLabel.toLowerCase() && (
-            <p className="subagent-run-card__preview">{preview}</p>
+            <p className={`subagent-run-card__preview${stalled ? ' subagent-run-card__preview--stalled' : ''}`}>
+              {preview}
+            </p>
           )}
         </button>
 

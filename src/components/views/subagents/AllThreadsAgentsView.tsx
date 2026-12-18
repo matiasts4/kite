@@ -9,6 +9,7 @@ import { formatRelativeTime } from '../../sidebar/types';
 import { LiveElapsedClock } from '../chat/LiveElapsedClock';
 import { AgentsFilterMenus } from './AgentsFilterMenus';
 import { SubagentRunCard } from './SubagentRunCard';
+import { isRunStalled } from './subagentInspectorHelpers';
 import type { AllThreadsAgentEntry, AllThreadsHistoryScope } from './useAllThreadsAgents';
 
 export interface AllThreadsAgentsViewProps {
@@ -492,16 +493,38 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                           ? t('subagentSingular')
                           : t('subagentPlural')}
                       </span>
-                      {entry.waitingSubagentCount > 0 ? (
-                        <span className="subagent-badge subagent-badge--waiting">
-                          {t('needsApprovalCount', { count: entry.waitingSubagentCount })}
-                        </span>
-                      ) : entry.liveSubagentCount > 0 ? (
-                        <span className="subagent-badge subagent-badge--live">
-                          <AgentStatusIndicator status="running" size={9} />
-                          <span>{t('liveCountBadge', { count: entry.liveSubagentCount })}</span>
-                        </span>
-                      ) : null}
+                      {(() => {
+                        if (entry.waitingSubagentCount > 0) {
+                          return (
+                            <span className="subagent-badge subagent-badge--waiting">
+                              {t('needsApprovalCount', { count: entry.waitingSubagentCount })}
+                            </span>
+                          );
+                        }
+                        const nowMs = Date.now();
+                        const stalledCount = entry.subagents.filter((s) =>
+                          isRunStalled(s.run, nowMs, Boolean(s.hasPendingApproval)),
+                        ).length;
+                        if (stalledCount > 0) {
+                          return (
+                            <span
+                              className="subagent-badge subagent-badge--stalled"
+                              data-testid="all-threads-subagent-stalled-badge"
+                            >
+                              {t('stalledCountBadge', { count: stalledCount })}
+                            </span>
+                          );
+                        }
+                        if (entry.liveSubagentCount > 0) {
+                          return (
+                            <span className="subagent-badge subagent-badge--live">
+                              <AgentStatusIndicator status="running" size={9} />
+                              <span>{t('liveCountBadge', { count: entry.liveSubagentCount })}</span>
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
                     </button>
 
                     {isSubagentsExpanded && (

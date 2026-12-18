@@ -8,7 +8,7 @@ import { BrandLogo } from '../../ui/BrandLogo';
 import { AgentsFilterMenus } from './AgentsFilterMenus';
 import { formatInspectorModelName } from './swarmBoardHelpers';
 import { SubagentRunCard } from './SubagentRunCard';
-import { isRunActive, isRunBlocked } from './subagentInspectorHelpers';
+import { isRunActive, isRunBlocked, isRunStalled } from './subagentInspectorHelpers';
 
 export interface GlobalSubagentsViewProps {
   workspaceId: string | null;
@@ -34,6 +34,7 @@ interface ThreadSubagentGroup {
   parentModelLabel: string | null;
   activeCount: number;
   waitingCount: number;
+  stalledCount: number;
   entries: GlobalSubagentEntry[];
 }
 
@@ -128,7 +129,13 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
       ).length,
     [workspaceScopedEntries],
   );
-  const scopedRunningCount = Math.max(0, scopedLiveCount - scopedWaitingCount);
+  const scopedStalledCount = useMemo(() => {
+    const nowMs = Date.now();
+    return workspaceScopedEntries.filter((entry) =>
+      isRunStalled(entry.run, nowMs, Boolean(entry.hasPendingApproval)),
+    ).length;
+  }, [workspaceScopedEntries]);
+  const scopedRunningCount = Math.max(0, scopedLiveCount - scopedWaitingCount - scopedStalledCount);
 
   const filteredEntries = useMemo(() => {
     if (statusFilter !== 'live') {
@@ -144,6 +151,7 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
 
   const groups = useMemo<ThreadSubagentGroup[]>(() => {
     const map = new Map<string, ThreadSubagentGroup>();
+    const nowMs = Date.now();
     for (const entry of filteredEntries) {
       let group = map.get(entry.threadId);
       if (!group) {
@@ -158,12 +166,16 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
               : null,
           activeCount: 0,
           waitingCount: 0,
+          stalledCount: 0,
           entries: [],
         };
         map.set(entry.threadId, group);
       }
       if (entry.hasPendingApproval || isRunBlocked(entry.run.status)) {
         group.waitingCount += 1;
+        group.activeCount += 1;
+      } else if (isRunStalled(entry.run, nowMs, false)) {
+        group.stalledCount += 1;
         group.activeCount += 1;
       } else if (isRunActive(entry.run.status)) {
         group.activeCount += 1;
@@ -192,6 +204,14 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
           {scopedWaitingCount > 0 && (
             <span className="subagent-badge subagent-badge--waiting">
               {t('waitingCountBadge', { count: scopedWaitingCount })}
+            </span>
+          )}
+          {scopedStalledCount > 0 && (
+            <span
+              className="subagent-badge subagent-badge--stalled"
+              data-testid="global-subagents-stalled-badge"
+            >
+              {t('stalledCountBadge', { count: scopedStalledCount })}
             </span>
           )}
         </div>
@@ -323,6 +343,14 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
                     {group.waitingCount > 0 && (
                       <span className="subagent-badge subagent-badge--waiting">
                         {t('waitingCountBadge', { count: group.waitingCount })}
+                      </span>
+                    )}
+                    {group.stalledCount > 0 && (
+                      <span
+                        className="subagent-badge subagent-badge--stalled"
+                        data-testid="global-subagent-group-stalled-badge"
+                      >
+                        {t('stalledCountBadge', { count: group.stalledCount })}
                       </span>
                     )}
                     <button

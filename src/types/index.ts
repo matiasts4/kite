@@ -282,6 +282,9 @@ export interface SubagentRun {
   startedAtUnixMs: number;
   updatedAtUnixMs: number;
   completedAtUnixMs?: number | null;
+  stalled?: boolean;
+  stalledSinceUnixMs?: number | null;
+  stallReason?: string | null;
 }
 
 export interface SwarmMember {

@@ -170,7 +170,7 @@ const AGENT_CAST = [
  *     Living PixelFX Agent Cast Showcase Strip (`Alpha`, `Kitsune`, `Astro Bot`, `Night Owl`) +
  *     `"Windows · Linux · Kite Mobile · Remote Nodes"` capability rail.
  *   - Phase B (`270..540`):
- *     48f cross-dissolve morph into `512px` Argos squircle + `Kite Code` lockup +
+ *     48f cross-dissolve morph into standalone unclipped `512px` Kite mark + `Kite Code` lockup +
  *     `"One native workspace for every agent."` + gentle `48f` fade-to-zero tail (`492..540`).
  */
 export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
@@ -600,7 +600,7 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
         </AbsoluteFill>
       ) : null}
 
-      {/* Phase B: 512px Argos Squircle + Kite Code Closing Lockup */}
+      {/* Phase B: Standalone Unclipped 512px Kite Mark + Kite Code Closing Lockup */}
       {iconEnter > 0.005 ? (
         <AbsoluteFill
           style={{
@@ -608,7 +608,7 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: isPortrait ? 24 : 26,
+            gap: isPortrait ? 24 : 28,
             opacity: closingFadeOut,
             transform: `scale(${finalePoiseScale.toFixed(5)})`,
             willChange: 'transform, opacity',
@@ -623,7 +623,7 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
           >
             <ArgosEmblem
               variant="icon-finale"
-              size={isPortrait ? 140 : 152}
+              size={isPortrait ? 138 : 148}
               sheenStartFrame={324}
             />
           </div>

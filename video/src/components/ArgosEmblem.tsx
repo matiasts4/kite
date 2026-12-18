@@ -1,18 +1,18 @@
 import React from 'react';
 import { Img, interpolate, staticFile, useCurrentFrame } from 'remotion';
-import { KITE_MOTION, KITE_THEME, innerRadius } from '../theme';
+import { KITE_MOTION, KITE_THEME } from '../theme';
 
 export interface ArgosEmblemProps {
   /**
    * - `profile-intro`: Kite Code's real 512x512 side-profile Argos sculpture
    *   (`brand/argos/argos-hound-profile.png`) paired with Kite's exact pixel-calibrated
    *   `HoundProfileOptics` optical eye wake-up (`src/components/theme/argosHeroFigures.tsx`).
-   * - `icon-finale`: Real 512x512 `brand/kite-icon-512.png` squircle lockup with concentric
-   *   inner hairline and single diagonal sheen.
+   * - `icon-finale`: Standalone unclipped 512x512 `brand/kite-icon-512.png` Kite mark
+   *   rendered directly on the obsidian canvas with zero enclosing container or border.
    */
   variant: 'profile-intro' | 'icon-finale';
   size?: number;
-  /** Local frame when the finale diagonal sheen sweeps across (defaults to 26). */
+  /** Local frame when the finale ambient depth aura gently peaks (defaults to 26). */
   sheenStartFrame?: number;
 }
 
@@ -20,8 +20,8 @@ export interface ArgosEmblemProps {
 const HOUND_PROFILE_EYE_PATH = 'M56.2 48.0L65.4 45.2L73.6 49.6L65.0 50.8Z';
 
 /**
- * Kite Code Argos Emblem — Real 512px Side-Profile Argos + Optical Ignition (Intro)
- * & 512px App Squircle Lockup (Finale).
+ * Kite Code Brand Emblem — Real 512px Side-Profile Argos + Optical Ignition (Intro)
+ * & Standalone Unclipped 512px Kite Mark (Finale).
  * Zero CSS blur filters, zero SVG feGaussianBlur, zero orbital rings.
  */
 export const ArgosEmblem: React.FC<ArgosEmblemProps> = ({
@@ -32,23 +32,12 @@ export const ArgosEmblem: React.FC<ArgosEmblemProps> = ({
   const frame = useCurrentFrame();
 
   if (variant === 'icon-finale') {
-    const outerR = Math.round(size * 0.23);
-    const innerR = innerRadius(outerR);
-    const sheenProgress = interpolate(
+    const auraBreath = interpolate(
       frame,
-      [sheenStartFrame, sheenStartFrame + 38],
-      [-1.1, 1.35],
+      [sheenStartFrame - 12, sheenStartFrame + 18, sheenStartFrame + 56],
+      [0.72, 1.0, 0.84],
       {
-        easing: KITE_MOTION.easeOut,
-        extrapolateLeft: 'clamp',
-        extrapolateRight: 'clamp',
-      },
-    );
-    const sheenOpacity = interpolate(
-      frame,
-      [sheenStartFrame, sheenStartFrame + 10, sheenStartFrame + 28, sheenStartFrame + 38],
-      [0, 1, 0.85, 0],
-      {
+        easing: KITE_MOTION.easeCinematic,
         extrapolateLeft: 'clamp',
         extrapolateRight: 'clamp',
       },
@@ -60,61 +49,38 @@ export const ArgosEmblem: React.FC<ArgosEmblemProps> = ({
           position: 'relative',
           width: size,
           height: size,
-          borderRadius: outerR,
-          padding: 1,
-          background:
-            'linear-gradient(180deg, rgba(226, 192, 134, 0.42) 0%, rgba(255, 255, 255, 0.14) 36%, rgba(255, 255, 255, 0.05) 100%)',
-          boxShadow:
-            '0 28px 64px -18px rgba(0, 0, 0, 0.90), 0 8px 20px -8px rgba(0, 0, 0, 0.72)',
-          boxSizing: 'border-box',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'visible',
+          flexShrink: 0,
         }}
       >
+        {/* Wide seamless ambient obsidian light falloff (zero container, zero disc edge) */}
         <div
+          style={{
+            position: 'absolute',
+            inset: '-180%',
+            background:
+              'radial-gradient(circle at 50% 50%, rgba(59, 130, 246, 0.075) 0%, rgba(37, 99, 235, 0.02) 24%, transparent 44%)',
+            opacity: auraBreath,
+            pointerEvents: 'none',
+          }}
+        />
+
+        {/* Standalone unclipped Kite mark rendered directly on the dark obsidian canvas */}
+        <Img
+          src={staticFile('brand/kite-icon-512.png')}
+          alt="Kite Code"
           style={{
             position: 'relative',
             width: '100%',
             height: '100%',
-            borderRadius: innerR,
-            overflow: 'hidden',
-            backgroundColor: KITE_THEME.obsidianFacetLo,
+            objectFit: 'contain',
+            display: 'block',
+            userSelect: 'none',
           }}
-        >
-          <Img
-            src={staticFile('brand/kite-icon-512.png')}
-            style={{
-              width: '100%',
-              height: '100%',
-              display: 'block',
-              objectFit: 'cover',
-            }}
-          />
-
-          {/* Single restrained diagonal sheen sweep */}
-          {sheenOpacity > 0.005 ? (
-            <div
-              style={{
-                position: 'absolute',
-                inset: -2,
-                background:
-                  'linear-gradient(112deg, transparent 34%, rgba(255, 255, 255, 0.24) 50%, rgba(226, 192, 134, 0.16) 56%, transparent 68%)',
-                transform: `translate3d(${sheenProgress * 100}%, 0, 0)`,
-                opacity: sheenOpacity,
-                pointerEvents: 'none',
-              }}
-            />
-          ) : null}
-
-          {/* Concentric top edge reflection */}
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              borderRadius: innerR,
-              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.16)',
-              pointerEvents: 'none',
-            }}
-          />
-        </div>
+        />
       </div>
     );
   }

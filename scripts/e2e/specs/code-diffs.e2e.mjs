@@ -87,6 +87,25 @@ export const launchOptions = {
       buildSilentWavBuffer(0.6, 8000),
     );
 
+    // Seed an external dot-folder document + image outside the workspace (reproduces external artifact links)
+    const externalBrainDir = path.join(sandbox.homeDir, '.gemini', 'brain', 'board-session');
+    await fs.mkdir(externalBrainDir, { recursive: true });
+    const externalImgPath = path.join(externalBrainDir, 'keyart.png');
+    await fs.copyFile(
+      path.join(REPO_ROOT, 'public', 'assets', 'kite-symbol.png'),
+      externalImgPath,
+    );
+    await fs.writeFile(
+      path.join(externalBrainDir, 'visual-board.md'),
+      [
+        '# Visual Direction Board',
+        '',
+        `![Key Art Preview](${externalImgPath.replace(/\\/g, '/')})`,
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
     const statePayload = JSON.stringify(
       {
         workspaces: [
@@ -336,64 +355,79 @@ async function openFilesRightDockTab(page) {
 }
 
 async function generatePlayableWebmInPage(page) {
-  const bytes = await page.evaluate(async () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 320;
-    canvas.height = 180;
-    canvas.style.cssText =
-      'position:fixed;left:0;top:0;width:320px;height:180px;opacity:0.01;pointer-events:none;z-index:99999;';
-    document.body.appendChild(canvas);
-    try {
-      const ctx2d = canvas.getContext('2d');
-      const drawFrame = (step) => {
-        if (!ctx2d) return;
-        ctx2d.fillStyle = '#0f172a';
-        ctx2d.fillRect(0, 0, 320, 180);
-        ctx2d.fillStyle = '#3b82f6';
-        ctx2d.fillRect(20 + step * 14, 42, 92, 96);
-        ctx2d.fillStyle = '#f8fafc';
-        ctx2d.font = 'bold 20px sans-serif';
-        ctx2d.fillText(`Kite Video ${step}`, 124, 98);
-      };
-      drawFrame(0);
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const stream = canvas.captureStream(15);
-      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
-        ? 'video/webm;codecs=vp8'
-        : 'video/webm';
-      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 250_000 });
-      const chunks = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
-      const stopped = new Promise((resolve) => {
-        recorder.onstop = resolve;
-      });
-      recorder.start(100);
-      for (let i = 1; i <= 12; i += 1) {
-        drawFrame(i);
-        await new Promise((r) => requestAnimationFrame(r));
-        await new Promise((r) => setTimeout(r, 50));
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const bytes = await page.evaluate(async (useManualFramePush) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 180;
+      canvas.style.cssText =
+        'position:fixed;left:0;top:0;width:320px;height:180px;opacity:0.01;pointer-events:none;z-index:99999;';
+      document.body.appendChild(canvas);
+      try {
+        const ctx2d = canvas.getContext('2d');
+        const drawFrame = (step) => {
+          if (!ctx2d) return;
+          ctx2d.fillStyle = '#0f172a';
+          ctx2d.fillRect(0, 0, 320, 180);
+          ctx2d.fillStyle = '#3b82f6';
+          ctx2d.fillRect(20 + step * 14, 42, 92, 96);
+          ctx2d.fillStyle = '#f8fafc';
+          ctx2d.font = 'bold 20px sans-serif';
+          ctx2d.fillText(`Kite Video ${step}`, 124, 98);
+        };
+        drawFrame(0);
+        await new Promise((r) => setTimeout(r, 40));
+        const stream = canvas.captureStream(useManualFramePush ? 0 : 15);
+        const [videoTrack] = stream.getVideoTracks();
+        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+          ? 'video/webm;codecs=vp8'
+          : 'video/webm';
+        const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 250_000 });
+        const chunks = [];
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        const stopped = new Promise((resolve) => {
+          recorder.onstop = resolve;
+        });
+        recorder.start(80);
+        for (let i = 1; i <= 14; i += 1) {
+          drawFrame(i);
+          if (videoTrack && typeof videoTrack.requestFrame === 'function') {
+            videoTrack.requestFrame();
+          }
+          await new Promise((r) => setTimeout(r, 45));
+        }
+        if (recorder.state === 'recording') {
+          try {
+            recorder.requestData();
+          } catch {
+            // Some WebView2 builds flush on stop() only.
+          }
+          await new Promise((r) => setTimeout(r, 60));
+          recorder.stop();
+        }
+        await stopped;
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const ab = await blob.arrayBuffer();
+        return Array.from(new Uint8Array(ab));
+      } finally {
+        canvas.remove();
       }
-      recorder.stop();
-      await stopped;
-      stream.getTracks().forEach((t) => t.stop());
-      const blob = new Blob(chunks, { type: 'video/webm' });
-      const ab = await blob.arrayBuffer();
-      return Array.from(new Uint8Array(ab));
-    } finally {
-      canvas.remove();
+    }, attempt === 1);
+    if (bytes.length > 0) {
+      return Buffer.from(bytes);
     }
-  });
-  return Buffer.from(bytes);
+    await page.waitForTimeout(150);
+  }
+  throw new Error('Failed to generate non-empty playable demo.webm in page after 3 attempts.');
 }
 
 async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
   // Generate a real decodable WebM clip inside the sandbox workspace before opening Files.
   const webmBuf = await generatePlayableWebmInPage(page);
-  if (webmBuf.length > 0) {
-    await fs.writeFile(path.join(sandbox.workspaceDir, 'media', 'demo.webm'), webmBuf);
-  }
+  await fs.writeFile(path.join(sandbox.workspaceDir, 'media', 'demo.webm'), webmBuf);
 
   const opened = await openFilesRightDockTab(page);
   if (!opened) {
@@ -411,17 +445,20 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
 
   const header = filesPane.locator('[data-testid="files-unified-header"]');
   await header.waitFor({ state: 'visible', timeout: 10_000 });
-  await header.locator('button[aria-label="Reveal"]').waitFor({ state: 'visible', timeout: 10_000 });
+  await header.locator('button[aria-label="Edit"]').waitFor({ state: 'visible', timeout: 10_000 });
 
   // Assert single-row unified header geometry even in narrow docked width (no stacked second breadcrumb bar)
   const headerMetrics = await page.evaluate(() => {
     const hdr = document.querySelector('[data-testid="files-unified-header"]');
+    const treeHdr = document.querySelector('.files-tree-header');
     const stackedCrumbs = document.querySelectorAll('.files-breadcrumbs:not(.files-breadcrumbs--inline)').length;
     const activeCrumb = hdr?.querySelector('.files-breadcrumb-btn.active');
     const rect = hdr?.getBoundingClientRect();
+    const treeRect = treeHdr?.getBoundingClientRect();
     const crumbRect = activeCrumb?.getBoundingClientRect();
     return {
       height: rect ? Math.round(rect.height) : 0,
+      treeHeight: treeRect ? Math.round(treeRect.height) : 0,
       stackedCrumbs,
       activeCrumbWidth: crumbRect ? Math.round(crumbRect.width) : 0,
     };
@@ -432,14 +469,19 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
   if (headerMetrics.height < 28 || headerMetrics.height > 44) {
     throw new Error(`Expected single-row unified header height 28-44px, got ${headerMetrics.height}px`);
   }
+  if (headerMetrics.treeHeight > 0 && Math.abs(headerMetrics.height - headerMetrics.treeHeight) > 1) {
+    throw new Error(
+      `Expected aligned tree header and file header heights (<=1px delta), got tree=${headerMetrics.treeHeight}px vs editor=${headerMetrics.height}px`
+    );
+  }
   if (headerMetrics.activeCrumbWidth < 40) {
     throw new Error(`Expected active filename breadcrumb visible (>=40px), got ${headerMetrics.activeCrumbWidth}px`);
   }
 
   await assertNoSiblingOverlap(
-    header.locator('.files-header-actions > button'),
+    header.locator('.files-header-actions button:visible'),
     'Files unified header action buttons (docked)',
-    { minCount: 3 },
+    { minCount: 2 },
   );
   await assertNoHorizontalOverflow(page, 'Files text view docked (1366x840)', ['[data-testid="side-files"]']);
   await captureArtifactScreenshot(page, artifactsDir, '03a-files-docked-1366x840');
@@ -453,6 +495,7 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
     await page.waitForTimeout(220);
   }
 
+  await header.locator('button[aria-label="Reveal"]').waitFor({ state: 'visible', timeout: 10_000 });
   await assertNoSiblingOverlap(
     header.locator('.files-header-actions > button'),
     'Files unified header action buttons (expanded)',
@@ -556,12 +599,31 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
 
   const mdImageLink = filesPane.locator('.markdown-rendered-view a', { hasText: 'Kite Symbol' }).first();
   await mdImageLink.waitFor({ state: 'visible', timeout: 10_000 });
-  const mdBreadcrumbWidth = await page.evaluate(() => {
-    const activeCrumb = document.querySelector('[data-testid="files-unified-header"] .files-breadcrumb-btn.active');
-    return activeCrumb ? Math.round(activeCrumb.getBoundingClientRect().width) : 0;
+  const mdHeaderChecks = await page.evaluate(() => {
+    const hdr = document.querySelector('[data-testid="files-unified-header"]');
+    const activeCrumb = hdr?.querySelector('.files-breadcrumb-btn.active');
+    const seg = hdr?.querySelector('.files-segmented');
+    const hdrRect = hdr?.getBoundingClientRect();
+    const segRect = seg?.getBoundingClientRect();
+    return {
+      activeCrumbWidth: activeCrumb ? Math.round(activeCrumb.getBoundingClientRect().width) : 0,
+      segFitsInsideHeader: Boolean(
+        hdrRect &&
+          segRect &&
+          segRect.top >= hdrRect.top - 0.5 &&
+          segRect.bottom <= hdrRect.bottom + 0.5
+      ),
+      segHeight: segRect ? Math.round(segRect.height) : 0,
+      hdrHeight: hdrRect ? Math.round(hdrRect.height) : 0,
+    };
   });
-  if (mdBreadcrumbWidth < 40) {
-    throw new Error(`Expected guide.md active breadcrumb visible (>=40px) next to tree, got ${mdBreadcrumbWidth}px`);
+  if (mdHeaderChecks.activeCrumbWidth < 40) {
+    throw new Error(`Expected guide.md active breadcrumb visible (>=40px) next to tree, got ${mdHeaderChecks.activeCrumbWidth}px`);
+  }
+  if (!mdHeaderChecks.segFitsInsideHeader) {
+    throw new Error(
+      `Expected Rendered|Source segmented pill to fit inside unified header without overflow, got seg=${mdHeaderChecks.segHeight}px inside hdr=${mdHeaderChecks.hdrHeight}px`
+    );
   }
   await assertNoHorizontalOverflow(page, 'Files markdown preview docked with tree (1366x840)', ['[data-testid="side-files"]']);
   await captureArtifactScreenshot(page, artifactsDir, '06a-files-md-preview-with-tree-1366x840');
@@ -576,10 +638,10 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
   await assertNoHorizontalOverflow(page, 'Files after .md image link (1366x840)', ['[data-testid="side-files"]']);
   await captureArtifactScreenshot(page, artifactsDir, '06b-files-md-image-tree-preserved-1366x840');
 
-  // Verify Back and Forward navigation buttons in FilesToolbar return smoothly to guide.md and back to the image
-  const backBtn = filesPane.locator('button[aria-label="Back"]');
-  const forwardBtn = filesPane.locator('button[aria-label="Forward"]');
-  await assertVisibleAndClickableRect(backBtn, 'Files toolbar Back button');
+  // Verify Back and Forward navigation buttons live inside the file unified header and navigate smoothly
+  const backBtn = header.locator('button[aria-label="Back"]');
+  const forwardBtn = header.locator('button[aria-label="Forward"]');
+  await assertVisibleAndClickableRect(backBtn, 'Files header Back button');
   const backTitle = (await backBtn.getAttribute('title')) || '';
   if (!backTitle.includes('guide.md')) {
     throw new Error(`Expected Back button tooltip to reference guide.md, got: ${JSON.stringify(backTitle)}`);
@@ -587,13 +649,51 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
   await backBtn.click();
   await filesPane.locator('.markdown-rendered-view').waitFor({ state: 'visible', timeout: 10_000 });
 
-  await assertVisibleAndClickableRect(forwardBtn, 'Files toolbar Forward button');
+  await assertVisibleAndClickableRect(forwardBtn, 'Files header Forward button');
   const forwardTitle = (await forwardBtn.getAttribute('title')) || '';
   if (!forwardTitle.includes('kite-symbol.png')) {
     throw new Error(`Expected Forward button tooltip to reference kite-symbol.png, got: ${JSON.stringify(forwardTitle)}`);
   }
   await forwardBtn.click();
   await imgPreview.waitFor({ state: 'visible', timeout: 10_000 });
+
+  // Verify external absolute .md + external image link under .gemini/brain resolve fast with readable filename
+  const externalBoardPath = path.join(sandbox.homeDir, '.gemini', 'brain', 'board-session', 'visual-board.md');
+  const extStartMs = Date.now();
+  await page.evaluate((candidatePath) => {
+    window.dispatchEvent(
+      new CustomEvent('kite:open-right-dock-file', {
+        detail: {
+          candidate: candidatePath,
+          workspaceId: 'e2e-files-workspace-01',
+          collapseTree: false,
+        },
+      }),
+    );
+  }, externalBoardPath);
+  const extImgLink = filesPane.locator('.markdown-rendered-view a', { hasText: 'Key Art Preview' }).first();
+  await extImgLink.waitFor({ state: 'visible', timeout: 5_000 });
+  const extMdElapsedMs = Date.now() - extStartMs;
+  if (extMdElapsedMs > 3000) {
+    throw new Error(`Expected external .md preview to load quickly (<3000ms), took ${extMdElapsedMs}ms`);
+  }
+  const extCrumbCheck = await page.evaluate(() => {
+    const crumb = document.querySelector('[data-testid="files-unified-header"] .files-breadcrumb-btn.active');
+    return {
+      text: crumb?.textContent?.trim() || '',
+      width: crumb ? Math.round(crumb.getBoundingClientRect().width) : 0,
+    };
+  });
+  if (!extCrumbCheck.text.includes('visual-board.md') || extCrumbCheck.width < 50) {
+    throw new Error(`Expected external visual-board.md breadcrumb visible (>=50px), got ${JSON.stringify(extCrumbCheck)}`);
+  }
+  await assertNoHorizontalOverflow(page, 'Files external .md header (1366x840)', ['[data-testid="side-files"]']);
+  await captureArtifactScreenshot(page, artifactsDir, '06d-files-external-md-header-1366x840');
+  await assertVisibleAndClickableRect(extImgLink, 'External markdown image link');
+  await extImgLink.click();
+  await imgPreview.waitFor({ state: 'visible', timeout: 5_000 });
+  await backBtn.click();
+  await extImgLink.waitFor({ state: 'visible', timeout: 5_000 });
 
   // Verify chat/bus folder link reopens a collapsed tree, expands ancestors + target folder, and highlights it
   const hideTreeBtn = filesPane.locator('button[aria-label="Hide file tree"]');
@@ -613,14 +713,10 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
   });
 
   await filesPane.locator('.files-tree-panel').waitFor({ state: 'visible', timeout: 10_000 });
-  const nestedFolderRow = filesPane.locator('.files-tree-row[data-relative-path="docs/nested"]').first();
+  const nestedFolderRow = filesPane
+    .locator('.files-tree-row.files-tree-row--folder-focused[data-relative-path="docs/nested"]')
+    .first();
   await nestedFolderRow.waitFor({ state: 'visible', timeout: 10_000 });
-  const nestedHasFocus = await nestedFolderRow.evaluate((el) =>
-    el.classList.contains('files-tree-row--folder-focused'),
-  );
-  if (!nestedHasFocus) {
-    throw new Error('Expected docs/nested tree row to be highlighted with files-tree-row--folder-focused');
-  }
   const nestedChildRow = filesPane.locator('.files-tree-row', { hasText: 'notes.txt' }).first();
   await nestedChildRow.waitFor({ state: 'visible', timeout: 10_000 });
   const nestedDraggable = await nestedFolderRow.getAttribute('draggable');

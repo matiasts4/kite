@@ -163,5 +163,28 @@ Paragraph three.`;
     });
     expect(screen.getByText(/no headings in this document/i)).toBeInTheDocument();
   });
+
+  it('keeps rendered blocks stable and link navigation responsive across scroll events', () => {
+    const onNavigate = vi.fn();
+    const md = `# Overview\n\nCheck ![Key Art](C:/Users/dev/.gemini/brain/keyart.jpg).\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n\n## Details\n\nMore text.`;
+    const { container } = render(
+      <MarkdownPreviewPane
+        text={md}
+        relativePath="C:/Users/dev/.gemini/brain/board.md"
+        onNavigateInternalFile={onNavigate}
+      />
+    );
+
+    const scrollEl = container.querySelector('.markdown-preview-scroll-container') as HTMLDivElement;
+    expect(scrollEl).toBeTruthy();
+    Object.defineProperty(scrollEl, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollEl, 'clientHeight', { value: 400, configurable: true });
+    scrollEl.scrollTop = 300;
+    fireEvent.scroll(scrollEl);
+
+    const imgLink = screen.getByRole('link', { name: 'Key Art' });
+    fireEvent.click(imgLink);
+    expect(onNavigate).toHaveBeenCalledWith('C:/Users/dev/.gemini/brain/keyart.jpg');
+  });
 });
 

@@ -303,4 +303,128 @@ describe('CodeEditorPane unified header & media integration', () => {
       'Copied path'
     );
   });
+
+  it('renders Back/Forward controls inside the unified header and shows loading bar while loading', () => {
+    const onGoBack = vi.fn();
+    const onGoForward = vi.fn();
+    const tab = makeTextTab();
+
+    const { rerender } = render(
+      <CodeEditorPane
+        openFiles={[tab]}
+        activeFileId={tab.entryId}
+        activeTab={tab}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={true}
+        workspaceName="kite"
+        canGoBack={true}
+        canGoForward={false}
+        backLabel="board.md"
+        forwardLabel={null}
+        onGoBack={onGoBack}
+        onGoForward={onGoForward}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+      />
+    );
+
+    const header = screen.getByTestId('files-unified-header');
+    const backBtn = screen.getByRole('button', { name: 'Back' });
+    const forwardBtn = screen.getByRole('button', { name: 'Forward' });
+    expect(header.contains(backBtn)).toBe(true);
+    expect(header.contains(forwardBtn)).toBe(true);
+    expect(backBtn).toHaveAttribute('title', 'Back to board.md (Alt+Left)');
+    expect(forwardBtn).toBeDisabled();
+    expect(screen.getByTestId('files-loading-bar')).toBeInTheDocument();
+
+    fireEvent.click(backBtn);
+    expect(onGoBack).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <CodeEditorPane
+        openFiles={[]}
+        activeFileId={null}
+        activeTab={null}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        canGoBack={false}
+        canGoForward={true}
+        backLabel={null}
+        forwardLabel="vite.config.ts"
+        onGoBack={onGoBack}
+        onGoForward={onGoForward}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByTestId('files-loading-bar')).not.toBeInTheDocument();
+    const emptyHeader = screen.getByTestId('files-unified-header');
+    const emptyForward = screen.getByRole('button', { name: 'Forward' });
+    expect(emptyHeader.contains(emptyForward)).toBe(true);
+    fireEvent.click(emptyForward);
+    expect(onGoForward).toHaveBeenCalledTimes(1);
+  });
+
+  it('collapses deep external absolute paths in inline breadcrumbs so the filename stays visible', () => {
+    const extTab = makeTextTab({
+      entryId: 'ext-md',
+      name: 'visual-board.md',
+      relativePath:
+        'C:/Users/dev/.gemini/antigravity-cli/brain/session-demo/visual-board.md',
+      draftText: '# Visual Board',
+      initialText: '# Visual Board',
+    });
+
+    render(
+      <CodeEditorPane
+        openFiles={[extTab]}
+        activeFileId={extTab.entryId}
+        activeTab={extTab}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+      />
+    );
+
+    const nav = screen.getByRole('navigation', { name: 'Breadcrumbs' });
+    expect(nav).toHaveTextContent('…');
+    expect(nav).toHaveTextContent('visual-board.md');
+    expect(nav.textContent).not.toContain('kite');
+    expect(nav.textContent).not.toContain('Users');
+    expect(nav.textContent).not.toContain('.gemini');
+  });
 });

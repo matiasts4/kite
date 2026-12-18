@@ -75,15 +75,16 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
   const [scrollProgress, setScrollProgress] = useState<number>(0);
   const [isNarrow, setIsNarrow] = useState<boolean>(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
 
-  const handleCopy = (code: string, idx: number) => {
+  const handleCopy = React.useCallback((code: string, idx: number) => {
     void navigator.clipboard.writeText(code);
     setCopiedIndex(idx);
     setTimeout(() => setCopiedIndex(null), 2000);
-  };
+  }, []);
 
   // Simple token parser for inline Markdown
-  const renderInline = (line: string): React.ReactNode => {
+  const renderInline = React.useCallback((line: string): React.ReactNode => {
     // Matches image links ![alt](href), links [label](href), inline code `code`, bold **bold**, italic *italic*
     const regex = /(!?\[[^\]]*?\]\([^)]+?\)|\`[^\`]+\`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
     const tokens = line.split(regex);
@@ -152,7 +153,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
 
       return token;
     });
-  };
+  }, [onNavigateInternalFile]);
 
   // Structured block parser
   const blocks = useMemo(() => {
@@ -345,26 +346,47 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
     }
   }, []);
 
-  // Track scroll reading progress and active section
-  const handleScroll = () => {
-    if (!scrollContainerRef.current) return;
-    const { scrollTop, scrollHeight, clientHeight } = scrollContainerRef.current;
-    const max = scrollHeight - clientHeight;
-    setScrollProgress(max > 0 ? Math.min(100, Math.max(0, (scrollTop / max) * 100)) : 0);
+  // Track scroll reading progress and active section (rAF-throttled so scroll stays 60fps)
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
-    if (headings.length === 0) return;
-    const containerRect = scrollContainerRef.current.getBoundingClientRect();
-    let current = headings[0].id;
-    for (const h of headings) {
-      const el = document.getElementById(h.id);
-      if (el) {
-        const rect = el.getBoundingClientRect();
-        if (rect.top - containerRect.top <= 100) {
-          current = h.id;
+  const handleScroll = () => {
+    const updateScrollState = () => {
+      scrollRafRef.current = null;
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const { scrollTop, scrollHeight, clientHeight } = container;
+      const max = scrollHeight - clientHeight;
+      const nextProgress =
+        max > 0 ? Math.round(Math.min(100, Math.max(0, (scrollTop / max) * 100)) * 2) / 2 : 0;
+      setScrollProgress((prev) => (prev === nextProgress ? prev : nextProgress));
+
+      if (headings.length === 0) return;
+      const containerRect = container.getBoundingClientRect();
+      let current = headings[0].id;
+      for (const h of headings) {
+        const el = document.getElementById(h.id);
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.top - containerRect.top <= 100) {
+            current = h.id;
+          }
         }
       }
+      setActiveHeadingId((prev) => (prev === current ? prev : current));
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = requestAnimationFrame(updateScrollState);
+    } else {
+      updateScrollState();
     }
-    setActiveHeadingId(current);
   };
 
   const scrollToHeading = (id: string) => {
@@ -374,6 +396,316 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
       setActiveHeadingId(id);
     }
   };
+
+  // Memoize rendered markdown blocks so scroll progress / outline updates never re-parse inline or code tokens
+  const renderedBlocks = useMemo(
+    () =>
+      blocks.map((block, idx) => {
+        if (block.type === 'header') {
+          const Tag = `h${block.level}` as keyof JSX.IntrinsicElements;
+          const isH1orH2 = block.level <= 2;
+          return (
+            <Tag
+              key={idx}
+              id={block.id}
+              style={{
+                marginTop: idx === 0 ? '0' : isH1orH2 ? '28px' : '20px',
+                marginBottom: '12px',
+                fontWeight: isH1orH2 ? 600 : 500,
+                fontSize:
+                  block.level === 1
+                    ? '1.75em'
+                    : block.level === 2
+                    ? '1.4em'
+                    : block.level === 3
+                    ? '1.18em'
+                    : '1.05em',
+                borderBottom: isH1orH2
+                  ? '1px solid var(--block-stroke, rgba(255,255,255,0.12))'
+                  : undefined,
+                paddingBottom: isH1orH2 ? '6px' : undefined,
+                scrollMarginTop: '16px',
+                wordBreak: 'break-word',
+                overflowWrap: 'break-word',
+              }}
+            >
+              {renderInline(block.text)}
+            </Tag>
+          );
+        }
+
+        if (block.type === 'hr') {
+          return (
+            <hr
+              key={idx}
+              style={{
+                margin: '24px 0',
+                border: 0,
+                borderTop: '1px solid var(--block-stroke, rgba(255,255,255,0.12))',
+              }}
+            />
+          );
+        }
+
+        if (block.type === 'code') {
+          if (block.lang && block.lang.toLowerCase() === 'mermaid') {
+            return <MermaidDiagram key={idx} code={block.code} />;
+          }
+          const lines = block.code.split('\n');
+          return (
+            <div
+              key={idx}
+              style={{
+                margin: '14px 0',
+                borderRadius: '6px',
+                border: '1px solid var(--block-stroke, rgba(255,255,255,0.12))',
+                background: 'var(--glass-code-bg, var(--terminal-canvas, #0a0b0e))',
+                overflow: 'hidden',
+                maxWidth: '100%',
+                minWidth: 0,
+                boxSizing: 'border-box',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '4px 12px',
+                  background: 'var(--chip-fill, rgba(255,255,255,0.06))',
+                  borderBottom: '1px solid var(--block-stroke, rgba(255,255,255,0.12))',
+                  fontSize: '11px',
+                  color: 'var(--text-secondary, #8b949e)',
+                }}
+              >
+                <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{block.lang || t('codeBlockFallback')}</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(block.code, idx)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    background: 'none',
+                    border: 'none',
+                    color: 'inherit',
+                    cursor: 'pointer',
+                    fontSize: 'inherit',
+                  }}
+                >
+                  {copiedIndex === idx ? (
+                    <CheckIcon size={12} style={{ color: 'var(--status-running, #22c55e)' }} />
+                  ) : (
+                    <CopyIcon size={12} />
+                  )}
+                  <span>{copiedIndex === idx ? t('copied') : t('copy')}</span>
+                </button>
+              </div>
+              <pre
+                className="scroll-quiet"
+                style={{
+                  padding: '10px 14px',
+                  margin: 0,
+                  overflowX: 'auto',
+                  maxWidth: '100%',
+                  boxSizing: 'border-box',
+                  fontFamily: 'var(--font-mono, monospace)',
+                  fontSize: '12px',
+                  lineHeight: '1.45',
+                }}
+              >
+                {lines.map((line, lIdx) => (
+                  <div key={lIdx} style={{ whiteSpace: 'pre' }}>
+                    {tokenizeLine(line).map((tok, tIdx) => (
+                      <span key={tIdx} className={tok.className}>
+                        {tok.text}
+                      </span>
+                    ))}
+                  </div>
+                ))}
+              </pre>
+            </div>
+          );
+        }
+
+        if (block.type === 'quote') {
+          const alertColor =
+            block.alertType === 'IMPORTANT' || block.alertType === 'WARNING'
+              ? 'var(--warning-text, #f59e0b)'
+              : block.alertType === 'TIP'
+              ? 'var(--running-text, #10b981)'
+              : block.alertType === 'CAUTION'
+              ? 'var(--danger-ink, #ef4444)'
+              : 'var(--accent, #3b82f6)';
+
+          return (
+            <blockquote
+              key={idx}
+              style={{
+                margin: '12px 0',
+                padding: '10px 16px',
+                borderLeft: `3px solid ${alertColor}`,
+                backgroundColor: 'var(--glass-elevated-bg, var(--block-fill))',
+                borderRadius: '0 6px 6px 0',
+                maxWidth: '100%',
+                minWidth: 0,
+                boxSizing: 'border-box',
+                wordBreak: 'break-word',
+                overflowWrap: 'break-word',
+              }}
+            >
+              {block.alertType && (
+                <div
+                  style={{
+                    fontWeight: 600,
+                    fontSize: '11px',
+                    color: alertColor,
+                    marginBottom: '6px',
+                    letterSpacing: '0.5px',
+                  }}
+                >
+                  {block.alertType}
+                </div>
+              )}
+              {block.lines.map((line, lIdx) => (
+                <p key={lIdx} style={{ margin: '4px 0', lineHeight: '1.5' }}>
+                  {renderInline(line)}
+                </p>
+              ))}
+            </blockquote>
+          );
+        }
+
+        if (block.type === 'table') {
+          return (
+            <div
+              key={idx}
+              className="scroll-quiet"
+              style={{
+                margin: '16px 0',
+                maxWidth: '100%',
+                width: '100%',
+                minWidth: 0,
+                overflowX: 'auto',
+                boxSizing: 'border-box',
+                border: '1px solid var(--block-stroke, rgba(255,255,255,0.12))',
+                borderRadius: '6px',
+                background: 'var(--glass-elevated-bg, var(--block-fill))',
+              }}
+            >
+              <table
+                style={{
+                  width: '100%',
+                  minWidth: 'max-content',
+                  borderCollapse: 'collapse',
+                  fontSize: '12.5px',
+                }}
+              >
+                <thead>
+                  <tr
+                    style={{
+                      borderBottom: '2px solid var(--block-stroke, rgba(255,255,255,0.15))',
+                      background: 'var(--chip-fill, rgba(255,255,255,0.04))',
+                    }}
+                  >
+                    {block.headers.map((h, hIdx) => (
+                      <th
+                        key={hIdx}
+                        style={{
+                          textAlign: 'left',
+                          padding: '8px 14px',
+                          fontWeight: 600,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {renderInline(h)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, rIdx) => (
+                    <tr
+                      key={rIdx}
+                      style={{
+                        borderBottom: '1px solid var(--block-stroke, rgba(255,255,255,0.08))',
+                      }}
+                    >
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} style={{ padding: '8px 14px', verticalAlign: 'top' }}>
+                          {renderInline(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        if (block.type === 'list') {
+          return (
+            <ul
+              key={idx}
+              style={{
+                margin: '8px 0 12px 20px',
+                padding: 0,
+                listStyleType: block.items[0]?.checked !== undefined ? 'none' : 'disc',
+                maxWidth: '100%',
+                minWidth: 0,
+                wordBreak: 'break-word',
+                overflowWrap: 'break-word',
+              }}
+            >
+              {block.items.map((item, itIdx) => (
+                <li
+                  key={itIdx}
+                  style={{
+                    margin: '4px 0',
+                    display: item.checked !== undefined ? 'flex' : 'list-item',
+                    alignItems: item.checked !== undefined ? 'center' : undefined,
+                    gap: item.checked !== undefined ? '8px' : undefined,
+                    wordBreak: 'break-word',
+                    overflowWrap: 'break-word',
+                  }}
+                >
+                  {item.checked !== undefined && (
+                    <input
+                      type="checkbox"
+                      checked={item.checked}
+                      readOnly
+                      style={{ cursor: 'default' }}
+                    />
+                  )}
+                  <span>{renderInline(item.text)}</span>
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        if (block.type === 'paragraph') {
+          return (
+            <p
+              key={idx}
+              style={{
+                margin: '10px 0',
+                maxWidth: '100%',
+                minWidth: 0,
+                wordBreak: 'break-word',
+                overflowWrap: 'break-word',
+              }}
+            >
+              {renderInline(block.text)}
+            </p>
+          );
+        }
+
+        return null;
+      }),
+    [blocks, copiedIndex, handleCopy, renderInline, t]
+  );
 
   return (
     <div
@@ -444,310 +776,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
             WebkitUserSelect: 'text',
           }}
         >
-          {blocks.map((block, idx) => {
-            if (block.type === 'header') {
-              const Tag = `h${block.level}` as keyof JSX.IntrinsicElements;
-              const isH1orH2 = block.level <= 2;
-              return (
-                <Tag
-                  key={idx}
-                  id={block.id}
-                  style={{
-                    marginTop: idx === 0 ? '0' : isH1orH2 ? '28px' : '20px',
-                    marginBottom: '12px',
-                    fontWeight: isH1orH2 ? 600 : 500,
-                    fontSize:
-                      block.level === 1
-                        ? '1.75em'
-                        : block.level === 2
-                        ? '1.4em'
-                        : block.level === 3
-                        ? '1.18em'
-                        : '1.05em',
-                    borderBottom: isH1orH2
-                      ? '1px solid var(--block-stroke, rgba(255,255,255,0.12))'
-                      : undefined,
-                    paddingBottom: isH1orH2 ? '6px' : undefined,
-                    scrollMarginTop: '16px',
-                    wordBreak: 'break-word',
-                    overflowWrap: 'break-word',
-                  }}
-                >
-                  {renderInline(block.text)}
-                </Tag>
-              );
-            }
-
-            if (block.type === 'hr') {
-              return (
-                <hr
-                  key={idx}
-                  style={{
-                    margin: '24px 0',
-                    border: 0,
-                    borderTop: '1px solid var(--block-stroke, rgba(255,255,255,0.12))',
-                  }}
-                />
-              );
-            }
-
-            if (block.type === 'code') {
-              if (block.lang && block.lang.toLowerCase() === 'mermaid') {
-                return <MermaidDiagram key={idx} code={block.code} />;
-              }
-              const lines = block.code.split('\n');
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    margin: '14px 0',
-                    borderRadius: '6px',
-                    border: '1px solid var(--block-stroke, rgba(255,255,255,0.12))',
-                    background: 'var(--glass-code-bg, var(--terminal-canvas, #0a0b0e))',
-                    overflow: 'hidden',
-                    maxWidth: '100%',
-                    minWidth: 0,
-                    boxSizing: 'border-box',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '4px 12px',
-                      background: 'var(--chip-fill, rgba(255,255,255,0.06))',
-                      borderBottom: '1px solid var(--block-stroke, rgba(255,255,255,0.12))',
-                      fontSize: '11px',
-                      color: 'var(--text-secondary, #8b949e)',
-                    }}
-                  >
-                    <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{block.lang || t('codeBlockFallback')}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(block.code, idx)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        background: 'none',
-                        border: 'none',
-                        color: 'inherit',
-                        cursor: 'pointer',
-                        fontSize: 'inherit',
-                      }}
-                    >
-                      {copiedIndex === idx ? (
-                        <CheckIcon size={12} style={{ color: 'var(--status-running, #22c55e)' }} />
-                      ) : (
-                        <CopyIcon size={12} />
-                      )}
-                      <span>{copiedIndex === idx ? t('copied') : t('copy')}</span>
-                    </button>
-                  </div>
-                  <pre
-                    className="scroll-quiet"
-                    style={{
-                      padding: '10px 14px',
-                      margin: 0,
-                      overflowX: 'auto',
-                      maxWidth: '100%',
-                      boxSizing: 'border-box',
-                      fontFamily: 'var(--font-mono, monospace)',
-                      fontSize: '12px',
-                      lineHeight: '1.45',
-                    }}
-                  >
-                    {lines.map((line, lIdx) => (
-                      <div key={lIdx} style={{ whiteSpace: 'pre' }}>
-                        {tokenizeLine(line).map((tok, tIdx) => (
-                          <span key={tIdx} className={tok.className}>
-                            {tok.text}
-                          </span>
-                        ))}
-                      </div>
-                    ))}
-                  </pre>
-                </div>
-              );
-            }
-
-            if (block.type === 'quote') {
-              const alertColor =
-                block.alertType === 'IMPORTANT' || block.alertType === 'WARNING'
-                  ? 'var(--warning-text, #f59e0b)'
-                  : block.alertType === 'TIP'
-                  ? 'var(--running-text, #10b981)'
-                  : block.alertType === 'CAUTION'
-                  ? 'var(--danger-ink, #ef4444)'
-                  : 'var(--accent, #3b82f6)';
-
-              return (
-                <blockquote
-                  key={idx}
-                  style={{
-                    margin: '12px 0',
-                    padding: '10px 16px',
-                    borderLeft: `3px solid ${alertColor}`,
-                    backgroundColor: 'var(--glass-elevated-bg, var(--block-fill))',
-                    borderRadius: '0 6px 6px 0',
-                    maxWidth: '100%',
-                    minWidth: 0,
-                    boxSizing: 'border-box',
-                    wordBreak: 'break-word',
-                    overflowWrap: 'break-word',
-                  }}
-                >
-                  {block.alertType && (
-                    <div
-                      style={{
-                        fontWeight: 600,
-                        fontSize: '11px',
-                        color: alertColor,
-                        marginBottom: '6px',
-                        letterSpacing: '0.5px',
-                      }}
-                    >
-                      {block.alertType}
-                    </div>
-                  )}
-                  {block.lines.map((line, lIdx) => (
-                    <p key={lIdx} style={{ margin: '4px 0', lineHeight: '1.5' }}>
-                      {renderInline(line)}
-                    </p>
-                  ))}
-                </blockquote>
-              );
-            }
-
-            if (block.type === 'table') {
-              return (
-                <div
-                  key={idx}
-                  className="scroll-quiet"
-                  style={{
-                    margin: '16px 0',
-                    maxWidth: '100%',
-                    width: '100%',
-                    minWidth: 0,
-                    overflowX: 'auto',
-                    boxSizing: 'border-box',
-                    border: '1px solid var(--block-stroke, rgba(255,255,255,0.12))',
-                    borderRadius: '6px',
-                    background: 'var(--glass-elevated-bg, var(--block-fill))',
-                  }}
-                >
-                  <table
-                    style={{
-                      width: '100%',
-                      minWidth: 'max-content',
-                      borderCollapse: 'collapse',
-                      fontSize: '12.5px',
-                    }}
-                  >
-                    <thead>
-                      <tr
-                        style={{
-                          borderBottom: '2px solid var(--block-stroke, rgba(255,255,255,0.15))',
-                          background: 'var(--chip-fill, rgba(255,255,255,0.04))',
-                        }}
-                      >
-                        {block.headers.map((h, hIdx) => (
-                          <th
-                            key={hIdx}
-                            style={{
-                              textAlign: 'left',
-                              padding: '8px 14px',
-                              fontWeight: 600,
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {renderInline(h)}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {block.rows.map((row, rIdx) => (
-                        <tr
-                          key={rIdx}
-                          style={{
-                            borderBottom: '1px solid var(--block-stroke, rgba(255,255,255,0.08))',
-                          }}
-                        >
-                          {row.map((cell, cIdx) => (
-                            <td key={cIdx} style={{ padding: '8px 14px', verticalAlign: 'top' }}>
-                              {renderInline(cell)}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              );
-            }
-
-            if (block.type === 'list') {
-              return (
-                <ul
-                  key={idx}
-                  style={{
-                    margin: '8px 0 12px 20px',
-                    padding: 0,
-                    listStyleType: block.items[0]?.checked !== undefined ? 'none' : 'disc',
-                    maxWidth: '100%',
-                    minWidth: 0,
-                    wordBreak: 'break-word',
-                    overflowWrap: 'break-word',
-                  }}
-                >
-                  {block.items.map((item, itIdx) => (
-                    <li
-                      key={itIdx}
-                      style={{
-                        margin: '4px 0',
-                        display: item.checked !== undefined ? 'flex' : 'list-item',
-                        alignItems: item.checked !== undefined ? 'center' : undefined,
-                        gap: item.checked !== undefined ? '8px' : undefined,
-                        wordBreak: 'break-word',
-                        overflowWrap: 'break-word',
-                      }}
-                    >
-                      {item.checked !== undefined && (
-                        <input
-                          type="checkbox"
-                          checked={item.checked}
-                          readOnly
-                          style={{ cursor: 'default' }}
-                        />
-                      )}
-                      <span>{renderInline(item.text)}</span>
-                    </li>
-                  ))}
-                </ul>
-              );
-            }
-
-            if (block.type === 'paragraph') {
-              return (
-                <p
-                  key={idx}
-                  style={{
-                    margin: '10px 0',
-                    maxWidth: '100%',
-                    minWidth: 0,
-                    wordBreak: 'break-word',
-                    overflowWrap: 'break-word',
-                  }}
-                >
-                  {renderInline(block.text)}
-                </p>
-              );
-            }
-
-            return null;
-          })}
+          {renderedBlocks}
         </article>
       </div>
 

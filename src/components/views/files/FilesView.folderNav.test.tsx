@@ -301,8 +301,13 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     const imgLink = await screen.findByRole('link', { name: 'Hero Image' });
     expect(container.querySelector('.files-tree-panel')).not.toBeInTheDocument();
 
+    const header = screen.getByTestId('files-unified-header');
+    const toolbar = container.querySelector('.files-toolbar')!;
     const backBtn = screen.getByRole('button', { name: 'Back' });
     const forwardBtn = screen.getByRole('button', { name: 'Forward' });
+    expect(header.contains(backBtn)).toBe(true);
+    expect(header.contains(forwardBtn)).toBe(true);
+    expect(toolbar.contains(backBtn)).toBe(false);
     expect(backBtn).toBeDisabled();
     expect(forwardBtn).toBeDisabled();
 
@@ -400,5 +405,89 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     fireEvent.click(guideRow);
     await screen.findByRole('link', { name: 'Hero Image' });
     expect(viewsRow).not.toHaveClass('files-tree-row--folder-focused');
+  });
+
+  it('fast-paths switching to an already-open file without calling resolve_file_link again', async () => {
+    setupMockFileSystem();
+
+    render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    await screen.findByText('docs');
+
+    act(() => {
+      openFileInRightDock({ candidate: 'docs/guide.md', workspaceId: 'ws-1' });
+    });
+    const imgLink = await screen.findByRole('link', { name: 'Hero Image' });
+
+    fireEvent.click(imgLink);
+    await screen.findByTestId('files-image-preview');
+
+    const invokeMock = vi.mocked(ipc.invokeCommand);
+    const resolveCallsBefore = invokeMock.mock.calls.filter(
+      ([cmd]) => cmd === 'resolve_file_link'
+    ).length;
+
+    // Re-opening guide.md via dock event hits already-open fast path (0 extra resolve_file_link IPC calls)
+    act(() => {
+      openFileInRightDock({ candidate: 'docs/guide.md', workspaceId: 'ws-1' });
+    });
+    await screen.findByRole('link', { name: 'Hero Image' });
+
+    const resolveCallsAfter = invokeMock.mock.calls.filter(
+      ([cmd]) => cmd === 'resolve_file_link'
+    ).length;
+    expect(resolveCallsAfter).toBe(resolveCallsBefore);
+  });
+
+  it('ignores stale slow file resolution when the user opens a newer file first', async () => {
+    setupMockFileSystem();
+    const baseImpl = vi.mocked(ipc.invokeCommand).getMockImplementation()!;
+    let releaseSlowGuide!: () => void;
+    const slowGuidePromise = new Promise<void>((resolve) => {
+      releaseSlowGuide = resolve;
+    });
+
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'resolve_file_link' && args?.candidate === 'docs/guide.md') {
+        await slowGuidePromise;
+      }
+      return baseImpl(command, args);
+    });
+
+    render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    await screen.findByText('docs');
+
+    // Trigger slow guide.md first, then immediately open fast hero.png
+    act(() => {
+      openFileInRightDock({ candidate: 'docs/guide.md', workspaceId: 'ws-1' });
+    });
+    act(() => {
+      openFileInRightDock({ candidate: 'assets/hero.png', workspaceId: 'ws-1' });
+    });
+
+    await screen.findByTestId('files-image-preview');
+
+    // Now release the earlier slow guide.md response; hero.png must stay active.
+    await act(async () => {
+      releaseSlowGuide();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('files-image-preview')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('files-unified-header')).toHaveTextContent('hero.png');
   });
 });

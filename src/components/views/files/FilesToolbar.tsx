@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import {
   FolderIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   ChevronDownIcon,
   RefreshIcon,
   PanelLeftIcon,
@@ -25,18 +23,12 @@ export interface FilesToolbarProps {
   mode: 'files' | 'changes';
   showTree: boolean;
   canToggleTree: boolean;
-  canGoBack?: boolean;
-  canGoForward?: boolean;
-  backLabel?: string | null;
-  forwardLabel?: string | null;
   gitChanges: WorkspaceChanges | null;
   gitBusy: string | null;
   loading: boolean;
   statusMessage: string | null;
   errorMessage: string | null;
   onToggleTree: () => void;
-  onGoBack?: () => void;
-  onGoForward?: () => void;
   onModeChange: (mode: 'files' | 'changes') => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onPull: () => void;
@@ -51,18 +43,12 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
   mode,
   showTree,
   canToggleTree,
-  canGoBack = false,
-  canGoForward = false,
-  backLabel = null,
-  forwardLabel = null,
   gitChanges,
   gitBusy,
   loading,
   statusMessage,
   errorMessage,
   onToggleTree,
-  onGoBack,
-  onGoForward,
   onModeChange,
   onSelectWorkspace,
   onPull,
@@ -90,30 +76,6 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
       >
         <PanelLeftIcon size={13} />
       </button>
-
-      {/* 1b. Back / Forward History Controls */}
-      <div className="files-nav-history" role="group" aria-label={t('fileHistoryNavAria')}>
-        <button
-          type="button"
-          className="_toolbarButton"
-          aria-label={t('back')}
-          disabled={!canGoBack}
-          onClick={onGoBack}
-          title={backLabel ? t('backToTitle', { name: backLabel }) : t('backTitle')}
-        >
-          <ChevronLeftIcon size={13} />
-        </button>
-        <button
-          type="button"
-          className="_toolbarButton"
-          aria-label={t('forward')}
-          disabled={!canGoForward}
-          onClick={onGoForward}
-          title={forwardLabel ? t('forwardToTitle', { name: forwardLabel }) : t('forwardTitle')}
-        >
-          <ChevronRightIcon size={13} />
-        </button>
-      </div>
 
       {/* 2. Mode Switcher (_t) */}
       <fieldset aria-label={t('filesOrChangesAria')} className="_modeSwitch">

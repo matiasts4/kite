@@ -25,7 +25,10 @@ interface HarnessProps {
   workspaceId: string;
   scopeKey?: DockScopeKey;
   initialTabs?: OpenFileTab[];
-  onOpenCandidate?: (candidate: string) => void;
+  onOpenCandidate?: (
+    candidate: string,
+    options?: { recordHistory?: boolean; activate?: boolean }
+  ) => void;
 }
 
 const PersistenceHarness: React.FC<HarnessProps> = ({
@@ -41,11 +44,16 @@ const PersistenceHarness: React.FC<HarnessProps> = ({
   const [isEditMode, setIsEditMode] = useState(false);
 
   const openCandidate = React.useCallback(
-    async (req: { candidate: string }) => {
-      onOpenCandidate?.(req.candidate);
+    async (
+      req: { candidate: string },
+      options?: { recordHistory?: boolean; activate?: boolean }
+    ) => {
+      onOpenCandidate?.(req.candidate, options);
       const tab = makeTab(req.candidate);
       setOpenFiles((prev) => (prev.some((t) => t.entryId === tab.entryId) ? prev : [...prev, tab]));
-      setActiveFileId(tab.entryId);
+      if (options?.activate !== false) {
+        setActiveFileId(tab.entryId);
+      }
     },
     [onOpenCandidate]
   );
@@ -63,7 +71,12 @@ const PersistenceHarness: React.FC<HarnessProps> = ({
     openCandidate,
   });
 
-  return <div data-testid="open-count">{openFiles.map((f) => f.relativePath).join(',')}</div>;
+  return (
+    <div>
+      <div data-testid="open-count">{openFiles.map((f) => f.relativePath).join(',')}</div>
+      <div data-testid="active-id">{activeFileId ?? ''}</div>
+    </div>
+  );
 };
 
 describe('useFilesTabsPersistence per-thread isolation', () => {
@@ -137,5 +150,55 @@ describe('useFilesTabsPersistence per-thread isolation', () => {
     expect(localStorage.getItem('kite.files.viewState.thread:t-a.ws-shared')).toBeNull();
     expect(localStorage.getItem('kite.files.viewState.thread:t-b.ws-shared')).not.toBeNull();
     expect(localStorage.getItem('kite.files.viewState.ws-shared')).not.toBeNull();
+  });
+
+  it('restores the active file first and restores background tabs without hijacking focus or polluting nav history', async () => {
+    localStorage.setItem(
+      'kite.files.viewState.thread:t-order.ws-shared',
+      JSON.stringify({
+        activeRelativePath: 'docs/board.md',
+        openRelativePaths: [
+          'assets/img1.png',
+          'assets/img2.png',
+          'docs/board.md',
+          'assets/img3.png',
+        ],
+        isEditMode: false,
+      })
+    );
+
+    const calls: Array<{
+      candidate: string;
+      options?: { recordHistory?: boolean; activate?: boolean };
+    }> = [];
+
+    const view = render(
+      <PersistenceHarness
+        workspaceId="ws-shared"
+        scopeKey="thread:t-order"
+        onOpenCandidate={(candidate, options) => calls.push({ candidate, options })}
+      />
+    );
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(4);
+    });
+
+    // Active file must be restored first so the user sees it immediately.
+    expect(calls[0].candidate).toBe('docs/board.md');
+    expect(calls[0].options?.activate).not.toBe(false);
+
+    // Remaining background tabs must not pollute navigation history or steal focus.
+    const backgroundCalls = calls.slice(1);
+    expect(backgroundCalls.map((c) => c.candidate).sort()).toEqual([
+      'assets/img1.png',
+      'assets/img2.png',
+      'assets/img3.png',
+    ]);
+    for (const bg of backgroundCalls) {
+      expect(bg.options?.recordHistory).toBe(false);
+      expect(bg.options?.activate).toBe(false);
+    }
+    expect(view.getByTestId('active-id')).toHaveTextContent('entry:docs/board.md');
   });
 });

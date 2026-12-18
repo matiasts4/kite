@@ -1,23 +1,30 @@
 {
-  "version": 1,
   "skills": {
     "ai-gateway": {
-      "source": "vercel/vercel-plugin",
-      "sourceType": "github",
+      "computedHash": "",
       "skillPath": "skills/ai-gateway/SKILL.md",
-      "computedHash": "0ef216f1ebefae1a9daccb2a8cd0efab7ad8c3ef38ac8bda2bf0c4d061267967"
+      "source": "vercel/vercel-plugin",
+      "sourceType": "github"
     },
     "ego-browser": {
-      "source": "citrolabs/ego-lite",
-      "sourceType": "github",
+      "computedHash": "",
       "skillPath": "skills/ego-browser/SKILL.md",
-      "computedHash": "8a5b416212cad982a6b5ae591a204b22ddb3b36f508eb9af0c6f488e8d7c0d46"
+      "source": "citrolabs/ego-lite",
+      "sourceType": "github"
     },
     "libraries-dev": {
-      "source": "Jakubantalik/Libraries.dev",
-      "sourceType": "github",
+      "computedHash": "",
       "skillPath": "skills/libraries-dev/SKILL.md",
-      "computedHash": "c5e62e5ba35e6cb42b961c2fa895c0b00afc3f2ec8ad2146c7d499aec3d9f41a"
+      "source": "Jakubantalik/Libraries.dev",
+      "sourceType": "github"
+    },
+    "security-audit": {
+      "commit": "ff8913ca900023b4b50b7d0db54fb9c321d7d29f",
+      "computedHash": "df23e2827245d1e3128c698319ab88fbda0837053ba5d91ef08df8e4bb3211f7",
+      "skillPath": "skills/security-audit/SKILL.md",
+      "source": "cloudflare/security-audit-skill",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

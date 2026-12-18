@@ -564,7 +564,9 @@ pub(crate) fn pump_persistent_session_with_permit(
                     }
                 }
                 let has_open_fallback_async = fallback.has_open_async_work();
-                if has_async_subagent || has_in_flight_bg_cmd || has_open_fallback_async {
+                let has_fresh_bg = (has_in_flight_bg_cmd || has_open_fallback_async)
+                    && super::subagent_supervisor::has_fresh_bg_task_activity(observed_conversation_id.as_deref(), &active_bg_task_ids, last_stdout_event.elapsed(), super::antigravity_fallback::ACTIVE_PRIOR_TASK_LOG_WINDOW);
+                if has_async_subagent || has_fresh_bg {
                     last_progress = Instant::now();
                     if quiet_noted {
                         prune_quiet_turn_note(&thread_id, Some(&run_id));
@@ -1441,7 +1443,7 @@ pub(crate) fn append_active_subagents_context(thread: &Value, provider_prompt: &
     }
 
     format!(
-        "{provider_prompt}{ACTIVE_SUBAGENTS_MARKER}The following background subagents in this conversation are still running and were NOT cancelled:\n{}\nKeep them running unless the user's message explicitly asks to stop or cancel them. You can wait for their results (`kite_subagent_wait`), send them updated instructions (`kite_subagent_send`), read their progress (`kite_subagent_read`), or stop them only if requested.",
+        "{provider_prompt}{ACTIVE_SUBAGENTS_MARKER}The following background subagents in this conversation are still running and were NOT cancelled:\n{}\nKeep them running unless the user's message explicitly asks to stop or cancel them. You can wait for their results (`kite_subagent_wait`), send them updated instructions (`kite_subagent_send`), read their progress (`kite_subagent_read`), or stop a stalled/unneeded worker (`kite_subagent_stop`).",
         lines.join("\n")
     )
 }

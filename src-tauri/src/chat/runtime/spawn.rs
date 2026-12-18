@@ -1164,7 +1164,7 @@ pub fn launch_provider(
                 );
             });
         }
-
+        super::subagent_supervisor::spawn_subagent_silence_supervisor_if_needed(&thread_clone, &thread_id, &run_id);
         let is_session_warm_or_has_handle = {
             let manager = session_manager().lock().unwrap();
             manager

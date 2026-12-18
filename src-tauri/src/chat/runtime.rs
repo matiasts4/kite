@@ -6,6 +6,7 @@ pub mod settle;
 pub mod spawn;
 pub mod state;
 pub mod stream_json;
+pub mod subagent_supervisor;
 pub mod turn;
 
 pub use pipeline::*;

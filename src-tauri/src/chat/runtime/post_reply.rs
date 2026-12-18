@@ -16,6 +16,9 @@ use super::state::emit_note_item;
 pub const CONNECTION_LOST_AFTER_REPLY_NOTE: &str =
     "Connection to the provider dropped after the reply was delivered. If the reply above looks incomplete, send a message to continue.";
 
+pub const IDLE_BG_TASK_AFTER_REPLY_NOTE: &str =
+    "Provider exited after the reply was delivered while background tasks were winding down.";
+
 const CONNECTION_MARKERS: &[&str] = &[
     "dial tcp",
     "no such host",
@@ -42,6 +45,13 @@ const CONNECTION_MARKERS: &[&str] = &[
 pub fn is_connection_failure(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     CONNECTION_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// True when a one-shot CLI run exited with code 1 complaining about lingering
+/// background tasks after the assistant already delivered its final reply.
+pub fn is_post_reply_idle_bg_task_exit(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("root agent idle; waiting for") && lower.contains("background task")
 }
 
 /// True when the newest meaningful item of the thread is the agent's own reply, with no
@@ -74,7 +84,7 @@ pub fn reply_already_delivered(thread: &Value) -> bool {
     })
 }
 
-fn connection_loss_failure_text(thread: &Value, fallback_error: &str) -> Option<String> {
+fn post_reply_note_for_failure(thread: &Value, fallback_error: &str) -> Option<&'static str> {
     let failure_text = match thread.pointer("/turnFailure/kind").and_then(Value::as_str) {
         Some("processError") => thread
             .pointer("/turnFailure/message")
@@ -90,19 +100,25 @@ fn connection_loss_failure_text(thread: &Value, fallback_error: &str) -> Option<
             fallback_error.to_string()
         }
     };
-    if !is_connection_failure(&failure_text) || !reply_already_delivered(thread) {
+    if !reply_already_delivered(thread) {
         return None;
     }
-    Some(failure_text)
+    if is_connection_failure(&failure_text) {
+        Some(CONNECTION_LOST_AFTER_REPLY_NOTE)
+    } else if is_post_reply_idle_bg_task_exit(&failure_text) {
+        Some(IDLE_BG_TASK_AFTER_REPLY_NOTE)
+    } else {
+        None
+    }
 }
 
-/// Downgrades a connection failure that followed a delivered reply. Returns true when the
-/// failure was absorbed, so the caller settles the run as successful.
+/// Downgrades a connection failure or benign post-reply background-task exit that followed
+/// a delivered reply. Returns true when absorbed so the caller settles the run as successful.
 pub fn absorb_connection_loss_after_reply(thread_id: &str, run_id: &str, error_text: &str) -> bool {
     if thread_id.is_empty() {
         return false;
     }
-    {
+    let note_text = {
         let mut items = threads().lock().unwrap();
         let Some(thread) = items
             .iter_mut()
@@ -110,24 +126,29 @@ pub fn absorb_connection_loss_after_reply(thread_id: &str, run_id: &str, error_t
         else {
             return false;
         };
-        if connection_loss_failure_text(thread, error_text).is_none() {
+        let Some(note) = post_reply_note_for_failure(thread, error_text) else {
             return false;
-        }
+        };
         if let Some(obj) = thread.as_object_mut() {
             obj.remove("turnFailure");
         }
-    }
-    emit_note_item(thread_id, run_id, CONNECTION_LOST_AFTER_REPLY_NOTE);
+        note
+    };
+    emit_note_item(thread_id, run_id, note_text);
     persist();
     true
 }
 
 /// Idempotently heals an already-persisted thread whose `turnFailure` was a post-reply
-/// connection loss, without calling `touch()` so startup migration stays lock-safe.
+/// connection loss or idle background-task exit, without calling `touch()` so startup
+/// migration stays lock-safe.
 pub fn heal_persisted_connection_loss_after_reply(thread: &mut Value) -> bool {
-    if thread.get("turnFailure").is_none() || connection_loss_failure_text(thread, "").is_none() {
+    if thread.get("turnFailure").is_none() {
         return false;
     }
+    let Some(note_text) = post_reply_note_for_failure(thread, "") else {
+        return false;
+    };
     if let Some(obj) = thread.as_object_mut() {
         obj.remove("turnFailure");
     }
@@ -144,12 +165,12 @@ pub fn heal_persisted_connection_loss_after_reply(thread: &mut Value) -> bool {
                 .find(|it| it.get("kind").and_then(Value::as_str) == Some("note"))
         })
         .and_then(|it| it.get("text").and_then(Value::as_str))
-        == Some(CONNECTION_LOST_AFTER_REPLY_NOTE);
+        == Some(note_text);
     if !already_noted {
         let note = chat_item(
             &format!("n{}", Uuid::new_v4().simple()),
             "note",
-            CONNECTION_LOST_AFTER_REPLY_NOTE,
+            note_text,
             false,
         );
         if let Some(items) = thread.get_mut("items").and_then(Value::as_array_mut) {
@@ -367,6 +388,62 @@ mod tests {
             "items": [
                 { "id": "u1", "kind": "user", "text": "go" },
                 { "id": "t1", "kind": "tool", "status": "completed", "text": "read" }
+            ]
+        });
+        assert!(!heal_persisted_connection_loss_after_reply(&mut mid_turn));
+        assert_eq!(mid_turn["status"], json!("error"));
+    }
+
+    #[test]
+    fn absorbs_and_heals_post_reply_idle_bg_task_exit_without_hiding_mid_turn_failures() {
+        let msg = "root agent idle; waiting for 1 background task(s) to finish";
+        assert!(is_post_reply_idle_bg_task_exit(msg));
+
+        let (id, _cleanup) = seeded_thread(json!({
+            "kind": "processError",
+            "exit_code": 1,
+            "message": msg
+        }));
+        assert!(absorb_connection_loss_after_reply(&id, "missing-run", ""));
+        let live_healed = thread_snapshot(&id);
+        assert!(live_healed.get("turnFailure").is_none());
+        let note = live_healed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["kind"] == "note")
+            .expect("note replaces post-reply bg-task exit");
+        assert_eq!(note["text"], IDLE_BG_TASK_AFTER_REPLY_NOTE);
+
+        let mut persisted = json!({
+            "id": "persisted-idle-bg-58f8ecbf",
+            "status": "error",
+            "turnFailure": {
+                "kind": "processError",
+                "exit_code": 1,
+                "message": msg
+            },
+            "items": [
+                { "id": "u1", "kind": "user", "text": "go" },
+                { "id": "a1", "kind": "assistant", "text": "Phase 3 Worker 2 complete." }
+            ]
+        });
+        assert!(heal_persisted_connection_loss_after_reply(&mut persisted));
+        assert_eq!(persisted["status"], json!("idle"));
+        assert!(persisted.get("turnFailure").is_none());
+        assert!(!heal_persisted_connection_loss_after_reply(&mut persisted));
+
+        let mut mid_turn = json!({
+            "id": "mid-turn-idle-bg",
+            "status": "error",
+            "turnFailure": {
+                "kind": "processError",
+                "exit_code": 1,
+                "message": msg
+            },
+            "items": [
+                { "id": "u1", "kind": "user", "text": "go" },
+                { "id": "t1", "kind": "tool", "status": "completed", "text": "run" }
             ]
         });
         assert!(!heal_persisted_connection_loss_after_reply(&mut mid_turn));

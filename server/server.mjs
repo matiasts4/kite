@@ -3,10 +3,12 @@
  * For real Tauri/WebView2 desktop verification, run `npm run verify:desktop:e2e`.
  */
 import express from "express";
+import dns from "node:dns/promises";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -16,22 +18,148 @@ const ROOT_DIR = path.resolve(__dirname, "..");
 const FRONTEND_DIR = process.env.SERVE_DIR ? path.resolve(ROOT_DIR, process.env.SERVE_DIR) : path.join(ROOT_DIR, "dist");
 const DB_PATH = path.join(ROOT_DIR, "kite.sqlite3");
 
-const app = express();
-app.use(express.json({ limit: "50mb" }));
+export function isAllowedHost(host) {
+  if (typeof host !== "string" || !host) return false;
+  return /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(host.trim());
+}
 
-// Connect SQLite Database
-let db = null;
-try {
-  if (fs.existsSync(DB_PATH)) {
-    db = new DatabaseSync(DB_PATH);
-    console.log(`[SQLite] Connected to ${DB_PATH}`);
-  } else {
-    const localDbPath = path.join(ROOT_DIR, "kite.sqlite3");
-    db = new DatabaseSync(localDbPath);
-    console.log(`[SQLite] Created local DB at ${localDbPath}`);
+export function isAllowedApiOrigin(origin) {
+  if (typeof origin !== "string" || !origin) return false;
+  return /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(origin.trim());
+}
+
+export function isValidBearerToken(authHeader, expectedToken) {
+  if (typeof authHeader !== "string" || typeof expectedToken !== "string" || !expectedToken) {
+    return false;
   }
-} catch (e) {
-  console.warn(`[SQLite] Warning: Could not connect to DB (${e.message}), using in-memory state`);
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  if (!match) return false;
+  const provided = Buffer.from(match[1], "utf8");
+  const expected = Buffer.from(expectedToken, "utf8");
+  if (provided.length !== expected.length) return false;
+  return timingSafeEqual(provided, expected);
+}
+
+export function isAllowedExternalUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:";
+  } catch {
+    return false;
+  }
+}
+
+export function isPrivateOrMetadataIp(ip) {
+  if (typeof ip !== "string" || !ip) return true;
+  const lower = ip.toLowerCase();
+  if (lower.startsWith("::ffff:")) {
+    return isPrivateOrMetadataIp(lower.slice(7));
+  }
+  if (net.isIPv4(lower)) {
+    const parts = lower.split(".").map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(lower)) {
+    if (lower === "::" || lower === "::1") return true;
+    if (lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) return true;
+    return false;
+  }
+  return true;
+}
+
+export function isAllowedProxyUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host) return false;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return false;
+  }
+  if (net.isIP(host)) {
+    return !isPrivateOrMetadataIp(host);
+  }
+  return true;
+}
+
+export function resolveWorkspacePath(targetPath, registeredRoots, options = {}) {
+  const { allowNonExistentLeaf = false } = options;
+  if (typeof targetPath !== "string" || !targetPath.trim() || targetPath.includes("\0")) {
+    return null;
+  }
+  if (targetPath.startsWith("\\\\") || targetPath.startsWith("//")) {
+    return null;
+  }
+  const segments = targetPath.split(/[\\/]+/);
+  if (segments.includes("..")) {
+    return null;
+  }
+
+  const canonicalRoots = [];
+  for (const root of registeredRoots) {
+    if (typeof root !== "string" || !root) continue;
+    try {
+      canonicalRoots.push(fs.realpathSync(root));
+    } catch {
+      // Skip non-existent workspace roots
+    }
+  }
+  if (canonicalRoots.length === 0) {
+    return null;
+  }
+
+  let realTarget = null;
+  if (fs.existsSync(targetPath)) {
+    try {
+      realTarget = fs.realpathSync(targetPath);
+    } catch {
+      return null;
+    }
+  } else if (allowNonExistentLeaf) {
+    const parent = path.dirname(targetPath);
+    const base = path.basename(targetPath);
+    if (!base || base === "." || base === "..") return null;
+    try {
+      const realParent = fs.realpathSync(parent);
+      realTarget = path.join(realParent, base);
+    } catch {
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  for (const realRoot of canonicalRoots) {
+    const rel = path.relative(realRoot, realTarget);
+    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+      return realTarget;
+    }
+  }
+  return null;
 }
 
 // Pre-authenticated Account State
@@ -101,8 +229,8 @@ const ANTIGRAVITY_AGENT_ID = "c3333333-3333-4333-8333-333333333333";
 const agentChatThreads = new Map();
 const agentChatRuns = new Map();
 
-function agentsForLane() {
-  if (browserTestLane) {
+function agentsForLane(isBrowserTestLane = browserTestLane) {
+  if (isBrowserTestLane) {
     return activeAgents.filter((a) => a.engine === "antigravity");
   }
   return activeAgents;
@@ -301,7 +429,8 @@ class TerminalSession {
     try {
       this.proc = spawn("powershell.exe", ["-NoLogo"], {
         cwd: cwd || "E:\\Workspace",
-        env: process.env
+        env: process.env,
+        windowsHide: true,
       });
 
       this.proc.on("error", (err) => {
@@ -401,29 +530,73 @@ class TerminalSession {
 const activeTerminalSessions = new Map();
 let queuedEvents = [];
 
-// Serve index.html with tauri-web-ipc.js injected
-app.get(["/", "/index.html"], (req, res) => {
-  const indexPath = path.join(FRONTEND_DIR, "index.html");
-  if (!fs.existsSync(indexPath)) {
-    return res.status(404).send("Frontend assets not found.");
-  }
-  let html = fs.readFileSync(indexPath, "utf8");
-  if (!html.includes("/tauri-web-ipc.js")) {
-    html = html.replace("<head>", `<head>\n    <script src="/tauri-web-ipc.js"></script>`);
-  }
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(html);
-});
+export function createServerApp(options = {}) {
+  const token = options.token ?? process.env.KITE_DEV_SERVER_TOKEN ?? randomBytes(32).toString("hex");
+  const isBrowserTestLane = options.browserTestLane ?? browserTestLane;
+  const allowShell = options.allowShell ?? (process.env.KITE_DEV_ALLOW_SHELL === "1");
+  const registeredWorkspacePaths = options.workspacePaths ?? workspacePaths;
 
-// Serve static frontend assets
-app.use(express.static(FRONTEND_DIR));
+  const app = express();
 
-// Background events endpoint
-app.get("/api/tauri/events", (req, res) => {
-  const events = [...queuedEvents];
-  queuedEvents = [];
-  res.json(events);
-});
+  app.use((req, res, next) => {
+    if (!isAllowedHost(req.headers.host)) {
+      return res.status(403).json({ error: "Forbidden host" });
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: "50mb" }));
+
+  app.use("/api", (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      if (!isAllowedApiOrigin(origin)) {
+        return res.status(403).json({ error: "Forbidden origin" });
+      }
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    }
+    if (req.method === "OPTIONS") {
+      return res.status(204).end();
+    }
+    next();
+  });
+
+  app.use("/api/tauri", (req, res, next) => {
+    if (isBrowserTestLane) {
+      return next();
+    }
+    if (!isValidBearerToken(req.headers.authorization, token)) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    next();
+  });
+
+  // Serve index.html with tauri-web-ipc.js injected
+  app.get(["/", "/index.html"], (req, res) => {
+    const indexPath = path.join(FRONTEND_DIR, "index.html");
+    if (!fs.existsSync(indexPath)) {
+      return res.status(404).send("Frontend assets not found.");
+    }
+    let html = fs.readFileSync(indexPath, "utf8");
+    if (!html.includes("/tauri-web-ipc.js")) {
+      html = html.replace("<head>", `<head>\n    <script src="/tauri-web-ipc.js"></script>`);
+    }
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.send(html);
+  });
+
+  // Serve static frontend assets
+  app.use(express.static(FRONTEND_DIR));
+
+  // Background events endpoint
+  app.get("/api/tauri/events", (req, res) => {
+    const events = [...queuedEvents];
+    queuedEvents = [];
+    res.json(events);
+  });
 
 // Helper for resetting to entitled snapshot
 function resetEntitledSnapshot() {
@@ -451,11 +624,11 @@ function resetEntitledSnapshot() {
 let quotaCache = null;
 let quotaCacheTime = 0;
 
-async function getLiveQuotas(force = false) {
+async function getLiveQuotas(force = false, isBrowserTestLane = browserTestLane) {
   if (!force && quotaCache && Date.now() - quotaCacheTime < 30000) {
     return quotaCache;
   }
-  if (browserTestLane) {
+  if (isBrowserTestLane) {
     quotaCache = {
       antigravity: {
         providerId: "antigravity",
@@ -478,7 +651,7 @@ async function getLiveQuotas(force = false) {
 
 app.get("/api/quota", async (req, res) => {
   const force = req.query.force === "1";
-  const data = await getLiveQuotas(force);
+  const data = await getLiveQuotas(force, isBrowserTestLane);
   res.json(data);
 });
 
@@ -535,19 +708,19 @@ app.post("/api/tauri/invoke", async (req, res) => {
 
       // 2. Application Bootstrap
       case "bootstrap": {
-        const token = randomUUID();
-        const laneAgents = agentsForLane();
+        const docToken = randomUUID();
+        const laneAgents = agentsForLane(isBrowserTestLane);
         return res.json({
-          browserDocumentToken: token,
+          browserDocumentToken: docToken,
           schemaVersion: 1,
           persistenceReadOnly: false,
           recoveryNotices: [],
           preferences: {
             schemaVersion: 1,
-            workMode: browserTestLane ? "agent" : "code",
-            route: browserTestLane ? { kind: "agent" } : { kind: "code" },
+            workMode: isBrowserTestLane ? "agent" : "code",
+            route: isBrowserTestLane ? { kind: "agent" } : { kind: "code" },
             selectedWorkspaceId: activeWorkspaces[0]?.id || null,
-            selectedAgentId: browserTestLane
+            selectedAgentId: isBrowserTestLane
               ? laneAgents[0]?.id || ANTIGRAVITY_AGENT_ID
               : laneAgents[0]?.id || null,
             sidebarVisible: true,
@@ -640,7 +813,7 @@ app.post("/api/tauri/invoke", async (req, res) => {
       }
 
       case "list_agent_profiles": {
-        return res.json(agentsForLane());
+        return res.json(agentsForLane(isBrowserTestLane));
       }
 
       case "load_agent_profile": {
@@ -731,7 +904,7 @@ app.post("/api/tauri/invoke", async (req, res) => {
       // 7. Workspaces
       case "add_workspace": {
         const id = randomUUID();
-        const root = reqData.canonicalRoot || "E:\\Workspace";
+        const root = isBrowserTestLane ? "E:\\Workspace" : (reqData.canonicalRoot || "E:\\Workspace");
         const newWs = {
           id,
           displayName: reqData.displayName || path.basename(root) || "New Workspace",
@@ -741,7 +914,7 @@ app.post("/api/tauri/invoke", async (req, res) => {
           available: true
         };
         activeWorkspaces.push(newWs);
-        workspacePaths.set(id, root);
+        registeredWorkspacePaths.set(id, root);
         return res.json(newWs);
       }
 
@@ -760,7 +933,7 @@ app.post("/api/tauri/invoke", async (req, res) => {
       case "remove_workspace_from_list": {
         const idx = activeWorkspaces.findIndex(w => w.id === reqData.workspaceId);
         if (idx !== -1) activeWorkspaces.splice(idx, 1);
-        workspacePaths.delete(reqData.workspaceId);
+        registeredWorkspacePaths.delete(reqData.workspaceId);
         return res.json(activeWorkspaces);
       }
 
@@ -859,8 +1032,8 @@ app.post("/api/tauri/invoke", async (req, res) => {
 
       case "start_terminal": {
         const sessionId = reqData.sessionId || randomUUID();
-        const wsDir = workspacePaths.get(reqData.owner?.workspaceId) || "E:\\Workspace";
-        if (browserTestLane) {
+        const wsDir = registeredWorkspacePaths.get(reqData.owner?.workspaceId) || [...registeredWorkspacePaths.values()][0] || "E:\\Workspace";
+        if (isBrowserTestLane) {
           activeTerminalSessions.set(
             sessionId,
             createStubTerminal(sessionId, {
@@ -869,8 +1042,14 @@ app.post("/api/tauri/invoke", async (req, res) => {
               displayName: reqData.displayName || reqData.agentName,
             })
           );
+        } else if (!allowShell) {
+          return res.status(403).json({ error: "Real terminal shell disabled (set KITE_DEV_ALLOW_SHELL=1)" });
         } else {
-          activeTerminalSessions.set(sessionId, new TerminalSession(sessionId, wsDir));
+          const resolvedCwd = resolveWorkspacePath(wsDir, registeredWorkspacePaths.values());
+          if (!resolvedCwd) {
+            return res.status(403).json({ error: "Workspace directory outside registered roots" });
+          }
+          activeTerminalSessions.set(sessionId, new TerminalSession(sessionId, resolvedCwd));
         }
         return res.json({
           sessionId,
@@ -883,11 +1062,17 @@ app.post("/api/tauri/invoke", async (req, res) => {
       case "attach_terminal": {
         const sessionId = reqData.sessionId || randomUUID();
         if (!activeTerminalSessions.has(sessionId)) {
-          const wsDir = workspacePaths.get(reqData.owner?.workspaceId) || "E:\\Workspace";
-          if (browserTestLane) {
+          const wsDir = registeredWorkspacePaths.get(reqData.owner?.workspaceId) || [...registeredWorkspacePaths.values()][0] || "E:\\Workspace";
+          if (isBrowserTestLane) {
             activeTerminalSessions.set(sessionId, createStubTerminal(sessionId, {}));
+          } else if (!allowShell) {
+            return res.status(403).json({ error: "Real terminal shell disabled (set KITE_DEV_ALLOW_SHELL=1)" });
           } else {
-            activeTerminalSessions.set(sessionId, new TerminalSession(sessionId, wsDir));
+            const resolvedCwd = resolveWorkspacePath(wsDir, registeredWorkspacePaths.values());
+            if (!resolvedCwd) {
+              return res.status(403).json({ error: "Workspace directory outside registered roots" });
+            }
+            activeTerminalSessions.set(sessionId, new TerminalSession(sessionId, resolvedCwd));
           }
         }
         return res.json({
@@ -930,7 +1115,17 @@ app.post("/api/tauri/invoke", async (req, res) => {
 
       case "launch_workspace_terminals": {
         const seats = reqData.seats && reqData.seats.length > 0 ? reqData.seats : [{ engine: "terminal" }];
-        const wsDir = workspacePaths.get(reqData.workspaceId) || "E:\\Workspace";
+        const wsDir = registeredWorkspacePaths.get(reqData.workspaceId) || [...registeredWorkspacePaths.values()][0] || "E:\\Workspace";
+        let resolvedCwd = null;
+        if (!isBrowserTestLane) {
+          if (!allowShell) {
+            return res.status(403).json({ error: "Real terminal shell disabled (set KITE_DEV_ALLOW_SHELL=1)" });
+          }
+          resolvedCwd = resolveWorkspacePath(wsDir, registeredWorkspacePaths.values());
+          if (!resolvedCwd) {
+            return res.status(403).json({ error: "Workspace directory outside registered roots" });
+          }
+        }
         const AGENT_CODENAMES = [
           "Orion", "Nova", "Atlas", "Vega", "Titan", "Echo", "Phoenix", "Lyra", "Apex", "Zenith",
           "Cygnus", "Helios", "Falcon", "Sirius", "Altair", "Polaris", "Castor", "Pollux", "Astra", "Cosmo",
@@ -942,7 +1137,7 @@ app.post("/api/tauri/invoke", async (req, res) => {
           const engine = seat.engine || "terminal";
           const isTerm = engine === "terminal" || engine === "powershell";
           const codename = seat.agentName || (isTerm ? null : AGENT_CODENAMES[globalThis._serverCodenameIndex++ % AGENT_CODENAMES.length]);
-          if (browserTestLane) {
+          if (isBrowserTestLane) {
             activeTerminalSessions.set(
               termId,
               createStubTerminal(termId, {
@@ -952,7 +1147,7 @@ app.post("/api/tauri/invoke", async (req, res) => {
               })
             );
           } else {
-            activeTerminalSessions.set(termId, new TerminalSession(termId, wsDir));
+            activeTerminalSessions.set(termId, new TerminalSession(termId, resolvedCwd));
           }
           const name = isTerm ? (seat.label || `Terminal ${idx + 1}`) : (codename || "Agent");
           return {
@@ -1176,15 +1371,22 @@ app.post("/api/tauri/invoke", async (req, res) => {
 
       // 14. Filesystem API
       case "list_files_directory": {
-        const targetPath = reqData.path || "E:\\Workspace";
+        const requestedPath = reqData.path || [...registeredWorkspacePaths.values()][0] || "E:\\Workspace";
+        const safePath = resolveWorkspacePath(requestedPath, registeredWorkspacePaths.values());
+        if (!safePath) {
+          return res.status(403).json({ error: "Path outside registered workspace roots" });
+        }
         try {
-          const entries = fs.readdirSync(targetPath, { withFileTypes: true });
-          const items = entries.map(ent => ({
-            name: ent.name,
-            kind: ent.isDirectory() ? "directory" : "file",
-            path: path.join(targetPath, ent.name),
-            size: ent.isFile() ? fs.statSync(path.join(targetPath, ent.name)).size : 0
-          }));
+          const entries = fs.readdirSync(safePath, { withFileTypes: true });
+          const items = entries.map(ent => {
+            const entryPath = path.join(safePath, ent.name);
+            return {
+              name: ent.name,
+              kind: ent.isDirectory() ? "directory" : "file",
+              path: entryPath,
+              size: ent.isFile() ? fs.statSync(entryPath).size : 0
+            };
+          });
           return res.json({ items });
         } catch (err) {
           return res.status(500).json({ error: err.message });
@@ -1192,8 +1394,12 @@ app.post("/api/tauri/invoke", async (req, res) => {
       }
 
       case "read_files_text": {
+        const safePath = resolveWorkspacePath(reqData.path, registeredWorkspacePaths.values());
+        if (!safePath) {
+          return res.status(403).json({ error: "Path outside registered workspace roots" });
+        }
         try {
-          const content = fs.readFileSync(reqData.path, "utf8");
+          const content = fs.readFileSync(safePath, "utf8");
           return res.json({ content });
         } catch (err) {
           return res.status(500).json({ error: err.message });
@@ -1201,8 +1407,17 @@ app.post("/api/tauri/invoke", async (req, res) => {
       }
 
       case "save_files_text": {
+        if (isBrowserTestLane) {
+          return res.status(403).json({ error: "File writes disabled in browser test lane" });
+        }
+        const safePath = resolveWorkspacePath(reqData.path, registeredWorkspacePaths.values(), {
+          allowNonExistentLeaf: true,
+        });
+        if (!safePath) {
+          return res.status(403).json({ error: "Path outside registered workspace roots" });
+        }
         try {
-          fs.writeFileSync(reqData.path, reqData.content, "utf8");
+          fs.writeFileSync(safePath, reqData.content, "utf8");
           return res.json(true);
         } catch (err) {
           return res.status(500).json({ error: err.message });
@@ -1213,7 +1428,7 @@ app.post("/api/tauri/invoke", async (req, res) => {
       case "list_chat_summaries":
       case "list_agent_chat_summaries":
       case "list_live_chat_runs": {
-        if (browserTestLane && cmd === "list_agent_chat_summaries") {
+        if (isBrowserTestLane && cmd === "list_agent_chat_summaries") {
           const agentId = reqData.agentId;
           const summaries = [...agentChatThreads.values()]
             .filter((t) => !agentId || t.profileId === agentId)
@@ -1245,8 +1460,8 @@ app.post("/api/tauri/invoke", async (req, res) => {
 
       case "create_agent_chat": {
         const agentId = reqData.agentId || ANTIGRAVITY_AGENT_ID;
-        if (browserTestLane) {
-          const profile = agentsForLane().find((a) => a.id === agentId);
+        if (isBrowserTestLane) {
+          const profile = agentsForLane(isBrowserTestLane).find((a) => a.id === agentId);
           if (!profile || profile.engine !== "antigravity") {
             return res.status(400).json({
               code: "browser_lane_agent_only",
@@ -1361,13 +1576,50 @@ app.post("/api/tauri/invoke", async (req, res) => {
       }
 
       case "proxy_operator_http": {
+        if (isBrowserTestLane) {
+          return res.status(403).json({
+            success: false,
+            status: 403,
+            body: "",
+            latency_ms: 0,
+            error: "Network proxy disabled in browser test lane",
+          });
+        }
         const url = reqData.url;
+        if (!isAllowedProxyUrl(url)) {
+          return res.status(403).json({
+            success: false,
+            status: 403,
+            body: "",
+            latency_ms: 0,
+            error: "Blocked proxy target URL",
+          });
+        }
         const method = (reqData.method || "GET").toUpperCase();
         const headers = reqData.headers || {};
         const body = reqData.body ?? null;
         const started = Date.now();
         try {
-          const upstream = await fetch(url, { method, headers, body: body || undefined });
+          const parsedUrl = new URL(url);
+          const host = parsedUrl.hostname.replace(/^\[|\]$/g, "");
+          if (!net.isIP(host)) {
+            const addrs = await dns.lookup(host, { all: true });
+            if (!addrs.length || addrs.some((entry) => isPrivateOrMetadataIp(entry.address))) {
+              return res.status(403).json({
+                success: false,
+                status: 403,
+                body: "",
+                latency_ms: Date.now() - started,
+                error: "Blocked proxy target IP",
+              });
+            }
+          }
+          const upstream = await fetch(url, {
+            method,
+            headers,
+            body: body || undefined,
+            redirect: "error",
+          });
           const text = await upstream.text();
           return res.json({
             success: upstream.ok,
@@ -1397,15 +1649,29 @@ app.post("/api/tauri/invoke", async (req, res) => {
 
       case "open_external_link": {
         const url = reqData.url;
-        if (url) {
-          spawn("cmd.exe", ["/c", "start", "", url], { detached: true });
+        if (!isAllowedExternalUrl(url)) {
+          return res.status(400).json({ error: "Invalid external URL" });
+        }
+        if (!isBrowserTestLane) {
+          const safeHref = new URL(url.trim()).href;
+          if (process.platform === "win32") {
+            spawn("rundll32.exe", ["url.dll,FileProtocolHandler", safeHref], {
+              detached: true,
+              stdio: "ignore",
+              windowsHide: true,
+            });
+          } else if (process.platform === "darwin") {
+            spawn("open", [safeHref], { detached: true, stdio: "ignore", windowsHide: true });
+          } else {
+            spawn("xdg-open", [safeHref], { detached: true, stdio: "ignore", windowsHide: true });
+          }
         }
         return res.json(true);
       }
 
       case "get_subscription_quotas": {
         const force = Boolean(reqData.force);
-        const data = await getLiveQuotas(force);
+        const data = await getLiveQuotas(force, isBrowserTestLane);
         return res.json(data);
       }
 
@@ -1497,7 +1763,7 @@ app.post("/api/tauri/invoke", async (req, res) => {
       }
 
       default: {
-        if (browserTestLane) {
+        if (isBrowserTestLane) {
           if (cmd.startsWith("list_")) return res.json([]);
           if (
             cmd.startsWith("save_") ||
@@ -1523,17 +1789,47 @@ app.post("/api/tauri/invoke", async (req, res) => {
   }
 });
 
-const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 1420;
-app.listen(PORT, "127.0.0.1", () => {
-  console.log(`
+  return { app, token, workspacePaths: registeredWorkspacePaths };
+}
+
+export function startServer(options = {}) {
+  if (!options.skipDb) {
+    try {
+      if (fs.existsSync(DB_PATH)) {
+        new DatabaseSync(DB_PATH);
+        console.log(`[SQLite] Connected to ${DB_PATH}`);
+      } else {
+        const localDbPath = path.join(ROOT_DIR, "kite.sqlite3");
+        new DatabaseSync(localDbPath);
+        console.log(`[SQLite] Created local DB at ${localDbPath}`);
+      }
+    } catch (e) {
+      console.warn(`[SQLite] Warning: Could not connect to DB (${e.message}), using in-memory state`);
+    }
+  }
+
+  const { app, token } = createServerApp(options);
+  const port = options.port ?? (process.env.PORT ? parseInt(process.env.PORT, 10) : 1420);
+  const server = app.listen(port, "127.0.0.1", () => {
+    const addr = server.address();
+    const boundPort = typeof addr === "object" && addr ? addr.port : port;
+    console.log(`
 =====================================================
   Kite Code - Desktop Application
 =====================================================
-  Running at: http://127.0.0.1:${PORT}
+  Running at: http://127.0.0.1:${boundPort}
   Account:    ${currentUser.name} (${currentUser.email})
   Tier:       Ultra Plan (Pre-authenticated)
   Frontend:   ${FRONTEND_DIR}
   Workspace:  E:\\Workspace & E:\\Kite
+  Auth:       ${process.env.KITE_BROWSER_TEST === "1" ? "browser-test-lane" : "Bearer token required"}
 =====================================================
 `);
-});
+  });
+  return { server, app, token };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  startServer();
+}

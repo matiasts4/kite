@@ -71,10 +71,12 @@ fn bind_dispatch_listener(
         "port": port,
         "pid": std::process::id(),
     });
-    if let Some(parent) = endpoint_file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if std::fs::write(endpoint_file, serde_json::to_vec_pretty(&body).unwrap_or_default()).is_err() {
+    if crate::persist::write_private_file(
+        endpoint_file,
+        &serde_json::to_vec_pretty(&body).unwrap_or_default(),
+    )
+    .is_err()
+    {
         if track_gui_port {
             GUI_BRIDGE_PORT.store(0, Ordering::SeqCst);
         } else {
@@ -3703,10 +3705,20 @@ fn execute_argv_dispatch(request: &Value, id: &str, argv: &[String]) -> Value {
 }
 
 fn handle_client(stream: TcpStream, token: &str) {
+    use std::io::Read;
+    const MAX_WIRE_LINE_BYTES: u64 = 16 * 1024 * 1024;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
+    let bytes_read = match (&mut reader).take(MAX_WIRE_LINE_BYTES).read_line(&mut line) {
+        Ok(0) | Err(_) => return,
+        Ok(n) => n,
+    };
+    if bytes_read as u64 >= MAX_WIRE_LINE_BYTES && !line.ends_with('\n') {
+        let _ = write_response(
+            &mut reader,
+            &json!({ "exit": 1, "receipt": bad_token_receipt("cli", "dispatch") }),
+        );
         return;
     }
     let request: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);

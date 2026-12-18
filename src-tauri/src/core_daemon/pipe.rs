@@ -105,6 +105,21 @@ pub fn get_core_pipe_name() -> String {
             .filter(|v| !v.is_empty())
         {
             format!("{xdg}/{stem}.sock")
+        } else if let Some(home) = std::env::var("HOME")
+            .ok()
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty())
+        {
+            let dir = std::path::PathBuf::from(&home)
+                .join(".local")
+                .join("state")
+                .join("kite");
+            let _ = std::fs::create_dir_all(&dir);
+            #[cfg(unix)]
+            crate::persist::set_private_dir_perms(&dir);
+            dir.join(format!("{stem}.sock"))
+                .to_string_lossy()
+                .into_owned()
         } else {
             let uid = current_unix_uid();
             format!("/tmp/{stem}-{uid}.sock")
@@ -125,18 +140,15 @@ pub fn get_or_create_core_token() -> String {
         }
     }
 
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
     let token = format!("kt-{}", uuid::Uuid::new_v4().simple());
-    let _ = std::fs::write(&path, &token);
+    let _ = crate::persist::write_private_file(&path, token.as_bytes());
     token
 }
 
 pub fn validate_core_token(token: &str) -> bool {
+    use subtle::ConstantTimeEq;
     let expected = get_or_create_core_token();
-    !token.is_empty() && token == expected
+    !token.is_empty() && bool::from(token.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 /// Lightweight `FACTS` payload for a session, emitted whenever metadata changes.

@@ -168,6 +168,10 @@ pub(crate) fn resolve_test_roaming_app_dir(appdata: Option<&str>, fallback: &Pat
     fallback.join(app_data_folder())
 }
 
+#[path = "persist_fs_perms.rs"]
+mod fs_perms;
+pub(crate) use fs_perms::{set_private_dir_perms, set_private_file_perms, write_private_file};
+
 pub fn roaming_app_dir() -> PathBuf {
     #[cfg(test)]
     {
@@ -179,6 +183,8 @@ pub fn roaming_app_dir() -> PathBuf {
                 uuid::Uuid::new_v4().simple()
             ));
             let _ = fs::create_dir_all(&dir);
+            #[cfg(unix)]
+            set_private_dir_perms(&dir);
             dir
         });
         let override_dir = if cfg!(windows) {
@@ -189,11 +195,19 @@ pub fn roaming_app_dir() -> PathBuf {
                 .filter(|v| !v.trim().is_empty())
                 .or_else(|| std::env::var("APPDATA").ok())
         };
-        return resolve_test_roaming_app_dir(override_dir.as_deref(), fallback);
+        let resolved = resolve_test_roaming_app_dir(override_dir.as_deref(), fallback);
+        let _ = fs::create_dir_all(&resolved);
+        #[cfg(unix)]
+        set_private_dir_perms(&resolved);
+        return resolved;
     }
     #[cfg(not(test))]
     {
-        kite_cli_core::user_path::kite_app_data_dir(cfg!(debug_assertions))
+        let dir = kite_cli_core::user_path::kite_app_data_dir(cfg!(debug_assertions));
+        let _ = fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        set_private_dir_perms(&dir);
+        dir
     }
 }
 
@@ -609,8 +623,12 @@ fn open_connection() -> Connection {
     let p = db_path();
     if let Some(parent) = p.parent() {
         let _ = fs::create_dir_all(parent);
+        #[cfg(unix)]
+        set_private_dir_perms(parent);
     }
     let conn = Connection::open(&p).expect("failed to open studio.sqlite");
+    #[cfg(unix)]
+    set_private_file_perms(&p);
     configure_sqlite_pragmas(&conn).expect("failed to configure sqlite pragmas");
     conn.execute_batch(SCHEMA_SQL)
         .expect("failed to initialize sqlite schema");

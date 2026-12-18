@@ -356,9 +356,7 @@ fn read_disk_mcp_hub_info() -> Option<(u16, String)> {
     Some((port, token))
 }
 
-pub fn check_token(expected: &str, presented: &str) -> bool {
-    !expected.is_empty() && expected == presented
-}
+pub fn check_token(expected: &str, presented: &str) -> bool { !expected.is_empty() && bool::from(subtle::ConstantTimeEq::ct_eq(expected.as_bytes(), presented.as_bytes())) }
 
 pub fn offline_receipt(id: &str, op: &str) -> Receipt {
     Receipt::new(

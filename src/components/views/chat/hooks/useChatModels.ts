@@ -23,55 +23,71 @@ function dynamicProviders(): ChatProvider[] {
   );
 }
 
+/** A good list older than this is revalidated (forced native fetch) when the picker ensures it. */
+export const MODEL_REVALIDATE_AFTER_MS = 30_000;
+
 export function useChatModels(activeProvider?: ChatProvider) {
   const [dynamicModelsMap, setDynamicModelsMap] = useState<Record<string, ModelOption[]>>({});
   const [catalogStateMap, setCatalogStateMap] = useState<Record<string, CatalogAvailability>>({});
   const [orchestratorConfig, setOrchestratorConfig] = useState<OrchestratorCatalogConfig | null>(null);
   const [isRefreshingModels, setIsRefreshingModels] = useState<boolean>(false);
-  // A successful list is requested at most once per mounted session unless a
-  // caller forces a refresh. An empty or failed fetch stays retryable so
-  // selecting that provider later can pick up a catalog that was not ready
-  // at mount (Grok's CLI list is often empty until the account cache is read).
+  // A good list is kept in memory and revalidated by `ensureDynamicModels`
+  // once it is older than MODEL_REVALIDATE_AFTER_MS (the picker ensures on
+  // open), so models released mid-session show up. An empty or failed fetch
+  // stays retryable so selecting that provider later can pick up a catalog
+  // that was not ready at mount (Grok's CLI list is often empty until the
+  // account cache is read).
   const requestedProvidersRef = useRef<Set<string>>(new Set());
-  const inFlightProvidersRef = useRef<Set<string>>(new Set());
+  const fetchedAtRef = useRef<Map<string, number>>(new Map());
+  const inFlightRef = useRef<Map<string, Promise<void>>>(new Map());
 
-  const fetchDynamicModels = useCallback(async (provider: ChatProvider, forceRefresh = false) => {
-    if (!forceRefresh) {
-      if (requestedProvidersRef.current.has(provider)) return;
-      if (inFlightProvidersRef.current.has(provider)) return;
+  const fetchDynamicModels = useCallback((provider: ChatProvider, forceRefresh = false) => {
+    const inFlight = inFlightRef.current.get(provider);
+    if (inFlight) return inFlight;
+    if (!forceRefresh && requestedProvidersRef.current.has(provider)) return Promise.resolve();
+    // With a good list on screen, a refetch is a silent revalidation: no
+    // loading flash, and an empty or failed answer keeps the list and state.
+    const revalidating = requestedProvidersRef.current.has(provider);
+    if (!revalidating) {
+      setCatalogStateMap((prev) => ({ ...prev, [provider]: 'loading' }));
     }
-    inFlightProvidersRef.current.add(provider);
-    setCatalogStateMap((prev) => ({ ...prev, [provider]: 'loading' }));
-    try {
-      const res = await invokeCommand<ProviderModelsResponse>('list_chat_provider_models', {
-        provider,
-        forceRefresh,
-      });
-      const models = res && Array.isArray(res.models) ? res.models : [];
-      const remote = res?.catalogState;
-      const nextState: CatalogAvailability =
-        models.length > 0
-          ? 'ready'
-          : remote === 'missing-binary' || remote === 'too-old' || remote === 'signed-out'
+    const run = (async () => {
+      try {
+        const res = await invokeCommand<ProviderModelsResponse>('list_chat_provider_models', {
+          provider,
+          forceRefresh,
+        });
+        const models = res && Array.isArray(res.models) ? res.models : [];
+        if (provider === 'antigravity' && res?.orchestratorConfig) {
+          setOrchestratorConfig(res.orchestratorConfig);
+        }
+        if (models.length > 0) {
+          requestedProvidersRef.current.add(provider);
+          fetchedAtRef.current.set(provider, Date.now());
+          setDynamicModelsMap((prev) => ({ ...prev, [provider]: models }));
+          setCatalogStateMap((prev) => ({ ...prev, [provider]: 'ready' }));
+          return;
+        }
+        // An empty response keeps the static catalog and any previously fetched list usable.
+        if (revalidating) return;
+        const remote = res?.catalogState;
+        const nextState: CatalogAvailability =
+          remote === 'missing-binary' || remote === 'too-old' || remote === 'signed-out'
             ? remote
             : 'empty';
-      setCatalogStateMap((prev) => ({ ...prev, [provider]: nextState }));
-      if (provider === 'antigravity' && res?.orchestratorConfig) {
-        setOrchestratorConfig(res.orchestratorConfig);
+        setCatalogStateMap((prev) => ({ ...prev, [provider]: nextState }));
+      } catch {
+        if (revalidating) return;
+        setCatalogStateMap((prev) => ({
+          ...prev,
+          [provider]: prev[provider] === 'loading' ? 'empty' : prev[provider],
+        }));
+      } finally {
+        inFlightRef.current.delete(provider);
       }
-      // An empty response keeps the static catalog and any previously fetched list usable.
-      if (models.length > 0) {
-        requestedProvidersRef.current.add(provider);
-        setDynamicModelsMap((prev) => ({ ...prev, [provider]: models }));
-      }
-    } catch {
-      setCatalogStateMap((prev) => ({
-        ...prev,
-        [provider]: prev[provider] === 'loading' ? 'empty' : prev[provider],
-      }));
-    } finally {
-      inFlightProvidersRef.current.delete(provider);
-    }
+    })();
+    inFlightRef.current.set(provider, run);
+    return run;
   }, []);
 
   // Fetch the active dynamic provider immediately and stagger non-active providers
@@ -100,7 +116,10 @@ export function useChatModels(activeProvider?: ChatProvider) {
 
   const ensureDynamicModels = useCallback(
     (provider: ChatProvider) => {
-      void fetchDynamicModels(provider);
+      const fetchedAt = fetchedAtRef.current.get(provider);
+      const stale =
+        fetchedAt !== undefined && Date.now() - fetchedAt >= MODEL_REVALIDATE_AFTER_MS;
+      void fetchDynamicModels(provider, stale);
     },
     [fetchDynamicModels]
   );

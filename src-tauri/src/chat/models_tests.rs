@@ -493,6 +493,33 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)
     }
 
     #[test]
+    fn disk_model_cache_promotion_keeps_the_entry_age() {
+        let path = std::env::temp_dir().join(format!(
+            "kite-model-cache-age-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let twenty_minutes_ms: i64 = 20 * 60 * 1000;
+        let entry = json!({
+            "antigravity|": {
+                "schemaVersion": DISK_CACHE_SCHEMA_VERSION,
+                "cachedAtUnixMs": now_unix_ms() - twenty_minutes_ms,
+                "models": [{ "id": "gemini-4-neon", "name": "Gemini 4 Neon" }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&entry).unwrap()).unwrap();
+
+        let (models, age) = load_provider_models_from_disk_with_age_at(&path, "antigravity|")
+            .expect("fresh-schema entry inside the disk TTL must load");
+        assert_eq!(models.len(), 1);
+        assert!(age >= std::time::Duration::from_secs(20 * 60), "age {age:?} must reflect the disk timestamp");
+        assert!(
+            cached_instant_for_age(age).elapsed() >= MODEL_CACHE_TTL,
+            "a 20-minute-old disk entry must be expired for the 15-minute memory TTL"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn grok_text_list_has_no_invented_effort_until_the_catalog_says_so() {
         let raw = "Available models:\n  * grok-4.7 (default)\n  - grok-4.5\n";
         let mut models = parse_grok_models(raw);

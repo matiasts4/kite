@@ -864,6 +864,49 @@ html[data-theme='light'] .kite-effort-thumb {
   color: var(--text-faint);
 }
 
+/* Subtle icon-only model re-sync in the section header corner. */
+.kite-model-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px;
+  line-height: 0;
+  border: 0;
+  border-radius: var(--vl-radius-xs);
+  background: transparent;
+  color: var(--text-faint);
+  opacity: 0.7;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.kite-model-refresh-btn:hover,
+.kite-model-refresh-btn:focus-visible {
+  opacity: 1;
+  color: var(--text-secondary);
+  background: var(--hover-fill);
+}
+
+.kite-model-refresh-btn:disabled {
+  cursor: default;
+}
+
+.kite-model-refresh-btn--spinning svg {
+  animation: kite-model-refresh-spin 900ms linear infinite;
+}
+
+@keyframes kite-model-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kite-model-refresh-btn--spinning svg {
+    animation: none;
+  }
+}
+
 .kite-model-list {
   flex: 1 1 auto;
   min-height: 7rem;

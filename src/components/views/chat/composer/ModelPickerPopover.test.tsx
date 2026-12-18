@@ -45,6 +45,82 @@ describe('ModelPickerPopover — Multi-Provider Favorites', () => {
     expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent('Gemini 3.8 Flash');
   });
 
+  it('ensures the shown provider catalog every time the picker opens', () => {
+    const ensureDynamicModels = vi.fn();
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model="gemini-3.8-flash"
+        declaration={mockDeclaration}
+        ensureDynamicModels={ensureDynamicModels}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+    const trigger = screen.getByRole('combobox', { name: 'Model' });
+
+    fireEvent.click(trigger);
+    expect(ensureDynamicModels).toHaveBeenCalledWith('antigravity');
+    const afterFirstOpen = ensureDynamicModels.mock.calls.length;
+
+    fireEvent.click(trigger);
+    fireEvent.click(trigger);
+    expect(ensureDynamicModels.mock.calls.length).toBeGreaterThan(afterFirstOpen);
+    const calls = ensureDynamicModels.mock.calls;
+    expect(calls[calls.length - 1]).toEqual(['antigravity']);
+  });
+
+  it('renders a subtle refresh icon that re-syncs the shown provider', () => {
+    const onRefreshModels = vi.fn();
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model="gemini-3.8-flash"
+        declaration={mockDeclaration}
+        onRefreshModels={onRefreshModels}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+
+    const refresh = screen.getByRole('button', { name: 'Refresh models' });
+    expect(refresh).toHaveClass('kite-model-refresh-btn');
+    expect(refresh).not.toHaveTextContent(/\S/);
+    fireEvent.click(refresh);
+    expect(onRefreshModels).toHaveBeenCalledTimes(1);
+    expect(onRefreshModels).toHaveBeenCalledWith('antigravity');
+  });
+
+  it('disables and spins the refresh icon while refreshing, and hides it without a handler', () => {
+    const { rerender } = render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model="gemini-3.8-flash"
+        declaration={mockDeclaration}
+        isRefreshingModels
+        onRefreshModels={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+    const refresh = screen.getByRole('button', { name: 'Refresh models' });
+    expect(refresh).toBeDisabled();
+    expect(refresh).toHaveClass('kite-model-refresh-btn--spinning');
+
+    rerender(
+      <ModelPickerPopover
+        provider="antigravity"
+        model="gemini-3.8-flash"
+        declaration={mockDeclaration}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Refresh models' })).toBeNull();
+  });
+
   it('displays favorite models across multiple providers in the favorites tab', () => {
     // Pre-seed localStorage with favorites from both Antigravity and Grok
     localStorage.setItem(

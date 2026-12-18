@@ -39,6 +39,7 @@ import {
 import { DriverDeclaration, DriverChoice, DriverModelChoice } from '../../../../lib/session/types';
 import { BrandLogo } from '../../agents/engineMetadata';
 import { SearchIcon, CheckIcon, PlusIcon } from '../ChatIcons';
+import { ModelPickerSectionHeader } from './ModelPickerSectionHeader';
 import { resolveEffortGlyph } from '../effortGlyph';
 import {
   EffortBarsSvg,
@@ -212,6 +213,8 @@ export interface ModelPickerPopoverProps {
   catalogState?: CatalogEmptyKind | null;
   liveProviders?: readonly ChatProviderDescriptor[];
   ensureDynamicModels?: (provider: ChatProvider) => void;
+  isRefreshingModels?: boolean;
+  onRefreshModels?: (provider: ChatProvider) => void;
   onAddProvider?: () => void;
   onSelectModel: (modelId: string | null, targetProvider?: ChatProvider) => void;
   onSelectProvider: (provider: ChatProvider) => void;
@@ -235,6 +238,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   catalogState = null,
   liveProviders: liveProvidersProp,
   ensureDynamicModels,
+  isRefreshingModels = false,
+  onRefreshModels,
   onAddProvider,
   onSelectModel,
   onSelectProvider,
@@ -344,15 +349,21 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
     }
   }, [isOpen]);
 
+  // Providers whose catalogs the open picker shows. Opening the picker or
+  // switching tabs ensures them, which revalidates lists older than the
+  // hook's revalidation window so newly released models appear.
+  const shownProviders = useMemo<ChatProvider[]>(
+    () =>
+      activeRailTab === 'favorites'
+        ? Array.from(new Set([provider, ...favorites.map((f) => f.provider)]))
+        : [activeRailTab as ChatProvider],
+    [activeRailTab, provider, favorites]
+  );
+
   useEffect(() => {
     if (!isOpen) return;
-    if (activeRailTab === 'favorites') {
-      const unique = new Set([provider, ...favorites.map((f) => f.provider)]);
-      unique.forEach((p) => ensureDynamicModels?.(p));
-    } else {
-      ensureDynamicModels?.(activeRailTab as ChatProvider);
-    }
-  }, [isOpen, provider, activeRailTab, favorites, ensureDynamicModels]);
+    shownProviders.forEach((p) => ensureDynamicModels?.(p));
+  }, [isOpen, shownProviders, ensureDynamicModels]);
 
   // Close on outside click or escape
   useEffect(() => {
@@ -974,36 +985,21 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                 />
               </div>
 
-              {/* Category Header */}
-              <div className="kite-model-section-header">
-                <span>
-                  {activeRailTab === 'favorites'
+              <ModelPickerSectionHeader
+                title={
+                  activeRailTab === 'favorites'
                     ? t('favoriteModels')
-                    : t('providerModelsTitle', { provider: activeTabProviderRow.label })}
-                </span>
-                {activeRailTab !== 'favorites' &&
-                  (activeTabProviderRow.detail || activeTabStatusBadge) && (
-                    <span className="inline-flex items-center gap-1.5">
-                      {activeTabStatusBadge && (
-                        <span
-                          data-provider-status={effectiveStatusKind ?? undefined}
-                          className={`kite-model-item-badge ${
-                            effectiveStatusKind === 'missing-binary'
-                              ? 'kite-model-item-badge--exhausted'
-                              : 'kite-model-item-badge--low'
-                          }`}
-                        >
-                          {activeTabStatusBadge}
-                        </span>
-                      )}
-                      {activeTabProviderRow.detail && (
-                        <span className="kite-model-section-vendor">
-                          {activeTabProviderRow.detail}
-                        </span>
-                      )}
-                    </span>
-                  )}
-              </div>
+                    : t('providerModelsTitle', { provider: activeTabProviderRow.label })
+                }
+                statusBadge={activeRailTab !== 'favorites' ? activeTabStatusBadge : null}
+                statusKind={effectiveStatusKind}
+                vendor={activeRailTab !== 'favorites' ? activeTabProviderRow.detail : null}
+                refreshLabel={t('refreshModelsAria')}
+                isRefreshing={isRefreshingModels}
+                onRefresh={
+                  onRefreshModels && (() => shownProviders.forEach((p) => onRefreshModels(p)))
+                }
+              />
 
               {activeRailTab !== 'favorites' && effectiveStatusKind && (
                 <div

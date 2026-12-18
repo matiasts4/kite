@@ -137,10 +137,7 @@ pub async fn opencode_go_credential_status() -> Value {
 pub fn resolve_credential(home: &Path) -> (Option<Credential>, Vec<String>) {
     let mut notes = Vec::new();
 
-    for config in [
-        home.join(".kite").join("opencode-go-quota.json"),
-        home.join(".devhub").join("opencode-go-quota.json"),
-    ] {
+    for config in [home.join(".kite").join("opencode-go-quota.json")] {
         if let Some(value) = read_json_file(&config) {
             if let Some(key) = api_key_from_flat_config(&value) {
                 return (

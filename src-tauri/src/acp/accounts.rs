@@ -97,6 +97,118 @@ fn merge_plugin_metadata_into_server(existing: &mut Value, plugin_srv: &Value) {
     }
 }
 
+fn parse_toml_mcp_servers(
+    raw: &str,
+    provider: &str,
+    provider_label: &str,
+    description: &str,
+    source_path: &str,
+) -> Vec<Value> {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, (String, String, bool)> = HashMap::new();
+    let mut active_canon: Option<String> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            active_canon = None;
+            if let Some(rest) = trimmed.strip_prefix("[mcp_servers.") {
+                if let Some(name) = rest.strip_suffix(']') {
+                    let clean = name.trim().trim_matches('"').trim_matches('\'');
+                    if !clean.is_empty() && !clean.contains('.') {
+                        let canon = crate::plugins::canonical_mcp_server_key(clean);
+                        if canon == "kite-dispatch" || canon.is_empty() {
+                            continue;
+                        }
+                        if !map.contains_key(&canon) {
+                            order.push(canon.clone());
+                        }
+                        map.insert(canon.clone(), (clean.to_string(), "toml".to_string(), false));
+                        active_canon = Some(canon);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(ref canon) = active_canon {
+            if let Some((raw_k, raw_v)) = trimmed.split_once('=') {
+                let key = raw_k.trim();
+                let val = raw_v
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                if let Some((_, transport, disabled)) = map.get_mut(canon) {
+                    if (key == "enabled" && val.eq_ignore_ascii_case("false"))
+                        || (key == "disabled" && val.eq_ignore_ascii_case("true"))
+                    {
+                        *disabled = true;
+                    } else if key == "url" && !val.is_empty() {
+                        *transport = "http".to_string();
+                    } else if key == "command" && !val.is_empty() && *transport == "toml" {
+                        *transport = "stdio".to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    let mut servers = Vec::new();
+    for canon in order {
+        let Some((clean, transport, disabled)) = map.remove(&canon) else {
+            continue;
+        };
+        if disabled {
+            continue;
+        }
+        servers.push(json!({
+            "id": format!("mcp:{}:{}", provider, clean),
+            "name": clean,
+            "provider": provider,
+            "providerLabel": provider_label,
+            "transport": transport,
+            "status": "configured",
+            "builtin": false,
+            "description": description,
+            "toolCount": 0,
+            "tools": [],
+            "sourcePath": source_path
+        }));
+    }
+    servers
+}
+
+fn collect_opencode_mcp_entries<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+) -> Vec<(&'a str, &'a Value)> {
+    let mut entries = Vec::new();
+    for (name, cfg) in obj {
+        if name == "servers" {
+            if let Some(nested) = cfg.as_object() {
+                let is_server_def = nested.contains_key("command")
+                    || nested.contains_key("url")
+                    || nested.contains_key("serverUrl")
+                    || nested.contains_key("type");
+                if !is_server_def {
+                    for (nested_name, nested_cfg) in nested {
+                        if nested_cfg.is_object() {
+                            entries.push((nested_name.as_str(), nested_cfg));
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        entries.push((name.as_str(), cfg));
+    }
+    entries
+}
+
 pub fn user_home_dir() -> PathBuf {
     if let Ok(p) = std::env::var("USERPROFILE") {
         PathBuf::from(p)
@@ -247,10 +359,9 @@ fn list_provider_mcp_servers_with_home_and_plugins(
     });
     all_servers.push(kite_dispatch_builtin);
 
-    // 2. Antigravity Native MCPs (real config files + plugins + non-duplicate schema dirs)
+    // 2. Antigravity Native MCPs (real config files + enabled plugins only; schema cache is enrichment-only)
     let mut agy_servers: Vec<Value> = Vec::new();
     let mut seen_agy_canonical: HashSet<String> = HashSet::new();
-    let mut configured_plugin_keys: HashSet<String> = HashSet::new();
 
     let agy_config_candidates = [
         (
@@ -272,6 +383,10 @@ fn list_provider_mcp_servers_with_home_and_plugins(
         (
             home.join(".gemini").join("settings.json"),
             "~/.gemini/settings.json",
+        ),
+        (
+            home.join(".gemini").join("antigravity").join("settings.json"),
+            "~/.gemini/antigravity/settings.json",
         ),
     ];
 
@@ -358,7 +473,6 @@ fn list_provider_mcp_servers_with_home_and_plugins(
                     {
                         continue;
                     }
-                    configured_plugin_keys.insert(canon.clone());
                     let entry_canon = crate::plugins::canonical_mcp_server_key(entry_name);
                     let tools = schema_tools
                         .get(&canon)
@@ -384,43 +498,6 @@ fn list_provider_mcp_servers_with_home_and_plugins(
                 }
             }
         }
-    }
-
-    let mut remaining_schemas: Vec<(String, String, Vec<String>, String)> = schema_tools
-        .into_iter()
-        .map(|(canon, (display, tools, path))| (canon, display, tools, path))
-        .collect();
-    remaining_schemas.sort_by(|a, b| a.1.cmp(&b.1));
-
-    for (canon_key, display_name, tools, dir_str) in remaining_schemas {
-        if canon_key == "kite-dispatch" || seen_agy_canonical.contains(&canon_key) {
-            continue;
-        }
-        let bare_suffix = format!("_{canon_key}");
-        if configured_plugin_keys
-            .iter()
-            .any(|k| k.ends_with(&bare_suffix))
-            || seen_agy_canonical
-                .iter()
-                .any(|k| k.ends_with(&bare_suffix))
-        {
-            continue;
-        }
-        let srv = json!({
-            "id": format!("mcp:antigravity:{}", display_name),
-            "name": display_name,
-            "provider": "antigravity",
-            "providerLabel": "Antigravity",
-            "transport": "native-schema",
-            "status": "ready",
-            "builtin": false,
-            "description": format!("Antigravity native MCP server ({} tools discovered)", tools.len()),
-            "toolCount": tools.len(),
-            "tools": tools,
-            "sourcePath": dir_str
-        });
-        agy_servers.push(srv.clone());
-        all_servers.push(srv);
     }
 
     providers.push(json!({
@@ -471,97 +548,29 @@ fn list_provider_mcp_servers_with_home_and_plugins(
     }));
 
     // 4. Codex Native MCPs (~/.codex/config.toml)
-    let mut codex_servers: Vec<Value> = Vec::new();
     let codex_path = home.join(".codex").join("config.toml");
-    if codex_path.is_file() {
-        if let Ok(raw) = std::fs::read_to_string(&codex_path) {
-            let mut codex_order: Vec<String> = Vec::new();
-            let mut codex_map: HashMap<String, (String, String, bool)> = HashMap::new();
-            let mut active_codex_canon: Option<String> = None;
-
-            for line in raw.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
-                }
-                if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                    active_codex_canon = None;
-                    if let Some(rest) = trimmed.strip_prefix("[mcp_servers.") {
-                        if let Some(name) = rest.strip_suffix(']') {
-                            let clean = name.trim().trim_matches('"').trim_matches('\'');
-                            if !clean.is_empty() && !clean.contains('.') {
-                                let canon = crate::plugins::canonical_mcp_server_key(clean);
-                                if canon == "kite-dispatch" || canon.is_empty() {
-                                    continue;
-                                }
-                                if !codex_map.contains_key(&canon) {
-                                    codex_order.push(canon.clone());
-                                }
-                                codex_map.insert(
-                                    canon.clone(),
-                                    (clean.to_string(), "toml".to_string(), false),
-                                );
-                                active_codex_canon = Some(canon);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if let Some(ref canon) = active_codex_canon {
-                    if let Some((raw_k, raw_v)) = trimmed.split_once('=') {
-                        let key = raw_k.trim();
-                        let val = raw_v
-                            .split('#')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .trim_matches('"')
-                            .trim_matches('\'');
-                        if let Some((_, transport, disabled)) = codex_map.get_mut(canon) {
-                            if (key == "enabled" && val.eq_ignore_ascii_case("false"))
-                                || (key == "disabled" && val.eq_ignore_ascii_case("true"))
-                            {
-                                *disabled = true;
-                            } else if key == "url" && !val.is_empty() {
-                                *transport = "http".to_string();
-                            } else if key == "command" && !val.is_empty() && *transport == "toml" {
-                                *transport = "stdio".to_string();
-                            }
-                        }
-                    }
-                }
-            }
-
-            let source_path = codex_path.to_string_lossy().to_string();
-            for canon in codex_order {
-                let Some((clean, transport, disabled)) = codex_map.remove(&canon) else {
-                    continue;
-                };
-                if disabled {
-                    continue;
-                }
-                let srv = json!({
-                    "id": format!("mcp:codex:{}", clean),
-                    "name": clean,
-                    "provider": "codex",
-                    "providerLabel": "Codex",
-                    "transport": transport,
-                    "status": "configured",
-                    "builtin": false,
-                    "description": "Configured in ~/.codex/config.toml",
-                    "toolCount": 0,
-                    "tools": [],
-                    "sourcePath": source_path
-                });
-                codex_servers.push(srv.clone());
-                all_servers.push(srv);
-            }
-        }
-    }
+    let codex_source = codex_path.to_string_lossy().to_string();
+    let codex_servers: Vec<Value> = if codex_path.is_file() {
+        std::fs::read_to_string(&codex_path)
+            .ok()
+            .map(|raw| {
+                parse_toml_mcp_servers(
+                    &raw,
+                    "codex",
+                    "Codex",
+                    "Configured in ~/.codex/config.toml",
+                    &codex_source,
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    all_servers.extend(codex_servers.iter().cloned());
     providers.push(json!({
         "provider": "codex",
         "label": "Codex",
-        "configPath": codex_path.to_string_lossy().to_string(),
+        "configPath": codex_source,
         "servers": codex_servers
     }));
 
@@ -644,8 +653,8 @@ fn list_provider_mcp_servers_with_home_and_plugins(
         if let Ok(raw) = std::fs::read_to_string(&opencode_path) {
             if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
                 if let Some(obj) = parsed.get("mcp").and_then(|v| v.as_object()) {
-                    for (name, cfg) in obj {
-                        let enabled = cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                    for (name, cfg) in collect_opencode_mcp_entries(obj) {
+                        let enabled = !is_mcp_entry_disabled_in_config(cfg);
                         let cmd_str = cfg.get("command").and_then(|v| {
                             v.as_str().map(String::from).or_else(|| {
                                 v.as_array().and_then(|arr| {
@@ -699,6 +708,35 @@ fn list_provider_mcp_servers_with_home_and_plugins(
         "configPath": opencode_path.to_string_lossy().to_string(),
         "servers": opencode_servers
     }));
+
+    // 7b. Grok Native MCPs (~/.grok/config.toml)
+    let grok_path = home.join(".grok").join("config.toml");
+    let grok_source = grok_path.to_string_lossy().to_string();
+    let grok_servers: Vec<Value> = if grok_path.is_file() {
+        std::fs::read_to_string(&grok_path)
+            .ok()
+            .map(|raw| {
+                parse_toml_mcp_servers(
+                    &raw,
+                    "grok",
+                    "Grok",
+                    "Configured in ~/.grok/config.toml",
+                    &grok_source,
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !grok_servers.is_empty() {
+        all_servers.extend(grok_servers.iter().cloned());
+        providers.push(json!({
+            "provider": "grok",
+            "label": "Grok",
+            "configPath": grok_source,
+            "servers": grok_servers
+        }));
+    }
 
     // 8. Active Extension / Plugin MCP servers (canonically deduplicated & merged)
     let mut added_plugin_servers: Vec<Value> = Vec::new();
@@ -775,399 +813,5 @@ fn list_provider_mcp_servers_with_home_and_plugins(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opencode_mcp_discovery_parses_local_remote_and_disabled_entries() {
-        let temp_home = std::env::temp_dir().join(format!(
-            "kite-opencode-mcp-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let opencode_dir = temp_home.join(".config").join("opencode");
-        std::fs::create_dir_all(&opencode_dir).expect("create temp opencode dir");
-        let opencode_cfg = json!({
-            "mcp": {
-                "kite-tasks": {
-                    "type": "local",
-                    "command": ["kite", "mcp", "tasks"],
-                    "enabled": true
-                },
-                "remote-ctx": {
-                    "type": "remote",
-                    "url": "https://mcp.example.com/sse",
-                    "enabled": false
-                },
-                "default-enabled": {
-                    "type": "local",
-                    "command": ["npx", "-y", "@example/mcp"]
-                }
-            }
-        });
-        std::fs::write(
-            opencode_dir.join("opencode.json"),
-            serde_json::to_string_pretty(&opencode_cfg).unwrap(),
-        )
-        .expect("write opencode.json");
-
-        let res = list_provider_mcp_servers_with_home(&temp_home, Some(json!({ "provider": "opencode" })));
-        let providers = res["providers"].as_array().expect("providers array");
-        let opencode = providers
-            .iter()
-            .find(|p| p.get("provider").and_then(|v| v.as_str()) == Some("opencode"))
-            .expect("opencode provider");
-        let opencode_servers = opencode["servers"].as_array().expect("opencode servers");
-        assert_eq!(opencode_servers.len(), 3);
-
-        let kite_tasks = opencode_servers
-            .iter()
-            .find(|s| s.get("name").and_then(|v| v.as_str()) == Some("kite-tasks"))
-            .expect("kite-tasks server");
-        assert_eq!(kite_tasks["id"], "mcp:opencode:kite-tasks");
-        assert_eq!(kite_tasks["transport"], "kite");
-        assert_eq!(kite_tasks["status"], "configured");
-        assert_eq!(kite_tasks["enabled"], true);
-
-        let remote_ctx = opencode_servers
-            .iter()
-            .find(|s| s.get("name").and_then(|v| v.as_str()) == Some("remote-ctx"))
-            .expect("remote-ctx server");
-        assert_eq!(remote_ctx["id"], "mcp:opencode:remote-ctx");
-        assert_eq!(remote_ctx["transport"], "https://mcp.example.com/sse");
-        assert_eq!(remote_ctx["status"], "disabled");
-        assert_eq!(remote_ctx["enabled"], false);
-
-        let default_enabled = opencode_servers
-            .iter()
-            .find(|s| s.get("name").and_then(|v| v.as_str()) == Some("default-enabled"))
-            .expect("default-enabled server");
-        assert_eq!(default_enabled["status"], "configured");
-        assert_eq!(default_enabled["enabled"], true);
-
-        let filtered = res["servers"].as_array().expect("filtered servers");
-        assert!(filtered.iter().any(|s| s["id"] == "mcp:opencode:kite-tasks"));
-        assert!(filtered.iter().any(|s| s["id"] == "mcp:kite:kite-tasks"));
-
-        let _ = std::fs::remove_dir_all(&temp_home);
-    }
-
-    #[test]
-    fn plugin_mcp_servers_merge_dedup_and_pass_provider_filter() {
-        let temp_home = std::env::temp_dir().join(format!(
-            "kite-plugin-mcp-acct-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&temp_home).expect("create temp home");
-
-        let plugin_entries = vec![
-            json!({
-                "id": "mcp:kite:kite-tasks",
-                "name": "kite-tasks",
-                "provider": "kite",
-                "providerLabel": "Extension",
-                "transport": "stdio",
-                "status": "configured",
-                "builtin": false,
-                "pluginId": "dup",
-                "description": "Duplicate id should be skipped"
-            }),
-            json!({
-                "id": "android-cli_adb",
-                "name": "adb",
-                "provider": "kite",
-                "providerLabel": "Extension",
-                "transport": "stdio",
-                "status": "configured",
-                "builtin": false,
-                "pluginId": "android-cli",
-                "description": "Extension 'Android CLI' stdio MCP server (adb-mcp)"
-            }),
-        ];
-
-        let res = list_provider_mcp_servers_with_home_and_plugins(
-            &temp_home,
-            Some(json!({ "provider": "codex" })),
-            plugin_entries,
-        );
-        let providers = res["providers"].as_array().expect("providers array");
-        let plugins_prov = providers
-            .iter()
-            .find(|p| p.get("provider").and_then(|v| v.as_str()) == Some("plugins"))
-            .expect("plugins provider entry");
-        let prov_servers = plugins_prov["servers"].as_array().expect("plugins servers");
-        assert_eq!(prov_servers.len(), 1);
-        assert_eq!(prov_servers[0]["id"], "android-cli_adb");
-
-        let all_servers = res["allServers"].as_array().expect("allServers array");
-        assert_eq!(
-            all_servers
-                .iter()
-                .filter(|s| s["id"] == "mcp:kite:kite-tasks")
-                .count(),
-            1
-        );
-        assert!(all_servers.iter().any(|s| s["id"] == "android-cli_adb"));
-
-        let filtered = res["servers"].as_array().expect("filtered servers");
-        assert!(filtered.iter().any(|s| s["id"] == "android-cli_adb"));
-
-        // Without plugin servers, "plugins" provider entry is omitted.
-        let empty_res = list_provider_mcp_servers_with_home_and_plugins(&temp_home, None, vec![]);
-        let empty_providers = empty_res["providers"].as_array().unwrap();
-        assert!(!empty_providers
-            .iter()
-            .any(|p| p.get("provider").and_then(|v| v.as_str()) == Some("plugins")));
-
-        let _ = std::fs::remove_dir_all(&temp_home);
-    }
-
-    #[test]
-    fn antigravity_discovery_filters_hashed_session_caches_and_deduplicates_plugins() {
-        let temp_home = std::env::temp_dir().join(format!(
-            "kite-agy-dedup-acct-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let mcp_cache = temp_home.join(".gemini").join("antigravity-cli").join("mcp");
-        let plugins_root = temp_home.join(".gemini").join("config").join("plugins");
-
-        // 10 hashed kite-dispatch_<8hex> + 5 hashed gentle-ai-engram_engram_<8hex>
-        for i in 0..10 {
-            let dir = mcp_cache.join(format!("kite-dispatch_3619f33{i}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("kite_batch_search.json"), "{}").unwrap();
-        }
-        for i in 0..5 {
-            let dir = mcp_cache.join(format!("gentle-ai-engram_engram_5e5cd47{i}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("mem_search.json"), "{}").unwrap();
-        }
-
-        // Doubled kite-dispatch_kite-dispatch schema + bare engram + context7
-        let doubled_dispatch = mcp_cache.join("kite-dispatch_kite-dispatch");
-        std::fs::create_dir_all(&doubled_dispatch).unwrap();
-        std::fs::write(doubled_dispatch.join("kite_batch_search.json"), "{}").unwrap();
-        std::fs::write(doubled_dispatch.join("kite_outline.json"), "{}").unwrap();
-
-        let bare_engram = mcp_cache.join("engram");
-        std::fs::create_dir_all(&bare_engram).unwrap();
-        std::fs::write(bare_engram.join("mem_save.json"), "{}").unwrap();
-        std::fs::write(bare_engram.join("mem_search.json"), "{}").unwrap();
-
-        let context7_dir = mcp_cache.join("context7");
-        std::fs::create_dir_all(&context7_dir).unwrap();
-        std::fs::write(context7_dir.join("query-docs.json"), "{}").unwrap();
-
-        // Plugin configs: gentle-ai-engram (engram), supabase (mcp), kite-dispatch (kite-dispatch)
-        let engram_plugin = plugins_root.join("gentle-ai-engram");
-        std::fs::create_dir_all(&engram_plugin).unwrap();
-        std::fs::write(
-            engram_plugin.join("mcp_config.json"),
-            serde_json::to_string_pretty(&json!({
-                "mcpServers": {
-                    "engram": { "command": "engram.exe", "args": ["mcp"] },
-                    "disabled-tool": { "command": "x", "disabled": true }
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let supabase_plugin = plugins_root.join("supabase");
-        std::fs::create_dir_all(&supabase_plugin).unwrap();
-        std::fs::write(
-            supabase_plugin.join("mcp_config.json"),
-            serde_json::to_string_pretty(&json!({
-                "mcpServers": {
-                    "mcp": { "type": "http", "url": "https://mcp.supabase.com/mcp" }
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let dispatch_plugin = plugins_root.join("kite-dispatch");
-        std::fs::create_dir_all(&dispatch_plugin).unwrap();
-        std::fs::write(
-            dispatch_plugin.join("mcp_config.json"),
-            serde_json::to_string_pretty(&json!({
-                "mcpServers": {
-                    "kite-dispatch": { "type": "http", "url": "http://127.0.0.1:45210/mcp" }
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        assert!(is_hashed_acp_session_cache_name("kite-dispatch_3619f333"));
-        assert!(is_hashed_acp_session_cache_name("gentle-ai-engram_engram_5e5cd478"));
-        assert!(!is_hashed_acp_session_cache_name("gentle-ai-engram_engram"));
-        assert!(!is_hashed_acp_session_cache_name("_12345678"));
-        assert!(!is_hashed_acp_session_cache_name("context7"));
-
-        let plugin_entries = vec![
-            json!({
-                "id": "gentle-ai-engram_engram",
-                "name": "engram",
-                "provider": "kite",
-                "providerLabel": "Extension",
-                "transport": "stdio",
-                "status": "configured",
-                "builtin": false,
-                "pluginId": "gentle-ai-engram",
-                "tools": []
-            }),
-            json!({
-                "id": "supabase_mcp",
-                "name": "mcp",
-                "provider": "kite",
-                "providerLabel": "Extension",
-                "transport": "http",
-                "status": "configured",
-                "builtin": false,
-                "pluginId": "supabase",
-                "tools": []
-            }),
-            json!({
-                "id": "android-cli_adb",
-                "name": "adb",
-                "provider": "kite",
-                "providerLabel": "Extension",
-                "transport": "stdio",
-                "status": "configured",
-                "builtin": false,
-                "pluginId": "android-cli",
-                "tools": []
-            }),
-        ];
-
-        let res = list_provider_mcp_servers_with_home_and_plugins(&temp_home, None, plugin_entries);
-        let all_servers = res["allServers"].as_array().unwrap();
-
-        // 0 hashed entries
-        assert!(!all_servers.iter().any(|s| {
-            let name = s["name"].as_str().unwrap_or("");
-            is_hashed_acp_session_cache_name(name)
-        }));
-
-        // Exactly 1 kite-dispatch (builtin Kite Native, enriched from collapsed schema)
-        let dispatches: Vec<&Value> = all_servers
-            .iter()
-            .filter(|s| s["name"] == "kite-dispatch")
-            .collect();
-        assert_eq!(dispatches.len(), 1);
-        assert_eq!(dispatches[0]["id"], "mcp:kite:kite-dispatch");
-        assert_eq!(dispatches[0]["builtin"], true);
-        assert_eq!(dispatches[0]["toolCount"], 2);
-
-        // Exactly 1 gentle-ai-engram_engram (with pluginId merged and tools from bare engram schema), 0 bare engram
-        let engrams: Vec<&Value> = all_servers
-            .iter()
-            .filter(|s| s["name"].as_str().unwrap_or("").contains("engram"))
-            .collect();
-        assert_eq!(engrams.len(), 1);
-        assert_eq!(engrams[0]["id"], "mcp:antigravity:gentle-ai-engram_engram");
-        assert_eq!(engrams[0]["pluginId"], "gentle-ai-engram");
-        assert_eq!(engrams[0]["toolCount"], 2);
-
-        // Exactly 1 supabase_mcp (with pluginId merged)
-        let supabases: Vec<&Value> = all_servers
-            .iter()
-            .filter(|s| s["name"] == "supabase_mcp")
-            .collect();
-        assert_eq!(supabases.len(), 1);
-        assert_eq!(supabases[0]["id"], "mcp:antigravity:supabase_mcp");
-        assert_eq!(supabases[0]["pluginId"], "supabase");
-
-        // Exactly 1 context7
-        let ctx7s: Vec<&Value> = all_servers
-            .iter()
-            .filter(|s| s["name"] == "context7")
-            .collect();
-        assert_eq!(ctx7s.len(), 1);
-        assert_eq!(ctx7s[0]["id"], "mcp:antigravity:context7");
-        assert_eq!(ctx7s[0]["toolCount"], 1);
-
-        // Non-overlapping plugin server still present under plugins
-        assert_eq!(
-            all_servers
-                .iter()
-                .filter(|s| s["id"] == "android-cli_adb")
-                .count(),
-            1
-        );
-        // disabled-tool skipped
-        assert!(!all_servers
-            .iter()
-            .any(|s| s["name"].as_str().unwrap_or("").contains("disabled-tool")));
-
-        let _ = std::fs::remove_dir_all(&temp_home);
-    }
-
-    #[test]
-    fn codex_mcp_discovery_deduplicates_duplicate_sections_and_skips_disabled() {
-        let temp_home = std::env::temp_dir().join(format!(
-            "kite-codex-mcp-dedup-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let codex_dir = temp_home.join(".codex");
-        std::fs::create_dir_all(&codex_dir).expect("create temp codex dir");
-        let codex_toml = r#"[mcp_servers.devhub]
-command = "npx"
-args = ["-y", "devhub"]
-
-[mcp_servers.devhub.tools.get_dashboard]
-approval_mode = "approve"
-
-[mcp_servers.context7]
-url = "https://mcp.context7.com/mcp"
-
-[mcp_servers.context7]
-url = "https://mcp.context7.com/mcp"
-
-[mcp_servers.disabled_srv]
-command = "node"
-enabled = false
-
-[mcp_servers.kite-dispatch]
-url = "http://127.0.0.1:49674/mcp"
-
-[mcp_servers.kite-dispatch]
-url = "http://127.0.0.1:60670/mcp"
-
-[mcp_servers.kite-dispatch]
-url = "http://127.0.0.1:65150/mcp"
-"#;
-        std::fs::write(codex_dir.join("config.toml"), codex_toml).expect("write config.toml");
-
-        let res = list_provider_mcp_servers_with_home_and_plugins(&temp_home, None, vec![]);
-        let providers = res["providers"].as_array().expect("providers array");
-        let codex = providers
-            .iter()
-            .find(|p| p.get("provider").and_then(|v| v.as_str()) == Some("codex"))
-            .expect("codex provider");
-        let codex_servers = codex["servers"].as_array().expect("codex servers");
-
-        assert_eq!(
-            codex_servers.len(),
-            2,
-            "expected only unique enabled non-builtin Codex servers (devhub, context7), got: {:?}",
-            codex_servers
-        );
-        assert!(codex_servers.iter().any(|s| s["name"] == "devhub"));
-        assert!(codex_servers.iter().any(|s| s["name"] == "context7" && s["transport"] == "http"));
-        assert!(!codex_servers.iter().any(|s| s["name"] == "disabled_srv"));
-        assert!(!codex_servers.iter().any(|s| s["name"] == "kite-dispatch"));
-
-        // Global allServers should still have exactly 1 built-in kite-dispatch
-        let all_servers = res["allServers"].as_array().unwrap();
-        assert_eq!(
-            all_servers
-                .iter()
-                .filter(|s| s["name"] == "kite-dispatch")
-                .count(),
-            1
-        );
-
-        let _ = std::fs::remove_dir_all(&temp_home);
-    }
-}
+#[path = "accounts_tests.rs"]
+mod tests;

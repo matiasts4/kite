@@ -271,7 +271,6 @@
           "src-tauri/src/account_switcher/auto_switch.rs": 1639,
           "src-tauri/src/account_switcher/commands.rs": 3156,
           "src-tauri/src/account_switcher/storage.rs": 1405,
-          "src-tauri/src/acp/accounts.rs": 1174,
           "src-tauri/src/agent_campaigns/debate.rs": 1744,
           "src-tauri/src/agent_campaigns/mod.rs": 2473,
           "src-tauri/src/agent_campaigns/runner.rs": 2783,

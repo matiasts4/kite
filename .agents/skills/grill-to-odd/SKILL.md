@@ -13,7 +13,7 @@ Load automatically before drafting an ODD or editing code for any new feature, U
 
 ## Hard Rules
 
-- **Explore silently first**: inspect relevant code, active `odd/tasks/*.md`, and project memory (`kite_memory` / Engram) before asking anything; never edit source files during grilling.
+- **Explore silently first**: inspect relevant code, active `odd/tasks/*.md`, and project memory (`kite_memory` / Kite Unified Memory) before asking anything; never edit source files during grilling.
 - **No answerable questions**: resolve codebase facts yourself; ask the user only about genuine product, UX, behavior, or architectural forks.
 - **One fork per turn**: keep alignment tight (typically 1–3 rounds, up to 4 for major architecture). Present 2–3 concrete behavior options with concise tradeoffs, place the recommended option first, then stop and wait.
 - **Vertical tracer-bullet slicing**: split ODD tasks (`T#`) into narrow, end-to-end verifiable slices that each fit inside one fresh subagent context window. Never slice horizontally (all schema -> all backend -> all UI -> all tests).
@@ -31,7 +31,7 @@ Load automatically before drafting an ODD or editing code for any new feature, U
 
 ## Execution Steps
 
-1. Silently read affected modules, active specs (`odd/tasks/*.md`), and project memory (`kite_memory` / Engram).
+1. Silently read affected modules, active specs (`odd/tasks/*.md`), and project memory (`kite_memory` / Kite Unified Memory).
 2. List the real unresolved product/UX/architecture forks and rank by blast radius.
 3. Run focused grilling turns (1 fork per turn, 2–3 options with tradeoffs + recommendation) until behavior, non-goals, and verification criteria are locked.
 4. Draft the ODD (`Header -> ## Specs -> ## Tasks -> ## Log`) where each `T#` is a vertical tracer bullet tagged with its linked `S#`, execution route (`inline` or fresh subagent role), `Risk:`, and deterministic check.

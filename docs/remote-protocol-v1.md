@@ -190,7 +190,7 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
       "guiCapable": true,
       "toolchains": ["git", "cargo", "node"],
       "providers": ["antigravity", "codex", "claude"],
-      "mcpServers": ["context7", "engram"],
+      "mcpServers": ["context7", "kite-memory"],
       "hostName": "string",
       "appVersion": "string",
       "detectedAtUnixMs": 1791770226543

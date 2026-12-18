@@ -105,6 +105,7 @@ export interface FilesTreePanelProps {
   resourceId: string | null;
   loading: boolean;
   treeWidth: number;
+  sectionRef?: React.RefObject<HTMLElement>;
   canMutate?: boolean;
   onToggleFolder: (folderEntryId: string, folderRelativePath: string) => void;
   onOpenFile: (entry: FilesEntry, parentPath?: string) => void;
@@ -129,7 +130,7 @@ export interface FilesTreePanelProps {
   ) => Promise<void> | void;
 }
 
-export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
+const FilesTreePanelInner: React.FC<FilesTreePanelProps> = ({
   rootEntry,
   folderChildren,
   expandedFolders,
@@ -142,6 +143,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
   resourceId,
   loading,
   treeWidth,
+  sectionRef,
   canMutate = true,
   onToggleFolder,
   onOpenFile,
@@ -773,6 +775,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
   return (
     <>
       <section
+        ref={sectionRef}
         aria-label={t('workspaceFilesAria', { name: rootEntry?.displayName || t('workspaceFallback') })}
         className="files-tree-panel"
         style={{ width: `${treeWidth}px`, minWidth: '150px' }}
@@ -906,3 +909,5 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     </>
   );
 };
+
+export const FilesTreePanel = React.memo(FilesTreePanelInner);

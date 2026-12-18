@@ -63,7 +63,10 @@ export interface MarkdownPreviewPaneProps {
   onToggleOutline?: () => void;
 }
 
-export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
+const MAX_INLINE_REGEX_CHARS = 12_000;
+const DATA_URI_REF_DEF_RE = /^\[[^\]]+\]:\s*<?data:[^>\s]+>?\s*$/i;
+
+const MarkdownPreviewPaneInner: React.FC<MarkdownPreviewPaneProps> = ({
   text,
   onNavigateInternalFile,
   showOutline = false,
@@ -76,6 +79,8 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
   const [isNarrow, setIsNarrow] = useState<boolean>(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const onNavigateInternalFileRef = useRef(onNavigateInternalFile);
+  onNavigateInternalFileRef.current = onNavigateInternalFile;
 
   const handleCopy = React.useCallback((code: string, idx: number) => {
     void navigator.clipboard.writeText(code);
@@ -83,8 +88,11 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
     setTimeout(() => setCopiedIndex(null), 2000);
   }, []);
 
-  // Simple token parser for inline Markdown
+  // Simple token parser for inline Markdown (stable callback via ref so renderedBlocks stays memoized)
   const renderInline = React.useCallback((line: string): React.ReactNode => {
+    if (line.length > MAX_INLINE_REGEX_CHARS) {
+      return line;
+    }
     // Matches image links ![alt](href), links [label](href), inline code `code`, bold **bold**, italic *italic*
     const regex = /(!?\[[^\]]*?\]\([^)]+?\)|\`[^\`]+\`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
     const tokens = line.split(regex);
@@ -106,9 +114,9 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
               href={href}
               data-markdown-image-link={isImageSyntax ? 'true' : undefined}
               onClick={(e) => {
-                if (!isExternal && onNavigateInternalFile) {
+                if (!isExternal && onNavigateInternalFileRef.current) {
                   e.preventDefault();
-                  onNavigateInternalFile(href);
+                  onNavigateInternalFileRef.current(href);
                 }
               }}
               target={isExternal ? '_blank' : undefined}
@@ -153,7 +161,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
 
       return token;
     });
-  }, [onNavigateInternalFile]);
+  }, []);
 
   // Structured block parser
   const blocks = useMemo(() => {
@@ -281,8 +289,8 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
         continue;
       }
 
-      // Empty line
-      if (!trimmed) {
+      // Empty line or raw base64 data-URI reference definition (never rendered as body text)
+      if (!trimmed || DATA_URI_REF_DEF_RE.test(trimmed)) {
         i++;
         continue;
       }
@@ -297,7 +305,8 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
           currentTrim.startsWith('>') ||
           /^(---|\*\*\*|___)$/.test(currentTrim) ||
           currentTrim.startsWith('|') ||
-          /^(\s*)([-*+]|\d+\.)\s+/.test(rawLines[i])
+          /^(\s*)([-*+]|\d+\.)\s+/.test(rawLines[i]) ||
+          DATA_URI_REF_DEF_RE.test(currentTrim)
         ) {
           break;
         }
@@ -321,9 +330,9 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
       }));
   }, [blocks]);
 
-  // Handle responsive layout detection
+  // Handle responsive layout detection only while outline drawer is visible
   useEffect(() => {
-    if (!scrollContainerRef.current) return;
+    if (!showOutline || !scrollContainerRef.current) return;
     const container = scrollContainerRef.current;
 
     const checkWidth = () => {
@@ -344,7 +353,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
       window.addEventListener('resize', checkWidth);
       return () => window.removeEventListener('resize', checkWidth);
     }
-  }, []);
+  }, [showOutline]);
 
   // Track scroll reading progress and active section (rAF-throttled so scroll stays 60fps)
   useEffect(() => {
@@ -932,3 +941,5 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
     </div>
   );
 };
+
+export const MarkdownPreviewPane = React.memo(MarkdownPreviewPaneInner);

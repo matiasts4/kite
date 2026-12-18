@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { MarkdownPreviewPane, resolveMarkdownRelativeCandidate } from './MarkdownPreviewPane';
+import * as syntaxModule from './syntax';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('MarkdownPreviewPane', () => {
@@ -185,6 +186,71 @@ Paragraph three.`;
     const imgLink = screen.getByRole('link', { name: 'Key Art' });
     fireEvent.click(imgLink);
     expect(onNavigate).toHaveBeenCalledWith('C:/Users/dev/.gemini/brain/keyart.jpg');
+  });
+
+  it('preserves memoized rendered blocks when parent passes a fresh onNavigateInternalFile callback', () => {
+    const firstNav = vi.fn();
+    const secondNav = vi.fn();
+    const md = `# Spec\n\nSee [Guide](./guide.md).\n\n\`\`\`ts\nconst a = 1;\nconst b = 2;\n\`\`\`\n`;
+    const tokenizeSpy = vi.spyOn(syntaxModule, 'tokenizeLine');
+
+    try {
+      const { rerender } = render(
+        <MarkdownPreviewPane
+          text={md}
+          relativePath="README.md"
+          onNavigateInternalFile={firstNav}
+        />
+      );
+      const callsAfterMount = tokenizeSpy.mock.calls.length;
+      expect(callsAfterMount).toBe(2);
+
+      // Re-render with brand-new callback reference: renderedBlocks must NOT re-tokenize
+      rerender(
+        <MarkdownPreviewPane
+          text={md}
+          relativePath="README.md"
+          onNavigateInternalFile={secondNav}
+        />
+      );
+      expect(tokenizeSpy.mock.calls.length).toBe(callsAfterMount);
+
+      // Clicking the link must still invoke the latest callback reference
+      fireEvent.click(screen.getByRole('link', { name: 'Guide' }));
+      expect(firstNav).not.toHaveBeenCalled();
+      expect(secondNav).toHaveBeenCalledWith('./guide.md');
+    } finally {
+      tokenizeSpy.mockRestore();
+    }
+  });
+
+  it('attaches ResizeObserver only when the outline sidebar is open and skips raw base64 reference definitions', () => {
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+    const OrigRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class MockRO {
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = disconnectSpy;
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const giantBase64 = 'A'.repeat(20_000);
+      const md = `# Report\n\nReadable paragraph.\n\n[image1]: <data:image/png;base64,${giantBase64}>\n`;
+      const { rerender, container } = render(
+        <MarkdownPreviewPane text={md} relativePath="report.md" showOutline={false} />
+      );
+
+      expect(observeSpy).not.toHaveBeenCalled();
+      expect(screen.getByText('Readable paragraph.')).toBeInTheDocument();
+      // Must NOT dump the 20KB base64 reference link definition as raw visible paragraph text
+      expect(container.textContent).not.toContain('data:image/png;base64,AAAA');
+
+      rerender(<MarkdownPreviewPane text={md} relativePath="report.md" showOutline={true} />);
+      expect(observeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.ResizeObserver = OrigRO;
+    }
   });
 });
 

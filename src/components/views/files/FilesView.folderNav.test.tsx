@@ -490,4 +490,43 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     });
     expect(screen.getByTestId('files-unified-header')).toHaveTextContent('hero.png');
   });
+
+  it('updates tree width via DOM+rAF during splitter drag and commits persisted dock state only once on pointerup', async () => {
+    setupMockFileSystem();
+    const dockScopeMod = await import('../../dock/dockScopeStore');
+    const updateSpy = vi.spyOn(dockScopeMod, 'updateDockScopeFiles');
+
+    const { container } = render(
+      <FilesView
+        scopeKey="thread:splitter-perf"
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    await screen.findByText('docs');
+    const treePanel = container.querySelector('.files-tree-panel') as HTMLElement;
+    const splitter = container.querySelector('.files-splitter') as HTMLElement;
+    expect(treePanel).toBeTruthy();
+    expect(splitter).toBeTruthy();
+
+    updateSpy.mockClear();
+
+    fireEvent.pointerDown(splitter, { button: 0, clientX: 210, pointerId: 1 });
+    for (let i = 1; i <= 10; i += 1) {
+      fireEvent.pointerMove(window, { clientX: 210 + i * 10 });
+    }
+
+    // Must NOT persist/re-render FilesView state on intermediate pointermove events
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    fireEvent.pointerUp(window);
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(treePanel.style.width).toBe('310px');
+    updateSpy.mockRestore();
+  });
 });

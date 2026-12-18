@@ -47,6 +47,7 @@ import {
 } from '../../lib/filePreviewNav';
 import { externalUrlFromToken, matchOpenTabByCandidate, pathCandidateFromToken } from './files/filesLinkUtils';
 import { useFilesTabsPersistence } from './files/useFilesTabsPersistence';
+import { useFilesSplitterResize } from './files/useFilesSplitterResize';
 import {
   type DockScopeKey,
   getDockScopeState,
@@ -119,7 +120,7 @@ interface FilesRuntimeSnapshot {
   navHistory?: FilesNavHistoryState;
 }
 
-export const FilesView: React.FC<FilesViewProps> = ({
+const FilesViewInner: React.FC<FilesViewProps> = ({
   workspaceId,
   scopeKey,
   workspaceName,
@@ -289,11 +290,14 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [fileError, setFileError] = useState<string | null>(null);
   const [loadingContent, setLoadingContent] = useState<boolean>(false);
 
-  const isResizingRef = useRef<boolean>(false);
+  const { treePanelRef, workspaceContainerRef, handleSplitterPointerDown } =
+    useFilesSplitterResize({ treeWidth, setTreeWidth });
   const openFilesRef = useRef<OpenFileTab[]>(openFiles);
   openFilesRef.current = openFiles;
   const openRequestSeqRef = useRef<number>(0);
   const activeTab = openFiles.find((f) => f.entryId === activeFileId) || null;
+  const activeTabRef = useRef<OpenFileTab | null>(activeTab);
+  activeTabRef.current = activeTab;
   const isModified = activeTab ? activeTab.draftText !== activeTab.initialText : false;
 
   // Git Controller
@@ -1433,19 +1437,22 @@ export const FilesView: React.FC<FilesViewProps> = ({
     openCandidate,
   });
 
-  const handleCloseTab = (entryIdToClose: string) => {
+  const handleCloseTab = useCallback((entryIdToClose: string) => {
     setOpenFiles((prev) => {
       const filtered = prev.filter((f) => f.entryId !== entryIdToClose);
-      if (activeFileId === entryIdToClose) {
-        const nextActive = filtered.length > 0 ? filtered[filtered.length - 1].entryId : null;
-        setActiveFileId(nextActive);
-      }
+      setActiveFileId((curr) =>
+        curr === entryIdToClose
+          ? filtered.length > 0
+            ? filtered[filtered.length - 1].entryId
+            : null
+          : curr
+      );
       if (filtered.length === 0) {
         setShowTree(true);
       }
       return filtered;
     });
-  };
+  }, []);
 
   const handleSave = useCallback(async () => {
     if (!currentWsId || !resourceId || !activeTab) return;
@@ -1547,28 +1554,47 @@ export const FilesView: React.FC<FilesViewProps> = ({
     return () => clearTimeout(timer);
   }, [autoSave, isModified, isSaving, activeTab?.draftText, handleSave]);
 
-  // Splitter Resizing
-  const handleSplitterPointerDown = (e: React.PointerEvent) => {
-    e.preventDefault();
-    isResizingRef.current = true;
-    const startX = e.clientX;
-    const startWidth = treeWidth;
-
-    const handlePointerMove = (moveEvt: PointerEvent) => {
-      if (!isResizingRef.current) return;
-      const delta = moveEvt.clientX - startX;
-      setTreeWidth(Math.max(150, Math.min(460, startWidth + delta)));
-    };
-
-    const handlePointerUp = () => {
-      isResizingRef.current = false;
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerup', handlePointerUp);
-    };
-
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup', handlePointerUp);
-  };
+  const handleGoBack = useCallback(() => { void handleNavigateHistory(-1); }, [handleNavigateHistory]);
+  const handleGoForward = useCallback(() => { void handleNavigateHistory(1); }, [handleNavigateHistory]);
+  const handleSaveEditor = useCallback(() => { void handleSave(); }, [handleSave]);
+  const handleToggleEditMode = useCallback(() => { setIsEditMode((prev) => !prev); }, []);
+  const handleSelectEditorTab = useCallback((id: string) => {
+    const target = openFilesRef.current.find((t) => t.entryId === id);
+    if (target && (target.mediaInfo || target.previewData || target.isUnsupportedBinary)) {
+      setIsEditMode(false);
+    }
+    setActiveFileId(id);
+    setTargetLine(null);
+    if (target && currentWsId) {
+      recordNavEntry({ kind: 'file', workspaceId: currentWsId, entryId: target.entryId, relativePath: target.relativePath, displayName: target.name });
+    }
+  }, [currentWsId, recordNavEntry]);
+  const handleNavigateInternalFile = useCallback((internalPath: string) => {
+    void openCandidate({ candidate: internalPath, workspaceId: currentWsId, collapseTree: false, baseRelativePath: activeTabRef.current?.relativePath ?? null });
+  }, [currentWsId, openCandidate]);
+  const handleDiscardAndReload = useCallback(() => {
+    const tab = activeTabRef.current;
+    if (!tab) return;
+    setOpenFiles((prev) => prev.map((f) => (f.entryId === tab.entryId ? { ...f, draftText: f.initialText } : f)));
+  }, []);
+  const handleReloadFromDisk = useCallback(() => {
+    const tab = activeTabRef.current;
+    if (!tab) return;
+    void handleOpenFile({ entryId: tab.entryId, displayName: tab.name, kind: 'file' });
+  }, [handleOpenFile]);
+  const handleDraftChange = useCallback((newText: string) => {
+    const tab = activeTabRef.current;
+    if (!tab) return;
+    setOpenFiles((prev) => prev.map((f) => (f.entryId === tab.entryId ? { ...f, draftText: newText } : f)));
+  }, []);
+  const handleSetActiveFolderPath = useCallback((folderPath: string) => {
+    setShowTree(true);
+    setActiveFolderPath(folderPath);
+  }, []);
+  const handleEditorToggleFolder = useCallback((folderId: string, folderPath: string) => {
+    setShowTree(true);
+    void handleToggleFolder(folderId, folderPath);
+  }, [handleToggleFolder]);
 
   if (!currentWsId) {
     return (
@@ -1672,6 +1698,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         />
       ) : (
         <div
+          ref={workspaceContainerRef}
           className="files-workspace"
           onClick={(event) => {
             const target = event.target as HTMLElement | null;
@@ -1707,6 +1734,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
               resourceId={resourceId}
               loading={loading}
               treeWidth={treeWidth}
+              sectionRef={treePanelRef}
               canMutate={Boolean(currentWsId && currentWsId !== 'global-files')}
               onToggleFolder={handleToggleFolder}
               onOpenFile={handleOpenFile}
@@ -1743,75 +1771,22 @@ export const FilesView: React.FC<FilesViewProps> = ({
               canGoForward={canGoForwardHistory(navHistory)}
               backLabel={backTarget?.displayName ?? null}
               forwardLabel={forwardTarget?.displayName ?? null}
-              onGoBack={() => void handleNavigateHistory(-1)}
-              onGoForward={() => void handleNavigateHistory(1)}
-              onSelectTab={(id) => {
-                const target = openFiles.find((t) => t.entryId === id);
-                if (target && (target.mediaInfo || target.previewData || target.isUnsupportedBinary)) {
-                  setIsEditMode(false);
-                }
-                setActiveFileId(id);
-                setTargetLine(null);
-                if (target && currentWsId) {
-                  recordNavEntry({
-                    kind: 'file',
-                    workspaceId: currentWsId,
-                    entryId: target.entryId,
-                    relativePath: target.relativePath,
-                    displayName: target.name,
-                  });
-                }
-              }}
+              onGoBack={handleGoBack}
+              onGoForward={handleGoForward}
+              onSelectTab={handleSelectEditorTab}
               onCloseTab={handleCloseTab}
-              onSave={() => void handleSave()}
+              onSave={handleSaveEditor}
               onToggleAutoSave={setAutoSave}
-              onToggleEditMode={() => setIsEditMode(!isEditMode)}
-              onNavigateInternalFile={(internalPath) => {
-                void openCandidate({
-                  candidate: internalPath,
-                  workspaceId: currentWsId,
-                  collapseTree: false,
-                  baseRelativePath: activeTab?.relativePath ?? null,
-                });
-              }}
-              onDiscardAndReload={() => {
-                if (activeTab) {
-                  setOpenFiles((prev) =>
-                    prev.map((f) =>
-                      f.entryId === activeTab.entryId ? { ...f, draftText: f.initialText } : f
-                    )
-                  );
-                }
-              }}
-              onReloadFromDisk={() => {
-                if (activeTab) {
-                  void handleOpenFile({
-                    entryId: activeTab.entryId,
-                    displayName: activeTab.name,
-                    kind: 'file',
-                  });
-                }
-              }}
-              onDraftChange={(newText) => {
-                if (activeTab) {
-                  setOpenFiles((prev) =>
-                    prev.map((f) =>
-                      f.entryId === activeTab.entryId ? { ...f, draftText: newText } : f
-                    )
-                  );
-                }
-              }}
+              onToggleEditMode={handleToggleEditMode}
+              onNavigateInternalFile={handleNavigateInternalFile}
+              onDiscardAndReload={handleDiscardAndReload}
+              onReloadFromDisk={handleReloadFromDisk}
+              onDraftChange={handleDraftChange}
               onRevealInExplorer={handleRevealFile}
               onOpenInDefaultApp={handleOpenDefaultApp}
               onDeleteEntry={handleDeleteEntry}
-              onSetActiveFolderPath={(folderPath) => {
-                setShowTree(true);
-                setActiveFolderPath(folderPath);
-              }}
-              onToggleFolder={(folderId, folderPath) => {
-                setShowTree(true);
-                void handleToggleFolder(folderId, folderPath);
-              }}
+              onSetActiveFolderPath={handleSetActiveFolderPath}
+              onToggleFolder={handleEditorToggleFolder}
             />
           </div>
         </div>
@@ -1819,3 +1794,5 @@ export const FilesView: React.FC<FilesViewProps> = ({
     </div>
   );
 };
+
+export const FilesView = React.memo(FilesViewInner);

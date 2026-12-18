@@ -460,6 +460,15 @@
   user-select: text !important;
 }
 
+.markdown-preview-scroll-container {
+  contain: strict;
+}
+
+.markdown-preview-content > :is(p, ul, ol, blockquote, div) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+
 .markdown-preview-content p,
 .markdown-preview-content h1,
 .markdown-preview-content h2,
@@ -1520,6 +1529,12 @@
   font-size: var(--text-caption);
   color: var(--text-faint);
   font-style: italic;
+}
+
+.files-workspace--resizing {
+  cursor: col-resize;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .files-splitter {

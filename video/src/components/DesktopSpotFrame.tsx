@@ -3,6 +3,7 @@ import {
   AbsoluteFill,
   Img,
   OffthreadVideo,
+  Sequence,
   interpolate,
   staticFile,
   useCurrentFrame,
@@ -13,7 +14,9 @@ import { EDITORIAL_STAGE, KITE_MOTION, KITE_THEME } from '../theme';
 
 export interface DesktopSpotFrameProps {
   videoSrc: string;
+  firstFrameSrc?: string;
   tailImageSrc: string;
+  bridgeFrames?: number;
   chapterLabel: string;
   accentColor?: string;
   pushStartSec: number;
@@ -23,6 +26,10 @@ export interface DesktopSpotFrameProps {
   captureHeight?: number;
   fadeInFrames?: number;
   suppressCanvas?: boolean;
+  /** Explicit local sequence duration in frames (overrides `useVideoConfig().durationInFrames` inside `TransitionSeries`). */
+  sceneFrames?: number;
+  /** Skip the final 20f fade-to-black tail when `TransitionSeries` handles the cross-dissolve. */
+  disableTailFade?: boolean;
   children?: React.ReactNode;
 }
 
@@ -37,7 +44,9 @@ export interface DesktopSpotFrameProps {
  */
 export const DesktopSpotFrame: React.FC<DesktopSpotFrameProps> = ({
   videoSrc,
+  firstFrameSrc,
   tailImageSrc,
+  bridgeFrames = 48,
   chapterLabel,
   accentColor = KITE_THEME.champagneGold,
   pushStartSec,
@@ -47,10 +56,16 @@ export const DesktopSpotFrame: React.FC<DesktopSpotFrameProps> = ({
   captureHeight = 1574,
   fadeInFrames = 0,
   suppressCanvas = false,
+  sceneFrames,
+  disableTailFade = false,
   children,
 }) => {
   const frame = useCurrentFrame();
   const { fps, height, durationInFrames } = useVideoConfig();
+  const totalFrames = sceneFrames ?? durationInFrames;
+
+  const inBridgeFrames = firstFrameSrc ? Math.max(0, bridgeFrames) : 0;
+  const outBridgeFrames = Math.max(0, bridgeFrames);
 
   const captureAspect = captureWidth / captureHeight;
   const stageH = Math.round(height * 0.93); // 1004px on 1080p
@@ -58,16 +73,17 @@ export const DesktopSpotFrame: React.FC<DesktopSpotFrameProps> = ({
 
   const holdEndFrame = Math.max(
     1,
-    Math.min(Math.round(pushStartSec * fps), Math.round(durationInFrames * 0.45)),
+    Math.min(Math.round(pushStartSec * fps) + inBridgeFrames, Math.round(totalFrames * 0.45)),
   );
   const glideEndFrame = holdEndFrame + 120; // 2.00s ultra-smooth push
   const pullBackStartFrame = Math.min(
-    Math.max(1, durationInFrames - 20),
-    Math.max(glideEndFrame + 120, durationInFrames - 78),
+    Math.max(1, totalFrames - 20),
+    Math.max(glideEndFrame + 120, totalFrames - 78),
   );
+  const maxTailStart = Math.max(inBridgeFrames + 1, totalFrames - outBridgeFrames);
   const liveEndFrame = Math.min(
-    durationInFrames,
-    Math.max(1, Math.round((liveSec - 0.05) * fps)),
+    maxTailStart,
+    Math.max(inBridgeFrames + 1, inBridgeFrames + Math.round((liveSec - 0.05) * fps)),
   );
 
   // Architectural whole-bezel push (never slices sidebar labels, TitleBar chrome, or RightDock cards)
@@ -91,14 +107,21 @@ export const DesktopSpotFrame: React.FC<DesktopSpotFrameProps> = ({
         extrapolateRight: 'clamp',
       });
     }
-    return interpolate(frame, [pullBackStartFrame, durationInFrames], [1.032, 0.995], {
+    return interpolate(frame, [pullBackStartFrame, totalFrames], [1.032, 0.995], {
       easing: KITE_MOTION.easeCinematic,
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
     });
   })();
 
-  // Seamless hold on settled final frame after live capture completes
+  // Seamless hold on opening first-frame bridge & settled final frame
+  const headHoldOpacity =
+    firstFrameSrc && inBridgeFrames > 0
+      ? interpolate(frame, [inBridgeFrames, inBridgeFrames + 4], [1, 0], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        })
+      : 0;
   const tailHoldOpacity = interpolate(frame, [liveEndFrame - 4, liveEndFrame], [0, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -121,17 +144,19 @@ export const DesktopSpotFrame: React.FC<DesktopSpotFrameProps> = ({
         })
       : 1;
 
-  // Clean fade-to-black tail on final 20 frames
-  const tailFadeOpacity = interpolate(
-    frame,
-    [Math.max(0, durationInFrames - 20), durationInFrames],
-    [1, 0],
-    {
-      easing: KITE_MOTION.easeCinematic,
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    },
-  );
+  // Clean fade-to-black tail on final 20 frames (disabled when TransitionSeries handles dissolve)
+  const tailFadeOpacity = disableTailFade
+    ? 1
+    : interpolate(
+        frame,
+        [Math.max(0, totalFrames - 20), totalFrames],
+        [1, 0],
+        {
+          easing: KITE_MOTION.easeCinematic,
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        },
+      );
 
   const stageContent = (
     <>
@@ -177,14 +202,47 @@ export const DesktopSpotFrame: React.FC<DesktopSpotFrameProps> = ({
                 height: stageH,
               }}
             >
-              {frame <= liveEndFrame + 6 ? (
-                <OffthreadVideo
-                  src={staticFile(videoSrc)}
-                  startFrom={Math.max(0, Math.round(startFromSec * fps))}
+              {frame >= inBridgeFrames && frame <= liveEndFrame ? (
+                inBridgeFrames > 0 ? (
+                  <Sequence
+                    from={inBridgeFrames}
+                    durationInFrames={Math.max(1, liveEndFrame - inBridgeFrames + 1)}
+                    layout="none"
+                  >
+                    <OffthreadVideo
+                      src={staticFile(videoSrc)}
+                      startFrom={Math.max(0, Math.round(startFromSec * fps))}
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'contain',
+                        display: 'block',
+                      }}
+                    />
+                  </Sequence>
+                ) : (
+                  <OffthreadVideo
+                    src={staticFile(videoSrc)}
+                    startFrom={Math.max(0, Math.round(startFromSec * fps))}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'contain',
+                      display: 'block',
+                    }}
+                  />
+                )
+              ) : null}
+              {firstFrameSrc && headHoldOpacity > 0.005 ? (
+                <Img
+                  src={staticFile(firstFrameSrc)}
                   style={{
+                    position: 'absolute',
+                    inset: 0,
                     width: '100%',
                     height: '100%',
                     objectFit: 'contain',
+                    opacity: headHoldOpacity,
                     display: 'block',
                   }}
                 />

@@ -19,6 +19,8 @@ export interface BridgeToDesktopSpotProps {
   bridgeNode: React.ReactNode;
   /** Props forwarded to `<DesktopSpotFrame>` after the bridge dissolve. */
   desktopProps: Omit<DesktopSpotFrameProps, 'children'>;
+  /** Explicit local sequence duration in frames (overrides `useVideoConfig().durationInFrames` inside `TransitionSeries`). */
+  sceneFrames?: number;
   /** Optional audio track or overlay mounted across the full spot timeline. */
   children?: React.ReactNode;
 }
@@ -65,12 +67,14 @@ export const BridgeToDesktopSpot: React.FC<BridgeToDesktopSpotProps> = ({
   overlapFrames = 30,
   bridgeNode,
   desktopProps,
+  sceneFrames,
   children,
 }) => {
   const { durationInFrames } = useVideoConfig();
+  const totalFrames = sceneFrames ?? durationInFrames;
   const safeOverlap = Math.max(0, Math.min(overlapFrames, bridgeFrames));
   const desktopFrom = Math.max(0, bridgeFrames - safeOverlap);
-  const desktopDuration = Math.max(1, durationInFrames - desktopFrom);
+  const desktopDuration = Math.max(1, totalFrames - desktopFrom);
 
   return (
     <ObsidianCanvas mood="neutral">
@@ -83,6 +87,7 @@ export const BridgeToDesktopSpot: React.FC<BridgeToDesktopSpotProps> = ({
       <Sequence from={desktopFrom} durationInFrames={desktopDuration}>
         <DesktopSpotFrame
           {...desktopProps}
+          sceneFrames={desktopProps.sceneFrames ?? desktopDuration}
           suppressCanvas
           fadeInFrames={desktopProps.fadeInFrames ?? safeOverlap}
         />

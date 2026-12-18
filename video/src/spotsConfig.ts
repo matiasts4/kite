@@ -111,6 +111,45 @@ export const DESIGN_SYSTEM_PREVIEW: SpotCatalogEntry = {
   description: 'Contact-sheet comparison of Swarm, Argos Voice, and Agents & Tools cards.',
 };
 
+export const SPOT_08_KITE_MOBILE: SpotCatalogEntry = {
+  id: 'Spot08KiteMobile',
+  title: 'Spot 08 · Kite Mobile',
+  durationInFrames: 600,
+  durationSec: 10.0,
+  fps: VIDEO_FPS,
+  width: 1920,
+  height: 1080,
+  status: 'ready',
+  description:
+    'Kite Mobile v0.6.9 streaming live agent threads, reviewing diffs, and approving work synced with Desktop & Ubuntu VPS.',
+};
+
+export const SPOT_09_CODE_MODE_DIFFS: SpotCatalogEntry = {
+  id: 'Spot09CodeModeDiffs',
+  title: 'Spot 09 · Code Mode & Live Diffs',
+  durationInFrames: 840,
+  durationSec: 14.0,
+  fps: VIDEO_FPS,
+  width: 1920,
+  height: 1080,
+  status: 'ready',
+  description:
+    'Protected Code | Thread stadium pill macro dissolving into native IDE diffs and terminal.',
+};
+
+export const SPOT_10_UNIFIED_CLOSING: SpotCatalogEntry = {
+  id: 'Spot10UnifiedClosing',
+  title: 'Spot 10 · Unified Closing',
+  durationInFrames: 540,
+  durationSec: 9.0,
+  fps: VIDEO_FPS,
+  width: 1920,
+  height: 1080,
+  status: 'ready',
+  description:
+    'Symmetrical 8+8 ecosystem matrix, living PixelFX agent cast, and Kite Code emblem closing lockup.',
+};
+
 export const SPOTS_ROADMAP: readonly SpotCatalogEntry[] = [
   SPOT_01_COLD_OPEN,
   SPOT_02_THREAD_SHOW,
@@ -119,27 +158,8 @@ export const SPOTS_ROADMAP: readonly SpotCatalogEntry[] = [
   SPOT_05_SWARM_LA_MANADA,
   SPOT_06_ARGOS_VOICE_PACKS,
   SPOT_07_AGENTS_CAMPAIGNS,
+  SPOT_08_KITE_MOBILE,
+  SPOT_09_CODE_MODE_DIFFS,
+  SPOT_10_UNIFIED_CLOSING,
   DESIGN_SYSTEM_PREVIEW,
-  {
-    id: 'Spot08CodeModeDiffs',
-    title: 'Spot 08 · Code Mode & Live Diffs',
-    durationInFrames: 720,
-    durationSec: 12.0,
-    fps: VIDEO_FPS,
-    width: 1920,
-    height: 1080,
-    status: 'planned',
-    description: 'Code | Thread mode switch into native IDE diffs and terminal.',
-  },
-  {
-    id: 'Spot09UnifiedClosing',
-    title: 'Spot 09 · Unified Closing',
-    durationInFrames: 480,
-    durationSec: 8.0,
-    fps: VIDEO_FPS,
-    width: 1920,
-    height: 1080,
-    status: 'planned',
-    description: 'Ecosystem summary and final Kite Code emblem lockup.',
-  },
 ] as const;

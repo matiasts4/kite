@@ -1,99 +1,84 @@
 import manifestJson from '../public/captures/manifest.json';
 
 export const VIDEO_FPS = 60;
-export const TRANSITION_FRAMES = 32; // Smooth 0.533s (1 beat @ 112.5 BPM) S-curve Freeze-Frame Bridge transitions
-export const BRIDGE_FRAMES = 32;     // First & last 32f of each desktop scene render crisp <Img> bridges
+export const TRANSITION_FRAMES = 48; // Silky 0.80s @ 60fps feathered cross-dissolve transitions
+export const BRIDGE_FRAMES = 48;     // First & last 48f of each desktop scene render crisp <Img> bridges
 
 /**
- * Locked v11 87.47s (5248 exact frames @ 60fps = 41 musical bars @ 112.5 BPM) timeline.
- *
- * Tempo grid: 1 beat = 0.5333s = 32f; 1 bar = 2.1333s = 128f.
- *
- * Narrative Arc:
- *   - Cold Open (0..288, 0.00s - 4.80s)
- *   - Act I (Thread Mode):
- *       01 · THREAD         (256..928,   live 608f / 10.133s; T2 @ 896 = Bar 7)
- *       02 · BROWSER QA     (896..1568,  live 608f / 10.133s; T3 @ 1536 = Bar 12)
- *       03 · SUBAGENTS      (1536..2080, live 480f / 8.000s;  T4 @ 2048 = Bar 16)
- *       Swarm Bridge        (2048..2208, snapLocal=64 / global=2112 = Bar 16 Beat 3; T5 @ 2176 = Bar 17)
- *       04 · KITESWARM      (2176..2848, live 608f / 10.133s; T6 @ 2816 = Bar 22)
- *       Argos Voice & Packs (2816..3104, phase shifts local 64 & 192 / global 2880 & 3008; T7 @ 3072 = Bar 24)
- *       Agents Bridge       (3072..3232, snapLocal=64 / global=3136 = Bar 24 Beat 3; T8 @ 3200 = Bar 25)
- *       05 · AGENTS         (3200..3872, live 608f / 10.133s; T9 @ 3840 = Bar 30)
- *   - Act II (Code Mode):
- *       Mode Switch         (3840..4000, snapLocal=64 / global=3904 = Bar 30 Beat 3; T10 @ 3968 = Bar 31)
- *       06 · CODE           (3968..4640, live 608f / 10.133s; T11 @ 4608 = Bar 36)
- *   - Act III (Unified Closing):
- *       Closing             (4608..5248, chimeLocal=384 / global=4992 = Bar 39 Beat 1, 32f fade-to-zero 5216..5248)
+ * Locked v13 148.30s (8898 exact frames @ 60fps) 10-spot Master Timeline.
  *
  * Frame math:
- *   Sum of 12 scenes (5600f) - 11 smooth 32f transitions (352f) = 5248 exact frames.
- *   Every desktop scene opens & closes with a 32f lossless <Img> Freeze-Frame Bridge
- *   (`*-first.png` / `*-last.png`), guaranteeing ZERO abrupt 0f hard cuts AND strictly
- *   <= 1 <OffthreadVideo> decoder active on any frame (0 decoders during all 11 transitions).
+ *   Sum of 10 spots:
+ *     360 + 1320 + 1170 + 1230 + 1560 + 420 + 1290 + 600 + 840 + 540 = 9330f
+ *   Minus 9 silky 48f cross-dissolve transitions (9 * 48 = 432f):
+ *     9330 - 432 = 8898 exact frames (148.30s @ 60fps).
+ *
+ *   Every desktop spot opens & closes with a 48f lossless <Img> Freeze-Frame Bridge
+ *   (`*-first.png` / `*-last.png`) or 240f editorial bridge, guaranteeing ZERO abrupt
+ *   cuts AND strictly <= 1 <OffthreadVideo> decoder active on any frame (0 decoders during
+ *   all 9 transitions).
  */
-export const SCENE_DURATIONS = {
-  coldOpen: 288,          // 0.00s -> 4.80s   (global 0..288)
-  complexThread: 672,     // 4.27s -> 15.47s  (global 256..928; 32 + 608 live [10.133s] + 32)
-  agenticBrowser: 672,    // 14.93s -> 26.13s (global 896..1568; 32 + 608 live [10.133s] + 32)
-  subagentsExpanded: 544, // 25.60s -> 34.67s (global 1536..2080; 32 + 480 live [8.000s] + 32)
-  swarmBridge: 160,       // 34.13s -> 36.80s (global 2048..2208; snap at local f=64 = global f=2112)
-  kiteSwarmPack: 672,     // 36.27s -> 47.47s (global 2176..2848; 32 + 608 live [10.133s] + 32)
-  argosVoicePacks: 288,   // 46.93s -> 51.73s (global 2816..3104; phases at local f=64 & f=192)
-  agentsBridge: 160,      // 51.20s -> 53.87s (global 3072..3232; snap at local f=64 = global f=3136)
-  agentsExecute: 672,     // 53.33s -> 64.53s (global 3200..3872; 32 + 608 live [10.133s] + 32)
-  modeSwitch: 160,        // 64.00s -> 66.67s (global 3840..4000; snap at local f=64 = global f=3904)
-  realAgyCode: 672,       // 66.13s -> 77.33s (global 3968..4640; 32 + 608 live [10.133s] + 32)
-  unifiedClosing: 640,    // 76.80s -> 87.47s (global 4608..5248; chime at local f=384 = global f=4992)
+export const V13_SPOT_DURATIONS = {
+  spot01ColdOpen: 360,        // 0.00s -> 6.00s     (global 0..360)
+  spot02ThreadShow: 1320,     // 5.20s -> 27.20s    (global 312..1632)
+  spot03AgenticBrowser: 1170, // 26.40s -> 45.90s   (global 1584..2754)
+  spot04Subagents: 1230,      // 45.10s -> 65.60s   (global 2706..3936)
+  spot05SwarmLaManada: 1560,  // 64.80s -> 90.80s   (global 3888..5448)
+  spot06ArgosVoicePacks: 420, // 90.00s -> 97.00s   (global 5400..5820)
+  spot07AgentsCampaigns: 1290,// 96.20s -> 117.70s  (global 5772..7062)
+  spot08KiteMobile: 600,      // 116.90s -> 126.90s (global 7014..7614)
+  spot09CodeModeDiffs: 840,   // 126.10s -> 140.10s (global 7566..8406)
+  spot10UnifiedClosing: 540,  // 139.30s -> 148.30s (global 8358..8898)
 } as const;
 
-export const TRANSITION_COUNT = 11;
+export const TRANSITION_COUNT = 9;
 
 export const TOTAL_DURATION_FRAMES =
-  SCENE_DURATIONS.coldOpen +
-  SCENE_DURATIONS.complexThread +
-  SCENE_DURATIONS.agenticBrowser +
-  SCENE_DURATIONS.subagentsExpanded +
-  SCENE_DURATIONS.swarmBridge +
-  SCENE_DURATIONS.kiteSwarmPack +
-  SCENE_DURATIONS.argosVoicePacks +
-  SCENE_DURATIONS.agentsBridge +
-  SCENE_DURATIONS.agentsExecute +
-  SCENE_DURATIONS.modeSwitch +
-  SCENE_DURATIONS.realAgyCode +
-  SCENE_DURATIONS.unifiedClosing -
+  V13_SPOT_DURATIONS.spot01ColdOpen +
+  V13_SPOT_DURATIONS.spot02ThreadShow +
+  V13_SPOT_DURATIONS.spot03AgenticBrowser +
+  V13_SPOT_DURATIONS.spot04Subagents +
+  V13_SPOT_DURATIONS.spot05SwarmLaManada +
+  V13_SPOT_DURATIONS.spot06ArgosVoicePacks +
+  V13_SPOT_DURATIONS.spot07AgentsCampaigns +
+  V13_SPOT_DURATIONS.spot08KiteMobile +
+  V13_SPOT_DURATIONS.spot09CodeModeDiffs +
+  V13_SPOT_DURATIONS.spot10UnifiedClosing -
   TRANSITION_FRAMES * TRANSITION_COUNT;
 
-/** Global & local frame indices for audio/visual synchronization anchors. */
+export const SCENE_DURATIONS = {
+  coldOpen: 288,
+  complexThread: 672,
+  agenticBrowser: 672,
+  subagentsExpanded: 544,
+  swarmBridge: 160,
+  kiteSwarmPack: 672,
+  argosVoicePacks: 288,
+  agentsBridge: 160,
+  agentsExecute: 672,
+  modeSwitch: 160,
+  realAgyCode: 672,
+  unifiedClosing: 640,
+} as const;
+
+/** Global & local frame indices for v13 audio/visual synchronization anchors. */
 export const TIMELINE_CUES = {
-  t1StartGlobal: 256,               // Bar 2 beat 1 into 01 · THREAD
-  t2StartGlobal: 896,               // Bar 7 beat 1 into 02 · BROWSER QA
-  t3StartGlobal: 1536,              // Bar 12 beat 1 into 03 · SUBAGENTS
-  t4StartGlobal: 2048,              // Bar 16 beat 1 into Swarm Bridge
-  swarmBridgeStartGlobal: 2048,
-  swarmBridgeSnapGlobal: 2112,      // Bar 16 Beat 3 tactile /kite-swarm ignition
-  swarmBridgeSnapLocal: 64,         // 2112 - 2048
-  t5StartGlobal: 2176,              // Bar 17 beat 1 into 04 · KITESWARM
-  t6StartGlobal: 2816,              // Bar 22 beat 1 into Argos Voice & Character Packs
-  argosVoiceStartGlobal: 2816,
-  argosVoicePhase2Global: 2880,     // Bar 22 Beat 3 Surge · Cast
-  argosVoicePhase2Local: 64,        // 2880 - 2816
-  argosVoicePhase3Global: 3008,     // Bar 23 Beat 3 Character Packs v1.2.0
-  argosVoicePhase3Local: 192,       // 3008 - 2816
-  t7StartGlobal: 3072,              // Bar 24 beat 1 into Agents Bridge
-  agentsBridgeStartGlobal: 3072,
-  agentsBridgeSnapGlobal: 3136,     // Bar 24 Beat 3 tactile Specialists ignition
-  agentsBridgeSnapLocal: 64,        // 3136 - 3072
-  t8StartGlobal: 3200,              // Bar 25 beat 1 into 05 · AGENTS
-  t9StartGlobal: 3840,              // Bar 30 beat 1 into Code | Thread pill macro
-  modeSwitchStartGlobal: 3840,
-  modePillSnapGlobal: 3904,         // Bar 30 Beat 3 synced to pill-detent.wav
-  modePillSnapLocal: 64,            // 3904 - 3840
-  t10StartGlobal: 3968,             // Bar 31 beat 1 into 06 · CODE
-  t11StartGlobal: 4608,             // Bar 36 beat 1 into Unified Closing
-  unifiedClosingStartGlobal: 4608,
-  closingChimeGlobal: 4992,         // Bar 39 Beat 1 synced to chime-resolve.wav
-  closingChimeLocal: 384,           // 4992 - 4608
+  t1StartGlobal: 312,               // 5.20s -> Spot 02 Thread + Show
+  t2StartGlobal: 1584,              // 26.40s -> Spot 03 Browser QA
+  t3StartGlobal: 2706,              // 45.10s -> Spot 04 Subagents
+  t4StartGlobal: 3888,              // 64.80s -> Spot 05 Swarm La Manada
+  t5StartGlobal: 5400,              // 90.00s -> Spot 06 Argos Voice & Packs
+  t6StartGlobal: 5772,              // 96.20s -> Spot 07 Agents & Campaigns
+  t7StartGlobal: 7014,              // 116.90s -> Spot 08 Kite Mobile
+  t8StartGlobal: 7566,              // 126.10s -> Spot 09 Code Mode & Diffs
+  t9StartGlobal: 8358,              // 139.30s -> Spot 10 Unified Closing
+  swarmBridgeSnapLocal: 96,
+  argosVoicePhase2Local: 136,
+  argosVoicePhase3Local: 276,
+  agentsBridgeSnapLocal: 96,
+  modePillSnapLocal: 90,
+  closingChimeGlobal: 8646,         // 8358 + 288 (144.10s)
+  closingChimeLocal: 288,
 } as const;
 
 export type CaptureClipKey =

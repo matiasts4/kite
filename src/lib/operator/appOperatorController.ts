@@ -695,7 +695,7 @@ class AppOperatorController {
       } catch (ipcErr) {
         console.warn('[AppOperatorController] open_external_link failed, falling back to window.open:', ipcErr);
         if (typeof window !== 'undefined') {
-          window.open(formattedUrl, '_blank');
+          window.open(formattedUrl, '_blank', 'noopener,noreferrer');
         }
       }
 

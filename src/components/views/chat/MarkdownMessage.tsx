@@ -18,13 +18,15 @@ import { MermaidDiagram } from '../../ui/MermaidDiagram';
 import { toast } from '../../../lib/toast';
 import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
+import { BARE_FILE_EXT_REGEX, safeMarkdownUrlTransform } from '../../../lib/security/markdownUrl';
+
+export { safeMarkdownUrlTransform };
 
 const MarkdownWorkspaceContext = React.createContext<string | null>(null);
 const MarkdownWorkspaceEntriesContext =
   React.createContext<WorkspaceEntriesSnapshot>(EMPTY_WORKSPACE_ENTRIES);
 const MarkdownInTableContext = React.createContext<boolean>(false);
 const REMARK_PLUGINS = [remarkGfm];
-const identityUrlTransform = (url: string) => url;
 
 const SOFT_BREAK_MIN_LENGTH = 16;
 const SOFT_BREAK_SPLIT_REGEX = /([/\\._:?&=]+)/;
@@ -62,9 +64,6 @@ function renderTokenWithSoftBreaks(text: string, keyPrefix: string | number): Re
   }
   return nodes;
 }
-
-const BARE_FILE_EXT_REGEX =
-  /^[a-zA-Z0-9_.-]+\.(?:tsx|ts|jsx|json|js|mdx|md|rs|toml|css|scss|html|py|go|ya?ml|sh|bat|cmd|sql|xml|env|log|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|pdf|mp4|m4v|webm|mov|ogv|mkv|avi|mp3|wav|ogg|oga|opus|m4a|aac|flac)(?::\d+(?::\d+)?)?$/i;
 
 const EXTENSIONLESS_FILE_NAMES = new Set([
   'makefile',
@@ -892,9 +891,12 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
   const workspaceId = useContext(MarkdownWorkspaceContext);
   const workspaceEntries = useContext(MarkdownWorkspaceEntriesContext);
   const inTable = useContext(MarkdownInTableContext);
-  const trimmedHref = href.trim();
-  if (trimmedHref.toLowerCase().startsWith('sidecar://')) {
-    const parsed = parseSidecarUri(trimmedHref);
+  const safeHref = safeMarkdownUrlTransform(href);
+  if (!safeHref) {
+    return <span className="md-link--blocked">{children}</span>;
+  }
+  if (safeHref.toLowerCase().startsWith('sidecar://')) {
+    const parsed = parseSidecarUri(safeHref);
     const rawLabel = extractNodeText(children)?.trim();
     const cleanTitle =
       rawLabel && !rawLabel.toLowerCase().startsWith('sidecar://') ? rawLabel : undefined;
@@ -903,7 +905,7 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
       <button
         type="button"
         className="md-sidecar-pill"
-        data-sidecar-uri={trimmedHref}
+        data-sidecar-uri={safeHref}
         title={
           parsed
             ? t('openSidecarTitle', { id: parsed.sidecarId, path: parsed.viewPath })
@@ -927,15 +929,15 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
     );
   }
 
-  const isFile = isFileHref(href);
-  const folderHint = isFile && isLikelyFolderPath(href, workspaceEntries);
+  const isFile = isFileHref(safeHref);
+  const folderHint = isFile && isLikelyFolderPath(safeHref, workspaceEntries);
   const renderedChildren =
     inTable && typeof children === 'string' && !/\s/.test(children)
       ? renderTokenWithSoftBreaks(children, 'link')
       : children;
   return (
     <a
-      href={href}
+      href={safeHref}
       className={folderHint ? 'md-link--folder' : undefined}
       data-path-kind={isFile ? (folderHint ? 'folder' : 'file') : undefined}
       title={
@@ -952,18 +954,17 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
           e.preventDefault();
           if (!hasActiveTextSelection()) {
             openFileInRightDock({
-              candidate: href,
+              candidate: safeHref,
               workspaceId: workspaceId || null,
             });
           }
         } else if (
-          href &&
-          /^https?:\/\//i.test(href.trim()) &&
+          /^https?:\/\//i.test(safeHref) &&
           getOpenLinksInBuiltInBrowser()
         ) {
           e.preventDefault();
           openBrowserInRightDock({
-            url: href.trim(),
+            url: safeHref,
             workspaceId: workspaceId || null,
           });
         }
@@ -1061,7 +1062,7 @@ export const MarkdownMessage: React.FC<{ text: string; workspaceId?: string | nu
   ({ text, workspaceId = null, streaming = false }) => {
     const workspaceEntries = useWorkspaceEntries(workspaceId);
     const renderedMarkdown = useMemo(() => {
-      const build = () => ReactMarkdown({ remarkPlugins: REMARK_PLUGINS, urlTransform: identityUrlTransform, components: MARKDOWN_COMPONENTS, children: text });
+      const build = () => ReactMarkdown({ remarkPlugins: REMARK_PLUGINS, urlTransform: safeMarkdownUrlTransform, components: MARKDOWN_COMPONENTS, children: text });
       return streaming ? build() : getCachedMarkdownTree(text, build);
     }, [text, streaming]);
     return (

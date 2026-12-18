@@ -44,6 +44,7 @@ export interface DockTabBarProps {
   handleCloseTab: (tabId: string) => void;
   effectiveScopeKeyRef: React.MutableRefObject<DockScopeKey>;
   viewportWidth: number;
+  isResizing?: boolean;
   isFullScreen: boolean;
   setIsFullScreen: (next: boolean | ((prev: boolean) => boolean)) => void;
   canSplitDock: boolean;
@@ -78,6 +79,7 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
   handleCloseTab,
   effectiveScopeKeyRef,
   viewportWidth,
+  isResizing = false,
   isFullScreen,
   setIsFullScreen,
   canSplitDock,
@@ -234,23 +236,28 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
     }
   });
 
+  const isResizingRef = useRef(isResizing);
+  isResizingRef.current = isResizing;
+
   useEffect(() => {
     if (!visible || !activeTabId) return;
+    const container = tabsContainerRef.current;
     const scrollActiveIntoView = () => {
+      if (isResizingRef.current) return;
+      if (!container || container.scrollWidth <= container.clientWidth + 1) return;
       const activeEl = tabElementsRef.current.get(activeTabId);
       if (activeEl && typeof activeEl.scrollIntoView === 'function') {
         activeEl.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       }
     };
     scrollActiveIntoView();
-    const container = tabsContainerRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(() => {
       scrollActiveIntoView();
     });
     observer.observe(container);
     return () => observer.disconnect();
-  }, [visible, activeTabId, tabs.length, viewportWidth, isFullScreen]);
+  }, [visible, activeTabId, tabs.length, viewportWidth, isFullScreen, isResizing]);
 
   useEffect(() => {
     if (!isNewTabMenuOpen) {

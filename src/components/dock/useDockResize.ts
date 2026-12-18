@@ -393,10 +393,12 @@ export function useDockResize({
     let dragRafId: number | null = null;
     let finished = false;
 
-    const applyDomWidth = (px: number) => {
+    const applyDomWidth = (px: number, commitCustomProp = false) => {
       const asideEl = asideRef.current;
       if (asideEl) {
-        asideEl.style.setProperty('--app-browser-width', `${px}px`);
+        if (commitCustomProp) {
+          asideEl.style.setProperty('--app-browser-width', `${px}px`);
+        }
         asideEl.style.width = `${px}px`;
         asideEl.style.minWidth = `${px}px`;
       }
@@ -440,7 +442,7 @@ export function useDockResize({
         cancelAnimationFrame(dragRafId);
         dragRafId = null;
       }
-      applyDomWidth(widthRef.current);
+      applyDomWidth(widthRef.current, true);
       suppressNextWidthGlideRef.current = true;
       asideRef.current?.classList.remove('app-browser-sidebar--resizing');
       setDragging(false);

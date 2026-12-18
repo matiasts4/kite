@@ -154,6 +154,11 @@ html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
   will-change: auto;
 }
 
+.workspace-shell > .app-browser-sidebar.app-browser-sidebar--resizing {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 .app-browser-sidebar__inner {
   display: flex;
   flex-direction: column;

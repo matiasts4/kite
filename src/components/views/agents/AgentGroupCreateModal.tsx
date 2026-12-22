@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { AgentProfile } from '../../../types';
 import { AgentAvatar } from '../../AgentAvatar';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { translate, useMessages } from '../../../lib/i18n';
 import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
 import {
@@ -32,6 +33,7 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [replyMode, setReplyMode] = useState<'mentions' | 'all' | 'lead'>('mentions');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -40,6 +42,10 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
     setName(initialRoom?.name ?? '');
     setDescription(initialRoom?.description ?? '');
     setSelectedIds(initialRoom?.memberAgentIds ?? []);
+    setReplyMode(
+      ((initialRoom as (AgentGroupRoom & { replyMode?: 'mentions' | 'all' | 'lead' }) | null)
+        ?.replyMode) ?? 'mentions'
+    );
     setError(null);
     setBusy(false);
   }, [isOpen, initialRoom]);
@@ -76,13 +82,15 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
             description: description.trim(),
             memberAgentIds: distinctIds,
             workspaceId: initialRoom.workspaceId ?? workspaceId,
-          })
+            replyMode,
+          } as Parameters<typeof updateAgentGroup>[0])
         : await createAgentGroup({
             name: trimmedName,
             description: description.trim(),
             memberAgentIds: distinctIds,
             workspaceId,
-          });
+            replyMode,
+          } as Parameters<typeof createAgentGroup>[0]);
       onSaved?.(saved);
       onClose();
     } catch (err: unknown) {
@@ -152,6 +160,19 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
               onChange={(e) => setDescription(e.currentTarget.value)}
             />
           </label>
+
+          <div className="agent-group-modal__field" data-testid="group-reply-mode-select">
+            <SelectMenu
+              label="Reply mode"
+              value={replyMode}
+              rows={[
+                { id: 'mentions', title: 'mentions', detail: 'Only respond when @mentioned' },
+                { id: 'all', title: 'all', detail: 'All room members reply to builder messages' },
+                { id: 'lead', title: 'lead', detail: 'Lead agent routes unmentioned messages' },
+              ]}
+              onSelect={(id) => setReplyMode(id as 'mentions' | 'all' | 'lead')}
+            />
+          </div>
 
           <div className="agent-group-modal__field">
             <span className="agent-group-modal__label">

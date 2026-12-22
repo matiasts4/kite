@@ -11,6 +11,11 @@ const mockUpdateAgentGroup = vi.fn();
 const mockDeleteAgentGroup = vi.fn();
 const mockLoadAgentGroupMessages = vi.fn();
 const mockPostAgentGroupMessage = vi.fn();
+const mockStopAgentGroupCascade = vi.fn();
+
+vi.mock('../../../lib/ipc/agentItems', () => ({
+  stopAgentGroupCascade: (...args: unknown[]) => mockStopAgentGroupCascade(...args),
+}));
 
 vi.mock('../../../lib/ipc/agentGroups', () => ({
   createAgentGroup: (...args: unknown[]) => mockCreateAgentGroup(...args),
@@ -69,6 +74,7 @@ describe('AgentGroupCreateModal & AgentGroupChatView (S2)', () => {
     mockDeleteAgentGroup.mockReset();
     mockLoadAgentGroupMessages.mockReset();
     mockPostAgentGroupMessage.mockReset();
+    mockStopAgentGroupCascade.mockReset();
     Element.prototype.scrollIntoView = vi.fn();
     resetAppLocaleForTests();
   });
@@ -118,6 +124,7 @@ describe('AgentGroupCreateModal & AgentGroupChatView (S2)', () => {
         description: '',
         memberAgentIds: [AGENT_ORION.id, AGENT_SHIP_GUARD.id],
         workspaceId: 'ws-1',
+        replyMode: 'mentions',
       });
     });
     expect(onSaved).toHaveBeenCalledWith(SAMPLE_ROOM);
@@ -157,6 +164,7 @@ describe('AgentGroupCreateModal & AgentGroupChatView (S2)', () => {
         description: 'Multi-agent release readiness review',
         memberAgentIds: [AGENT_ORION.id, AGENT_SHIP_GUARD.id, AGENT_ARCHITECT.id],
         workspaceId: 'ws-1',
+        replyMode: 'mentions',
       });
     });
     expect(onSaved).toHaveBeenCalledWith(updatedRoom);
@@ -407,5 +415,55 @@ describe('AgentGroupCreateModal & AgentGroupChatView (S2)', () => {
 
     expect(screen.getByRole('dialog', { name: 'Edit Agent Group Room' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save Room' })).toBeInTheDocument();
+  });
+
+  it('displays replyMode badge and stops active group cascade', async () => {
+    mockLoadAgentGroupMessages.mockResolvedValue([]);
+    mockStopAgentGroupCascade.mockResolvedValue({
+      ok: true,
+      groupId: SAMPLE_ROOM.id,
+      stoppedThroughUnixMs: Date.now(),
+    });
+
+    const leadRoom = { ...SAMPLE_ROOM, replyMode: 'lead' as const };
+    render(<AgentGroupChatView room={leadRoom} agents={ALL_AGENTS} />);
+
+    expect(screen.getByTestId('group-reply-mode-badge')).toHaveTextContent('lead');
+    fireEvent.click(screen.getByTestId('group-stop-cascade-btn'));
+
+    await waitFor(() => {
+      expect(mockStopAgentGroupCascade).toHaveBeenCalledWith(SAMPLE_ROOM.id);
+      expect(screen.getByTestId('group-cascade-stopped-banner')).toBeInTheDocument();
+    });
+  });
+
+  it('lets builder choose replyMode when creating a group room', async () => {
+    mockCreateAgentGroup.mockResolvedValue({ ...SAMPLE_ROOM, replyMode: 'all' });
+
+    render(
+      <AgentGroupCreateModal
+        isOpen={true}
+        agents={ALL_AGENTS}
+        workspaceId="ws-1"
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Room name'), { target: { value: 'All Hands' } });
+    const replyModeContainer = screen.getByTestId('group-reply-mode-select');
+    fireEvent.click(replyModeContainer.querySelector('button') as HTMLButtonElement);
+    fireEvent.click(await screen.findByText('All room members reply to builder messages'));
+    fireEvent.click(screen.getByLabelText(/Orion/i));
+    fireEvent.click(screen.getByLabelText(/Ship Guard/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Create Room' }));
+
+    await waitFor(() => {
+      expect(mockCreateAgentGroup).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'All Hands',
+          replyMode: 'all',
+        })
+      );
+    });
   });
 });

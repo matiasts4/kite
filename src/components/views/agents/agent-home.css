@@ -616,3 +616,35 @@
 .agent-overview-learnings__inspect-btn:hover {
   background: var(--hover-fill);
 }
+
+/* Memory sub-tab bar: keep all 8 sub-tabs and trailing budget meter cleanly separated */
+.agent-memory .agent-mind-bar > .ui-tabs {
+  width: min(calc(var(--settings-column-wide, 880px) + 2 * var(--space-6)), 100%);
+  max-width: 100%;
+  min-width: 0;
+  gap: var(--space-3);
+  padding: 0 var(--space-4);
+  margin: 0 auto;
+}
+
+.agent-memory .agent-mind-bar .ui-tabs__list {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.agent-memory .agent-mind-bar .ui-tabs__list::-webkit-scrollbar {
+  display: none;
+}
+
+.agent-memory .agent-mind-bar .ui-tab {
+  flex: none;
+  white-space: nowrap;
+}
+
+.agent-memory .agent-mind-bar .ui-tabs__trailing {
+  flex: none;
+  margin-left: auto;
+}

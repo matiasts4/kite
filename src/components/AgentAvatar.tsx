@@ -25,9 +25,12 @@ import {
   type AvatarMood,
   type AvatarState,
   type AvatarVariant,
+  type StudioBot3DConfig,
+  type StudioBotEmotion,
 } from './agent-presence/types';
 import { PALETTES, SWATCHES, getAvatarPalette } from './agent-presence/palettes';
 import { CompanionPresenceSvg } from './agent-presence/CompanionPresenceSvg';
+import { StudioBot3DCanvas } from './agent-presence/studio3d/StudioBot3DCanvas';
 import {
   PixelCharacterV2Sprite,
   isBakedPixelCharacterPreset,
@@ -52,6 +55,8 @@ export type {
   AvatarMood,
   AvatarState,
   AvatarVariant,
+  StudioBot3DConfig,
+  StudioBotEmotion,
 };
 
 export {
@@ -93,8 +98,11 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   size = 30,
   state = 'idle',
   mood = 'idle',
+  emotion,
   variant = 'avatar',
   interactive,
+  allowOrbit = false,
+  studioRenderMode,
   triggerKey,
   label,
   className = '',
@@ -130,6 +138,17 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
     isBakedPixelCharacterPreset(avatar.character.packId)
       ? avatar.character
       : null;
+
+  const activeStudio3D =
+    !activeCharacter && avatar.kind === 'studio3d' && avatar.studio3d
+      ? avatar.studio3d
+      : null;
+
+  const effectiveStudioMode: 'live' | 'snapshot' =
+    studioRenderMode ??
+    (variant === 'hero' || (variant === 'card' && size > 48) || size > 56
+      ? 'live'
+      : 'snapshot');
 
   const charBudgetMode =
     !isInteractive && size < 36 && state === 'idle' && !poked
@@ -219,6 +238,55 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         ? 'var(--status-failed, #f85149)'
         : 'var(--warning, #f59e0b)';
 
+  const companionFallbackSvg = (
+    <svg
+      aria-hidden={activeStudio3D ? true : label === undefined}
+      aria-label={activeStudio3D ? undefined : label}
+      className={`agent-avatar${activeStudio3D ? ' agent-avatar--studio3d-fallback' : `${stateClass}${extraClass}`}`}
+      data-kind="companion"
+      data-mood={mood}
+      data-state={state}
+      data-variant={variant}
+      height={size}
+      role={activeStudio3D || label === undefined ? 'presentation' : 'img'}
+      viewBox="0 0 100 100"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      {!activeStudio3D && hasBadge && (
+        <defs>
+          <mask id={maskId} maskUnits="userSpaceOnUse" x="-40" y="-40" width="180" height="180">
+            <rect fill="white" height="180" width="180" x="-40" y="-40" />
+            <circle cx={dotCenter} cy={dotCenter} fill="black" r={dotSize / 2 + margin} />
+          </mask>
+        </defs>
+      )}
+
+      <g mask={!activeStudio3D && hasBadge ? `url(#${maskId})` : undefined}>
+        <CompanionPresenceSvg
+          uid={uid}
+          avatar={avatar}
+          palette={palette}
+          state={state}
+          mood={mood}
+          variant={variant}
+          size={size}
+          poked={poked}
+        />
+      </g>
+
+      {!activeStudio3D && hasBadge && (
+        <circle
+          data-avatar-badge="true"
+          cx={dotCenter}
+          cy={dotCenter}
+          fill={badgeFill}
+          r={dotSize / 2}
+        />
+      )}
+    </svg>
+  );
+
   const visual = activeCharacter ? (
     (() => {
       const pixelState = resolveCharacterPixelState(state, mood, poked && !charCasting);
@@ -280,53 +348,43 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         </span>
       );
     })()
-  ) : (
-    <svg
+  ) : activeStudio3D ? (
+    <span
       aria-hidden={label === undefined}
       aria-label={label}
-      className={`agent-avatar${stateClass}${extraClass}`}
-      data-kind="companion"
+      className={`agent-avatar agent-avatar--studio3d${stateClass}${extraClass}`}
+      data-kind="studio3d"
       data-mood={mood}
       data-state={state}
+      data-studio3d-appendage={activeStudio3D.appendage}
+      data-studio3d-material={activeStudio3D.material}
+      data-studio3d-mode={effectiveStudioMode}
       data-variant={variant}
-      height={size}
       role={label === undefined ? 'presentation' : 'img'}
-      viewBox="0 0 100 100"
-      width={size}
-      xmlns="http://www.w3.org/2000/svg"
+      style={{ width: size, height: size }}
     >
+      <StudioBot3DCanvas
+        allowOrbit={allowOrbit}
+        config={activeStudio3D}
+        emotion={emotion}
+        fallback={companionFallbackSvg}
+        mode={effectiveStudioMode}
+        mood={mood}
+        onPoke={triggerPoke}
+        size={size}
+        state={state}
+        triggerKey={poked ? `poke-${triggerKey ?? 'click'}` : triggerKey}
+      />
       {hasBadge && (
-        <defs>
-          <mask id={maskId} maskUnits="userSpaceOnUse" x="-40" y="-40" width="180" height="180">
-            <rect fill="white" height="180" width="180" x="-40" y="-40" />
-            <circle cx={dotCenter} cy={dotCenter} fill="black" r={dotSize / 2 + margin} />
-          </mask>
-        </defs>
-      )}
-
-      <g mask={hasBadge ? `url(#${maskId})` : undefined}>
-        <CompanionPresenceSvg
-          uid={uid}
-          avatar={avatar}
-          palette={palette}
-          state={state}
-          mood={mood}
-          variant={variant}
-          size={size}
-          poked={poked}
-        />
-      </g>
-
-      {hasBadge && (
-        <circle
+        <span
+          aria-hidden="true"
+          className={`agent-avatar__char-badge agent-avatar__char-badge--${state}`}
           data-avatar-badge="true"
-          cx={dotCenter}
-          cy={dotCenter}
-          fill={badgeFill}
-          r={dotSize / 2}
         />
       )}
-    </svg>
+    </span>
+  ) : (
+    companionFallbackSvg
   );
 
   if (!isInteractive) {

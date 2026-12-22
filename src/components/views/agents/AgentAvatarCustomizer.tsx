@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Dices, RotateCcw, Store } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n';
 import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
+import {
+  agentBotStudioMessages,
+  type AgentBotStudioMessageKey,
+} from '../../../lib/i18n/messages/agentBotStudio';
 import {
   ACCESSORIES,
   ACCESSORY_NAMES,
@@ -22,7 +27,10 @@ import {
   type AvatarChoice,
   type AvatarMood,
   type AvatarState,
+  type StudioBot3DConfig,
 } from '../../AgentAvatar';
+import { deriveStudioBot3DConfig } from '../../agent-presence/studio3d/types';
+import { BotStudioPanel } from './studio/BotStudioPanel';
 import {
   PixelCharacterV2Sprite,
   getBakedCharacterSpecial,
@@ -48,72 +56,15 @@ export {
   getFormPath,
 };
 
-type CustomizerMode = 'companion' | 'character';
-
-const DicesIcon: React.FC<{ size?: number; className?: string }> = ({ size = 14, className = '' }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-    aria-hidden="true"
-  >
-    <rect width="12" height="12" x="2" y="10" rx="2" ry="2" />
-    <path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6" />
-    <path d="M6 18h.01" />
-    <path d="M10 14h.01" />
-    <path d="M15 6h.01" />
-    <path d="M18 9h.01" />
-  </svg>
-);
-
-const RotateCcwIcon: React.FC<{ size?: number; className?: string }> = ({ size = 14, className = '' }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-    aria-hidden="true"
-  >
-    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-    <path d="M3 3v5h5" />
-  </svg>
-);
-
-const StoreIcon: React.FC<{ size?: number; className?: string }> = ({ size = 13, className = '' }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-    aria-hidden="true"
-  >
-    <path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7" />
-    <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
-    <path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4" />
-    <path d="M2 7h20" />
-  </svg>
-);
+type CustomizerMode = 'studio3d' | 'character' | 'companion';
 
 export interface AgentAvatarCustomizerProps {
   effectiveId: string;
   customAvatar: AvatarChoice | null;
   saving?: boolean;
+  defaultExpanded?: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
   onUpdateAvatar: (choice: AvatarChoice) => void;
   onResetAvatar: () => void;
 }
@@ -122,17 +73,40 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
   effectiveId,
   customAvatar,
   saving = false,
+  defaultExpanded = false,
+  expanded,
+  onExpandedChange,
   onUpdateAvatar,
   onResetAvatar,
 }) => {
   const { t } = useMessages(agentConfigSkillsMessages);
+  const { t: tStudio } = useMessages(agentBotStudioMessages);
   const [pixelFxBudget] = usePixelFxBudget();
   const availablePacks = useAvailableCharacterPresets({
     pack: t('avatarPackBuiltinPack'),
     prowl: t('avatarPackBuiltinProwl'),
   });
 
-  const [isCustomizingAvatar, setIsCustomizingAvatar] = useState<boolean>(false);
+  const [uncontrolledExpanded, setUncontrolledExpanded] = useState<boolean>(defaultExpanded);
+  useEffect(() => {
+    try {
+      const target = window.sessionStorage.getItem('kite.autoExpandAvatarStudio');
+      if (target && target === effectiveId) {
+        window.sessionStorage.removeItem('kite.autoExpandAvatarStudio');
+        setUncontrolledExpanded(true);
+        onExpandedChange?.(true);
+      }
+    } catch {
+      // Ignore restricted storage contexts
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveId]);
+  const isCustomizingAvatar = expanded ?? uncontrolledExpanded;
+  const setIsCustomizingAvatar = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(isCustomizingAvatar) : next;
+    setUncontrolledExpanded(resolved);
+    onExpandedChange?.(resolved);
+  };
   const [previewState, setPreviewState] = useState<AvatarState>('idle');
   const [previewMood, setPreviewMood] = useState<AvatarMood>('idle');
   const [pokeSeq, setPokeSeq] = useState<number>(0);
@@ -145,9 +119,17 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
   const hasCharacterSelection =
     derivedAvatar.kind === 'character' && Boolean(derivedAvatar.character);
   const selectedCharacter = hasCharacterSelection ? derivedAvatar.character! : null;
+  const activeStudio3DConfig = useMemo<StudioBot3DConfig>(
+    () => derivedAvatar.studio3d ?? deriveStudioBot3DConfig(effectiveId),
+    [derivedAvatar.studio3d, effectiveId]
+  );
 
   const [studioMode, setStudioMode] = useState<CustomizerMode>(() =>
-    hasCharacterSelection ? 'character' : 'companion'
+    hasCharacterSelection
+      ? 'character'
+      : derivedAvatar.kind === 'studio3d'
+        ? 'studio3d'
+        : 'companion'
   );
   const [selectedPackId, setSelectedPackId] = useState<string>(() =>
     selectedCharacter && isBakedPixelCharacterPreset(selectedCharacter.packId)
@@ -183,6 +165,19 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
   const pickRandom = <T,>(items: readonly T[]): T =>
     items[Math.floor(Math.random() * items.length)] ?? items[0];
 
+  const updateStudio3DAvatar = (nextConfig: StudioBot3DConfig) => {
+    const next: AvatarChoice = {
+      form: derivedAvatar.form,
+      swatch: derivedAvatar.swatch,
+      eyes: derivedAvatar.eyes,
+      ...(activeAura !== 'none' || derivedAvatar.aura === 'none' ? { aura: activeAura } : {}),
+      ...(activeAccessory !== 'none' ? { accessory: activeAccessory } : {}),
+      kind: 'studio3d',
+      studio3d: nextConfig,
+    };
+    onUpdateAvatar(next);
+  };
+
   const updateCompanionAvatar = (patch: Partial<AvatarChoice>) => {
     const next: AvatarChoice = {
       form: derivedAvatar.form,
@@ -193,6 +188,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
       ...patch,
     };
     delete next.character;
+    delete next.studio3d;
     delete next.kind;
     onUpdateAvatar(next);
   };
@@ -292,8 +288,24 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
         selectedCharacter.packId;
       return `${charMeta.label} · ${packName}`;
     }
+    if (derivedAvatar.kind === 'studio3d' && derivedAvatar.studio3d) {
+      const matLabel = tStudio(
+        `material_${derivedAvatar.studio3d.material}` as AgentBotStudioMessageKey
+      );
+      return `${tStudio('modeStudio3D')} · ${matLabel}`;
+    }
     return `${getFormLabel(derivedAvatar.form)} · ${getEyeLabel(derivedAvatar.eyes)}`;
-  }, [availablePacks, customAvatar, derivedAvatar.eyes, derivedAvatar.form, selectedCharacter, t]);
+  }, [
+    availablePacks,
+    customAvatar,
+    derivedAvatar.eyes,
+    derivedAvatar.form,
+    derivedAvatar.kind,
+    derivedAvatar.studio3d,
+    selectedCharacter,
+    t,
+    tStudio,
+  ]);
 
   const selectedPowerMeta = useMemo(() => {
     if (!selectedCharacter || !isBakedPixelCharacterPreset(selectedCharacter.packId)) {
@@ -308,7 +320,14 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
     <fieldset className="form-field agent-face-picker agent-setting-group">
       <legend className="agent-setting-label">{t('avatarLegend')}</legend>
       <div className="agent-face-picker__summary">
-        <AgentAvatar id={effectiveId} choice={customAvatar} size={44} variant="card" interactive />
+        <AgentAvatar
+          id={effectiveId}
+          choice={customAvatar}
+          size={44}
+          variant="card"
+          studioRenderMode="snapshot"
+          interactive
+        />
         <div className="agent-face-picker__copy">
           <strong>{summaryTitle}</strong>
           <small>
@@ -330,97 +349,133 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
 
       {isCustomizingAvatar && (
         <div className="agent-face-picker__controls">
-          <div className="ap-studio__stage">
-            <div className="ap-studio__toolbar">
-              <div
-                className="ap-state-bar"
-                role="group"
-                aria-label={t('avatarModeAria')}
-                data-testid="agent-avatar-mode-toggle"
+          <div className="ap-studio__toolbar">
+            <div
+              className="ap-state-bar"
+              role="group"
+              aria-label={t('avatarModeAria')}
+              data-testid="agent-avatar-mode-toggle"
+            >
+              <button
+                type="button"
+                aria-pressed={studioMode === 'studio3d'}
+                className={`ap-studio__pill-btn ${
+                  studioMode === 'studio3d' ? 'ap-studio__pill-btn--active' : ''
+                }`}
+                data-testid="agent-avatar-mode-studio3d"
+                onClick={() => setStudioMode('studio3d')}
+                disabled={saving}
               >
-                <button
-                  type="button"
-                  aria-pressed={studioMode === 'character'}
-                  className={`ap-studio__pill-btn ${
-                    studioMode === 'character' ? 'ap-studio__pill-btn--active' : ''
-                  }`}
-                  data-testid="agent-avatar-mode-character"
-                  onClick={() => setStudioMode('character')}
-                  disabled={saving}
-                >
-                  {t('avatarModeCharacters')}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={studioMode === 'companion'}
-                  className={`ap-studio__pill-btn ${
-                    studioMode === 'companion' ? 'ap-studio__pill-btn--active' : ''
-                  }`}
-                  data-testid="agent-avatar-mode-companion"
-                  onClick={() => setStudioMode('companion')}
-                  disabled={saving}
-                >
-                  {t('avatarModeShapes')}
-                </button>
-              </div>
-
-              <div className="ap-state-bar" role="group" aria-label={t('avatarPreviewStateAria')}>
-                <button
-                  type="button"
-                  aria-pressed={previewState === 'idle' && previewMood === 'idle'}
-                  className={`ap-studio__pill-btn ${
-                    previewState === 'idle' ? 'ap-studio__pill-btn--active' : ''
-                  }`}
-                  onClick={() => handlePreviewState('idle')}
-                >
-                  {t('avatarStateIdle')}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={previewState === 'running'}
-                  className={`ap-studio__pill-btn ${
-                    previewState === 'running' ? 'ap-studio__pill-btn--active' : ''
-                  }`}
-                  onClick={() => handlePreviewState('running')}
-                >
-                  {t('avatarStateWorking')}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={previewState === 'needsYou'}
-                  className={`ap-studio__pill-btn ${
-                    previewState === 'needsYou' ? 'ap-studio__pill-btn--active' : ''
-                  }`}
-                  onClick={() => handlePreviewState('needsYou')}
-                >
-                  {t('avatarStateAlert')}
-                </button>
-                <button
-                  type="button"
-                  className="ap-studio__pill-btn"
-                  data-testid="agent-avatar-cast-power-btn"
-                  onClick={handlePokePreview}
-                >
-                  {selectedPowerMeta ? selectedPowerMeta.powerName : t('avatarStatePoke')}
-                </button>
-              </div>
+                {tStudio('modeStudio3D')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={studioMode === 'character'}
+                className={`ap-studio__pill-btn ${
+                  studioMode === 'character' ? 'ap-studio__pill-btn--active' : ''
+                }`}
+                data-testid="agent-avatar-mode-character"
+                onClick={() => setStudioMode('character')}
+                disabled={saving}
+              >
+                {tStudio('modePixelCharacters')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={studioMode === 'companion'}
+                className={`ap-studio__pill-btn ${
+                  studioMode === 'companion' ? 'ap-studio__pill-btn--active' : ''
+                }`}
+                data-testid="agent-avatar-mode-companion"
+                onClick={() => setStudioMode('companion')}
+                disabled={saving}
+              >
+                {tStudio('modeShapes2D')}
+              </button>
             </div>
-
-            <div className="ap-studio__preview-well">
-              <AgentAvatar
-                id={effectiveId}
-                choice={derivedAvatar}
-                size={84}
-                variant="card"
-                interactive
-                state={previewState}
-                mood={previewMood}
-                triggerKey={pokeSeq}
-              />
-            </div>
-
-            <span className="ap-studio__hint">{t('avatarHint')}</span>
           </div>
+
+          {studioMode === 'studio3d' ? (
+            <BotStudioPanel
+              effectiveId={effectiveId}
+              derivedAvatar={derivedAvatar}
+              config={activeStudio3DConfig}
+              saving={saving}
+              canReset={customAvatar !== null}
+              onChangeConfig={updateStudio3DAvatar}
+              onReset={onResetAvatar}
+            />
+          ) : (
+            <>
+              <div className="ap-studio__stage">
+                <div className="ap-studio__toolbar">
+                  <div className="ap-state-bar" role="group" aria-label={t('avatarPreviewStateAria')}>
+                    <button
+                      type="button"
+                      aria-pressed={previewState === 'idle' && previewMood === 'idle'}
+                      className={`ap-studio__pill-btn ${
+                        previewState === 'idle' ? 'ap-studio__pill-btn--active' : ''
+                      }`}
+                      onClick={() => handlePreviewState('idle')}
+                    >
+                      {t('avatarStateIdle')}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={previewState === 'running'}
+                      className={`ap-studio__pill-btn ${
+                        previewState === 'running' ? 'ap-studio__pill-btn--active' : ''
+                      }`}
+                      onClick={() => handlePreviewState('running')}
+                    >
+                      {t('avatarStateWorking')}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={previewState === 'needsYou'}
+                      className={`ap-studio__pill-btn ${
+                        previewState === 'needsYou' ? 'ap-studio__pill-btn--active' : ''
+                      }`}
+                      onClick={() => handlePreviewState('needsYou')}
+                    >
+                      {t('avatarStateAlert')}
+                    </button>
+                    <button
+                      type="button"
+                      className="ap-studio__pill-btn"
+                      data-testid="agent-avatar-cast-power-btn"
+                      onClick={handlePokePreview}
+                    >
+                      {selectedPowerMeta ? selectedPowerMeta.powerName : t('avatarStatePoke')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="ap-studio__preview-well">
+                  <AgentAvatar
+                    id={effectiveId}
+                    choice={
+                      studioMode === 'companion'
+                        ? {
+                            form: derivedAvatar.form,
+                            swatch: derivedAvatar.swatch,
+                            eyes: derivedAvatar.eyes,
+                            aura: activeAura,
+                            accessory: activeAccessory,
+                          }
+                        : derivedAvatar
+                    }
+                    size={84}
+                    variant="card"
+                    interactive
+                    state={previewState}
+                    mood={previewMood}
+                    triggerKey={pokeSeq}
+                  />
+                </div>
+
+                <span className="ap-studio__hint">{t('avatarHint')}</span>
+              </div>
 
           {studioMode === 'character' ? (
             <div className="ap-char-studio" data-testid="agent-avatar-character-studio">
@@ -464,7 +519,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
                     onClick={() => openMarketplace({ pillar: 'characters', subTab: 'gallery' })}
                     disabled={saving}
                   >
-                    <StoreIcon size={13} />
+                    <Store size={13} aria-hidden="true" />
                     <span>{t('avatarBrowseMarketplaceBtn')}</span>
                   </button>
                 </div>
@@ -653,7 +708,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
               }
             >
               <span aria-hidden="true" className="action-button__icon">
-                <DicesIcon size={14} />
+                <Dices size={14} />
               </span>
               {t('avatarShuffleBtn')}
             </button>
@@ -665,11 +720,13 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
               title={t('avatarResetTitle')}
             >
               <span aria-hidden="true" className="action-button__icon">
-                <RotateCcwIcon size={14} />
+                <RotateCcw size={14} />
               </span>
               {t('reset')}
             </button>
           </div>
+            </>
+          )}
         </div>
       )}
     </fieldset>

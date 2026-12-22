@@ -15,6 +15,7 @@ const mockWriteAgentMemoryTopic = vi.fn();
 const mockDeleteAgentMemoryTopic = vi.fn();
 const mockForgetAgentMemoryFact = vi.fn();
 const mockComputeAgentMindTurnDelta = vi.fn();
+const mockListAgentJournalEntries = vi.fn();
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
@@ -23,6 +24,14 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('../../../lib/ipc', () => ({
   loadAgentMind: (...args: unknown[]) => mockLoadAgentMind(...args),
   writeAgentMemory: (...args: unknown[]) => mockWriteAgentMemory(...args),
+}));
+
+vi.mock('../../../lib/ipc/agentItems', () => ({
+  listAgentJournalEntries: (...args: unknown[]) => mockListAgentJournalEntries(...args),
+  listAgentWorkItems: vi.fn().mockResolvedValue({ agentId: '', items: [], summary: {} }),
+  listPrWatches: vi.fn().mockResolvedValue({ watches: [] }),
+  listAgentWorkLinks: vi.fn().mockResolvedValue({ agentId: '', links: [] }),
+  getAgentCockpitSummary: vi.fn().mockResolvedValue({}),
 }));
 
 vi.mock('../../../lib/ipc/agentHome', () => ({
@@ -73,6 +82,8 @@ describe('AgentMemoryTab (T3 Knowledge Packs & Smart Memory)', () => {
     mockDeleteAgentMemoryTopic.mockReset();
     mockForgetAgentMemoryFact.mockReset();
     mockComputeAgentMindTurnDelta.mockReset();
+    mockListAgentJournalEntries.mockReset();
+    mockListAgentJournalEntries.mockResolvedValue({ agentId: sampleMind.agentId, entries: [] });
   });
 
   afterEach(() => {
@@ -513,5 +524,42 @@ describe('AgentMemoryTab (T3 Knowledge Packs & Smart Memory)', () => {
 
     expect(screen.getByRole('tab', { name: /Core Memory/i })).toBeInTheDocument();
     expect(screen.getByText('Pinned')).toBeInTheDocument();
+  });
+
+  it('renders Monthly Work Journal entries and empty state', async () => {
+    mockListAgentJournalEntries.mockResolvedValueOnce({
+      agentId: sampleMind.agentId,
+      entries: [
+        {
+          month: '2026-12',
+          line: '[done] Shipped PR watch routine https://github.com/org/repo/pull/42',
+          itemId: 'item-42',
+        },
+      ],
+    });
+
+    const { unmount } = render(<AgentMemoryTab agentName="Architect" mind={sampleMind} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-journal-section')).toBeInTheDocument();
+      expect(screen.getByText('2026-12')).toBeInTheDocument();
+      expect(screen.getByText('done')).toBeInTheDocument();
+      expect(screen.getByText('Shipped PR watch routine')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Link' })).toHaveAttribute(
+        'href',
+        'https://github.com/org/repo/pull/42',
+      );
+    });
+    unmount();
+
+    mockListAgentJournalEntries.mockResolvedValueOnce({
+      agentId: sampleMind.agentId,
+      entries: [],
+    });
+    render(<AgentMemoryTab agentName="Architect" mind={sampleMind} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-journal-empty')).toHaveTextContent(
+        'No monthly journal entries yet.',
+      );
+    });
   });
 });

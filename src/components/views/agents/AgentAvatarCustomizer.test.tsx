@@ -137,6 +137,13 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Core/i })).not.toBeInTheDocument();
 
+    // Auto-generated null avatars open directly into 3D Studio mode
+    expect(screen.getByTestId('agent-avatar-studio3d')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-studio-stage')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-studio-telemetry')).toBeInTheDocument();
+
+    // Switching to 2D Shapes shows the 84px reactive companion preview + state pills
+    fireEvent.click(screen.getByTestId('agent-avatar-mode-companion'));
     const previewSvg = container.querySelector('.ap-studio__stage svg.agent-avatar');
     expect(previewSvg).toBeInTheDocument();
     expect(previewSvg).toHaveAttribute('width', '84');
@@ -154,6 +161,163 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Poke' }));
     const stageWrap = container.querySelector('.ap-studio__stage [data-interactive="true"]');
     expect(stageWrap).toHaveAttribute('data-poked', 'true');
+  });
+
+  it('supports 5-tab 3D Bot Studio (Eyes, Face, Material, Accessories, Personality, Randomize & JSON import)', () => {
+    const onUpdateAvatar = vi.fn();
+    const onResetAvatar = vi.fn();
+
+    render(
+      <AgentAvatarCustomizer
+        effectiveId="agent-3d-studio"
+        customAvatar={null}
+        defaultExpanded
+        onUpdateAvatar={onUpdateAvatar}
+        onResetAvatar={onResetAvatar}
+      />
+    );
+
+    // Default active tab is Material with all 8 finishes and interactive HSV color wheel (no native OS color input)
+    expect(screen.getByTestId('bot-studio-tab-material')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-studio-color-wheel')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-studio-color-value')).toBeInTheDocument();
+    expect(document.querySelector('input[type="color"]')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('bot-studio-material-crystal'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({ material: 'crystal' }),
+      })
+    );
+
+    // Interactive color wheel keyboard & brightness slider update body color
+    fireEvent.keyDown(screen.getByTestId('bot-studio-color-wheel'), { key: 'ArrowRight' });
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({ color: expect.stringMatching(/^#[0-9a-f]{6}$/) }),
+      })
+    );
+    fireEvent.change(screen.getByTestId('bot-studio-color-value'), {
+      target: { value: '72' },
+    });
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({ color: expect.stringMatching(/^#[0-9a-f]{6}$/) }),
+      })
+    );
+
+    fireEvent.change(screen.getByTestId('bot-studio-hex-input'), {
+      target: { value: '#ff6b5c' },
+    });
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({ color: '#ff6b5c' }),
+      })
+    );
+
+    // Dragging the color wheel updates live stage locally and commits ONCE on pointer release (no parent thrash)
+    const wheel = screen.getByTestId('bot-studio-color-wheel');
+    wheel.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        width: 104,
+        height: 104,
+        right: 104,
+        bottom: 104,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    onUpdateAvatar.mockClear();
+    fireEvent.pointerDown(wheel, { clientX: 80, clientY: 52, pointerId: 1 });
+    fireEvent.pointerMove(wheel, { clientX: 70, clientY: 82, pointerId: 1 });
+    fireEvent.pointerMove(wheel, { clientX: 40, clientY: 86, pointerId: 1 });
+    expect(onUpdateAvatar).not.toHaveBeenCalled();
+    fireEvent.pointerUp(wheel, { clientX: 40, clientY: 86, pointerId: 1 });
+    expect(onUpdateAvatar).toHaveBeenCalledTimes(1);
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({ color: expect.stringMatching(/^#[0-9a-f]{6}$/) }),
+      })
+    );
+
+    // Eyes tab
+    fireEvent.click(screen.getByTestId('bot-studio-nav-eyes'));
+    fireEvent.click(screen.getByTestId('bot-studio-eye-visor'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({
+          eyes: expect.objectContaining({ shape: 'visor' }),
+        }),
+      })
+    );
+
+    // Face tab (appendages, mouth, cheeks, nose)
+    fireEvent.click(screen.getByTestId('bot-studio-nav-face'));
+    fireEvent.click(screen.getByTestId('bot-studio-appendage-antennae'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({ appendage: 'antennae' }),
+      })
+    );
+
+    // Accessories tab
+    fireEvent.click(screen.getByTestId('bot-studio-nav-accessories'));
+    fireEvent.click(screen.getByTestId('bot-studio-hat-crown'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({
+          accessories: expect.objectContaining({ hat: 'crown' }),
+        }),
+      })
+    );
+
+    // Personality tab
+    fireEvent.click(screen.getByTestId('bot-studio-nav-personality'));
+    fireEvent.click(screen.getByTestId('bot-studio-personality-energetic'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({ personality: 'energetic' }),
+      })
+    );
+
+    // Randomize & JSON import
+    fireEvent.click(screen.getByTestId('bot-studio-randomize'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: 'studio3d' })
+    );
+
+    fireEvent.click(screen.getByTestId('bot-studio-import-toggle'));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Import bot' }), {
+      target: {
+        value: JSON.stringify({
+          material: 'metal',
+          appendage: 'kite_wings',
+          color: '#34d399',
+        }),
+      },
+    });
+    fireEvent.click(screen.getByTestId('bot-studio-import-apply'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({
+          material: 'metal',
+          appendage: 'kite_wings',
+          color: '#34d399',
+        }),
+      })
+    );
   });
 
   it('supports Companion customization (8 shapes, 5 eyes, accessories, redesigned auras, 12 colours, Shuffle & Reset)', () => {
@@ -226,7 +390,7 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     expect(screen.getByText('Generated')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Shuffle' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Randomize' })).toBeInTheDocument();
 
     act(() => {
       setAppLocale('es');
@@ -236,6 +400,9 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     expect(screen.getByText('Generado')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Listo' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Aleatorio' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Accesorios' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('agent-avatar-mode-companion'));
     expect(screen.getByRole('button', { name: 'Trabajando' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Cápsula' })).toBeInTheDocument();
 

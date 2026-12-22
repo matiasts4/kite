@@ -46,6 +46,7 @@ import type { AgentProfile, Workspace } from '../../../types';
 import { isArgosPrimaryAgent, type RosterAgentProfile } from './types';
 import { AgentAvatar } from '../../AgentAvatar';
 import { AgentReconcileBanner } from './sections/AgentReconcileBanner';
+import { AgentsHubHero } from './sections/AgentsHubHero';
 import {
   AgentTemplatesGallery,
   type CustomizeTemplatePayload,
@@ -492,6 +493,24 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
 
       {activeTab === 'agents' && (
         <div className="agents-hub__body" role="tabpanel" aria-label={t('hubTabMyAgents')}>
+          <AgentsHubHero
+            agents={agents}
+            templates={catalogTemplates}
+            onOpenAgentChat={onOpenAgentChat}
+            onOpenAgentSettings={onOpenAgentSettings}
+            onOpenTemplates={() => handleSelectTab('templates')}
+            onSelectTemplateSuggestion={
+              onCustomizeTemplate
+                ? (tpl) =>
+                    onCustomizeTemplate({
+                      template: tpl,
+                      customName: tpl.name,
+                      engine: tpl.engine || 'antigravity',
+                    })
+                : undefined
+            }
+          />
+
           <div className="agents-hub__toolbar">
             <input
               type="search"

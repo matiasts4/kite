@@ -43,37 +43,14 @@ import {
   type InstallTemplateSubmission,
 } from './AgentTemplatesGallery';
 import { FALLBACK_AGENT_TEMPLATES, mergeTemplateCatalog } from './agentTemplatesCatalog';
+import {
+  CREATE_PROACTIVE_POSTURE_OPTIONS as PROACTIVE_POSTURE_OPTIONS,
+  CreateCustomStepBar,
+  type AgentCreateCustomStep,
+} from './studio/CreateCustomStepBar';
 import './agent-templates.css';
 
 const DRAFT_SCHEMA_VERSION = 1;
-
-type AgentShellHubKey = keyof typeof agentShellHubMessages.en;
-
-const PROACTIVE_POSTURE_OPTIONS: ReadonlyArray<{
-  id: ProactivePosture;
-  labelKey: AgentShellHubKey;
-  hintKey: AgentShellHubKey;
-  descKey: AgentShellHubKey;
-}> = [
-  {
-    id: 'on_demand',
-    labelKey: 'postureOnDemandLabel',
-    hintKey: 'postureOnDemandHint',
-    descKey: 'postureOnDemandDesc',
-  },
-  {
-    id: 'proactive',
-    labelKey: 'postureProactiveLabel',
-    hintKey: 'postureProactiveHint',
-    descKey: 'postureProactiveDesc',
-  },
-  {
-    id: 'autonomous',
-    labelKey: 'postureAutonomousLabel',
-    hintKey: 'postureAutonomousHint',
-    descKey: 'postureAutonomousDesc',
-  },
-];
 
 function resolveTemplateDraftName(
   agents: AgentProfile[],
@@ -139,6 +116,9 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   );
   const [createMode, setCreateMode] = useState<'gallery' | 'ai' | 'custom'>(() =>
     initialTemplateDraft ? 'custom' : initialMode,
+  );
+  const [customStep, setCustomStep] = useState<AgentCreateCustomStep>(() =>
+    initialTemplateDraft ? 'configure' : 'visual',
   );
   const [catalogTemplates, setCatalogTemplates] = useState<AgentTemplateCatalogItem[]>(
     FALLBACK_AGENT_TEMPLATES
@@ -715,6 +695,12 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         >
           <div className="agent-editor__scroll">
             <div className="agent-editor__fields">
+              <CreateCustomStepBar
+                step={customStep}
+                disabled={creating}
+                onChangeStep={setCustomStep}
+              />
+
               <div className="form-field">
                 <label htmlFor="agent-name">{t('createNameLabel')}</label>
                 <input
@@ -735,9 +721,14 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                 effectiveId={faceSeed}
                 customAvatar={avatar}
                 saving={creating}
+                expanded={customStep === 'visual'}
+                onExpandedChange={(open) => setCustomStep(open ? 'visual' : 'configure')}
                 onUpdateAvatar={setAvatar}
                 onResetAvatar={() => setAvatar(null)}
               />
+
+              {customStep === 'configure' && (
+                <>
 
               <fieldset className="form-field">
                 <legend>{t('createPoweredByLegend')}</legend>
@@ -935,6 +926,8 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                 />
                 <p className="form-field__hint">{t('createBriefHint')}</p>
               </div>
+                </>
+              )}
 
               {error ? (
                 <p className="form-error" role="alert">

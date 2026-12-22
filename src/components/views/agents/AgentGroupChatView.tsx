@@ -11,6 +11,7 @@ import {
   type AgentGroupMessage,
   type AgentGroupRoom,
 } from '../../../lib/ipc/agentGroups';
+import { stopAgentGroupCascade } from '../../../lib/ipc/agentItems';
 import { AgentGroupCreateModal } from './AgentGroupCreateModal';
 import './agent-groups.css';
 
@@ -129,6 +130,8 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [posting, setPosting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [stoppingCascade, setStoppingCascade] = useState(false);
+  const [cascadeStopped, setCascadeStopped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [respondingAgentIds, setRespondingAgentIds] = useState<string[]>([]);
   const [editOpen, setEditOpen] = useState(false);
@@ -308,6 +311,25 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
     }
   };
 
+  const roomReplyMode =
+    ((room as AgentGroupRoom & { replyMode?: 'mentions' | 'all' | 'lead' }).replyMode ?? 'mentions');
+
+  const handleStopCascade = async () => {
+    if (stoppingCascade) return;
+    setStoppingCascade(true);
+    setCascadeStopped(false);
+    setError(null);
+    try {
+      await stopAgentGroupCascade(room.id);
+      setRespondingAgentIds([]);
+      setCascadeStopped(true);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to stop group cascade.');
+    } finally {
+      setStoppingCascade(false);
+    }
+  };
+
   const handleDeleteRoom = async () => {
     if (deleting) return;
     setDeleting(true);
@@ -332,6 +354,9 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
         <div className="agent-group__title-block">
           <div className="agent-group__title-row">
             <h2 className="agent-group__title">{room.name}</h2>
+            <span className="agent-group__audience-pill" data-testid="group-reply-mode-badge">
+              {roomReplyMode}
+            </span>
             <span className="agent-group__audience-pill" data-testid="group-audience-pill">
               {activeAudienceLabel}
             </span>
@@ -364,6 +389,15 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
             <button
               type="button"
               className="chrome-button"
+              data-testid="group-stop-cascade-btn"
+              disabled={stoppingCascade}
+              onClick={() => void handleStopCascade()}
+            >
+              {stoppingCascade ? 'Stopping…' : 'Stop cascade'}
+            </button>
+            <button
+              type="button"
+              className="chrome-button"
               onClick={() => {
                 if (onEditRoom) {
                   onEditRoom();
@@ -385,6 +419,12 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
           </div>
         </div>
       </header>
+
+      {cascadeStopped ? (
+        <div className="agent-group__banner" role="status" data-testid="group-cascade-stopped-banner">
+          Cascade stopped. Further chained agent replies are paused.
+        </div>
+      ) : null}
 
       {error ? (
         <div className="agent-group__banner" role="alert">

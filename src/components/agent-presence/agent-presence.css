@@ -17,6 +17,62 @@
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.agent-avatar--studio3d {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  line-height: 0;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.studio3d-bot__live-wrap,
+.studio3d-bot__fallback {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.studio3d-bot__live-wrap--orbit {
+  cursor: grab;
+  touch-action: none;
+}
+
+.studio3d-bot__live-wrap--orbit:active {
+  cursor: grabbing;
+}
+
+.studio3d-bot__canvas,
+.studio3d-bot__snapshot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.studio3d-bot__snapshot {
+  pointer-events: none;
+}
+
+.studio3d-bot__placeholder {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.agent-avatar--studio3d[data-studio3d-mode='live'] {
+  animation: none !important;
+}
+
 .agent-avatar--character-compact .kite-pxchar-v2 {
   transform: scale(1.18);
   transform-origin: 50% 46%;

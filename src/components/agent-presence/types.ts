@@ -1,3 +1,12 @@
+import {
+  deriveStudioBot3DConfig,
+  sanitizeStudioBot3DConfig,
+  type StudioBot3DConfig,
+  type StudioBotEmotion,
+} from './studio3d/types';
+
+export type { StudioBot3DConfig, StudioBotEmotion };
+
 export type AvatarForm =
   | 'squircle'
   | 'circle'
@@ -50,10 +59,12 @@ export interface AvatarChoice {
   eyes: AvatarEyes;
   aura?: AvatarAura;
   accessory?: AvatarAccessory;
-  /** `'character'` renders a PixelFX pack character; omitted/`'companion'` renders geometric shape. */
-  kind?: 'companion' | 'character' | string;
+  /** `'studio3d'` renders the interactive 3D Kite Pod bot; `'character'` renders a PixelFX pack character; `'companion'` or legacy omitted object renders 2D geometric SVG. */
+  kind?: 'studio3d' | 'companion' | 'character' | string;
   /** Selected PixelFX pack + archetype when `kind === 'character'`. */
   character?: AvatarCharacterSelection;
+  /** Parametric 3D Studio bot configuration when `kind === 'studio3d'`. */
+  studio3d?: StudioBot3DConfig;
 }
 
 const VALID_CHARACTER_PACK_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -80,8 +91,11 @@ export interface AgentAvatarProps {
   size?: number;
   state?: AvatarState;
   mood?: AvatarMood;
+  emotion?: StudioBotEmotion;
   variant?: AvatarVariant;
   interactive?: boolean;
+  allowOrbit?: boolean;
+  studioRenderMode?: 'live' | 'snapshot';
   triggerKey?: string | number;
   label?: string;
   className?: string;
@@ -274,6 +288,13 @@ export function deriveAvatarChoice(
       const hasValidCharacter =
         (choice.kind === 'character' || choice.kind === undefined) &&
         isValidAvatarCharacterSelection(choice.character);
+      const isStudio3D =
+        choice.kind === 'studio3d' ||
+        (choice.kind === undefined &&
+          !hasValidCharacter &&
+          choice.studio3d !== undefined &&
+          typeof choice.studio3d === 'object' &&
+          choice.studio3d !== null);
 
       return {
         form,
@@ -289,7 +310,15 @@ export function deriveAvatarChoice(
                 archetype: choice.character.archetype,
               },
             }
-          : {}),
+          : isStudio3D
+            ? {
+                kind: 'studio3d' as const,
+                studio3d: sanitizeStudioBot3DConfig(
+                  choice.studio3d,
+                  deriveStudioBot3DConfig(id)
+                ),
+              }
+            : {}),
       };
     }
   }
@@ -300,5 +329,7 @@ export function deriveAvatarChoice(
     eyes: fallbackEyes,
     aura: 'none',
     accessory: 'none',
+    kind: 'studio3d',
+    studio3d: deriveStudioBot3DConfig(id),
   };
 }

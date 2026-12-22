@@ -1,0 +1,128 @@
+/* Perched live 3D companion resting cleanly on the top-right lip of ChatComposer */
+
+.composer-bot-companion {
+  position: absolute;
+  top: -54px;
+  right: 18px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.composer-bot-companion--docked {
+  top: -40px;
+  right: 14px;
+}
+
+.composer-bot-companion__stage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  pointer-events: auto;
+  transition: transform var(--duration-ink, 140ms) var(--ease-ink, ease);
+}
+
+.composer-bot-companion__stage:hover {
+  transform: translateY(-1px);
+}
+
+.composer-bot-companion__toggle {
+  position: absolute;
+  top: 2px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: auto;
+  transition:
+    opacity var(--duration-ink, 120ms) var(--ease-ink, ease),
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.composer-bot-companion:hover .composer-bot-companion__toggle,
+.composer-bot-companion:focus-within .composer-bot-companion__toggle,
+.composer-bot-companion__toggle:focus-visible {
+  opacity: 1;
+}
+
+.composer-bot-companion__toggle:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.composer-bot-companion__toggle:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.composer-bot-companion__restore {
+  position: absolute;
+  top: -24px;
+  right: 14px;
+  z-index: 6;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-badge, 10px);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0.72;
+  transition:
+    opacity var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.composer-bot-companion__restore:hover {
+  opacity: 1;
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.composer-bot-companion__restore:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .composer-bot-companion {
+    right: 10px;
+    top: -46px;
+  }
+
+  .composer-bot-companion__stage {
+    width: 54px;
+    height: 54px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-bot-companion__stage,
+  .composer-bot-companion__toggle,
+  .composer-bot-companion__restore {
+    transition: none;
+  }
+}

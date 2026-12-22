@@ -153,6 +153,7 @@ describe('AgentControlPanel (S1)', () => {
       const [tab, setTab] = useState<AgentControlPanelTab>('items');
       return (
         <AgentControlPanel
+        defaultViewMode="classic"
           agent={baseAgent}
           profile={fullProfile}
           mind={mockMind}
@@ -207,6 +208,7 @@ describe('AgentControlPanel (S1)', () => {
 
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={{ ...baseAgent, placeDisplayNames: [] }}
         profile={{ ...fullProfile, placeDisplayNames: [] }}
         mind={mockMind}
@@ -310,6 +312,7 @@ describe('AgentControlPanel (S1)', () => {
     const onOpenRoutines = vi.fn();
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={baseAgent}
         profile={{
           ...fullProfile,
@@ -348,6 +351,7 @@ describe('AgentControlPanel (S1)', () => {
     // Also verify onOpenRoutines is passed to AgentSuggestionsPanel
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={baseAgent}
         profile={fullProfile}
         mind={mockMind}
@@ -427,6 +431,7 @@ describe('AgentControlPanel (S1)', () => {
     const onInspectLearnings = vi.fn();
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={baseAgent}
         profile={fullProfile}
         mind={mockMind}
@@ -469,6 +474,7 @@ describe('AgentControlPanel (S1)', () => {
   it('supports drag & keyboard resizing, viewport clamping, and localStorage persistence', () => {
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={baseAgent}
         profile={fullProfile}
         mind={mockMind}
@@ -604,6 +610,7 @@ describe('AgentControlPanel (S1)', () => {
       const [tab, setTab] = useState<AgentControlPanelTab>('suggestions');
       return (
         <AgentControlPanel
+        defaultViewMode="classic"
           agent={baseAgent}
           profile={fullProfile}
           mind={mockMind}
@@ -667,6 +674,7 @@ describe('AgentControlPanel (S1)', () => {
       const [tab, setTab] = useState<AgentControlPanelTab>('overview');
       return (
         <AgentControlPanel
+        defaultViewMode="classic"
           agent={baseAgent}
           profile={fullProfile}
           mind={mockMind}
@@ -790,6 +798,7 @@ describe('AgentControlPanel (S1)', () => {
 
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={baseAgent}
         profile={fullProfile}
         mind={mockMind}
@@ -842,6 +851,7 @@ describe('AgentControlPanel (S1)', () => {
     try {
       render(
         <AgentControlPanel
+        defaultViewMode="classic"
           agent={baseAgent}
           profile={{ ...fullProfile, proactivePosture: 'on_demand' }}
           mind={mockMind}
@@ -969,6 +979,7 @@ describe('AgentControlPanel (S1)', () => {
   it('switches Control Panel tabs, Proactive Posture, and Overview labels live between English and Spanish', () => {
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={{ ...baseAgent, placeDisplayNames: [] }}
         profile={{ ...fullProfile, placeDisplayNames: [], proactivePosture: 'on_demand' }}
         mind={mockMind}
@@ -1045,6 +1056,7 @@ describe('AgentControlPanel (S1)', () => {
 
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={baseAgent}
         profile={{
           ...fullProfile,
@@ -1111,6 +1123,7 @@ describe('AgentControlPanel (S1)', () => {
 
     render(
       <AgentControlPanel
+        defaultViewMode="classic"
         agent={baseAgent}
         profile={fullProfile}
         mind={mockMind}
@@ -1141,5 +1154,193 @@ describe('AgentControlPanel (S1)', () => {
       expect(onTabChange).toHaveBeenCalledWith('evolution');
     });
     expect(screen.getByTestId('control-panel-tab-evolution')).toBeInTheDocument();
+  });
+});
+
+describe('AgentControlPanel (Cockpit default)', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+    mockInvokeCommand.mockReset();
+  });
+
+  it('defaults to cockpit view mode and toggles cleanly to classic tabbed inspector', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_work_items') {
+        return {
+          agentId: 'agent-1',
+          items: [
+            {
+              id: 'item-1',
+              agentId: 'agent-1',
+              title: 'Review release checklist',
+              status: 'needs_you',
+              version: 3,
+              createdAtUnixMs: 1000,
+              updatedAtUnixMs: 1000,
+              options: [],
+            },
+          ],
+          summary: { needsYouCount: 1, snoozedCount: 0, activeItemCount: 1, workingCount: 0, waitingCount: 0, plannedCount: 0, doneCount: 0 },
+        };
+      }
+      if (cmd === 'agent_cockpit_summary') {
+        return {
+          agentId: 'agent-1',
+          needsYouCount: 1,
+          liveApprovalCount: 0,
+          pendingWritesCount: 0,
+          openItemsCount: 1,
+          snoozedCount: 0,
+          staleCount: 0,
+          workingCount: 0,
+          waitingCount: 0,
+          plannedCount: 0,
+          doneCount: 0,
+          upcomingCount: 0,
+          activeWorkLinksCount: 2,
+          prWatchCount: 1,
+        };
+      }
+      if (cmd === 'list_agent_work_links') {
+        return { agentId: 'agent-1', links: [] };
+      }
+      if (cmd === 'list_pr_watches') {
+        return {
+          watches: [
+            {
+              id: 'pw-1',
+              agentId: 'agent-1',
+              prSubject: 'feat/cockpit-default (#88)',
+              state: 'active',
+              ciConflictCycles: 0,
+              commentOnlyWakes: 0,
+              lastActivityUnixMs: 1000,
+              updatedAtUnixMs: 1000,
+            },
+          ],
+        };
+      }
+      if (cmd === 'pause_pr_watch') {
+        return { ok: true, watch: { id: 'pw-1', state: 'paused' } };
+      }
+      if (cmd === 'update_agent_work_item') {
+        return { updated: true, item: { id: "item-1", version: 4 }, summary: { needsYouCount: 0, snoozedCount: 1, activeItemCount: 1, workingCount: 0, waitingCount: 0, plannedCount: 0, doneCount: 0 } };
+      }
+      return null;
+    });
+
+    render(
+      <AgentControlPanel
+        agent={baseAgent}
+        profile={fullProfile}
+        mind={mockMind}
+        workspaces={workspaces}
+        activeTab="overview"
+        onTabChange={vi.fn()}
+        onClose={vi.fn()}
+        onOpenModule={vi.fn()}
+        onOpenDryRunEval={vi.fn()}
+        onOpenBundleModal={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByTestId('control-panel-cockpit-toggle');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ck-active-work-links-chip')).toHaveTextContent('2 active links');
+      expect(screen.getByTestId('ck-pr-watch-count-chip')).toHaveTextContent('1 PR watch');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pause watch for feat/cockpit-default (#88)' }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('pause_pr_watch', {
+        agentId: 'agent-1',
+        watchId: 'pw-1',
+        reason: 'manual_stop',
+      });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Snooze Review release checklist Tomorrow' }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('update_agent_work_item', expect.objectContaining({
+        agentId: 'agent-1',
+        itemId: 'item-1',
+        expectedVersion: 3,
+        snoozePreset: 'tomorrow',
+      }));
+    });
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('tab', { name: /Overview/i })).toBeInTheDocument();
+  });
+
+  it('surfaces inline close guard banner on item_has_open_work and sends force + forceReason', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'list_agent_work_items') {
+        return {
+          agentId: 'agent-1',
+          items: [
+            {
+              id: 'item-guarded',
+              agentId: 'agent-1',
+              title: 'Ship PR #99',
+              status: 'needs_you',
+              version: 2,
+              createdAtUnixMs: 1000,
+              updatedAtUnixMs: 1000,
+              options: [],
+            },
+          ],
+          summary: { needsYouCount: 1, snoozedCount: 0, activeItemCount: 1, workingCount: 0, waitingCount: 0, plannedCount: 0, doneCount: 0 },
+        };
+      }
+      if (cmd === 'update_agent_work_item') {
+        if (!args?.force) {
+          throw new Error('item_has_open_work: active dispatch is still running');
+        }
+        return { updated: true, item: { id: "item-guarded", version: 3, status: "done" }, summary: { needsYouCount: 0, snoozedCount: 0, activeItemCount: 0, workingCount: 0, waitingCount: 0, plannedCount: 0, doneCount: 1 } };
+      }
+      return null;
+    });
+
+    render(
+      <AgentControlPanel
+        agent={baseAgent}
+        profile={fullProfile}
+        mind={mockMind}
+        workspaces={workspaces}
+        activeTab="items"
+        onTabChange={vi.fn()}
+        onClose={vi.fn()}
+        onOpenModule={vi.fn()}
+        onOpenDryRunEval={vi.fn()}
+        onOpenBundleModal={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Mark Ship PR #99 done' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Ship PR #99 done' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('ck-close-guard-banner')).toHaveTextContent('item_has_open_work');
+    });
+
+    fireEvent.change(screen.getByLabelText('Force close reason'), { target: { value: 'Manual override after verification' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Force close' }));
+
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('update_agent_work_item', expect.objectContaining({
+        agentId: 'agent-1',
+        itemId: 'item-guarded',
+        expectedVersion: 2,
+        status: 'done',
+        force: true,
+        forceReason: 'Manual override after verification',
+      }));
+    });
   });
 });

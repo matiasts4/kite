@@ -656,6 +656,7 @@ fn subagent_worktree_and_child_thread_linkage_sync_to_parent() {
         model: Some("grok-3-mini".to_string()),
         effort: Some("low".to_string()),
         role: Some("Grok Executor".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -740,6 +741,7 @@ fn subagent_worktree_and_child_thread_linkage_sync_to_parent() {
         model: None,
         effort: None,
         role: Some("Codex Checker".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -982,6 +984,7 @@ fn subagent_settings_resolves_workspace_role_defaults_and_enforces_stack_overrid
             model: "gemini-3-flash".to_string(),
             effort: Some("medium".to_string()),
         }),
+        lightweight_delegation: None,
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Ask,
@@ -1436,8 +1439,8 @@ fn heavy_parent_delegates_two_parallel_lightweight_subagents_end_to_end() {
                 .expect("child thread exists");
             assert_eq!(
                 child.get("model").and_then(Value::as_str),
-                Some("gemini-4-hydrogen"),
-                "child subagent must route to default gemini-4-hydrogen instead of cloning heavy gemini-4-argon: {child:?}"
+                None,
+                "child subagent with empty SubagentSettings and empty catalog must neither clone heavy gemini-4-argon nor hardcode gemini-4-hydrogen: {child:?}"
             );
             assert!(
                 child.get("effort").is_none_or(Value::is_null),
@@ -1843,6 +1846,7 @@ fn profile_first_role_resolution_prefers_agent_profile_over_markdown_and_falls_b
     let settings = SubagentSettings {
         stack: Vec::new(),
         default_delegation: None,
+        lightweight_delegation: None,
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Allow,
@@ -2030,6 +2034,7 @@ fn agent_profile_resolution_canonicalizes_all_seven_engines_and_fails_over_on_qu
     let settings = SubagentSettings {
         stack: Vec::new(),
         default_delegation: None,
+        lightweight_delegation: None,
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Allow,
@@ -2084,6 +2089,7 @@ fn agent_profile_resolution_canonicalizes_all_seven_engines_and_fails_over_on_qu
             model: "claude-sonnet-4-5".to_string(),
             effort: Some("high".to_string()),
         }),
+        lightweight_delegation: None,
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Strict,

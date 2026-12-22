@@ -175,7 +175,7 @@ pub fn take_live_run_usage(run_id: &str) -> Option<Value> {
         .and_then(|mut map| map.remove(rid).map(|e| e.usage))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettledTurnLedgerInput {
     pub run_id: String,
     pub thread_id: String,
@@ -187,6 +187,8 @@ pub struct SettledTurnLedgerInput {
     pub origin: String,
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cached_tokens: i64,
@@ -326,6 +328,7 @@ pub fn build_settled_turn_input(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let effort = extract_thread_effort(thread);
 
     let (mut input_tokens, mut output_tokens, cached_tokens, cost_usd, usage_duration_secs) =
         if let Some(u) = live_usage {
@@ -381,6 +384,7 @@ pub fn build_settled_turn_input(
         origin,
         provider,
         model,
+        effort,
         input_tokens,
         output_tokens,
         cached_tokens,
@@ -392,6 +396,38 @@ pub fn build_settled_turn_input(
         finished_at_unix_ms: finished_at_ms,
     }
 }
+
+fn extract_thread_effort(thread: &Value) -> Option<String> {
+    thread
+        .get("effort")
+        .or_else(|| thread.pointer("/providerOptions/effort"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+}
+
+fn is_high_effort(effort: Option<&str>) -> bool {
+    matches!(
+        effort.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("high" | "xhigh")
+    )
+}
+
+fn effective_tokens(input: i64, cached: i64, output: i64) -> f64 {
+    (input.max(0) as f64) + (cached.max(0) as f64 * 0.1) + (output.max(0) as f64 * 5.0)
+}
+
+fn cache_hit_pct(input: i64, cached: i64) -> f64 {
+    let denom = input.max(0).saturating_add(cached.max(0));
+    if denom <= 0 {
+        0.0
+    } else {
+        round2((cached.max(0) as f64 / denom as f64) * 100.0)
+    }
+}
+
+const CATCHUP_QUOTA_WINDOW_MS: i64 = 24 * 60 * 60 * 1_000;
 
 pub fn record_settled_turn_in_conn(
     conn: &Connection,
@@ -406,19 +442,19 @@ pub fn record_settled_turn_in_conn(
         .saturating_add(input.cached_tokens);
     let day_utc = format_day_with_tz(input.finished_at_unix_ms, 0);
 
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT OR IGNORE INTO turn_usage_ledger (
             run_id, thread_id, thread_title, workspace_id,
             agent_id, agent_name, routine_id, origin,
-            provider, model, input_tokens, output_tokens, cached_tokens, total_tokens,
+            provider, model, effort, input_tokens, output_tokens, cached_tokens, total_tokens,
             cost_usd, duration_ms, is_estimated, quota_delta_pct, status,
             started_at_unix_ms, finished_at_unix_ms, day_utc
         ) VALUES (
             ?1, ?2, ?3, ?4,
             ?5, ?6, ?7, ?8,
-            ?9, ?10, ?11, ?12, ?13, ?14,
-            ?15, ?16, ?17, 0.0, ?18,
-            ?19, ?20, ?21
+            ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+            ?16, ?17, ?18, 0.0, ?19,
+            ?20, ?21, ?22
         )",
         params![
             input.run_id,
@@ -431,6 +467,7 @@ pub fn record_settled_turn_in_conn(
             input.origin,
             input.provider,
             input.model,
+            input.effort,
             input.input_tokens,
             input.output_tokens,
             input.cached_tokens,
@@ -444,6 +481,48 @@ pub fn record_settled_turn_in_conn(
             day_utc,
         ],
     )?;
+
+    // Catch-up attribution for quota polls that landed while this turn was still in flight.
+    if inserted > 0 {
+        let min_poll_ms = input.finished_at_unix_ms.saturating_sub(CATCHUP_QUOTA_WINDOW_MS);
+        let start_grace = input.started_at_unix_ms.saturating_sub(QUOTA_OVERLAP_GRACE_MS);
+        let mut pending: Vec<(i64, f64)> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, delta_pct
+             FROM quota_delta_ledger
+             WHERE provider = ?1
+               AND attributed_runs = 0
+               AND curr_poll_ms >= ?2
+               AND prev_poll_ms <= ?3
+               AND curr_poll_ms >= ?4",
+        ) {
+            if let Ok(iter) = stmt.query_map(
+                params![input.provider, start_grace, input.finished_at_unix_ms, min_poll_ms],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)),
+            ) {
+                pending = iter.filter_map(Result::ok).collect();
+            }
+        }
+        for (quota_row_id, delta_pct) in pending {
+            if !delta_pct.is_finite() || delta_pct <= 0.0 {
+                continue;
+            }
+            let claimed = conn.execute(
+                "UPDATE quota_delta_ledger
+                 SET attributed_runs = 1
+                 WHERE id = ?1 AND attributed_runs = 0",
+                params![quota_row_id],
+            )?;
+            if claimed == 1 {
+                conn.execute(
+                    "UPDATE turn_usage_ledger
+                     SET quota_delta_pct = quota_delta_pct + ?1
+                     WHERE run_id = ?2",
+                    params![delta_pct, input.run_id],
+                )?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -634,6 +713,7 @@ struct LedgerRow {
     origin: String,
     provider: String,
     model: Option<String>,
+    effort: Option<String>,
     input_tokens: i64,
     output_tokens: i64,
     cached_tokens: i64,
@@ -734,6 +814,7 @@ fn collect_legacy_thread_rows(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let effort = extract_thread_effort(thread);
         let fallback_ts = thread
             .get("updatedAtUnixMs")
             .or_else(|| thread.get("createdAtUnixMs"))
@@ -850,6 +931,7 @@ fn collect_legacy_thread_rows(
                 origin,
                 provider,
                 model,
+                effort,
                 input_tokens: reported_in,
                 output_tokens: reported_out,
                 cached_tokens: reported_cached,
@@ -903,6 +985,7 @@ fn collect_legacy_thread_rows(
                 origin: origin.clone(),
                 provider: provider.clone(),
                 model: model.clone(),
+                effort: effort.clone(),
                 input_tokens: in_tok,
                 output_tokens: out_tok,
                 cached_tokens: cached_tok,
@@ -980,7 +1063,7 @@ pub fn build_quota_consumption_report(
 
     if let Ok(mut stmt) = conn.prepare(
         "SELECT thread_id, thread_title, workspace_id, agent_id, agent_name,
-                routine_id, origin, provider, model,
+                routine_id, origin, provider, model, effort,
                 input_tokens, output_tokens, cached_tokens, total_tokens,
                 cost_usd, duration_ms, is_estimated, quota_delta_pct, finished_at_unix_ms
          FROM turn_usage_ledger",
@@ -996,15 +1079,16 @@ pub fn build_quota_consumption_report(
                 origin: row.get(6)?,
                 provider: canonical_provider(&row.get::<_, String>(7)?),
                 model: row.get(8)?,
-                input_tokens: row.get(9)?,
-                output_tokens: row.get(10)?,
-                cached_tokens: row.get(11)?,
-                total_tokens: row.get(12)?,
-                cost_usd: row.get(13)?,
-                duration_ms: row.get(14)?,
-                is_estimated: row.get::<_, i64>(15)? != 0,
-                quota_delta_pct: row.get(16)?,
-                finished_at_unix_ms: row.get(17)?,
+                effort: row.get(9)?,
+                input_tokens: row.get(10)?,
+                output_tokens: row.get(11)?,
+                cached_tokens: row.get(12)?,
+                total_tokens: row.get(13)?,
+                cost_usd: row.get(14)?,
+                duration_ms: row.get(15)?,
+                is_estimated: row.get::<_, i64>(16)? != 0,
+                quota_delta_pct: row.get(17)?,
+                finished_at_unix_ms: row.get(18)?,
             })
         }) {
             for item in iter.flatten() {
@@ -1093,9 +1177,12 @@ pub fn build_quota_consumption_report(
     let mut total_duration_ms: i64 = 0;
     let mut autonomous_tokens: i64 = 0;
     let mut manual_tokens: i64 = 0;
+    let mut high_effort_tokens: i64 = 0;
+    let mut high_effort_autonomous_turns: usize = 0;
     let mut exact_turns: usize = 0;
     let mut estimated_turns: usize = 0;
     let mut unique_threads: HashSet<String> = HashSet::new();
+    let mut model_acc: BTreeMap<String, (i64, i64, usize)> = BTreeMap::new();
 
     #[derive(Default)]
     struct ProviderAcc {
@@ -1157,6 +1244,7 @@ pub fn build_quota_consumption_report(
         origin: String,
         provider: String,
         model: Option<String>,
+        effort: Option<String>,
         total_tokens: i64,
         input_tokens: i64,
         output_tokens: i64,
@@ -1186,6 +1274,20 @@ pub fn build_quota_consumption_report(
         } else {
             manual_tokens += row.total_tokens;
         }
+        if is_high_effort(row.effort.as_deref()) {
+            high_effort_tokens += row.total_tokens;
+            if is_auto {
+                high_effort_autonomous_turns += 1;
+            }
+        }
+        let model_key = row
+            .model
+            .clone()
+            .unwrap_or_else(|| row.provider.clone());
+        let m = model_acc.entry(model_key).or_insert((0, 0, 0));
+        m.0 += row.input_tokens;
+        m.1 += row.cached_tokens;
+        m.2 += 1;
         if row.is_estimated {
             estimated_turns += 1;
         } else {
@@ -1274,6 +1376,7 @@ pub fn build_quota_consumption_report(
                 origin: row.origin.clone(),
                 provider: row.provider.clone(),
                 model: row.model.clone(),
+                effort: row.effort.clone(),
                 first_at_ms: row.finished_at_unix_ms,
                 last_at_ms: row.finished_at_unix_ms,
                 ..Default::default()
@@ -1289,6 +1392,9 @@ pub fn build_quota_consumption_report(
         }
         if t.model.is_none() && row.model.is_some() {
             t.model = row.model.clone();
+        }
+        if t.effort.is_none() && row.effort.is_some() {
+            t.effort = row.effort.clone();
         }
         t.total_tokens += row.total_tokens;
         t.input_tokens += row.input_tokens;
@@ -1429,6 +1535,96 @@ pub fn build_quota_consumption_report(
         })
         .collect();
 
+    // Compute subagent churn metrics across all threads before top-N truncation.
+    let mut subagent_threads: usize = 0;
+    let mut subagent_turns: usize = 0;
+    let mut subagent_total_tokens: i64 = 0;
+    for t in thread_acc.values() {
+        if t.origin == "subagent" || t.origin == "swarm" {
+            subagent_threads += 1;
+            subagent_turns += t.turns;
+            subagent_total_tokens += t.total_tokens;
+        }
+    }
+    let subagent_avg_turns_per_thread = if subagent_threads > 0 {
+        round2(subagent_turns as f64 / subagent_threads as f64)
+    } else {
+        0.0
+    };
+    let subagent_token_share_pct = share_of(subagent_total_tokens);
+
+    // Unattributed quota delta percentage matching period + provider filter.
+    let mut unattributed_quota_pct = 0.0_f64;
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT provider, delta_pct, curr_poll_ms
+         FROM quota_delta_ledger
+         WHERE attributed_runs = 0",
+    ) {
+        if let Ok(iter) = stmt.query_map([], |row| {
+            Ok((
+                canonical_provider(&row.get::<_, String>(0)?),
+                row.get::<_, f64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        }) {
+            for (prov, delta, ts) in iter.flatten() {
+                if provider_filter != "all" && prov != provider_filter {
+                    continue;
+                }
+                let day = format_day_with_tz(ts, tz);
+                let in_period = match &cutoff_day {
+                    Some(min_day) => day.as_str() >= min_day.as_str(),
+                    None => true,
+                };
+                if in_period && delta.is_finite() && delta > 0.0 {
+                    unattributed_quota_pct += delta;
+                }
+            }
+        }
+    }
+    let unattributed_quota_pct = round2(unattributed_quota_pct);
+
+    let mut efficiency_alerts: Vec<Value> = Vec::new();
+    for (model_name, (m_in, m_cached, m_turns)) in &model_acc {
+        let denom = (*m_in).max(0).saturating_add((*m_cached).max(0));
+        if *m_turns >= 10 && denom > 0 {
+            let hit = cache_hit_pct(*m_in, *m_cached);
+            if hit < 90.0 {
+                efficiency_alerts.push(json!({
+                    "kind": "low_cache_hit",
+                    "severity": "warning",
+                    "metric": hit,
+                    "detail": format!("{model_name} cache hit is {hit:.1}% across {m_turns} turns (< 90%).")
+                }));
+            }
+        }
+    }
+    if subagent_threads > 0 && subagent_avg_turns_per_thread < 1.5 && subagent_token_share_pct >= 25.0 {
+        efficiency_alerts.push(json!({
+            "kind": "subagent_cold_churn",
+            "severity": "warning",
+            "metric": subagent_avg_turns_per_thread,
+            "detail": format!("Subagents average {subagent_avg_turns_per_thread:.2} turns/thread while consuming {subagent_token_share_pct:.1}% of tokens.")
+        }));
+    }
+    if high_effort_autonomous_turns > 0 {
+        efficiency_alerts.push(json!({
+            "kind": "high_effort_autonomous",
+            "severity": "warning",
+            "metric": high_effort_autonomous_turns,
+            "detail": format!("{high_effort_autonomous_turns} autonomous/routine turn(s) ran at high/xhigh effort.")
+        }));
+    }
+
+    let summary_cache_hit_pct = cache_hit_pct(input_tokens, cached_tokens);
+    let summary_effective_tokens = round2(effective_tokens(input_tokens, cached_tokens, output_tokens));
+    let avg_fresh_tokens_per_turn = if !filtered_rows.is_empty() {
+        input_tokens / filtered_rows.len() as i64
+    } else {
+        0
+    };
+    let high_effort_share_pct = share_of(high_effort_tokens);
+
     // Top threads sorted by total_tokens desc
     let mut threads_vec: Vec<ThreadAcc> = thread_acc.into_values().collect();
     threads_vec.sort_by(|a, b| {
@@ -1466,10 +1662,13 @@ pub fn build_quota_consumption_report(
                 "origin": acc.origin,
                 "provider": acc.provider,
                 "model": acc.model,
+                "effort": acc.effort,
                 "totalTokens": acc.total_tokens,
                 "inputTokens": acc.input_tokens,
                 "outputTokens": acc.output_tokens,
                 "cachedTokens": acc.cached_tokens,
+                "cacheHitPct": cache_hit_pct(acc.input_tokens, acc.cached_tokens),
+                "effectiveTokens": round2(effective_tokens(acc.input_tokens, acc.cached_tokens, acc.output_tokens)),
                 "sharePct": share_pct,
                 "quotaDeltaPct": round2(acc.quota_delta_pct),
                 "estimatedCostUsd": round4(acc.cost_usd),
@@ -1525,6 +1724,12 @@ pub fn build_quota_consumption_report(
             "inputTokens": input_tokens,
             "outputTokens": output_tokens,
             "cachedTokens": cached_tokens,
+            "cacheHitPct": summary_cache_hit_pct,
+            "effectiveTokens": summary_effective_tokens,
+            "avgFreshTokensPerTurn": avg_fresh_tokens_per_turn,
+            "subagentAvgTurnsPerThread": subagent_avg_turns_per_thread,
+            "highEffortSharePct": high_effort_share_pct,
+            "unattributedQuotaPct": unattributed_quota_pct,
             "estimatedCostUsd": round4(total_cost_usd),
             "totalQuotaDeltaPct": round2(total_quota_delta_pct),
             "turnCount": filtered_rows.len(),
@@ -1543,7 +1748,8 @@ pub fn build_quota_consumption_report(
         "agents": agents_json,
         "threads": threads_json,
         "days": days_json,
-        "heatmapDays": heatmap_json
+        "heatmapDays": heatmap_json,
+        "efficiencyAlerts": efficiency_alerts
     })
 }
 
@@ -1590,6 +1796,12 @@ pub fn quota_consumption_report(request: Option<Value>) -> Value {
                 "inputTokens": 0,
                 "outputTokens": 0,
                 "cachedTokens": 0,
+                "cacheHitPct": 0.0,
+                "effectiveTokens": 0.0,
+                "avgFreshTokensPerTurn": 0,
+                "subagentAvgTurnsPerThread": 0.0,
+                "highEffortSharePct": 0.0,
+                "unattributedQuotaPct": 0.0,
                 "estimatedCostUsd": 0.0,
                 "totalQuotaDeltaPct": 0.0,
                 "turnCount": 0,
@@ -1608,299 +1820,28 @@ pub fn quota_consumption_report(request: Option<Value>) -> Value {
             "agents": [],
             "threads": [],
             "days": [],
-            "heatmapDays": []
+            "heatmapDays": [],
+            "efficiencyAlerts": []
         }),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn open_test_db() -> Connection {
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
-        conn.execute_batch(
-            "CREATE TABLE turn_usage_ledger (
-                run_id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                thread_title TEXT NOT NULL DEFAULT '',
-                workspace_id TEXT,
-                agent_id TEXT,
-                agent_name TEXT,
-                routine_id TEXT,
-                origin TEXT NOT NULL DEFAULT 'manual',
-                provider TEXT NOT NULL DEFAULT 'unknown',
-                model TEXT,
-                input_tokens INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cached_tokens INTEGER NOT NULL DEFAULT 0,
-                total_tokens INTEGER NOT NULL DEFAULT 0,
-                cost_usd REAL NOT NULL DEFAULT 0.0,
-                duration_ms INTEGER NOT NULL DEFAULT 0,
-                is_estimated INTEGER NOT NULL DEFAULT 0,
-                quota_delta_pct REAL NOT NULL DEFAULT 0.0,
-                status TEXT NOT NULL DEFAULT 'completed',
-                started_at_unix_ms INTEGER NOT NULL,
-                finished_at_unix_ms INTEGER NOT NULL,
-                day_utc TEXT NOT NULL
-            );
-            CREATE TABLE quota_delta_ledger (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                provider TEXT NOT NULL,
-                window_name TEXT NOT NULL,
-                prev_used_pct REAL NOT NULL,
-                next_used_pct REAL NOT NULL,
-                delta_pct REAL NOT NULL,
-                prev_poll_ms INTEGER NOT NULL,
-                curr_poll_ms INTEGER NOT NULL,
-                attributed_runs INTEGER NOT NULL DEFAULT 0,
-                day_utc TEXT NOT NULL
-            );",
-        )
-        .expect("schema");
-        conn
-    }
-
-    #[test]
-    fn canonical_provider_preserves_antigravity_and_normalizes_aliases() {
-        assert_eq!(canonical_provider("antigravity"), "antigravity");
-        assert_eq!(canonical_provider("agy"), "antigravity");
-        assert_eq!(canonical_provider("claude-code"), "claude");
-        assert_eq!(canonical_provider("open-code"), "opencode");
-        assert_eq!(canonical_provider("Codex"), "codex");
-        assert_eq!(canonical_provider(""), "unknown");
-    }
-
-    #[test]
-    fn classify_turn_origin_distinguishes_routine_swarm_subagent_autonomous_and_manual() {
-        let base = json!({ "id": "t1" });
-        assert_eq!(classify_turn_origin(&base, None), "manual");
-        assert_eq!(classify_turn_origin(&base, Some("routine-1")), "routine");
-        assert_eq!(
-            classify_turn_origin(&json!({ "id": "t2", "swarmId": "sw-1" }), None),
-            "swarm"
-        );
-        assert_eq!(
-            classify_turn_origin(&json!({ "id": "t3", "parentThreadId": "t1" }), None),
-            "subagent"
-        );
-        assert_eq!(
-            classify_turn_origin(&json!({ "id": "t4", "startedByAgent": true }), None),
-            "autonomous"
-        );
-    }
-
-    #[test]
-    fn format_day_with_tz_respects_local_timezone_offset() {
-        // 2026-12-12T01:30:00Z -> UTC day is 2026-12-12, Argentina (UTC-3 => tzOffset +180) is 2026-12-11
-        let ms = 1_797_039_000_000_i64;
-        assert_eq!(format_day_with_tz(ms, 0), "2026-12-12");
-        assert_eq!(format_day_with_tz(ms, 180), "2026-12-11");
-    }
-
-    #[test]
-    fn record_settled_turn_is_idempotent_and_attributes_quota_delta_proportionally() {
-        let conn = open_test_db();
-        let t0 = 1_797_000_000_000_i64;
-
-        let run_a = SettledTurnLedgerInput {
-            run_id: "run-a".to_string(),
-            thread_id: "thread-a".to_string(),
-            thread_title: "Refactor auth".to_string(),
-            workspace_id: Some("ws-1".to_string()),
-            agent_id: Some("agent-1".to_string()),
-            agent_name: Some("Sentinel".to_string()),
-            routine_id: Some("rt-1".to_string()),
-            origin: "routine".to_string(),
-            provider: "claude".to_string(),
-            model: Some("claude-sonnet-4".to_string()),
-            input_tokens: 3000,
-            output_tokens: 1000, // weight = 3000 + 3000 = 6000
-            cached_tokens: 0,
-            cost_usd: 0.04,
-            duration_ms: 42_000,
-            is_estimated: false,
-            status: "completed".to_string(),
-            started_at_unix_ms: t0 + 1_000,
-            finished_at_unix_ms: t0 + 43_000,
-        };
-        let run_b = SettledTurnLedgerInput {
-            run_id: "run-b".to_string(),
-            thread_id: "thread-b".to_string(),
-            thread_title: "Quick question".to_string(),
-            workspace_id: Some("ws-1".to_string()),
-            agent_id: None,
-            agent_name: None,
-            routine_id: None,
-            origin: "manual".to_string(),
-            provider: "claude".to_string(),
-            model: Some("claude-sonnet-4".to_string()),
-            input_tokens: 1000,
-            output_tokens: 1000, // weight = 1000 + 3000 = 4000
-            cached_tokens: 0,
-            cost_usd: 0.02,
-            duration_ms: 10_000,
-            is_estimated: false,
-            status: "completed".to_string(),
-            started_at_unix_ms: t0 + 20_000,
-            finished_at_unix_ms: t0 + 30_000,
-        };
-
-        record_settled_turn_in_conn(&conn, &run_a).unwrap();
-        record_settled_turn_in_conn(&conn, &run_a).unwrap(); // idempotent duplicate
-        record_settled_turn_in_conn(&conn, &run_b).unwrap();
-
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM turn_usage_ledger", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 2);
-
-        // Quota poll jumped from 10% used to 20% used (+10% delta) across [t0, t0 + 60_000]
-        let attributed = attribute_quota_delta_in_conn(
-            &conn,
-            "claude-code",
-            "5h",
-            10.0,
-            20.0,
-            t0,
-            t0 + 60_000,
-        )
-        .unwrap();
-        assert_eq!(attributed, 2);
-
-        // Reset drop (20% -> 0%) must be ignored (0 attributed)
-        let reset_attr = attribute_quota_delta_in_conn(
-            &conn,
-            "claude",
-            "5h",
-            20.0,
-            0.0,
-            t0 + 60_000,
-            t0 + 120_000,
-        )
-        .unwrap();
-        assert_eq!(reset_attr, 0);
-
-        let delta_a: f64 = conn
-            .query_row(
-                "SELECT quota_delta_pct FROM turn_usage_ledger WHERE run_id = 'run-a'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let delta_b: f64 = conn
-            .query_row(
-                "SELECT quota_delta_pct FROM turn_usage_ledger WHERE run_id = 'run-b'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        // 6000 / 10000 = 60% of 10.0 = 6.0; 4000 / 10000 = 40% of 10.0 = 4.0
-        assert!((delta_a - 6.0).abs() < 0.01, "delta_a={delta_a}");
-        assert!((delta_b - 4.0).abs() < 0.01, "delta_b={delta_b}");
-
-        let mut agent_meta = HashMap::new();
-        agent_meta.insert(
-            "agent-1".to_string(),
-            AgentLiveMeta {
-                name: "Sentinel Prime".to_string(),
-                engine: "claude".to_string(),
-                avatar: Some("shield".to_string()),
-            },
-        );
-
-        let report = build_quota_consumption_report(
-            &conn,
-            &[],
-            &agent_meta,
-            &QuotaConsumptionReportRequest {
-                period: "30d".to_string(),
-                provider: "all".to_string(),
-                origin: "all".to_string(),
-                tz_offset_minutes: 0,
-            },
-            t0 + 120_000,
-        );
-
-        assert_eq!(report["summary"]["totalTokens"], 6000);
-        assert_eq!(report["summary"]["autonomousTokens"], 4000);
-        assert_eq!(report["summary"]["manualTokens"], 2000);
-        assert_eq!(report["summary"]["totalQuotaDeltaPct"], 10.0);
-
-        let agents_arr = report["agents"].as_array().unwrap();
-        assert_eq!(agents_arr.len(), 2);
-        assert_eq!(agents_arr[0]["agentName"], "Sentinel Prime");
-        assert_eq!(agents_arr[0]["quotaDeltaPct"], 6.0);
-        assert_eq!(agents_arr[0]["routineTokens"], 4000);
-
-        // Origin filter: autonomous only
-        let auto_report = build_quota_consumption_report(
-            &conn,
-            &[],
-            &agent_meta,
-            &QuotaConsumptionReportRequest {
-                period: "30d".to_string(),
-                provider: "all".to_string(),
-                origin: "autonomous".to_string(),
-                tz_offset_minutes: 0,
-            },
-            t0 + 120_000,
-        );
-        assert_eq!(auto_report["summary"]["totalTokens"], 4000);
-        assert_eq!(auto_report["threads"].as_array().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn legacy_thread_fallback_never_invents_fake_tokens_and_splits_by_item_day() {
-        let conn = open_test_db();
-        let day1_ms = 1_796_950_000_000_i64; // 2026-12-11
-        let day2_ms = day1_ms + 86_400_000; // 2026-12-12
-
-        let empty_legacy = json!({
-            "id": "t-empty",
-            "title": "Empty chat",
-            "provider": "antigravity",
-            "items": [],
-            "usage": { "inputTokens": 0, "outputTokens": 0, "costUsd": 0.0 },
-            "updatedAtUnixMs": day2_ms
-        });
-        let multi_day_legacy = json!({
-            "id": "t-multi",
-            "title": "Long Antigravity session",
-            "provider": "antigravity",
-            "profileId": "agent-argos",
-            "startedByAgent": true,
-            "items": [
-                { "kind": "user", "text": "a".repeat(400), "createdAtUnixMs": day1_ms },
-                { "kind": "assistant", "text": "b".repeat(800), "createdAtUnixMs": day1_ms + 5000 },
-                { "kind": "user", "text": "c".repeat(200), "createdAtUnixMs": day2_ms },
-                { "kind": "assistant", "text": "d".repeat(200), "createdAtUnixMs": day2_ms + 5000 }
-            ],
-            "usage": { "inputTokens": 500, "outputTokens": 300, "costUsd": 0.0 },
-            "updatedAtUnixMs": day2_ms + 5000
-        });
-
-        let report = build_quota_consumption_report(
-            &conn,
-            &[empty_legacy, multi_day_legacy],
-            &HashMap::new(),
-            &QuotaConsumptionReportRequest {
-                period: "30d".to_string(),
-                provider: "all".to_string(),
-                origin: "all".to_string(),
-                tz_offset_minutes: 0,
-            },
-            day2_ms + 60_000,
-        );
-
-        // Empty thread must NOT appear (no fabricated 2400/850 tokens!)
-        let threads_arr = report["threads"].as_array().unwrap();
-        assert_eq!(threads_arr.len(), 1);
-        assert_eq!(threads_arr[0]["threadId"], "t-multi");
-        assert_eq!(threads_arr[0]["provider"], "antigravity");
-        assert_eq!(threads_arr[0]["origin"], "autonomous");
-        // Day 1 estimated: 100 + 200 = 300; Day 2 reported: 500 + 300 = 800; total = 1100
-        assert_eq!(report["summary"]["totalTokens"], 1100);
-        assert_eq!(report["days"].as_array().unwrap().len(), 2);
+/// Idempotently adds the `effort` column to legacy `turn_usage_ledger` tables.
+pub fn ensure_turn_usage_effort_column(conn: &Connection) {
+    let has_effort = conn
+        .prepare("PRAGMA table_info(turn_usage_ledger)")
+        .ok()
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| r.get::<_, String>(1))
+                .ok()
+                .map(|rows| rows.filter_map(Result::ok).any(|name| name == "effort"))
+        })
+        .unwrap_or(false);
+    if !has_effort {
+        let _ = conn.execute("ALTER TABLE turn_usage_ledger ADD COLUMN effort TEXT", []);
     }
 }
+
+#[cfg(test)]
+#[path = "usage_ledger_tests.rs"]
+mod tests;

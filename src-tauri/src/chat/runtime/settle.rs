@@ -370,6 +370,7 @@ pub fn finish_run_with_options(
     preserve_async_children: bool,
 ) {
     chat_log(&format!("finish_run starting: run_id={}, ok={}, stopped={}", run_id, ok, stopped));
+    let mut was_compaction_run = false;
     if let Some((thread_id, assistant_id)) = {
         let live = live_turns().lock().unwrap();
         live.runs.get(run_id).map(|run| {
@@ -383,6 +384,9 @@ pub fn finish_run_with_options(
         })
     } {
         flush_pipeline_deltas(&thread_id, run_id, &assistant_id);
+        let detail = (!ok && !stopped && !error_text.trim().is_empty()).then_some(error_text);
+        was_compaction_run =
+            super::context_pipeline::on_turn_settled(&thread_id, run_id, ok && !stopped, detail);
         pipeline_runs().lock().unwrap().remove(run_id);
     }
     super::pipeline::clear_pending_delta_flush(run_id);
@@ -432,6 +436,7 @@ pub fn finish_run_with_options(
     let final_item = chat_item(&assistant_id, "assistant", &assistant_text, false);
     let mut waiting_for_permission = false;
     let mut settled_is_subagent = false;
+    let mut awaiting_async_children = false;
     let mut settled_unread = false;
 
     // Drain any queued/active non-blocking diffs for this turn before snapshotting thread items and settling.
@@ -439,6 +444,11 @@ pub fn finish_run_with_options(
 
     if !thread_id.is_empty() {
         let mut items = threads().lock().unwrap();
+        let parent_or_flag_subagent = is_subagent_thread_in_list(&items, &thread_id);
+        let has_live_children_snapshot = items
+            .iter()
+            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id.as_str()))
+            .is_some_and(|t| has_live_async_children_in(&items, t, true));
         if let Some(thread) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id.as_str())) {
             waiting_for_permission = has_pending_approval_or_input(thread);
             if !waiting_for_permission {
@@ -494,8 +504,18 @@ pub fn finish_run_with_options(
                 "error"
             };
             thread["status"] = json!(final_status);
-            settled_is_subagent = is_subagent_child_thread(thread);
-            if !waiting_for_permission && !stopped && ok && !settled_is_subagent {
+            settled_is_subagent = parent_or_flag_subagent || is_subagent_child_thread(thread);
+            awaiting_async_children = !waiting_for_permission
+                && !stopped
+                && ok
+                && !settled_is_subagent
+                && has_live_children_snapshot;
+            if !waiting_for_permission
+                && !stopped
+                && ok
+                && !settled_is_subagent
+                && !awaiting_async_children
+            {
                 thread["unread"] = json!(true);
                 settled_unread = true;
             } else {
@@ -837,7 +857,7 @@ pub fn finish_run_with_options(
                     }
                 }
                 quota_events = Some((handoff_item, offer));
-
+                if let Some(ref pid) = profile_id { let _ = crate::agent_items::set_usage_limit_wait_for_thread_at(&crate::agent_mind::agents_root(), pid, &thread_id, &reason); }
                 if !waiting_for_permission && !stopped {
                     let account_provider =
                         crate::account_switcher::canon_provider(&failed_provider);
@@ -896,6 +916,7 @@ pub fn finish_run_with_options(
             .filter(|s| !s.is_empty())
         {
             let _ = record_agent_home_turn_snapshot_at(&crate::agent_mind::agents_root(), pid);
+            if ok && !stopped && !settled_is_subagent { let r = crate::agent_mind::agents_root(); let _ = crate::agent_mind::first_run::mark_setup_notes_completed_at(&r, pid); let _ = crate::agent_items::clear_usage_limit_wait_for_thread_at(&r, pid, &thread_id); }
             if let Some(app) = crate::get_app_handle() {
                 use tauri::Emitter;
                 let _ = app.emit(
@@ -931,6 +952,12 @@ pub fn finish_run_with_options(
                             &repo_root,
                             false,
                         );
+                        let _ = fold_kite_thread_tool_prune_with_store(
+                            engine.store(),
+                            &thread_snap,
+                            &provider,
+                            &repo_root,
+                        );
                     }
                 });
             }
@@ -944,18 +971,20 @@ pub fn finish_run_with_options(
                     stopped,
                 );
             }
-            if let Some(app) = crate::get_app_handle() {
-                use tauri::Emitter;
-                let _ = app.emit(
-                    "kite:thread-settled",
-                    json!({
-                        "threadId": thread_id,
-                        "profileId": profile_for_routine,
-                        "ok": ok,
-                        "stopped": stopped,
-                        "unread": settled_unread
-                    }),
-                );
+            if !awaiting_async_children {
+                if let Some(app) = crate::get_app_handle() {
+                    use tauri::Emitter;
+                    let _ = app.emit(
+                        "kite:thread-settled",
+                        json!({
+                            "threadId": thread_id,
+                            "profileId": profile_for_routine,
+                            "ok": ok,
+                            "stopped": stopped,
+                            "unread": settled_unread
+                        }),
+                    );
+                }
             }
         }
     }
@@ -992,7 +1021,7 @@ pub fn finish_run_with_options(
         }
     }
 
-    if !waiting_for_permission {
+    if !waiting_for_permission && !awaiting_async_children {
         if let Some(routine_id) = routine_id.as_deref() {
             if !thread_id.is_empty() {
                 settle_routine(run_id, &thread_id, routine_id, profile_for_routine.as_deref(), ok, stopped);
@@ -1009,6 +1038,9 @@ pub fn finish_run_with_options(
     persist();
 
     if let Some(ledger_input) = settled_usage_ledger_input {
+        if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+            record_cache_ledger_sample_with_store(engine.store(), &ledger_input);
+        }
         crate::usage_ledger::record_settled_turn(ledger_input);
     }
 
@@ -1062,7 +1094,7 @@ pub fn finish_run_with_options(
     }
     persist();
     if !thread_id.is_empty() {
-        let settled_payload = build_thread_settled_event_payload(
+        let mut settled_payload = build_thread_settled_event_payload(
             &thread_id,
             run_id,
             ok,
@@ -1071,10 +1103,16 @@ pub fn finish_run_with_options(
             settled_is_subagent,
             profile_for_routine.as_deref(),
         );
+        if awaiting_async_children {
+            settled_payload["awaitingChildren"] = json!(true);
+        }
         emit_thread_settled_event(settled_payload);
     }
     if !thread_id.is_empty() && !waiting_for_permission && !settled_is_subagent && ok && !stopped {
         crate::chat::title_gen::schedule_async_semantic_title(&thread_id);
+        if !was_compaction_run {
+            super::context_pipeline::maybe_schedule_post_turn_auto_compaction(&thread_id);
+        }
     }
     if resolved_waiting_notifs {
         crate::notifications::emit_notifications_updated();
@@ -1101,7 +1139,10 @@ pub fn finish_run_with_options(
 }
 
 pub fn settle_routine(run_id: &str, thread_id: &str, routine_id: &str, profile_id: Option<&str>, ok: bool, stopped: bool) {
-    if Uuid::parse_str(thread_id).is_err() || Uuid::parse_str(run_id).is_err() {
+    if Uuid::parse_str(thread_id).is_err()
+        || Uuid::parse_str(run_id).is_err()
+        || is_subagent_thread_by_id(thread_id)
+    {
         return;
     }
     if ok && !stopped {
@@ -1148,11 +1189,111 @@ pub fn settle_routine(run_id: &str, thread_id: &str, routine_id: &str, profile_i
     });
     {
         let mut items = notifications().lock().unwrap();
-        items.insert(0, notice);
-        if items.len() > 100 {
-            items.truncate(100);
+        crate::notifications::insert_or_dedup_notification(
+            &mut items,
+            notice,
+            crate::notifications::SETTLED_DEDUP_WINDOW_MS,
+        );
+    }
+    crate::notifications::emit_notifications_updated();
+}
+
+pub(crate) fn has_live_async_children_in(
+    all_threads: &[Value],
+    thread: &Value,
+    require_child_thread_id: bool,
+) -> bool {
+    let has_live_run = thread
+        .get("subagentRuns")
+        .and_then(Value::as_array)
+        .is_some_and(|runs| {
+            runs.iter().any(|run| {
+                if !is_non_terminal_subagent_status(run.get("status").and_then(Value::as_str)) {
+                    return false;
+                }
+                let child_tid = run
+                    .get("childThreadId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match child_tid {
+                    Some(cid) => all_threads
+                        .iter()
+                        .find(|t| t.get("id").and_then(Value::as_str) == Some(cid))
+                        .map_or(true, |child| {
+                            matches!(
+                                child.get("status").and_then(Value::as_str),
+                                Some("running" | "waiting")
+                            )
+                        }),
+                    None => !require_child_thread_id,
+                }
+            })
+        });
+    if has_live_run {
+        return true;
+    }
+    thread
+        .pointer("/swarmState/members")
+        .and_then(Value::as_array)
+        .is_some_and(|members| {
+            members.iter().any(|m| {
+                let state = m.get("state").and_then(Value::as_str);
+                let pending_wake = m.get("pendingWake").and_then(Value::as_bool) == Some(true);
+                state == Some("working") || (pending_wake && state != Some("stopped"))
+            })
+        })
+}
+
+pub(crate) fn emit_tool_approval_notification_if_top_level(
+    thread_id: &str,
+    run_id: Option<&str>,
+    request_id: &str,
+    profile_id: Option<&str>,
+    routine_id: Option<&str>,
+) {
+    if is_subagent_thread_by_id(thread_id) {
+        return;
+    }
+    let meta = crate::notifications::resolve_notification_context(
+        Some(thread_id),
+        profile_id,
+        routine_id,
+    );
+    let source = if profile_id.is_some() { "agentChat" } else { "codeThread" };
+    let module = if profile_id.is_some() { "agent" } else { "chat" };
+    let notice = json!({
+        "id": request_id,
+        "runId": run_id,
+        "target": { "source": source, "id": thread_id },
+        "profileId": profile_id,
+        "routineId": routine_id,
+        "actorName": meta.actor_name,
+        "threadTitle": meta.thread_title,
+        "workspaceId": meta.workspace_id,
+        "module": module,
+        "kind": { "kind": "needsInput", "requestKind": "toolApproval" },
+        "resolution": Value::Null,
+        "createdAtUnixMs": now_ms(),
+        "isRead": false,
+        "isWaitingForInput": true
+    });
+    {
+        let mut notifs = notifications().lock().unwrap();
+        if let Some(pos) = notifs
+            .iter()
+            .position(|n| n.get("id").and_then(Value::as_str) == Some(request_id))
+        {
+            notifs[pos] = notice;
+        } else {
+            crate::notifications::insert_or_dedup_notification(
+                &mut notifs,
+                notice,
+                crate::notifications::SETTLED_DEDUP_WINDOW_MS,
+            );
         }
     }
+    crate::persist::persist_async();
     crate::notifications::emit_notifications_updated();
 }
 
@@ -1172,11 +1313,7 @@ fn is_subagent_child_thread(thread: &Value) -> bool {
         })
 }
 
-fn is_subagent_thread_by_id(thread_id: &str) -> bool {
-    // Acquire and drop `threads()` before `notifications()` is ever locked in callers.
-    let Ok(items) = threads().lock() else {
-        return false;
-    };
+pub(crate) fn is_subagent_thread_in_list(items: &[Value], thread_id: &str) -> bool {
     items.iter().any(|t| {
         if t.get("id").and_then(Value::as_str) == Some(thread_id) {
             return is_subagent_child_thread(t);
@@ -1200,6 +1337,14 @@ fn is_subagent_thread_by_id(thread_id: &str) -> bool {
                 })
             })
     })
+}
+
+pub(crate) fn is_subagent_thread_by_id(thread_id: &str) -> bool {
+    // Acquire and drop `threads()` before `notifications()` is ever locked in callers.
+    let Ok(items) = threads().lock() else {
+        return false;
+    };
+    is_subagent_thread_in_list(&items, thread_id)
 }
 
 pub fn settle_turn_notification(run_id: &str, thread_id: &str, profile_id: Option<&str>, ok: bool, stopped: bool) {
@@ -1234,10 +1379,11 @@ pub fn settle_turn_notification(run_id: &str, thread_id: &str, profile_id: Optio
     });
     {
         let mut items = notifications().lock().unwrap();
-        items.insert(0, notice);
-        if items.len() > 100 {
-            items.truncate(100);
-        }
+        crate::notifications::insert_or_dedup_notification(
+            &mut items,
+            notice,
+            crate::notifications::SETTLED_DEDUP_WINDOW_MS,
+        );
     }
     crate::notifications::emit_notifications_updated();
 }
@@ -1744,6 +1890,13 @@ fn build_session_trace_from_kite_thread(
     }
 }
 
+#[path = "settle_economy.rs"]
+mod settle_economy;
+pub(crate) use settle_economy::{
+    fold_kite_thread_tool_prune_with_store, record_cache_ledger_sample_with_store,
+    resolve_git_steward_handoff_effort, should_skip_dev_autonomous_handoff,
+};
+
 /// Fold a completed non-subagent Kite thread into `EnvFactsStore::fold_trace` in-process
 /// (zero subprocess spawn, fail-open).
 pub(crate) fn fold_kite_thread_env_facts_with_store(
@@ -1951,7 +2104,7 @@ fn find_git_steward_agent() -> Option<crate::persist::AgentProfile> {
 }
 
 pub(crate) fn maybe_trigger_git_steward_feature_handoff(task: GitStewardHandoffTask) {
-    if cfg!(test) {
+    if cfg!(test) || should_skip_dev_autonomous_handoff() {
         return;
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -2057,52 +2210,28 @@ pub(crate) fn maybe_trigger_git_steward_feature_handoff(task: GitStewardHandoffT
             .and_then(crate::subagent_settings::normalize_access_mode)
             .map(str::to_string)
             .unwrap_or_else(crate::subagent_settings::global_default_access_mode);
+        let steward_effort = resolve_git_steward_handoff_effort(&steward);
         if let Ok(mut all) = crate::persist::threads().lock() {
-            if let Some(t) = all
-                .iter_mut()
-                .find(|t| t.get("id").and_then(Value::as_str) == Some(handoff_tid.as_str()))
-            {
+            if let Some(t) = all.iter_mut().find(|t| t.get("id").and_then(Value::as_str) == Some(handoff_tid.as_str())) {
                 t["mode"] = json!(mode);
+                t["effort"] = json!(steward_effort);
+                t["daemonTier"] = json!("slim");
                 t["sideChat"] = json!(true);
                 t["startedByAgent"] = json!(true);
                 t["gitStewardHandoffSourceThreadId"] = json!(task.source_thread_id);
-                if let Some(ref odd) = task.odd_path {
-                    t["oddPath"] = json!(odd);
-                }
+                if let Some(ref odd) = task.odd_path { t["oddPath"] = json!(odd); }
                 touch(t);
             }
         }
-        let mut patch = json!({
-            "provider": provider,
-            "mode": mode,
-            "sideChat": true,
-        });
-        if let Some(ref mdl) = steward.default_model {
-            patch["model"] = json!(mdl);
-        }
+        let mut patch = json!({ "provider": provider, "mode": mode, "effort": steward_effort, "sideChat": true });
+        if let Some(ref mdl) = steward.default_model { patch["model"] = json!(mdl); }
         let _ = crate::chat::configure_thread(&handoff_tid, &patch);
-
-        let odd_line = task
-            .odd_path
-            .as_deref()
-            .map(|p| format!("- Linked ODD: `{p}`\n"))
-            .unwrap_or_default();
+        let odd_line = task.odd_path.as_deref().map(|p| format!("- Linked ODD: `{p}`\n")).unwrap_or_default();
         let prompt = format!(
-            "End-of-feature handoff from thread `{}` (`{changed_file_count}` changed files, HEAD `{head_sha}`).\n\
-             {odd_line}\
-             Run a bounded pre-commit hygiene & slice preparation pass:\n\
-             1. Run `node .kite/sanitizer/audit-references.mjs --check` (if present) and verify no unwanted artifacts or secrets are staged.\n\
-             2. Inspect `git status` / `git diff` and prepare reviewable Conventional Commit slices.\n\
-             3. STOP strictly before `git push` — NEVER push autonomously.",
+            "End-of-feature handoff from thread `{}` (`{changed_file_count}` changed files, HEAD `{head_sha}`).\n{odd_line}Run a bounded pre-commit hygiene & slice preparation pass:\n1. Run `node .kite/sanitizer/audit-references.mjs --check` (if present) and verify no unwanted artifacts or secrets are staged.\n2. Inspect `git status` / `git diff` and prepare reviewable Conventional Commit slices.\n3. STOP strictly before `git push` — NEVER push autonomously.",
             task.source_thread_id
         );
-        let _ = crate::chat::start_turn(
-            &handoff_tid,
-            Some(&steward.id),
-            &prompt,
-            Vec::new(),
-            None,
-        );
+        let _ = crate::chat::start_turn(&handoff_tid, Some(&steward.id), &prompt, Vec::new(), None);
     });
 }
 
@@ -2422,86 +2551,6 @@ mod tests {
     }
 
     #[test]
-    fn finish_run_resolves_lingering_waiting_approval_notifications_on_cancel_or_settle() {
-        let tid = Uuid::new_v4().to_string();
-        let run_id = Uuid::new_v4().to_string();
-        let notif_id = format!("req-{}", Uuid::new_v4().simple());
-
-        {
-            let mut list = threads().lock().unwrap();
-            let mut t = crate::chat::threads::blank_thread(&tid, None, "Test approval settle", "antigravity", None);
-            t["status"] = json!("running");
-            list.push(t);
-        }
-        {
-            let mut live = live_turns().lock().unwrap();
-            live.by_thread.insert(tid.clone(), run_id.clone());
-            live.runs.insert(
-                run_id.clone(),
-                super::super::state::TurnRun {
-                    revision: "rev-1".into(),
-                    assistant_id: "asst-1".into(),
-                    assistant_text: String::new(),
-                    events: Vec::new(),
-                    next_sequence: 0,
-                    delivered_through: 0,
-                    started_at_ms: now_ms(),
-                    finished_at_ms: None,
-                    closing: false,
-                    finished: false,
-                    child: None,
-                    stdin: None,
-                    routine_id: None,
-                    file_baselines: std::collections::HashMap::new(),
-                },
-            );
-        }
-        {
-            let mut notifs = notifications().lock().unwrap();
-            notifs.insert(
-                0,
-                json!({
-                    "id": notif_id,
-                    "runId": run_id,
-                    "target": { "source": "codeThread", "id": tid },
-                    "kind": { "kind": "needsInput", "requestKind": "toolApproval" },
-                    "resolution": Value::Null,
-                    "createdAtUnixMs": now_ms(),
-                    "isRead": false,
-                    "isWaitingForInput": true
-                }),
-            );
-        }
-
-        finish_run(&run_id, false, true, "");
-
-        let updated = {
-            let notifs = notifications().lock().unwrap();
-            notifs
-                .iter()
-                .find(|n| n.get("id").and_then(Value::as_str) == Some(notif_id.as_str()))
-                .cloned()
-                .expect("notification record still present")
-        };
-        assert_eq!(updated["isWaitingForInput"], json!(false));
-        assert_eq!(updated["isRead"], json!(true));
-        assert_eq!(updated["resolution"], json!("abandoned"));
-
-        // Clean up test fixtures
-        notifications().lock().unwrap().retain(|n| {
-            n.get("id").and_then(Value::as_str) != Some(notif_id.as_str())
-                && n.get("runId").and_then(Value::as_str) != Some(run_id.as_str())
-        });
-        threads()
-            .lock()
-            .unwrap()
-            .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
-        let mut live = live_turns().lock().unwrap();
-        live.by_thread.remove(&tid);
-        live.runs.remove(&run_id);
-    }
-
-    #[test]
     fn record_agent_home_turn_snapshot_records_when_present_and_skips_when_absent() {
         let root = std::env::temp_dir().join(format!("kite-settle-snap-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -2525,107 +2574,6 @@ mod tests {
         assert_eq!(delta.changed_files, vec!["MEMORY.md".to_string()]);
 
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn finish_run_marks_unread_on_successful_top_level_reply_and_excludes_subagents_and_stops() {
-        let tid_ok = Uuid::new_v4().to_string();
-        let run_ok = Uuid::new_v4().to_string();
-        let tid_stop = Uuid::new_v4().to_string();
-        let run_stop = Uuid::new_v4().to_string();
-        let tid_sub = Uuid::new_v4().to_string();
-        let run_sub = Uuid::new_v4().to_string();
-
-        let make_run = || super::super::state::TurnRun {
-            revision: "rev-1".into(),
-            assistant_id: "asst-1".into(),
-            assistant_text: "Completed answer".into(),
-            events: Vec::new(),
-            next_sequence: 0,
-            delivered_through: 0,
-            started_at_ms: now_ms(),
-            finished_at_ms: None,
-            closing: false,
-            finished: false,
-            child: None,
-            stdin: None,
-            routine_id: None,
-            file_baselines: std::collections::HashMap::new(),
-        };
-
-        {
-            let mut list = threads().lock().unwrap();
-            let mut t_ok = crate::chat::threads::blank_thread(&tid_ok, None, "Top-level ok", "antigravity", None);
-            t_ok["status"] = json!("running");
-            list.push(t_ok);
-
-            let mut t_stop = crate::chat::threads::blank_thread(&tid_stop, None, "Top-level stopped", "antigravity", None);
-            t_stop["status"] = json!("running");
-            list.push(t_stop);
-
-            let mut t_sub = crate::chat::threads::blank_thread(&tid_sub, None, "Child subagent", "antigravity", None);
-            t_sub["status"] = json!("running");
-            t_sub["startedByAgent"] = json!(true);
-            t_sub["parentThreadId"] = json!(tid_ok);
-            list.push(t_sub);
-        }
-        {
-            let mut live = live_turns().lock().unwrap();
-            live.by_thread.insert(tid_ok.clone(), run_ok.clone());
-            live.runs.insert(run_ok.clone(), make_run());
-            live.by_thread.insert(tid_stop.clone(), run_stop.clone());
-            live.runs.insert(run_stop.clone(), make_run());
-            live.by_thread.insert(tid_sub.clone(), run_sub.clone());
-            live.runs.insert(run_sub.clone(), make_run());
-        }
-
-        finish_run(&run_ok, true, false, "");
-        finish_run(&run_stop, false, true, "");
-        finish_run(&run_sub, true, false, "");
-
-        let (sum_ok, sum_stop, sum_sub) = {
-            let list = threads().lock().unwrap();
-            let s_ok = list.iter().find(|t| t["id"] == tid_ok).and_then(crate::chat::threads::summary_of).unwrap();
-            let s_stop = list.iter().find(|t| t["id"] == tid_stop).and_then(crate::chat::threads::summary_of).unwrap();
-            let s_sub = list.iter().find(|t| t["id"] == tid_sub).and_then(crate::chat::threads::summary_of).unwrap();
-            (s_ok, s_stop, s_sub)
-        };
-
-        assert_eq!(sum_ok["unread"], json!(true), "successful top-level turn must mark unread = true");
-        assert_eq!(sum_ok["isSettled"], json!(false), "unread thread must not be collapsed as settled");
-        assert_eq!(sum_stop["unread"], json!(false), "stopped turn must not mark unread");
-        assert_eq!(sum_sub["unread"], json!(false), "subagent child thread must not mark unread");
-
-        let read_res = crate::chat_commands::mark_chat_thread_read_direct(Some(json!({ "threadId": tid_ok })));
-        assert_eq!(read_res["ok"], json!(true));
-        assert_eq!(read_res["changed"], json!(true));
-        let sum_after_read = {
-            let list = threads().lock().unwrap();
-            list.iter().find(|t| t["id"] == tid_ok).and_then(crate::chat::threads::summary_of).unwrap()
-        };
-        assert_eq!(sum_after_read["unread"], json!(false), "mark_chat_thread_read must clear unread");
-        assert_eq!(sum_after_read["isSettled"], json!(true), "read idle thread becomes settled");
-        let notif_read = {
-            let notifs = notifications().lock().unwrap();
-            notifs.iter().find(|n| n.get("runId").and_then(Value::as_str) == Some(run_ok.as_str()))
-                .and_then(|n| n.get("isRead").and_then(Value::as_bool))
-        };
-        assert_eq!(notif_read, Some(true), "matching settled notification must also be marked read");
-
-        // Cleanup
-        notifications().lock().unwrap().retain(|n| {
-            let rid = n.get("runId").and_then(Value::as_str);
-            rid != Some(run_ok.as_str()) && rid != Some(run_stop.as_str()) && rid != Some(run_sub.as_str())
-        });
-        threads().lock().unwrap().retain(|t| {
-            let id = t.get("id").and_then(Value::as_str);
-            id != Some(tid_ok.as_str()) && id != Some(tid_stop.as_str()) && id != Some(tid_sub.as_str())
-        });
-        let mut live = live_turns().lock().unwrap();
-        for (tid, rid) in [(&tid_ok, &run_ok), (&tid_stop, &run_stop), (&tid_sub, &run_sub)] {
-            live.by_thread.remove(tid);
-            live.runs.remove(rid);
-        }
     }
 
     #[test]
@@ -2950,3 +2898,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "settle_notification_tests.rs"]
+mod notification_tests;

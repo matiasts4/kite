@@ -1144,26 +1144,14 @@ fn validate_prototype_block(obj: &Map<String, Value>, idx: usize) -> Result<(), 
 /// Strictly validates a Show Canvas view payload, returning `Ok(())` or an actionable
 /// error prefixed with the exact JSON pointer of the first broken rule.
 pub fn validate_view_input(input: &Value) -> Result<(), String> {
+    if super::surface::is_unified_surface_payload(input) { return super::surface::events::validate_surface_input(input); }
     let Some(root) = input.as_object() else {
-        return Err(err_at(
-            "/",
-            "view input must be a JSON object with pane, title, and blocks",
-        ));
+        return Err(err_at("/", "view input must be a JSON object with pane, title, and blocks"));
     };
 
-    let pane = require_non_empty_str(
-        root,
-        "pane",
-        "/pane",
-        "provide a lowercase slug matching ^[a-z0-9][a-z0-9-]{0,39}$",
-    )?;
+    let pane = require_non_empty_str(root, "pane", "/pane", "provide a lowercase slug matching ^[a-z0-9][a-z0-9-]{0,39}$")?;
     if !is_valid_pane_slug(pane) {
-        return Err(err_at(
-            "/pane",
-            format!(
-                "invalid pane slug '{pane}'; expected lowercase alphanumeric/hyphen slug matching ^[a-z0-9][a-z0-9-]{{0,39}}$"
-            ),
-        ));
+        return Err(err_at("/pane", format!("invalid pane slug '{pane}'; expected lowercase alphanumeric/hyphen slug matching ^[a-z0-9][a-z0-9-]{{0,39}}$")));
     }
 
     let title = require_non_empty_str(
@@ -1179,12 +1167,12 @@ pub fn validate_view_input(input: &Value) -> Result<(), String> {
     if let Some(placement) = check_optional_str(root, "placement", "/placement")? {
         if !matches!(
             placement.trim().to_ascii_lowercase().as_str(),
-            "right" | "down" | "zoomed" | "browser"
+            "inline" | "right" | "down" | "zoomed" | "browser"
         ) {
             return Err(err_at(
                 "/placement",
                 format!(
-                    "invalid placement '{placement}'; expected one of: right, down, zoomed, browser"
+                    "invalid placement '{placement}'; expected one of: inline, right, down, zoomed, browser"
                 ),
             ));
         }

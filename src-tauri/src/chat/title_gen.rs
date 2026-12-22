@@ -2,6 +2,8 @@
 //! with sliding-window context, topic-shift evolution (`KEEP` hysteresis), and
 //! ES/EN local heuristic fallback.
 
+#[path = "title_lang.rs"]
+mod title_lang;
 use crate::chat::persistent::antigravity_acp::{
     agy_acp_close_line, agy_acp_config_line, agy_acp_initialize_line, agy_acp_prompt_line,
     agy_acp_session_new_line, parse_agy_acp_value,
@@ -3210,9 +3212,9 @@ pub fn apply_provider_title_if_eligible(thread_id: &str, raw_title: &str) -> boo
             return false;
         }
         let prompts = evolution_prompt_basis(thread);
-        if prompts.is_empty() {
-            return false;
-        }
+        if prompts.is_empty() { return false; }
+        let lang = title_lang::detect_title_language(&prompts, &crate::remote::current_app_locale());
+        if title_lang::provider_title_conflicts_with_language(&clean, lang) { return false; }
 
         let prev_rev = thread
             .get("titleRevision")
@@ -3422,19 +3424,13 @@ pub fn apply_semantic_title_result(thread_id: &str, generated_title: &str) -> bo
     apply_title_update(thread_id, &clean, "llm", None, false, false).is_some()
 }
 
-fn build_prompts_for_job(job: &TitleJob, ctx: &str) -> (&'static str, String, bool) {
-    match job {
-        TitleJob::Initial => (
-            TITLE_SYSTEM_PROMPT_INITIAL,
-            format!("Conversation:\n{ctx}"),
-            false,
-        ),
-        TitleJob::Evolution { current_title } => (
-            TITLE_SYSTEM_PROMPT_EVOLUTION,
-            format!("Current title: \"{current_title}\"\n\nConversation:\n{ctx}"),
-            true,
-        ),
-    }
+fn build_prompts_for_job(job: &TitleJob, ctx: &str, lang: title_lang::TitleLanguage) -> (String, String, bool) {
+    let (base, body, evo) = match job {
+        TitleJob::Initial => (TITLE_SYSTEM_PROMPT_INITIAL, format!("Conversation:\n{ctx}"), false),
+        TitleJob::Evolution { current_title } => (TITLE_SYSTEM_PROMPT_EVOLUTION, format!("Current title: \"{current_title}\"\n\nConversation:\n{ctx}"), true),
+    };
+    let (sys, user) = title_lang::apply_language_directive(base, body, lang);
+    (sys, user, evo)
 }
 
 /// Executes semantic title generation (initial or topic-shift evolution) synchronously
@@ -3462,14 +3458,13 @@ where
         let Some(job) = classify_title_job(thread) else {
             return false;
         };
-        let Some(ctx) = build_title_context(thread) else {
-            return false;
-        };
-        (job, ctx)
+        let Some(ctx) = build_title_context(thread) else { return false; };
+        let lang = title_lang::detect_title_language(&evolution_prompt_basis(thread), &crate::remote::current_app_locale());
+        (job, ctx, lang)
     };
 
-    let (job, ctx) = job_and_context;
-    let (_sys, user_prompt, is_evolution) = build_prompts_for_job(&job, &ctx);
+    let (job, ctx, lang) = job_and_context;
+    let (_sys, user_prompt, is_evolution) = build_prompts_for_job(&job, &ctx, lang);
     let input_for_fn = if is_evolution {
         user_prompt.as_str()
     } else {
@@ -3515,26 +3510,20 @@ pub fn schedule_async_semantic_title(thread_id: &str) {
         let Some(job) = classify_title_job(thread) else {
             return;
         };
-        let Some(ctx) = build_title_context(thread) else {
-            return;
-        };
-        (job, ctx)
+        let Some(ctx) = build_title_context(thread) else { return; };
+        let lang = title_lang::detect_title_language(&evolution_prompt_basis(thread), &crate::remote::current_app_locale());
+        (job, ctx, lang)
     };
 
-    let (job, ctx) = job_and_context;
+    let (job, ctx, lang) = job_and_context;
     let tid = thread_id.to_string();
     let _ = std::thread::Builder::new()
-        .name(format!(
-            "kite-title-gen-{}",
-            &tid.chars().take(8).collect::<String>()
-        ))
+        .name(format!("kite-title-gen-{}", &tid.chars().take(8).collect::<String>()))
         .spawn(move || {
             let _guard = guard;
-            if llm_titles_disabled() {
-                return;
-            }
-            let (system_prompt, user_prompt, is_evolution) = build_prompts_for_job(&job, &ctx);
-            match generate_title_layer2(system_prompt, &user_prompt, is_evolution) {
+            if llm_titles_disabled() { return; }
+            let (system_prompt, user_prompt, is_evolution) = build_prompts_for_job(&job, &ctx, lang);
+            match generate_title_layer2(&system_prompt, &user_prompt, is_evolution) {
                 Ok(outcome) => {
                     let _ = apply_title_job_outcome(&tid, &job, outcome);
                 }
@@ -3616,23 +3605,17 @@ where
 /// `chat-thread-title-updated`, and returns the updated thread.
 pub fn regenerate_semantic_title(thread_id: &str, profile_id: Option<&str>) -> Value {
     if llm_titles_disabled() {
-        regenerate_semantic_title_with::<fn(&str) -> Result<String, String>>(
-            thread_id,
-            profile_id,
-            None,
-        )
+        regenerate_semantic_title_with::<fn(&str) -> Result<String, String>>(thread_id, profile_id, None)
     } else {
-        regenerate_semantic_title_with(
-            thread_id,
-            profile_id,
-            Some(|ctx: &str| {
-                let user_prompt = format!("Conversation:\n{ctx}");
-                match generate_title_layer2(TITLE_SYSTEM_PROMPT_INITIAL, &user_prompt, false)? {
-                    TitleLlmOutcome::Title(t) => Ok(t),
-                    TitleLlmOutcome::Keep => Err("unexpected KEEP on manual regenerate".to_string()),
-                }
-            }),
-        )
+        hydrate_thread(thread_id);
+        let lang = threads().lock().ok().and_then(|items| items.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id)).map(|t| title_lang::detect_title_language(&evolution_prompt_basis(t), &crate::remote::current_app_locale()))).unwrap_or(title_lang::TitleLanguage::ConversationDefault);
+        regenerate_semantic_title_with(thread_id, profile_id, Some(move |ctx: &str| {
+            let (sys, user_prompt) = title_lang::apply_language_directive(TITLE_SYSTEM_PROMPT_INITIAL, format!("Conversation:\n{ctx}"), lang);
+            match generate_title_layer2(&sys, &user_prompt, false)? {
+                TitleLlmOutcome::Title(t) => Ok(t),
+                TitleLlmOutcome::Keep => Err("unexpected KEEP on manual regenerate".to_string()),
+            }
+        }))
     }
 }
 

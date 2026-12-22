@@ -1,18 +1,24 @@
 pub mod calibration;
 pub mod consolidation;
+pub mod first_run;
 pub mod home;
 pub mod intent_backlog;
+pub mod journal;
 pub mod knowledge;
 pub mod learning;
 pub mod memory;
 pub mod pending_writes;
+pub mod readd_guard;
 pub mod review_loop;
+pub mod runtime_contract;
 pub mod service;
 pub mod skills;
 pub mod starters;
 pub mod types;
 pub mod utils;
 
+#[cfg(test)]
+mod home_tests;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +33,10 @@ pub use calibration::{
 pub use consolidation::{
     consolidate_agent_memory_at, load_consolidation_state_at, should_run_nightly_consolidation_at,
     ConsolidationState, MemoryConsolidationReport, NIGHTLY_CONSOLIDATION_INTERVAL_MS,
+};
+pub use first_run::{
+    mark_setup_notes_completed_at, read_setup_notes_at, render_first_run_onboarding_section_at,
+    write_setup_notes_at, SetupNotesRecord, SETUP_NOTES_FILENAME,
 };
 pub use home::{
     compute_agent_mind_turn_delta_at, count_completed_turns_for_agent,
@@ -44,6 +54,10 @@ pub use intent_backlog::{
     seed_intent_backlog_from_workspace_at, upsert_intent_backlog_item_at, DismissedThemeRecord,
     IntentBacklogItem, IntentBacklogStore, IntentRoute, IntentRoutingOutcome, NewIntentInput,
     RepoSignalBundle, UpsertIntentOutcome,
+};
+pub use journal::{
+    append_work_item_journal_entry_at, list_agent_journal_entries, list_agent_journal_entries_at,
+    AgentJournalEntry,
 };
 pub use knowledge::{
     delete_agent_knowledge_pack, list_agent_knowledge_packs, reindex_agent_knowledge_packs,
@@ -73,6 +87,11 @@ pub use pending_writes::{
     list_pending_writes_at, record_auto_applied_write_at, reject_pending_write_at,
     stage_pending_write_at, undo_auto_applied_write_at, AutoAppliedMindWriteRecord,
     NewAutoAppliedMindWrite, NewPendingMindWrite, PendingMindWrite,
+};
+pub use readd_guard::{
+    filter_readded_lines_at, normalize_fact_line, record_agent_memory_editor_save,
+    record_forgotten_lines_at, record_owner_memory_edit_at, RemovedFactRecord,
+    MAX_REMOVED_FACT_RECORDS, MEMORY_REMOVALS_FILENAME,
 };
 pub use service::*;
 pub use skills::{

@@ -6,11 +6,13 @@
 //! structured failure instead of assistant text.
 
 pub(crate) mod coalescer;
+mod context_usage;
 mod events;
 mod frames;
 mod tracker;
 
 pub use coalescer::*;
+pub use context_usage::*;
 pub use events::*;
 pub use frames::*;
 pub use tracker::*;

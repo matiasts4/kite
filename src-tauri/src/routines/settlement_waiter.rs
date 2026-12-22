@@ -29,6 +29,7 @@ use super::runs::*;
 use super::commands::*;
 use super::scheduler::*;
 use super::triggers::*;
+use super::once_wait::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_routine_settlement_waiter(
@@ -255,12 +256,18 @@ pub(super) fn spawn_routine_settlement_waiter(
                         &routine,
                         &assistant_text,
                     );
-                    let disabled_one_shot = {
+                    let (disabled_one_shot, once_wait_item) = {
                         let mut list = routines().lock().unwrap();
-                        apply_oneshot_disable_in_list(&mut list, &agent_id, &routine_id)
+                        let one_shot = apply_oneshot_disable_in_list(&mut list, &agent_id, &routine_id);
+                        let (once_done, linked_item) =
+                            complete_once_wait_in_list(&mut list, &agent_id, &routine_id, "event");
+                        (one_shot || once_done, linked_item)
                     };
                     if disabled_one_shot {
                         persist();
+                    }
+                    if let Some(item_id) = once_wait_item {
+                        notify_wait_ended_for_item(&agent_id, &item_id, "event", now_ms());
                     }
                     break;
                 }

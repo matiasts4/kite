@@ -1,14 +1,20 @@
 pub mod antigravity_fallback;
 pub mod antigravity_planner_error;
 pub mod antigravity_recovery;
+pub mod auto_compaction;
+pub mod compact_prompt;
+pub mod compaction_settings;
+pub mod context_pipeline;
 pub mod pipeline;
 pub mod post_reply;
+pub mod prompt_cache_clock;
 pub mod session_liveness;
 pub mod settle;
 pub mod spawn;
 pub mod state;
 pub mod stream_json;
 pub mod subagent_supervisor;
+pub mod thread_compaction_ipc;
 pub mod turn;
 
 pub use pipeline::*;

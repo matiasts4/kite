@@ -2318,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "kite-code"
-version = "0.1.143"
+version = "0.1.154"
 dependencies = [
  "base64 0.22.1",
  "cpal",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "kite-ctx"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",

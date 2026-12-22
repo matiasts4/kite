@@ -261,29 +261,36 @@ async fn handle_notify_test() -> Result<Value, RpcError> {
     Ok(json!(send_ntfy_notice(&notice, true).await.map_err(RpcError::internal)?))
 }
 
-pub fn dispatch_oob_push_for_event(event: &str, thread_id: Option<&str>, payload: &Value) {
+pub fn build_oob_notice_for_event(
+    event: &str,
+    thread_id: Option<&str>,
+    payload: &Value,
+) -> Option<crate::remote::push::ZeroContentPushNotice> {
     let tid = thread_id
         .or_else(|| payload.get("threadId").and_then(Value::as_str))
         .unwrap_or("")
         .trim();
-    if tid.is_empty() {
-        return;
-    }
     let title = payload
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or("Kite Thread");
     let machine = host_name();
 
-    let notice = match event {
+    match event {
         "thread.approval_required" => {
+            if tid.is_empty() {
+                return None;
+            }
             let approval_id = payload
                 .get("approval")
                 .and_then(|a| a.get("id").or_else(|| a.get("requestId")))
                 .and_then(Value::as_str);
-            build_zero_content_notice("needs_you", &machine, title, tid, approval_id)
+            Some(build_zero_content_notice("needs_you", &machine, title, tid, approval_id))
         }
         "thread.finished" => {
+            if tid.is_empty() {
+                return None;
+            }
             let raw_status = payload
                 .get("status")
                 .and_then(Value::as_str)
@@ -295,9 +302,58 @@ pub fn dispatch_oob_push_for_event(event: &str, thread_id: Option<&str>, payload
             } else {
                 "finished"
             };
-            build_zero_content_notice(state, &machine, title, tid, None)
+            Some(build_zero_content_notice(state, &machine, title, tid, None))
         }
-        _ => return,
+        "agent_items_changed" | "agent.items_updated" => {
+            let needs_you = payload
+                .get("needsYouCount")
+                .or_else(|| payload.get("pendingCount"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                > 0
+                || payload.get("needsYou").and_then(Value::as_bool).unwrap_or(false);
+            if !needs_you {
+                return None;
+            }
+            let scope_id = if !tid.is_empty() {
+                tid
+            } else {
+                payload
+                    .get("itemId")
+                    .or_else(|| payload.get("agentId"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("agent-items")
+            };
+            Some(build_zero_content_notice("needs_you", &machine, title, scope_id, None))
+        }
+        "campaign.needs_you" => {
+            let scope_id = if !tid.is_empty() {
+                tid
+            } else {
+                payload
+                    .get("campaignId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("campaign")
+            };
+            Some(build_zero_content_notice("needs_you", &machine, title, scope_id, None))
+        }
+        "estop_changed" => {
+            if payload.get("active").and_then(Value::as_bool) != Some(true) {
+                return None;
+            }
+            Some(build_zero_content_notice("estop", &machine, "Kite ESTOP", "estop", None))
+        }
+        _ => None,
+    }
+}
+
+pub fn dispatch_oob_push_for_event(event: &str, thread_id: Option<&str>, payload: &Value) {
+    let Some(notice) = build_oob_notice_for_event(event, thread_id, payload) else {
+        return;
     };
 
     if global_push_store().count() == 0 && !global_ntfy_store().get_config().enabled {
@@ -378,6 +434,10 @@ pub async fn try_handle_push_or_approval_http(
             .map_err(|_| (400u16, "Bad Request", json!({ "error": "Invalid JSON body." })))
     };
     match (method, path) {
+        ("GET", "/api/v1/watch/digest") => {
+            if !device_has_scope(device, "observe") { return Some(forbidden_resp("observe", path)); }
+            Some(rpc_result_to_http(crate::remote::watch_digest::build_watch_digest(events).await))
+        }
         ("GET", "/api/v1/push/vapid-key") => {
             if !device_has_scope(device, "observe") { return Some(forbidden_resp("observe", path)); }
             Some(rpc_result_to_http(handle_vapid_key()))

@@ -752,6 +752,7 @@ fn compose_manual_and_skill_reflect_configured_stack_and_roles() {
             model: "grok-4.7-build-fast".to_string(),
             effort: Some("low".to_string()),
         }),
+        lightweight_delegation: None,
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Ask,
@@ -1065,11 +1066,19 @@ fn cli_multi_task_and_count_fanout_spawns_distinct_threads_and_suppresses_wait_n
     assert_eq!(svc.port_mut().thread_starts[0].task, "Audit A");
     assert_eq!(
         svc.port_mut().thread_starts[0].role.as_deref(),
+        Some("Fast Executor")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[0].title.as_deref(),
         Some("Fast Executor #1")
     );
     assert_eq!(svc.port_mut().thread_starts[1].task, "Audit B");
     assert_eq!(
         svc.port_mut().thread_starts[1].role.as_deref(),
+        Some("Fast Executor")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[1].title.as_deref(),
         Some("Fast Executor #2")
     );
 
@@ -1297,6 +1306,89 @@ fn parse_agent_service_tool_commands_across_all_domains() {
             cadence_seconds: 3600,
             workspace_id: None,
             node_id: None,
+            once: false,
+            deadline_unix_ms: None,
+            linked_item_id: None,
+            cron_expr: None,
+            event_kind: None,
+            precheck_command: None,
+            precheck_expect: None,
+            routine_mode: None,
+        }
+    );
+
+    let r_once = parse_agent_args(&owned(&[
+        "agent",
+        "routine",
+        "create",
+        "--name",
+        "Wait for CI",
+        "--prompt",
+        "Report CI result",
+        "--once",
+        "--by",
+        "1800000000000",
+        "--linked-item-id",
+        "item-99",
+        "--event-kind",
+        "on_github_ci_failed",
+        "--precheck",
+        "git status --porcelain",
+        "--precheck-expect",
+        "nonzero",
+        "--mode",
+        "watch_pr",
+    ]))
+    .unwrap();
+    assert_eq!(
+        r_once,
+        AgentCommand::RoutineCreate {
+            agent_id: None,
+            name: "Wait for CI".to_string(),
+            prompt: "Report CI result".to_string(),
+            cadence_seconds: 3600,
+            workspace_id: None,
+            node_id: None,
+            once: true,
+            deadline_unix_ms: Some(1_800_000_000_000),
+            linked_item_id: Some("item-99".to_string()),
+            cron_expr: None,
+            event_kind: Some("on_github_ci_failed".to_string()),
+            precheck_command: Some("git status --porcelain".to_string()),
+            precheck_expect: Some("nonzero".to_string()),
+            routine_mode: Some("watch_pr".to_string()),
+        }
+    );
+
+    let r_cron = parse_agent_args(&owned(&[
+        "agent",
+        "routine",
+        "create",
+        "--name",
+        "Daily",
+        "--prompt",
+        "Run digest",
+        "--cron",
+        "0 9 * * 1-5",
+    ]))
+    .unwrap();
+    assert_eq!(
+        r_cron,
+        AgentCommand::RoutineCreate {
+            agent_id: None,
+            name: "Daily".to_string(),
+            prompt: "Run digest".to_string(),
+            cadence_seconds: 3600,
+            workspace_id: None,
+            node_id: None,
+            once: false,
+            deadline_unix_ms: None,
+            linked_item_id: None,
+            cron_expr: Some("0 9 * * 1-5".to_string()),
+            event_kind: None,
+            precheck_command: None,
+            precheck_expect: None,
+            routine_mode: None,
         }
     );
 
@@ -1387,6 +1479,187 @@ fn parse_agent_show_and_docs_contain_proactive_show_guidance() {
     let rules = compose_thread_rules_markdown_with(&settings, &[]);
     assert!(manual.contains("kite_show"), "manual missing kite_show");
     assert!(rules.contains("kite_show"), "thread rules missing kite_show");
+    assert!(manual.contains("--title"), "manual missing --title");
+    assert!(rules.contains("title|titles"), "thread rules missing title|titles");
+}
+
+#[test]
+fn batch_role_slug_derives_distinct_mission_titles_and_parses_explicit_title_flags() {
+    let mut svc = Service::new(FakePort::default());
+    svc.attach(Family::Thread, "parent-titles", None, None, false)
+        .unwrap();
+
+    // 1. Parallel batch with --role hunter and NO --title derives distinct mission titles from each task
+    //    while keeping the execution role slug cleanly as `hunter`.
+    let derived_batch = parse_args(&owned(&[
+        "kite",
+        "dispatch",
+        "run",
+        "--via",
+        "thread",
+        "--role",
+        "hunter",
+        "--task",
+        "Fix draft tab spinner",
+        "--task",
+        "Audit IPC schemas",
+        "--task",
+        "Add unit tests for subagent labels",
+    ]))
+    .expect("parse derived batch");
+    execute(
+        &mut svc,
+        &derived_batch,
+        &ExecContext {
+            id: "batch-titles-1",
+            caller: Caller::Agent,
+            from: "thread:parent-titles",
+            now_ms: 2_000,
+            config_dir: None,
+            workspace: None,
+            mounted: false,
+        },
+    )
+    .expect("execute derived batch");
+    assert_eq!(svc.port_mut().thread_starts.len(), 3);
+    for req in &svc.port_mut().thread_starts {
+        assert_eq!(req.role.as_deref(), Some("hunter"));
+    }
+    assert_eq!(
+        svc.port_mut().thread_starts[0].title.as_deref(),
+        Some("Fix draft tab spinner")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[1].title.as_deref(),
+        Some("Audit IPC schemas")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[2].title.as_deref(),
+        Some("Add unit tests for subagent labels")
+    );
+
+    // 2. Explicit repeatable --title flags map 1:1 to --task entries.
+    let explicit_batch = parse_args(&owned(&[
+        "kite",
+        "dispatch",
+        "run",
+        "--via",
+        "thread",
+        "--role",
+        "sentinel",
+        "--title",
+        "Review auth diff",
+        "--title",
+        "Check security rules",
+        "--task",
+        "Inspect auth diff",
+        "--task",
+        "Inspect security rules",
+    ]))
+    .expect("parse explicit title batch");
+    execute(
+        &mut svc,
+        &explicit_batch,
+        &ExecContext {
+            id: "batch-titles-2",
+            caller: Caller::Agent,
+            from: "thread:parent-titles",
+            now_ms: 2_100,
+            config_dir: None,
+            workspace: None,
+            mounted: false,
+        },
+    )
+    .expect("execute explicit title batch");
+    assert_eq!(svc.port_mut().thread_starts.len(), 5);
+    assert_eq!(
+        svc.port_mut().thread_starts[3].role.as_deref(),
+        Some("sentinel")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[3].title.as_deref(),
+        Some("Review auth diff")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[4].role.as_deref(),
+        Some("sentinel")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[4].title.as_deref(),
+        Some("Check security rules")
+    );
+
+    // 3. Duplicate --count tasks disambiguate titles (#1, #2) without mutating role slug.
+    let count_cmd = parse_args(&owned(&[
+        "kite",
+        "dispatch",
+        "run",
+        "--via",
+        "thread",
+        "--role",
+        "hunter",
+        "--count",
+        "2",
+        "Run smoke tests",
+    ]))
+    .expect("parse count with role");
+    execute(
+        &mut svc,
+        &count_cmd,
+        &ExecContext {
+            id: "batch-titles-3",
+            caller: Caller::Agent,
+            from: "thread:parent-titles",
+            now_ms: 2_200,
+            config_dir: None,
+            workspace: None,
+            mounted: false,
+        },
+    )
+    .expect("execute count with role");
+    assert_eq!(svc.port_mut().thread_starts.len(), 7);
+    assert_eq!(
+        svc.port_mut().thread_starts[5].role.as_deref(),
+        Some("hunter")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[5].title.as_deref(),
+        Some("Run smoke tests #1")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[6].role.as_deref(),
+        Some("hunter")
+    );
+    assert_eq!(
+        svc.port_mut().thread_starts[6].title.as_deref(),
+        Some("Run smoke tests #2")
+    );
+
+    // 4. Swarm add accepts --title alongside --role.
+    let swarm_cmd = parse_args(&owned(&[
+        "kite",
+        "dispatch",
+        "swarm",
+        "add",
+        "--name",
+        "worker-1",
+        "--role",
+        "hunter",
+        "--title",
+        "Wire IPC handler",
+        "--brief",
+        "Update IPC routes",
+    ]))
+    .expect("parse swarm add --title");
+    assert!(matches!(
+        swarm_cmd,
+        Command::Swarm(SwarmCommand::Add {
+            ref name,
+            role: Some(ref r),
+            title: Some(ref t),
+            ..
+        }) if name == "worker-1" && r == "hunter" && t == "Wire IPC handler"
+    ));
 }
 
 

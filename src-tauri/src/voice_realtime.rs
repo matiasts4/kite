@@ -13,6 +13,9 @@ use tokio_tungstenite::tungstenite::handshake::client::Request as WsRequest;
 use tokio_tungstenite::tungstenite::http::header::{HeaderName, HeaderValue, AUTHORIZATION};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "voice_realtime_hints.rs"]
+mod hints;
+
 pub const DEFAULT_REALTIME_ENDPOINT: &str = "wss://api.x.ai/v1/realtime";
 pub const DEFAULT_OPENAI_REALTIME_MODEL: &str = "gpt-realtime-2.1-mini";
 pub const DEFAULT_OPENAI_REALTIME_ENDPOINT: &str =
@@ -1620,6 +1623,7 @@ pub async fn voice_realtime_connect(
     language: Option<String>,
     resumption_handle: Option<String>,
     media_resolution: Option<String>,
+    asr_hints: Option<Vec<String>>,
 ) -> Value {
     let should_capture_local = capture_local_mic.unwrap_or(true);
     let _connecting_guard = RealtimeConnectGuard::acquire(should_capture_local);
@@ -1628,14 +1632,11 @@ pub async fn voice_realtime_connect(
     let provider_kind = resolve_provider_kind(provider.as_deref(), endpoint.as_deref());
     let resolved_key = resolve_realtime_api_key(provider_kind, api_key.as_deref());
 
+    let fail = |reason: String| {
+        json!({ "ok": false, "connected": false, "fallbackToCascaded": true, "provider": provider_kind.as_str(), "reason": reason })
+    };
     if resolved_key.is_empty() {
-        return json!({
-            "ok": false,
-            "connected": false,
-            "fallbackToCascaded": true,
-            "provider": provider_kind.as_str(),
-            "reason": "missing_credentials"
-        });
+        return fail("missing_credentials".to_string());
     }
 
     let mut target_endpoint = endpoint
@@ -1656,15 +1657,7 @@ pub async fn voice_realtime_connect(
 
     let request = match build_realtime_ws_request(provider_kind, &target_endpoint, &resolved_key) {
         Ok(req) => req,
-        Err(reason) => {
-            return json!({
-                "ok": false,
-                "connected": false,
-                "fallbackToCascaded": true,
-                "provider": provider_kind.as_str(),
-                "reason": reason
-            });
-        }
+        Err(reason) => return fail(reason),
     };
 
     let ws_res = tokio::time::timeout(
@@ -1675,24 +1668,8 @@ pub async fn voice_realtime_connect(
 
     let ws_stream = match ws_res {
         Ok(Ok((stream, _))) => stream,
-        Ok(Err(err)) => {
-            return json!({
-                "ok": false,
-                "connected": false,
-                "fallbackToCascaded": true,
-                "provider": provider_kind.as_str(),
-                "reason": redact_realtime_error(&err.to_string())
-            });
-        }
-        Err(_) => {
-            return json!({
-                "ok": false,
-                "connected": false,
-                "fallbackToCascaded": true,
-                "provider": provider_kind.as_str(),
-                "reason": "realtime_connect_timeout"
-            });
-        }
+        Ok(Err(err)) => return fail(redact_realtime_error(&err.to_string())),
+        Err(_) => return fail("realtime_connect_timeout".to_string()),
     };
 
     let capture_sample_rate = provider_kind.capture_sample_rate();
@@ -1702,13 +1679,7 @@ pub async fn voice_realtime_connect(
             Err(err) => {
                 let mut ws_stream = ws_stream;
                 let _ = tokio::time::timeout(Duration::from_millis(400), ws_stream.close(None)).await;
-                return json!({
-                    "ok": false,
-                    "connected": false,
-                    "fallbackToCascaded": true,
-                    "provider": provider_kind.as_str(),
-                    "reason": err
-                });
+                return fail(err);
             }
         }
     } else {
@@ -1738,45 +1709,34 @@ pub async fn voice_realtime_connect(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("es");
+    let normalized_hints = hints::normalize_asr_hints(asr_hints.as_deref());
+    let effective_instructions = hints::append_asr_hints_to_instructions(
+        instructions.as_deref().unwrap_or(""),
+        &normalized_hints,
+    );
+    let tools_slice = tools.as_deref().unwrap_or(&[]);
+    let prefix_ms = prefix_padding_ms.unwrap_or(300);
+    let silence_ms = silence_duration_ms.unwrap_or(hints::DEFAULT_VAD_SILENCE_DURATION_MS);
 
     let initial_setup = match provider_kind {
         RealtimeProviderKind::GeminiLive => build_gemini_live_setup_event_with_options(
             model.as_deref().unwrap_or(DEFAULT_GEMINI_LIVE_MODEL),
             resolved_voice,
-            instructions.as_deref().unwrap_or(""),
-            tools.as_deref().unwrap_or(&[]),
-            prefix_padding_ms.unwrap_or(300),
-            silence_duration_ms.unwrap_or(500),
+            &effective_instructions,
+            tools_slice,
+            prefix_ms,
+            silence_ms,
             resumption_handle.as_deref(),
-            Some(
-                media_resolution
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(DEFAULT_GEMINI_MEDIA_RESOLUTION),
-            ),
+            Some(media_resolution.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(DEFAULT_GEMINI_MEDIA_RESOLUTION)),
         ),
         RealtimeProviderKind::OpenAi => build_openai_session_update_event_with_language(
-            resolved_voice,
-            instructions.as_deref().unwrap_or(""),
-            tools.as_deref().unwrap_or(&[]),
-            prefix_padding_ms.unwrap_or(300),
-            silence_duration_ms.unwrap_or(500),
-            resolved_language,
+            resolved_voice, &effective_instructions, tools_slice, prefix_ms, silence_ms, resolved_language,
         ),
         RealtimeProviderKind::ElevenLabs => build_elevenlabs_session_update_event_with_language(
-            model.as_deref().unwrap_or(DEFAULT_ELEVENLABS_REALTIME_MODEL),
-            resolved_voice,
-            instructions.as_deref().unwrap_or(""),
-            tools.as_deref().unwrap_or(&[]),
-            resolved_language,
+            model.as_deref().unwrap_or(DEFAULT_ELEVENLABS_REALTIME_MODEL), resolved_voice, &effective_instructions, tools_slice, resolved_language,
         ),
         RealtimeProviderKind::Xai => build_session_update_event_with_language(
-            resolved_voice,
-            instructions.as_deref().unwrap_or(""),
-            tools.as_deref().unwrap_or(&[]),
-            prefix_padding_ms.unwrap_or(300),
-            silence_duration_ms.unwrap_or(500),
-            resolved_language,
+            resolved_voice, &effective_instructions, tools_slice, prefix_ms, silence_ms, resolved_language,
         ),
     };
     let _ = outbound_tx.send(initial_setup.to_string());
@@ -1806,6 +1766,12 @@ pub async fn voice_realtime_connect(
 
     tauri::async_runtime::spawn(async move {
         let (mut write, mut read) = ws_stream.split();
+        let provider_name = provider_kind.as_str();
+        hints::emit_realtime_health(session_id, provider_name, "connected", None);
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(hints::REALTIME_PING_INTERVAL_SECS));
+        ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ping_interval.tick().await;
+        let (mut exit_status, mut exit_detail) = ("disconnected", None);
         loop {
             tokio::select! {
                 _ = stop_rx.changed() => {
@@ -1814,10 +1780,20 @@ pub async fn voice_realtime_connect(
                         break;
                     }
                 }
+                _ = ping_interval.tick() => {
+                    if write.send(Message::Ping(Vec::new())).await.is_err() {
+                        exit_status = "error";
+                        exit_detail = Some("ping_failed");
+                        break;
+                    }
+                    hints::emit_realtime_health(session_id, provider_name, "ping", None);
+                }
                 outbound = outbound_rx.recv() => {
                     match outbound {
                         Some(msg) => {
                             if write.send(Message::Text(msg)).await.is_err() {
+                                exit_status = "error";
+                                exit_detail = Some("outbound_send_failed");
                                 break;
                             }
                         }
@@ -1836,6 +1812,8 @@ pub async fn voice_realtime_connect(
                             if !loop_muted.load(Ordering::Relaxed) && !pcm.is_empty() {
                                 let ev = build_provider_audio_input_event(provider_kind, &pcm);
                                 if write.send(Message::Text(ev.to_string())).await.is_err() {
+                                    exit_status = "error";
+                                    exit_detail = Some("audio_send_failed");
                                     break;
                                 }
                             }
@@ -1848,8 +1826,16 @@ pub async fn voice_realtime_connect(
                     let frame_text = match incoming {
                         Some(Ok(Message::Text(txt))) => Some(txt),
                         Some(Ok(Message::Binary(bytes))) => String::from_utf8(bytes).ok(),
+                        Some(Ok(Message::Pong(_))) => {
+                            hints::emit_realtime_health(session_id, provider_name, "pong", None);
+                            None
+                        }
                         Some(Ok(Message::Close(_))) | None => break,
-                        Some(Err(_)) => break,
+                        Some(Err(_)) => {
+                            exit_status = "error";
+                            exit_detail = Some("ws_read_error");
+                            break;
+                        }
                         _ => None,
                     };
 
@@ -1911,6 +1897,7 @@ pub async fn voice_realtime_connect(
                 }
             }
         }
+        hints::emit_realtime_health(session_id, provider_name, exit_status, exit_detail);
         disconnect_realtime_if_session(session_id);
     });
 

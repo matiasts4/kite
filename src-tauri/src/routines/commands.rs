@@ -29,6 +29,7 @@ use super::execution::*;
 use super::runs::*;
 use super::scheduler::*;
 use super::triggers::*;
+use super::once_wait::*;
 
 pub fn active_routine_agent_ids() -> HashSet<String> {
     let mut out = HashSet::new();
@@ -119,6 +120,13 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
     let precheck_command = validate_precheck_command(draft.get("precheckCommand"))?;
     let precheck_expect = validate_precheck_expect(draft.get("precheckExpect"))?;
     let one_shot = validate_one_shot(draft.get("oneShot"))?;
+    let once = validate_once_flag(draft.get("once"))?;
+    let linked_work_item_id = validate_linked_work_item_id(
+        draft
+            .get("linkedWorkItemId")
+            .or_else(|| draft.get("linkedItemId"))
+            .or_else(|| draft.get("linked_item_id")),
+    )?;
     let deadline_unix_ms = validate_deadline_unix_ms(draft.get("deadlineUnixMs"))?;
     let missed_run_policy = validate_missed_run_policy(draft.get("missedRunPolicy"))?;
     let missed_run_grace_secs = validate_missed_run_grace_secs(draft.get("missedRunGraceSecs"))?;
@@ -180,6 +188,7 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
         return Err(agent_not_found());
     }
     let now = now_ms();
+    let deadline_unix_ms = validate_once_wait_deadline(once, deadline_unix_ms, now)?;
     let record = json!({
         "id": Uuid::new_v4().to_string(),
         "agentId": agent_id,
@@ -193,6 +202,10 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
         "precheckCommand": precheck_command,
         "precheckExpect": precheck_expect,
         "oneShot": one_shot,
+        "once": once,
+        "linkedWorkItemId": linked_work_item_id,
+        "linkedItemId": linked_work_item_id,
+        "onceCompletedReason": Value::Null,
         "deadlineUnixMs": deadline_unix_ms,
         "routineMode": routine_mode,
         "missedRunPolicy": missed_run_policy,
@@ -314,6 +327,24 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
     };
     let next_one_shot = if update.get("oneShot").is_some() {
         Some(validate_one_shot(update.get("oneShot"))?)
+    } else {
+        None
+    };
+    let next_once = if update.get("once").is_some() {
+        Some(validate_once_flag(update.get("once"))?)
+    } else {
+        None
+    };
+    let next_linked_work_item_id = if update.get("linkedWorkItemId").is_some()
+        || update.get("linkedItemId").is_some()
+        || update.get("linked_item_id").is_some()
+    {
+        Some(validate_linked_work_item_id(
+            update
+                .get("linkedWorkItemId")
+                .or_else(|| update.get("linkedItemId"))
+                .or_else(|| update.get("linked_item_id")),
+        )?)
     } else {
         None
     };
@@ -476,8 +507,21 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         if let Some(flag) = next_one_shot {
             record["oneShot"] = json!(flag);
         }
+        if let Some(flag) = next_once {
+            record["once"] = json!(flag);
+        }
+        if let Some(item_opt) = next_linked_work_item_id {
+            record["linkedWorkItemId"] = json!(item_opt);
+            record["linkedItemId"] = json!(item_opt);
+        }
         if let Some(deadline_opt) = next_deadline_unix_ms {
-            record["deadlineUnixMs"] = json!(deadline_opt);
+            let created_at = record
+                .get("createdAtUnixMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(now);
+            let effective_once = is_once_wait_routine(record);
+            let validated = validate_once_wait_deadline(effective_once, deadline_opt, created_at)?;
+            record["deadlineUnixMs"] = json!(validated);
         }
         if let Some(mode_opt) = next_routine_mode {
             record["routineMode"] = json!(mode_opt);

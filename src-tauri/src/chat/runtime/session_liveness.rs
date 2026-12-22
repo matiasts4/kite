@@ -13,7 +13,9 @@ use crate::chat::session::{SessionError, SessionEvent, SessionPollSnapshot, Sess
 use crate::chat::utils::chat_log;
 use crate::persist::threads;
 
-use super::antigravity_fallback::brain_logs_dir_for_session;
+use super::antigravity_fallback::{
+    brain_logs_dir_for_session, has_active_native_swarm_workers, ACTIVE_NATIVE_SWARM_WINDOW,
+};
 use super::antigravity_recovery::{settle_or_recover_persistent_outcome, PersistentPumpLoopState};
 use super::settle::finish_run_with_options;
 use super::state::{emit_note_item, emit_notice_item, live_turns, session_manager};
@@ -142,7 +144,12 @@ impl PumpLivenessTracker {
             SessionState::Failed => LivenessAction::SettleAbruptExit {
                 reason: "The provider session failed unexpectedly.",
             },
-            SessionState::Idle | SessionState::Completed | SessionState::Prepared => {
+            SessionState::Prepared => {
+                self.idle_empty_polls = 0;
+                self.dead_transport_empty_polls = 0;
+                LivenessAction::Continue
+            }
+            SessionState::Idle | SessionState::Completed => {
                 self.dead_transport_empty_polls = 0;
                 self.idle_empty_polls = self.idle_empty_polls.saturating_add(1);
                 if self.idle_empty_polls >= IDLE_SETTLE_POLLS {
@@ -258,6 +265,14 @@ pub(crate) fn check_and_settle_if_orphaned(
             ControlFlow::Break(())
         }
         LivenessAction::SettleIdleWithoutCompletion => {
+            let logs_dir = observed_conversation_id.and_then(brain_logs_dir_for_session);
+            if logs_dir
+                .as_deref()
+                .is_some_and(|dir| has_active_native_swarm_workers(dir, ACTIVE_NATIVE_SWARM_WINDOW))
+            {
+                tracker.reset_after_recovery();
+                return ControlFlow::Continue(());
+            }
             let has_assistant_text = live_turns()
                 .lock()
                 .ok()
@@ -276,7 +291,6 @@ pub(crate) fn check_and_settle_if_orphaned(
                         .to_string(),
                 )
             };
-            let logs_dir = observed_conversation_id.and_then(brain_logs_dir_for_session);
             let (ok, error) = resolve_antigravity_poll_outcome_in_dir(
                 thread_id,
                 run_id,
@@ -540,6 +554,15 @@ mod tests {
             t_idle.evaluate(&Ok(meta(SessionState::Idle, 1, true, false)), false),
             LivenessAction::SettleIdleWithoutCompletion
         );
+
+        // SessionState::Prepared must never prematurely settle before the turn even starts running.
+        let mut t_prepared = PumpLivenessTracker::new(Some(1));
+        for _ in 0..4 {
+            assert_eq!(
+                t_prepared.evaluate(&Ok(meta(SessionState::Prepared, 1, true, false)), false),
+                LivenessAction::Continue
+            );
+        }
 
         // Silent dead transport requires DEAD_TRANSPORT_SETTLE_POLLS consecutive empty polls,
         // and resets whenever a live event arrives.

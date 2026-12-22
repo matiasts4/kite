@@ -9,6 +9,7 @@ use crate::acp::{
     merge_swarm_meta, response_indicates_failure, SubagentMeta, SwarmMeta,
 };
 use crate::chat::session::{ApprovalDecision, SlashCommandInfo};
+use super::context_usage::ContextUsageFacts;
 
 pub const DELTA_WINDOW: Duration = Duration::from_millis(24);
 
@@ -119,6 +120,31 @@ pub struct UsageReport {
     pub cached_input_tokens: Option<i64>,
     pub context_window_tokens: Option<i64>,
     pub duration_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<ContextUsageFacts>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub billing_only: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn usage_from_provider_with_context(
+    input_tokens: i64,
+    output_tokens: i64,
+    cached_input_tokens: Option<i64>,
+    context_window_tokens: Option<i64>,
+    duration_seconds: Option<f64>,
+    context_usage: Option<ContextUsageFacts>,
+    billing_only: bool,
+) -> UsageReport {
+    UsageReport {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        context_window_tokens,
+        duration_seconds,
+        context_usage,
+        billing_only,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

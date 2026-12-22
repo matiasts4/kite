@@ -470,13 +470,12 @@ pub fn spawn_child_subagent_thread(
                 .filter(|m| !crate::subagent_settings::is_heavy_or_deep_thinking_model(m))
         });
 
-    let title = params
-        .role
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("Subagent ({provider})"));
+    let title = resolve_subagent_mission_title(
+        params.title.as_deref(),
+        params.role.as_deref(),
+        &params.task,
+        &provider,
+    );
 
     let profile_id = params
         .agent_id
@@ -550,6 +549,7 @@ pub fn spawn_child_subagent_thread(
     if let Some(ref role) = params.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         child["subagentRole"] = json!(role);
     }
+    child["subagentTitle"] = json!(title);
     if provider.eq_ignore_ascii_case("antigravity") || provider.eq_ignore_ascii_case("agy") {
         let requires_user_plugins = agent_profile_requires_user_plugins(profile_id);
         let tier = resolve_subagent_daemon_tier(
@@ -628,6 +628,7 @@ pub fn spawn_child_subagent_thread(
         "subagentMeta": {
             "subagentId": child_id,
             "role": params.role.unwrap_or_else(|| format!("Subagent ({provider})")),
+            "title": title,
             "typeName": provider,
             "provider": provider,
             "model": final_model,
@@ -662,6 +663,12 @@ pub fn spawn_child_subagent_thread(
         }
         live_cv().notify_all();
         record_subagent_tool_call(pid, &tool_item);
+        crate::agent_items::record_work_link_for_subagent_spawn(
+            pid,
+            &child_id,
+            Some(&tool_call_id),
+            final_cwd.as_deref(),
+        );
         if !pushed_to_live_turn {
             emit_subagent_event(json!({
                 "kind": "subagentItemUpserted",
@@ -825,6 +832,7 @@ mod tests {
             model: Some("gemini-3-flash".to_string()),
             effort: None,
             role: Some("Explorer".to_string()),
+            title: None,
             agent_id: None,
             mode: None,
             workspace_mode: "inherit".to_string(),
@@ -886,12 +894,10 @@ mod tests {
             );
         }
 
-        for full_role in ["hunter", "frontend", "backend", "debugger", "refactorer", "tester"] {
-            assert_eq!(
-                resolve_subagent_daemon_tier(Some(full_role), None, false),
-                "full",
-                "expected full daemon tier for {full_role}"
-            );
+        for r in ["hunter", "frontend", "backend", "debugger", "refactorer", "tester"] {
+            assert_eq!(resolve_subagent_daemon_tier(Some(r), None, false), "slim", "{r}");
+            assert_eq!(resolve_subagent_daemon_tier(Some(r), Some("full"), false), "full", "{r}");
+            assert_eq!(resolve_subagent_daemon_tier(Some(r), None, true), "full", "{r}");
         }
     }
 
@@ -910,6 +916,7 @@ mod tests {
             model: Some("claude-sonnet-4-6".to_string()),
             effort: None,
             role: Some("Explorer".to_string()),
+            title: None,
             agent_id: None,
             mode: None,
             workspace_mode: "inherit".to_string(),
@@ -998,6 +1005,7 @@ mod tests {
             model: Some("claude-sonnet-4-6".to_string()),
             effort: None,
             role: Some("Explorer".to_string()),
+            title: None,
             agent_id: Some(aid.clone()),
             mode: None,
             workspace_mode: "inherit".to_string(),
@@ -1014,6 +1022,7 @@ mod tests {
             model: Some("claude-sonnet-4-6".to_string()),
             effort: None,
             role: Some("Explorer".to_string()),
+            title: None,
             agent_id: Some(aid.clone()),
             mode: Some("acceptEdits".to_string()),
             workspace_mode: "inherit".to_string(),
@@ -1042,6 +1051,96 @@ mod tests {
 
         crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn spawn_child_resolves_explicit_and_derived_mission_titles_preserving_role_slug() {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let parent_id = format!("thr-title-parent-{suffix}");
+        let _p_clean = CleanupThread(parent_id.clone());
+        {
+            let parent = blank_thread(&parent_id, None, "Title Parent", "antigravity", None);
+            threads().lock().unwrap().push(parent);
+        }
+
+        // 1. Explicit mission title preserved alongside built-in role slug `hunter`
+        let explicit = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+            parent_thread_id: Some(parent_id.clone()),
+            provider: Some("antigravity".to_string()),
+            model: None,
+            effort: None,
+            role: Some("hunter".to_string()),
+            title: Some("Fix draft tab spinner".to_string()),
+            agent_id: None,
+            mode: None,
+            workspace_mode: "inherit".to_string(),
+            fallback_cwd: None,
+            task: "Investigate why draft tabs stay loading".to_string(),
+        })
+        .expect("spawn explicit title child");
+        let _c1 = CleanupThread(explicit.child_thread_id.clone());
+
+        // 2. Omitted title with built-in role slug `sentinel` derives task-oriented title
+        let derived = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+            parent_thread_id: Some(parent_id.clone()),
+            provider: Some("antigravity".to_string()),
+            model: None,
+            effort: None,
+            role: Some("sentinel".to_string()),
+            title: None,
+            agent_id: None,
+            mode: None,
+            workspace_mode: "inherit".to_string(),
+            fallback_cwd: None,
+            task: "Audit IPC handler permissions and schemas".to_string(),
+        })
+        .expect("spawn derived title child");
+        let _c2 = CleanupThread(derived.child_thread_id.clone());
+
+        let all = threads().lock().unwrap();
+        let c1 = all
+            .iter()
+            .find(|t| t["id"].as_str() == Some(explicit.child_thread_id.as_str()))
+            .unwrap();
+        assert_eq!(c1["subagentRole"], json!("hunter"));
+        assert_eq!(c1["subagentTitle"], json!("Fix draft tab spinner"));
+        assert_eq!(c1["title"], json!("Fix draft tab spinner"));
+
+        let c2 = all
+            .iter()
+            .find(|t| t["id"].as_str() == Some(derived.child_thread_id.as_str()))
+            .unwrap();
+        assert_eq!(c2["subagentRole"], json!("sentinel"));
+        assert_eq!(
+            c2["subagentTitle"],
+            json!("Audit IPC handler permissions and schemas")
+        );
+        assert_eq!(
+            c2["title"],
+            json!("Audit IPC handler permissions and schemas")
+        );
+
+        let parent = all
+            .iter()
+            .find(|t| t["id"].as_str() == Some(parent_id.as_str()))
+            .unwrap();
+        let runs = parent["subagentRuns"].as_array().unwrap();
+        let r1 = runs
+            .iter()
+            .find(|r| r["childThreadId"].as_str() == Some(explicit.child_thread_id.as_str()))
+            .unwrap();
+        assert_eq!(r1["role"], json!("hunter"));
+        assert_eq!(r1["title"], json!("Fix draft tab spinner"));
+
+        let r2 = runs
+            .iter()
+            .find(|r| r["childThreadId"].as_str() == Some(derived.child_thread_id.as_str()))
+            .unwrap();
+        assert_eq!(r2["role"], json!("sentinel"));
+        assert_eq!(
+            r2["title"],
+            json!("Audit IPC handler permissions and schemas")
+        );
     }
 }
 

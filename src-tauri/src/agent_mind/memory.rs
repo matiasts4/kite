@@ -394,6 +394,7 @@ pub(crate) fn write_agent_memory_at_with_budget(
         path.clone()
     };
     revision_matches(&revision_path, expected_revision)?;
+    let prev_text = if target == "memory" { fs::read_to_string(crate::agent_mind::home::memory_markdown_path(root, agent_id)).or_else(|_| fs::read_to_string(&path)).ok() } else { None };
     prepare_file(root, &path)?;
     fs::write(&path, safe_text.as_bytes()).map_err(|_| {
         AgentMindError::new(
@@ -410,6 +411,7 @@ pub(crate) fn write_agent_memory_at_with_budget(
                 "Kite could not store MEMORY.md.",
             )
         })?;
+        if let Some(prev) = prev_text.as_deref() { let _ = crate::agent_mind::readd_guard::record_owner_memory_edit_at(root, agent_id, prev, &safe_text); }
     } else if target == "user" {
         let md_path = crate::agent_mind::home::shared_user_markdown_path(root);
         prepare_file(root, &md_path)?;
@@ -453,12 +455,9 @@ pub fn write_agent_memory_from_agent_at(
             "Memory edit blocked by security scan (prompt injection or exfiltration pattern).",
         ));
     }
-    let clean_append = strip_routine_boilerplate(&scan.sanitized_text);
+    let clean_append = crate::agent_mind::readd_guard::filter_readded_text_at(root, agent_id, &strip_routine_boilerplate(&scan.sanitized_text))?;
     if clean_append.is_empty() {
-        return Err(AgentMindError::new(
-            "agent_data_failed",
-            "Memory content cannot be empty or routine boilerplate.",
-        ));
+        return Err(AgentMindError::new("agent_data_failed", "Memory content cannot be empty, routine boilerplate, or a previously removed fact."));
     }
     let mind = load_agent_mind_at(root, agent_id)?;
     let current = if target == "user" {
@@ -2187,6 +2186,9 @@ fn compile_snapshot_envelope_with_options_at(
         layer: "stable".to_string(),
     });
     stable_prefix.push_str(ctx_tools_block);
+    let rel = super::runtime_contract::render_agent_runtime_reliability_contract();
+    sections.push(PromptSectionFootprint { id: "runtime-reliability-contract".to_string(), label: "Runtime reliability contract".to_string(), chars: rel.chars().count(), layer: "stable".to_string() });
+    stable_prefix.push_str(rel);
 
     let brief_protocol = render_brief_protocol_section(agent_id);
     if !brief_protocol.is_empty() {
@@ -2821,14 +2823,12 @@ fn apply_post_turn_reflection_detailed_at(
             };
             learning_changed = true;
 
-            if memory_contains_similar_line(&combined, &cand.note) {
-                continue;
-            }
+            if memory_contains_similar_line(&combined, &cand.note) { continue; }
+            let filtered_note = crate::agent_mind::readd_guard::filter_readded_text_at(root, agent_id, &cand.note).unwrap_or_default();
+            if filtered_note.is_empty() { continue; }
             let mut next_combined = combined.clone();
-            if !next_combined.is_empty() && !next_combined.ends_with('\n') {
-                next_combined.push('\n');
-            }
-            next_combined.push_str(&cand.note);
+            if !next_combined.is_empty() && !next_combined.ends_with('\n') { next_combined.push('\n'); }
+            next_combined.push_str(&filtered_note);
             next_combined.push('\n');
             if next_combined.chars().count() <= budget && next_combined.len() <= MEMORY_BYTE_LIMIT {
                 combined = next_combined;

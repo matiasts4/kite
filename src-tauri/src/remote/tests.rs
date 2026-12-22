@@ -4058,7 +4058,7 @@ async fn ws_voice_realtime_start_rejects_when_desktop_session_active_and_isolate
         Some(false),
         None,
         None,
-        None,
+        None, None,
     )
     .await;
     assert_eq!(connect_res["ok"], json!(true), "connect_res={connect_res}");

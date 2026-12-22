@@ -241,19 +241,16 @@ pub fn provider_models_for(
             }
         }
 
-        // 1b. Check disk cache if in-memory cache is cold. The promoted entry
-        // keeps its disk age so the memory TTL does not restart for old data.
+        // 1b. Promote fresh disk cache keeping its real age; past the 4 h TTL,
+        // serve valid-schema saved models immediately as stale-while-revalidate.
         if let Some((disk_models, age)) = load_provider_models_from_disk_with_age(&cache_key) {
             if let Ok(mut cache) = model_cache().lock() {
-                cache.insert(
-                    cache_key.clone(),
-                    CachedProviderModels {
-                        models: disk_models.clone(),
-                        cached_at: cached_instant_for_age(age),
-                    },
-                );
+                cache.insert(cache_key.clone(), CachedProviderModels { models: disk_models.clone(), cached_at: cached_instant_for_age(age) });
             }
-            return catalog_payload(canon, &disk_models, true);
+            return catalog_payload_with_stale(canon, &disk_models, true, age >= MODEL_CACHE_TTL);
+        }
+        if let Some(payload) = stale_disk_fallback_payload(canon, &cache_key) {
+            return payload;
         }
 
         // Skip spawning external CLIs when binary is absent or signed out.
@@ -273,21 +270,15 @@ pub fn provider_models_for(
         other => fetch_acp_or_rpc_models_dynamic(other),
     };
 
-    // 3. Cache the results if non-empty
+    // 3. Cache non-empty results, or keep saved disk models on probe timeout/empty.
     if !fresh_models.is_empty() {
         if let Ok(mut cache) = model_cache().lock() {
-            cache.insert(
-                cache_key.clone(),
-                CachedProviderModels {
-                    models: fresh_models.clone(),
-                    cached_at: Instant::now(),
-                },
-            );
+            cache.insert(cache_key.clone(), CachedProviderModels { models: fresh_models.clone(), cached_at: Instant::now() });
         }
         save_provider_models_to_disk(&cache_key, &fresh_models);
+        return catalog_payload(canon, &fresh_models, false);
     }
-
-    catalog_payload(canon, &fresh_models, false)
+    stale_disk_fallback_payload(canon, &cache_key).unwrap_or_else(|| catalog_payload(canon, &fresh_models, false))
 }
 
 pub fn provider_ok(provider: &str) -> bool {
@@ -1132,6 +1123,7 @@ mod tests {
                 model: "gemini-3-flash".to_string(),
                 effort: None,
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,

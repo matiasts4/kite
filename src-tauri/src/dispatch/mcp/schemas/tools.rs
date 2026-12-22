@@ -96,23 +96,49 @@ fn kite_android_tool_definition() -> Value {
 fn kite_show_tool_definition() -> Value {
     json!({
         "name": "kite_show",
-        "description": "Render interactive visual blocks inside Kite's RightDock Show canvas (or Browser export) for the active thread. Supports 15 block types: markdown, stats (1-8 KPIs), table (up to 5000 rows), chart (line|area|bar|donut), flow (1-60 nodes), sequence, mermaid, blueprint (living Mermaid flowchart synced to <pane>.mmd), image, compare, diff (patch or repo+base), log (user-approved shell tail), prototype (sandboxed live HTML/screenshot UI preview), choice (>=2 options), and confirm. Reuse the same pane slug to update an existing view in place.",
+        "description": "Render interactive surfaces natively inline inside the active chat thread (default placement: 'inline', no sidebar needed). Supports 12 unified kinds via action='show'|'update'|'close' with id, kind, title, spec, and patch: diagram, sequence, erd, state, timeline, table, form, checklist (run:true), kanban (starts:true), chart, review, html (plus legacy blocks[]). FAST PATH: Emit directly from the inline spec templates below without reading internal source files to discover schemas. For codebase visuals, ground key symbols with at most 1-2 kite_batch_search or kite_outline calls (NEVER run codegraph sync or read full files just to draw a diagram), keep diagrams crisp (5-10 high-signal nodes with concise labels/descriptions and repo-relative 'path:line' refs), and reuse the same id with action='update' + patch instead of duplicating.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["show", "update", "close"],
+                    "default": "show",
+                    "description": "Unified surface lifecycle action: 'show' creates/replaces a surface (requires kind, title, spec), 'update' mutates an open surface by id (accepts patch, spec, or title), 'close' marks an open surface closed."
+                },
+                "id": {
+                    "type": "string",
+                    "description": "Stable lowercase surface slug matching ^[a-z0-9][a-z0-9-]{0,39}$ (alias for 'pane'; auto-generated as ui-<n> on action='show' when omitted; required for 'update' and 'close')."
+                },
                 "pane": {
                     "type": "string",
-                    "description": "Lowercase view slug matching ^[a-z0-9][a-z0-9-]{0,39}$ (reusing the same pane updates the view in place)."
+                    "description": "Alias for 'id' (also used by legacy blocks[] views)."
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "diagram", "sequence", "erd", "state", "timeline",
+                        "table", "form", "checklist", "kanban", "chart", "review", "html"
+                    ],
+                    "description": "Unified inline surface kind (required for action='show')."
                 },
                 "title": {
                     "type": "string",
-                    "description": "Short view title shown in the Show header and tab switcher."
+                    "description": "Concise surface title (required for action='show' and legacy blocks[] views)."
+                },
+                "spec": {
+                    "type": "object",
+                    "description": "Kind-specific spec for action='show' (or full replace on 'update'). Colors: blue|green|yellow|red|purple|teal|pink|gold|gray. Key icons: server|database|globe|shield|cpu|zap|layers|workflow|plug|hard-drive|message-square|sparkles. Refs: 'path:line' or 'path:start-end'. Compact 1-line templates:\n- diagram: {direction:'LR'|'TB', groups?:[{id,label,color?}], nodes:[{id,label,kind?:'service|database|queue|cache|client|external|storage|function|note',group?,tech?,description?,status?:'planned|existing|deprecated|risk',color?,icon?,ref?} | 'id[kind]: Label'], edges:[{from,to,label?,style?:'sync|async|data|dependency'} | 'from->to: Label' | 'from-->to: Async' | 'from==>to: Data']}\n- sequence: {participants?:[{id,label,kind?:'actor|service|db|external',color?,icon?}], messages:[{id?,from,to,label,kind?:'sync|async|return|self'}], fragments?:[{kind:'alt|opt|loop|par',label,from,to}]}\n- erd: {tables:[{id,label?,color?,columns:[{name,type?,pk?,fk?:'table.col',nullable?}]}]}\n- state: {direction?:'LR'|'TB', groups?:[{id,label,color?}], states:[{id,label?,kind?:'initial|normal|final|choice',group?,color?}], transitions:[{from,to,event?}], current?:'id'}\n- timeline: {tasks:[{id,label,start:'YYYY-MM-DD',end?:'YYYY-MM-DD',duration?:5,progress?:0..100,dependsOn?:['id'],color?}]}\n- table: {columns:[{key,label?,type?:'text|number|date|status|link',align?}], rows:[{id,cells:{k:v},ref?}], selectable?:true, editable?:false}\n- form: {description?, submitLabel?, fields:[{id,type:'text|textarea|number|select|multiselect|checkbox|radio|slider|date',label,options?:['a','b'],default?,required?}]}\n- checklist: {run?:true, items:[{id,label,done?:false,status?:'pending|running|done|failed',items?:[{id,label,done?}]}]}\n- kanban: {columns:[{id,label,starts?:false,limit?:3}], cards:[{id,title,column,description?,tags?:['p0'],ref?}]}\n- chart: {type:'bar|line|area|pie|donut|scatter', labels?:['A','B'], series:[{name,values?:[1,2],points?:[{x,y}],color?}], unit?:'ms'}\n- review: {summary?, files:[{path,before?,after?,hunks?:[{id,oldStart,newStart,lines:['-old','+new',' ctx']}]}]}\n- html: {html:'<div>...</div>', height?:240, data?:{}}"
+                },
+                "patch": {
+                    "type": "object",
+                    "description": "Incremental patch for action='update' (updates nodes/edges/items/cards/hunks/fields by id without resending the full spec)."
                 },
                 "placement": {
                     "type": "string",
-                    "enum": ["right", "down", "zoomed", "browser"],
-                    "default": "right",
-                    "description": "Target presentation surface: 'right' (RightDock Show tab), 'down' (compact layout), 'zoomed' (expanded RightDock), or 'browser' (self-contained HTML export)."
+                    "enum": ["inline", "right", "down", "zoomed", "browser"],
+                    "default": "inline",
+                    "description": "Target presentation surface: 'inline' (native inline chat card, default), 'right' (RightDock Show tab), 'down' (compact layout), 'zoomed' (expanded view), or 'browser' (self-contained HTML export)."
                 },
                 "url": {
                     "type": "string",
@@ -120,7 +146,7 @@ fn kite_show_tool_definition() -> Value {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Optional working directory used for log commands."
+                    "description": "Optional workspace root directory used for resolving relative code refs or log commands."
                 },
                 "thread_id": {
                     "type": "string",
@@ -129,7 +155,7 @@ fn kite_show_tool_definition() -> Value {
                 "blocks": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "Ordered visual blocks. Supported types: markdown {text}, stats {items:[{label,value,note?,delta?,good?,spark?}]}, table {columns,rows}, chart {kind:line|area|bar|donut,horizontal?,stacked?,percent?,show_values?,unit?,x?,y}, flow {direction?,nodes:[{id,label,kind?:box|round|decision}],edges?:[{from,to,label?}]}, sequence {actors?,messages:[{from,to,label?,reply?}|{note,over}]}, mermaid {text}, blueprint {text (flowchart|graph, max 1 per view)}, image {path|url,width?,caption?}, compare {before,after}, diff {patch|repo,base?}, log {command,every>=1,lines>=1}, prototype {html|htmlPath,screenshotPath?,screenshotUrl?,viewport?:desktop|tablet|mobile,width?,height?,caption?,variantLabel?,screenId?,projectId?,source?,allowExternalAssets?}, choice {question?,options:[{label,preview?}]}, confirm {summary}.",
+                    "description": "Backward-compatible legacy visual blocks (omit when using unified kind+spec). Supported types: markdown, stats, table, chart, flow, sequence, mermaid, blueprint, image, compare, diff, log, prototype, choice, confirm.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -146,7 +172,7 @@ fn kite_show_tool_definition() -> Value {
                     }
                 }
             },
-            "required": ["pane", "title", "blocks"]
+            "required": []
         }
     })
 }

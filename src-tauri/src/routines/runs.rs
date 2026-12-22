@@ -237,6 +237,21 @@ pub fn dispatch_output_actions(
                 } else {
                     crate::notifications::NotificationTier::Digest
                 };
+                if let Some(tid) = clean_thread_id {
+                    if crate::notifications::enrich_existing_routine_notification(
+                        &dedup_key,
+                        agent_id,
+                        &agent_name,
+                        routine_id,
+                        tid,
+                        event_kind,
+                        &title,
+                        &clean_body,
+                        requested_tier,
+                    ) {
+                        continue;
+                    }
+                }
                 let _ = crate::notifications::upsert_agent_proactive_notification_with_tier(
                     &dedup_key,
                     agent_id,

@@ -91,6 +91,15 @@ pub fn classify_catalog_availability_with_version(
 }
 
 pub(super) fn catalog_payload(canon: &str, models: &[Value], cached: bool) -> Value {
+    catalog_payload_with_stale(canon, models, cached, false)
+}
+
+pub(super) fn catalog_payload_with_stale(
+    canon: &str,
+    models: &[Value],
+    cached: bool,
+    stale: bool,
+) -> Value {
     let state = if models.is_empty() {
         let binary_present = provider_binary_present(canon);
         let (_, _, _, min_version, _, _) = provider_metadata_tuple(canon);
@@ -113,6 +122,9 @@ pub(super) fn catalog_payload(canon: &str, models: &[Value], cached: bool) -> Va
         "cached": cached,
         "catalogState": state,
     });
+    if stale {
+        payload["stale"] = json!(true);
+    }
     if canon == "antigravity" {
         payload["orchestratorConfig"] = antigravity_orchestrator_config(models);
     }
@@ -180,6 +192,53 @@ pub(super) fn load_provider_models_from_disk_with_age_at(
 
 pub(super) fn load_provider_models_from_disk_with_age(provider: &str) -> Option<(Vec<Value>, Duration)> {
     load_provider_models_from_disk_with_age_at(&models_cache_path(), provider)
+}
+
+/// Loads a valid-schema disk cache entry regardless of `DISK_CACHE_TTL_MS` so
+/// restarts and offline cold boots can serve saved models immediately while
+/// revalidating in the background.
+pub(super) fn load_provider_models_stale_from_disk_with_age_at(
+    path: &std::path::Path,
+    provider: &str,
+) -> Option<(Vec<Value>, Duration)> {
+    let bytes = std::fs::read(path).ok()?;
+    let val: Value = serde_json::from_slice(&bytes).ok()?;
+    let entry = val.get(provider)?;
+    if entry.get("schemaVersion").and_then(|v| v.as_u64()) != Some(DISK_CACHE_SCHEMA_VERSION) {
+        return None;
+    }
+    let cached_at = entry.get("cachedAtUnixMs").and_then(|v| v.as_i64())?;
+    let age_ms = now_unix_ms().saturating_sub(cached_at);
+    let models = entry.get("models")?.as_array()?.clone();
+    if models.is_empty() {
+        return None;
+    }
+    Some((models, Duration::from_millis(age_ms.max(0) as u64)))
+}
+
+pub(super) fn load_provider_models_stale_from_disk_with_age(
+    provider: &str,
+) -> Option<(Vec<Value>, Duration)> {
+    load_provider_models_stale_from_disk_with_age_at(&models_cache_path(), provider)
+}
+
+/// Promotes a valid-schema disk cache entry into the in-memory cache keeping its
+/// original age, and returns a stale-while-revalidate payload when installed.
+pub(super) fn stale_disk_fallback_payload(canon: &str, cache_key: &str) -> Option<Value> {
+    if !provider_binary_present(canon) {
+        return None;
+    }
+    let (stale_models, age) = load_provider_models_stale_from_disk_with_age(cache_key)?;
+    if let Ok(mut cache) = model_cache().lock() {
+        cache.insert(
+            cache_key.to_string(),
+            CachedProviderModels {
+                models: stale_models.clone(),
+                cached_at: cached_instant_for_age(age),
+            },
+        );
+    }
+    Some(catalog_payload_with_stale(canon, &stale_models, true, true))
 }
 
 /// In-memory `cached_at` for an entry that is already `age` old. When the

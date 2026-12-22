@@ -17,7 +17,7 @@ members = [
 
 [package]
 name = "kite-code"
-version = "0.1.143"
+version = "0.1.154"
 description = "Kite Code Desktop Application"
 authors = ["Kite Code Authors"]
 edition = "2021"

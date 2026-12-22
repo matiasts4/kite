@@ -24,12 +24,15 @@ use crate::chat::utils::{chat_log, now_ms};
 use crate::persist::threads;
 
 use super::antigravity_fallback::{
-    analyze_turn_state, brain_logs_dir_for_session, is_antigravity_driver,
-    is_immediate_terminal_error, is_spurious_antigravity_result_notice, parse_transcript_steps,
-    reconcile_subagents_with_session, resolve_transcript_file, slice_active_turn_steps,
-    TranscriptCatchupState, TranscriptVerdict,
+    analyze_turn_state, brain_logs_dir_for_session, extract_unquoted_arg_str,
+    is_antigravity_driver, is_immediate_terminal_error, is_spurious_antigravity_result_notice,
+    parse_transcript_steps, reconcile_subagents_with_session, resolve_transcript_file,
+    slice_active_turn_steps, TranscriptCatchupState, TranscriptStep, TranscriptToolCall,
+    TranscriptVerdict,
 };
-use super::antigravity_planner_error::{is_failed_planner_step, strip_inline_warning_prefix};
+use super::antigravity_planner_error::{
+    extract_terminal_step_error, is_failed_planner_step, strip_inline_warning_prefix,
+};
 use super::state::{emit_notice_item, live_cv, live_turns, session_manager};
 use super::turn::{
     append_event, prune_quiet_turn_note, resolve_antigravity_poll_outcome_in_dir,
@@ -47,6 +50,11 @@ pub(crate) const MAX_MID_TURN_INVALID_ARG_RETRIES: u8 = 1;
 /// Internal continuation prompt dispatched on the warm ACP session when recovering from
 /// a mid-stream aborted `PLANNER_RESPONSE`. Never persisted as a user chat item.
 pub(crate) const MID_STREAM_RECOVERY_PROMPT: &str = "The previous response stream aborted mid-generation due to a transient upstream error before any of its partial tool calls executed. Continue seamlessly from the last completed step without repeating already-completed work or mentioning the interruption.";
+
+/// Leading prefix shared by all dynamically generated tool-aware continuation prompts so
+/// transcript readers reliably hide them from user-visible chat bubbles.
+pub(crate) const TOOL_AWARE_RECOVERY_PREFIX: &str =
+    "The previous response stream aborted with HTTP 400 INVALID_ARGUMENT while emitting ";
 
 const NON_RECOVERABLE_400_MARKERS: &[&str] = &[
     "context length",
@@ -84,12 +92,144 @@ pub(crate) struct RecoverablePlannerFailure {
     pub(crate) baseline_step_index: i64,
     pub(crate) error_message: String,
     pub(crate) max_retries: u8,
+    pub(crate) failed_tools: Vec<String>,
+    pub(crate) consecutive_tool_failures: usize,
 }
 
 /// Returns `true` when `text` is Kite's internal mid-stream continuation prompt so
 /// transcript readers never project it as a user-authored chat message.
 pub(crate) fn is_internal_recovery_prompt(text: &str) -> bool {
-    text.trim() == MID_STREAM_RECOVERY_PROMPT
+    let trimmed = text.trim();
+    trimmed == MID_STREAM_RECOVERY_PROMPT || trimmed.starts_with(TOOL_AWARE_RECOVERY_PREFIX)
+}
+
+fn is_mem_judge_many_signature(sig: &str) -> bool {
+    sig == "mem_judge_many" || sig.ends_with("/mem_judge_many")
+}
+
+fn format_tool_call_signature(tc: &TranscriptToolCall) -> (String, bool) {
+    if tc.name == "call_mcp_tool" {
+        let server = extract_unquoted_arg_str(&tc.args, &["ServerName", "server_name"]);
+        let tool = extract_unquoted_arg_str(&tc.args, &["ToolName", "tool_name"]);
+        let sig = match (server, tool) {
+            (Some(s), Some(t)) => format!("mcp:{s}/{t}"),
+            (None, Some(t)) => format!("mcp:{t}"),
+            _ => "mcp:call_mcp_tool".to_string(),
+        };
+        return (sig, true);
+    }
+    (tc.name.clone(), false)
+}
+
+/// Extracts deduplicated failing tool signatures from a failed `PLANNER_RESPONSE`.
+/// When any `call_mcp_tool` call is present, built-in sibling tools are excluded so
+/// healthy tools like `update_steps` are never blamed for an MCP-proxy abort.
+fn extract_failed_tool_signatures(step: &TranscriptStep) -> Vec<String> {
+    let mut mcp_sigs = Vec::new();
+    let mut direct_sigs = Vec::new();
+    for tc in &step.tool_calls {
+        let (sig, is_mcp) = format_tool_call_signature(tc);
+        let bucket = if is_mcp {
+            &mut mcp_sigs
+        } else {
+            &mut direct_sigs
+        };
+        if !bucket.contains(&sig) {
+            bucket.push(sig);
+        }
+    }
+    if !mcp_sigs.is_empty() {
+        mcp_sigs
+    } else {
+        direct_sigs
+    }
+}
+
+fn count_consecutive_invalid_arg_tool_failures(
+    steps: &[TranscriptStep],
+    failed_step_index: i64,
+    signatures: &[String],
+) -> usize {
+    if signatures.is_empty() {
+        return 0;
+    }
+    let Some(pos) = steps.iter().rposition(|s| s.step_index == failed_step_index) else {
+        return 1;
+    };
+    let mut count = 1usize;
+    for prev in steps[..pos].iter().rev() {
+        if matches!(prev.step_type.as_str(), "USER_INPUT" | "SYSTEM_MESSAGE") {
+            continue;
+        }
+        if is_failed_planner_step(prev) {
+            let err = extract_terminal_step_error(prev);
+            if !is_recoverable_invalid_argument_error(&err) {
+                break;
+            }
+            let prev_sigs = extract_failed_tool_signatures(prev);
+            if prev_sigs.iter().any(|sig| signatures.contains(sig)) {
+                count += 1;
+                continue;
+            }
+        }
+        break;
+    }
+    count
+}
+
+fn format_display_tool_list(sigs: &[String]) -> String {
+    sigs.iter()
+        .map(|s| format!("`{}`", s.strip_prefix("mcp:").unwrap_or(s)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Builds the continuation prompt sent on recovery. Avoids blind retries of identical
+/// failing `call_mcp_tool` calls and escalates to skip-and-finish on repeated aborts.
+pub(crate) fn build_recovery_prompt(failure: &RecoverablePlannerFailure) -> String {
+    if failure.failed_tools.is_empty() {
+        return MID_STREAM_RECOVERY_PROMPT.to_string();
+    }
+    if failure
+        .failed_tools
+        .iter()
+        .any(|sig| is_mem_judge_many_signature(sig))
+    {
+        let siblings: Vec<String> = failure
+            .failed_tools
+            .iter()
+            .filter(|sig| !is_mem_judge_many_signature(sig))
+            .cloned()
+            .collect();
+        let sibling_clause = if siblings.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (you may re-run the other independent calls: {})",
+                format_display_tool_list(&siblings)
+            )
+        };
+        if failure.consecutive_tool_failures >= 2 {
+            return format!(
+                "{TOOL_AWARE_RECOVERY_PREFIX}`mem_judge_many` ({} consecutive times) before any partial tool calls executed. Do NOT call `mem_judge_many` again in this turn. Skip pending memory conflict judgments (leave them for later) and deliver your complete final response{sibling_clause} without repeating already-completed work or mentioning the interruption.",
+                failure.consecutive_tool_failures
+            );
+        }
+        return format!(
+            "{TOOL_AWARE_RECOVERY_PREFIX}`call_mcp_tool` (`mem_judge_many`) before any partial tool calls executed. Do NOT call `mem_judge_many` again. Resolve any pending judgments using individual `mem_judge` calls instead (or skip non-essential memory bookkeeping and finish your reply){sibling_clause} without repeating already-completed work or mentioning the interruption."
+        );
+    }
+
+    let tools_label = format_display_tool_list(&failure.failed_tools);
+    if failure.consecutive_tool_failures >= 2 {
+        return format!(
+            "{TOOL_AWARE_RECOVERY_PREFIX}{tools_label} ({} consecutive times) before any partial tool calls executed. Do NOT retry that exact call again in this turn. Skip it if optional (or use a simpler alternative tool) and finish your complete response without repeating already-completed work or mentioning the interruption.",
+            failure.consecutive_tool_failures
+        );
+    }
+    format!(
+        "{TOOL_AWARE_RECOVERY_PREFIX}{tools_label} before any partial tool calls executed. Do NOT retry that exact batched or deeply nested call unchanged; split it into smaller, simpler calls (or skip non-essential bookkeeping), then continue seamlessly from the last completed step without repeating already-completed work or mentioning the interruption."
+    )
 }
 
 /// Returns `true` for opaque upstream HTTP 400 `INVALID_ARGUMENT` errors while
@@ -203,6 +343,10 @@ pub(crate) fn classify_recoverable_planner_failure_in_dir(
         return None;
     };
 
+    let failed_tools = extract_failed_tool_signatures(failed_step);
+    let consecutive_tool_failures =
+        count_consecutive_invalid_arg_tool_failures(&steps, failed_step_index, &failed_tools);
+
     let next_baseline = steps
         .last()
         .map(|s| s.step_index)
@@ -214,6 +358,8 @@ pub(crate) fn classify_recoverable_planner_failure_in_dir(
         baseline_step_index: next_baseline,
         error_message: disk_message,
         max_retries,
+        failed_tools,
+        consecutive_tool_failures,
     })
 }
 
@@ -375,9 +521,10 @@ where
     }
 
     let next_attempt = recovery.attempts + 1;
+    let recovery_prompt = build_recovery_prompt(&failure);
     chat_log(&format!(
-        "antigravity_recovery: mid-stream INVALID_ARGUMENT on thread={} step={} (attempt {}/{}, force_respawn={}); waiting {:?}",
-        thread_id, failure.failed_step_index, next_attempt, failure.max_retries, force_respawn, backoff_delay
+        "antigravity_recovery: mid-stream INVALID_ARGUMENT on thread={} step={} (attempt {}/{}, force_respawn={}, tools={:?}, streak={}); waiting {:?}",
+        thread_id, failure.failed_step_index, next_attempt, failure.max_retries, force_respawn, failure.failed_tools, failure.consecutive_tool_failures, backoff_delay
     ));
 
     if !wait_backoff_cancellable(run_id, backoff_delay) {
@@ -389,7 +536,7 @@ where
     }
 
     let command_id = format!("rec-{}-{}", run_id, Uuid::new_v4().simple());
-    if let Err(err) = send_continuation(&command_id, MID_STREAM_RECOVERY_PROMPT, force_respawn) {
+    if let Err(err) = send_continuation(&command_id, &recovery_prompt, force_respawn) {
         chat_log(&format!(
             "antigravity_recovery: continuation dispatch failed for thread={} step={}: {}",
             thread_id, failure.failed_step_index, err

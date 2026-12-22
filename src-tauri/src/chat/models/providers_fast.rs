@@ -200,6 +200,7 @@ mod tests {
                 model: "grok-4.7-build-fast".into(),
                 effort: Some("low".into()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Strict,

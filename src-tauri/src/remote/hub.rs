@@ -443,20 +443,7 @@ pub async fn handle_hub_rpc(
         }
         "hub.snapshot" => {
             let now = now_unix_ms();
-            let local_digest = HubNodeDigest {
-                node_id: "self".to_string(),
-                name: host_name(),
-                base_url: "local".to_string(),
-                host_os: Some(std::env::consts::OS.to_string()),
-                reachable: true,
-                last_seen_unix_ms: Some(now),
-                live_run_count: 0,
-                pending_approval_count: 0,
-                error_count: 0,
-                workspace_count: 0,
-                threads: Vec::new(),
-                approvals: Vec::new(),
-            };
+            let local_digest = crate::remote::watch_digest::collect_local_hub_digest(now).await;
             let peer_nodes = crate::remote::client::remote_node_list()
                 .await
                 .unwrap_or_default();

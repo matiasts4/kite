@@ -596,6 +596,7 @@ where
             outlive,
             mut role,
             mut explicit_role,
+            titles,
             file,
             task,
             tasks,
@@ -726,6 +727,7 @@ where
                 outlive,
                 role,
                 explicit_role,
+                titles,
                 file,
                 task,
                 tasks,
@@ -747,6 +749,7 @@ where
             channels,
             fork,
             role,
+            title,
             override_stack,
             brief,
             count,
@@ -783,6 +786,7 @@ where
                 channels,
                 fork,
                 role,
+                title,
                 override_stack,
                 brief,
                 count,
@@ -2836,6 +2840,14 @@ fn execute_agent_command_inner(
             cadence_seconds,
             workspace_id,
             node_id,
+            once,
+            deadline_unix_ms,
+            linked_item_id,
+            cron_expr,
+            event_kind,
+            precheck_command,
+            precheck_expect,
+            routine_mode,
         } => {
             let Some(aid) = agent_id.as_deref().or(perms.agent_id.as_deref()) else {
                 return agent_error_envelope(id, "Routine create requires an agentId (or KITE_AGENT_ID).");
@@ -2845,19 +2857,29 @@ fn execute_agent_command_inner(
                     return agent_error_envelope(id, format!("node_automations_disabled: {err}"));
                 }
             }
+            let cadence = if let Some(ev) = event_kind.as_deref().filter(|s| !s.is_empty()) {
+                json!({ "kind": "event", "eventKind": ev, "debounceSecs": 30 })
+            } else if let Some(expr) = cron_expr.as_deref().filter(|s| !s.is_empty()) {
+                json!({ "kind": "cron", "expr": expr })
+            } else {
+                json!({ "kind": "interval", "seconds": cadence_seconds })
+            };
+            let mut draft = serde_json::Map::from_iter([
+                ("name".into(), json!(name)),
+                ("prompt".into(), json!(prompt)),
+                ("cadence".into(), cadence),
+                ("workspaceId".into(), json!(workspace_id)),
+                ("nodeId".into(), json!(node_id)),
+                ("once".into(), json!(once)),
+            ]);
+            if let Some(v) = deadline_unix_ms { draft.insert("deadlineUnixMs".into(), json!(v)); }
+            if let Some(v) = linked_item_id { draft.insert("linkedWorkItemId".into(), json!(v)); }
+            if let Some(v) = precheck_command { draft.insert("precheckCommand".into(), json!(v)); }
+            if let Some(v) = precheck_expect { draft.insert("precheckExpect".into(), json!(v)); }
+            if let Some(v) = routine_mode { draft.insert("routineMode".into(), json!(v)); }
             let snapshot = crate::routines::list_routines(None);
             let rev = resolve_routine_revision(&snapshot, aid);
-            let req = json!({
-                "agentId": aid,
-                "expectedRevision": rev,
-                "draft": {
-                    "name": name,
-                    "prompt": prompt,
-                    "cadence": { "kind": "interval", "seconds": cadence_seconds },
-                    "workspaceId": workspace_id,
-                    "nodeId": node_id,
-                }
-            });
+            let req = json!({ "agentId": aid, "expectedRevision": rev, "draft": Value::Object(draft) });
             match crate::routines::create_routine(Some(req)) {
                 Ok(snap) => agent_ok_envelope(snap),
                 Err(e) => agent_error_envelope(id, format!("{}: {}", e.code, e.message)),
@@ -3067,6 +3089,7 @@ fn execute_agent_command_inner(
                 outlive: false,
                 role: Some(profile.id.clone()),
                 explicit_role: true,
+                titles: Vec::new(),
                 file: None,
                 task: Some(task.clone()),
                 tasks: Vec::new(),
@@ -5169,6 +5192,7 @@ mod tests {
                 model: "claude-opus-4-6".into(),
                 effort: Some("high".into()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: Some(DefaultDelegation {
                 provider: "gemini".into(),
@@ -5190,6 +5214,7 @@ mod tests {
             channels: vec!["main".into()],
             fork: None,
             role: Some("scout".into()),
+            title: None,
             override_stack: false,
             brief: "Inspect login screen".into(),
             count: None,
@@ -5220,6 +5245,7 @@ mod tests {
             channels: vec!["main".into()],
             fork: None,
             role: Some("tracker".into()),
+            title: None,
             override_stack: false,
             brief: "Map auth middleware".into(),
             count: None,
@@ -5276,6 +5302,7 @@ mod tests {
             channels: vec!["main".into()],
             fork: None,
             role: Some("tracker".into()),
+            title: None,
             override_stack: false,
             brief: "Deep trace".into(),
             count: None,

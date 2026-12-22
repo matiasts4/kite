@@ -50,6 +50,37 @@ pub(crate) fn handle_routine(
                 argv.push("--every".to_string());
                 argv.push(secs.to_string());
             }
+            if args.get("once").and_then(Value::as_bool) == Some(true) {
+                argv.push("--once".to_string());
+            }
+            if let Some(by) = args.get("deadline_unix_ms").or_else(|| args.get("deadlineUnixMs")).and_then(Value::as_i64) {
+                argv.push("--by".to_string());
+                argv.push(by.to_string());
+            }
+            if let Some(item_id) = args.get("linked_item_id").or_else(|| args.get("linkedItemId")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                argv.push("--linked-item-id".to_string());
+                argv.push(item_id.to_string());
+            }
+            if let Some(cron) = args.get("cron_expr").or_else(|| args.get("cronExpr")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                argv.push("--cron".to_string());
+                argv.push(cron.to_string());
+            }
+            if let Some(ev) = args.get("event_kind").or_else(|| args.get("eventKind")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                argv.push("--event-kind".to_string());
+                argv.push(ev.to_string());
+            }
+            if let Some(pre) = args.get("precheck_command").or_else(|| args.get("precheckCommand")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                argv.push("--precheck".to_string());
+                argv.push(pre.to_string());
+            }
+            if let Some(exp) = args.get("precheck_expect").or_else(|| args.get("precheckExpect")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                argv.push("--precheck-expect".to_string());
+                argv.push(exp.to_string());
+            }
+            if let Some(mode) = args.get("routine_mode").or_else(|| args.get("routineMode")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                argv.push("--mode".to_string());
+                argv.push(mode.to_string());
+            }
             if let Some(ws) = args.get("workspace_id").or_else(|| args.get("workspaceId")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 argv.push("--workspace-id".to_string());
                 argv.push(ws.to_string());
@@ -144,10 +175,107 @@ pub(crate) fn handle_routine(
                 Err(err) => tool_result(err, true),
             }
         }
+        "watch_pr" | "list_pr_watches" | "pause_pr_watch" => {
+            let root = crate::agent_mind::agents_root();
+            handle_routine_pr_watch_at(&root, action, args, agent_id)
+        }
         other => tool_result(
-            format!("Unknown kite_routine action '{other}'. Expected: list, create, toggle, run, notepad_get, notepad_set, notepad_delete, notepad_list."),
+            format!("Unknown kite_routine action '{other}'. Expected: list, create, toggle, run, notepad_get, notepad_set, notepad_delete, notepad_list, watch_pr, list_pr_watches, pause_pr_watch."),
             true,
         ),
+    }
+}
+
+pub(crate) fn handle_routine_pr_watch_at(
+    root: &std::path::Path,
+    action: &str,
+    args: &Value,
+    agent_id: Option<&str>,
+) -> Value {
+    let now_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    match action {
+        "list_pr_watches" => {
+            let watches = crate::routines::pr_watch::list_pr_watches_at(root, agent_id);
+            tool_result(serde_json::json!({ "watches": watches }).to_string(), false)
+        }
+        "watch_pr" => {
+            let Some(aid) = agent_id else {
+                return tool_result("kite_routine action='watch_pr' requires agent_id.", true);
+            };
+            let pr_subject = args
+                .get("pr_subject")
+                .or_else(|| args.get("prSubject"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if pr_subject.is_empty() {
+                return tool_result("kite_routine action='watch_pr' requires 'pr_subject'.", true);
+            }
+            let pr_url = args
+                .get("pr_url")
+                .or_else(|| args.get("prUrl"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let linked_item_id = args
+                .get("linked_item_id")
+                .or_else(|| args.get("linkedItemId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match crate::routines::pr_watch::register_pr_watch_at(
+                root,
+                aid,
+                pr_subject,
+                pr_url,
+                linked_item_id,
+                now_unix_ms,
+            ) {
+                Ok(watch) => tool_result(serde_json::json!({ "watch": watch }).to_string(), false),
+                Err(err) => tool_result(err, true),
+            }
+        }
+        "pause_pr_watch" => {
+            let Some(aid) = agent_id else {
+                return tool_result(
+                    "kite_routine action='pause_pr_watch' requires agent_id.",
+                    true,
+                );
+            };
+            let watch_id = args
+                .get("watch_id")
+                .or_else(|| args.get("watchId"))
+                .or_else(|| args.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if watch_id.is_empty() {
+                return tool_result(
+                    "kite_routine action='pause_pr_watch' requires 'watch_id'.",
+                    true,
+                );
+            }
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("manual_stop");
+            match crate::routines::pr_watch::pause_pr_watch_at(
+                root,
+                aid,
+                watch_id,
+                reason,
+                now_unix_ms,
+            ) {
+                Ok(watch) => tool_result(serde_json::json!({ "watch": watch }).to_string(), false),
+                Err(err) => tool_result(err, true),
+            }
+        }
+        _ => unreachable!(),
     }
 }
 

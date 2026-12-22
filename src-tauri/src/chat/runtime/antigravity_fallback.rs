@@ -430,14 +430,31 @@ pub fn slice_active_turn_steps<'a>(
     steps
 }
 
+pub(crate) fn is_provider_bg_task_tool(tool_name: &str) -> bool {
+    let (_, clean) = strip_mcp_prefix(tool_name, &Value::Null);
+    matches!(clean.to_ascii_lowercase().as_str(), "run_command" | "schedule")
+}
+
 pub(crate) fn extract_background_task_id(content: &str) -> Option<String> {
-    let idx = content.find(BACKGROUND_TASK_MARKER)?;
-    let rest = &content[idx + BACKGROUND_TASK_MARKER.len()..];
-    let token = rest
-        .split_whitespace()
-        .next()?
-        .trim_matches(|ch: char| matches!(ch, '"' | '\'' | '.' | ',' | ')' | ']'));
-    (!token.is_empty()).then(|| token.to_string())
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix(BACKGROUND_TASK_MARKER) else {
+            continue;
+        };
+        let Some(raw_token) = rest.split_whitespace().next() else {
+            continue;
+        };
+        let token = raw_token.trim_end_matches(|ch: char| matches!(ch, '.' | ',' | ')' | ']'));
+        if token.is_empty()
+            || token.starts_with('"')
+            || token.starts_with('\'')
+            || token.contains(['"', '\'', '`', '\\', '{', '}', ';', '='])
+        {
+            continue;
+        }
+        return Some(token.to_string());
+    }
+    None
 }
 
 pub(crate) fn extract_system_message_sender(content: &str) -> Option<String> {
@@ -675,7 +692,7 @@ fn unquote_json_scalar(val: &Value) -> Option<String> {
     }
 }
 
-fn extract_unquoted_arg_str(args: &Value, keys: &[&str]) -> Option<String> {
+pub(crate) fn extract_unquoted_arg_str(args: &Value, keys: &[&str]) -> Option<String> {
     keys.iter()
         .filter_map(|key| args.get(*key))
         .find_map(unquote_json_scalar)
@@ -1927,7 +1944,8 @@ pub fn poll_transcript_catchup_in_dir(
         && has_recently_active_task_log(logs_dir, &prior_open_bg, ACTIVE_PRIOR_TASK_LOG_WINDOW);
     let native_swarm_live = !analyzed.all_tasks_torndown
         && has_active_native_swarm_workers(logs_dir, ACTIVE_NATIVE_SWARM_WINDOW);
-    let external_async_live = prior_log_live || native_swarm_live;
+    let kite_subagent_live = crate::chat::subagents::has_active_child_subagent(thread_id);
+    let external_async_live = prior_log_live || native_swarm_live || kite_subagent_live;
 
     let mut verdict = analyzed.verdict;
     let mut has_open_async_work = analyzed.has_open_async_work;
@@ -4962,62 +4980,6 @@ mod tests {
     }
 
     #[test]
-    fn live_stdout_activity_after_error_resets_verdict_timer_and_extends_grace() {
-        let err_created_ms = 1_796_602_923_000i64;
-        let err_verdict = TranscriptVerdict::TerminalError {
-            step_index: 52,
-            message: "The stream was interrupted.".to_string(),
-            immediate: false,
-        };
-        let mut state = TranscriptCatchupState {
-            last_error_step_created_at_ms: Some(err_created_ms),
-            ..Default::default()
-        };
-        let t0 = Instant::now();
-        state.record_verdict_stability(&err_verdict, t0);
-
-        // Live ACP stdout thinking arrives 9s AFTER step 52 -> resets last_verdict_key!
-        state.note_live_stdout_activity(err_created_ms + 9_000);
-        assert_eq!(
-            state.ready_to_settle(&err_verdict, t0 + Duration::from_secs(35), Duration::from_secs(12)),
-            None,
-            "live stdout must clear stale verdict stability key so reconnect silence cannot instant-kill"
-        );
-
-        // Even after re-recording stability on step 52, superseded_by_live_stdout extends grace to 120s
-        // AND requires full 120s of stdout silence.
-        let t1 = t0 + Duration::from_secs(21);
-        state.record_verdict_stability(&err_verdict, t1);
-        assert_eq!(
-            state.ready_to_settle(&err_verdict, t1 + Duration::from_secs(30), Duration::from_secs(42)),
-            None,
-            "error already superseded by live stdout must not settle at 30s"
-        );
-        assert_eq!(
-            state.ready_to_settle(&err_verdict, t1 + API_RETRY_ERROR_SETTLE_GRACE, Duration::from_secs(30)),
-            None,
-            "error superseded by live stdout must also require stdout_silent_for >= grace"
-        );
-        assert!(
-            state
-                .ready_to_settle(
-                    &err_verdict,
-                    t1 + API_RETRY_ERROR_SETTLE_GRACE,
-                    API_RETRY_ERROR_SETTLE_GRACE,
-                )
-                .is_some(),
-            "superseded error must still settle cleanly once truly silent for full retry grace"
-        );
-
-        // Recovery notice formatting strips raw malformed tool payload while preserving retry suffix.
-        let raw_malformed = "A response attempt was discarded because it contained an improperly formatted function call: Malformed function call: call:default_api:call_mcp_tool{Arguments:{content: \"secret fetch_quota payload\"}}\nPlease use a properly formatted function call\nRetries remaining: 3";
-        let notice = format_recovery_notice_error(raw_malformed);
-        assert!(notice.contains("call:default_api:call_mcp_tool"), "{notice}");
-        assert!(notice.contains("Retries remaining: 3"), "{notice}");
-        assert!(!notice.contains("fetch_quota"), "{notice}");
-    }
-
-    #[test]
     fn fallback_skips_mcp_and_subagent_acp_calls_and_supersedes_earlier_twins() {
         let uid = uuid::Uuid::new_v4().simple().to_string();
         let tid = format!("fb-mcp-twin-t-{uid}");
@@ -5265,3 +5227,7 @@ mod tests {
         assert!(removed_ids.contains(&format!("t_{rid}_11")), "{removed_ids:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "antigravity_fallback_notif_tests.rs"]
+mod notif_tests;

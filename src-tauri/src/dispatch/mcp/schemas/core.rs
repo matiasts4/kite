@@ -24,9 +24,18 @@ pub(super) fn core_tool_definitions() -> Vec<Value> {
                         "maximum": 8,
                         "description": "Number of parallel subagent instances to spawn (1..8)."
                     },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional concise 2-6 word mission title describing what this subagent will do (e.g. 'Fix draft tab spinner', 'Audit IPC schemas'). When omitted, derived automatically from the task."
+                    },
+                    "titles": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional per-task mission titles aligned 1:1 with `tasks[]` when spawning parallel subagents."
+                    },
                     "role": {
                         "type": "string",
-                        "description": "Subagent role title or configured role slug (e.g. 'Fast Executor', 'reviewer')."
+                        "description": "Execution role profile slug (e.g. 'tracker', 'hunter', 'sentinel', 'frontend', 'backend', 'debugger', 'tester', 'security', 'scout', 'browser') or a custom role name."
                     },
                     "provider": {
                         "type": "string",
@@ -181,7 +190,7 @@ pub(super) fn core_tool_definitions() -> Vec<Value> {
                     },
                     "title": {
                         "type": "string",
-                        "description": "Swarm title (for action='title')."
+                        "description": "Swarm title (for action='title') or optional concise mission title for a worker (for action='add')."
                     },
                     "name": {
                         "type": "string",
@@ -247,6 +256,7 @@ pub(super) fn core_tool_definitions() -> Vec<Value> {
                             "type": "object",
                             "properties": {
                                 "name": { "type": "string" },
+                                "title": { "type": "string", "description": "Optional concise 2-6 word mission title describing what this worker is doing." },
                                 "role": { "type": "string" },
                                 "system_role": { "type": "string", "enum": ["worker", "narrator", "monitor"] },
                                 "n": { "type": "integer", "minimum": 1, "maximum": 16 },

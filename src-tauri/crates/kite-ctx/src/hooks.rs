@@ -2262,24 +2262,19 @@ fn install_antigravity_plugin(
     let hooks_json_path = plugin_dir.join("hooks.json");
     let rules_md_path = plugin_dir.join("rules").join("AGENTS.md");
 
+    if plugin_dir.parent().is_some_and(|p| p.join("kite-harness").join("hooks.json").is_file()) {
+        return Ok(HookInstallAction { target: "antigravity_plugin".into(), path: hooks_json_path.to_string_lossy().into_owned(), status: "skipped_managed_by_harness".into() });
+    }
+
     let plugin_json = serde_json::to_string_pretty(&json!({
         "name": "kite-ctx",
         "version": "0.1.0",
         "description": "Kite Context Engine mandatory command optimization hook and rules for Antigravity"
     }))?;
-    let hook_cmd = format_fail_open_hook_command(
-        "kite ctx hook-rewrite --agent antigravity",
-        Some(r#"{"decision":"allow"}"#),
-    );
+    let hook_cmd = format_fail_open_hook_command("kite ctx hook-rewrite --agent antigravity", Some(r#"{"decision":"allow"}"#));
     let session_start_cmd = format_fail_open_hook_command("kite ctx session-start", Some("{}"));
-    let pre_invocation_cmd = format_fail_open_hook_command(
-        "kite ctx hook-event --agent antigravity --event PreInvocation",
-        Some("{}"),
-    );
-    let stop_cmd = format_fail_open_hook_command(
-        "kite ctx hook-event --agent antigravity --event Stop",
-        Some("{}"),
-    );
+    let pre_invocation_cmd = format_fail_open_hook_command("kite ctx hook-event --agent antigravity --event PreInvocation", Some("{}"));
+    let stop_cmd = format_fail_open_hook_command("kite ctx hook-event --agent antigravity --event Stop", Some("{}"));
 
     let mut hooks_root: Value = if hooks_json_path.is_file() {
         std::fs::read_to_string(&hooks_json_path)
@@ -3764,3 +3759,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "hooks_harness_tests.rs"]
+mod hooks_harness_tests;

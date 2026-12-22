@@ -520,6 +520,71 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)
     }
 
     #[test]
+    fn disk_model_cache_stale_loader_preserves_expired_valid_schema_entries() {
+        let path = std::env::temp_dir().join(format!(
+            "kite-model-cache-stale-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let twelve_hours_ms: i64 = 12 * 3600 * 1000;
+        let entry = json!({
+            "antigravity|": {
+                "schemaVersion": DISK_CACHE_SCHEMA_VERSION,
+                "cachedAtUnixMs": now_unix_ms() - twelve_hours_ms,
+                "models": [{ "id": "gemini-helium", "name": "Gemini Helium" }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&entry).unwrap()).unwrap();
+
+        assert!(
+            load_provider_models_from_disk_with_age_at(&path, "antigravity|").is_none(),
+            "fresh disk loader must still expire past DISK_CACHE_TTL_MS"
+        );
+        let (stale_models, age) =
+            load_provider_models_stale_from_disk_with_age_at(&path, "antigravity|")
+                .expect("stale loader must keep valid-schema saved models after restart");
+        assert_eq!(stale_models.len(), 1);
+        assert!(age >= std::time::Duration::from_secs(12 * 3600));
+
+        let payload = catalog_payload_with_stale("antigravity", &stale_models, true, true);
+        assert_eq!(payload.get("cached").and_then(Value::as_bool), Some(true));
+        assert_eq!(payload.get("stale").and_then(Value::as_bool), Some(true));
+        let fresh_payload = catalog_payload("antigravity", &stale_models, true);
+        assert!(fresh_payload.get("stale").is_none());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn formats_unseen_and_namespaced_model_ids_without_hardcoded_models() {
+        assert_eq!(format_model_display_name("gemini-helium"), "Gemini Helium");
+        assert_eq!(format_model_display_name("gemini-helium-xhigh"), "Gemini Helium");
+        assert_eq!(format_model_display_name("gemini-quantum-9"), "Gemini Quantum 9");
+        assert_eq!(format_model_display_name("claude-opus-5-5"), "Claude Opus 5.5");
+        assert_eq!(format_model_display_name("claude-haiku-4-5-20251001"), "Claude Haiku 4.5");
+        assert_eq!(format_model_display_name("grok-4.7"), "Grok 4.7");
+        assert_eq!(format_model_display_name("gpt-oss-120b-medium"), "GPT OSS 120B");
+        assert_eq!(format_model_display_name("o3-mini"), "o3 Mini");
+        assert_eq!(format_model_display_name("deepseek-r1"), "DeepSeek R1");
+        assert_eq!(format_model_display_name("models/gemini-helium"), "Gemini Helium");
+        assert_eq!(format_model_display_name("xai/grok-4.7"), "xAI · Grok 4.7");
+        assert_eq!(
+            format_model_display_name("opencode/deepseek-v4.1-flash-free"),
+            "OpenCode · DeepSeek v4.1 Flash Free"
+        );
+        assert_eq!(
+            format_model_display_name("Orchestrator (Neon)"),
+            "Orchestrator (Neon)"
+        );
+        assert_eq!(format_model_display_name("GPT-4o"), "GPT-4o");
+
+        let grok = parse_grok_models("Default model: grok-4.7\n");
+        assert_eq!(grok[0].get("name").and_then(Value::as_str), Some("Grok 4.7"));
+        let agy = parse_agy_models("gemini-helium-xhigh\ngemini-helium-low\n");
+        assert_eq!(agy[0].get("id").and_then(Value::as_str), Some("gemini-helium"));
+        assert_eq!(agy[0].get("name").and_then(Value::as_str), Some("Gemini Helium"));
+    }
+
+    #[test]
     fn grok_text_list_has_no_invented_effort_until_the_catalog_says_so() {
         let raw = "Available models:\n  * grok-4.7 (default)\n  - grok-4.5\n";
         let mut models = parse_grok_models(raw);

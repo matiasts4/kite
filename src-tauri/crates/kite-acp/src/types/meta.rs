@@ -213,9 +213,32 @@ pub fn extract_subagent_meta(
     let parsed_out = parse_output_json(output);
     let action = lookup_text(params, &["action", "Action"]);
 
+    let mut title = lookup_text(
+        params,
+        &[
+            "title",
+            "Title",
+            "label",
+            "Label",
+            "subagentTitle",
+            "subagent_title",
+        ],
+    )
+    .or_else(|| {
+        lookup_value(params, &["titles", "Titles"]).and_then(|v| {
+            v.as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|first| first.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    })
+    .filter(|t| !is_shell_wrapper_name(t) && !is_subagent_tool_name(&t.replace(' ', "_")));
+
     let mut role = lookup_text(
         params,
-        &["Role", "role", "description", "Description", "name", "Name", "title"],
+        &["Role", "role", "description", "Description", "name", "Name"],
     )
     .or_else(|| {
         lookup_value(params, &["tasks", "Tasks"])
@@ -250,8 +273,12 @@ pub fn extract_subagent_meta(
     .or_else(|| extract_tasks_prompt_preview(params));
 
     if let Some(DispatchCliCommand::Run(args)) = cli_cmd {
+        title = title
+            .or_else(|| take_cli_flag(&args, &["--title", "--label"]))
+            .filter(|t| !is_shell_wrapper_name(t) && !is_subagent_tool_name(&t.replace(' ', "_")));
         role = role
-            .or_else(|| take_cli_flag(&args, &["--role", "--title"]))
+            .or_else(|| take_cli_flag(&args, &["--role"]))
+            .or_else(|| title.clone())
             .filter(|r| !is_shell_wrapper_name(r) && !is_subagent_tool_name(&r.replace(' ', "_")));
         type_name = type_name.or_else(|| take_cli_flag(&args, &["--type"]));
         provider = provider.or_else(|| take_cli_flag(&args, &["--provider", "--agent"]));
@@ -455,6 +482,7 @@ pub fn extract_subagent_meta(
         .unwrap_or(0) as usize;
 
     let resolved_role = role
+        .or_else(|| title.clone())
         .or_else(|| type_name.clone())
         .unwrap_or_else(|| {
             if is_shell_wrapper_name(&clean_name) || is_subagent_tool_name(&clean_name) {
@@ -504,6 +532,7 @@ pub fn extract_subagent_meta(
     Some(SubagentMeta {
         subagent_id,
         role: resolved_role,
+        title,
         type_name,
         provider,
         model,
@@ -776,6 +805,9 @@ pub fn merge_subagent_meta(existing: Option<&SubagentMeta>, mut incoming: Subage
             incoming.role = prev.role.clone();
         } else if is_shell_wrapper_name(&incoming.role) && !prev.role.trim().is_empty() {
             incoming.role = prev.role.clone();
+        }
+        if incoming.title.is_none() {
+            incoming.title = prev.title.clone();
         }
         if incoming.type_name.is_none() {
             incoming.type_name = prev.type_name.clone();

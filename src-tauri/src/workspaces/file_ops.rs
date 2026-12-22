@@ -5,19 +5,40 @@ use std::path::{Path, PathBuf};
 
 use crate::persist::workspace_path;
 
+pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 pub fn open_folder(path: &str) -> Result<(), String> {
+    let clean = strip_windows_verbatim_prefix(Path::new(path));
     let result = {
         #[cfg(windows)]
         {
-            std::process::Command::new("explorer").arg(path).spawn()
+            crate::hidden_exec::hidden_command("explorer")
+                .arg(clean.as_os_str())
+                .spawn()
         }
         #[cfg(target_os = "macos")]
         {
-            std::process::Command::new("open").arg(path).spawn()
+            crate::hidden_exec::hidden_command("open")
+                .arg(clean.as_os_str())
+                .spawn()
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            std::process::Command::new("xdg-open").arg(path).spawn()
+            crate::hidden_exec::hidden_command("xdg-open")
+                .arg(clean.as_os_str())
+                .spawn()
         }
     };
     result
@@ -27,72 +48,74 @@ pub fn open_folder(path: &str) -> Result<(), String> {
 
 pub fn reveal_path_in_file_manager(path: &Path) -> Result<(), String> {
     if !path.exists() {
-        return Err("This file could not be found.".to_string());
+        return Err("This file or folder could not be found.".to_string());
     }
+    let clean = strip_windows_verbatim_prefix(path);
     let result = {
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = crate::hidden_exec::hidden_command("explorer");
             if path.is_file() {
-                std::process::Command::new("explorer")
-                    .arg(format!("/select,{}", path.to_string_lossy()))
-                    .spawn()
+                // Explorer uses custom command-line parsing: /select,"C:\path with spaces\file.ext".
+                let escaped = clean.to_string_lossy().replace('"', "");
+                cmd.raw_arg(format!("/select,\"{escaped}\"")).spawn()
             } else {
-                std::process::Command::new("explorer")
-                    .arg(path.to_string_lossy().as_ref())
-                    .spawn()
+                cmd.arg(clean.as_os_str()).spawn()
             }
         }
         #[cfg(target_os = "macos")]
         {
             if path.is_file() {
-                std::process::Command::new("open")
-                    .args(["-R", &path.to_string_lossy()])
+                crate::hidden_exec::hidden_command("open")
+                    .args(["-R", &clean.to_string_lossy()])
                     .spawn()
             } else {
-                std::process::Command::new("open")
-                    .arg(&path.to_string_lossy())
+                crate::hidden_exec::hidden_command("open")
+                    .arg(clean.as_os_str())
                     .spawn()
             }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             let target_dir = if path.is_file() {
-                path.parent().unwrap_or(path)
+                clean.parent().unwrap_or(&clean)
             } else {
-                path
+                &clean
             };
-            std::process::Command::new("xdg-open")
-                .arg(target_dir.to_string_lossy().as_ref())
+            crate::hidden_exec::hidden_command("xdg-open")
+                .arg(target_dir.as_os_str())
                 .spawn()
         }
     };
     result
         .map(|_| ())
-        .map_err(|_| "This file could not be shown in file manager.".to_string())
+        .map_err(|_| "This file or folder could not be shown in file manager.".to_string())
 }
 
 pub fn open_path_with_default_app(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err("This file could not be found.".to_string());
     }
+    let clean = strip_windows_verbatim_prefix(path);
     let result = {
         #[cfg(windows)]
         {
             // Spawn explorer.exe directly to open path with default system handler safely without cmd.exe
-            std::process::Command::new("explorer")
-                .arg(path.to_string_lossy().as_ref())
+            crate::hidden_exec::hidden_command("explorer")
+                .arg(clean.as_os_str())
                 .spawn()
         }
         #[cfg(target_os = "macos")]
         {
-            std::process::Command::new("open")
-                .arg(path.to_string_lossy().as_ref())
+            crate::hidden_exec::hidden_command("open")
+                .arg(clean.as_os_str())
                 .spawn()
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            std::process::Command::new("xdg-open")
-                .arg(path.to_string_lossy().as_ref())
+            crate::hidden_exec::hidden_command("xdg-open")
+                .arg(clean.as_os_str())
                 .spawn()
         }
     };
@@ -181,6 +204,33 @@ fn allowed_file_ops_roots(workspace_id: &str) -> Vec<PathBuf> {
     roots
 }
 
+fn resolve_in_workspace_root(
+    canon_root: &Path,
+    safe_rel: &Path,
+    raw_relative: &str,
+) -> Option<PathBuf> {
+    let joined = if raw_relative.is_empty() {
+        canon_root.to_path_buf()
+    } else {
+        canon_root.join(safe_rel)
+    };
+    if let Ok(canon) = joined.canonicalize() {
+        if canon.starts_with(canon_root) {
+            return Some(canon);
+        }
+    }
+    if !raw_relative.is_empty() {
+        if let Some((located, _, _)) =
+            crate::files::locate_candidate_with_root(canon_root, raw_relative)
+        {
+            if located.starts_with(canon_root) {
+                return Some(located);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn resolve_confined_workspace_target(
     path_str: &str,
     workspace_id: &str,
@@ -191,8 +241,16 @@ pub(crate) fn resolve_confined_workspace_target(
         if is_unc_path(path_str) {
             return Err("Access denied: UNC paths are not allowed.".to_string());
         }
+        let trimmed_slash = path_str.trim_end_matches(|c| c == '/' || c == '\\');
         let canon_target = Path::new(path_str)
             .canonicalize()
+            .or_else(|_| {
+                if !trimmed_slash.is_empty() && !trimmed_slash.ends_with(':') {
+                    Path::new(trimmed_slash).canonicalize()
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                }
+            })
             .map_err(|_| "The file or folder does not exist on disk.".to_string())?;
         let roots = allowed_file_ops_roots(workspace_id);
         if !roots.iter().any(|root| canon_target.starts_with(root)) {
@@ -204,41 +262,67 @@ pub(crate) fn resolve_confined_workspace_target(
         return Ok(canon_target);
     }
 
+    let safe_rel = if relative_path.is_empty() {
+        PathBuf::new()
+    } else {
+        validate_safe_relative_path(relative_path)?
+    };
+
+    let mut had_workspace = false;
     if !workspace_id.is_empty() {
-        let Some(ws_path) = workspace_path(workspace_id) else {
-            return Err("Workspace folder could not be found.".to_string());
-        };
-        if is_unc_path(&ws_path) {
-            return Err("Access denied: UNC workspace paths are not allowed.".to_string());
+        if let Some(ws_path) = workspace_path(workspace_id) {
+            had_workspace = true;
+            if is_unc_path(&ws_path) {
+                return Err("Access denied: UNC workspace paths are not allowed.".to_string());
+            }
+            if let Ok(canon_root) = PathBuf::from(&ws_path).canonicalize() {
+                if let Some(canon_target) =
+                    resolve_in_workspace_root(&canon_root, &safe_rel, relative_path)
+                {
+                    if block_executables && is_blocked_executable(&canon_target) {
+                        return Err("Access denied: executable file types cannot be opened directly.".to_string());
+                    }
+                    return Ok(canon_target);
+                }
+            }
         }
-        let ws_root = PathBuf::from(ws_path);
-        let canon_root = ws_root
-            .canonicalize()
-            .map_err(|_| "Workspace folder could not be found.".to_string())?;
-        let joined = if relative_path.is_empty() {
-            canon_root.clone()
-        } else {
-            let safe_rel = validate_safe_relative_path(relative_path)?;
-            canon_root.join(safe_rel)
-        };
-        let canon_target = joined
-            .canonicalize()
-            .map_err(|_| "The file or folder does not exist on disk.".to_string())?;
-        if !canon_target.starts_with(&canon_root) {
-            return Err("Access denied: path is outside the workspace root.".to_string());
-        }
-        if block_executables && is_blocked_executable(&canon_target) {
-            return Err("Access denied: executable file types cannot be opened directly.".to_string());
-        }
-        return Ok(canon_target);
     }
 
+    if !relative_path.is_empty() {
+        let sibling_roots: Vec<PathBuf> = crate::persist::paths()
+            .lock()
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter(|(id, raw)| {
+                        id.as_str() != workspace_id
+                            && !raw.trim().is_empty()
+                            && !is_unc_path(raw)
+                    })
+                    .filter_map(|(_, raw)| PathBuf::from(raw.trim()).canonicalize().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for canon_root in sibling_roots {
+            if let Some(canon_target) =
+                resolve_in_workspace_root(&canon_root, &safe_rel, relative_path)
+            {
+                if block_executables && is_blocked_executable(&canon_target) {
+                    return Err("Access denied: executable file types cannot be opened directly.".to_string());
+                }
+                return Ok(canon_target);
+            }
+        }
+    }
+
+    if had_workspace || !relative_path.is_empty() {
+        return Err("The file or folder does not exist on disk.".to_string());
+    }
     Err("No valid file path provided.".to_string())
 }
 
 #[tauri::command]
 pub fn reveal_file(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
-    use tauri_plugin_opener::OpenerExt;
     let req = crate::persist::body(&request);
     let path_str = req
         .and_then(|r| r.get("path").or_else(|| r.get("filePath")))
@@ -258,8 +342,20 @@ pub fn reveal_file(app: tauri::AppHandle, request: Option<Value>) -> Result<Valu
 
     let target_path = resolve_confined_workspace_target(path_str, workspace_id, relative_path, false)?;
 
-    if app.opener().reveal_item_in_dir(target_path.to_string_lossy().to_string()).is_err() {
+    #[cfg(windows)]
+    {
+        let _ = app;
+        // tauri_plugin_opener::reveal_item_in_dir silently returns Ok(()) on
+        // non-ERROR_FILE_NOT_FOUND SHOpenFolderAndSelectItems errors; spawn explorer directly.
         reveal_path_in_file_manager(&target_path)?;
+    }
+    #[cfg(not(windows))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        let clean = strip_windows_verbatim_prefix(&target_path);
+        if app.opener().reveal_item_in_dir(clean.to_string_lossy().to_string()).is_err() {
+            reveal_path_in_file_manager(&target_path)?;
+        }
     }
 
     Ok(Value::Null)
@@ -286,8 +382,9 @@ pub fn open_file_default(app: tauri::AppHandle, request: Option<Value>) -> Resul
         .trim();
 
     let target_path = resolve_confined_workspace_target(path_str, workspace_id, relative_path, true)?;
+    let clean = strip_windows_verbatim_prefix(&target_path);
 
-    if app.opener().open_path(target_path.to_string_lossy().to_string(), None::<&str>).is_err() {
+    if app.opener().open_path(clean.to_string_lossy().to_string(), None::<&str>).is_err() {
         open_path_with_default_app(&target_path)?;
     }
 

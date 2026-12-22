@@ -173,8 +173,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 return json!({ "ok": false, "error": "`open` requires `url`" });
             };
             let policy = cached_browser_policy();
-            let discovered_ports = discovered_local_ports_for_url(url).await;
-            match evaluate_navigation_url(url, &policy, &discovered_ports) {
+            match evaluate_navigation_url(url, &policy, &[]) {
                 PolicyDecision::Allow => {}
                 PolicyDecision::Deny { reason } => {
                     if let Some(sid) = explicit_surface_id(request) {

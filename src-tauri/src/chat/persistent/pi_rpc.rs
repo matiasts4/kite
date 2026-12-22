@@ -1423,7 +1423,7 @@ impl PiRpcSession {
             .unwrap_or(false)
     }
 
-    fn rpc_ref(&self) -> Result<&JsonlRpcChild, String> {
+    pub(super) fn rpc_ref(&self) -> Result<&JsonlRpcChild, String> {
         self.rpc
             .as_ref()
             .ok_or_else(|| "the pi RPC session has no active process".to_string())
@@ -1569,7 +1569,7 @@ impl SessionTransport for PiRpcSession {
     }
 
     fn write_turn(&mut self, prompt: &str) -> Result<(), String> {
-        self.write_turn_with_behavior(prompt, None)
+        if self.try_write_compact_turn(prompt)? { return Ok(()); } self.write_turn_with_behavior(prompt, None)
     }
 
     fn write_frame(&mut self, frame: &str) -> Result<(), String> {

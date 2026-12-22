@@ -322,12 +322,38 @@ pub fn load_thread_fast(thread_id: &str, profile_id: Option<&str>, title: &str) 
     thread
 }
 
-pub fn apply_tail_slice(mut thread: Value, tail_limit: Option<usize>, before_index: Option<usize>) -> Value {
+const MIN_INITIAL_TAIL_USER_TURNS: usize = 2;
+const INITIAL_TAIL_WIDEN_THRESHOLD: usize = 32;
+
+pub fn apply_tail_slice(thread: Value, tail_limit: Option<usize>, before_index: Option<usize>) -> Value {
+    apply_tail_slice_with_min_turns(thread, tail_limit, before_index, 0)
+}
+
+pub fn apply_tail_slice_with_min_turns(
+    mut thread: Value,
+    tail_limit: Option<usize>,
+    before_index: Option<usize>,
+    min_user_turns: usize,
+) -> Value {
     let Some(limit) = tail_limit.filter(|&l| l > 0) else { return thread };
     let full_items = thread.get("items").and_then(Value::as_array);
     let total = full_items.map_or(0, Vec::len);
     let end = before_index.map(|b| b.min(total)).unwrap_or(total);
-    let start = end.saturating_sub(limit);
+    let mut start = end.saturating_sub(limit);
+    // On initial tail load of heavy-tool threads, widen the slice up to 3x `limit`
+    // so at least `min_user_turns` human user turns stay visible instead of cutting mid-turn.
+    if before_index.is_none() && min_user_turns > 0 && start > 0 {
+        if let Some(items) = full_items {
+            let floor = end.saturating_sub(limit.saturating_mul(3));
+            let mut user_turns = items[start..end].iter().filter(|it| is_human_user_item(it)).count();
+            while start > floor && user_turns < min_user_turns {
+                start -= 1;
+                if is_human_user_item(&items[start]) {
+                    user_turns += 1;
+                }
+            }
+        }
+    }
     let (changed_files, last_turn_at) = if start > 0 {
         full_items
             .map(|items| {
@@ -457,7 +483,19 @@ pub fn load_chat_thread_projected(
     }
 
     let thread = load_thread_fast(thread_id, profile_id, title);
-    let sliced = apply_tail_slice(crate::chat::subagents::project_thread_for_ipc(thread), norm_tail, norm_before);
+    let min_user_turns = if norm_before.is_none()
+        && norm_tail.is_some_and(|l| l >= INITIAL_TAIL_WIDEN_THRESHOLD)
+    {
+        MIN_INITIAL_TAIL_USER_TURNS
+    } else {
+        0
+    };
+    let sliced = apply_tail_slice_with_min_turns(
+        crate::chat::subagents::project_thread_for_ipc(thread),
+        norm_tail,
+        norm_before,
+        min_user_turns,
+    );
     let key = ProjectionKey {
         thread_id: thread_id.to_string(),
         revision: str_field(&sliced, "revision").unwrap_or("").to_string(),

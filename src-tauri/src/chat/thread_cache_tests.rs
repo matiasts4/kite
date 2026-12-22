@@ -342,3 +342,59 @@ fn project_started_turn_response_strips_subagent_items_and_honors_tail_limit() {
             .is_none_or(Vec::is_empty)
     );
 }
+
+#[test]
+fn initial_tail_load_widens_up_to_three_x_limit_to_include_two_user_turns_on_heavy_tool_threads() {
+    clear_projection_cache_for_tests();
+    let tid = format!("heavy-tail-{}", uuid::Uuid::new_v4().simple());
+    let mut thread = blank_thread(&tid, None, "Heavy Tool Thread", "antigravity", None);
+    let mut items = Vec::new();
+    // Turn 1 at index 0..40 (will stay outside the widened tail).
+    items.push(json!({ "id": "u-0", "kind": "user", "text": "oldest", "createdAtUnixMs": 1_000 }));
+    for i in 1..40 {
+        items.push(json!({ "id": format!("t0-{i}"), "kind": "tool", "text": "step", "createdAtUnixMs": 1_000 + i }));
+    }
+    // Turn 2 at index 40..130 (90 items).
+    items.push(json!({ "id": "u-1", "kind": "user", "text": "previous turn", "createdAtUnixMs": 2_000 }));
+    for i in 1..90 {
+        items.push(json!({ "id": format!("t1-{i}"), "kind": "tool", "text": "step", "createdAtUnixMs": 2_000 + i }));
+    }
+    // Turn 3 at index 130..250 (120 items -> fits zero user turns inside a strict 60-item tail).
+    items.push(json!({ "id": "u-2", "kind": "user", "text": "latest turn", "createdAtUnixMs": 3_000 }));
+    for i in 1..120 {
+        items.push(json!({ "id": format!("t2-{i}"), "kind": "tool", "text": "step", "createdAtUnixMs": 3_000 + i }));
+    }
+    items.push(json!({ "id": "a-2", "kind": "assistant", "text": "done", "createdAtUnixMs": 4_000 }));
+    thread["items"] = Value::Array(items);
+    let _cleanup = push_test_thread(thread);
+
+    // tailLimit = 80 (>= 32) on initial load widens backwards up to 240 items to include both u-2 and u-1.
+    let opened = load_chat_thread_projected(&tid, None, "Heavy Tool Thread", Some(80), None);
+    let opened_items = opened["items"].as_array().expect("items array");
+    let user_ids: Vec<&str> = opened_items
+        .iter()
+        .filter(|it| it.get("kind").and_then(Value::as_str) == Some("user"))
+        .filter_map(|it| it.get("id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(user_ids, vec!["u-1", "u-2"]);
+    assert_eq!(opened["loadedFromIndex"], json!(40));
+    assert_eq!(opened["hasEarlierItems"], json!(true));
+
+    // Explicit backward paging (`before_index: Some(40)`) does NOT widen past `tail_limit`.
+    let earlier = load_chat_thread_projected(&tid, None, "Heavy Tool Thread", Some(32), Some(40));
+    assert_eq!(earlier["items"].as_array().map(Vec::len), Some(32));
+    assert_eq!(earlier["loadedFromIndex"], json!(8));
+
+    // Ceiling check: even if user turns are absent for 400 items, widening stops at `3 * limit`.
+    let capped_items: Vec<Value> = (0..400)
+        .map(|i| json!({ "id": format!("tool-only-{i}"), "kind": "tool", "text": "step" }))
+        .collect();
+    let capped = apply_tail_slice_with_min_turns(
+        json!({ "id": "capped", "items": capped_items }),
+        Some(50),
+        None,
+        2,
+    );
+    assert_eq!(capped["items"].as_array().map(Vec::len), Some(150));
+    assert_eq!(capped["loadedFromIndex"], json!(250));
+}

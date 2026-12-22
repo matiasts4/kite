@@ -47,17 +47,16 @@ pub fn notify_any_turn_activity() {
     }
 }
 
-pub const GOVERNANCE_EVENT_MAPPINGS: [(&str, &str); 3] = [
+pub const GOVERNANCE_EVENT_MAPPINGS: [(&str, &str); 5] = [
     ("kite:estop-changed", "estop_changed"),
     ("kite:agent-pending-writes-changed", "agent_pending_writes_changed"),
     ("kite:agent-learning-review-finished", "agent_learning_review_finished"),
+    ("kite:agent-items-changed", "agent_items_changed"),
+    ("kite:agent-group-updated", "agent_group_updated"),
 ];
 
 pub fn map_governance_event_name(internal_event: &str) -> Option<&'static str> {
-    GOVERNANCE_EVENT_MAPPINGS
-        .iter()
-        .find(|(tauri_ev, _)| *tauri_ev == internal_event)
-        .map(|(_, mobile_ev)| *mobile_ev)
+    GOVERNANCE_EVENT_MAPPINGS.iter().find(|(t, _)| *t == internal_event).map(|(_, m)| *m)
 }
 
 fn parse_tauri_event_payload(raw: &str) -> Value {

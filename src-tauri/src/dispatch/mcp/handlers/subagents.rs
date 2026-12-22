@@ -123,6 +123,24 @@ pub fn build_subagent_run_argv(args: &Value) -> Result<Vec<String>, String> {
         "thread".to_string(),
     ];
 
+    if let Some(title) = args
+        .get("title")
+        .or_else(|| args.get("label"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        argv.push("--title".to_string());
+        argv.push(title.to_string());
+    }
+    if let Some(titles) = args.get("titles").and_then(Value::as_array) {
+        for entry in titles {
+            if let Some(t) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                argv.push("--title".to_string());
+                argv.push(t.to_string());
+            }
+        }
+    }
     if let Some(role) = args
         .get("role")
         .and_then(Value::as_str)

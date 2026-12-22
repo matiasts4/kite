@@ -1,4 +1,5 @@
 pub mod process;
+pub mod provider_tasks;
 
 #[cfg(test)]
 mod tests;
@@ -127,6 +128,8 @@ pub struct BackgroundTaskRecord {
     pub finished_at_unix_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_id: Option<String>,
+    #[serde(default)]
+    pub stop_requested: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +356,7 @@ fn normalize_target_kind(raw: &str) -> Result<&'static str, String> {
         "teammate" => Ok("teammate"),
         "process" => Ok("process"),
         "terminal" => Ok("terminal"),
+        "provider_task" => Ok("provider_task"),
         "subagent" => Err(SUBAGENT_WATCH_REJECT_MSG.to_string()),
         other => Err(format!("Unsupported background task target_kind: {other}")),
     }
@@ -463,6 +467,10 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BackgroundTaskRecord> {
         None
     };
 
+    let stop_requested = target_kind == "provider_task"
+        && status == "running"
+        && last_notified_status.as_deref() == Some(provider_tasks::STOP_REQUESTED_MARKER);
+
     Ok(BackgroundTaskRecord {
         id,
         owner_thread_id,
@@ -484,6 +492,7 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BackgroundTaskRecord> {
         updated_at_unix_ms,
         finished_at_unix_ms,
         subagent_id,
+        stop_requested,
     })
 }
 
@@ -869,6 +878,7 @@ pub(crate) fn register_watch_with_presence_at(
             updated_at_unix_ms: now,
             finished_at_unix_ms: finished_at,
             subagent_id,
+            stop_requested: false,
         }
     };
 
@@ -994,6 +1004,7 @@ pub fn spawn_background_process_at(
         updated_at_unix_ms: now,
         finished_at_unix_ms: None,
         subagent_id: None,
+        stop_requested: false,
     })
 }
 
@@ -1265,6 +1276,8 @@ pub(crate) fn list_tasks_for_owner_with_runs_at(
                 rec.updated_at_unix_ms = now;
                 stale_process_ids.push(rec.id.clone());
             }
+        } else if rec.target_kind == "provider_task" && rec.status == "running" {
+            provider_tasks::enrich_provider_task_output(&mut rec);
         } else if matches!(rec.target_kind.as_str(), "thread" | "teammate")
             && is_active_status(&rec.status)
             && live_reconcile
@@ -1457,6 +1470,14 @@ pub fn read_task_detail_at(
             })
             .or_else(|| rec.summary.clone())
             .unwrap_or_default(),
+        "provider_task" => provider_tasks::read_provider_task_log_tail(
+            &rec.id,
+            &rec.target_id,
+            effective_max,
+            None,
+        )
+        .or_else(|| rec.summary.clone())
+        .unwrap_or_default(),
         "terminal" => {
             let tail = if can_inspect_live_threads() {
                 crate::dispatch_wire::protocol::terminal_tail(&rec.target_id)
@@ -1684,6 +1705,10 @@ pub fn stop_task_at(
 
     let mut conn = open_db_at(db_path)?;
     if let Some(mut rec) = find_task_in_conn(&conn, task_id_or_target, owner_thread_id) {
+        if rec.target_kind == "provider_task" {
+            drop(conn);
+            return provider_tasks::stop_provider_task_at(db_path, &rec);
+        }
         let next_summary = rec
             .summary
             .as_deref()
@@ -1821,17 +1846,49 @@ pub fn unwatch_task_at(
         return Ok(false);
     }
 
+    let now = now_unix_ms();
+    // Mark provider_task rows as dismissed instead of deleting so subsequent log syncs cannot resurrect them.
+    let updated_provider = if let Some(ref owner_id) = owner {
+        tx.execute(
+            "UPDATE background_tasks
+             SET status = 'stopped',
+                 summary = 'Dismissed by user',
+                 last_notified_status = 'dismissed',
+                 updated_at_unix_ms = ?1,
+                 finished_at_unix_ms = COALESCE(finished_at_unix_ms, ?1)
+             WHERE owner_thread_id = ?2
+               AND target_kind = 'provider_task'
+               AND (id = ?3 OR id = ?4 OR target_id = ?3 OR target_id = ?4)",
+            params![now, owner_id, raw, stripped],
+        )
+    } else {
+        tx.execute(
+            "UPDATE background_tasks
+             SET status = 'stopped',
+                 summary = 'Dismissed by user',
+                 last_notified_status = 'dismissed',
+                 updated_at_unix_ms = ?1,
+                 finished_at_unix_ms = COALESCE(finished_at_unix_ms, ?1)
+             WHERE target_kind = 'provider_task'
+               AND (id = ?2 OR id = ?3 OR target_id = ?2 OR target_id = ?3)",
+            params![now, raw, stripped],
+        )
+    }
+    .map_err(|e| format!("Failed to dismiss provider_task record: {e}"))?;
+
     let deleted = if let Some(ref owner_id) = owner {
         tx.execute(
             "DELETE FROM background_tasks
              WHERE owner_thread_id = ?1
+               AND target_kind != 'provider_task'
                AND (id = ?2 OR id = ?3 OR target_id = ?2 OR target_id = ?3)",
             params![owner_id, raw, stripped],
         )
     } else {
         tx.execute(
             "DELETE FROM background_tasks
-             WHERE id = ?1 OR id = ?2 OR target_id = ?1 OR target_id = ?2",
+             WHERE target_kind != 'provider_task'
+               AND (id = ?1 OR id = ?2 OR target_id = ?1 OR target_id = ?2)",
             params![raw, stripped],
         )
     }
@@ -1844,7 +1901,7 @@ pub fn unwatch_task_at(
     for owner_id in affected_owners {
         emit_background_tasks_updated(&owner_id);
     }
-    Ok(deleted > 0)
+    Ok(updated_provider + deleted > 0)
 }
 
 pub fn clear_completed_tasks(owner_thread_id: &str) -> Result<usize, String> {
@@ -2615,7 +2672,7 @@ pub fn reconcile_on_startup_at(db_path: &Path) {
              last_notified_status = 'stopped',
              updated_at_unix_ms = ?1,
              finished_at_unix_ms = COALESCE(finished_at_unix_ms, ?1)
-         WHERE target_kind IN ('process', 'terminal')
+         WHERE target_kind IN ('process', 'terminal', 'provider_task')
            AND status IN ('running', 'waiting')",
         params![now],
     );

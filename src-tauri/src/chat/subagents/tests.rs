@@ -1193,7 +1193,7 @@ fn reconcile_preserves_real_terminal_zero_step_unmodeled_subagent_and_filters_sp
     assert_eq!(runs[0]["subagentId"], "t_real_fail");
     assert!(!needs_antigravity_transcript_reconcile(&thread));
 
-    // Also verify spawn_child_subagent_thread filters literal "inherit" model and routes heavy parent to lightweight tier (S15)
+    // Also verify spawn_child_subagent_thread filters literal "inherit" model and neither clones heavy parent nor hardcodes a model id when unconfigured
     let pid = format!("spawn-inherit-parent-{}", uuid::Uuid::new_v4().simple());
     let _p_cleanup = CleanupThread(pid.clone());
     let mut parent = blank_thread(&pid, None, "Parent", "antigravity", None);
@@ -1206,6 +1206,7 @@ fn reconcile_preserves_real_terminal_zero_step_unmodeled_subagent_and_filters_sp
         model: Some("inherit".into()),
         effort: None,
         role: Some("Spawned Worker".into()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".into(),
@@ -1214,7 +1215,7 @@ fn reconcile_preserves_real_terminal_zero_step_unmodeled_subagent_and_filters_sp
     })
     .expect("spawn child");
     let _c_cleanup = CleanupThread(spawned.child_thread_id.clone());
-    assert_eq!(spawned.model.as_deref(), Some("gemini-4-hydrogen"));
+    assert_eq!(spawned.model, None);
 }
 
 #[test]
@@ -2345,6 +2346,7 @@ fn heavy_parent_spawns_lightweight_subagent_without_inheriting_xhigh_effort() {
         model: None,
         effort: None,
         role: Some("Fast Executor".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -2360,9 +2362,9 @@ fn heavy_parent_spawns_lightweight_subagent_without_inheriting_xhigh_effort() {
 
     assert_eq!(res.provider, "antigravity");
     assert_eq!(
-        res.model.as_deref(),
-        Some("gemini-4-hydrogen"),
-        "heavy parent (gemini-4-argon) must route child subagent to default gemini-4-hydrogen when --model is omitted"
+        res.model,
+        None,
+        "heavy parent (gemini-4-argon) with empty SubagentSettings and empty catalog must neither clone heavy parent nor hardcode gemini-4-hydrogen"
     );
 
     let guard = threads().lock().unwrap();
@@ -2370,7 +2372,7 @@ fn heavy_parent_spawns_lightweight_subagent_without_inheriting_xhigh_effort() {
         .iter()
         .find(|t| t["id"] == res.child_thread_id)
         .expect("child thread");
-    assert_eq!(child["model"], "gemini-4-hydrogen");
+    assert!(child["model"].is_null(), "expected null child model, got: {:?}", child["model"]);
     assert!(
         child["effort"].is_null(),
         "child subagent must not inherit parent last_effort=xhigh when --effort is omitted: {:?}",
@@ -2395,7 +2397,7 @@ fn heavy_parent_spawns_lightweight_subagent_without_inheriting_xhigh_effort() {
         "MCP kite_subagent_run tool call and spawned child thread must deduplicate into one SubagentRun: {runs:?}"
     );
     assert_eq!(runs[0]["childThreadId"], res.child_thread_id);
-    assert_eq!(runs[0]["model"], "gemini-4-hydrogen");
+    assert!(runs[0]["model"].is_null(), "expected null run model, got: {:?}", runs[0]["model"]);
 }
 
 #[test]
@@ -2851,6 +2853,7 @@ fn spawn_child_subagent_thread_persists_profile_id_and_mode_and_compiles_charter
         model: Some("gpt-5.3-codex".into()),
         effort: Some("high".into()),
         role: Some("Chartered Specialist".into()),
+        title: None,
         agent_id: Some(agent_id.clone()),
         mode: Some("readOnly".into()),
         workspace_mode: "inherit".into(),
@@ -3232,6 +3235,7 @@ fn spawn_child_subagent_stamps_created_at_unix_ms_on_parent_tool_item() {
         model: None,
         effort: None,
         role: Some("ODD Planner".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -3317,6 +3321,7 @@ fn parallel_unbound_subagent_spawns_claim_matching_cards_and_settle_all_duplicat
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Grok Bot Desktop RE".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -3332,6 +3337,7 @@ fn parallel_unbound_subagent_spawns_claim_matching_cards_and_settle_all_duplicat
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Kite-Ctx & Zed Conversational Audit".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -3453,6 +3459,7 @@ fn spawn_child_subagent_thread_rejects_plugin_dir_and_resolves_workspace_id() {
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Worker".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -3494,6 +3501,7 @@ fn spawn_child_subagent_thread_rejects_plugin_dir_and_resolves_workspace_id() {
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Worker".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -3574,6 +3582,7 @@ fn batch_tasks_kite_subagent_run_preserves_all_n_children_without_phantom_wrappe
             model: Some("gemini-4-hydrogen".to_string()),
             effort: None,
             role: Some(format!("Worker #{}", idx + 1)),
+            title: None,
             agent_id: None,
             mode: None,
             workspace_mode: "inherit".to_string(),
@@ -4613,6 +4622,7 @@ fn spawn_child_subagent_thread_stamps_daemon_tier_for_antigravity() {
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Codebase Researcher".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -4628,6 +4638,7 @@ fn spawn_child_subagent_thread_stamps_daemon_tier_for_antigravity() {
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Verifier".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -4643,6 +4654,7 @@ fn spawn_child_subagent_thread_stamps_daemon_tier_for_antigravity() {
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Worker".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -4658,6 +4670,7 @@ fn spawn_child_subagent_thread_stamps_daemon_tier_for_antigravity() {
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Codebase Researcher".to_string()),
+        title: None,
         agent_id: Some(profile_id.clone()),
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -4673,6 +4686,7 @@ fn spawn_child_subagent_thread_stamps_daemon_tier_for_antigravity() {
         model: Some("gemini-4-hydrogen".to_string()),
         effort: None,
         role: Some("Codebase Researcher".to_string()),
+        title: None,
         agent_id: Some(disabled_profile_id.clone()),
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -4688,6 +4702,7 @@ fn spawn_child_subagent_thread_stamps_daemon_tier_for_antigravity() {
         model: Some("grok-3-mini".to_string()),
         effort: None,
         role: Some("Codebase Researcher".to_string()),
+        title: None,
         agent_id: None,
         mode: None,
         workspace_mode: "inherit".to_string(),
@@ -4762,6 +4777,7 @@ fn swarm_worker_thread_stamps_daemon_tier_for_antigravity() {
                 channels: Vec::new(),
                 fork: None,
                 role: role.map(str::to_string),
+                title: None,
                 override_stack: false,
                 count: None,
                 tasks: Vec::new(),
@@ -5324,6 +5340,7 @@ fn upsert_tool_snapshot_live_acp_call_supersedes_earlier_fallback_twin_and_emits
             subagent_meta: Some(crate::acp::SubagentMeta {
                 subagent_id: "25f7e582-d919-4392-b51b-a9aaf4b3df03".into(),
                 role: "sentinel".into(),
+                title: None,
                 type_name: Some("antigravity".into()),
                 provider: Some("antigravity".into()),
                 model: Some("gemini-4-neon".into()),

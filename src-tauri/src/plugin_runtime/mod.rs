@@ -15,6 +15,7 @@ pub mod scheduler;
 pub mod sidecar;
 pub mod sidecar_sdk_shim;
 pub mod types;
+pub mod v2_capabilities; pub mod v2_commands; pub mod v2_install_store; pub mod v2_manifest;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};

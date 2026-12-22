@@ -24,6 +24,23 @@ const LEGACY_BLOCK_MARKERS: &[(&str, &str)] = &[
     ("<!-- engram:start -->", "<!-- engram:end -->"),
 ];
 
+const KITE_DUPLICATE_BLOCK_MARKERS: &[(&str, &str)] = &[
+    (
+        "<!-- kite-harness:memory:start -->",
+        "<!-- kite-harness:memory:end -->",
+    ),
+    (
+        "<!-- kite-harness:odd:start -->",
+        "<!-- kite-harness:odd:end -->",
+    ),
+    (
+        "<!-- kite-harness:ctx:start -->",
+        "<!-- kite-harness:ctx:end -->",
+    ),
+    ("<!-- kite-ctx:start -->", "<!-- kite-ctx:end -->"),
+    ("<!-- kite-dispatch:start -->", "<!-- kite-dispatch:end -->"),
+];
+
 /// Return true if a plugin directory name or filename stem belongs to a legacy external memory plugin
 /// (never matches Kite-owned `kite-*` plugins).
 pub(crate) fn is_legacy_memory_plugin_stem(raw: &str) -> bool {
@@ -416,10 +433,31 @@ pub(crate) fn plan_legacy_codex_instruction_disables(
 /// `<!-- gentle-ai:engram-protocol --> ... <!-- /gentle-ai:engram-protocol -->`)
 /// while preserving all surrounding persona, codegraph, orchestrator, Kite, and user sections.
 pub(crate) fn strip_legacy_memory_protocol_blocks(existing: &str) -> (String, bool) {
+    strip_delimited_marker_blocks(existing, LEGACY_BLOCK_MARKERS)
+}
+
+/// Strip Kite-managed duplicate instruction blocks (`kite-harness:{memory,odd,ctx}`,
+/// `kite-ctx`, and `kite-dispatch`) from `~/.gemini/GEMINI.md` when Antigravity manages
+/// `~/.gemini/config/rules/`. Strictly preserves all user prose and external blocks
+/// (such as `<!-- CODEGRAPH_START --> ... <!-- CODEGRAPH_END -->`).
+pub(crate) fn strip_kite_managed_duplicate_blocks(existing: &str) -> (String, bool) {
+    let (cleaned, changed) = strip_delimited_marker_blocks(existing, KITE_DUPLICATE_BLOCK_MARKERS);
+    if !changed {
+        return (cleaned, false);
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        (String::new(), true)
+    } else {
+        (format!("{trimmed}\n"), true)
+    }
+}
+
+fn strip_delimited_marker_blocks(existing: &str, markers: &[(&str, &str)]) -> (String, bool) {
     let mut current = existing.to_string();
     let mut changed = false;
 
-    for &(start_marker, end_marker) in LEGACY_BLOCK_MARKERS {
+    for &(start_marker, end_marker) in markers {
         while let Some(start_idx) = current.find(start_marker) {
             let search_from = start_idx + start_marker.len();
             let Some(rel_end) = current[search_from..].find(end_marker) else {
@@ -452,6 +490,67 @@ pub(crate) fn strip_legacy_memory_protocol_blocks(existing: &str) -> (String, bo
     }
 
     (current, changed)
+}
+
+/// Plan transactional cleanup of Antigravity duplicate Kite rules & hooks when
+/// `kite-harness` manages `~/.gemini/config/rules/` and `~/.gemini/config/plugins/kite-harness/`:
+/// - Strips Kite-managed duplicate blocks from `~/.gemini/GEMINI.md` (preserving user prose and CodeGraph)
+/// - Archives/disables `plugins/kite-ctx/hooks.json`
+/// - Archives/disables `plugins/kite-ctx/rules/AGENTS.md`
+/// - Keeps `plugins/kite-dispatch/rules/AGENTS.md` as the single canonical Antigravity copy for dispatch rules
+pub(crate) fn plan_antigravity_duplicate_kite_disables(
+    home: &Path,
+    disable_rules: bool,
+    disable_hooks: bool,
+    plans: &mut Vec<DesiredFilePlan>,
+) -> Result<()> {
+    let plugins_dir = home.join(".gemini").join("config").join("plugins");
+
+    if disable_rules {
+        let gemini_md = home.join(".gemini").join("GEMINI.md");
+        if gemini_md.is_file() {
+            let existing = read_text_or_empty(&gemini_md)?;
+            let (cleaned, changed) = strip_kite_managed_duplicate_blocks(&existing);
+            if changed {
+                plans.push(DesiredFilePlan {
+                    host: HarnessHost::Antigravity,
+                    component: HarnessComponent::AlwaysOnRules,
+                    path: gemini_md,
+                    desired_content: Some(cleaned),
+                    force_disable_kind: true,
+                    summary: "strip duplicate Kite-managed rule blocks from ~/.gemini/GEMINI.md (managed in ~/.gemini/config/rules/)".to_string(),
+                });
+            }
+        }
+
+        let target = plugins_dir.join("kite-ctx").join("rules").join("AGENTS.md");
+        if target.is_file() {
+            plans.push(DesiredFilePlan {
+                host: HarnessHost::Antigravity,
+                component: HarnessComponent::AlwaysOnRules,
+                path: target,
+                desired_content: None,
+                force_disable_kind: true,
+                summary: "archive and disable duplicate Antigravity plugin rule kite-ctx/rules/AGENTS.md (backed up for rollback)".to_string(),
+            });
+        }
+    }
+
+    if disable_hooks {
+        let legacy_ctx_hooks = plugins_dir.join("kite-ctx").join("hooks.json");
+        if legacy_ctx_hooks.is_file() {
+            plans.push(DesiredFilePlan {
+                host: HarnessHost::Antigravity,
+                component: HarnessComponent::Hooks,
+                path: legacy_ctx_hooks,
+                desired_content: None,
+                force_disable_kind: true,
+                summary: "archive and disable duplicate Antigravity plugin hooks plugins/kite-ctx/hooks.json (backed up for rollback)".to_string(),
+            });
+        }
+    }
+
+    Ok(())
 }
 
 /// Plan updating `~/.grok/config.toml` with `[mcp_servers.kite-memory]` and stripping

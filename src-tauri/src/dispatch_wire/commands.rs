@@ -233,6 +233,25 @@ pub fn dispatch_run(request: Option<Value>) -> Value {
         outlive: request.get("outlive").and_then(Value::as_bool).unwrap_or(false),
         role,
         explicit_role,
+        titles: {
+            let mut titles = Vec::new();
+            if let Some(t) = request
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                titles.push(t.to_string());
+            }
+            if let Some(arr) = request.get("titles").and_then(Value::as_array) {
+                for entry in arr {
+                    if let Some(t) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        titles.push(t.to_string());
+                    }
+                }
+            }
+            titles
+        },
         file: request.get("file").and_then(Value::as_str).map(|s| s.to_string()),
         task: request.get("task").and_then(Value::as_str).map(|s| s.to_string()),
         tasks: Vec::new(),

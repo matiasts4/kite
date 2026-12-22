@@ -15,6 +15,9 @@ mod runs;
 mod commands;
 mod scheduler;
 mod triggers;
+mod once_wait;
+pub mod pr_watch;
+mod github_events;
 
 #[cfg(test)]
 mod tests;
@@ -70,6 +73,15 @@ use scheduler::*;
 #[cfg(test)]
 #[allow(unused_imports)]
 use triggers::*;
+#[cfg(test)]
+#[allow(unused_imports)]
+use once_wait::*;
+#[cfg(test)]
+#[allow(unused_imports)]
+use pr_watch::*;
+#[cfg(test)]
+#[allow(unused_imports)]
+use github_events::*;
 
 pub use types::{
     MAX_NOTEPAD_KEY_BYTES, MAX_NOTEPAD_TOTAL_BYTES, ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
@@ -122,11 +134,26 @@ pub(crate) use execution::try_budget_gate_and_remote_dispatch_with;
 pub use runs::*;
 pub use commands::*;
 
-pub use scheduler::tick_due_routines_at;
+pub use scheduler::{
+    run_nightly_memory_consolidation_at, run_workspace_signal_backlog_seed_at,
+    tick_due_routines_at,
+};
 
 pub use triggers::{
     ensure_starter_routine_for_posture, poll_workspace_git_events,
     run_hourly_skill_curator_housekeeping_at, start_routine_scheduler,
     trigger_session_open_routines, trigger_session_open_routines_at,
     trigger_session_open_routines_for_workspace, trigger_session_open_routines_for_workspace_at,
+};
+
+pub use once_wait::{
+    active_once_wait_for_item, evaluate_once_wait_expiry, is_once_wait_routine,
+    ONCE_WAIT_DEFAULT_EXPIRY_MS, ONCE_WAIT_MAX_DEADLINE_MS,
+};
+
+pub use pr_watch::*;
+
+pub use github_events::{
+    has_enabled_github_event_routines, poll_github_events, GITHUB_EVENT_KINDS,
+    GITHUB_POLL_INTERVAL_MS,
 };

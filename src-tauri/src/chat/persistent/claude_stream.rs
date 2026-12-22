@@ -624,7 +624,7 @@ fn parse_result_message(raw: &str, value: &Value) -> Vec<TransportEvent> {
         || value.get("modelUsage").is_some()
         || value.get("total_cost_usd").is_some()
     {
-        events.push(TransportEvent::Activity(raw.to_string()));
+        events.push(TransportEvent::Activity(crate::chat::runtime::context_pipeline::tag_claude_result_activity(raw, value)));
     }
     let subtype = value
         .get("subtype")
@@ -655,7 +655,7 @@ pub struct ClaudeStreamSession {
     options: ClaudeLaunchOptions,
     program: Option<PathBuf>,
     child: Option<HiddenChild>,
-    stdin: Option<Box<dyn Write + Send>>,
+    pub(super) stdin: Option<Box<dyn Write + Send>>,
     reader: Option<JoinHandle<()>>,
     stderr_reader: Option<JoinHandle<()>>,
     stderr_tail: Arc<Mutex<String>>,
@@ -664,19 +664,22 @@ pub struct ClaudeStreamSession {
     ready: Arc<Condvar>,
     resume: Arc<Mutex<Option<String>>>,
     saw_stream_text_delta: Arc<AtomicBool>,
-    eof: Arc<AtomicBool>,
-    stopping: bool,
+    pub(super) eof: Arc<AtomicBool>,
+    pub(super) stopping: bool,
     spawns: u32,
     next_request_id: u64,
     handshake_timeout: Duration,
-    control_timeout: Duration,
+    pub(super) control_timeout: Duration,
     interrupt_timeout: Duration,
+    pub(super) auto_query_context_usage: bool,
 }
 
 impl ClaudeStreamSession {
     /// Creates a new `ClaudeStreamSession` with default launch options.
     pub fn new(controls: PersistentControls) -> Self {
-        Self::with_options(controls, None, ClaudeLaunchOptions::default())
+        let mut s = Self::with_options(controls, None, ClaudeLaunchOptions::default());
+        s.auto_query_context_usage = true;
+        s
     }
 
     /// Creates a `ClaudeStreamSession` with an explicit CLI executable override for tests or custom paths.
@@ -711,6 +714,7 @@ impl ClaudeStreamSession {
             handshake_timeout: CLAUDE_HANDSHAKE_TIMEOUT,
             control_timeout: CLAUDE_CONTROL_TIMEOUT,
             interrupt_timeout: CLAUDE_INTERRUPT_TIMEOUT,
+            auto_query_context_usage: false,
         }
     }
 
@@ -721,6 +725,7 @@ impl ClaudeStreamSession {
         stdout: Box<dyn Read + Send>,
     ) -> Self {
         let mut session = Self::new(controls);
+        session.auto_query_context_usage = false;
         session.stdin = Some(stdin);
         session.spawns = 1;
         session.handshake_timeout = Duration::from_secs(2);
@@ -745,15 +750,6 @@ impl ClaudeStreamSession {
             )
         }));
         session
-    }
-
-    /// Queries the live session's active context usage via `get_context_usage`.
-    pub fn get_context_usage(&mut self) -> Result<Value, String> {
-        let response = self.send_control_request(
-            json!({ "subtype": "get_context_usage" }),
-            self.control_timeout,
-        )?;
-        Ok(response.payload.unwrap_or(Value::Null))
     }
 
     fn alloc_request_id(&mut self) -> String {
@@ -811,7 +807,7 @@ impl ClaudeStreamSession {
         }
     }
 
-    fn send_control_request(
+    pub(super) fn send_control_request(
         &mut self,
         request: Value,
         timeout: Duration,
@@ -979,9 +975,8 @@ impl SessionTransport for ClaudeStreamSession {
             std::thread::spawn(move || read_tail(&mut pipe, tail))
         });
 
-        if let Err(reason) = self.initialize_session() {
-            return self.fail_start(reason);
-        }
+        if let Err(reason) = self.initialize_session() { return self.fail_start(reason); }
+        if let Some(req) = crate::chat::runtime::context_pipeline::claude_background_compaction_request() { let _ = self.send_control_request(req, self.control_timeout); }
         self.spawns += 1;
         Ok(())
     }
@@ -1044,6 +1039,7 @@ impl SessionTransport for ClaudeStreamSession {
             .lock()
             .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default();
+        self.maybe_attach_turn_end_context_usage(&mut events);
 
         let reader_finished = self
             .reader
@@ -1606,10 +1602,12 @@ mod tests {
         .to_string();
         let ok_parsed = parse_claude_stream_line(&ok_line);
         assert_eq!(ok_parsed.conversation_id.as_deref(), Some("sess-9"));
+        let mut expected_val: Value = serde_json::from_str(&ok_line).unwrap();
+        expected_val["billingOnly"] = json!(true);
         assert_eq!(
             ok_parsed.events,
             vec![
-                TransportEvent::Activity(ok_line),
+                TransportEvent::Activity(expected_val.to_string()),
                 TransportEvent::TurnEnded,
             ]
         );

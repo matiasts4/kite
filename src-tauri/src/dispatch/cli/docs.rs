@@ -8,6 +8,7 @@ pub(super) fn format_subagent_settings_section(
         settings.stack.iter().filter(|e| e.enabled).collect();
     if enabled.is_empty()
         && settings.default_delegation.is_none()
+        && settings.lightweight_delegation.is_none()
         && settings.browser_delegation.is_none()
         && settings.override_policy == crate::subagent_settings::OverridePolicy::Allow
         && roles.is_empty()
@@ -28,6 +29,17 @@ pub(super) fn format_subagent_settings_section(
         out.push(format!(
             "- Default subagent delegation: `{}/{}`{eff}",
             def.provider, def.model
+        ));
+    }
+    if let Some(lw) = settings.lightweight_delegation.as_ref() {
+        let eff = lw
+            .effort
+            .as_deref()
+            .map(|e| format!(" (effort: {e})"))
+            .unwrap_or_default();
+        out.push(format!(
+            "- Lightweight delegation: `{}/{}`{eff}",
+            lw.provider, lw.model
         ));
     }
     if let Some(bd) = settings.browser_delegation.as_ref() {
@@ -118,7 +130,7 @@ Commands:
   kite dispatch providers [--refresh]
   kite dispatch models [<provider>] [--refresh]
   kite dispatch run <program> \"<task>\"
-  kite dispatch run --via thread [--provider <provider>] [--model <model>] [--effort <level>] [--role \"<name_or_title>\"] [--workspace inherit|share|branch] [--task \"<t1>\" --task \"<t2>\"] [--count <1..8>] [--override-stack] [--wait] [--timeout-ms <ms>] [\"<task>\"]
+  kite dispatch run --via thread [--provider <provider>] [--model <model>] [--effort <level>] [--role <slug>] [--title \"<mission>\"] [--workspace inherit|share|branch] [--task \"<t1>\" --task \"<t2>\"] [--count <1..8>] [--override-stack] [--wait] [--timeout-ms <ms>] [\"<task>\"]
   kite dispatch run --via terminal --engine <engine> --name <alias> [--parent <address>] [--file <path>] [--pane] [--hidden]
   kite dispatch run --role <name> --name <alias> [--file <path>]
   kite dispatch send <address> \"<text>\" [--file <path>] [--if ready] [--force] [--wait] [--timeout-ms <ms>]
@@ -157,15 +169,15 @@ Live Provider & Model Discovery (Run Before Picking a Custom Provider):
 - When the user explicitly requests a specific model or provider outside the curated stack (`ask` override policy), pass `--override-stack` (or `override_stack: true` in MCP); if an explicit model/provider is unavailable, Kite automatically falls back to configured defaults.{config_section}
 
 Cross-provider subagents (`--via thread` & `kite_subagent_*` MCP tools):
-- First-class MCP tools (`kite dispatch mcp`; schemas under `mcp/kite-dispatch/`): prefer `kite_subagent_run` (`task`, `tasks`, `n`, `role`, `host` [optional paired remote node ID/name; omit for local], `provider`, `model`, `effort`, `workspace`, `wait`, `timeout_ms` [default 120000, max 150000], `override_stack`), `kite_subagent_send` (`target`, `message`, `wait`, `timeout_ms`), `kite_subagent_wait` (`targets`, `children`, `timeout_ms` — if a wait slice elapses while subagents are still active, call `kite_subagent_wait` again instead of polling `kite_subagent_read`), `kite_subagent_read` (`target`, `last`, `lines`; bounded to 8000 chars), `kite_subagent_stop` (`target`, `reason`; cleanly cancels stalled/abandoned workers), and `kite_swarm` (`action`, `members`, `fork`, `wait_for`, `until`, `merge`, `analytics`) when available.
+- First-class MCP tools (`kite dispatch mcp`; schemas under `mcp/kite-dispatch/`): prefer `kite_subagent_run` (`task`, `tasks`, `n`, `title`, `titles`, `role`, `host` [optional paired remote node ID/name; omit for local], `provider`, `model`, `effort`, `workspace`, `wait`, `timeout_ms` [default 120000, max 150000], `override_stack`), `kite_subagent_send` (`target`, `message`, `wait`, `timeout_ms`), `kite_subagent_wait` (`targets`, `children`, `timeout_ms` — if a wait slice elapses while subagents are still active, call `kite_subagent_wait` again instead of polling `kite_subagent_read`), `kite_subagent_read` (`target`, `last`, `lines`; bounded to 8000 chars), `kite_subagent_stop` (`target`, `reason`; cleanly cancels stalled/abandoned workers), and `kite_swarm` (`action`, `members`, `fork`, `wait_for`, `until`, `merge`, `analytics`) when available.
 - Inside Thread Mode (`KITE_DISPATCH=1` / `KITE_THREAD_MODE=1`, even if `KITE_ADDRESS` is empty), `--via` defaults to `thread` (or pass `--via thread` explicitly) and never falls back to native `invoke_subagent`. Keep the main orchestrator on a heavy reasoning model and delegate focused tasks to the user's configured default subagent or curated stack (`--provider`, `--model`, optional `--effort minimal|low|medium|high|xhigh|max|ultra`).
-- Always pass a crisp `--role \"<title>\"` (or a configured role slug from `Settings -> Subagents`) and quote prompts cleanly (never embed shell redirections like `2>&1` or pipes as unquoted prompt words).
+- Pass a concise 2-6 word mission `--title \"<what it will do>\"` (`title` / `titles` in MCP) alongside `--role <slug>` (execution profile from `Settings -> Subagents`), so parallel workers show distinct task-oriented names instead of repeating the same role slug; quote prompts cleanly (never embed shell redirections like `2>&1` or pipes as unquoted prompt words).
 - Single blocking call using configured default (`--wait` prints the child's final reply and `[subagent_id: thread:<id>]`):
-  kite dispatch run --via thread --role \"Fast Executor\" --workspace inherit --wait \"<task>\"
+  kite dispatch run --via thread --role hunter --title \"Fix draft tab spinner\" --workspace inherit --wait \"<task>\"
 - Single blocking call with explicit stack provider/model (when multiple stack entries exist or user requested a specific model):
-  kite dispatch run --via thread --provider <provider> [--model <fast_model_id>] --role \"Fast Executor\" --workspace share --wait \"<task>\"
+  kite dispatch run --via thread --provider <provider> [--model <fast_model_id>] --role hunter --title \"Implement API handler\" --workspace share --wait \"<task>\"
 - Batch parallel fan-out in one call (`--task` or `--count 1..8`) or multi-turn follow-up (`send --wait`):
-  kite dispatch run --via thread --role \"Fast Executor\" --workspace share --task \"<task 1>\" --task \"<task 2>\" --wait
+  kite dispatch run --via thread --role hunter --title \"Update schema\" --title \"Add tests\" --workspace share --task \"<task 1>\" --task \"<task 2>\" --wait
   kite dispatch send thread:<id> \"<task>\" --wait
 - Parallel fan-out without `--wait`: launch multiple child threads (use `--workspace share` or `branch` for isolated git worktrees when editing files concurrently; `inherit` shares the workspace), then wait and inspect:
   kite dispatch wait thread:<id>   # or: kite dispatch wait --children all
@@ -175,7 +187,7 @@ Cross-provider subagents (`--via thread` & `kite_subagent_*` MCP tools):
 Cross-provider swarm (`kite dispatch swarm`):
 - Coordinate multi-agent teams across providers/models on a monotonic `#seq` board:
   kite dispatch swarm title \"<title>\"
-  kite dispatch swarm add --name <role> [--provider <provider>] [--model <model>] [--effort <level>] [--workspace inherit|share|branch] [--channels <ch1,ch2>] [--fork <member|coordinator>] [--role \"<title>\"] [--override-stack] --brief \"<assignment>\"
+  kite dispatch swarm add --name <role> [--provider <provider>] [--model <model>] [--effort <level>] [--workspace inherit|share|branch] [--channels <ch1,ch2>] [--fork <member|coordinator>] [--role <slug>] [--title \"<mission>\"] [--override-stack] --brief \"<assignment>\"
   kite dispatch swarm post [--channel <channel>] \"<message>\"
   kite dispatch swarm read [--since <seq>] [--channel <channel|*>]
   kite dispatch swarm wait [--since <seq>] [--mentions-only] [--wait-for <csv>] [--until any|all_settled] [--channel <ch>] [--timeout-ms <ms>]
@@ -218,7 +230,7 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent diff <status|file_diff> [--path <file>] [--workspace-id <id>] [--staged]` (`kite_diff`)
 - `kite browser <discover|tabs|open|close|snapshot|act|batch|replay|save_recipe|console|network|errors|screenshot|eval|takeover|resume|receipt> ...` (`kite_browser`; built-in `--role browser` subagent uses lightweight routing + Kite's embedded RightDock browser with 1-turn `open` snapshots, `kite-ctx` AX diffs, Set-of-Mark screenshots, and 0-token replay recipes)
 - `kite android <discover|emulator|open|launch|snapshot|act|batch|save_recipe|replay|screenshot|logs|errors|takeover|resume|receipt> ...` (`kite_android`; built-in `--role android` subagent reuses lightweight routing + Device Hub mirroring with 1-turn `open` layout compression, `@aN`/`#N` targets, logcat crushing, and replay recipes)
-- `kite show --payload '<json>'` (`kite_show`; render interactive `stats`, `chart`, `table`, `flow`/`sequence`/`mermaid`, `blueprint`, `diff`, `image`/`compare`, `prototype`, `log`, or `choice`/`confirm` blocks in RightDock Show only when visual output is requested or clearly helpful; reuse the same `pane` slug to update in place; never claim to have opened Show unless the call succeeded)
+- `kite show --payload '<json>'` (`kite_show`; render interactive surfaces natively inline in chat across 12 kinds: `diagram`, `sequence`, `erd`, `state`, `timeline`, `table`, `form`, `checklist`, `kanban`, `chart`, `review`, `html` via `action: show|update|close` with `id`/`spec`/`patch` and `placement: \"inline\"` default, plus legacy `blocks[]` including `prototype`; fast-path: use the inline schema templates and compact `\"id[kind]: Label\"` / `\"a->b: Label\"` shorthands grounded with <=2 `kite_batch_search`/`kite_outline` calls — never `codegraph sync`; update by stable `id` instead of duplicating; never claim to have rendered a surface unless the call succeeded)
 
 Envelope:
 [kite from=\"<alias-or-address>\"]
@@ -388,23 +400,11 @@ pub fn compose_thread_rules_markdown_with(
         "\
 <!-- kite-dispatch:start -->
 ## Kite Subagents & Swarms (`kite-dispatch`)
-
-When `KITE_DISPATCH=1` or `KITE_THREAD_MODE=1` (even if `KITE_ADDRESS` is empty), use Kite (`RightDock`); NEVER fall back to native `invoke_subagent`. Omit `provider`/`model` by default to use `Settings -> Subagents` defaults; pass explicit `model` + `override_stack: true` when requested (auto-falls back to defaults if unavailable).
-- MCP (`mcp/kite-dispatch/`):
-  - `kite_subagent_run` (`task|tasks`, `n:1..8`, `role`, `host`, `workspace: inherit|share|branch`, `wait`, `provider`, `model`, `effort`, `override_stack`)
-  - `kite_subagent_send` (`target:\"thread:<id>\"`, `message`, `wait:true`)
-  - `kite_subagent_wait` (`targets` | `children: all|any`)
-  - `kite_subagent_read` / `kite_subagent_stop` (`target:\"thread:<id>\"`, `last:true` | `reason`)
-  - `kite_swarm` (`action: title|add|post|read|wait|status|model|kill|channel|view|merge|analytics`, `members`, `fork`, `wait_for`/`until`; extensible Pack roles)
-  - Native `/swarm`: on Antigravity `/swarm`, use `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`.
-  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_bg_task`, `kite_web_fetch`, `kite_browser`, `kite_android`, `kite_show` (RightDock Show)
-  - Handoffs: `kite_ctx` `share_put`/`share_get` + `<<ccr:HASH>>`.
-- CLI:
-  - `kite dispatch run --via thread --role \"<Role>\" --workspace inherit --wait \"<task>\"` (`--task`/`--count`)
-  - `kite dispatch send thread:<id> \"<task>\" --wait`
-  - `kite dispatch swarm ...`
-  - `kite agent thread launch --prompt \"<task>\"` (user chat only; NEVER subtasks)
-  - `kite show --payload '<json>'`; UI QA: `role:\"browser\"` (`kite-browser`), `role:\"android\"` (`kite-android`), omit model, cite `hostFacts`{config_section}
+When `KITE_DISPATCH=1` or `KITE_THREAD_MODE=1` (even if `KITE_ADDRESS` is empty), use Kite; never `invoke_subagent`. Omit `provider`/`model` for defaults; use `override_stack: true` for explicit models.
+- MCP (`mcp/kite-dispatch/`): `kite_subagent_run` (`task|tasks`, `n`, `title|titles`, `role`, `host`, `workspace`, `wait`, `effort`, `override_stack`), `kite_subagent_send`, `kite_subagent_wait`, `kite_subagent_read`, `kite_subagent_stop`, `kite_swarm` (`fork`, `wait_for`/`until`, `merge`, `analytics`; Pack roles). Pass a concise mission `title` per worker. On `/swarm`, use `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`.
+- Tools: `kite_ctx` (`share_put`/`share_get`, `<<ccr:HASH>>`), `kite_thread`, `kite_memory`, `kite_tasks`, `kite_diff`, `kite_bg_task`, `kite_browser`, `kite_android`, `kite_show`.
+- CLI: `kite dispatch run --via thread` (`--title`/`--task`/`--count`) | `kite dispatch send thread:<id>` | `kite dispatch swarm`. UI QA: `kite-browser`/`kite-android`, cite `hostFacts`.
+- Economy: keep 1-2 file edits inline on warm parent cache; reuse workers via `kite_subagent_send`; pass large context via `share_put`/`share_get`.{config_section}
 <!-- kite-dispatch:end -->"
     )
 }
@@ -523,6 +523,21 @@ mod tests {
         assert!(manual.contains("KITE_THREAD_MODE=1"));
         assert!(manual.contains("KITE_ADDRESS"));
         assert!(manual.contains("override_stack"));
+    }
+
+    #[test]
+    fn thread_rules_include_delegation_economy_and_stay_under_budget() {
+        let settings = crate::subagent_settings::SubagentSettings::default();
+        let rules = compose_thread_rules_markdown_with(&settings, &[]);
+        assert!(rules.contains("Economy:"));
+        assert!(rules.contains("warm parent cache"));
+        assert!(rules.contains("kite_subagent_send"));
+        assert!(rules.contains("share_put"));
+        assert!(
+            rules.len() < 2048,
+            "thread rules markdown must stay under 2 KB, got {} bytes",
+            rules.len()
+        );
     }
 }
 

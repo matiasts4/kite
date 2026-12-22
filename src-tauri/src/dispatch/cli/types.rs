@@ -25,6 +25,7 @@ pub enum SwarmCommand {
         channels: Vec<String>,
         fork: Option<String>,
         role: Option<String>,
+        title: Option<String>,
         override_stack: bool,
         brief: String,
         count: Option<usize>,
@@ -111,6 +112,8 @@ pub enum Command {
         /// Set only by `--role`. A positional word is `program`, not a role.
         role: Option<String>,
         explicit_role: bool,
+        /// Optional human-facing mission title(s) passed via `--title` (repeatable for batch `--task`).
+        titles: Vec<String>,
         file: Option<String>,
         task: Option<String>,
         tasks: Vec<String>,
@@ -261,6 +264,14 @@ pub enum AgentCommand {
         cadence_seconds: u64,
         workspace_id: Option<String>,
         node_id: Option<String>,
+        once: bool,
+        deadline_unix_ms: Option<i64>,
+        linked_item_id: Option<String>,
+        cron_expr: Option<String>,
+        event_kind: Option<String>,
+        precheck_command: Option<String>,
+        precheck_expect: Option<String>,
+        routine_mode: Option<String>,
     },
     RoutineToggle {
         agent_id: Option<String>,

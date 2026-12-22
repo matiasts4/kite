@@ -62,6 +62,14 @@ fn managed_rule_modules_fit_budget_and_preserve_user_text() {
 
     let modules = managed_rule_modules();
     assert_eq!(modules.len(), 3);
+    assert!(
+        modules[0].body.contains("singular `mem_judge`"),
+        "memory rule must recommend singular mem_judge"
+    );
+    assert!(
+        modules[0].body.contains("Avoid `mem_judge_many`"),
+        "memory rule must warn against mem_judge_many over tool proxies"
+    );
     assert!(render_antigravity_rule(&modules[0]).starts_with("---\ntrigger: always_on\n---"));
     assert!(render_cursor_rule(&modules[1]).contains("alwaysApply: true"));
 
@@ -926,4 +934,119 @@ fn antigravity_proxy_wrapped_external_memory_plugin_and_hooks_disable_and_rollba
     let mcp_restored: Value = serde_json::from_str(&fs::read_to_string(&plugin_mcp).unwrap()).unwrap();
     assert!(mcp_restored["mcpServers"].get("engram").is_some());
     assert!(plugin_hooks.exists(), "rollback must restore plugin hooks.json");
+}
+
+#[test]
+fn antigravity_strips_duplicate_kite_gemini_md_and_disables_duplicate_plugins_with_rollback() {
+    let temp_home = TempDir::new().unwrap();
+    let home = temp_home.path();
+    let kite_home = home.join(".kite");
+
+    let gemini_dir = home.join(".gemini");
+    let rules_dir = gemini_dir.join("config").join("rules");
+    let kite_ctx_plugin = gemini_dir.join("config").join("plugins").join("kite-ctx");
+    let kite_dispatch_plugin = gemini_dir.join("config").join("plugins").join("kite-dispatch");
+    fs::create_dir_all(&rules_dir).unwrap();
+    fs::create_dir_all(kite_ctx_plugin.join("rules")).unwrap();
+    fs::create_dir_all(kite_dispatch_plugin.join("rules")).unwrap();
+
+    let orig_gemini_md = concat!(
+        "<!-- CODEGRAPH_START -->\nUse CodeGraph first.\n<!-- CODEGRAPH_END -->\n\n",
+        "User personal note: keep replies concise.\n\n",
+        "<!-- kite-harness:memory:start -->\ndup mem\n<!-- kite-harness:memory:end -->\n\n",
+        "<!-- kite-harness:odd:start -->\ndup odd\n<!-- kite-harness:odd:end -->\n\n",
+        "<!-- kite-harness:ctx:start -->\ndup ctx\n<!-- kite-harness:ctx:end -->\n\n",
+        "<!-- kite-ctx:start -->\nlegacy ctx\n<!-- kite-ctx:end -->\n\n",
+        "<!-- kite-dispatch:start -->\nlegacy dispatch\n<!-- kite-dispatch:end -->\n"
+    );
+    let gemini_md_path = gemini_dir.join("GEMINI.md");
+    fs::write(&gemini_md_path, orig_gemini_md).unwrap();
+    fs::write(
+        kite_ctx_plugin.join("hooks.json"),
+        r#"{"kite-ctx":{"SessionStart":[]}}"#,
+    )
+    .unwrap();
+    fs::write(kite_ctx_plugin.join("rules").join("AGENTS.md"), "# dup ctx\n").unwrap();
+    fs::write(
+        kite_dispatch_plugin.join("rules").join("AGENTS.md"),
+        "# dup dispatch\n",
+    )
+    .unwrap();
+
+    let opts = HarnessOptions {
+        hosts: vec![HarnessHost::Antigravity],
+        ..HarnessOptions::default()
+    };
+    let applied = apply_harness(home, &kite_home, &opts).unwrap();
+    let backup_id = applied.backup_id.expect("backup created");
+
+    let gemini_after = fs::read_to_string(&gemini_md_path).unwrap();
+    assert!(gemini_after.contains("<!-- CODEGRAPH_START -->"));
+    assert!(gemini_after.contains("Use CodeGraph first."));
+    assert!(gemini_after.contains("User personal note: keep replies concise."));
+    assert!(!gemini_after.contains("kite-harness:memory:start"));
+    assert!(!gemini_after.contains("kite-harness:odd:start"));
+    assert!(!gemini_after.contains("kite-harness:ctx:start"));
+    assert!(!gemini_after.contains("kite-ctx:start"));
+    assert!(!gemini_after.contains("kite-dispatch:start"));
+
+    assert!(!kite_ctx_plugin.join("hooks.json").exists());
+    assert!(!kite_ctx_plugin.join("rules").join("AGENTS.md").exists());
+    assert!(
+        kite_dispatch_plugin.join("rules").join("AGENTS.md").exists(),
+        "plugins/kite-dispatch/rules/AGENTS.md must remain as the single canonical dispatch rule copy"
+    );
+
+    // Idempotent re-plan has zero pending changes even with Gemini host also present.
+    let replan = plan_harness(
+        home,
+        &HarnessOptions {
+            hosts: vec![HarnessHost::Antigravity, HarnessHost::Gemini],
+            ..HarnessOptions::default()
+        },
+    )
+    .unwrap();
+    let gemini_md_actions: Vec<_> = replan
+        .actions
+        .iter()
+        .filter(|a| a.path.ends_with("GEMINI.md") && a.kind != PlanActionKind::Skip)
+        .collect();
+    assert!(
+        gemini_md_actions.is_empty(),
+        "GEMINI.md must not be re-written when Antigravity manages config/rules: {gemini_md_actions:?}"
+    );
+
+    // Rollback restores original GEMINI.md and duplicate plugin files cleanly.
+    rollback_backup(&kite_home, &backup_id).unwrap();
+    assert_eq!(fs::read_to_string(&gemini_md_path).unwrap(), orig_gemini_md);
+    assert!(kite_ctx_plugin.join("hooks.json").is_file());
+    assert!(kite_ctx_plugin.join("rules").join("AGENTS.md").is_file());
+    assert!(kite_dispatch_plugin.join("rules").join("AGENTS.md").is_file());
+}
+
+#[test]
+fn antigravity_gemini_md_only_kite_blocks_becomes_clean_empty() {
+    let temp_home = TempDir::new().unwrap();
+    let home = temp_home.path();
+    let kite_home = home.join(".kite");
+
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(gemini_dir.join("config").join("rules")).unwrap();
+    let gemini_md_path = gemini_dir.join("GEMINI.md");
+    fs::write(
+        &gemini_md_path,
+        "<!-- kite-harness:memory:start -->\ndup\n<!-- kite-harness:memory:end -->\n\n<!-- kite-ctx:start -->\ndup\n<!-- kite-ctx:end -->\n",
+    )
+    .unwrap();
+
+    apply_harness(
+        home,
+        &kite_home,
+        &HarnessOptions {
+            hosts: vec![HarnessHost::Antigravity],
+            ..HarnessOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(&gemini_md_path).unwrap(), "");
 }

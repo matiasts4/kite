@@ -11,7 +11,11 @@ use serde_json::Value;
 use super::page_export;
 use super::types::{
     ShowAnswerRequest, ShowBrowserExportResult, ShowLogOutput, ShowLogRunRequest, ShowPlacement,
-    ShowUpsertResult, ShowViewSpec, ShowViewVersionSummary,
+    ShowUpsertResult, ShowViewSpec,
+};
+pub use super::history::{get_version, get_version_in, list_versions, list_versions_in};
+pub(crate) use super::history::{
+    is_primary_view_json, persist_view_with_history, read_history, write_history,
 };
 use super::validation::{is_valid_pane_slug, validate_view_input, MAX_DIFF_PATCH_CHARS};
 
@@ -204,7 +208,7 @@ pub fn sanitize_thread_id(raw: &str) -> String {
     }
 }
 
-fn thread_dir_in(base_dir: &Path, thread_id: &str) -> PathBuf {
+pub(crate) fn thread_dir_in(base_dir: &Path, thread_id: &str) -> PathBuf {
     base_dir.join(sanitize_thread_id(thread_id))
 }
 
@@ -220,67 +224,7 @@ fn modified_ms(path: &Path) -> Option<u64> {
     Some(dur.as_millis() as u64)
 }
 
-fn history_path(thread_dir: &Path, pane: &str) -> PathBuf {
-    thread_dir.join(format!("{pane}.history.json"))
-}
-
-fn is_primary_view_json(path: &Path) -> bool {
-    if path.extension().and_then(|s| s.to_str()) != Some("json") {
-        return false;
-    }
-    !path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|name| name.ends_with(".history.json"))
-}
-
-fn read_history(thread_dir: &Path, pane: &str) -> Vec<ShowViewSpec> {
-    let path = history_path(thread_dir, pane);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(mut entries) = serde_json::from_str::<Vec<ShowViewSpec>>(&raw) else {
-        return Vec::new();
-    };
-    for entry in &mut entries {
-        entry.version = entry.version.max(1);
-        entry.version_count = entry.version_count.max(1);
-    }
-    entries
-}
-
-fn write_history(thread_dir: &Path, pane: &str, history: &[ShowViewSpec]) -> Result<(), String> {
-    let path = history_path(thread_dir, pane);
-    let serialized = serde_json::to_string_pretty(history)
-        .map_err(|e| format!("Failed to serialize show view history: {e}"))?;
-    std::fs::write(&path, serialized)
-        .map_err(|e| format!("Failed to write show view history {}: {e}", path.display()))
-}
-
-fn summarize_view_version(view: &ShowViewSpec) -> ShowViewVersionSummary {
-    let mut block_types = Vec::new();
-    for block in &view.blocks {
-        if let Some(kind) = block
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if !block_types.iter().any(|existing| existing == kind) {
-                block_types.push(kind.to_string());
-            }
-        }
-    }
-    ShowViewVersionSummary {
-        version: view.version.max(1),
-        title: view.title.clone(),
-        updated_at: view.updated_at,
-        block_count: view.blocks.len(),
-        block_types,
-    }
-}
-
-fn prune_stale_views_in(base_dir: &Path, cutoff_ms: u64) {
+pub(crate) fn prune_stale_views_in(base_dir: &Path, cutoff_ms: u64) {
     let Ok(thread_dirs) = std::fs::read_dir(base_dir) else {
         return;
     };
@@ -406,7 +350,12 @@ fn hydrate_view(thread_dir: &Path, mut view: ShowViewSpec) -> ShowViewSpec {
     view
 }
 
+pub use super::surface::events::{apply_surface_event, apply_surface_event_with};
+
 pub fn upsert_view_in(base_dir: &Path, input: &Value) -> Result<ShowUpsertResult, String> {
+    if super::surface::is_unified_surface_payload(input) {
+        return super::surface::events::upsert_surface_in(base_dir, input);
+    }
     validate_view_input(input)?;
 
     let root = input
@@ -479,56 +428,28 @@ pub fn upsert_view_in(base_dir: &Path, input: &Value) -> Result<ShowUpsertResult
         .iter()
         .any(|b| b.get("type").and_then(Value::as_str) == Some("log"));
 
-    let (next_version, mut history) = if let Some(mut prev) = existing {
-        let mut hist = read_history(&t_dir, &pane);
-        if hist.is_empty() {
-            prev.version = prev.version.max(1);
-            prev.version_count = 1;
-            hist.push(prev.clone());
-        }
-        let last_history_version = hist.last().map(|v| v.version.max(1)).unwrap_or(1);
-        let next = prev
-            .version
-            .max(last_history_version)
-            .saturating_add(1)
-            .max(2);
-        (next, hist)
-    } else {
-        (1, Vec::new())
-    };
-
-    let mut view = ShowViewSpec {
-        pane: pane.clone(),
-        title,
-        thread_id: thread_id.clone(),
-        placement,
-        at: created_at,
-        updated_at: ts,
-        version: next_version,
-        version_count: 1,
-        url,
-        cwd,
-        blueprint_path: blueprint_path.clone(),
-        blocks,
-    };
-
-    history.push(view.clone());
-    if history.len() > MAX_VIEW_HISTORY {
-        let excess = history.len() - MAX_VIEW_HISTORY;
-        history.drain(0..excess);
-    }
-    let version_count = history.len() as u32;
-    view.version_count = version_count;
-    if let Some(last) = history.last_mut() {
-        last.version_count = version_count;
-    }
-
-    write_history(&t_dir, &pane, &history)?;
-
-    let serialized = serde_json::to_string_pretty(&view)
-        .map_err(|e| format!("Failed to serialize show view: {e}"))?;
-    std::fs::write(&json_path, serialized)
-        .map_err(|e| format!("Failed to write show view {}: {e}", json_path.display()))?;
+    let view = persist_view_with_history(
+        &t_dir,
+        existing,
+        ShowViewSpec {
+            pane: pane.clone(),
+            title,
+            thread_id: thread_id.clone(),
+            placement,
+            at: created_at,
+            updated_at: ts,
+            version: 1,
+            version_count: 1,
+            url,
+            cwd,
+            blueprint_path: blueprint_path.clone(),
+            blocks,
+            surface_kind: None,
+            surface_spec: None,
+            closed: false,
+            events: Vec::new(),
+        },
+    )?;
 
     let browser_url = if placement == ShowPlacement::Browser {
         Some(page_export::write_browser_html_file(&t_dir, &view)?.file_url)
@@ -562,6 +483,8 @@ pub fn upsert_view_in(base_dir: &Path, input: &Value) -> Result<ShowUpsertResult
         blueprint_path,
         browser_url,
         message,
+        closed: false,
+        surface_kind: None,
     })
 }
 
@@ -648,78 +571,6 @@ pub fn delete_view_in(base_dir: &Path, thread_id: &str, pane: &str) -> Result<bo
 
 pub fn delete_view(thread_id: &str, pane: &str) -> Result<bool, String> {
     delete_view_in(&default_show_root(), thread_id, pane)
-}
-
-pub fn list_versions_in(
-    base_dir: &Path,
-    thread_id: &str,
-    pane: &str,
-) -> Result<Vec<ShowViewVersionSummary>, String> {
-    let clean_pane = pane.trim();
-    if !is_valid_pane_slug(clean_pane) {
-        return Err(format!("at /pane: invalid pane slug '{clean_pane}'"));
-    }
-    let t_dir = thread_dir_in(base_dir, thread_id);
-    let history = read_history(&t_dir, clean_pane);
-    if !history.is_empty() {
-        let mut summaries: Vec<ShowViewVersionSummary> =
-            history.iter().rev().map(summarize_view_version).collect();
-        summaries.sort_by(|a, b| b.version.cmp(&a.version));
-        return Ok(summaries);
-    }
-    match get_view_in(base_dir, thread_id, clean_pane)? {
-        Some(view) => Ok(vec![summarize_view_version(&view)]),
-        None => Ok(Vec::new()),
-    }
-}
-
-pub fn list_versions(thread_id: &str, pane: &str) -> Result<Vec<ShowViewVersionSummary>, String> {
-    list_versions_in(&default_show_root(), thread_id, pane)
-}
-
-pub fn get_version_in(
-    base_dir: &Path,
-    thread_id: &str,
-    pane: &str,
-    version: u32,
-) -> Result<Option<ShowViewSpec>, String> {
-    let clean_pane = pane.trim();
-    if !is_valid_pane_slug(clean_pane) {
-        return Err(format!("at /pane: invalid pane slug '{clean_pane}'"));
-    }
-    let t_dir = thread_dir_in(base_dir, thread_id);
-    let history = read_history(&t_dir, clean_pane);
-    let current = get_view_in(base_dir, thread_id, clean_pane)?;
-    let version_count = history.len().max(usize::from(current.is_some())) as u32;
-
-    if let Some(mut snap) = history
-        .iter()
-        .rev()
-        .find(|v| v.version.max(1) == version)
-        .cloned()
-    {
-        snap.version = snap.version.max(1);
-        snap.version_count = version_count.max(1);
-        return Ok(Some(snap));
-    }
-
-    if let Some(mut cur) = current {
-        if cur.version.max(1) == version {
-            cur.version = cur.version.max(1);
-            cur.version_count = version_count.max(1);
-            return Ok(Some(cur));
-        }
-    }
-
-    Ok(None)
-}
-
-pub fn get_version(
-    thread_id: &str,
-    pane: &str,
-    version: u32,
-) -> Result<Option<ShowViewSpec>, String> {
-    get_version_in(&default_show_root(), thread_id, pane, version)
 }
 
 pub fn format_answer_text(

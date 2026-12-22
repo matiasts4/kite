@@ -26,6 +26,7 @@ pub struct StartThreadRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub role: Option<String>,
+    pub title: Option<String>,
     pub workspace_mode: Option<String>,
     pub name: Option<String>,
     pub task: String,

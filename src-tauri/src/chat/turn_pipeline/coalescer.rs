@@ -313,6 +313,8 @@ pub fn usage_from_provider(
         cached_input_tokens,
         context_window_tokens,
         duration_seconds,
+        context_usage: None,
+        billing_only: false,
     }
 }
 

@@ -1165,6 +1165,7 @@ mod tests {
                 SwarmMember {
                     name: "css-polisher-1".to_string(),
                     role: "@css-polisher-1".to_string(),
+                    title: None,
                     system_role: Some("worker".to_string()),
                     provider: None,
                     model: None,
@@ -1191,6 +1192,7 @@ mod tests {
                 SwarmMember {
                     name: "css-polisher-2".to_string(),
                     role: "@css-polisher-2".to_string(),
+                    title: None,
                     system_role: Some("worker".to_string()),
                     provider: None,
                     model: None,

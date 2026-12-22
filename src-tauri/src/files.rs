@@ -396,6 +396,11 @@ pub fn save_text(workspace_id: &str, resource_id: &str, entry_id: &str, expected
         return Err(FilesError::new("files_edit_unsupported", "This file format cannot be saved safely."));
     }
     fs::write(&canonical, text.as_bytes()).map_err(|_| FilesError::new("files_workspace_unavailable", "That workspace folder is unavailable."))?;
+    crate::agent_mind::readd_guard::maybe_record_editor_save_for_path(
+        &canonical,
+        &String::from_utf8_lossy(&current),
+        text,
+    );
     Ok(text_payload(resource_id, entry_id, text, true))
 }
 
@@ -1341,7 +1346,7 @@ fn find_entry_in_tree(root: &Path, relative_suffix: &str, prefer_dir: bool) -> O
     }
 }
 
-fn locate_candidate_with_root(root: &Path, candidate: &str) -> Option<(PathBuf, Option<u32>, Option<u32>)> {
+pub(crate) fn locate_candidate_with_root(root: &Path, candidate: &str) -> Option<(PathBuf, Option<u32>, Option<u32>)> {
     let (stripped_path, line, col) = parse_line_and_strip(candidate);
     let mut clean = stripped_path
         .trim_matches(|c| matches!(c, '\'' | '"' | '`' | '(' | ')' | '[' | ']' | '<' | '>'))
@@ -1828,9 +1833,9 @@ pub fn close_files_resource(request: Option<Value>) -> Value {
 }
 
 const WORKSPACE_ENTRIES_MAX_DEPTH: usize = 10;
-const WORKSPACE_ENTRIES_MAX_VISITED: usize = 15_000;
-const WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS: usize = 2000;
-const WORKSPACE_ENTRIES_DEFAULT_MAX_FILES: usize = 4000;
+const WORKSPACE_ENTRIES_MAX_VISITED: usize = 30_000;
+const WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS: usize = 3000;
+const WORKSPACE_ENTRIES_DEFAULT_MAX_FILES: usize = 8000;
 
 fn should_skip_workspace_index_dir(name: &str) -> bool {
     matches!(
@@ -1844,13 +1849,39 @@ fn should_skip_workspace_index_dir(name: &str) -> bool {
             | ".next"
             | ".turbo"
             | ".nuxt"
+            | ".svelte-kit"
+            | ".vite"
+            | ".swc"
+            | ".expo"
+            | ".gradle"
+            | ".idea"
+            | ".codegraph"
+            | ".playwright"
+            | "playwright-report"
+            | "storybook-static"
             | "__pycache__"
+            | ".pytest_cache"
+            | ".mypy_cache"
+            | ".ruff_cache"
             | ".venv"
             | "venv"
             | "out"
             | ".cache"
             | "test-results"
             | ".parcel-cache"
+    )
+}
+
+fn should_skip_workspace_index_rel(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        ".kite/worktrees"
+            | ".kite/scratch"
+            | ".kite/tools"
+            | ".kite/cache"
+            | ".kite/art-archive"
+            | ".kite/diagnostics"
     )
 }
 
@@ -1906,6 +1937,7 @@ fn list_workspace_entries_for_root(
 
         dir_children.sort_by(|a, b| {
             b.2.cmp(&a.2)
+                .then_with(|| a.0.starts_with('.').cmp(&b.0.starts_with('.')))
                 .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
                 .then_with(|| a.0.cmp(&b.0))
         });
@@ -1919,6 +1951,9 @@ fn list_workspace_entries_for_root(
             }
             let rel = relative_key(root, &canonical);
             if rel.is_empty() {
+                continue;
+            }
+            if is_dir && should_skip_workspace_index_rel(&rel) {
                 continue;
             }
             if is_dir {
@@ -1959,12 +1994,12 @@ pub async fn list_workspace_entries(request: Option<Value>) -> Result<Value, Fil
         let max_folders = req
             .and_then(|r| r.get("maxFolders"))
             .and_then(|v| v.as_u64())
-            .map(|n| (n as usize).clamp(1, 5000))
+            .map(|n| (n as usize).clamp(1, 8000))
             .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FOLDERS);
         let max_files = req
             .and_then(|r| r.get("maxFiles"))
             .and_then(|v| v.as_u64())
-            .map(|n| (n as usize).clamp(1, 10_000))
+            .map(|n| (n as usize).clamp(1, 15_000))
             .unwrap_or(WORKSPACE_ENTRIES_DEFAULT_MAX_FILES);
 
         let root = workspace_root(workspace_id)?;

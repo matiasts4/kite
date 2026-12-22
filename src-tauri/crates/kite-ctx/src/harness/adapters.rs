@@ -332,6 +332,9 @@ pub(crate) fn build_host_desired_files(
             if options.replace_external_memory {
                 plan_legacy_rule_disables(host, &rules_dir, &mut plans);
             }
+            if has_rules || has_hooks || options.replace_external_memory {
+                legacy_cleanup::plan_antigravity_duplicate_kite_disables(home, has_rules || options.replace_external_memory, has_hooks || options.replace_external_memory, &mut plans)?;
+            }
             if has_guardrails {
                 plan_standalone_guardrails_file(
                     host,
@@ -549,15 +552,9 @@ pub(crate) fn build_host_desired_files(
                     &mut plans,
                 )?;
             }
-            if has_rules || options.replace_external_memory {
-                plan_single_file_rules(
-                    host,
-                    home.join(".gemini").join("GEMINI.md"),
-                    "GEMINI.md",
-                    has_rules,
-                    options.replace_external_memory,
-                    &mut plans,
-                )?;
+            let emit_rules = has_rules && !home.join(".gemini").join("config").join("rules").is_dir();
+            if emit_rules || options.replace_external_memory {
+                plan_single_file_rules(host, home.join(".gemini").join("GEMINI.md"), "GEMINI.md", emit_rules, options.replace_external_memory, &mut plans)?;
             }
         }
 

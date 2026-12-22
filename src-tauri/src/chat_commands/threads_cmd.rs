@@ -52,7 +52,7 @@ pub fn create_agent_chat(request: Option<Value>) -> Value {
     let agent_id = req
         .and_then(|r| r.get("agentId"))
         .and_then(|v| v.as_str())
-        .unwrap_or("c3333333-3333-4333-8333-333333333333");
+        .unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID);
 
     let agent_opt = {
         let items = crate::persist::agents().lock().unwrap();
@@ -180,7 +180,7 @@ pub fn load_chat_thread(request: Option<Value>) -> Value {
 
 pub fn load_agent_chat_thread(request: Option<Value>) -> Value {
     let req = body(&request);
-    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or("c3333333-3333-4333-8333-333333333333");
+    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID);
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
     {
         let items = crate::persist::threads().lock().unwrap();
@@ -242,7 +242,7 @@ pub fn rename_chat_thread(request: Option<Value>) -> Value {
 pub fn rename_agent_chat_thread(request: Option<Value>) -> Value {
     let req = body(&request);
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
-    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or("c3333333-3333-4333-8333-333333333333");
+    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID);
     let title = req.and_then(|r| r.get("title")).and_then(|v| v.as_str()).unwrap_or("Agent Chat");
     let origin = req.and_then(|r| r.get("origin")).and_then(|v| v.as_str());
     rename_thread_with_origin(thread_id, Some(agent_id), title, origin)
@@ -273,7 +273,7 @@ pub fn set_chat_thread_pinned(request: Option<Value>) -> Value {
 pub fn set_agent_chat_model(request: Option<Value>) -> Value {
     let req = body(&request);
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
-    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or("c3333333-3333-4333-8333-333333333333");
+    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID);
     let provider = req.and_then(|r| r.get("provider")).and_then(|v| v.as_str()).unwrap_or("antigravity");
     set_agent_model(agent_id, thread_id, provider, req.and_then(|r| r.get("model")))
 }
@@ -281,7 +281,7 @@ pub fn set_agent_chat_model(request: Option<Value>) -> Value {
 pub fn set_agent_chat_plan(request: Option<Value>) -> Value {
     let req = body(&request);
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
-    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or("c3333333-3333-4333-8333-333333333333");
+    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID);
     let plan = req.and_then(|r| r.get("plan")).and_then(|v| v.as_bool()).unwrap_or(false);
     set_agent_plan(agent_id, thread_id, plan)
 }

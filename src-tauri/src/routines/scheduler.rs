@@ -29,6 +29,7 @@ use super::execution::*;
 use super::runs::*;
 use super::commands::*;
 use super::triggers::*;
+use super::once_wait::*;
 
 pub(super) fn agent_allows_scheduling(agent_id: &str) -> bool {
     let roster = agents().lock().unwrap();
@@ -60,6 +61,7 @@ pub(super) fn is_routine_currently_running(record: &Value) -> bool {
 pub(super) struct DueSelectionOutcome {
     pub(super) due: Vec<(String, String)>,
     pub(super) expired: Vec<(String, String)>,
+    pub(super) once_waits_ended: Vec<(String, String, &'static str)>,
     pub(super) missed_skipped: Vec<(String, String)>,
     pub(super) mutated: bool,
 }
@@ -77,6 +79,7 @@ where
     let mut out = DueSelectionOutcome {
         due: Vec::new(),
         expired: Vec::new(),
+        once_waits_ended: Vec::new(),
         missed_skipped: Vec::new(),
         mutated: false,
     };
@@ -84,14 +87,17 @@ where
         if record.get("enabled").and_then(Value::as_bool) != Some(true) {
             continue;
         }
-        if is_routine_expired(record, now) {
-            record["enabled"] = json!(false);
+        if let Some(expiry_reason) = evaluate_once_wait_expiry(record, now) {
             out.mutated = true;
+            let linked = complete_once_wait_in_record(record, expiry_reason);
             if let (Some(agent_id), Some(routine_id)) = (
                 record.get("agentId").and_then(Value::as_str).map(str::to_string),
                 record.get("id").and_then(Value::as_str).map(str::to_string),
             ) {
                 out.expired.push((agent_id, routine_id));
+            }
+            if let Some((aid, item_id)) = linked {
+                out.once_waits_ended.push((aid, item_id, expiry_reason));
             }
             continue;
         }
@@ -189,9 +195,10 @@ pub(super) fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> u
     if estop_active || crate::remote::is_automations_disabled() {
         return 0;
     }
-    let (due, expired, missed_skipped, mutated): (
+    let (due, expired, once_waits_ended, missed_skipped, mutated): (
         Vec<(String, String, Value)>,
         Vec<(String, String)>,
+        Vec<(String, String, &'static str)>,
         Vec<(String, String)>,
         bool,
     ) = {
@@ -206,6 +213,7 @@ pub(super) fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> u
             (
                 Vec::new(),
                 selection.expired,
+                selection.once_waits_ended,
                 selection.missed_skipped,
                 selection.mutated,
             )
@@ -230,11 +238,16 @@ pub(super) fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> u
             (
                 pairs,
                 selection.expired,
+                selection.once_waits_ended,
                 selection.missed_skipped,
                 selection.mutated,
             )
         }
     };
+
+    for (agent_id, item_id, reason) in &once_waits_ended {
+        notify_wait_ended_for_item(agent_id, item_id, reason, now);
+    }
 
     for (agent_id, routine_id) in &expired {
         let _ = record_routine_run(&RoutineRunRecord {
@@ -330,5 +343,116 @@ pub fn tick_due_routines_at(now: i64) -> usize {
     let triggered = tick_due_routines_at_with_estop(now, crate::estop::is_estop_active());
     let _ = crate::background_tasks::evaluate_due_reminders(Some(now));
     triggered
+}
+
+/// Runs once-per-24h memory consolidation for registered agents when not paused by E-STOP.
+pub fn run_nightly_memory_consolidation_at(now: i64) -> usize {
+    if !crate::persist::stores_initialized() || crate::estop::is_estop_active() {
+        return 0;
+    }
+    let prev = LAST_NIGHTLY_CONSOLIDATION_CHECK_MS.load(Ordering::Relaxed);
+    if prev > 0 && now.saturating_sub(prev) < MS_PER_DAY {
+        return 0;
+    }
+    if LAST_NIGHTLY_CONSOLIDATION_CHECK_MS
+        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+        .is_err()
+    {
+        return 0;
+    }
+    let agent_ids: Vec<String> = {
+        let Ok(roster) = agents().lock() else {
+            return 0;
+        };
+        roster.iter().map(|a| a.id.clone()).collect()
+    };
+    let root = crate::agent_mind::agents_root();
+    let mut consolidated = 0usize;
+    for aid in agent_ids {
+        if crate::estop::is_estop_active() {
+            break;
+        }
+        if crate::agent_mind::should_run_nightly_consolidation_at(&root, &aid, now) {
+            if crate::agent_mind::consolidate_agent_memory_at(&root, &aid, None, None, now).is_ok()
+            {
+                consolidated += 1;
+            }
+        }
+    }
+    consolidated
+}
+
+/// Runs a lightweight workspace signal check every 6 hours to seed intent backlogs for proactive agents.
+pub fn run_workspace_signal_backlog_seed_at(now: i64) -> usize {
+    if !crate::persist::stores_initialized() || crate::estop::is_estop_active() {
+        return 0;
+    }
+    let prev = LAST_WORKSPACE_SIGNAL_SEED_MS.load(Ordering::Relaxed);
+    if prev > 0 && now.saturating_sub(prev) < 6 * MS_PER_HOUR {
+        return 0;
+    }
+    if LAST_WORKSPACE_SIGNAL_SEED_MS
+        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+        .is_err()
+    {
+        return 0;
+    }
+    let eligible_agents: Vec<String> = {
+        let Ok(roster) = agents().lock() else {
+            return 0;
+        };
+        roster
+            .iter()
+            .filter(|a| {
+                a.allow_agent_scheduling != Some(false)
+                    && matches!(
+                        a.proactive_posture.as_deref().map(str::trim),
+                        Some("proactive" | "autonomous")
+                    )
+            })
+            .map(|a| a.id.clone())
+            .collect()
+    };
+    if eligible_agents.is_empty() {
+        return 0;
+    }
+    let root = crate::agent_mind::agents_root();
+    let budget = crate::mandates::FreeLaneBudgetConfig::default();
+    let usage = crate::mandates::FreeLaneDailySpend {
+        date_utc: crate::mandates::utc_date_from_unix_ms(now),
+        spent_tokens: 0,
+        spent_minutes: 0,
+        spent_usd: 0.0,
+    };
+    let mut seeded = 0usize;
+    for aid in eligible_agents {
+        if crate::estop::is_estop_active() {
+            break;
+        }
+        let Some(workspace_dir) = resolve_routine_cwd_for_agent(Some(&aid), None) else {
+            continue;
+        };
+        let workspace_id =
+            crate::agents::find_matching_workspace_id_for_place(&workspace_dir.to_string_lossy());
+        let signals = crate::agent_mind::RepoSignalBundle {
+            workspace_id,
+            failing_checks: Vec::new(),
+            dirty_paths: Vec::new(),
+            builder_corrections: Vec::new(),
+        };
+        if let Ok(outcomes) = crate::agent_mind::seed_intent_backlog_from_workspace_at(
+            &root,
+            &aid,
+            &workspace_dir,
+            &signals,
+            &budget,
+            &usage,
+        ) {
+            if !outcomes.is_empty() {
+                seeded += 1;
+            }
+        }
+    }
+    seeded
 }
 

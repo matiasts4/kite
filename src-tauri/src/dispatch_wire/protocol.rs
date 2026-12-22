@@ -278,6 +278,7 @@ impl Port for LivePort {
                     .clone()
                     .or_else(|| profile_role.as_ref().and_then(|p| p.effort.clone())),
                 role: role_label.clone(),
+                title: request.title.clone(),
                 agent_id: profile_role.as_ref().map(|p| p.agent_id.clone()),
                 mode: profile_role.as_ref().and_then(|p| p.mode.clone()),
                 workspace_mode,

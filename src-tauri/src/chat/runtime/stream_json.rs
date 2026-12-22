@@ -350,43 +350,14 @@ pub fn handle_stream_json_value(
                     }
                 };
                 crate::background_tasks::on_thread_state_changed(thread_id);
-                let meta = crate::notifications::resolve_notification_context(
-                    Some(thread_id),
+                super::settle::emit_tool_approval_notification_if_top_level(
+                    thread_id,
+                    Some(run_id),
+                    &approval.request_id,
                     profile_id.as_deref(),
                     None,
                 );
-                {
-                    let source = if profile_id.is_some() { "agentChat" } else { "codeThread" };
-                    let module = if profile_id.is_some() { "agent" } else { "chat" };
-                    let notice = json!({
-                        "id": approval.request_id,
-                        "runId": run_id,
-                        "target": { "source": source, "id": thread_id },
-                        "profileId": profile_id,
-                        "routineId": Value::Null,
-                        "actorName": meta.actor_name,
-                        "threadTitle": meta.thread_title,
-                        "workspaceId": meta.workspace_id,
-                        "module": module,
-                        "kind": { "kind": "needsInput", "requestKind": "toolApproval" },
-                        "resolution": Value::Null,
-                        "createdAtUnixMs": now_ms(),
-                        "isRead": false,
-                        "isWaitingForInput": true
-                    });
-                    let mut notifs = notifications().lock().unwrap();
-                    if let Some(pos) = notifs.iter().position(|n| n.get("id").and_then(|v| v.as_str()) == Some(&approval.request_id)) {
-                        notifs[pos] = notice;
-                    } else {
-                        notifs.insert(0, notice);
-                        if notifs.len() > 100 {
-                            notifs.truncate(100);
-                        }
-                    }
-                }
                 crate::chat::subagents::sync_child_thread_to_parent(thread_id);
-                persist_async();
-                crate::notifications::emit_notifications_updated();
                 return true;
             }
             crate::acp::AcpStreamEvent::UnknownFrame { message } => {
@@ -448,21 +419,7 @@ pub fn handle_stream_json_value(
                     "outputTokens": output_tokens,
                     "durationSeconds": duration_seconds
                 }));
-                crate::usage_ledger::capture_live_run_usage(run_id, &usage_val);
-                {
-                    let mut live = live_turns().lock().unwrap();
-                    if let Some(run) = live.runs.get_mut(run_id) {
-                        push_event(run, json!({ "kind": "usage", "usage": usage_val.clone() }));
-                    }
-                }
-                live_cv().notify_all();
-                {
-                    let mut items = threads().lock().unwrap();
-                    if let Some(thread) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id)) {
-                        thread["usage"] = usage_val;
-                        touch(thread);
-                    }
-                }
+                super::context_pipeline::record_oneshot_result_usage(thread_id, run_id, &usage_val);
                 persist_async();
                 crate::chat::subagents::reconcile_antigravity_subagents_for_thread(
                     thread_id,
@@ -727,42 +684,13 @@ pub fn open_headless_permission(thread_id: &str, run_id: &str, permission: &str)
         }
     };
     crate::background_tasks::on_thread_state_changed(thread_id);
-    let meta = crate::notifications::resolve_notification_context(
-        Some(thread_id),
+    super::settle::emit_tool_approval_notification_if_top_level(
+        thread_id,
+        Some(run_id),
+        &request_id,
         profile_id.as_deref(),
         None,
     );
-    let source = if profile_id.is_some() { "agentChat" } else { "codeThread" };
-    let module = if profile_id.is_some() { "agent" } else { "chat" };
-    let notice = json!({
-        "id": request_id,
-        "runId": run_id,
-        "target": { "source": source, "id": thread_id },
-        "profileId": profile_id,
-        "routineId": Value::Null,
-        "actorName": meta.actor_name,
-        "threadTitle": meta.thread_title,
-        "workspaceId": meta.workspace_id,
-        "module": module,
-        "kind": { "kind": "needsInput", "requestKind": "toolApproval" },
-        "resolution": Value::Null,
-        "createdAtUnixMs": now_ms(),
-        "isRead": false,
-        "isWaitingForInput": true
-    });
-    {
-        let mut notifs = notifications().lock().unwrap();
-        if let Some(pos) = notifs.iter().position(|n| n.get("id").and_then(|v| v.as_str()) == Some(request_id.as_str())) {
-            notifs[pos] = notice;
-        } else {
-            notifs.insert(0, notice);
-            if notifs.len() > 100 {
-                notifs.truncate(100);
-            }
-        }
-    }
-    persist_async();
-    crate::notifications::emit_notifications_updated();
     crate::chat::subagents::sync_child_thread_to_parent(thread_id);
 }
 
@@ -1023,7 +951,7 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
     let runtime_active = super::state::is_thread_runtime_active(thread_id);
     let mut item = crate::chat::subagents::acp_tool_to_chat_item(&tool);
     let streaming = tool.status == "running" || tool.status == "pending";
-    let (existing, thread_active, thread_meta) = {
+    let (existing, thread_active, thread_meta, provider_session_id) = {
         let items = threads().lock().unwrap();
         let thread = items
             .iter()
@@ -1034,6 +962,12 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
                 Some("running" | "waiting")
             )
         });
+        let sess_id = thread
+            .and_then(|t| t.get("providerSessionId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let meta = thread.map(|t| {
             let is_subagent = t
                 .get("parentThreadId")
@@ -1069,7 +1003,7 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
                     .find(|it| it.get("id").and_then(Value::as_str) == Some(tool.id.as_str()))
             })
             .cloned();
-        (found, active, meta)
+        (found, active, meta, sess_id)
     };
     let already_terminal = existing
         .as_ref()
@@ -1224,8 +1158,23 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
         let clean_name = crate::acp::strip_mcp_prefix(&tool.name, &Value::Null)
             .1
             .to_ascii_lowercase();
+        let item_text = item.get("text").and_then(Value::as_str).unwrap_or("");
+        let has_bg_task_id = super::antigravity_fallback::is_provider_bg_task_tool(&clean_name)
+            && super::antigravity_fallback::extract_background_task_id(item_text).is_some();
+        let has_bg_marker = has_bg_task_id || item_text.contains("<SYSTEM_MESSAGE>");
+        if has_bg_task_id {
+            crate::background_tasks::provider_tasks::sync_antigravity_provider_task_from_item(
+                thread_id,
+                provider_session_id.as_deref(),
+                &item,
+            );
+        }
         if clean_name == "manage_subagents"
             || clean_name == "invoke_subagent"
+            || clean_name == "run_command"
+            || clean_name == "schedule"
+            || clean_name == "manage_task"
+            || has_bg_marker
             || item.get("subagentMeta").is_some()
         {
             crate::chat::subagents::reconcile_antigravity_subagents_for_thread(

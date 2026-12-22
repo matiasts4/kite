@@ -244,6 +244,7 @@ pub(super) fn parse_run_detailed<'a>(
     let mut outlive = false;
     let mut role = None;
     let mut explicit_role = false;
+    let mut titles: Vec<String> = Vec::new();
     let mut file = None;
     let mut tasks: Vec<String> = Vec::new();
     let mut count: Option<usize> = None;
@@ -327,6 +328,13 @@ pub(super) fn parse_run_detailed<'a>(
             "--role" => {
                 role = Some(need_flag_detailed(items, "--role", inline_val)?);
                 explicit_role = true;
+            }
+            "--title" | "--label" => {
+                let raw = need_flag_detailed(items, flag, inline_val)?;
+                if raw.trim().is_empty() {
+                    return Err(bad_args(format!("`{flag}` value cannot be empty.")));
+                }
+                titles.push(raw.trim().to_string());
             }
             "--file" => file = Some(need_flag_detailed(items, "--file", inline_val)?),
             "--task" => {
@@ -419,6 +427,7 @@ pub(super) fn parse_run_detailed<'a>(
         outlive,
         role,
         explicit_role,
+        titles,
         file,
         task,
         tasks,

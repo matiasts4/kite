@@ -930,8 +930,7 @@ pub fn notifications_report_attention_direct(request: Option<Value>) -> Value {
 
     {
         let mut items = notifications().lock().unwrap();
-        items.insert(0, notice);
-        truncate_notifications_preserving_campaigns(&mut items, 100);
+        insert_or_dedup_notification(&mut items, notice, SETTLED_DEDUP_WINDOW_MS);
     }
 
     let snapshot = make_notifications_snapshot();
@@ -1302,6 +1301,13 @@ fn is_protected_campaign_notification(item: &Value) -> bool {
     let waiting = item.get("isWaitingForInput").and_then(Value::as_bool) == Some(true);
     unread || waiting
 }
+
+#[path = "notifications_dedup.rs"]
+mod dedup;
+pub(crate) use dedup::{
+    enrich_existing_routine_notification, insert_or_dedup_notification, AUTOPILOT_DEDUP_WINDOW_MS,
+    SETTLED_DEDUP_WINDOW_MS,
+};
 
 fn truncate_notifications_preserving_campaigns(items: &mut Vec<Value>, limit: usize) {
     while items.len() > limit {
@@ -2248,47 +2254,6 @@ mod tests {
         assert_eq!(routine_records[0]["actorName"], "Chip Worker");
         assert_eq!(routine_records[0]["threadTitle"], "Nightly Firmware Audit");
         assert_eq!(routine_records[0]["module"], "agent");
-    }
-
-    #[test]
-    fn test_report_attention_direct_stores_terminal_actor_and_module() {
-        let suffix = Uuid::new_v4().simple().to_string();
-        let session_id = format!("term-sess-{suffix}");
-        let ws_id = format!("ws-term-{suffix}");
-
-        struct Cleanup(String);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                if let Ok(mut list) = notifications().lock() {
-                    list.retain(|n| n.pointer("/target/id").and_then(Value::as_str) != Some(&self.0));
-                }
-            }
-        }
-        let _cleanup = Cleanup(session_id.clone());
-
-        let snap = notifications_report_attention_direct(Some(json!({
-            "payload": {
-                "source": "terminal",
-                "kind": "settled",
-                "title": "Orion · Codex finished",
-                "body": "Cargo tests passed.",
-                "actorName": "Orion · Codex",
-                "sessionId": session_id,
-                "workspaceId": ws_id,
-            }
-        })));
-        let rec = snap["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["target"]["id"] == session_id)
-            .expect("terminal attention notification");
-        assert_eq!(rec["target"]["source"], "terminal");
-        assert_eq!(rec["actorName"], "Orion · Codex");
-        assert_eq!(rec["module"], "code");
-        assert_eq!(rec["workspaceId"], ws_id);
-        assert_eq!(rec["kind"]["kind"], "settled");
-        assert_eq!(rec["kind"]["outcome"], "completed");
     }
 
     #[test]

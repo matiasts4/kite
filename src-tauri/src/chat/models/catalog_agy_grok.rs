@@ -165,7 +165,7 @@ fn resolve_agy_role_display_name(model_id: &str, models: &[Value]) -> String {
     }
     static_agy_role_display_name(model_id)
         .map(str::to_string)
-        .unwrap_or_else(|| model_id.trim().to_string())
+        .unwrap_or_else(|| format_model_display_name(model_id))
 }
 
 /// Formats `(model_id, effort)` into the string grammar consumed by `agy`

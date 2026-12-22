@@ -783,6 +783,7 @@ fn remote_subagent_address_and_wait_timeout_extract_canonical_id_without_local_c
         SubagentMeta {
             subagent_id: "call_remote_2".to_string(),
             role: "Subagent".to_string(),
+            title: None,
             type_name: None,
             provider: Some("antigravity".to_string()),
             model: Some("gemini-4-hydrogen".to_string()),
@@ -807,4 +808,72 @@ fn remote_subagent_address_and_wait_timeout_extract_canonical_id_without_local_c
         is_wait_timeout_receipt(Some(timeout_json)),
         "remote address timeout receipt must be recognized by is_wait_timeout_receipt"
     );
+}
+
+#[test]
+fn extracts_and_preserves_mission_title_separately_from_role_slug() {
+    let single = extract_subagent_meta(
+        "kite_subagent_run",
+        "call_title_1",
+        &serde_json::json!({
+            "role": "hunter",
+            "title": "Fix draft tab spinner",
+            "task": "Fix useThreadActions discarding active drafts"
+        }),
+        None,
+        "running",
+    )
+    .expect("single mission title meta");
+    assert_eq!(single.role, "hunter");
+    assert_eq!(single.title.as_deref(), Some("Fix draft tab spinner"));
+
+    let batch = extract_subagent_meta(
+        "kite_subagent_run",
+        "call_title_2",
+        &serde_json::json!({
+            "role": "sentinel",
+            "titles": ["Audit IPC schemas", "Audit UI badges"],
+            "tasks": ["Audit IPC", "Audit UI"]
+        }),
+        None,
+        "running",
+    )
+    .expect("batch mission titles meta");
+    assert_eq!(batch.role, "sentinel");
+    assert_eq!(batch.title.as_deref(), Some("Audit IPC schemas"));
+
+    let cli = extract_subagent_meta(
+        "run_command",
+        "call_title_3",
+        &serde_json::json!({
+            "CommandLine": "kite dispatch run --via thread --role tracker --title \"Map terminal resize\" \"Inspect resize flow\""
+        }),
+        None,
+        "running",
+    )
+    .expect("cli --title meta");
+    assert_eq!(cli.role, "tracker");
+    assert_eq!(cli.title.as_deref(), Some("Map terminal resize"));
+
+    let merged = merge_subagent_meta(
+        Some(&single),
+        SubagentMeta {
+            subagent_id: "call_title_1".to_string(),
+            role: "Subagent".to_string(),
+            title: None,
+            type_name: None,
+            provider: Some("antigravity".to_string()),
+            model: None,
+            workspace_mode: None,
+            prompt: None,
+            status: "completed".to_string(),
+            transcript_uri: None,
+            child_thread_id: Some("t-child-1".to_string()),
+            remote_host: None,
+            latest_activity: None,
+            step_count: 3,
+        },
+    );
+    assert_eq!(merged.role, "hunter");
+    assert_eq!(merged.title.as_deref(), Some("Fix draft tab spinner"));
 }

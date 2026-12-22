@@ -1,3 +1,4 @@
+pub mod agent_cockpit_rpc;
 pub mod auth;
 pub mod budgets;
 pub mod client;
@@ -26,6 +27,8 @@ pub mod terminal;
 pub mod terminal_sanitize;
 pub mod thread_transfer;
 pub mod voice;
+pub mod voice_watch_routing;
+pub mod watch_digest;
 pub mod ws_transport;
 #[cfg(test)]
 pub mod tests;
@@ -39,6 +42,8 @@ mod push_tests;
 mod sync_controls_tests;
 #[cfg(test)]
 mod terminal_tests;
+#[cfg(test)]
+mod watch_digest_tests;
 #[cfg(test)]
 mod ws_transport_tests;
 

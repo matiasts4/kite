@@ -149,9 +149,19 @@ pub(crate) fn handle_jsonrpc_message_with_permissions_and_context_impl<'a>(
                 }
             });
             if exposes_show {
-                result["instructions"] = json!(
-                    "When the user requests a visual/interactive artifact or when rich visual output clearly helps, you may call `kite_show` to render `stats`, `chart`, `table`, `flow`/`sequence`/`mermaid`, `blueprint`, `diff`, `image`/`compare`, `prototype`, `log`, or `choice`/`confirm` blocks in RightDock Show (reuse the same `pane` slug to update in place). Do not call `kite_show` on unrelated tasks, and never claim to have rendered or opened Show unless a `kite_show` call actually succeeded in the current turn."
-                );
+                match crate::show_canvas::store::read_agent_ui_mode() {
+                    kite_show::surface::mode::AgentUiMode::Proactive => {
+                        result["instructions"] = json!(
+                            "`kite_show` renders interactive surfaces natively inline inside the chat (no sidebar needed) across 12 kinds: `diagram`, `sequence`, `erd`, `state`, `timeline`, `table`, `form`, `checklist` (supports `run: true`), `kanban` (supports `starts: true`), `chart`, `review`, and `html`. Reach for `kite_show` proactively when visual structure clearly helps: 4+ interacting parts -> `diagram`, component calls -> `sequence`, schema -> `erd`, lifecycle -> `state`, dated plan -> `timeline`, 4+ executable steps -> `checklist`, 3+ options -> `table`, 2+ user decisions -> `form`, numbers -> `chart`, multi-file diff -> `review`, custom visual -> `html`. FAST PATH (`kite-ctx`): emit directly from the inline templates in `kite_show`'s tool schema (including compact `\"id[kind]: Label\"` / `\"a->b: Label\"` shorthands) without reading internal schema/UI files; ground codebase visuals with at most 1-2 `kite_batch_search` or `kite_outline` calls (never run `codegraph sync`), keep diagrams crisp (5-10 high-signal nodes with repo-relative `\"path:line\"` refs), update existing surfaces by `id` via `action: \"update\"` + `patch`, emit at most 1 new surface per reply, and never claim to have rendered a surface unless `kite_show` succeeded in the current turn."
+                        );
+                    }
+                    kite_show::surface::mode::AgentUiMode::WhenAsked => {
+                        result["instructions"] = json!(
+                            "`kite_show` renders interactive surfaces inline inside the chat, but Agent UI is set to When Asked: call `kite_show` only when the user explicitly asks for a diagram, chart, schema, table, form, checklist, board, code review, or visual, or to update an open surface with `action: \"update\"` and `patch`; otherwise reply in plain text or Markdown. FAST PATH (`kite-ctx`): when called, emit directly from `kite_show`'s inline schema templates (including compact `\"id[kind]: Label\"` / `\"a->b: Label\"` shorthands) using at most 1-2 `kite_batch_search` or `kite_outline` calls (never run `codegraph sync` or read internal schema files). Never claim to have rendered a surface unless `kite_show` succeeded in the current turn."
+                        );
+                    }
+                    kite_show::surface::mode::AgentUiMode::Off => {}
+                }
             }
             Some(json!({
                 "jsonrpc": "2.0",

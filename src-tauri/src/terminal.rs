@@ -172,51 +172,69 @@ pub(crate) fn should_proxy_to_core_daemon(session_id: &str) -> bool {
 
 #[tauri::command]
 pub async fn start_terminal(request: serde_json::Value) -> serde_json::Value {
-    commands::start_terminal_sync(request)
+    tauri::async_runtime::spawn_blocking(move || commands::start_terminal_sync(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "error": "terminal_spawn_join_failed" }))
 }
 
 #[tauri::command]
 pub async fn attach_terminal(request: serde_json::Value) -> serde_json::Value {
-    commands::attach_terminal_sync(request)
+    tauri::async_runtime::spawn_blocking(move || commands::attach_terminal_sync(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "error": "terminal_attach_join_failed" }))
 }
 
 #[tauri::command]
 pub async fn read_terminal_output(request: serde_json::Value) -> serde_json::Value {
-    commands::read_terminal_output_sync(request)
+    tauri::async_runtime::spawn_blocking(move || commands::read_terminal_output_sync(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "kind": "idle", "waitingForInput": true }))
 }
 
 #[tauri::command]
 pub async fn write_terminal(request: serde_json::Value) -> serde_json::Value {
-    commands::write_terminal_sync(request)
+    tauri::async_runtime::spawn_blocking(move || commands::write_terminal_sync(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "ok": false }))
 }
 
 #[tauri::command]
 pub async fn resize_terminal(request: serde_json::Value) -> serde_json::Value {
-    commands::resize_terminal_sync(request)
+    tauri::async_runtime::spawn_blocking(move || commands::resize_terminal_sync(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "ok": false }))
 }
 
 #[tauri::command]
 pub async fn poll_terminal_snapshot(request: serde_json::Value) -> serde_json::Value {
-    viewport::poll_terminal_snapshot_sync(request)
+    tauri::async_runtime::spawn_blocking(move || viewport::poll_terminal_snapshot_sync(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "kind": "unchanged", "seq": 0 }))
 }
 
 #[tauri::command]
 pub async fn set_terminal_presentation(request: serde_json::Value) -> serde_json::Value {
-    viewport::set_terminal_presentation_sync(request)
+    tauri::async_runtime::spawn_blocking(move || viewport::set_terminal_presentation_sync(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "ok": false }))
 }
 
 #[tauri::command]
 pub async fn scroll_terminal_viewport(
     request: serde_json::Value,
 ) -> Result<crate::vt_engine::RenderSnapshot, String> {
-    viewport::scroll_terminal_viewport_sync(request)
+    tauri::async_runtime::spawn_blocking(move || viewport::scroll_terminal_viewport_sync(request))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn scroll_terminal_viewport_bin(
     request: serde_json::Value,
 ) -> Result<Vec<u8>, String> {
-    viewport::scroll_terminal_viewport_bin_bytes(request)
+    tauri::async_runtime::spawn_blocking(move || viewport::scroll_terminal_viewport_bin_bytes(request))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -261,7 +279,9 @@ pub async fn probe_terminal_child_agent(request: serde_json::Value) -> serde_jso
 
 #[tauri::command]
 pub async fn terminate_terminal(request: serde_json::Value) -> serde_json::Value {
-    commands::terminate_terminal_sync(request)
+    tauri::async_runtime::spawn_blocking(move || commands::terminate_terminal_sync(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "ok": false }))
 }
 
 #[tauri::command]

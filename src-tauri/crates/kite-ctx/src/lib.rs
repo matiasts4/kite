@@ -18,6 +18,7 @@ pub mod crusher;
 pub mod ctx_mcp;
 pub mod discover;
 pub mod doctor;
+pub mod dom_grab;
 pub mod economy_config;
 pub mod env_facts;
 pub mod error;
@@ -51,7 +52,10 @@ pub mod snapshot;
 pub mod standalone;
 pub mod storage_maint;
 pub mod store;
+pub mod terminal_context;
+pub mod thread_compactor;
 pub mod tokens;
+pub mod tool_output_cap;
 pub mod tool_prune;
 pub mod tools;
 pub mod trace;
@@ -231,6 +235,9 @@ pub use tools::run_checks::{
 pub use storage_maint::{
     backup_store, gc_store, repair_store, BackupReport, GcReport, RepairReport,
     DEFAULT_LEDGER_LINES_KEEP_PER_SESSION,
+};
+pub use thread_compactor::{
+    compact_thread_items, CompactableItem, ThreadCompactionConfig, ThreadCompactionResult,
 };
 pub use store::{
     default_db_path, now_unix_secs, ContextStore, CURRENT_SCHEMA_VERSION, ENV_DB_PATH,

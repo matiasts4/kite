@@ -114,6 +114,7 @@ pub struct RunInput {
     pub outlive: bool,
     pub role: Option<RoleFile>,
     pub subagent_role: Option<String>,
+    pub title: Option<String>,
     pub role_missing: bool,
     pub task: Option<String>,
     pub provider: Option<String>,

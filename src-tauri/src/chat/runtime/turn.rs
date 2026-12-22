@@ -533,7 +533,7 @@ pub(crate) fn pump_persistent_session_with_permit(
                                     quiet_noted = false;
                                 }
                             }
-                            if stalled_long_enough {
+                            if stalled_long_enough && !(has_async_subagent && matches!(poll_res.verdict, super::antigravity_fallback::TranscriptVerdict::Completed { .. })) {
                                 if let Some((ok, err_msg)) = fallback.ready_to_settle(
                                     &poll_res.verdict,
                                     Instant::now(),
@@ -1084,7 +1084,9 @@ fn start_turn_with_display_prompt_inner(
         .unwrap_or_else(|| format!("u{}", Uuid::new_v4().simple()));
     let assistant_id = format!("a{}", Uuid::new_v4().simple());
     let base_provider_prompt = crate::chat::format_prompt_with_attachments(prompt, &attachments);
-    let provider_prompt = if is_internal_dispatch_prompt(prompt) {
+    let provider_prompt = if is_internal_dispatch_prompt(prompt)
+        || (attachments.is_empty() && super::compact_prompt::is_bare_compaction_command(prompt))
+    {
         base_provider_prompt
     } else {
         append_active_subagents_context(&thread, &base_provider_prompt)
@@ -1094,22 +1096,15 @@ fn start_turn_with_display_prompt_inner(
         .filter(|s| !s.is_empty())
         .unwrap_or(prompt);
     let mut user_item = chat_item(&user_id, "user", visible_text, false);
-    if visible_text != prompt {
-        user_item["promptExpanded"] = json!(true);
-    }
-    if is_internal_dispatch_prompt(prompt) {
-        user_item["internalDispatch"] = json!(true);
-    }
+    if visible_text != prompt { user_item["promptExpanded"] = json!(true); }
+    if is_internal_dispatch_prompt(prompt) { user_item["internalDispatch"] = json!(true); }
+    let compaction_divider_item = super::context_pipeline::prepare_turn_compaction(
+        thread_id, &run_id, prompt, &attachments, is_internal_dispatch_prompt(prompt), &thread, &mut user_item, user_item_meta.as_ref(),
+    );
     if let Some(Value::Object(meta_map)) = user_item_meta {
-        if let Some(obj) = user_item.as_object_mut() {
-            for (k, v) in meta_map {
-                obj.insert(k, v);
-            }
-        }
+        if let Some(obj) = user_item.as_object_mut() { for (k, v) in meta_map { obj.insert(k, v); } }
     }
-    if !attachments.is_empty() {
-        user_item["attachments"] = Value::Array(attachments);
-    }
+    if !attachments.is_empty() { user_item["attachments"] = Value::Array(attachments); }
     let assistant_item = chat_item(&assistant_id, "assistant", "", true);
     // Commit running status + user/assistant items + provisional title in one atomic lock
     // so concurrent load_chat_thread calls never observe status="running" with empty items.
@@ -1136,6 +1131,7 @@ fn start_turn_with_display_prompt_inner(
         stored["status"] = json!("running");
         stored["unread"] = json!(false);
         upsert_item(stored, &user_item);
+        if let Some(ref cmp_item) = compaction_divider_item { upsert_item(stored, cmp_item); }
         upsert_item(stored, &assistant_item);
         apply_derived_title_if_needed(stored, "provisional", false);
         touch(stored);
@@ -1164,6 +1160,7 @@ fn start_turn_with_display_prompt_inner(
     };
     push_event(&mut run, json!({ "kind": "status", "status": "running" }));
     push_event(&mut run, json!({ "kind": "upsert", "item": user_item }));
+    if let Some(cmp_item) = compaction_divider_item { push_event(&mut run, json!({ "kind": "upsert", "item": cmp_item })); }
     push_event(&mut run, json!({ "kind": "upsert", "item": assistant_item }));
     {
         let mut live = live_turns().lock().unwrap();
@@ -1595,7 +1592,7 @@ pub(crate) fn assemble_thread_context_with_engine(
     roaming_dir: &Path,
     engine_override: Option<&kite_ctx::ContextEngine>,
 ) -> String {
-    let transfer_ctx = crate::remote::thread_transfer::format_remote_transfer_context_block(thread);
+    let transfer_ctx = super::thread_compaction_ipc::merge_transfer_and_checkpoint(crate::remote::thread_transfer::format_remote_transfer_context_block(thread), thread);
     let primary_ctx = if crate::remote::context_mirror::primary_context_mirror_exists(roaming_dir) {
         let is_argos = thread
             .get("profileId")

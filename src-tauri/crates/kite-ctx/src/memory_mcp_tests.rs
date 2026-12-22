@@ -101,6 +101,21 @@ fn initialize_tools_list_and_content_length_framing() {
         );
     }
 
+    let mem_judge = tools.iter().find(|t| t["name"] == "mem_judge").unwrap();
+    let mem_judge_many = tools.iter().find(|t| t["name"] == "mem_judge_many").unwrap();
+    assert_eq!(
+        mem_judge_many["inputSchema"]["properties"]["verdicts"]["items"]["properties"]["relation"]["enum"],
+        mem_judge["inputSchema"]["properties"]["relation"]["enum"],
+        "mem_judge_many relation enum must match mem_judge"
+    );
+    assert!(
+        mem_judge_many["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("mem_judge"),
+        "mem_judge_many description must guide callers toward singular mem_judge"
+    );
+
     // 2. Content-Length LSP-style framing
     let ping_body = r#"{"jsonrpc":"2.0","id":99,"method":"ping"}"#;
     let framed_in = format!("Content-Length: {}\r\n\r\n{}", ping_body.len(), ping_body);

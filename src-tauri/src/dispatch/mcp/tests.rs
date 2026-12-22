@@ -2128,6 +2128,170 @@ fn kite_show_routes_validates_gates_and_falls_back_when_offline() {
 }
 
 #[test]
+fn kite_show_unified_surface_lifecycle_and_agent_ui_mode_gating() {
+    use kite_show::surface::mode::AgentUiMode;
+
+    struct ModeResetGuard;
+    impl Drop for ModeResetGuard {
+        fn drop(&mut self) {
+            let _ = crate::show_canvas::store::write_agent_ui_mode(AgentUiMode::Proactive);
+        }
+    }
+    let _guard = ModeResetGuard;
+    crate::show_canvas::store::write_agent_ui_mode(AgentUiMode::Proactive).unwrap();
+
+    // 1. Unified diagram show -> update (patch) -> close round-trip via offline store fallback
+    let offline_runner = |_argv: &[String]| -> (i32, String) {
+        (1, r#"{"error":"runtime_offline"}"#.to_string())
+    };
+    let show_res = call_tool_with_permissions(
+        "kite_show",
+        &json!({
+            "action": "show",
+            "id": "svc-arch",
+            "kind": "diagram",
+            "title": "Service Architecture",
+            "thread_id": "th-unified-mcp",
+            "spec": {
+                "nodes": [
+                    { "id": "api", "label": "API Gateway" },
+                    { "id": "db", "label": "Primary DB" }
+                ],
+                "edges": [
+                    { "from": "api", "to": "db", "label": "SQL" }
+                ]
+            }
+        }),
+        &ToolPermissions::default(),
+        &offline_runner,
+    );
+    assert_eq!(show_res["isError"], json!(false), "show failed: {show_res:?}");
+    let show_txt = show_res["content"][0]["text"].as_str().unwrap_or("");
+    assert!(show_txt.contains("svc-arch"), "got: {show_txt}");
+    assert!(show_txt.contains("live inline UI was not notified"), "got: {show_txt}");
+
+    let update_res = call_tool_with_permissions(
+        "kite_show",
+        &json!({
+            "action": "update",
+            "id": "svc-arch",
+            "thread_id": "th-unified-mcp",
+            "patch": {
+                "nodes": [{ "id": "cache", "label": "Redis Cache" }],
+                "edges": [{ "from": "api", "to": "cache", "label": "GET" }]
+            }
+        }),
+        &ToolPermissions::default(),
+        &offline_runner,
+    );
+    assert_eq!(update_res["isError"], json!(false), "update failed: {update_res:?}");
+    let updated_view = crate::show_canvas::store::get_view("th-unified-mcp", "svc-arch")
+        .unwrap()
+        .expect("updated view exists");
+    assert_eq!(updated_view.version, 2);
+    assert!(!updated_view.closed);
+
+    let close_res = call_tool_with_permissions(
+        "kite_show",
+        &json!({
+            "action": "close",
+            "id": "svc-arch",
+            "thread_id": "th-unified-mcp"
+        }),
+        &ToolPermissions::default(),
+        &offline_runner,
+    );
+    assert_eq!(close_res["isError"], json!(false), "close failed: {close_res:?}");
+    let closed_view = crate::show_canvas::store::get_view("th-unified-mcp", "svc-arch")
+        .unwrap()
+        .expect("closed view exists");
+    assert!(closed_view.closed);
+
+    // 2. initialize instructions vary by AgentUiMode: Proactive vs WhenAsked vs Off
+    let init_req = json!({ "jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {} });
+    let proactive_init = handle_jsonrpc_message(&init_req, &|_| (0, String::new())).unwrap();
+    let proactive_instr = proactive_init["result"]["instructions"].as_str().unwrap_or("");
+    assert!(
+        proactive_instr.contains("proactively")
+            && proactive_instr.contains("diagram")
+            && proactive_instr.contains("kite_batch_search"),
+        "expected proactive fast-path guidance, got: {proactive_instr}"
+    );
+    let defs = tool_definitions();
+    let show_def = defs
+        .iter()
+        .find(|t| t["name"] == "kite_show")
+        .expect("kite_show schema present");
+    let show_desc = show_def["description"].as_str().unwrap_or("");
+    let spec_desc = show_def["inputSchema"]["properties"]["spec"]["description"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        show_desc.contains("FAST PATH") && show_desc.contains("kite_batch_search"),
+        "expected fast-path tool description, got: {show_desc}"
+    );
+    for kind_marker in [
+        "- diagram:",
+        "- sequence:",
+        "- erd:",
+        "- state:",
+        "- timeline:",
+        "- table:",
+        "- form:",
+        "- checklist:",
+        "- kanban:",
+        "- chart:",
+        "- review:",
+        "- html:",
+        "from->to",
+    ] {
+        assert!(
+            spec_desc.contains(kind_marker),
+            "kite_show spec description missing inline template marker '{kind_marker}'"
+        );
+    }
+
+    crate::show_canvas::store::write_agent_ui_mode(AgentUiMode::WhenAsked).unwrap();
+    let asked_init = handle_jsonrpc_message(&init_req, &|_| (0, String::new())).unwrap();
+    let asked_instr = asked_init["result"]["instructions"].as_str().unwrap_or("");
+    assert!(
+        asked_instr.contains("When Asked") && asked_instr.contains("explicitly asks"),
+        "expected when-asked guidance, got: {asked_instr}"
+    );
+
+    crate::show_canvas::store::write_agent_ui_mode(AgentUiMode::Off).unwrap();
+    assert!(ToolPermissions::default().is_tool_allowed("kite_show").is_err());
+    let off_tools = tool_definitions_for_context(&ToolPermissions::default(), &McpCallContext::default());
+    assert!(
+        !off_tools.iter().any(|t| t.get("name").and_then(Value::as_str) == Some("kite_show")),
+        "AgentUiMode::Off must omit kite_show from tools/list"
+    );
+    let off_init = handle_jsonrpc_message(&init_req, &|_| (0, String::new())).unwrap();
+    assert!(
+        off_init["result"].get("instructions").is_none(),
+        "AgentUiMode::Off must not inject kite_show instructions: {off_init:?}"
+    );
+    let off_call = call_tool_with_permissions(
+        "kite_show",
+        &json!({
+            "pane": "legacy-ok",
+            "title": "Legacy",
+            "blocks": [{ "type": "markdown", "text": "hi" }]
+        }),
+        &ToolPermissions::default(),
+        &|_| (0, "{}".to_string()),
+    );
+    assert_eq!(off_call["isError"], json!(true));
+    assert!(
+        off_call["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Agent UI: Off"),
+        "got: {off_call:?}"
+    );
+}
+
+#[test]
 fn kite_swarm_supports_n_tasks_system_role_and_view_action() {
     let recorded: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
     let runner = |argv: &[String]| -> (i32, String) {
@@ -5716,4 +5880,248 @@ fn mcp_client_aware_mtu_and_eager_load_metadata() {
         .find(|t| t["name"] == "kite_diff")
         .expect("kite_diff");
     assert!(non_core.get("_meta").is_none());
+}
+
+#[test]
+fn mcp_subagent_run_and_swarm_add_forward_mission_titles_in_schema_and_argv() {
+    let defs = tool_definitions_for(&ToolPermissions::default());
+    let run_def = defs
+        .iter()
+        .find(|t| t["name"] == "kite_subagent_run")
+        .expect("kite_subagent_run schema");
+    assert!(run_def["inputSchema"]["properties"].get("title").is_some());
+    assert!(run_def["inputSchema"]["properties"].get("titles").is_some());
+
+    let swarm_def = defs
+        .iter()
+        .find(|t| t["name"] == "kite_swarm")
+        .expect("kite_swarm schema");
+    assert!(
+        swarm_def["inputSchema"]["properties"]["members"]["items"]["properties"]
+            .get("title")
+            .is_some()
+    );
+
+    let single_argv = build_subagent_run_argv(&json!({
+        "title": "Fix draft tab spinner",
+        "role": "hunter",
+        "task": "Fix loading spinner in draft tabs"
+    }))
+    .expect("single argv");
+    assert!(single_argv.windows(2).any(|w| w == ["--title", "Fix draft tab spinner"]));
+    assert!(single_argv.windows(2).any(|w| w == ["--role", "hunter"]));
+
+    let batch_argv = build_subagent_run_argv(&json!({
+        "role": "sentinel",
+        "titles": ["Audit IPC schemas", "Check auth guards"],
+        "tasks": ["Audit IPC", "Check auth"]
+    }))
+    .expect("batch argv");
+    let emitted_titles: Vec<&str> = batch_argv
+        .windows(2)
+        .filter(|w| w[0] == "--title")
+        .map(|w| w[1].as_str())
+        .collect();
+    assert_eq!(emitted_titles, vec!["Audit IPC schemas", "Check auth guards"]);
+
+    let swarm_argv = super::handlers::swarm::build_swarm_add_member_argv(
+        &json!({
+            "name": "worker-1",
+            "role": "hunter",
+            "title": "Implement title badge",
+            "brief": "Add role chip to UI"
+        }),
+        false,
+        None,
+    )
+    .expect("swarm add member argv");
+    assert!(swarm_argv.windows(2).any(|w| w == ["--title", "Implement title badge"]));
+    assert!(swarm_argv.windows(2).any(|w| w == ["--role", "hunter"]));
+}
+
+#[test]
+fn kite_agent_items_supports_work_links_journal_and_v20_schema_fields() {
+    let defs = tool_definitions_for(&ToolPermissions::default());
+    let def = defs
+        .iter()
+        .find(|t| t["name"] == "kite_agent_items")
+        .expect("kite_agent_items schema");
+    let actions = def["inputSchema"]["properties"]["action"]["enum"]
+        .as_array()
+        .expect("action enum");
+    assert!(actions.iter().any(|v| v == "list_work_links"));
+    assert!(actions.iter().any(|v| v == "list_journal"));
+    let props = &def["inputSchema"]["properties"];
+    for key in [
+        "force",
+        "force_reason",
+        "snooze_preset",
+        "snooze_until_unix_ms",
+        "linked_dispatch_id",
+        "include_closed",
+        "month",
+        "limit",
+    ] {
+        assert!(props.get(key).is_some(), "missing property {key}");
+    }
+
+    let root = std::env::temp_dir().join(format!("kite-mcp-items-{}", uuid::Uuid::new_v4()));
+    let aid = uuid::Uuid::new_v4().to_string();
+    std::fs::create_dir_all(root.join(&aid)).unwrap();
+    let perms = ToolPermissions {
+        agent_id: Some(aid.clone()),
+        ..ToolPermissions::default()
+    };
+
+    let links_res = super::handlers::ops::call_kite_agent_items_at(
+        &root,
+        &json!({ "action": "list_work_links", "include_closed": true }),
+        &perms,
+    );
+    assert_eq!(links_res["isError"], false, "links_res={links_res}");
+
+    crate::agent_mind::journal::append_work_item_journal_entry_at(
+        &root,
+        &aid,
+        "item-1",
+        "Older item",
+        "done",
+        None,
+        None,
+        1_704_067_200_000, // 2024-01
+    )
+    .unwrap();
+    crate::agent_mind::journal::append_work_item_journal_entry_at(
+        &root,
+        &aid,
+        "item-2",
+        "Newer item",
+        "done",
+        None,
+        None,
+        1_709_217_000_000, // 2024-02
+    )
+    .unwrap();
+
+    let journal_res = super::handlers::ops::call_kite_agent_items_at(
+        &root,
+        &json!({ "action": "list_journal", "month": "2024-01", "limit": 5 }),
+        &perms,
+    );
+    assert_eq!(journal_res["isError"], false, "journal_res={journal_res}");
+    let body: Value =
+        serde_json::from_str(journal_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(body["entries"][0]["month"], "2024-01");
+    assert_eq!(body["entries"][0]["itemId"], "item-1");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn kite_routine_forwards_v20_create_flags_and_handles_pr_watch_actions() {
+    let defs = tool_definitions_for(&ToolPermissions::default());
+    let def = defs
+        .iter()
+        .find(|t| t["name"] == "kite_routine")
+        .expect("kite_routine schema");
+    let actions = def["inputSchema"]["properties"]["action"]["enum"]
+        .as_array()
+        .expect("action enum");
+    for act in ["watch_pr", "list_pr_watches", "pause_pr_watch"] {
+        assert!(actions.iter().any(|v| v == act), "missing action {act}");
+    }
+    let props = &def["inputSchema"]["properties"];
+    for key in [
+        "once",
+        "deadline_unix_ms",
+        "linked_item_id",
+        "cron_expr",
+        "event_kind",
+        "precheck_command",
+        "precheck_expect",
+        "routine_mode",
+        "pr_subject",
+        "pr_url",
+        "watch_id",
+        "reason",
+    ] {
+        assert!(props.get(key).is_some(), "missing property {key}");
+    }
+
+    let captured = std::cell::RefCell::new(Vec::<String>::new());
+    let runner = |argv: &[String]| -> (i32, String) {
+        *captured.borrow_mut() = argv.to_vec();
+        (0, r#"{"ok":true}"#.to_string())
+    };
+    let perms = ToolPermissions {
+        agent_id: Some("agent-r1".to_string()),
+        ..ToolPermissions::default()
+    };
+    let create_res = super::handlers::tasks::handle_routine(
+        &json!({
+            "action": "create",
+            "name": "Wait PR",
+            "prompt": "Check CI status",
+            "once": true,
+            "deadline_unix_ms": 1_800_000_000_000i64,
+            "linked_item_id": "item-7",
+            "event_kind": "on_github_ci_failed",
+            "precheck_command": "echo ok",
+            "precheck_expect": "zero",
+            "routine_mode": "watch_pr"
+        }),
+        &perms,
+        &runner,
+    );
+    assert_eq!(create_res["isError"], false, "create_res={create_res}");
+    let argv = captured.borrow();
+    assert!(argv.iter().any(|a| a == "--once"));
+    assert!(argv.windows(2).any(|w| w == ["--by", "1800000000000"]));
+    assert!(argv.windows(2).any(|w| w == ["--linked-item-id", "item-7"]));
+    assert!(argv.windows(2).any(|w| w == ["--event-kind", "on_github_ci_failed"]));
+    assert!(argv.windows(2).any(|w| w == ["--precheck", "echo ok"]));
+    assert!(argv.windows(2).any(|w| w == ["--precheck-expect", "zero"]));
+    assert!(argv.windows(2).any(|w| w == ["--mode", "watch_pr"]));
+
+    let root = std::env::temp_dir().join(format!("kite-mcp-prw-{}", uuid::Uuid::new_v4()));
+    let watch_res = super::handlers::tasks::handle_routine_pr_watch_at(
+        &root,
+        "watch_pr",
+        &json!({
+            "pr_subject": "acme/kite#42",
+            "pr_url": "https://github.com/acme/kite/pull/42",
+            "linked_item_id": "item-7"
+        }),
+        Some("agent-r1"),
+    );
+    assert_eq!(watch_res["isError"], false, "watch_res={watch_res}");
+    let created: Value =
+        serde_json::from_str(watch_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    let watch_id = created["watch"]["id"].as_str().unwrap().to_string();
+
+    let list_res = super::handlers::tasks::handle_routine_pr_watch_at(
+        &root,
+        "list_pr_watches",
+        &json!({}),
+        Some("agent-r1"),
+    );
+    assert_eq!(list_res["isError"], false, "list_res={list_res}");
+    let listed: Value =
+        serde_json::from_str(list_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(listed["watches"].as_array().unwrap().len(), 1);
+
+    let pause_res = super::handlers::tasks::handle_routine_pr_watch_at(
+        &root,
+        "pause_pr_watch",
+        &json!({ "watch_id": watch_id, "reason": "manual_stop" }),
+        Some("agent-r1"),
+    );
+    assert_eq!(pause_res["isError"], false, "pause_res={pause_res}");
+    let paused: Value =
+        serde_json::from_str(pause_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(paused["watch"]["state"], "paused");
+    assert_eq!(paused["watch"]["pauseReason"], "manual_stop");
+
+    let _ = std::fs::remove_dir_all(&root);
 }

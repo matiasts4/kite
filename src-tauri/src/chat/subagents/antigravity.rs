@@ -1322,6 +1322,7 @@ fn reconcile_antigravity_subagents_with_discovered(
                 let meta = SubagentMeta {
                     subagent_id: rec.cid.clone(),
                     role: rec.role.clone(),
+                    title: None,
                     type_name: rec.type_name.clone(),
                     provider: (!provider.is_empty()).then(|| provider.clone()),
                     model: effective_model.clone(),
@@ -1462,6 +1463,7 @@ fn reconcile_antigravity_subagents_with_discovered(
                 parent_thread_id: parent_thread_id.clone(),
                 parent_tool_call_id: item_call_id,
                 role: rec.role,
+                title: None,
                 swarm_member_name: None,
                 type_name: rec.type_name,
                 provider: (!provider.is_empty()).then(|| provider.clone()),
@@ -2131,7 +2133,7 @@ pub fn reconcile_antigravity_subagents_for_thread_with_session(
     run_id: Option<&str>,
     fallback_session_id: Option<&str>,
 ) {
-    let logs_dir: Option<PathBuf> = {
+    let (logs_dir, resolved_session_id): (Option<PathBuf>, Option<String>) = {
         let Ok(all_threads) = threads().lock() else {
             return;
         };
@@ -2161,18 +2163,25 @@ pub fn reconcile_antigravity_subagents_for_thread_with_session(
         if !is_agy_or_has_manage {
             return;
         }
-        thread
+        let sid = thread
             .get("providerSessionId")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or(fallback_session_id.map(str::trim).filter(|s| !s.is_empty()))
-            .and_then(antigravity_brain_logs_dir)
+            .map(str::to_string);
+        let dir = sid.as_deref().and_then(antigravity_brain_logs_dir);
+        (dir, sid)
     };
 
     let mut transcript_map: HashMap<String, DiscoveredAgySubagent> = HashMap::new();
     let mut transcript_order: Vec<String> = Vec::new();
     if let Some(ref dir) = logs_dir {
+        if let Some(ref sid) = resolved_session_id {
+            crate::background_tasks::provider_tasks::sync_antigravity_provider_tasks_from_logs_for_session(
+                thread_id, dir, sid,
+            );
+        }
         parse_antigravity_parent_transcript(dir, &mut transcript_map, &mut transcript_order);
     }
 

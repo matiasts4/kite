@@ -1873,6 +1873,7 @@ async fn handle_http_connection(
         (m, p)
             if p.starts_with("/api/v1/push/")
                 || p.starts_with("/api/v1/notify/")
+                || p == "/api/v1/watch/digest"
                 || (p.starts_with("/api/v1/approvals/") && p.ends_with("/decide")) =>
         {
             let Some(device) = verify_http_bearer_only(

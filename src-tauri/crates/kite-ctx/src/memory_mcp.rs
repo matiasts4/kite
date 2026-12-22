@@ -343,7 +343,7 @@ pub fn memory_mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "mem_judge_many",
-            "description": "Batch-judge multiple pending relation verdicts in order.",
+            "description": "Batch-judge multiple pending relation verdicts in order. Deprecated over tool-proxy bridges; prefer parallel singular mem_judge calls to avoid upstream HTTP 400 INVALID_ARGUMENT stream aborts.",
             "inputSchema": {
                 "type": "object",
                 "required": ["verdicts"],
@@ -355,7 +355,7 @@ pub fn memory_mcp_tool_definitions() -> Vec<Value> {
                             "required": ["judgment_id", "relation"],
                             "properties": {
                                 "judgment_id": { "type": "string" },
-                                "relation": { "type": "string" },
+                                "relation": { "type": "string", "enum": ["supersedes", "fixes", "conflicts_with", "compatible", "related", "scoped", "not_conflict"] },
                                 "reason": { "type": "string" },
                                 "evidence": { "type": "string" },
                                 "confidence": { "type": "number" },

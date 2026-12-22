@@ -1049,10 +1049,7 @@ pub fn parse_agy_acp_value(value: &Value, trimmed: &str, prompt_id: Option<u64>)
                         "method": "session/update",
                         "params": {
                             "sessionId": session_id.clone().unwrap_or_default(),
-                            "update": {
-                                "sessionUpdate": "usage_update",
-                                "usage": usage
-                            }
+                            "update": { "sessionUpdate": "usage_update", "billingOnly": true, "usage": usage }
                         }
                     })
                     .to_string(),

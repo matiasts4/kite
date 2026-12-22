@@ -450,6 +450,51 @@ fn test_list_workspace_entries_collects_folders_files_and_skips_heavy_dirs() {
 }
 
 #[test]
+fn test_list_workspace_entries_skips_kite_internal_bloat_and_prioritizes_source_dirs() {
+    let (_ws_id, res_id, _root_id, root) = register_temp_resource("kite-ws-entries-priority");
+    fs::create_dir_all(root.join(".kite").join("worktrees").join("wt-1").join("src")).unwrap();
+    fs::create_dir_all(root.join(".kite").join("scratch").join("tmp-run")).unwrap();
+    fs::create_dir_all(root.join(".kite").join("tools").join("logo-lib")).unwrap();
+    fs::create_dir_all(root.join(".kite").join("tasks")).unwrap();
+    fs::create_dir_all(root.join(".codegraph").join("shards")).unwrap();
+    fs::create_dir_all(root.join("src").join("components")).unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join(".kite").join("worktrees").join("wt-1").join("src").join("dup.ts"), "").unwrap();
+    fs::write(root.join(".kite").join("scratch").join("tmp-run").join("dump.txt"), "").unwrap();
+    fs::write(root.join(".kite").join("tools").join("logo-lib").join("a.svg"), "").unwrap();
+    fs::write(root.join(".kite").join("tasks").join("plan.md"), "# Plan").unwrap();
+    fs::write(root.join("src").join("components").join("App.tsx"), "export {};").unwrap();
+    fs::write(root.join("docs").join("guide.md"), "# Guide").unwrap();
+
+    let (_top_level, folders, files, truncated) = list_workspace_entries_for_root(&root, 100, 100);
+    assert!(!truncated);
+    assert!(folders.contains(&"src".to_string()));
+    assert!(folders.contains(&"src/components".to_string()));
+    assert!(folders.contains(&"docs".to_string()));
+    assert!(folders.contains(&".kite".to_string()));
+    assert!(folders.contains(&".kite/tasks".to_string()));
+    assert!(!folders.iter().any(|f| {
+        f.starts_with(".kite/worktrees")
+            || f.starts_with(".kite/scratch")
+            || f.starts_with(".kite/tools")
+            || f.starts_with(".codegraph")
+    }));
+    assert!(!files.iter().any(|f| {
+        f.starts_with(".kite/worktrees")
+            || f.starts_with(".kite/scratch")
+            || f.starts_with(".kite/tools")
+    }));
+
+    // When capped tightly, non-hidden folders (docs, src) must be indexed BEFORE hidden dot-folders (.kite)
+    let (_tl2, capped_folders, _f2, capped_trunc) = list_workspace_entries_for_root(&root, 2, 100);
+    assert!(capped_trunc);
+    assert_eq!(capped_folders, vec!["docs".to_string(), "src".to_string()]);
+
+    close_files(&res_id);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn test_locate_candidate_absolute_external_path_never_matches_workspace_sibling() {
     let (_ws_id, res_id, _root_id, root) = register_temp_resource("kite-abs-ext-no-walk");
     fs::write(root.join("README.md"), "# Workspace README").unwrap();

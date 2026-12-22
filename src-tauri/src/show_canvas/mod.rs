@@ -1,8 +1,9 @@
 //! Interactive Show Canvas backend store, strict block validation, live `.mmd`
 //! blueprint hydration, explicit-approval log execution, and HTML page export.
 
+pub mod cli_bridge;
 pub mod commands;
-pub use kite_show::{page_export, types, validation};
+pub use kite_show::{page_export, surface, types, validation};
 
 pub mod store {
     use std::path::PathBuf;
@@ -69,5 +70,15 @@ pub mod store {
         pane: &str,
     ) -> Result<ShowBrowserExportResult, String> {
         export_browser_page_in(&default_show_root(), thread_id, pane)
+    }
+
+    pub fn read_agent_ui_mode() -> kite_show::surface::mode::AgentUiMode {
+        kite_show::surface::mode::read_agent_ui_mode_in(&default_show_root())
+    }
+
+    pub fn write_agent_ui_mode(
+        mode: kite_show::surface::mode::AgentUiMode,
+    ) -> Result<kite_show::surface::mode::AgentUiMode, String> {
+        kite_show::surface::mode::write_agent_ui_mode_in(&default_show_root(), mode)
     }
 }

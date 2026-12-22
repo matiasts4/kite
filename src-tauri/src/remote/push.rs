@@ -56,6 +56,7 @@ pub fn build_zero_content_notice(
     let norm_state = state.trim().to_ascii_lowercase();
     let state_label = match norm_state.as_str() {
         "needs_you" | "approval_required" | "waiting" => "Needs you",
+        "estop" => "ESTOP Active",
         "failed" | "error" => "Failed",
         "finished" | "completed" | "idle" => "Finished",
         "test" => "Test",

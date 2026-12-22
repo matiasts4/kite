@@ -327,13 +327,13 @@ pub(super) fn service_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_agent_items",
-            "description": "List, create, update, or answer per-agent work items and structured Needs You decision prompts. Reserve status='needs_you' for macro decisions only (major feature proposals, architectural forks, destructive/push gates, or missing prerequisites)—never for routine tool calls or re-asking delegation permissions. Write all user-facing fields (title, description, question, options) in the builder's preferred language (Spanish by default per AGENTS.md / user.txt).",
+            "description": "List, create, update, answer, list work links, or read the monthly work journal for per-agent work items. Supports Item Close Guard (force + force_reason) and snoozing (snooze_preset / snooze_until_unix_ms). Reserve status='needs_you' for macro decisions only (major feature proposals, architectural forks, destructive/push gates, or missing prerequisites)—never for routine tool calls or re-asking delegation permissions. Write all user-facing fields (title, description, question, options) in the builder's preferred language (Spanish by default per AGENTS.md / user.txt).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "create", "update", "answer"],
+                        "enum": ["list", "create", "update", "answer", "list_work_links", "list_journal"],
                         "description": "Work item operation."
                     },
                     "agent_id": { "type": "string", "description": "Optional agent ID (defaults to caller KITE_AGENT_ID)." },
@@ -355,8 +355,25 @@ pub(super) fn service_tool_definitions() -> Vec<Value> {
                     "answer": { "type": "string", "description": "Answer text (for action='answer')." },
                     "wait_note": { "type": "string", "description": "Note explaining external blocker when waiting." },
                     "linked_thread_id": { "type": "string", "description": "Optional linked thread ID (auto-filled from KITE_ADDRESS on create if omitted)." },
+                    "linked_dispatch_id": { "type": "string", "description": "Optional linked subagent/dispatch ID." },
                     "external_url": { "type": "string", "description": "Optional related PR, issue, or external URL." },
-                    "expected_version": { "type": "integer", "description": "Optimistic concurrency version." }
+                    "expected_version": { "type": "integer", "description": "Optimistic concurrency version." },
+                    "force": { "type": "boolean", "description": "Force-close override for Item Close Guard (requires force_reason)." },
+                    "force_reason": { "type": "string", "description": "Explicit justification when overriding Item Close Guard." },
+                    "snooze_preset": {
+                        "type": "string",
+                        "enum": ["later", "tomorrow", "monday", "week"],
+                        "description": "Snooze preset for a work item."
+                    },
+                    "snooze_until_unix_ms": { "type": "integer", "description": "Explicit snooze deadline timestamp in unix milliseconds." },
+                    "include_closed": { "type": "boolean", "description": "Include closed links when action='list_work_links'." },
+                    "month": { "type": "string", "description": "Optional YYYY-MM filter for action='list_journal'." },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "description": "Optional entry cap for action='list_journal'."
+                    }
                 },
                 "required": ["action"]
             }
@@ -391,7 +408,7 @@ pub(super) fn service_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_routine",
-            "description": "List, create, toggle, or run scheduled agent routines (requires allowAgentScheduling).",
+            "description": "List, create (interval, cron, event, or one-shot wait), toggle, run, manage KV notepad, or watch/list/pause PR watches for scheduled agent routines (requires allowAgentScheduling).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -405,9 +422,12 @@ pub(super) fn service_tool_definitions() -> Vec<Value> {
                             "notepad_get",
                             "notepad_set",
                             "notepad_delete",
-                            "notepad_list"
+                            "notepad_list",
+                            "watch_pr",
+                            "list_pr_watches",
+                            "pause_pr_watch"
                         ],
-                        "description": "Routine or KV notepad operation."
+                        "description": "Routine, KV notepad, or PR watch operation."
                     },
                     "agent_id": {
                         "type": "string",
@@ -430,6 +450,40 @@ pub(super) fn service_tool_definitions() -> Vec<Value> {
                         "minimum": 60,
                         "description": "Interval cadence in seconds (for create)."
                     },
+                    "cron_expr": {
+                        "type": "string",
+                        "description": "Cron expression creating a cron cadence instead of interval (for create)."
+                    },
+                    "event_kind": {
+                        "type": "string",
+                        "description": "Event trigger kind (for create: on_git_commit, on_branch_change, on_task_state_change, on_teammate_message, on_routine_complete, on_session_open, on_github_pr_review_requested, on_github_ci_failed, on_github_pr_merged, on_github_issue_opened)."
+                    },
+                    "once": {
+                        "type": "boolean",
+                        "description": "One-shot wait routine that auto-disables after firing once (for create)."
+                    },
+                    "deadline_unix_ms": {
+                        "type": "integer",
+                        "description": "Optional expiration timestamp in unix milliseconds, max 360 days (for create)."
+                    },
+                    "linked_item_id": {
+                        "type": "string",
+                        "description": "Optional work item ID linked to this routine/wait or PR watch."
+                    },
+                    "precheck_command": {
+                        "type": "string",
+                        "description": "Optional shell precheck command evaluated before launching (for create)."
+                    },
+                    "precheck_expect": {
+                        "type": "string",
+                        "enum": ["zero", "nonzero"],
+                        "description": "Expected precheck exit status (for create)."
+                    },
+                    "routine_mode": {
+                        "type": "string",
+                        "enum": ["standard", "look_around", "watch_pr", "safe_background"],
+                        "description": "Optional routine execution mode (for create)."
+                    },
                     "workspace_id": {
                         "type": "string",
                         "description": "Optional workspace ID (for create)."
@@ -449,6 +503,22 @@ pub(super) fn service_tool_definitions() -> Vec<Value> {
                     "value": {
                         "type": "string",
                         "description": "Notepad string value (up to 16 KB/key, 64 KB/routine, for notepad_set)."
+                    },
+                    "pr_subject": {
+                        "type": "string",
+                        "description": "PR subject in owner/repo#123 format (for watch_pr)."
+                    },
+                    "pr_url": {
+                        "type": "string",
+                        "description": "Optional PR URL (for watch_pr)."
+                    },
+                    "watch_id": {
+                        "type": "string",
+                        "description": "PR watch ID (for pause_pr_watch)."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Optional pause reason (for pause_pr_watch)."
                     }
                 },
                 "required": ["action"]

@@ -29,6 +29,9 @@ use super::runs::*;
 use super::commands::*;
 use super::scheduler::*;
 use super::triggers::*;
+use super::once_wait::*;
+use super::pr_watch::*;
+use super::github_events::*;
 
 pub(super) const SCHEMA_VERSION: i64 = 1;
 pub(super) const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
@@ -117,6 +120,10 @@ pub(super) static GIT_WORKSPACE_SNAPSHOTS: OnceLock<Mutex<HashMap<String, (Strin
 pub(super) static NOTEPAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 pub(super) static LAST_SKILL_CURATOR_HOUSEKEEPING_MS: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(0);
+pub(super) static LAST_NIGHTLY_CONSOLIDATION_CHECK_MS: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+pub(super) static LAST_WORKSPACE_SIGNAL_SEED_MS: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
 pub(super) static SCHEDULER_STARTED: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn notepad_lock() -> &'static Mutex<()> {
@@ -149,13 +156,17 @@ pub(crate) fn is_heartbeat_ok(output: &str) -> bool {
     }
 }
 
-pub const SUPPORTED_EVENT_KINDS: [&str; 6] = [
+pub const SUPPORTED_EVENT_KINDS: [&str; 10] = [
     "on_git_commit",
     "on_branch_change",
     "on_task_state_change",
     "on_teammate_message",
     "on_routine_complete",
     "on_session_open",
+    "on_github_pr_review_requested",
+    "on_github_ci_failed",
+    "on_github_pr_merged",
+    "on_github_issue_opened",
 ];
 
 pub const SUPPORTED_OUTPUT_ACTIONS: [&str; 4] = [

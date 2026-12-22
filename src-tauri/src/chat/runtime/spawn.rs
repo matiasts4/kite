@@ -1108,7 +1108,15 @@ pub fn launch_provider(
             is_attached_workspace,
             &disabled_plugin_ids,
         );
-        // Agent threads already include pull-first Shared Project Memory inside `stable_prefix`.
+        let is_subagent_thread = thread_clone
+            .get("parentThreadId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+            || thread_clone
+                .get("subagentRole")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+        // Agent threads already include pull-first Shared Project Memory and kite_bg_task guidance inside `stable_prefix`.
         let shared_project_memory = if profile_id.is_none()
             && should_inject_shared_project_memory(is_attached_workspace, &disabled_plugin_ids)
         {
@@ -1116,13 +1124,24 @@ pub fn launch_provider(
         } else {
             None
         };
+        let thread_bg_guidance = if profile_id.is_none() {
+            render_thread_background_task_guidance(is_subagent_thread, &disabled_plugin_ids)
+        } else {
+            None
+        };
         let compiled_instructions = merge_instructions_with_plugin_context(
-            merge_instructions_with_plugin_context(base_instructions, plugin_ctx),
+            merge_instructions_with_plugin_context(
+                merge_instructions_with_plugin_context(base_instructions, thread_bg_guidance),
+                plugin_ctx,
+            ),
             shared_project_memory,
         );
         let turn_volatile_prefix = merge_instructions_with_plugin_context(
-            envelope_volatile,
-            turn0_snapshot,
+            merge_instructions_with_plugin_context(envelope_volatile, turn0_snapshot),
+            crate::agent_mind::first_run::render_agent_turn_runtime_notes(
+                profile_id.as_deref(),
+                thread_clone.get("id").and_then(Value::as_str).unwrap_or(""),
+            ),
         );
 
         let autonomy_cfg = profile_id
@@ -1178,10 +1197,13 @@ pub fn launch_provider(
                 None => body,
             }
         };
-        let effective_prompt = if follow_up_uses_delta_only(
-            provider_session_id.as_deref(),
-            is_session_warm_or_has_handle,
-        ) {
+        let is_bare_compact = super::compact_prompt::is_bare_compaction_command(&prompt);
+        let effective_prompt = if is_bare_compact
+            || follow_up_uses_delta_only(
+                provider_session_id.as_deref(),
+                is_session_warm_or_has_handle,
+            )
+        {
             prompt.clone()
         } else {
             attach_volatile_context(assemble_thread_context(&thread_clone, &prompt))
@@ -1225,7 +1247,11 @@ pub fn launch_provider(
                     None
                 },
                 &effective_prompt,
-                compiled_instructions.as_deref(),
+                if is_bare_compact {
+                    None
+                } else {
+                    compiled_instructions.as_deref()
+                },
             )
         };
 
@@ -1359,28 +1385,15 @@ pub fn launch_provider(
                         };
                         let cwd_for_prepare = cwd.clone();
                         let recipe_for_prepare = recipe.clone();
-                        let warm_prompt = prepare_warm_prompt_with_mind_delta(
-                            &thread_id,
-                            mind_fingerprint.as_ref(),
-                            &prompt,
-                        );
-                        let resumed_prompt = if first_session {
-                            let with_vol = attach_volatile_context(prompt.clone());
-                            if let Some(ref inst) = compiled_instructions {
-                                format_instruction_envelope(inst, &with_vol)
-                            } else {
-                                with_vol
-                            }
-                        } else {
-                            prompt.clone()
-                        };
-                        let cold_base_prompt =
-                            attach_volatile_context(assemble_thread_context(&thread_clone, &prompt));
-                        let cold_prompt = if let Some(ref inst) = compiled_instructions {
-                            format_instruction_envelope(inst, &cold_base_prompt)
-                        } else {
-                            cold_base_prompt
-                        };
+                        let (warm_prompt, resumed_prompt, cold_prompt) =
+                            super::compact_prompt::resolve_turn_prompt_deliveries(
+                                &prompt,
+                                first_session,
+                                compiled_instructions.as_deref(),
+                                || prepare_warm_prompt_with_mind_delta(&thread_id, mind_fingerprint.as_ref(), &prompt),
+                                &attach_volatile_context,
+                                || assemble_thread_context(&thread_clone, &prompt),
+                            );
                         let is_ephemeral_subagent = crate::persist::threads()
                             .lock()
                             .ok()
@@ -1899,6 +1912,34 @@ fn build_turn0_workspace_snapshot(
     } else {
         Some(text.to_string())
     }
+}
+
+pub(crate) fn render_thread_background_task_guidance(
+    is_subagent: bool,
+    disabled_plugin_ids: &[String],
+) -> Option<String> {
+    if is_subagent {
+        return None;
+    }
+    let disabled = [
+        "bg-task",
+        "kite-bg-task",
+        "kite_bg_task",
+        "kite-thread",
+        "thread",
+        "shell",
+        "kite-shell",
+    ]
+    .iter()
+    .any(|name| crate::plugins::is_plugin_disabled(disabled_plugin_ids, name));
+    if disabled {
+        return None;
+    }
+    Some(
+        "## Background Tasks & Long-Running Commands\n\
+When launching dev servers (e.g., `npm run dev`), watchers, persistent scripts, or long-running waits that should stay running across turns or remain stoppable from the chat tasks pill, prefer `kite_bg_task` (`action=\"run\"`, with optional `label` and `wait_for` such as `port:<N>` or a regex). Use `kite_bg_task` (`read`, `write`, `stop`, `list`) to inspect output, send stdin, or terminate those processes cleanly."
+            .to_string(),
+    )
 }
 
 fn merge_instructions_with_plugin_context(

@@ -1077,3 +1077,115 @@ fn client_routes_deduplicates_channels_and_skips_stale_delta_on_full_resync() {
         Some(full_bytes)
     );
 }
+
+#[test]
+fn stream_client_handles_concurrent_attach_rpcs_without_blocking_fast_control_rpcs() {
+    use tokio::io::AsyncBufReadExt;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio multi-thread runtime");
+
+    let sid_a = test_session("test-core-parallel-a");
+    let sid_b = test_session("test-core-parallel-b");
+
+    rt.block_on(async {
+        let (server_stream, client_stream) = tokio::io::duplex(64 * 1024);
+        let token = "parallel-attach-token".to_string();
+        let server_task = tokio::spawn(handle_stream_client(server_stream, token.clone()));
+
+        let (reader_half, mut writer) = tokio::io::split(client_stream);
+        let mut reader = tokio::io::BufReader::new(reader_half);
+
+        let handshake = format!(
+            "{}\n",
+            json!({
+                "protocol": CORE_PROTOCOL_VERSION,
+                "framed": true,
+                "client": "test-parallel",
+                "pid": std::process::id(),
+                "authToken": token,
+            })
+        );
+        writer.write_all(handshake.as_bytes()).await.unwrap();
+        writer.flush().await.unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+
+        // Pipeline two cold session.attach_rpc calls followed immediately by a fast core.status RPC.
+        let rpc_a = encode_rpc_frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "session.attach_rpc",
+            "params": { "sessionId": sid_a, "engine": "powershell", "columns": 80, "rows": 24, "live": true }
+        }));
+        let rpc_b = encode_rpc_frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "session.attach_rpc",
+            "params": { "sessionId": sid_b, "engine": "powershell", "columns": 80, "rows": 24, "live": true }
+        }));
+        let rpc_status = encode_rpc_frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "core.status",
+            "params": {}
+        }));
+
+        writer.write_all(&rpc_a.encode()).await.unwrap();
+        writer.write_all(&rpc_b.encode()).await.unwrap();
+        writer.write_all(&rpc_status.encode()).await.unwrap();
+        writer.flush().await.unwrap();
+
+        let mut decoder = FrameStreamDecoder::new();
+        let mut chunk = [0u8; 8192];
+        let mut replies: HashMap<u64, Value> = HashMap::new();
+        let mut reply_order: Vec<u64> = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+
+        while tokio::time::Instant::now() < deadline && replies.len() < 3 {
+            if let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_millis(250), reader.read(&mut chunk)).await
+            {
+                if n == 0 {
+                    break;
+                }
+                decoder.feed(&chunk[..n]);
+            }
+            while let Ok(Some(frame)) = decoder.next_frame() {
+                if frame.channel_id == 0 && frame.kind == FrameKind::Rpc {
+                    if let Ok(val) = decode_rpc_payload(&frame.payload) {
+                        if let Some(id) = val.get("id").and_then(|v| v.as_u64()) {
+                            reply_order.push(id);
+                            replies.insert(id, val);
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(replies.contains_key(&101), "first attach_rpc must reply");
+        assert!(replies.contains_key(&102), "second attach_rpc must reply");
+        assert!(replies.contains_key(&103), "fast core.status must reply");
+        assert_eq!(
+            reply_order.first().copied(),
+            Some(103),
+            "fast core.status RPC must not head-of-line block behind blocking session.attach_rpc spawns; order={reply_order:?}"
+        );
+        assert!(
+            replies[&101]["result"]["channelId"].as_u64().unwrap_or(0) > 0,
+            "first attach_rpc must bind a channelId"
+        );
+        assert!(
+            replies[&102]["result"]["channelId"].as_u64().unwrap_or(0) > 0,
+            "second attach_rpc must bind a channelId"
+        );
+
+        drop(writer);
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    });
+
+    let _ = crate::terminal::terminate_terminal_sync(json!({ "sessionId": sid_a }));
+    let _ = crate::terminal::terminate_terminal_sync(json!({ "sessionId": sid_b }));
+}

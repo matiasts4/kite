@@ -762,10 +762,7 @@ pub fn evaluate_navigation_url(
         return decision.clone();
     }
 
-    if policy.auto_allow_discovered_loopback
-        && is_loopback_host(&host)
-        && discovered_loopback_ports.contains(&port)
-    {
+    if policy.auto_allow_discovered_loopback && is_loopback_host(&host) {
         return PolicyDecision::Allow;
     }
 
@@ -811,10 +808,11 @@ pub fn evaluate_js_eval(url: &str, policy: &BrowserActuationPolicy) -> PolicyDec
             reason: "JavaScript evaluation is denied by browser policy".to_string(),
         },
         JsEvalPolicy::Ask => {
-            let domain_allowed = policy
-                .js_eval_allowed_domains
-                .iter()
-                .any(|pattern| rule_matches(pattern, &scheme, &host, port));
+            let domain_allowed = (policy.auto_allow_discovered_loopback && is_loopback_host(&host))
+                || policy
+                    .js_eval_allowed_domains
+                    .iter()
+                    .any(|pattern| rule_matches(pattern, &scheme, &host, port));
             if domain_allowed {
                 if let Some(PolicyDecision::Ask { reason, rule_hint }) =
                     find_highest_priority_rule(&policy.rules, &scheme, &host, port)

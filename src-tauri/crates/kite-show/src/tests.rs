@@ -218,6 +218,10 @@ fn store_persists_thread_isolated_views_hydrates_mmd_and_prunes_after_7_days() {
         cwd: None,
         blueprint_path: None,
         blocks: vec![json!({ "type": "markdown", "text": "old" })],
+        surface_kind: None,
+        surface_spec: None,
+        closed: false,
+        events: Vec::new(),
     };
     std::fs::write(
         old_dir.join("stale-pane.json"),

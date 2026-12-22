@@ -107,6 +107,140 @@ pub fn clamp_effort_to_levels(requested: &str, allowed: &[String]) -> Option<Str
         .cloned()
 }
 
+fn format_model_token(token: &str) -> String {
+    let lower = token.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "gpt" => Some("GPT"),
+        "oss" => Some("OSS"),
+        "llm" => Some("LLM"),
+        "vl" => Some("VL"),
+        "ai" => Some("AI"),
+        "api" => Some("API"),
+        "cli" => Some("CLI"),
+        "mcp" => Some("MCP"),
+        "hd" => Some("HD"),
+        "r1" => Some("R1"),
+        "xai" => Some("xAI"),
+        "openai" => Some("OpenAI"),
+        "deepseek" => Some("DeepSeek"),
+        "opencode" => Some("OpenCode"),
+        "codebuddy" => Some("CodeBuddy"),
+        "openrouter" => Some("OpenRouter"),
+        "huggingface" => Some("HuggingFace"),
+        _ => None,
+    };
+    if let Some(exact) = known {
+        return exact.to_string();
+    }
+    let bytes = lower.as_bytes();
+    let is_digits_and_dots = |slice: &str| {
+        !slice.is_empty()
+            && !slice.starts_with('.')
+            && !slice.ends_with('.')
+            && !slice.contains("..")
+            && slice.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    };
+    if bytes.len() >= 2 && matches!(bytes[0], b'v' | b'o') && is_digits_and_dots(&lower[1..]) {
+        return lower;
+    }
+    if bytes.len() >= 2 {
+        let last = bytes[bytes.len() - 1];
+        let head = &lower[..lower.len() - 1];
+        if matches!(last, b'b' | b'k' | b'm') && is_digits_and_dots(head) {
+            return format!("{head}{}", (last as char).to_ascii_uppercase());
+        }
+        if last == b'o' && is_digits_and_dots(head) {
+            return lower;
+        }
+    }
+    if is_digits_and_dots(&lower) {
+        return lower;
+    }
+    let mut chars = lower.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn is_model_date_stamp(token: &str) -> bool {
+    token.len() == 8 && token.starts_with("20") && token.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_model_effort_suffix(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "minimal" | "low" | "medium" | "high" | "xhigh" | "overthinking" | "max" | "ultra"
+    )
+}
+
+fn is_version_pair_part(token: &str) -> bool {
+    (1..=2).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn format_model_slug_segment(segment: &str) -> String {
+    let mut tokens: Vec<&str> = segment
+        .split(|ch| ch == '-' || ch == '_')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return String::new();
+    }
+    while tokens.len() > 2 && is_model_date_stamp(tokens[tokens.len() - 1]) {
+        tokens.pop();
+    }
+    while tokens.len() > 2 && is_model_effort_suffix(tokens[tokens.len() - 1]) {
+        tokens.pop();
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let cur = tokens[i];
+        if !out.is_empty()
+            && i + 1 < tokens.len()
+            && is_version_pair_part(cur)
+            && is_version_pair_part(tokens[i + 1])
+            && !cur.starts_with('0')
+        {
+            out.push(format!("{cur}.{}", tokens[i + 1]));
+            i += 2;
+            continue;
+        }
+        out.push(format_model_token(cur));
+        i += 1;
+    }
+    out.join(" ")
+}
+
+/// Formats a raw model slug into a readable UI label while preserving already-formatted names.
+pub fn format_model_display_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let already_formatted = trimmed.chars().any(char::is_whitespace)
+        || (!trimmed.contains('/') && trimmed.chars().any(|c| c.is_ascii_uppercase()));
+    if already_formatted {
+        return trimmed.to_string();
+    }
+    let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return String::new();
+    }
+    let normalized = if segments.len() > 1 && segments[0].eq_ignore_ascii_case("models") {
+        &segments[1..]
+    } else {
+        &segments[..]
+    };
+    normalized
+        .iter()
+        .map(|seg| format_model_slug_segment(seg))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 pub fn model_row(
     id: &str,
     name: &str,
@@ -115,9 +249,10 @@ pub fn model_row(
     effort_levels: Option<Vec<String>>,
     default_effort: Option<&str>,
 ) -> Value {
+    let display_name = format_model_display_name(if name.trim().is_empty() { id } else { name });
     let mut obj = json!({
         "id": id,
-        "name": name,
+        "name": display_name,
         "description": description,
         "supportsEffort": supports_effort,
     });

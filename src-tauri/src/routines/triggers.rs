@@ -29,6 +29,7 @@ use super::execution::*;
 use super::runs::*;
 use super::commands::*;
 use super::scheduler::*;
+use super::github_events::*;
 
 pub(super) fn read_git_head_and_branch(dir: &Path) -> Option<(String, String)> {
     let out = crate::git::run_git(dir, &["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).ok()?;
@@ -632,7 +633,10 @@ pub fn start_routine_scheduler() {
             let _ = tokio::task::spawn_blocking(move || {
                 let count = tick_due_routines_at(now);
                 poll_workspace_git_events(now);
+                poll_github_events(now);
                 let _ = run_hourly_skill_curator_housekeeping_at(now);
+                let _ = run_nightly_memory_consolidation_at(now);
+                let _ = run_workspace_signal_backlog_seed_at(now);
                 let _ = crate::plugin_runtime::scheduler::tick_scheduled_sidecars_at(now);
                 count
             })

@@ -58,6 +58,8 @@ pub struct SubagentRun {
     pub parent_tool_call_id: String,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_member_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_name: Option<String>,
@@ -103,6 +105,8 @@ pub struct SubagentRun {
 pub struct SwarmMember {
     pub name: String,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_role: Option<String>, // "worker" | "narrator" | "monitor"
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,6 +280,7 @@ pub struct ChildSubagentSpawnParams {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub role: Option<String>,
+    pub title: Option<String>,
     pub agent_id: Option<String>,
     pub mode: Option<String>,
     pub workspace_mode: String,

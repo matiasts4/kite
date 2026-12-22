@@ -48,7 +48,23 @@ mod quick_notes {
 }
 
 #[allow(dead_code)]
-pub use kite_show as show_canvas;
+mod show_canvas {
+    pub use kite_show::{page_export, surface, types, validation};
+
+    pub mod store {
+        use std::path::PathBuf;
+
+        pub use kite_show::store::*;
+
+        pub fn default_show_root() -> PathBuf {
+            crate::persist::roaming_app_dir().join("show")
+        }
+
+        pub fn read_agent_ui_mode() -> kite_show::surface::mode::AgentUiMode {
+            kite_show::surface::mode::read_agent_ui_mode_in(&default_show_root())
+        }
+    }
+}
 
 #[allow(dead_code)]
 mod agent_items {
@@ -67,6 +83,9 @@ mod agent_items {
         Err(UNSUPPORTED.to_string())
     }
     pub fn answer_agent_work_item_at(_root: &Path, _req: &Value) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn list_agent_work_links_at(_root: &Path, _req: &Value) -> Result<Value, String> {
         Err(UNSUPPORTED.to_string())
     }
 }
@@ -239,6 +258,30 @@ mod agent_mind {
         }
     }
 
+    pub mod journal {
+        use serde::Serialize;
+        use std::path::Path;
+
+        #[derive(Serialize)]
+        pub struct AgentJournalEntry {
+            pub month: String,
+        }
+
+        pub struct JournalError {
+            pub message: String,
+        }
+
+        pub fn list_agent_journal_entries_at(
+            _root: &Path,
+            _agent_id: &str,
+            _limit: usize,
+        ) -> Result<Vec<AgentJournalEntry>, JournalError> {
+            Err(JournalError {
+                message: "kite_agent_items action='list_journal' requires the Kite Code desktop runtime.".to_string(),
+            })
+        }
+    }
+
     pub mod skills {
         use serde::Serialize;
         use serde_json::Value;
@@ -391,6 +434,43 @@ mod routines {
         _routine_id: &str,
     ) -> Result<Value, String> {
         Err(ERR.to_string())
+    }
+
+    pub mod pr_watch {
+        use serde::Serialize;
+        use std::path::Path;
+
+        const PR_ERR: &str = "kite_routine PR watch actions require the Kite Code desktop runtime.";
+
+        #[derive(Serialize)]
+        pub struct PrWatchRecord {
+            pub id: String,
+        }
+
+        pub fn list_pr_watches_at(_root: &Path, _agent_id: Option<&str>) -> Vec<PrWatchRecord> {
+            Vec::new()
+        }
+
+        pub fn register_pr_watch_at(
+            _root: &Path,
+            _agent_id: &str,
+            _pr_subject: &str,
+            _pr_url: Option<&str>,
+            _linked_item_id: Option<&str>,
+            _now_unix_ms: i64,
+        ) -> Result<PrWatchRecord, String> {
+            Err(PR_ERR.to_string())
+        }
+
+        pub fn pause_pr_watch_at(
+            _root: &Path,
+            _agent_id: &str,
+            _watch_id: &str,
+            _reason: &str,
+            _now_unix_ms: i64,
+        ) -> Result<PrWatchRecord, String> {
+            Err(PR_ERR.to_string())
+        }
     }
 }
 

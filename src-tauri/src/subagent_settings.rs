@@ -80,6 +80,8 @@ pub struct SubagentSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_delegation: Option<DefaultDelegation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lightweight_delegation: Option<DefaultDelegation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_orchestrator: Option<DefaultDelegation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_delegation: Option<DefaultDelegation>,
@@ -212,6 +214,22 @@ pub fn normalize_settings(input: SubagentSettings) -> Result<SubagentSettings, S
         None
     };
 
+    let lightweight_delegation = if let Some(def) = input.lightweight_delegation {
+        let provider = canonical_provider_or_err(&def.provider)?;
+        let model = def.model.trim().to_string();
+        if model.is_empty() {
+            return Err("Lightweight delegation requires a non-empty model id.".to_string());
+        }
+        let effort = clean_optional_effort(def.effort.as_deref())?;
+        Some(DefaultDelegation {
+            provider,
+            model,
+            effort,
+        })
+    } else {
+        None
+    };
+
     let default_orchestrator = if let Some(def) = input.default_orchestrator {
         let provider = canonical_provider_or_err(&def.provider)?;
         let model = def.model.trim().to_string();
@@ -265,6 +283,7 @@ pub fn normalize_settings(input: SubagentSettings) -> Result<SubagentSettings, S
     Ok(SubagentSettings {
         stack,
         default_delegation,
+        lightweight_delegation,
         default_orchestrator,
         browser_delegation,
         override_policy: input.override_policy,
@@ -292,6 +311,11 @@ pub fn parse_subagent_settings_json(raw: &str) -> SubagentSettings {
         parsed.override_policy = OverridePolicy::Ask;
     }
     if let Ok(normalized) = normalize_settings(parsed.clone()) {
+        return normalized;
+    }
+    let mut without_lightweight = parsed.clone();
+    without_lightweight.lightweight_delegation = None;
+    if let Ok(normalized) = normalize_settings(without_lightweight) {
         return normalized;
     }
     let mut without_browser = parsed.clone();
@@ -322,6 +346,7 @@ pub fn parse_subagent_settings_json(raw: &str) -> SubagentSettings {
         return normalized;
     }
     parsed.default_delegation = None;
+    parsed.lightweight_delegation = None;
     parsed.default_orchestrator = None;
     parsed.browser_delegation = None;
     normalize_settings(parsed).unwrap_or_default()
@@ -439,9 +464,9 @@ impl SubagentSettings {
         })
     }
 
-    /// Selects the configured economical browser model (`browser_delegation`) or the first
-    /// enabled lightweight model (`flash` / `haiku` / `mini` / `lite` / `fast`) when
-    /// delegating to `--role browser` without an explicit `--model`.
+    /// Selects the configured `browser_delegation` when set in `Settings -> Subagents`,
+    /// otherwise inherits `default_delegation` / enabled `stack` via
+    /// `resolve_thread_selection_defaults`. Explicit `--model` always takes precedence.
     pub fn resolve_browser_selection_defaults(
         &self,
         requested_provider: Option<&str>,
@@ -490,43 +515,65 @@ impl SubagentSettings {
             }
         }
 
-        if let Some(def) = self.default_delegation.as_ref() {
-            let def_prov = canonical_thread_provider_id(&def.provider)
-                .map(str::to_string)
-                .unwrap_or_else(|| def.provider.trim().to_string());
-            let def_model = def.model.trim().to_string();
-            let provider_matches = canon_prov
-                .as_deref()
-                .map(|p| def_prov.eq_ignore_ascii_case(p))
-                .unwrap_or(true);
-            let allowed = self.stack.is_empty()
-                || self.stack.iter().any(|entry| {
-                    entry.enabled
-                        && entry.provider.eq_ignore_ascii_case(&def_prov)
-                        && entry.model.eq_ignore_ascii_case(&def_model)
-                });
-            if provider_matches && allowed && is_lightweight_model_id(&def_model) {
-                return (
-                    Some(def_prov),
-                    Some(def_model),
-                    clean_effort.or_else(|| def.effort.clone()),
-                );
-            }
+        self.resolve_thread_selection_defaults(
+            requested_provider,
+            requested_model,
+            requested_effort,
+        )
+    }
+
+    /// Selects the configured `lightweight_delegation` when set in `Settings -> Subagents`
+    /// (defaulting `effort` to `"low"` if unset), otherwise falls back to
+    /// `default_delegation` / enabled `stack` via `resolve_thread_selection_defaults`.
+    /// Explicit `--model` always takes precedence.
+    pub fn resolve_lightweight_selection_defaults(
+        &self,
+        requested_provider: Option<&str>,
+        requested_model: Option<&str>,
+        requested_effort: Option<&str>,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let explicit_model = requested_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"));
+        if explicit_model.is_some() {
+            return self.resolve_thread_selection_defaults(
+                requested_provider,
+                requested_model,
+                requested_effort,
+            );
         }
 
-        if let Some(light) = self.stack.iter().find(|entry| {
-            entry.enabled
-                && is_lightweight_model_id(&entry.model)
-                && canon_prov
-                    .as_deref()
-                    .map(|p| entry.provider.eq_ignore_ascii_case(p))
-                    .unwrap_or(true)
-        }) {
-            return (
-                Some(light.provider.clone()),
-                Some(light.model.clone()),
-                clean_effort.or_else(|| light.effort.clone()),
-            );
+        let canon_prov = requested_provider
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+            .map(|raw| {
+                canonical_thread_provider_id(raw)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| raw.to_string())
+            });
+        let clean_effort = requested_effort
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+            .map(str::to_string);
+
+        if let Some(lw) = self.lightweight_delegation.as_ref() {
+            let lw_prov = canonical_thread_provider_id(&lw.provider)
+                .map(str::to_string)
+                .unwrap_or_else(|| lw.provider.trim().to_string());
+            let lw_model = lw.model.trim().to_string();
+            let provider_matches = canon_prov
+                .as_deref()
+                .map(|p| lw_prov.eq_ignore_ascii_case(p))
+                .unwrap_or(true);
+            if provider_matches && !lw_prov.is_empty() && !lw_model.is_empty() {
+                return (
+                    Some(lw_prov),
+                    Some(lw_model),
+                    clean_effort
+                        .or_else(|| lw.effort.clone())
+                        .or_else(|| Some("low".to_string())),
+                );
+            }
         }
 
         self.resolve_thread_selection_defaults(
@@ -536,9 +583,11 @@ impl SubagentSettings {
         )
     }
 
-    /// Selects role-tiered provider, model, and reasoning effort defaults using the
-    /// built-in specialist role catalog (`Browser`, `Lightweight`, or `Standard`) while
-    /// preserving explicit user overrides.
+    /// Resolves provider, model, and reasoning effort strictly from explicit overrides
+    /// first, then `Settings -> Subagents` (`browser_delegation` for browser/android/scout
+    /// roles, `lightweight_delegation` for `RoleModelTier::Lightweight` roles when configured,
+    /// otherwise `default_delegation` / enabled `stack`). Falls back to a built-in role's
+    /// `default_effort` only when no explicit or configured effort is set.
     pub fn resolve_role_selection_defaults(
         &self,
         role: Option<&str>,
@@ -553,109 +602,36 @@ impl SubagentSettings {
                 r.eq_ignore_ascii_case(crate::dispatch::role::BROWSER_ROLE_NAME)
                     || r.eq_ignore_ascii_case(crate::dispatch::role::ANDROID_ROLE_NAME)
             });
+        let is_lightweight = builtin.map(|b| b.model_tier) == Some(RoleModelTier::Lightweight);
         let explicit_effort = requested_effort
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
             .map(str::to_string);
 
         if is_browser_like {
-            let (p, m, e) = self.resolve_browser_selection_defaults(
+            let (p, m, settings_effort) = self.resolve_browser_selection_defaults(
                 requested_provider,
                 requested_model,
                 requested_effort,
             );
             let fallback_effort = builtin.map(|b| b.default_effort).unwrap_or("low");
-            let browser_configured_effort = self
-                .browser_delegation
-                .as_ref()
-                .and_then(|bd| bd.effort.clone())
-                .map(|eff| {
-                    if matches!(eff.as_str(), "xhigh" | "max" | "ultra") {
-                        "high".to_string()
-                    } else {
-                        eff
-                    }
-                });
             let final_effort = explicit_effort
-                .or(browser_configured_effort)
-                .or_else(|| Some(fallback_effort.to_string()))
-                .or(e);
+                .or(settings_effort)
+                .or_else(|| Some(fallback_effort.to_string()));
             return (p, m, final_effort);
         }
 
-        let Some(spec) = builtin else {
-            return self.resolve_thread_selection_defaults(
+        if is_lightweight {
+            let (p, m, settings_effort) = self.resolve_lightweight_selection_defaults(
                 requested_provider,
                 requested_model,
                 requested_effort,
             );
-        };
-
-        if spec.model_tier == RoleModelTier::Lightweight {
-            let explicit_model = requested_model
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"));
-            if explicit_model.is_none() {
-                let canon_prov = requested_provider
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
-                    .map(|raw| {
-                        canonical_thread_provider_id(raw)
-                            .map(str::to_string)
-                            .unwrap_or_else(|| raw.to_string())
-                    });
-
-                if let Some(def) = self.default_delegation.as_ref() {
-                    let def_prov = canonical_thread_provider_id(&def.provider)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| def.provider.trim().to_string());
-                    let def_model = def.model.trim().to_string();
-                    let provider_matches = canon_prov
-                        .as_deref()
-                        .map(|p| def_prov.eq_ignore_ascii_case(p))
-                        .unwrap_or(true);
-                    let allowed = self.stack.is_empty()
-                        || self.stack.iter().any(|entry| {
-                            entry.enabled
-                                && entry.provider.eq_ignore_ascii_case(&def_prov)
-                                && entry.model.eq_ignore_ascii_case(&def_model)
-                        });
-                    if provider_matches && allowed && is_lightweight_model_id(&def_model) {
-                        let resolved_effort = explicit_effort
-                            .or_else(|| Some(spec.default_effort.to_string()))
-                            .or_else(|| def.effort.clone());
-                        return (Some(def_prov), Some(def_model), resolved_effort);
-                    }
-                }
-
-                if let Some(light) = self.stack.iter().find(|entry| {
-                    entry.enabled
-                        && is_lightweight_model_id(&entry.model)
-                        && canon_prov
-                            .as_deref()
-                            .map(|p| entry.provider.eq_ignore_ascii_case(p))
-                            .unwrap_or(true)
-                }) {
-                    let resolved_effort = explicit_effort
-                        .or_else(|| Some(spec.default_effort.to_string()))
-                        .or_else(|| light.effort.clone());
-                    return (
-                        Some(light.provider.clone()),
-                        Some(light.model.clone()),
-                        resolved_effort,
-                    );
-                }
-            }
-
-            let (p, m, settings_effort) = self.resolve_thread_selection_defaults(
-                requested_provider,
-                requested_model,
-                requested_effort,
-            );
-            let resolved_effort = explicit_effort
-                .or_else(|| Some(spec.default_effort.to_string()))
-                .or(settings_effort);
-            return (p, m, resolved_effort);
+            let fallback_effort = builtin.map(|b| b.default_effort).unwrap_or("low");
+            let final_effort = explicit_effort
+                .or(settings_effort)
+                .or_else(|| Some(fallback_effort.to_string()));
+            return (p, m, final_effort);
         }
 
         let (p, m, settings_effort) = self.resolve_thread_selection_defaults(
@@ -665,7 +641,8 @@ impl SubagentSettings {
         );
         let resolved_effort = match explicit_effort {
             Some(eff) => Some(eff),
-            None => settings_effort.or_else(|| Some(spec.default_effort.to_string())),
+            None => settings_effort
+                .or_else(|| builtin.map(|spec| spec.default_effort.to_string())),
         };
         (p, m, resolved_effort)
     }
@@ -805,47 +782,26 @@ pub fn is_heavy_or_deep_thinking_model(model: &str) -> bool {
         || lower.contains("heavy")
 }
 
-pub fn is_lightweight_model_id(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    lower.contains("hydrogen")
-        || lower.contains("nano")
-        || lower.contains("flash")
-        || lower.contains("haiku")
-        || lower.contains("mini")
-        || lower.contains("lite")
-        || lower.contains("fast")
-        || lower.contains("sonnet-5-5")
-}
-
-/// Picks a fast/lightweight model for `provider` from `available_models` (if non-empty)
-/// or known fast defaults before ever falling back to a heavy parent model.
+/// Dynamically picks a non-heavy fallback model for `provider` from `available_models`
+/// or a non-heavy `parent_model` ONLY when `Settings -> Subagents` has no configured
+/// default or stack entry. Never hardcodes provider-specific model IDs.
 pub fn preferred_lightweight_model(
     provider: &str,
     available_models: &[String],
     parent_model: Option<&str>,
 ) -> Option<String> {
     let canon = canonical_thread_provider_id(provider).unwrap_or(provider);
+    let is_orchestrator = |m: &str| crate::chat::models::is_antigravity_orchestrator_model(m);
     let valid_available: Vec<&String> = available_models
         .iter()
         .filter(|m| {
             let trimmed = m.trim();
             !trimmed.is_empty()
                 && !trimmed.eq_ignore_ascii_case("inherit")
+                && !is_orchestrator(trimmed)
                 && !crate::chat::models::model_likely_belongs_to_another_provider(canon, trimmed)
         })
         .collect();
-
-    let find_matching = |needles: &[&str]| -> Option<String> {
-        for needle in needles {
-            if let Some(found) = valid_available
-                .iter()
-                .find(|m| m.to_ascii_lowercase().contains(needle))
-            {
-                return Some((*found).clone());
-            }
-        }
-        None
-    };
 
     let first_non_heavy = || -> Option<String> {
         valid_available
@@ -860,54 +816,14 @@ pub fn preferred_lightweight_model(
             .filter(|m| {
                 !m.is_empty()
                     && !m.eq_ignore_ascii_case("inherit")
+                    && !is_orchestrator(m)
                     && !is_heavy_or_deep_thinking_model(m)
                     && !crate::chat::models::model_likely_belongs_to_another_provider(canon, m)
             })
             .map(str::to_string)
     };
 
-    match canon.to_ascii_lowercase().as_str() {
-        "antigravity" => {
-            if let Some(exact) = valid_available
-                .iter()
-                .find(|m| m.eq_ignore_ascii_case("gemini-4-hydrogen"))
-            {
-                return Some((*exact).clone());
-            }
-            if let Some(hydrogen) = find_matching(&["hydrogen", "flash", "lite", "haiku"]) {
-                return Some(hydrogen);
-            }
-            if let Some(non_heavy) = first_non_heavy() {
-                return Some(non_heavy);
-            }
-            Some("gemini-4-hydrogen".to_string())
-        }
-        "claude" => {
-            if let Some(fast) = find_matching(&["haiku", "sonnet"]) {
-                return Some(fast);
-            }
-            if let Some(non_heavy) = first_non_heavy() {
-                return Some(non_heavy);
-            }
-            Some("claude-haiku-4-5".to_string())
-        }
-        "grok" => find_matching(&["fast", "mini"])
-            .or_else(first_non_heavy)
-            .or_else(|| valid_available.first().map(|m| (*m).clone()))
-            .or_else(fallback_parent),
-        "codex" => find_matching(&["mini", "fast"])
-            .or_else(first_non_heavy)
-            .or_else(|| valid_available.first().map(|m| (*m).clone()))
-            .or_else(fallback_parent),
-        "gemini" => find_matching(&["flash", "lite"])
-            .or_else(first_non_heavy)
-            .or_else(|| valid_available.first().map(|m| (*m).clone()))
-            .or_else(fallback_parent),
-        _ => find_matching(&["flash", "haiku", "mini", "fast", "lite"])
-            .or_else(first_non_heavy)
-            .or_else(|| valid_available.first().map(|m| (*m).clone()))
-            .or_else(fallback_parent),
-    }
+    fallback_parent().or_else(first_non_heavy)
 }
 
 /// Alias for `preferred_lightweight_model` used across subagent and swarm spawn paths.
@@ -919,42 +835,25 @@ pub fn pick_lightweight_model_for_provider(
     preferred_lightweight_model(provider, available_models, parent_model)
 }
 
-/// Sanitizes subagent reasoning effort so parent `persist::last_effort()` values such as
-/// `"xhigh"`, `"max"`, or `"ultra"` are never inherited implicitly, and explicit ultra-high
-/// efforts are clamped to `"high"` on lightweight/non-thinking models.
+/// Sanitizes explicit or configured subagent reasoning effort against the provider/model's
+/// advertised catalog capabilities while ensuring parent `persist::last_effort()` values
+/// are never inherited implicitly when effort is omitted or `"inherit"`.
 pub fn sanitize_subagent_effort(
     provider: &str,
     target_model: Option<&str>,
-    parent_model: Option<&str>,
+    _parent_model: Option<&str>,
     requested_effort: Option<&str>,
 ) -> Option<String> {
     let raw = requested_effort
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))?;
     let eff = normalize_effort(raw).unwrap_or_else(|| raw.to_ascii_lowercase());
-    let eff = crate::chat::models::resolve_effective_effort_for_provider(
+    crate::chat::models::resolve_effective_effort_for_provider(
         provider,
         None,
         target_model,
         Some(&eff),
-    )?;
-    if matches!(eff.as_str(), "xhigh" | "max" | "ultra") {
-        let should_clamp = match target_model.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(target) => {
-                let differs_from_parent = parent_model
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_none_or(|pm| !pm.eq_ignore_ascii_case(target));
-                is_lightweight_model_id(target)
-                    || (differs_from_parent && !is_heavy_or_deep_thinking_model(target))
-            }
-            None => true,
-        };
-        if should_clamp {
-            return Some("high".to_string());
-        }
-    }
-    Some(eff)
+    )
 }
 
 /// Enforces `Settings -> Subagents` stack and override rules before spawning or
@@ -1263,6 +1162,7 @@ pub fn save_role_in_roots(
         effort: effort.clone(),
         workspace: workspace.clone(),
         default_node_id: default_node_id.clone(),
+        daemon_tier: None,
         body: input.body.trim().to_string(),
     };
 
@@ -1363,6 +1263,7 @@ mod tests {
                 model: "gemini-3-flash".to_string(),
                 effort: Some("low".to_string()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
@@ -1404,6 +1305,7 @@ mod tests {
                 model: "grok-4.7-build-fast".to_string(),
                 effort: Some("low".to_string()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
@@ -1557,20 +1459,27 @@ mod tests {
     }
 
     #[test]
-    fn lightweight_model_picker_effort_clamp_and_partial_provider_stack_resolution() {
+    fn lightweight_model_picker_effort_sanitizer_and_partial_provider_stack_resolution() {
+        // Dynamic catalog fallback skips heavy/orchestrator models with zero hardcoded IDs.
         let agy_catalog = vec![
             "gemini-4-argon".to_string(),
+            "gemini-pro-orchestrator-neon".to_string(),
+            "gemini-helium".to_string(),
             "gemini-4-hydrogen".to_string(),
-            "gemini-3.8-flash".to_string(),
-            "claude-opus-4-6".to_string(),
         ];
         assert_eq!(
             pick_lightweight_model_for_provider("antigravity", &agy_catalog, Some("gemini-4-argon")).as_deref(),
-            Some("gemini-4-hydrogen")
+            Some("gemini-helium"),
+            "must pick first non-heavy live catalog model without hardcoding gemini-4-hydrogen"
         );
         assert_eq!(
-            pick_lightweight_model_for_provider("antigravity", &[], Some("gemini-4-hydrogen")).as_deref(),
-            Some("gemini-4-hydrogen")
+            pick_lightweight_model_for_provider("antigravity", &[], Some("gemini-4-argon")),
+            None,
+            "with empty catalog and heavy parent, must not invent a hardcoded model id"
+        );
+        assert_eq!(
+            pick_lightweight_model_for_provider("antigravity", &[], Some("gemini-helium")).as_deref(),
+            Some("gemini-helium")
         );
 
         let claude_catalog = vec![
@@ -1582,42 +1491,32 @@ mod tests {
             Some("claude-haiku-4-5")
         );
         assert_eq!(
-            pick_lightweight_model_for_provider("claude", &[], Some("claude-opus-4-6")).as_deref(),
-            Some("claude-haiku-4-5")
+            pick_lightweight_model_for_provider("claude", &[], Some("claude-opus-4-6")),
+            None,
+            "with empty catalog and heavy parent, must not invent a hardcoded claude model id"
         );
 
-        // Effort sanitizer: None / "inherit" -> None; clamps xhigh/max/ultra to high on lightweight models; preserves low/medium/high.
+        // Effort sanitizer: None / "inherit" -> None; preserves explicit/configured efforts
+        // including xhigh unless rejected by model catalog (e.g. non-effort orchestrator models).
         assert_eq!(
-            sanitize_subagent_effort("antigravity", Some("gemini-3.8-flash"), Some("gemini-4-argon"), None),
+            sanitize_subagent_effort("antigravity", Some("gemini-helium"), Some("gemini-4-neon"), None),
             None
         );
         assert_eq!(
-            sanitize_subagent_effort("antigravity", Some("gemini-3.8-flash"), Some("gemini-4-argon"), Some("inherit")),
+            sanitize_subagent_effort("antigravity", Some("gemini-helium"), Some("gemini-4-neon"), Some("inherit")),
             None
         );
-        for ultra_eff in ["xhigh", "max", "ultra"] {
+        for explicit_eff in ["low", "medium", "high", "xhigh"] {
             assert_eq!(
                 sanitize_subagent_effort(
                     "antigravity",
-                    Some("gemini-3.8-flash"),
-                    Some("gemini-4-argon"),
-                    Some(ultra_eff),
+                    Some("gemini-helium"),
+                    Some("gemini-4-neon"),
+                    Some(explicit_eff),
                 )
                 .as_deref(),
-                Some("high"),
-                "expected {ultra_eff} to clamp to high on lightweight model"
-            );
-        }
-        for safe_eff in ["low", "medium", "high"] {
-            assert_eq!(
-                sanitize_subagent_effort(
-                    "antigravity",
-                    Some("gemini-3.8-flash"),
-                    Some("gemini-4-argon"),
-                    Some(safe_eff),
-                )
-                .as_deref(),
-                Some(safe_eff)
+                Some(explicit_eff),
+                "expected explicit {explicit_eff} on gemini-helium to be preserved"
             );
         }
         assert_eq!(
@@ -1652,6 +1551,7 @@ mod tests {
                 model: "gemini-3.8-flash".to_string(),
                 effort: Some("low".to_string()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
@@ -1846,27 +1746,28 @@ mod tests {
     }
 
     #[test]
-    fn resolve_browser_selection_defaults_prefers_browser_delegation_then_lightweight_stack_then_explicit_model() {
+    fn resolve_browser_selection_defaults_honors_browser_delegation_then_default_delegation_then_explicit_model() {
         let with_browser_pref = normalize_settings(SubagentSettings {
             stack: vec![
                 SubagentStackEntry {
-                    provider: "claude".to_string(),
-                    model: "claude-sonnet-4-6".to_string(),
+                    provider: "antigravity".to_string(),
+                    model: "gemini-helium".to_string(),
                     effort: Some("high".to_string()),
                     enabled: true,
                 },
                 SubagentStackEntry {
                     provider: "antigravity".to_string(),
-                    model: "gemini-3-flash".to_string(),
+                    model: "gemini-4-hydrogen".to_string(),
                     effort: Some("low".to_string()),
                     enabled: true,
                 },
             ],
             default_delegation: Some(DefaultDelegation {
-                provider: "claude".to_string(),
-                model: "claude-sonnet-4-6".to_string(),
+                provider: "antigravity".to_string(),
+                model: "gemini-helium".to_string(),
                 effort: Some("high".to_string()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: Some(DefaultDelegation {
                 provider: "claude".to_string(),
@@ -1885,83 +1786,47 @@ mod tests {
 
         // Explicit --model always wins over browser_delegation
         let (ep, em, _ee) = with_browser_pref.resolve_browser_selection_defaults(
-            Some("claude"),
-            Some("claude-sonnet-4-6"),
+            Some("antigravity"),
+            Some("gemini-4-neon"),
             None,
         );
-        assert_eq!(ep.as_deref(), Some("claude"));
-        assert_eq!(em.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(ep.as_deref(), Some("antigravity"));
+        assert_eq!(em.as_deref(), Some("gemini-4-neon"));
 
-        // Without explicit browser_delegation, picks the enabled lightweight model from stack
-        let mut stack_only = with_browser_pref;
-        stack_only.browser_delegation = None;
-        let (lp, lm, le) = stack_only.resolve_browser_selection_defaults(None, None, None);
-        assert_eq!(lp.as_deref(), Some("antigravity"));
-        assert_eq!(lm.as_deref(), Some("gemini-3-flash"));
-        assert_eq!(le.as_deref(), Some("low"));
-
-        // Recognizes `hydrogen` / `nano` and prefers configured lightweight default_delegation
-        // over another lightweight model sitting earlier in the stack.
-        assert!(is_lightweight_model_id("gemini-4-hydrogen"));
-        assert!(is_lightweight_model_id("gemini-4-nano"));
-        let hydrogen_default = normalize_settings(SubagentSettings {
-            stack: vec![
-                SubagentStackEntry {
-                    provider: "grok".to_string(),
-                    model: "grok-4.7-build-fast".to_string(),
-                    effort: Some("low".to_string()),
-                    enabled: true,
-                },
-                SubagentStackEntry {
-                    provider: "antigravity".to_string(),
-                    model: "gemini-4-hydrogen".to_string(),
-                    effort: Some("low".to_string()),
-                    enabled: true,
-                },
-            ],
-            default_delegation: Some(DefaultDelegation {
-                provider: "antigravity".to_string(),
-                model: "gemini-4-hydrogen".to_string(),
-                effort: Some("low".to_string()),
-            }),
-            default_orchestrator: Some(DefaultDelegation {
-                provider: "antigravity".to_string(),
-                model: "gemini-4-neon".to_string(),
-                effort: Some("high".to_string()),
-            }),
-            browser_delegation: None,
-            override_policy: OverridePolicy::Ask,
-            default_access_mode: None,
-        })
-        .unwrap();
-        let (hp, hm, he) = hydrogen_default.resolve_browser_selection_defaults(None, None, None);
-        assert_eq!(hp.as_deref(), Some("antigravity"));
-        assert_eq!(hm.as_deref(), Some("gemini-4-hydrogen"));
-        assert_eq!(he.as_deref(), Some("low"));
+        // Without explicit browser_delegation ("Inherit default delegation"), MUST honor
+        // default_delegation (gemini-helium) even when a lightweight model (gemini-4-hydrogen)
+        // is also enabled in the stack.
+        let mut inherit_default = with_browser_pref;
+        inherit_default.browser_delegation = None;
+        let (dp, dm, de) = inherit_default.resolve_browser_selection_defaults(None, None, None);
+        assert_eq!(dp.as_deref(), Some("antigravity"));
+        assert_eq!(dm.as_deref(), Some("gemini-helium"));
+        assert_eq!(de.as_deref(), Some("high"));
     }
 
     #[test]
-    fn resolve_role_selection_defaults_and_list_roles_honor_tiers_overrides_and_builtins() {
+    fn resolve_role_selection_defaults_honors_configured_default_across_all_roles_without_keyword_hijack() {
         let settings = normalize_settings(SubagentSettings {
             stack: vec![
                 SubagentStackEntry {
-                    provider: "claude".to_string(),
-                    model: "claude-sonnet-4-6".to_string(),
-                    effort: Some("high".to_string()),
+                    provider: "antigravity".to_string(),
+                    model: "gemini-4-hydrogen".to_string(),
+                    effort: Some("low".to_string()),
                     enabled: true,
                 },
                 SubagentStackEntry {
                     provider: "antigravity".to_string(),
-                    model: "gemini-4-hydrogen".to_string(),
-                    effort: Some("high".to_string()),
+                    model: "gemini-helium".to_string(),
+                    effort: None,
                     enabled: true,
                 },
             ],
             default_delegation: Some(DefaultDelegation {
-                provider: "claude".to_string(),
-                model: "claude-sonnet-4-6".to_string(),
+                provider: "antigravity".to_string(),
+                model: "gemini-helium".to_string(),
                 effort: None,
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
@@ -1969,38 +1834,33 @@ mod tests {
         })
         .unwrap();
 
-        // Lightweight roles (`tracker`, `watcher`) prefer enabled lightweight stack model + "low" effort.
-        for role in ["tracker", "watcher"] {
+        // ALL roles (including Lightweight tracker/researcher/architect/watcher and Browser scout)
+        // MUST follow configured default_delegation (gemini-helium) instead of bypassing to hydrogen.
+        for (role, expected_effort) in [
+            ("tracker", "low"),
+            ("researcher", "low"),
+            ("watcher", "low"),
+            ("scout", "low"),
+            ("architect", "medium"),
+            ("hunter", "medium"),
+            ("sentinel", "medium"),
+        ] {
             let (p, m, e) = settings.resolve_role_selection_defaults(Some(role), None, None, None);
             assert_eq!(p.as_deref(), Some("antigravity"), "role={role}");
-            assert_eq!(m.as_deref(), Some("gemini-4-hydrogen"), "role={role}");
-            assert_eq!(e.as_deref(), Some("low"), "role={role}");
-        }
-
-        // `scout` uses browser tier + "low" effort.
-        let (sp, sm, se) = settings.resolve_role_selection_defaults(Some("scout"), None, None, None);
-        assert_eq!(sp.as_deref(), Some("antigravity"));
-        assert_eq!(sm.as_deref(), Some("gemini-4-hydrogen"));
-        assert_eq!(se.as_deref(), Some("low"));
-
-        // Standard roles (`hunter`, `sentinel`) inherit thread default and fill "medium" when effort is None.
-        for role in ["hunter", "sentinel"] {
-            let (p, m, e) = settings.resolve_role_selection_defaults(Some(role), None, None, None);
-            assert_eq!(p.as_deref(), Some("claude"), "role={role}");
-            assert_eq!(m.as_deref(), Some("claude-sonnet-4-6"), "role={role}");
-            assert_eq!(e.as_deref(), Some("medium"), "role={role}");
+            assert_eq!(m.as_deref(), Some("gemini-helium"), "role={role}");
+            assert_eq!(e.as_deref(), Some(expected_effort), "role={role}");
         }
 
         // Explicit --model and --effort overrides are always respected.
         let (op, om, oe) = settings.resolve_role_selection_defaults(
             Some("tracker"),
-            Some("claude"),
-            Some("claude-sonnet-4-6"),
-            Some("high"),
+            Some("antigravity"),
+            Some("gemini-4-neon"),
+            Some("xhigh"),
         );
-        assert_eq!(op.as_deref(), Some("claude"));
-        assert_eq!(om.as_deref(), Some("claude-sonnet-4-6"));
-        assert_eq!(oe.as_deref(), Some("high"));
+        assert_eq!(op.as_deref(), Some("antigravity"));
+        assert_eq!(om.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(oe.as_deref(), Some("xhigh"));
 
         // `list_roles` includes built-ins with scope "builtin" and avoids duplicating file overrides.
         let ws = temp_root("list-roles-builtin");
@@ -2093,6 +1953,7 @@ mod tests {
                 model: "gemini-4-neon".to_string(),
                 effort: Some("xhigh".to_string()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: Some(DefaultDelegation {
                 provider: "antigravity".to_string(),
@@ -2112,12 +1973,91 @@ mod tests {
             "standard role should preserve configured xhigh effort instead of downgrading to medium"
         );
 
+        let (_, _, researcher_effort) =
+            settings.resolve_role_selection_defaults(Some("researcher"), None, None, None);
+        assert_eq!(
+            researcher_effort.as_deref(),
+            Some("xhigh"),
+            "lightweight role should preserve configured xhigh effort instead of downgrading to low"
+        );
+
         let (_, _, browser_effort) =
             settings.resolve_role_selection_defaults(Some("browser"), None, None, None);
         assert_eq!(
             browser_effort.as_deref(),
-            Some("high"),
-            "browser role should clamp configured xhigh to high instead of dropping to low"
+            Some("xhigh"),
+            "browser role should preserve explicitly configured xhigh effort instead of clamping"
         );
+    }
+
+    #[test]
+    fn lightweight_delegation_roundtrips_and_routes_lightweight_roles_with_fallback() {
+        let raw = r#"{
+            "stack": [{"provider":"antigravity","model":"gemini-helium","effort":null,"enabled":true}],
+            "defaultDelegation": {"provider":"antigravity","model":"gemini-helium","effort":null},
+            "lightweightDelegation": {"provider":"agy","model":"gemini-4-hydrogen","effort":null},
+            "overridePolicy": "ask"
+        }"#;
+        let parsed = parse_subagent_settings_json(raw);
+        let lw = parsed.lightweight_delegation.as_ref().unwrap();
+        assert_eq!(lw.provider, "antigravity");
+        assert_eq!(lw.model, "gemini-4-hydrogen");
+        assert_eq!(lw.effort, None);
+
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["lightweightDelegation"]["provider"], "antigravity");
+        assert_eq!(serialized["lightweightDelegation"]["model"], "gemini-4-hydrogen");
+
+        // Lightweight roles route to lightweight_delegation and default effort to "low".
+        for role in ["tracker", "researcher", "analyst", "docs", "watcher"] {
+            let (p, m, e) = parsed.resolve_role_selection_defaults(Some(role), None, None, None);
+            assert_eq!(p.as_deref(), Some("antigravity"), "role={role}");
+            assert_eq!(m.as_deref(), Some("gemini-4-hydrogen"), "role={role}");
+            assert_eq!(e.as_deref(), Some("low"), "role={role}");
+        }
+
+        // Standard code roles stay on default_delegation with builtin medium effort.
+        for role in ["hunter", "frontend", "backend", "debugger", "refactorer", "tester"] {
+            let (p, m, e) = parsed.resolve_role_selection_defaults(Some(role), None, None, None);
+            assert_eq!(p.as_deref(), Some("antigravity"), "role={role}");
+            assert_eq!(m.as_deref(), Some("gemini-helium"), "role={role}");
+            assert_eq!(e.as_deref(), Some("medium"), "role={role}");
+        }
+
+        // Without lightweight_delegation, lightweight roles fall back to default_delegation
+        // while keeping their role default_effort ("low").
+        let mut fallback = parsed.clone();
+        fallback.lightweight_delegation = None;
+        let (fp, fm, fe) = fallback.resolve_role_selection_defaults(Some("tracker"), None, None, None);
+        assert_eq!(fp.as_deref(), Some("antigravity"));
+        assert_eq!(fm.as_deref(), Some("gemini-helium"));
+        assert_eq!(fe.as_deref(), Some("low"));
+
+        // Corrupt lightweightDelegation recovers without wiping defaultDelegation/stack.
+        let corrupt = r#"{
+            "stack": [{"provider":"antigravity","model":"gemini-helium","effort":null,"enabled":true}],
+            "defaultDelegation": {"provider":"antigravity","model":"gemini-helium","effort":null},
+            "lightweightDelegation": {"provider":"antigravity","model":"   ","effort":null},
+            "overridePolicy": "ask"
+        }"#;
+        let recovered = parse_subagent_settings_json(corrupt);
+        assert_eq!(recovered.lightweight_delegation, None);
+        assert_eq!(
+            recovered.default_delegation.as_ref().map(|d| d.model.as_str()),
+            Some("gemini-helium")
+        );
+
+        // Legacy JSON without lightweightDelegation stays 100% backwards-compatible.
+        let legacy = r#"{
+            "stack": [{"provider":"antigravity","model":"gemini-helium","effort":null,"enabled":true}],
+            "defaultDelegation": {"provider":"antigravity","model":"gemini-helium","effort":null},
+            "overridePolicy": "ask"
+        }"#;
+        let legacy_parsed = parse_subagent_settings_json(legacy);
+        assert_eq!(legacy_parsed.lightweight_delegation, None);
+        assert!(serde_json::to_string(&legacy_parsed)
+            .unwrap()
+            .contains("lightweightDelegation")
+            == false);
     }
 }

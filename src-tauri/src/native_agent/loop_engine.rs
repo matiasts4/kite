@@ -617,6 +617,21 @@ fn emit_hook_terminated(
     ));
 }
 
+fn cap_native_tool_output(
+    tool_name: &str,
+    raw: &str,
+    ctx_engine: Option<&kite_ctx::ContextEngine>,
+) -> String {
+    let cfg = kite_ctx::tool_output_cap::ToolOutputCapConfig {
+        max_bytes: kite_ctx::tool_output_cap::DEFAULT_TOOL_OUTPUT_CAP_BYTES,
+        redact_secrets: true,
+        tool_name: tool_name.to_string(),
+        ..Default::default()
+    };
+    let ccr = ctx_engine.map(|e| e.ccr());
+    kite_ctx::tool_output_cap::cap_tool_output(raw, &cfg, ccr).text
+}
+
 /// Executes the multi-step ReAct loop against `provider` and `registry`,
 /// emitting normalized [`TransportEvent`]s into `on_event`.
 #[allow(clippy::too_many_arguments)]
@@ -1317,12 +1332,13 @@ pub fn run_react_loop(
             match pre_hook_control {
                 HookLoopControl::Continue => {}
                 HookLoopControl::StopClean => {
-                    let reason = pre_hook_reason
+                    let raw_reason = pre_hook_reason
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("Tool execution stopped by PreToolUse lifecycle hook.")
-                        .to_string();
+                        .unwrap_or("Tool execution stopped by PreToolUse lifecycle hook.");
+                    let reason =
+                        cap_native_tool_output(&call.name, raw_reason, ctx_engine.as_deref());
                     on_event(TransportEvent::Activity(
                         json!({
                             "type": "tool_result",
@@ -1437,6 +1453,9 @@ pub fn run_react_loop(
                     output.content.push_str(&notice);
                 }
             }
+
+            output.content =
+                cap_native_tool_output(&call.name, &output.content, ctx_engine.as_deref());
 
             on_event(TransportEvent::Activity(
                 json!({
@@ -2586,37 +2605,5 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
-    #[test]
-    fn degenerate_terminal_turn_emits_activity_notice() {
-        let ws = std::env::temp_dir().join(format!(
-            "kite-native-degenerate-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&ws).unwrap();
-
-        let provider = ScriptedProvider::new(vec![vec![NativeStreamChunk::Done]]);
-        let registry = NativeToolRegistry::new();
-        let config = ReactLoopConfig::new(test_endpoint(None), ws.clone());
-        let mut history = Vec::new();
-        let cancel = AtomicBool::new(false);
-        let mut session_approved = false;
-        let mut events = Vec::new();
-
-        let outcome = run_react_loop(
-            &provider,
-            &registry,
-            &config,
-            &mut history,
-            "Fix bug",
-            &cancel,
-            None,
-            &mut session_approved,
-            &mut |ev| events.push(ev),
-        )
-        .unwrap();
-        assert_eq!(outcome.final_text, "");
-        assert!(events.iter().any(|ev| matches!(ev, TransportEvent::Activity(a) if a.contains("degenerate_turn_notice") && a.contains("EmptyTerminalTurn"))));
-
-        let _ = std::fs::remove_dir_all(&ws);
-    }
+    include!("loop_engine_cap_tests.rs");
 }

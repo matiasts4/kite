@@ -815,12 +815,18 @@ fn sync_child_thread_to_parent_inner(
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         let child_worktree_path = child.get("worktreePath").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let child_subagent_title = child
+            .get("subagentTitle")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let child_stall = crate::chat::runtime::subagent_supervisor::ChildStallSnapshot::from_thread(child);
         let child_updated_at = child.get("updatedAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
-        (parent_tid, child_status, child_items, child_subagent_runs, child_model, child_provider, child_failure, child_usage, child_git_branch, child_workspace_mode, child_worktree_path, child_stall, child_updated_at)
+        (parent_tid, child_status, child_items, child_subagent_runs, child_model, child_provider, child_failure, child_usage, child_git_branch, child_workspace_mode, child_worktree_path, child_subagent_title, child_stall, child_updated_at)
     };
 
-    let (parent_tid, child_status, child_items, child_subagent_runs, child_model, child_provider, child_failure, child_usage, child_git_branch, child_workspace_mode, child_worktree_path, child_stall, child_updated_at) = snapshot;
+    let (parent_tid, child_status, child_items, child_subagent_runs, child_model, child_provider, child_failure, child_usage, child_git_branch, child_workspace_mode, child_worktree_path, child_subagent_title, child_stall, child_updated_at) = snapshot;
     let is_killed = crate::chat::kill_registry::is_thread_killed(child_thread_id);
     let run_status = if is_killed {
         "killed"
@@ -1003,6 +1009,17 @@ fn sync_child_thread_to_parent_inner(
                     if let Some(ref p) = child_provider {
                         run["provider"] = json!(p);
                     }
+                    if run
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        if let Some(ref st) = child_subagent_title {
+                            run["title"] = json!(st);
+                        }
+                    }
                     child_stall.apply_to_run(run, is_terminal);
                     run["updatedAtUnixMs"] = json!(if child_stall.stalled && !is_terminal && child_updated_at > 0 { child_updated_at } else { now });
                     if is_terminal {
@@ -1095,6 +1112,9 @@ fn sync_child_thread_to_parent_inner(
     }
     if should_persist {
         persist();
+    }
+    if is_terminal {
+        crate::agent_items::complete_work_link_for_subagent(child_thread_id);
     }
     if parent_has_parent {
         sync_child_thread_to_parent_inner(&parent_tid, depth + 1, visited);
@@ -1632,6 +1652,7 @@ pub fn cancel_subagent_thread(thread_id: &str, subagent_id: &str) -> Result<Valu
             live_cv().notify_all();
         }
         if let Some(ref cid) = child_tid {
+            crate::agent_items::complete_work_link_for_subagent(cid);
             sync_child_thread_to_parent(cid);
         } else if let Some(ref run) = updated_run {
             let sid = run

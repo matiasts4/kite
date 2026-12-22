@@ -79,8 +79,46 @@ pub(crate) fn call_kite_agent_items_with_context_at(
         "create" => crate::agent_items::create_agent_work_item_at(root, &req),
         "update" => crate::agent_items::update_agent_work_item_at(root, &req),
         "answer" => crate::agent_items::answer_agent_work_item_at(root, &req),
+        "list_work_links" => crate::agent_items::list_agent_work_links_at(root, &req),
+        "list_journal" => {
+            let aid = req
+                .get("agentId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if aid.is_empty() {
+                Err("kite_agent_items action='list_journal' requires agent_id.".to_string())
+            } else {
+                let month = req
+                    .get("month")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let limit = req
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(50)
+                    .clamp(1, 200);
+                let fetch_limit = if month.is_some() { 200 } else { limit };
+                crate::agent_mind::journal::list_agent_journal_entries_at(root, aid, fetch_limit)
+                    .map(|mut entries| {
+                        if let Some(m) = month {
+                            entries.retain(|e| e.month == m);
+                            entries.truncate(limit);
+                        }
+                        json!({
+                            "ok": true,
+                            "agentId": aid,
+                            "month": month,
+                            "entries": entries,
+                        })
+                    })
+                    .map_err(|err| err.message)
+            }
+        }
         other => Err(format!(
-            "Unknown kite_agent_items action '{other}'. Expected: list, create, update, answer."
+            "Unknown kite_agent_items action '{other}'. Expected: list, create, update, answer, list_work_links, list_journal."
         )),
     };
     match res {
@@ -373,11 +411,52 @@ pub(crate) fn handle_diff(
     tool_result(extract_text_from_cli_output(&output), code != 0)
 }
 
+fn compact_show_mcp_receipt(raw_text: &str) -> String {
+    let Ok(parsed) = serde_json::from_str::<Value>(raw_text) else {
+        return raw_text.to_string();
+    };
+    let Some(obj) = parsed.as_object() else {
+        return raw_text.to_string();
+    };
+    let Some(view) = obj.get("view").and_then(Value::as_object) else {
+        return raw_text.to_string();
+    };
+    let mut receipt = serde_json::Map::new();
+    receipt.insert("ok".to_string(), Value::Bool(true));
+    for key in ["pane", "title", "threadId", "placement", "version", "versionCount"] {
+        if let Some(v) = view.get(key) {
+            receipt.insert(key.to_string(), v.clone());
+        }
+    }
+    if let Some(sk) = obj.get("surfaceKind").or_else(|| view.get("surfaceKind")) {
+        receipt.insert("surfaceKind".to_string(), sk.clone());
+    }
+    if let Some(closed) = obj.get("closed").or_else(|| view.get("closed")) {
+        receipt.insert("closed".to_string(), closed.clone());
+    }
+    for key in ["updated", "message", "blueprintPath", "browserUrl", "liveSync", "notice"] {
+        if let Some(v) = obj.get(key) {
+            if !v.is_null() {
+                receipt.insert(key.to_string(), v.clone());
+            }
+        }
+    }
+    serde_json::to_string_pretty(&Value::Object(receipt)).unwrap_or_else(|_| raw_text.to_string())
+}
+
 pub(crate) fn handle_show(
     args: &Value,
     ctx: &McpCallContext,
     runner: &dyn Fn(&[String]) -> (i32, String),
 ) -> Value {
+    if crate::show_canvas::store::read_agent_ui_mode()
+        == kite_show::surface::mode::AgentUiMode::Off
+    {
+        return tool_result(
+            "Inline Agent UI is turned off in Settings -> Chat (Agent UI: Off). Respond in plain text or Markdown instead.",
+            true,
+        );
+    }
     let mut payload = match args.as_object() {
         Some(obj) => obj.clone(),
         None => {
@@ -419,7 +498,7 @@ pub(crate) fn handle_show(
     let (code, output) = runner(&argv);
     let extracted = extract_text_from_cli_output(&output);
     if code == 0 {
-        return tool_result(extracted, false);
+        return tool_result(compact_show_mcp_receipt(&extracted), false);
     }
     let is_offline = extracted.contains("runtime_offline") || extracted.trim().is_empty();
     if is_offline {
@@ -437,13 +516,13 @@ pub(crate) fn handle_show(
                     obj.insert(
                         "notice".to_string(),
                         Value::String(
-                            "Saved offline to Show store; live RightDock UI was not notified because the Kite desktop runtime is offline.".to_string(),
+                            "Saved offline to surface store; live inline UI was not notified because the Kite desktop runtime is offline.".to_string(),
                         ),
                     );
                 }
                 let text = serde_json::to_string_pretty(&val)
                     .unwrap_or_else(|_| res.message.clone());
-                tool_result(text, false)
+                tool_result(compact_show_mcp_receipt(&text), false)
             }
             Err(err) => tool_result(err, true),
         };

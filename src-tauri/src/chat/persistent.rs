@@ -31,8 +31,10 @@ pub(crate) mod grok;
 pub(crate) mod grok_pool;
 pub(crate) mod codex_app_server;
 pub(crate) mod claude_stream;
+mod claude_context;
 pub(crate) mod jsonl_rpc;
 pub(crate) mod pi_rpc;
+mod pi_rpc_compact;
 
 pub use controls::*;
 pub use antigravity::*;

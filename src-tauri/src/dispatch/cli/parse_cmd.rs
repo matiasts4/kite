@@ -234,6 +234,7 @@ pub(super) fn parse_swarm_detailed<'a>(
             let mut channels: Vec<String> = Vec::new();
             let mut fork = None;
             let mut role = None;
+            let mut title = None;
             let mut override_stack = false;
             let mut brief = None;
             let mut count: Option<usize> = None;
@@ -287,6 +288,14 @@ pub(super) fn parse_swarm_detailed<'a>(
                     }
                     "--role" => {
                         role = Some(parse_run::need_flag_detailed(items, "--role", inline_val)?)
+                    }
+                    "--title" | "--label" => {
+                        let raw = parse_run::need_flag_detailed(items, flag, inline_val)?;
+                        let trimmed = raw.trim();
+                        if trimmed.is_empty() {
+                            return Err(bad_args(format!("`{flag}` value cannot be empty.")));
+                        }
+                        title = Some(trimmed.to_string());
                     }
                     "--system-role" => {
                         let raw = parse_run::need_flag_detailed(items, "--system-role", inline_val)?;
@@ -374,6 +383,7 @@ pub(super) fn parse_swarm_detailed<'a>(
                 channels,
                 fork,
                 role,
+                title,
                 override_stack,
                 brief: brief_text,
                 count,
@@ -758,7 +768,7 @@ pub(super) fn need_flag<'a>(
     need(items)
 }
 
-fn agent_bad_args(msg: impl Into<String>) -> (DispatchError, String) {
+pub(super) fn agent_bad_args(msg: impl Into<String>) -> (DispatchError, String) {
     (DispatchError::BadArgs, msg.into())
 }
 
@@ -779,11 +789,11 @@ fn normalize_bg_task_scope(raw: &str) -> Option<String> {
     }
 }
 
-fn clean_opt_string(opt: Option<String>) -> Option<String> {
+pub(super) fn clean_opt_string(opt: Option<String>) -> Option<String> {
     opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn need_agent_flag<'a>(
+pub(super) fn need_agent_flag<'a>(
     items: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
     flag_name: &str,
     inline_val: Option<&str>,
@@ -2404,141 +2414,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 agent_id,
             }))
         }
-        ("routine", "list") => {
-            let mut agent_id = None;
-            while let Some(next) = items.next() {
-                let (flag, inline_val) = parse_run::split_flag(next);
-                match flag {
-                    "--agent-id" | "--agent" => {
-                        agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
-                    }
-                    other => return Err(agent_bad_args(format!("Unknown argument `{other}` for `agent routine list`."))),
-                }
-            }
-            Ok(AgentCommand::RoutineList { agent_id })
-        }
-        ("routine", "create") => {
-            let mut agent_id = None;
-            let mut name = None;
-            let mut prompt = None;
-            let mut cadence_seconds = 3600u64;
-            let mut workspace_id = None;
-            let mut node_id = None;
-            while let Some(next) = items.next() {
-                let (flag, inline_val) = parse_run::split_flag(next);
-                match flag {
-                    "--agent-id" | "--agent" => {
-                        agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
-                    }
-                    "--name" => name = Some(need_agent_flag(&mut items, flag, inline_val)?),
-                    "--prompt" => prompt = Some(need_agent_flag(&mut items, flag, inline_val)?),
-                    "--every" | "--cadence-seconds" | "--seconds" => {
-                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
-                        cadence_seconds = raw
-                            .parse()
-                            .map_err(|_| agent_bad_args("Invalid cadence seconds."))?;
-                    }
-                    "--workspace-id" | "--workspace" => {
-                        workspace_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
-                    }
-                    "--node-id" | "--node" => {
-                        node_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
-                    }
-                    other => return Err(agent_bad_args(format!("Unknown argument `{other}` for `agent routine create`."))),
-                }
-            }
-            let name = name
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| agent_bad_args("`agent routine create` requires `--name`."))?;
-            let prompt = prompt
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| agent_bad_args("`agent routine create` requires `--prompt`."))?;
-            Ok(AgentCommand::RoutineCreate {
-                agent_id,
-                name,
-                prompt,
-                cadence_seconds,
-                workspace_id,
-                node_id: clean_opt_string(node_id),
-            })
-        }
-        ("routine", "toggle") => {
-            let mut agent_id = None;
-            let mut routine_id = None;
-            let mut enabled = None;
-            while let Some(next) = items.next() {
-                let (flag, inline_val) = parse_run::split_flag(next);
-                match flag {
-                    "--agent-id" | "--agent" => {
-                        agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
-                    }
-                    "--routine-id" | "--id" => {
-                        routine_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
-                    }
-                    "--enabled" => {
-                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
-                        enabled = Some(match raw.trim().to_ascii_lowercase().as_str() {
-                            "true" | "1" | "yes" => true,
-                            "false" | "0" | "no" => false,
-                            _ => return Err(agent_bad_args("Invalid `--enabled` boolean.")),
-                        });
-                    }
-                    "--enable" if inline_val.is_none() => enabled = Some(true),
-                    "--disable" if inline_val.is_none() => enabled = Some(false),
-                    _ if next.starts_with('-') => {
-                        return Err(agent_bad_args(format!("Unknown flag `{next}` for `agent routine toggle`.")));
-                    }
-                    other if routine_id.is_none() => routine_id = Some(other.to_string()),
-                    other => {
-                        return Err(agent_bad_args(format!("Unexpected argument `{other}` for `agent routine toggle`.")));
-                    }
-                }
-            }
-            let routine_id = routine_id
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| agent_bad_args("`agent routine toggle` requires a routine id."))?;
-            let enabled = enabled.ok_or_else(|| {
-                agent_bad_args("`agent routine toggle` requires `--enabled <true|false>`, `--enable`, or `--disable`.")
-            })?;
-            Ok(AgentCommand::RoutineToggle {
-                agent_id,
-                routine_id,
-                enabled,
-            })
-        }
-        ("routine", "run") => {
-            let mut agent_id = None;
-            let mut routine_id = None;
-            while let Some(next) = items.next() {
-                let (flag, inline_val) = parse_run::split_flag(next);
-                match flag {
-                    "--agent-id" | "--agent" => {
-                        agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
-                    }
-                    "--routine-id" | "--id" => {
-                        routine_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
-                    }
-                    _ if next.starts_with('-') => {
-                        return Err(agent_bad_args(format!("Unknown flag `{next}` for `agent routine run`.")));
-                    }
-                    other if routine_id.is_none() => routine_id = Some(other.to_string()),
-                    other => {
-                        return Err(agent_bad_args(format!("Unexpected argument `{other}` for `agent routine run`.")));
-                    }
-                }
-            }
-            let routine_id = routine_id
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| agent_bad_args("`agent routine run` requires a routine id."))?;
-            Ok(AgentCommand::RoutineRun {
-                agent_id,
-                routine_id,
-            })
-        }
+        ("routine", action) => parse_routine::parse_routine_action(action, &mut items),
         ("teammate", "list") => {
             if let Some(extra) = items.next() {
                 return Err(agent_bad_args(format!("Unexpected argument `{extra}` for `agent teammate list`.")));
@@ -5207,6 +5083,14 @@ mod swarm_parse_tests {
                 cadence_seconds: 7200,
                 workspace_id: None,
                 node_id: Some("node-vps-1".to_string()),
+                once: false,
+                deadline_unix_ms: None,
+                linked_item_id: None,
+                cron_expr: None,
+                event_kind: None,
+                precheck_command: None,
+                precheck_expect: None,
+                routine_mode: None,
             }
         );
     }

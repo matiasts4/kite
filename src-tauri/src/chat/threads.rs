@@ -792,6 +792,7 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
                 .unwrap_or(0);
             thread["contextResetItemCount"] = json!(item_count);
         }
+        if switched_provider || fresh_context { crate::chat::runtime::context_pipeline::reset_thread_context_value(thread, switched_provider, fresh_context); }
         thread["provider"] = json!(provider);
         thread["mode"] = json!(mode);
         if let Some(source) = explicit_mode_source {
@@ -1523,10 +1524,12 @@ pub fn is_internal_dispatch_item(item: &Value) -> bool {
         .is_some_and(is_internal_dispatch_prompt)
 }
 
-/// Returns true for genuine human user items (excluding internal dispatch wakeups).
+/// Returns true for genuine human user items (excluding internal dispatch wakeups and
+/// synthetic compaction command markers).
 pub fn is_human_user_item(item: &Value) -> bool {
     item.get("kind").and_then(|k| k.as_str()) == Some("user")
         && !is_internal_dispatch_item(item)
+        && item.get("internalCompaction").and_then(Value::as_bool) != Some(true)
 }
 
 /// Finds the first (`latest = false`) or most recent (`latest = true`) human user prompt text.

@@ -217,8 +217,8 @@ fn spawn_opencode_server_process(
     let port = reserve_local_port()?;
     let args = opencode_serve_args(port);
     let args_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-
-    let mut child = spawn_streaming_with_owned_env(program, &args_refs, cwd, session_env)
+    let owned_env = crate::chat::runtime::compaction_settings::with_opencode_background_compaction_env(session_env);
+    let mut child = spawn_streaming_with_owned_env(program, &args_refs, cwd, &owned_env)
         .map_err(|error| {
             format!(
                 "could not start the opencode server with {}: {error}",

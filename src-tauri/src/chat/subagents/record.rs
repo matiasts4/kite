@@ -841,6 +841,9 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                     run["parentToolCallId"] = json!(tool_call_id);
                 }
                 run["role"] = json!(merged.role);
+                if let Some(ref title) = merged.title {
+                    run["title"] = json!(title);
+                }
                 if let Some(ref t) = merged.type_name {
                     run["typeName"] = json!(t);
                 }
@@ -945,6 +948,7 @@ pub fn record_subagent_tool_call(thread_id: &str, tool_item: &Value) {
                     parent_thread_id: thread_id.to_string(),
                     parent_tool_call_id: tool_call_id.clone(),
                     role: meta.role.clone(),
+                    title: meta.title.clone(),
                     swarm_member_name: None,
                     type_name: meta.type_name.clone(),
                     provider: meta
@@ -1210,6 +1214,7 @@ pub fn record_swarm_tool_call(thread_id: &str, tool_item: &Value) -> Option<Valu
                                 state.members.push(SwarmMember {
                                     name,
                                     role,
+                                    title: None,
                                     system_role: None,
                                     provider: thread
                                         .get("provider")

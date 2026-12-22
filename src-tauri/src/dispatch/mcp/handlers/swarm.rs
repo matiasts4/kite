@@ -84,6 +84,16 @@ pub(crate) fn build_swarm_add_member_argv(
         argv.push("--workspace".to_string());
         argv.push(normalize_workspace_arg(workspace).to_string());
     }
+    if let Some(title) = member
+        .get("title")
+        .or_else(|| member.get("label"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        argv.push("--title".to_string());
+        argv.push(title.to_string());
+    }
     if let Some(role) = member
         .get("role")
         .and_then(Value::as_str)

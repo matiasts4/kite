@@ -371,6 +371,35 @@ fn file_ops_confinement_blocks_unc_prefix_traversal_and_executables() {
     assert!(file_ops::resolve_confined_workspace_target("", &ws_id, "evil.bat", false).is_ok());
     assert!(file_ops::resolve_confined_workspace_target("", &ws_id, "evil.bat", true).is_err());
 
+    // Nested bare filename, folder trailing slash, and sibling workspace resolution.
+    let sub_dir = ws_dir.join("nested").join("deep");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let nested_file = sub_dir.join("unique_reveal_target.txt");
+    std::fs::write(&nested_file, "ok\n").unwrap();
+    assert!(
+        file_ops::resolve_confined_workspace_target("", &ws_id, "unique_reveal_target.txt", false)
+            .is_ok()
+    );
+    assert!(
+        file_ops::resolve_confined_workspace_target("", &ws_id, "nested/deep/", false).is_ok()
+    );
+    assert!(
+        file_ops::resolve_confined_workspace_target("", "ws-other-missing", "nested/deep/", false)
+            .is_ok()
+    );
+
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            file_ops::strip_windows_verbatim_prefix(std::path::Path::new(r"\\?\C:\Users\dev\a.txt")),
+            std::path::PathBuf::from(r"C:\Users\dev\a.txt")
+        );
+        assert_eq!(
+            file_ops::strip_windows_verbatim_prefix(std::path::Path::new(r"\\?\UNC\srv\share\a.txt")),
+            std::path::PathBuf::from(r"\\srv\share\a.txt")
+        );
+    }
+
     crate::persist::paths().lock().unwrap().remove(&ws_id);
     let _ = std::fs::remove_dir_all(&ws_dir);
 }

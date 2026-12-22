@@ -629,7 +629,7 @@ pub fn attach_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
             .get("autoApprove")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| is_agent_cli_engine(&engine));
-
+        drop(_resolve_guard);
         spawn_session_with_options(
             &session_id,
             &cwd,

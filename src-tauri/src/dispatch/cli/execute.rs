@@ -90,6 +90,7 @@ pub fn execute<P: Port>(
             outlive,
             role,
             explicit_role,
+            titles,
             file,
             task,
             tasks,
@@ -170,7 +171,7 @@ pub fn execute<P: Port>(
                         role_name,
                     )
                 });
-                let (loaded_role, role_provider, role_model, role_effort, role_workspace) =
+                let (mut loaded_role, role_provider, role_model, role_effort, role_workspace) =
                     match resolved_target {
                         Some(crate::dispatch::role::ResolvedRoleTarget::AgentProfile(ap)) => {
                             (None, ap.provider, ap.model, ap.effort, None)
@@ -189,35 +190,32 @@ pub fn execute<P: Port>(
                         }
                         None => (None, None, None, None, None),
                     };
+                let builtin_role = resolved_role
+                    .as_deref()
+                    .and_then(crate::dispatch::role::find_builtin_role);
+                if let (Some(builtin), Some(ref mut rf)) = (builtin_role, &mut loaded_role) {
+                    if rf.daemon_tier.is_none() {
+                        rf.daemon_tier = Some(builtin.daemon_tier.to_string());
+                    }
+                }
                 let mut effective_provider = resolved_provider.or(role_provider);
                 let mut effective_model = model.clone().or(role_model);
                 let mut effective_effort = effort.clone().or(role_effort);
                 if effective_model.is_none() {
                     let settings = crate::subagent_settings::get_subagent_settings();
-                    let is_browser_role = resolved_role
-                        .as_deref()
-                        .map(|r| {
-                            r.eq_ignore_ascii_case(crate::dispatch::role::BROWSER_ROLE_NAME)
-                                || r.eq_ignore_ascii_case(crate::dispatch::role::ANDROID_ROLE_NAME)
-                        })
-                        .unwrap_or(false);
-                    let (next_p, next_m, next_e) = if is_browser_role {
-                        settings.resolve_browser_selection_defaults(
-                            effective_provider.as_deref(),
-                            effective_model.as_deref(),
-                            effective_effort.as_deref(),
-                        )
-                    } else {
-                        crate::subagent_settings::resolve_thread_selection_defaults(
-                            &settings,
-                            effective_provider,
-                            effective_model,
-                            effective_effort,
-                        )
-                    };
+                    let (next_p, next_m, next_e) = settings.resolve_role_selection_defaults(
+                        resolved_role.as_deref(),
+                        effective_provider.as_deref(),
+                        effective_model.as_deref(),
+                        effective_effort.as_deref(),
+                    );
                     effective_provider = next_p;
                     effective_model = next_m;
                     effective_effort = next_e;
+                } else if effective_effort.is_none() {
+                    if let Some(builtin) = builtin_role {
+                        effective_effort = Some(builtin.default_effort.to_string());
+                    }
                 }
                 let effective_workspace = workspace.clone().or(role_workspace);
                 let explicit_thread_name = if *explicit_name { name.clone() } else { None };
@@ -258,6 +256,7 @@ pub fn execute<P: Port>(
                         outlive: *outlive,
                         role: loaded_role,
                         subagent_role: resolved_role,
+                        title: titles.first().cloned(),
                         role_missing: false,
                         task: single_task,
                         caller: ctx.caller,
@@ -272,6 +271,22 @@ pub fn execute<P: Port>(
                     return Ok(receipt);
                 }
 
+                let raw_batch_titles: Vec<String> = batch_tasks
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, item_task)| {
+                        let explicit = titles.get(idx).map(String::as_str);
+                        crate::chat::subagents::resolve_subagent_mission_title(
+                            explicit,
+                            resolved_role.as_deref(),
+                            item_task.as_deref().unwrap_or(""),
+                            effective_provider.as_deref().unwrap_or("subagent"),
+                        )
+                    })
+                    .collect();
+                let batch_titles =
+                    crate::chat::subagents::disambiguate_batch_titles(raw_batch_titles);
+
                 let mut first_receipt: Option<Receipt> = None;
                 let mut spawned_addresses: Vec<String> = Vec::new();
                 for (idx, item_task) in batch_tasks.into_iter().enumerate() {
@@ -283,13 +298,7 @@ pub fn execute<P: Port>(
                     let run_name = explicit_thread_name
                         .as_ref()
                         .map(|n| format!("{n}-{}", idx + 1));
-                    let run_role = resolved_role.as_ref().map(|r| {
-                        if loaded_role.is_some() {
-                            r.clone()
-                        } else {
-                            format!("{r} #{}", idx + 1)
-                        }
-                    });
+                    let run_title = batch_titles.get(idx).cloned();
                     let r = service.run(RunInput {
                         id: run_id,
                         via: Family::Thread,
@@ -303,7 +312,8 @@ pub fn execute<P: Port>(
                         parent: parent.clone(),
                         outlive: *outlive,
                         role: loaded_role.clone(),
-                        subagent_role: run_role,
+                        subagent_role: resolved_role.clone(),
+                        title: run_title,
                         role_missing: false,
                         task: item_task,
                         caller: ctx.caller,
@@ -358,6 +368,7 @@ pub fn execute<P: Port>(
                         outlive: *outlive,
                         role: Some(resolved_role),
                         subagent_role: Some(role_name.to_string()),
+                        title: titles.first().cloned(),
                         role_missing: false,
                         task,
                         caller: ctx.caller,
@@ -409,6 +420,7 @@ pub fn execute<P: Port>(
                             outlive: *outlive,
                             role: Some(resolved_role),
                             subagent_role: Some(word.clone()),
+                            title: titles.first().cloned(),
                             role_missing: false,
                             task,
                             caller: ctx.caller,
@@ -441,6 +453,7 @@ pub fn execute<P: Port>(
                         outlive: *outlive,
                         role: None,
                         subagent_role: None,
+                        title: None,
                         role_missing: false,
                         task: None,
                         caller: ctx.caller,
@@ -464,6 +477,7 @@ pub fn execute<P: Port>(
                     outlive: *outlive,
                     role: None,
                     subagent_role: None,
+                    title: None,
                     role_missing: false,
                     task,
                     caller: ctx.caller,
@@ -487,6 +501,7 @@ pub fn execute<P: Port>(
                 outlive: *outlive,
                 role: None,
                 subagent_role: None,
+                title: None,
                 role_missing: false,
                 task,
                 caller: ctx.caller,

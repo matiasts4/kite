@@ -48,15 +48,45 @@ fn classify(err: &tauri_plugin_updater::Error) -> UpdateError {
     UpdateError { code, message: message.into(), detail }
 }
 
-/// Returns true only when `KITE_UPDATE_URL` explicitly targets the loopback feed.
-fn updater_endpoint_is_loopback() -> bool {
-    match std::env::var("KITE_UPDATE_URL") {
-        Ok(raw) => {
-            let url = raw.trim();
-            url.starts_with("http://127.0.0.1:9101") || url.starts_with("http://localhost:9101")
-        }
-        Err(_) => cfg!(debug_assertions),
+/// Returns true when a URL targets the local loopback update feed on port 9101.
+fn is_loopback_feed_url(raw: &str) -> bool {
+    let url = raw.trim();
+    url.starts_with("http://127.0.0.1:9101")
+        || url.starts_with("http://localhost:9101")
+        || url.starts_with("http://[::1]:9101")
+}
+
+/// Evaluates whether the effective updater endpoint targets the local loopback feed.
+/// Checks `KITE_UPDATE_URL` first when set; otherwise inspects the embedded
+/// `plugins.updater.endpoints` array so local-channel release builds start the
+/// in-process feed server automatically while public HTTPS builds never do.
+fn effective_endpoint_is_loopback(override_url: Option<&str>, configured_endpoints: &[String]) -> bool {
+    if let Some(raw) = override_url {
+        return is_loopback_feed_url(raw);
     }
+    configured_endpoints.iter().any(|url| is_loopback_feed_url(url))
+}
+
+fn configured_updater_endpoints(app: &AppHandle) -> Vec<String> {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|cfg| cfg.get("endpoints"))
+        .and_then(|val| val.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Returns true only when the effective updater endpoint explicitly targets the loopback feed.
+fn updater_endpoint_is_loopback(app: &AppHandle) -> bool {
+    let override_url = std::env::var("KITE_UPDATE_URL").ok();
+    let configured = configured_updater_endpoints(app);
+    effective_endpoint_is_loopback(override_url.as_deref(), &configured)
 }
 
 /// Validates a custom `KITE_UPDATE_URL`: requires `https://` for all non-loopback hosts,
@@ -88,8 +118,8 @@ fn validate_update_override_url(raw: &str) -> Result<tauri::Url, String> {
 }
 
 /// Ensures the in-process loopback feed is listening on 127.0.0.1:9101.
-fn ensure_local_feed_if_needed() {
-    if !updater_endpoint_is_loopback() {
+fn ensure_local_feed_if_needed(app: &AppHandle) {
+    if !updater_endpoint_is_loopback(app) {
         return;
     }
     let local_addr = "127.0.0.1:9101";
@@ -124,7 +154,7 @@ fn ensure_local_feed_if_needed() {
 /// Builds the updater. `KITE_UPDATE_URL` overrides the configured feed endpoint
 /// (e.g. to point an installed app at another host without rebuilding).
 fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, UpdateError> {
-    ensure_local_feed_if_needed();
+    ensure_local_feed_if_needed(app);
     let mut builder = app.updater_builder();
     builder = builder.on_before_exit(|| {
         log_trace("updater: on_before_exit hook invoked, snapshotting terminals");
@@ -249,7 +279,7 @@ pub fn get_app_version(app: AppHandle) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_update_override_url;
+    use super::{effective_endpoint_is_loopback, validate_update_override_url};
 
     #[test]
     fn updater_override_requires_https_for_remote_hosts_and_allows_loopback_http() {
@@ -259,6 +289,28 @@ mod tests {
         assert!(validate_update_override_url("http://[::1]:9101/studio/latest.json").is_ok());
         assert!(validate_update_override_url("http://evil.example.com/studio/latest.json").is_err());
         assert!(validate_update_override_url("file:///C:/evil/latest.json").is_err());
+    }
+
+    #[test]
+    fn effective_endpoint_starts_local_feed_only_for_loopback_endpoints() {
+        let local_cfg = vec!["http://127.0.0.1:9101/studio/latest.json".to_string()];
+        let public_cfg = vec!["https://releases.kitecode.dev/studio/latest.json".to_string()];
+
+        assert!(effective_endpoint_is_loopback(None, &local_cfg));
+        assert!(!effective_endpoint_is_loopback(None, &public_cfg));
+        assert!(!effective_endpoint_is_loopback(None, &[]));
+        assert!(effective_endpoint_is_loopback(
+            Some("http://localhost:9101/studio/latest.json"),
+            &public_cfg
+        ));
+        assert!(effective_endpoint_is_loopback(
+            Some("http://[::1]:9101/studio/latest.json"),
+            &public_cfg
+        ));
+        assert!(!effective_endpoint_is_loopback(
+            Some("https://releases.kitecode.dev/studio/latest.json"),
+            &local_cfg
+        ));
     }
 }
 

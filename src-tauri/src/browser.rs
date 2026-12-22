@@ -2029,7 +2029,7 @@ fn apply_webview_bounds_coalesced(
                         win32_passthrough::SWP_NOACTIVATE | win32_passthrough::SWP_NOZORDER,
                     )
                 };
-                let flags = if !target.notify_parent_pos && (moved || resized) {
+                let flags = if !target.notify_parent_pos && scale_changed { // Preserve pixels during left-edge drag; discard only on DPI change.
                     base_flags | win32_passthrough::SWP_NOCOPYBITS
                 } else {
                     base_flags

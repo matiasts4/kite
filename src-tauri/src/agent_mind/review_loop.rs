@@ -719,45 +719,35 @@ pub(crate) fn extract_primary_friction_summary(turns: &[EpisodeTurnInput]) -> St
     "Repeated tool friction or builder correction occurred while using this skill".to_string()
 }
 
-fn resolve_review_provider_and_model(agent_id: &str) -> (String, Option<String>, Option<String>) {
-    let agent = crate::persist::agents()
-        .lock()
-        .ok()
-        .and_then(|list| list.iter().find(|a| a.id == agent_id).cloned());
-    let base_provider = agent
-        .as_ref()
-        .map(|a| crate::agent_playbooks::chat_provider_for_engine(&a.engine).to_string())
-        .unwrap_or_else(|| "antigravity".to_string());
-    let agent_model = agent
-        .as_ref()
-        .and_then(|a| a.default_model.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    let settings = crate::subagent_settings::get_subagent_settings();
-    let (sel_provider, sel_model, sel_effort) =
-        settings.resolve_thread_selection_defaults(Some(&base_provider), None, None);
-    let provider = sel_provider.unwrap_or(base_provider);
-    let available = crate::chat::models::cached_provider_model_ids(&provider);
-    let model = sel_model
-        .filter(|m| crate::subagent_settings::is_lightweight_model_id(m))
-        .or_else(|| {
-            crate::subagent_settings::pick_lightweight_model_for_provider(
-                &provider,
-                &available,
-                agent_model.as_deref(),
-            )
-        })
+fn resolve_review_selection_from_settings(
+    settings: &crate::subagent_settings::SubagentSettings,
+    base_provider: &str,
+    agent_model: Option<String>,
+    available: &[String],
+) -> (String, Option<String>, Option<String>) {
+    let (sel_p, sel_m, sel_e) = settings.resolve_thread_selection_defaults(None, None, None);
+    let (provider, cfg_model, cfg_effort) = if sel_m.is_some() {
+        (sel_p.unwrap_or_else(|| base_provider.to_string()), sel_m, sel_e)
+    } else {
+        let (bp, bm, be) = settings.resolve_thread_selection_defaults(Some(base_provider), None, None);
+        (bp.unwrap_or_else(|| base_provider.to_string()), bm, be)
+    };
+    let model = cfg_model
+        .or_else(|| crate::subagent_settings::pick_lightweight_model_for_provider(&provider, available, agent_model.as_deref()))
         .or(agent_model);
-    let effort = crate::subagent_settings::sanitize_subagent_effort(
-        &provider,
-        model.as_deref(),
-        None,
-        sel_effort.as_deref(),
-    )
-    .or_else(|| Some("low".to_string()));
+    let effort = crate::subagent_settings::sanitize_subagent_effort(&provider, model.as_deref(), None, cfg_effort.as_deref())
+        .or_else(|| Some("low".to_string()));
     (provider, model, effort)
+}
+
+fn resolve_review_provider_and_model(agent_id: &str) -> (String, Option<String>, Option<String>) {
+    let agent = crate::persist::agents().lock().ok().and_then(|l| l.iter().find(|a| a.id == agent_id).cloned());
+    let base_provider = agent.as_ref().map(|a| crate::agent_playbooks::chat_provider_for_engine(&a.engine).to_string()).unwrap_or_else(|| "antigravity".to_string());
+    let agent_model = agent.as_ref().and_then(|a| a.default_model.as_deref()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let settings = crate::subagent_settings::get_subagent_settings();
+    let provider_hint = settings.resolve_thread_selection_defaults(None, None, None).0.unwrap_or_else(|| base_provider.clone());
+    let available = crate::chat::models::cached_provider_model_ids(&provider_hint);
+    resolve_review_selection_from_settings(&settings, &base_provider, agent_model, &available)
 }
 
 pub(crate) fn collect_known_env_facts_with_store(
@@ -1798,12 +1788,19 @@ mod tests {
         assert!(correction_decision.run_memory_review);
 
         // At >= 30 minutes -> normal threshold trigger resumes.
-        let after_cooldown = evaluate_review_signals_at_time(
-            &state,
-            &normal_signals,
-            last_review + REVIEW_MIN_COOLDOWN_MS,
-        );
+        let after_cooldown = evaluate_review_signals_at_time(&state, &normal_signals, last_review + REVIEW_MIN_COOLDOWN_MS);
         assert!(after_cooldown.run_skill_review);
         assert!(after_cooldown.run_memory_review);
+    }
+
+    #[test]
+    fn review_model_resolution_honors_configured_subagent_settings_over_hardcoded_fallback() {
+        let s = crate::subagent_settings::normalize_settings(crate::subagent_settings::SubagentSettings {
+            stack: vec![crate::subagent_settings::SubagentStackEntry { provider: "antigravity".into(), model: "gemini-helium".into(), effort: Some("xhigh".into()), enabled: true }],
+            default_delegation: Some(crate::subagent_settings::DefaultDelegation { provider: "antigravity".into(), model: "gemini-helium".into(), effort: Some("xhigh".into()) }),
+            ..Default::default()
+        }).unwrap();
+        let (p, m, e) = resolve_review_selection_from_settings(&s, "antigravity", Some("gemini-4-neon".into()), &["gemini-4-hydrogen".into()]);
+        assert_eq!((p.as_str(), m.as_deref(), e.as_deref()), ("antigravity", Some("gemini-helium"), Some("xhigh")));
     }
 }

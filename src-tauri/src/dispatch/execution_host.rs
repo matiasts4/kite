@@ -866,6 +866,7 @@ mod tests {
             cwd: Some("/repo".into()),
             parent: None,
             role: Some("backend".into()),
+            title: None,
             name: None,
             task: "Check repo".into(),
             caller: crate::dispatch::Caller::Agent,

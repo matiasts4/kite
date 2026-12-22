@@ -196,6 +196,7 @@ pub fn ingest_nested_subagent_frame(
                     parent_thread_id: thread_id.to_string(),
                     parent_tool_call_id: parent_tool_use_id.to_string(),
                     role: "Subagent".to_string(),
+                    title: None,
                     swarm_member_name: None,
                     type_name: None,
                     provider: fallback_provider,
@@ -565,17 +566,22 @@ pub(crate) fn register_swarm_worker_subagent_run(
     child_thread_id: &str,
     member_name: &str,
     role: &str,
+    title: Option<&str>,
     provider: &str,
     model: Option<&str>,
     workspace_mode: Option<&str>,
     brief: &str,
 ) {
     let now = now_ms();
+    let resolved_title = title
+        .and_then(sanitize_explicit_title)
+        .or_else(|| derive_mission_title_from_task(brief));
     let created = SubagentRun {
         subagent_id: child_thread_id.to_string(),
         parent_thread_id: parent_thread_id.to_string(),
         parent_tool_call_id: format!("swarm-member-{member_name}-{child_thread_id}"),
         role: role.to_string(),
+        title: resolved_title,
         swarm_member_name: Some(member_name.to_string()),
         type_name: Some(provider.to_string()),
         provider: Some(provider.to_string()),

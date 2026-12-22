@@ -37,26 +37,11 @@ use crate::chat::utils::now_ms;
 use crate::persist::{persist, threads, workspace_path};
 
 pub fn has_active_child_subagent(thread_id: &str) -> bool {
-    let Ok(all_threads) = threads().lock() else {
-        return false;
-    };
-    let Some(thread) = all_threads
+    let Ok(all_threads) = threads().lock() else { return false; };
+    all_threads
         .iter()
         .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
-    else {
-        return false;
-    };
-    thread
-        .get("subagentRuns")
-        .and_then(Value::as_array)
-        .is_some_and(|runs| {
-            runs.iter().any(|r| {
-                matches!(
-                    r.get("status").and_then(Value::as_str),
-                    Some("running" | "waiting" | "inProgress" | "pending")
-                )
-            })
-        })
+        .is_some_and(|t| crate::chat::runtime::settle::has_live_async_children_in(&all_threads, t, false))
 }
 
 #[derive(Clone, Debug)]

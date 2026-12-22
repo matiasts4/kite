@@ -25,6 +25,13 @@ use super::pipe::{
 
 #[path = "handshake.rs"]
 mod handshake;
+#[path = "rpc_session.rs"]
+mod rpc_session;
+
+use rpc_session::{
+    execute_session_attach_rpc, execute_session_create_rpc, spawn_async_session_rpc,
+    AsyncRpcCompletion,
+};
 
 static CORE_DAEMON_RUNNING: AtomicBool = AtomicBool::new(false);
 static NEXT_CHANNEL_ID: AtomicU32 = AtomicU32::new(1);
@@ -37,53 +44,21 @@ pub fn handle_control_rpc_request(
 ) -> Result<Value, String> {
     match method {
         "session.create" => {
-            let p = params.unwrap_or_else(|| json!({}));
-            let session_id = p
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let effective_id = if session_id.is_empty() {
-                format!("term-{}", uuid::Uuid::new_v4())
-            } else {
-                session_id
-            };
-
-            let mut start_payload = p.clone();
-            start_payload["sessionId"] = json!(effective_id);
-
-            let res = crate::terminal::start_terminal_local_sync(start_payload);
-            if res.get("error").is_some() {
-                return Err(res["error"].as_str().unwrap_or("Failed to start terminal").to_string());
-            }
-
-            let channel_id = NEXT_CHANNEL_ID.fetch_add(1, Ordering::SeqCst);
+            let (value, channel_id, effective_id) =
+                execute_session_create_rpc(params, &NEXT_CHANNEL_ID)?;
             attached_channels.retain(|_, v| v.session_id != effective_id);
             attached_channels.insert(
                 channel_id,
                 attached_channel(
                     channel_id,
-                    effective_id.clone(),
-                    crate::core_wire::ChannelCreditTracker::new(channel_id, ChannelAttachMode::SnapshotBin),
+                    effective_id,
+                    crate::core_wire::ChannelCreditTracker::new(
+                        channel_id,
+                        ChannelAttachMode::SnapshotBin,
+                    ),
                 ),
             );
-
-            let root_pid = res.get("rootPid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            let spawned_at = res.get("spawnedAtUnixMs").and_then(|v| v.as_i64()).unwrap_or_else(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64
-            });
-
-            Ok(json!({
-                "sessionId": effective_id,
-                "channelId": channel_id,
-                "rootPid": root_pid,
-                "spawnedAtUnixMs": spawned_at,
-                "effectiveEngine": res.get("effectiveEngine").cloned().unwrap_or(serde_json::Value::Null),
-                "fallbackShell": res.get("fallbackShell").cloned().unwrap_or(serde_json::Value::Bool(false)),
-            }))
+            Ok(value)
         }
 
         "session.attach" => {
@@ -188,22 +163,18 @@ pub fn handle_control_rpc_request(
         }
 
         "session.attach_rpc" => {
-            let p = params.unwrap_or_else(|| json!({}));
-            let session_id = p
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let mut combined = crate::terminal::attach_terminal_local_sync(p);
-            let channel_id = NEXT_CHANNEL_ID.fetch_add(1, Ordering::SeqCst);
-            combined["channelId"] = json!(channel_id);
+            let (combined, channel_id, session_id) =
+                execute_session_attach_rpc(params, &NEXT_CHANNEL_ID)?;
             attached_channels.retain(|_, v| v.session_id != session_id);
             attached_channels.insert(
                 channel_id,
                 attached_channel(
                     channel_id,
                     session_id,
-                    crate::core_wire::ChannelCreditTracker::new(channel_id, ChannelAttachMode::SnapshotBin),
+                    crate::core_wire::ChannelCreditTracker::new(
+                        channel_id,
+                        ChannelAttachMode::SnapshotBin,
+                    ),
                 ),
             );
             Ok(combined)
@@ -682,6 +653,8 @@ where
     let mut decoder = FrameStreamDecoder::new();
     let mut attached_channels: HashMap<u32, AttachedChannelState> = HashMap::new();
     let mut ui_event_rx = daemon_ui_event_tx().subscribe();
+    let (async_rpc_tx, mut async_rpc_rx) =
+        tokio::sync::mpsc::unbounded_channel::<AsyncRpcCompletion>();
     let mut read_buf = [0u8; 8192];
     let mut pending_drain = false;
 
@@ -696,6 +669,38 @@ where
         tokio::select! {
             _ = daemon_activity_notify().notified(), if !attached_channels.is_empty() => {
                 pending_drain = true;
+            }
+
+            Some(done) = async_rpc_rx.recv() => {
+                if let Some((channel_id, session_id, mode)) = done.channel_binding {
+                    attached_channels.retain(|_, v| v.session_id != session_id);
+                    attached_channels.insert(
+                        channel_id,
+                        attached_channel(
+                            channel_id,
+                            session_id,
+                            crate::core_wire::ChannelCreditTracker::new(channel_id, mode),
+                        ),
+                    );
+                    pending_drain = true;
+                }
+                let reply_json = match done.result {
+                    Ok(result) => json!({
+                        "jsonrpc": "2.0",
+                        "id": done.id,
+                        "result": result
+                    }),
+                    Err(err_msg) => json!({
+                        "jsonrpc": "2.0",
+                        "id": done.id,
+                        "error": { "code": -32000, "message": err_msg }
+                    }),
+                };
+                let enc = encode_rpc_frame(&reply_json).encode();
+                if writer.write_all(&enc).await.is_err() {
+                    return;
+                }
+                let _ = writer.flush().await;
             }
 
             ui_evt = ui_event_rx.recv() => {
@@ -734,6 +739,17 @@ where
                                         let method = val.get("method").and_then(|v| v.as_str()).unwrap_or("");
                                         let params = val.get("params").cloned();
 
+                                        if method == "session.create" || method == "session.attach_rpc" {
+                                            spawn_async_session_rpc(
+                                                method,
+                                                id,
+                                                params,
+                                                &NEXT_CHANNEL_ID,
+                                                async_rpc_tx.clone(),
+                                            );
+                                            continue;
+                                        }
+
                                         let reply_json = match handle_control_rpc_request(method, params, &mut attached_channels) {
                                             Ok(result) => json!({
                                                 "jsonrpc": "2.0",
@@ -752,11 +768,10 @@ where
                                         if writer.write_all(&enc).await.is_err() {
                                             return;
                                         }
+                                        let _ = writer.flush().await;
                                         if matches!(
                                             method,
-                                            "session.create"
-                                                | "session.attach"
-                                                | "session.attach_rpc"
+                                            "session.attach"
                                                 | "session.resize"
                                                 | "session.scroll_viewport"
                                                 | "session.scroll_viewport_bin"

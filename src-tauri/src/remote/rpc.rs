@@ -329,11 +329,13 @@ pub fn find_rpc_method_spec(method: &str) -> Option<&'static RpcMethodSpec> {
     RPC_METHOD_REGISTRY
         .iter()
         .find(|spec| spec.method == method)
+        .or_else(|| crate::remote::agent_cockpit_rpc::find_agent_cockpit_rpc_spec(method))
         .or_else(|| crate::remote::hub::find_hub_rpc_spec(method))
         .or_else(|| crate::remote::push_quota_rpc::find_push_quota_rpc_spec(method))
         .or_else(|| crate::remote::session_lifecycle::find_lifecycle_rpc_spec(method))
         .or_else(|| crate::remote::media_detach::find_media_detach_rpc_spec(method))
         .or_else(|| crate::remote::sync_controls::find_sync_controls_rpc_spec(method))
+        .or_else(|| crate::remote::watch_digest::find_watch_rpc_spec(method))
         .or_else(|| crate::quick_notes::rpc::find_quick_notes_rpc_spec(method))
 }
 
@@ -388,6 +390,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         crate::remote::sync_controls::handle_sync_controls_rpc(ctx, method, params).await
     } else if method.starts_with("provider.") {
         handle_provider(method, params).await
+    } else if crate::remote::agent_cockpit_rpc::is_agent_cockpit_rpc_method(method) {
+        crate::remote::agent_cockpit_rpc::handle_agent_cockpit_rpc(ctx, method, params).await
     } else if method.starts_with("agent.") || method.starts_with("subagent.") || method.starts_with("swarm.") {
         handle_agents_swarms(ctx, method, params).await
     } else if method.starts_with("routine.") {
@@ -410,6 +414,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         crate::remote::hub::handle_hub_rpc(ctx, method, params).await
     } else if method.starts_with("push.") || method.starts_with("notify.") || method.starts_with("quota.") {
         crate::remote::push_quota_rpc::handle_push_quota_rpc(ctx, method, params).await
+    } else if method.starts_with("watch.") {
+        crate::remote::watch_digest::handle_watch_rpc(ctx, method, params).await
     } else if method.starts_with("session.") {
         crate::remote::session_lifecycle::handle_session_lifecycle_rpc(ctx, method, params).await
     } else if method.starts_with("notes.") {
@@ -2628,48 +2634,12 @@ async fn handle_agents_swarms(ctx: &RpcContext, method: &str, params: Value) -> 
                 .map(|v| json!({ "ok": true, "run": v.get("run").cloned().unwrap_or(Value::Null) }))
                 .map_err(|e| RpcError::new("playbook_error", e))).await?
         }
-        "agent.suggestions.list" => {
-            blocking(move || {
-                crate::agent_suggestions::list_agent_suggestions(Some(params))
-                    .map_err(|e| RpcError::new("agent_error", e))
-            })
-            .await?
-        }
-        "agent.suggestions.accept" => {
-            blocking(move || {
-                crate::agent_suggestions::accept_agent_suggestion(Some(params))
-                    .map_err(|e| RpcError::new("agent_error", e))
-            })
-            .await?
-        }
-        "agent.suggestions.dismiss" => {
-            blocking(move || {
-                crate::agent_suggestions::dismiss_agent_suggestion(Some(params))
-                    .map_err(|e| RpcError::new("agent_error", e))
-            })
-            .await?
-        }
-        "agent.suggestions.dismiss_all" => {
-            blocking(move || {
-                crate::agent_suggestions::dismiss_all_agent_suggestions(Some(params))
-                    .map_err(|e| RpcError::new("agent_error", e))
-            })
-            .await?
-        }
-        "agent.items.list" => {
-            blocking(move || {
-                crate::agent_items::list_agent_work_items(Some(params))
-                    .map_err(|e| RpcError::new("agent_error", e))
-            })
-            .await?
-        }
-        "agent.items.answer" => {
-            blocking(move || {
-                crate::agent_items::answer_agent_work_item(Some(params))
-                    .map_err(|e| RpcError::new("agent_error", e))
-            })
-            .await?
-        }
+        "agent.suggestions.list" => blocking(move || crate::agent_suggestions::list_agent_suggestions(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
+        "agent.suggestions.accept" => blocking(move || crate::agent_suggestions::accept_agent_suggestion(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
+        "agent.suggestions.dismiss" => blocking(move || crate::agent_suggestions::dismiss_agent_suggestion(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
+        "agent.suggestions.dismiss_all" => blocking(move || crate::agent_suggestions::dismiss_all_agent_suggestions(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
+        "agent.items.list" => blocking(move || crate::agent_items::list_agent_work_items(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
+        "agent.items.answer" => blocking(move || crate::agent_items::answer_agent_work_item(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
         "agent.skills.list" => {
             let agent_id = req_str(&params, "agentId")?;
             blocking(move || {
@@ -3242,6 +3212,17 @@ async fn handle_subagent_run(params: Value) -> Result<Value, RpcError> {
         .and_then(Value::as_u64)
         .map(|n| (n.clamp(1, 8)) as usize);
     let role = opt_str(&params, "role");
+    let mut titles: Vec<String> = Vec::new();
+    if let Some(t) = opt_str(&params, "title") {
+        titles.push(t);
+    }
+    if let Some(arr) = params.get("titles").and_then(Value::as_array) {
+        for entry in arr {
+            if let Some(t) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                titles.push(t.to_string());
+            }
+        }
+    }
     let provider = match opt_str(&params, "provider") {
         Some(raw) => Some(
             crate::dispatch::cli::canonical_thread_provider(&raw)
@@ -3296,6 +3277,7 @@ async fn handle_subagent_run(params: Value) -> Result<Value, RpcError> {
         outlive: false,
         explicit_role: role.is_some(),
         role,
+        titles,
         file: None,
         task: effective_task,
         tasks,

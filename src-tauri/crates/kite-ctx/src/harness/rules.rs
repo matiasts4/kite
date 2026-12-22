@@ -33,7 +33,7 @@ Call `mem_save` without waiting to be asked after:
   `What: <one sentence> | Why: <motivation> | Where: <files/paths> | Learned: <gotchas>`
 
 ### 3. Conflict Judgment & Lifecycle Review
-- When `mem_save` returns `judgment_required` with pending `candidates`, resolve them via `mem_judge` / `mem_judge_many` (`supersedes | fixes | conflicts_with | compatible | related | not_conflict`), or compare proactively with `mem_compare`.
+- When `mem_save` returns `judgment_required` with pending `candidates`, resolve them via parallel singular `mem_judge` calls (`supersedes | fixes | conflicts_with | compatible | related | not_conflict`), or compare proactively with `mem_compare`. Avoid `mem_judge_many` over tool-proxy bridges (known upstream HTTP 400 `INVALID_ARGUMENT` abort trigger).
 - Before architecture-sensitive work, call `mem_review(action="list")`. Treat `needs_review` memories as stale context and verify them against current code before relying on them. NEVER call `mark_reviewed` automatically without explicit user confirmation.
 
 ### 4. Delivery Guarantee (Saving Is Not Replying)

@@ -102,6 +102,7 @@ fn execute_swarm_add(
     channels: &[String],
     fork: Option<&str>,
     role: Option<&str>,
+    title: Option<&str>,
     brief: &str,
     count: Option<usize>,
     tasks: &[String],
@@ -422,11 +423,34 @@ fn execute_swarm_add(
             } else {
                 state.engine.get_or_insert_with(|| "kite".to_string());
                 let now = now_ms();
+                let raw_member_titles: Vec<String> = prepared_batch
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (worker_name, worker_brief, _))| {
+                        let source_task = tasks
+                            .get(idx)
+                            .map(String::as_str)
+                            .unwrap_or(worker_brief.as_str());
+                        title
+                            .and_then(crate::chat::subagents::sanitize_explicit_title)
+                            .or_else(|| {
+                                crate::chat::subagents::derive_mission_title_from_task(source_task)
+                            })
+                            .or_else(|| {
+                                crate::chat::subagents::derive_mission_title_from_task(worker_brief)
+                            })
+                            .unwrap_or_else(|| worker_name.clone())
+                    })
+                    .collect();
+                let resolved_member_titles =
+                    crate::chat::subagents::disambiguate_batch_titles(raw_member_titles);
                 let mut added_summaries = Vec::with_capacity(prepared_batch.len());
-                for (worker_name, worker_brief, prepared) in prepared_batch {
+                for (idx, (worker_name, worker_brief, prepared)) in
+                    prepared_batch.into_iter().enumerate()
+                {
                     let PreparedSwarmWorker {
                         child_id,
-                        child_thread,
+                        mut child_thread,
                         provider: resolved_provider,
                         model: resolved_model,
                         effort: resolved_effort,
@@ -435,6 +459,12 @@ fn execute_swarm_add(
                         daemon_tier: prepared_daemon_tier,
                         fork_digest,
                     } = prepared;
+                    let member_title = resolved_member_titles
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_else(|| worker_name.clone());
+                    child_thread["subagentTitle"] = json!(member_title);
+                    child_thread["title"] = json!(member_title);
 
                     if let Ok(mut all) = threads().lock() {
                         all.push(child_thread);
@@ -466,6 +496,7 @@ fn execute_swarm_add(
                     let member = SwarmMember {
                         name: worker_name.clone(),
                         role: member_role.clone(),
+                        title: Some(member_title.clone()),
                         system_role: Some(resolved_system_role.clone()),
                         provider: Some(resolved_provider.clone()),
                         model: resolved_model.clone(),
@@ -506,6 +537,7 @@ fn execute_swarm_add(
                         &child_id,
                         &worker_name,
                         &member_role,
+                        Some(member_title.as_str()),
                         &resolved_provider,
                         resolved_model.as_deref(),
                         Some(ws_mode),
@@ -1031,6 +1063,7 @@ pub fn execute_swarm_action(
         channels,
         fork,
         role,
+        title,
         override_stack: _,
         brief,
         count,
@@ -1051,6 +1084,7 @@ pub fn execute_swarm_action(
             channels,
             fork.as_deref(),
             role.as_deref(),
+            title.as_deref(),
             brief,
             *count,
             tasks,

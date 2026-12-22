@@ -754,6 +754,10 @@ fn upsert_managed_rule_block(path: &std::path::Path, rules_markdown: &str) {
     write_if_changed(path, &format!("{block}\n"));
 }
 
+#[path = "install_dedup.rs"]
+mod install_dedup;
+use install_dedup::strip_managed_rule_block_from_file;
+
 fn format_dispatch_hook_command(raw_cmd: &str, fallback_json: Option<&str>) -> String {
     #[cfg(windows)]
     {
@@ -1310,15 +1314,10 @@ pub fn install_dispatch_integrations_with_profile_at(
             Some(5),
             mcp_action,
         );
-        upsert_managed_rule_block(&gemini_dir.join("GEMINI.md"), rules_markdown);
-        write_if_changed(
-            &gemini_dir.join("skills").join("kite-browser").join("SKILL.md"),
-            &browser_skill,
-        );
-        write_if_changed(
-            &gemini_dir.join("skills").join("kite-android").join("SKILL.md"),
-            &android_skill,
-        );
+        // Antigravity already loads the canonical block from `plugins/kite-dispatch/rules/AGENTS.md`;
+        strip_managed_rule_block_from_file(&gemini_dir.join("GEMINI.md"));
+        write_if_changed(&gemini_dir.join("skills").join("kite-browser").join("SKILL.md"), &browser_skill);
+        write_if_changed(&gemini_dir.join("skills").join("kite-android").join("SKILL.md"), &android_skill);
     }
 
     // Cursor (`~/.cursor/hooks.json` + `~/.cursor/mcp.json` + `~/.cursor/rules/kite-dispatch.mdc`)
@@ -1607,6 +1606,7 @@ mod install_tests {
                 model: "grok-4.7-build-fast".to_string(),
                 effort: Some("low".to_string()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
@@ -1708,7 +1708,7 @@ mod install_tests {
         assert!(codex_toml.contains("trusted_hash = \""));
 
         assert!(home.join(".gemini").join("settings.json").is_file());
-        assert!(home.join(".gemini").join("GEMINI.md").is_file());
+        assert!(!home.join(".gemini").join("GEMINI.md").exists());
         assert!(home.join(".cursor").join("hooks.json").is_file());
         let cursor_mcp: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(home.join(".cursor").join("mcp.json")).unwrap(),

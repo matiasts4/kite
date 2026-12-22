@@ -213,15 +213,48 @@ fn pauses_for_user_on_sensitive_pages_even_when_domain_allowed() {
 }
 
 #[test]
-fn auto_allows_discovered_loopback_ports_when_enabled() {
+fn auto_allows_all_loopback_urls_when_enabled() {
     let policy = BrowserActuationPolicy::default();
-    assert_eq!(
-        evaluate_navigation_url("http://localhost:5173/", &policy, &[5173]),
-        PolicyDecision::Allow
+    for url in [
+        "http://localhost:5173/",
+        "http://localhost:9000/preview.html",
+        "http://127.0.0.1:43210/__kite_preview/tok/index.html",
+        "http://app.localhost:8080/dashboard",
+        "http://[::1]:3000/",
+        "https://localhost:8443/app",
+    ] {
+        assert_eq!(
+            evaluate_navigation_url(url, &policy, &[]),
+            PolicyDecision::Allow,
+            "expected loopback URL to be allowed by default: {url}"
+        );
+    }
+
+    // External URLs still ask for approval by default.
+    assert!(matches!(
+        evaluate_navigation_url("https://example.com/", &policy, &[]),
+        PolicyDecision::Ask { .. }
+    ));
+
+    // Explicit Deny / Ask rules and sensitive-page pauses still win over loopback auto-allow.
+    let mut restricted = policy.clone();
+    add_or_update_rule(
+        &mut restricted,
+        "localhost:9999",
+        PolicyDecision::Deny {
+            reason: "Blocked port".to_string(),
+        },
     );
     assert!(matches!(
-        evaluate_navigation_url("http://localhost:9000/", &policy, &[5173]),
-        PolicyDecision::Ask { .. }
+        evaluate_navigation_url("http://localhost:9999/", &restricted, &[]),
+        PolicyDecision::Deny { .. }
+    ));
+    assert!(matches!(
+        evaluate_navigation_url("http://localhost:5173/oauth/authorize?client_id=x", &policy, &[]),
+        PolicyDecision::PauseForUser {
+            kind: SensitivePageKind::SignIn,
+            ..
+        }
     ));
 
     let disabled = BrowserActuationPolicy {
@@ -237,14 +270,34 @@ fn auto_allows_discovered_loopback_ports_when_enabled() {
 #[test]
 fn gates_js_eval_according_to_policy() {
     let mut policy = BrowserActuationPolicy::default();
-    assert!(matches!(
+    // Loopback JS eval is allowed by default when loopback auto-allow is enabled and js_eval_policy is Ask.
+    assert_eq!(
         evaluate_js_eval("http://localhost:5173/", &policy),
+        PolicyDecision::Allow
+    );
+    // External JS eval still asks when js_eval_policy is Ask.
+    assert!(matches!(
+        evaluate_js_eval("https://example.com/", &policy),
+        PolicyDecision::Ask { .. }
+    ));
+
+    // Disabling loopback auto-allow restores Ask on loopback JS eval.
+    let disabled_loopback = BrowserActuationPolicy {
+        auto_allow_discovered_loopback: false,
+        ..Default::default()
+    };
+    assert!(matches!(
+        evaluate_js_eval("http://localhost:5173/", &disabled_loopback),
         PolicyDecision::Ask { .. }
     ));
 
     policy.js_eval_policy = JsEvalPolicy::Allow;
     assert_eq!(
         evaluate_js_eval("http://localhost:5173/", &policy),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_js_eval("https://example.com/", &policy),
         PolicyDecision::Allow
     );
     assert!(matches!(

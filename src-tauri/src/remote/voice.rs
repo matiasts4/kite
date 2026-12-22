@@ -384,7 +384,7 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
                 Some(false),
                 language,
                 opt_str(&params, "resumptionHandle"),
-                opt_str(&params, "mediaResolution"),
+                opt_str(&params, "mediaResolution"), params.get("asrHints").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
             )
             .await;
             let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -1843,10 +1843,6 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
     let stt_provider = opt_str(&params, "sttProvider");
     let _ = normalize_stt_provider(stt_provider.as_deref())?;
     let tts_provider = normalize_tts_provider(opt_str(&params, "ttsProvider").as_deref())?;
-
-    let Some(app) = crate::get_app_handle() else {
-        return Err(RpcError::new("argos_unavailable", "Desktop GUI is not attached to handle Argos turns."));
-    };
     let (started, turn_id) = (Instant::now(), Uuid::new_v4().to_string());
     let language = opt_str(&params, "language");
     let request_tts = params.get("requestTts").and_then(Value::as_bool).unwrap_or(false);
@@ -1872,6 +1868,12 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
         }
     }
 
+    let Some(app) = crate::get_app_handle() else {
+        let res = crate::remote::voice_watch_routing::handle_headless_voice_turn(ctx, &params, &turn_id, &transcript, stt_ms, started).await;
+        emit_argos_status(&ctx.events, &turn_id, if res.is_ok() { "done" } else { "error" }, None);
+        return res;
+    };
+
     emit_argos_status(&ctx.events, &turn_id, "thinking", None);
     let rx = ctx.events.register_argos_turn(turn_id.clone());
     let mut guard = PendingArgosGuard {
@@ -1888,12 +1890,9 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
         "language": language,
         "requestTts": request_tts,
     });
-    if let Some(mode) = opt_str(&params, "mode") {
-        req_payload["mode"] = json!(mode);
-    }
-    if let Some(ms) = stt_ms {
-        req_payload["sttMs"] = json!(ms);
-    }
+    crate::remote::voice_watch_routing::attach_voice_target_fields(&mut req_payload, &params);
+    if let Some(mode) = opt_str(&params, "mode") { req_payload["mode"] = json!(mode); }
+    if let Some(ms) = stt_ms { req_payload["sttMs"] = json!(ms); }
 
     let argos_started = Instant::now();
     if let Err(err) = app.emit("remote:argos-turn-request", &req_payload) {

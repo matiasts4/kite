@@ -459,9 +459,8 @@ pub fn codex_thread_start_line(
     params.insert("cwd".to_string(), json!(cwd));
     params.insert("approvalPolicy".to_string(), json!(perm.approval_policy));
     params.insert("sandbox".to_string(), json!(perm.sandbox));
-    if let Some(model) = trimmed_control(&controls.model) {
-        params.insert("model".to_string(), json!(model));
-    }
+    if let Some(model) = trimmed_control(&controls.model) { params.insert("model".to_string(), json!(model)); }
+    crate::chat::runtime::compaction_settings::apply_codex_background_compaction_param(&mut params);
     rpc_request_line(id, "thread/start", Value::Object(params))
 }
 

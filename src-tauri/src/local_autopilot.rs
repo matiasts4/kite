@@ -982,10 +982,11 @@ fn emit_autopilot_terminal_notice(turn: &AcceptedTurn, decision: &Value) {
         "isWaitingForInput": action == "stuck"
     });
     if let Ok(mut items) = crate::persist::notifications().lock() {
-        items.insert(0, notice);
-        if items.len() > 100 {
-            items.truncate(100);
-        }
+        crate::notifications::insert_or_dedup_notification(
+            &mut items,
+            notice,
+            crate::notifications::AUTOPILOT_DEDUP_WINDOW_MS,
+        );
     }
     crate::persist::persist();
     crate::notifications::emit_notifications_updated();

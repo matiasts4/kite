@@ -17,7 +17,7 @@ pub use kite_exec as hidden_exec;
 pub mod persist;
 pub mod app_lifecycle;
 pub mod window;
-pub mod session;
+pub mod session; pub mod session_context_stats;
 pub mod session_resolver;
 pub mod terminal;
 pub use kite_vt as vt_engine;
@@ -40,10 +40,12 @@ pub mod chat_commands;
 pub use kite_browser_core::android_policy;
 pub mod android_qa;
 pub mod browser;
+pub mod browser_profiles;
 pub use kite_browser_core::policy as browser_policy;
 pub use kite_browser_core::discovery as browser_discovery;
 pub use kite_browser_core::cdp_dom as browser_cdp_dom;
 pub mod browser_cdp;
+pub mod html_preview_server;
 pub mod files;
 pub mod routines;
 pub mod routines_safety;
@@ -639,6 +641,7 @@ fn main() {
         )
         .setup(move |app| {
             let _ = APP_HANDLE.set(app.handle().clone());
+            chat::runtime::context_pipeline::start_idle_compaction_watcher();
             log_trace(&format!(
                 "Setup hook running (setup_start: {}ms)",
                 startup_t0.elapsed().as_millis()
@@ -835,12 +838,18 @@ fn main() {
             get_browser_policy,
             update_browser_policy,
             clear_browser_session_data,
+            browser_profiles::list_browser_profiles,
+            browser_profiles::register_browser_profile,
+            browser_profiles::resolve_browser_profile,
+            browser_profiles::remove_browser_profile,
             close_files_resource,
             complete_agent_inbox,
             complete_agent_install,
             commit_workspace_changes,
             connect_ssh_workspace,
             control_browser_surface,
+            html_preview_server::start_local_html_preview,
+            html_preview_server::stop_local_html_preview,
             copy_workspace_path,
             create_agent,
             create_agent_chat,
@@ -935,8 +944,7 @@ fn main() {
             list_provider_mcp_servers,
             list_provider_agents,
             list_routines,
-            routines::list_routine_runs,
-            routines::dispatch_routine_event,
+            routines::list_routine_runs, routines::dispatch_routine_event, routines::list_pr_watches, routines::start_pr_watch, routines::pause_pr_watch,
             list_terminal_profiles,
             load_agent_chat_thread,
             load_agent_mind,
@@ -1142,7 +1150,7 @@ fn main() {
             recommend_continuation_targets,
             get_handoff_preview,
             get_system_metrics,
-            fetch_context_monitor,
+            fetch_context_monitor, session_context_stats::fetch_session_context_stats, chat::runtime::thread_compaction_ipc::compact_thread_context, chat::runtime::compaction_settings::get_compaction_settings, chat::runtime::compaction_settings::set_compaction_settings,
             refresh_context_monitor,
             reset_context_monitor,
             get_browser_cost_metrics,
@@ -1177,6 +1185,10 @@ fn main() {
             show_export_browser_page,
             show_read_local_image,
             show_read_local_html,
+            show_submit_surface_event,
+            show_get_agent_ui_mode,
+            show_set_agent_ui_mode,
+            show_save_export_file,
             query_operator_agent,
             prewarm_operator_agent,
             proxy_operator_http,
@@ -1229,6 +1241,7 @@ fn main() {
             plugin_runtime::commands::plugin_catalog_fetch,
             plugin_runtime::commands::plugin_catalog_install,
             plugin_runtime::commands::plugin_scheduled_sidecars_status,
+            plugin_runtime::v2_commands::validate_plugin_v2_manifest, plugin_runtime::v2_commands::inspect_plugin_v2_capabilities, plugin_runtime::v2_commands::stage_activate_plugin_v2, plugin_runtime::v2_commands::rollback_plugin_v2, plugin_runtime::v2_commands::get_plugin_v2_install_state,
             template_catalog::commands::list_template_catalog,
             template_catalog::commands::list_installed_templates,
             template_catalog::commands::install_template_pack,
@@ -1392,7 +1405,7 @@ fn main() {
             write_agent_memory_topic,
             delete_agent_memory_topic,
             forget_agent_memory_fact,
-            compute_agent_mind_turn_delta,
+            compute_agent_mind_turn_delta, record_agent_memory_editor_save, list_agent_journal_entries,
             list_agent_learnings,
             sync_agent_odd_learnings,
             review_agent_learning,
@@ -1417,11 +1430,7 @@ fn main() {
             install_agent_template_with_parts,
             agent_reconcile::inspect_agent_reconciliation,
             agent_reconcile::run_agent_reconciliation,
-            list_agent_work_items,
-            create_agent_work_item,
-            update_agent_work_item,
-            answer_agent_work_item,
-            delete_agent_work_item,
+            list_agent_work_items, create_agent_work_item, update_agent_work_item, answer_agent_work_item, delete_agent_work_item, agent_cockpit_summary, list_agent_work_links,
             list_agent_suggestions,
             create_agent_suggestion,
             update_agent_suggestion,
@@ -1434,8 +1443,7 @@ fn main() {
             create_agent_group,
             update_agent_group,
             delete_agent_group,
-            load_agent_group_messages,
-            post_agent_group_message,
+            load_agent_group_messages, post_agent_group_message, stop_agent_group_cascade,
             list_agent_campaigns,
             save_agent_campaign,
             delete_agent_campaign,

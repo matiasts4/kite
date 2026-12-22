@@ -256,55 +256,34 @@ pub fn default_argos_primary_agent() -> AgentProfile {
 }
 
 pub fn seed_agents() -> Vec<AgentProfile> {
-    vec![
-        default_argos_primary_agent(),
-        AgentProfile {
-            id: "c3333333-3333-4333-8333-333333333333".into(),
-            name: "Orion".into(),
-            engine: "antigravity".into(),
-            purpose: "Autonomous software engineering and code analysis assistant".into(),
-            brief: "Autonomous software engineering and code analysis assistant".into(),
-            avatar: None,
-            created_at_unix_ms: 1791770226543,
-            pinned: true,
-            order: 1,
-            memory_budget: Some(2200),
-            reflection_mode: Some("ask".into()),
-            allow_agent_scheduling: Some(true),
-            allow_agent_messaging: Some(true),
-            default_mode: Some("fullAccess".into()),
-            default_plan: None,
-            default_model: None,
-            default_provider_options: vec![],
-            place_display_names: vec![],
-            disabled_plugin_ids: vec![],
-            proactive_posture: None,
-            default_node_id: None,
-        },
-        AgentProfile {
-            id: "d4444444-4444-4444-8444-444444444444".into(),
-            name: "Claude Code".into(),
-            engine: "claude-code".into(),
-            purpose: "Anthropic Claude coding agent in terminal".into(),
-            brief: "Anthropic Claude coding agent in terminal".into(),
-            avatar: None,
-            created_at_unix_ms: 1791770226543,
-            pinned: false,
-            order: 2,
-            memory_budget: Some(2200),
-            reflection_mode: Some("ask".into()),
-            allow_agent_scheduling: Some(true),
-            allow_agent_messaging: Some(true),
-            default_mode: Some("fullAccess".into()),
-            default_plan: None,
-            default_model: None,
-            default_provider_options: vec![],
-            place_display_names: vec![],
-            disabled_plugin_ids: vec![],
-            proactive_posture: None,
-            default_node_id: None,
-        },
-    ]
+    vec![default_argos_primary_agent()]
+}
+
+/// Legacy default seeded agent IDs retained strictly for safe, non-destructive cleanup.
+pub const LEGACY_SEEDED_ORION_AGENT_ID: &str = "c3333333-3333-4333-8333-333333333333";
+pub const LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID: &str = "d4444444-4444-4444-8444-444444444444";
+const LEGACY_SEEDED_CREATED_AT_UNIX_MS: i64 = 1791770226543;
+
+/// Removes untouched legacy seeded `"Orion"` and `"Claude Code"` rows only when they still match
+/// original seed defaults and have no referencing threads, routines, runs, or autonomy overrides.
+/// Invoked automatically on startup during `load_or_migrate_sqlite`.
+pub fn purge_untouched_legacy_seeded_agents_in_conn(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM agents
+         WHERE created_at_unix_ms = ?1
+           AND avatar IS NULL AND default_model IS NULL AND default_node_id IS NULL AND template_id IS NULL
+           AND memory_budget = 2200 AND reflection_mode = 'ask'
+           AND (brief = '' OR brief = purpose)
+           AND default_provider_options = '[]' AND place_display_names = '[]'
+           AND disabled_plugin_ids = '[]' AND linked_skill_refs = '[]'
+           AND ((id = ?2 AND name = 'Orion' AND engine = 'antigravity' AND purpose = 'Autonomous software engineering and code analysis assistant')
+             OR (id = ?3 AND name = 'Claude Code' AND engine = 'claude-code' AND purpose = 'Anthropic Claude coding agent in terminal'))
+           AND NOT EXISTS (SELECT 1 FROM routine_runs WHERE agent_id = agents.id)
+           AND NOT EXISTS (SELECT 1 FROM agent_autonomy_config WHERE agent_id = agents.id)
+           AND NOT EXISTS (SELECT 1 FROM routines WHERE json_extract(data, '$.agentId') = agents.id)
+           AND NOT EXISTS (SELECT 1 FROM threads WHERE json_extract(data, '$.profileId') = agents.id)",
+        params![LEGACY_SEEDED_CREATED_AT_UNIX_MS, LEGACY_SEEDED_ORION_AGENT_ID, LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID],
+    )
 }
 
 pub fn seed_paths() -> HashMap<String, String> {
@@ -319,7 +298,7 @@ pub fn seed_routines() -> Vec<Value> {
     vec![
         json!({
             "id": SEEDED_HEALTH_CHECK_ROUTINE_ID,
-            "agentId": "c3333333-3333-4333-8333-333333333333",
+            "agentId": ARGOS_PRIMARY_AGENT_ID,
             "name": "Daily Project Health Check",
             "prompt": "Inspect codebase health and verify repository status.",
             "cadence": { "kind": "interval", "seconds": 86400 },
@@ -516,7 +495,7 @@ CREATE TABLE IF NOT EXISTS turn_usage_ledger (
     routine_id TEXT,
     origin TEXT NOT NULL DEFAULT 'manual',
     provider TEXT NOT NULL DEFAULT 'unknown',
-    model TEXT,
+    model TEXT, effort TEXT,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     cached_tokens INTEGER NOT NULL DEFAULT 0,
@@ -645,6 +624,7 @@ fn open_connection() -> Connection {
     ] {
         let _ = conn.execute(&format!("ALTER TABLE agents ADD COLUMN {col}"), []);
     }
+    crate::usage_ledger::ensure_turn_usage_effort_column(&conn);
     load_agent_provenance_cache_from_conn(&conn);
     if let Err(error) = crate::chat::search_fts::ensure_fts_schema_and_backfill(&conn) {
         log_trace(&format!("Failed to initialize thread FTS5 schema/backfill: {error}"));
@@ -742,13 +722,8 @@ fn map_agent_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProfile> {
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    let raw_name: String = row.get(1)?;
+    let name: String = row.get(1)?;
     let engine: String = row.get(2)?;
-    let name = if raw_name.eq_ignore_ascii_case("antigravity") && engine == "antigravity" {
-        "Orion".to_string()
-    } else {
-        raw_name
-    };
     Ok(AgentProfile {
         id: row.get(0)?,
         name,
@@ -1802,6 +1777,13 @@ fn load_or_migrate_sqlite() -> DiskState {
     }
 
     let conn = &*conn_guard;
+    match purge_untouched_legacy_seeded_agents_in_conn(conn) {
+        Ok(n) if n > 0 => log_trace(&format!(
+            "Purged {n} untouched legacy seeded agent(s) on startup"
+        )),
+        Ok(_) => {}
+        Err(error) => log_trace(&format!("Legacy seeded agent purge failed: {error}")),
+    }
 
     // Load state from SQLite
     let (workspaces, paths) =
@@ -3666,6 +3648,25 @@ mod provenance_tests {
 
         set_agent_provenance(&mem_id, &AgentProvenance::default()).unwrap();
         assert_eq!(get_agent_provenance(&mem_id), AgentProvenance::default());
+    }
+
+    #[test]
+    fn seed_baseline_is_argos_only_and_purge_preserves_custom_rows() {
+        let seeded = seed_agents();
+        assert_eq!(seeded.len(), 1);
+        assert_eq!(seeded[0].id, ARGOS_PRIMARY_AGENT_ID);
+        assert_eq!(seeded[0].name, "Argos");
+        let routines = seed_routines();
+        assert_eq!(routines[0]["agentId"].as_str(), Some(ARGOS_PRIMARY_AGENT_ID));
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms, memory_budget, reflection_mode) VALUES (?1, 'Orion', 'antigravity', 'Autonomous software engineering and code analysis assistant', 'Autonomous software engineering and code analysis assistant', ?2, 2200, 'ask')", params![LEGACY_SEEDED_ORION_AGENT_ID, LEGACY_SEEDED_CREATED_AT_UNIX_MS]).unwrap();
+        conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms, memory_budget, reflection_mode) VALUES (?1, 'Claude Code', 'claude-code', 'Anthropic Claude coding agent in terminal', 'Custom brief', ?2, 2200, 'ask')", params![LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID, LEGACY_SEEDED_CREATED_AT_UNIX_MS]).unwrap();
+        conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms) VALUES ('custom-1', 'Builder', 'codex', 'Custom', 'Custom', 1)", []).unwrap();
+        assert_eq!(purge_untouched_legacy_seeded_agents_in_conn(&conn).unwrap(), 1);
+        let remaining: Vec<String> = conn.prepare("SELECT id FROM agents ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(remaining, vec!["custom-1".to_string(), LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID.to_string()]);
     }
 }
 

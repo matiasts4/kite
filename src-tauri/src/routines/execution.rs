@@ -29,6 +29,7 @@ use super::runs::*;
 use super::commands::*;
 use super::scheduler::*;
 use super::triggers::*;
+use super::once_wait::*;
 
 pub(super) fn pause_routine_for_budget_or_breaker(
     agent_id: &str,
@@ -400,19 +401,24 @@ pub(super) fn execute_routine_record_with_meta(
     let permission_mode = effective_permission_mode(routine);
     let now = now_ms();
 
-    if is_routine_expired(routine, now) {
+    if let Some(expiry_reason) = evaluate_once_wait_expiry(routine, now) {
         let run_id = Uuid::new_v4().to_string();
-        {
+        let linked_item = {
             let mut list = routines().lock().unwrap();
             if let Some(record) = list
                 .iter_mut()
                 .find(|record| is_routine(record, agent_id, routine_id))
             {
-                record["enabled"] = json!(false);
                 record["lastError"] = Value::Null;
+                complete_once_wait_in_record(record, expiry_reason)
+            } else {
+                None
             }
-        }
+        };
         persist();
+        if let Some((aid, item_id)) = linked_item {
+            notify_wait_ended_for_item(&aid, &item_id, expiry_reason, now);
+        }
         let _ = record_routine_run(&RoutineRunRecord {
             run_id: run_id.clone(),
             routine_id: routine_id.to_string(),
@@ -422,7 +428,7 @@ pub(super) fn execute_routine_record_with_meta(
             started_at_unix_ms: now,
             finished_at_unix_ms: Some(now),
             thread_id: None,
-            summary: Some("Routine deadline expired".to_string()),
+            summary: Some(format!("Routine expired ({expiry_reason})")),
             changed_files_count: 0,
             retry_attempt,
             error: None,
@@ -506,7 +512,7 @@ pub(super) fn execute_routine_record_with_meta(
                     approval_item_id: None,
                     node_id: None,
                 });
-                {
+                let once_wait_item = {
                     let mut list = routines().lock().unwrap();
                     if let Some(record) = list
                         .iter_mut()
@@ -522,8 +528,12 @@ pub(super) fn execute_routine_record_with_meta(
                         }
                     }
                     let _ = apply_oneshot_disable_in_list(&mut list, agent_id, routine_id);
-                }
+                    complete_once_wait_in_list(&mut list, agent_id, routine_id, "event").1
+                };
                 persist();
+                if let Some(item_id) = once_wait_item {
+                    notify_wait_ended_for_item(agent_id, &item_id, "event", finish_now);
+                }
                 if let Ok(mut in_flight) = in_flight_routines().lock() {
                     in_flight.remove(routine_id);
                 }
@@ -718,6 +728,75 @@ pub(super) fn execute_routine_record_with_meta(
     } else {
         None
     };
+
+    let mut local_guard_pause: Option<(bool, String)> = None;
+    {
+        let mut list = routines().lock().unwrap();
+        if let Some(item) = list
+            .iter_mut()
+            .find(|item| is_routine(item, agent_id, routine_id))
+        {
+            if item.get("pausedReason").and_then(Value::as_str) == Some("circuit_breaker") {
+                let err_preview = item
+                    .get("lastError")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Circuit breaker is tripped.")
+                    .to_string();
+                local_guard_pause = Some((true, err_preview));
+            } else if item.get("budgetPolicy").is_some_and(Value::is_object)
+                || item.get("budgetUsage").is_some_and(Value::is_object)
+            {
+                if let crate::autonomy_guard::BudgetCheckResult::PauseBudget { reason, .. } =
+                    evaluate_routine_hard_budget_in_record(item, now, 0)
+                {
+                    item["lastRunStatus"] = json!("paused");
+                    item["lastError"] = json!(reason);
+                    local_guard_pause = Some((false, reason));
+                }
+            }
+        }
+    }
+    if let Some((is_breaker, reason)) = local_guard_pause {
+        persist();
+        let err_code = if is_breaker {
+            "routine_circuit_breaker_tripped"
+        } else {
+            "routine_budget_exceeded"
+        };
+        if !is_breaker {
+            let _ = crate::autonomy_guard::record_budget_pause_needs_you_at(
+                &crate::agent_mind::agents_root(),
+                agent_id,
+                "routine",
+                routine_id,
+                &name,
+                &reason,
+            );
+        }
+        let _ = record_routine_run(&RoutineRunRecord {
+            run_id: Uuid::new_v4().to_string(),
+            routine_id: routine_id.to_string(),
+            agent_id: agent_id.to_string(),
+            trigger_kind: trigger_kind.to_string(),
+            status: "paused".to_string(),
+            started_at_unix_ms: now,
+            finished_at_unix_ms: Some(now),
+            thread_id: None,
+            summary: Some(reason.clone()),
+            changed_files_count: 0,
+            retry_attempt,
+            error: Some(reason.clone()),
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
+            node_id: effective_routine_node_id(routine),
+        });
+        if let Ok(mut in_flight) = in_flight_routines().lock() {
+            in_flight.remove(routine_id);
+        }
+        return Err(RoutineCommandError::new(err_code, &reason));
+    }
 
     let launch_now = now_ms();
     let (thread_id, run_id) = match launch_routine_chat_turn(

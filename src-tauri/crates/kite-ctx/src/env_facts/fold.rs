@@ -287,6 +287,38 @@ impl EnvFactsStore {
             Some(&prior_states),
         );
 
+        // Non-blocking / fail-open synergy: record tool catalog & usage for adaptive tool pruning.
+        if let Ok(cfg) = crate::economy_config::EconomyConfigStore::new(self.store.clone())
+            .resolve(Some(repo_key), None)
+        {
+            let prune = crate::tool_prune::evidence::ToolPruneStore::new(self.store.clone());
+            if !trace.tool_catalog.is_empty() {
+                let _ = prune.observe_catalog_at(repo_key, host, "default", &trace.tool_catalog, now);
+            }
+            let used_tools: std::collections::HashSet<String> = trace
+                .tool_calls
+                .iter()
+                .map(|c| c.name.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let _ = prune.record_session_usage(
+                repo_key,
+                host,
+                "default",
+                &used_tools,
+                trace.prompts,
+                imported,
+                &cfg,
+                now,
+            );
+            if cfg.enabled
+                && cfg.tool_prune == crate::economy_config::ToolPruneMode::Auto
+                && !cfg.shadow
+            {
+                let _ = prune.settle_pending_quiet_window(repo_key, host, "default", &cfg, now);
+            }
+        }
+
         Ok(Some(FoldSummary {
             session_id: trace.session_id.clone(),
             host: host.to_string(),
@@ -854,213 +886,5 @@ fn flag_contradicted_observations(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::project_memory::SaveObservationInput;
-    use crate::trace::{CanonicalToolKind, NormalizedToolCall};
-
-    fn make_shell_call(cmd: &str, out: &str, exit_code: i32) -> NormalizedToolCall {
-        NormalizedToolCall {
-            name: "run_command".to_string(),
-            canonical_kind: CanonicalToolKind::Shell,
-            args_summary: cmd.to_string(),
-            command: Some(cmd.to_string()),
-            file_paths: Vec::new(),
-            output_text: Some(out.to_string()),
-            exit_code: Some(exit_code),
-            is_error: exit_code != 0,
-            cwd: Some("/repo".to_string()),
-        }
-    }
-
-    fn make_trace(session_id: &str, calls: Vec<NormalizedToolCall>) -> SessionTrace {
-        SessionTrace {
-            session_id: session_id.to_string(),
-            host: AgentHost::Claude,
-            repo_root: Some(PathBuf::from("/repo")),
-            model: Some("claude-sonnet".to_string()),
-            prompts: 2,
-            tool_calls: calls,
-            cwds: vec!["/repo".to_string()],
-            tool_catalog: BTreeMap::new(),
-            usage: None,
-        }
-    }
-
-    #[test]
-    fn fold_syncs_passive_learnings_and_dedups_against_active_env_facts() {
-        let store = ContextStore::open_in_memory().expect("in-memory");
-        let ef = EnvFactsStore::new(store.clone());
-        let pm = ProjectMemoryStore::new(store.clone());
-        let repo_key = "kite-fold-sync";
-
-        // Seed 3 sessions so FormRepair (`uv run pytest` instead of bare `pytest`) promotes to ACTIVE.
-        for i in 1..=3 {
-            let tr = make_trace(
-                &format!("seed-{i}"),
-                vec![
-                    make_shell_call("pytest", "pytest: command not found", 127),
-                    make_shell_call("uv run pytest", "2 passed", 0),
-                ],
-            );
-            ef.fold_trace(&tr, repo_key, false, None).expect("fold seed");
-        }
-
-        // Track a session in pm_sessions so fold touches it.
-        pm.session_start("sess-learn", repo_key, Some("claude"), Some("Learning session"))
-            .expect("session_start");
-
-        // Fold a session whose tool output contains both a duplicate env_fact learning
-        // and a genuinely new architecture/lesson learning (in English + Spanish headings).
-        let trace = make_trace(
-            "sess-learn",
-            vec![make_shell_call(
-                "echo summary",
-                "## Key Learnings:\n\
-                 - Use `uv run pytest` instead of bare `pytest` (run_tests)\n\
-                 - Always acquire the SQLite write lock before rotating delta sync cursors.\n\
-                 \n\
-                 ## Aprendizajes Clave:\n\
-                 - Validar los symlinks antes de restaurar un backup del harness.\n",
-                0,
-            )],
-        );
-        let stats = ef
-            .sync_fold_signals_to_project_memory(repo_key, "sess-learn", &trace)
-            .expect("sync fold signals");
-
-        assert_eq!(stats.learnings_extracted, 3);
-        assert_eq!(stats.learnings_deduped_against_env_facts, 1);
-        assert_eq!(stats.learnings_saved, 2);
-        assert!(stats.session_touched);
-
-        let lessons = pm
-            .search_observations(repo_key, None, Some("lesson"), None, false, 10)
-            .expect("search lessons");
-        assert_eq!(lessons.len(), 2);
-        assert!(lessons.iter().any(|l| l.title.contains("SQLite write lock")));
-        assert!(lessons.iter().any(|l| l.title.contains("symlinks")));
-        assert!(
-            !lessons.iter().any(|l| l.title.contains("uv run pytest")),
-            "active env_fact claim must not be duplicated into project memory"
-        );
-    }
-
-    #[test]
-    fn fold_flags_contradicted_observations_needs_review_without_mutating_content() {
-        let store = ContextStore::open_in_memory().expect("in-memory");
-        let ef = EnvFactsStore::new(store.clone());
-        let pm = ProjectMemoryStore::new(store.clone());
-        let repo_key = "kite-fold-contradict";
-
-        let stale_obs = pm
-            .save_observation(SaveObservationInput {
-                project_key: repo_key.to_string(),
-                scope: "project".to_string(),
-                obs_type: "config".to_string(),
-                topic_key: Some("config/test-runner".to_string()),
-                title: "Run bare pytest in repo root".to_string(),
-                content: "Execute bare pytest directly to run the Python test suite.".to_string(),
-                source_kind: "manual".to_string(),
-                source_ref: String::new(),
-                source_agent: None,
-                session_id: None,
-                pinned: false,
-                status: None,
-            })
-            .expect("seed stale obs");
-
-        let accurate_obs = pm
-            .save_observation(SaveObservationInput {
-                project_key: repo_key.to_string(),
-                scope: "project".to_string(),
-                obs_type: "config".to_string(),
-                topic_key: Some("config/test-runner-uv".to_string()),
-                title: "Use uv run pytest for Python tests".to_string(),
-                content: "Always invoke uv run pytest instead of bare pytest.".to_string(),
-                source_kind: "manual".to_string(),
-                source_ref: String::new(),
-                source_agent: None,
-                session_id: None,
-                pinned: false,
-                status: None,
-            })
-            .expect("seed accurate obs");
-
-        // Record updated_seq before folding to confirm contradiction flagging bumps it for delta sync.
-        let (stale_seq_before, accurate_seq_before): (i64, i64) = store
-            .with_conn(|conn| {
-                let s1: i64 = conn.query_row(
-                    "SELECT updated_seq FROM pm_observations WHERE id = ?1",
-                    params![stale_obs.observation.id],
-                    |r| r.get(0),
-                )?;
-                let s2: i64 = conn.query_row(
-                    "SELECT updated_seq FROM pm_observations WHERE id = ?1",
-                    params![accurate_obs.observation.id],
-                    |r| r.get(0),
-                )?;
-                Ok((s1, s2))
-            })
-            .expect("query initial updated_seq");
-
-        // Promote FormRepair (bare `pytest` -> `uv run pytest`) across 3 folds.
-        for i in 1..=3 {
-            let tr = make_trace(
-                &format!("promo-{i}"),
-                vec![
-                    make_shell_call("pytest", "pytest: command not found", 127),
-                    make_shell_call("uv run pytest", "3 passed", 0),
-                ],
-            );
-            ef.fold_trace(&tr, repo_key, false, None).expect("fold promo");
-        }
-
-        let now = now_unix_secs();
-        let queue = pm
-            .list_review_queue(repo_key, now, 10)
-            .expect("review queue");
-        assert!(
-            queue.iter().any(|o| o.id == stale_obs.observation.id && o.needs_review),
-            "stale observation referencing broken bare tool must be flagged needs_review"
-        );
-        assert!(
-            !queue.iter().any(|o| o.id == accurate_obs.observation.id),
-            "observation already recommending working form must not be falsely flagged"
-        );
-
-        // Verify content & title were NOT mutated or deleted, and updated_seq bumped for delta sync.
-        let detail = pm
-            .get_observation(stale_obs.observation.id)
-            .expect("get obs")
-            .expect("obs still exists");
-        assert_eq!(detail.observation.title, stale_obs.observation.title);
-        assert_eq!(detail.observation.content, stale_obs.observation.content);
-        assert_eq!(detail.observation.status, "active");
-        assert!(detail.observation.review_after.is_some_and(|ts| ts < now));
-
-        let (stale_seq_after, accurate_seq_after): (i64, i64) = store
-            .with_conn(|conn| {
-                let s1: i64 = conn.query_row(
-                    "SELECT updated_seq FROM pm_observations WHERE id = ?1",
-                    params![stale_obs.observation.id],
-                    |r| r.get(0),
-                )?;
-                let s2: i64 = conn.query_row(
-                    "SELECT updated_seq FROM pm_observations WHERE id = ?1",
-                    params![accurate_obs.observation.id],
-                    |r| r.get(0),
-                )?;
-                Ok((s1, s2))
-            })
-            .expect("query updated updated_seq");
-        assert!(
-            stale_seq_after > stale_seq_before,
-            "contradiction flagging must bump updated_seq for delta sync (before={stale_seq_before}, after={stale_seq_after})"
-        );
-        assert_eq!(
-            accurate_seq_after, accurate_seq_before,
-            "unflagged observation must not have its updated_seq churned"
-        );
-    }
-}
+#[path = "fold_tests.rs"]
+mod tests;

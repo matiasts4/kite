@@ -53,6 +53,10 @@ pub fn resolve_subagent_settings_sync(
             let merged = SubagentSettings {
                 stack: local.stack.clone(),
                 default_delegation: local.default_delegation.clone(),
+                lightweight_delegation: incoming
+                    .lightweight_delegation
+                    .clone()
+                    .or_else(|| local.lightweight_delegation.clone()),
                 default_orchestrator: incoming
                     .default_orchestrator
                     .clone()
@@ -103,6 +107,7 @@ mod tests {
                 model: "grok-4.7-build-fast".into(),
                 effort: Some("low".into()),
             }),
+            lightweight_delegation: None,
             default_orchestrator: Some(DefaultDelegation {
                 provider: "antigravity".into(),
                 model: "gemini-3-flash".into(),
@@ -195,6 +200,7 @@ mod tests {
         let incoming = SubagentSettings {
             stack: Vec::new(),
             default_delegation: None,
+            lightweight_delegation: None,
             default_orchestrator: Some(DefaultDelegation {
                 provider: "claude".into(),
                 model: "claude-sonnet-4-6".into(),

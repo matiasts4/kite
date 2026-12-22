@@ -23,6 +23,7 @@ use super::server::run_core_daemon_main;
 
 const CORE_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const CORE_RPC_TIMEOUT: Duration = Duration::from_millis(5000);
+const CORE_SPAWN_RPC_TIMEOUT: Duration = Duration::from_millis(12000);
 
 #[derive(Debug, Clone, Default)]
 pub struct ClientSessionSlot {
@@ -433,6 +434,8 @@ impl CoreConnection {
 pub fn send_core_daemon_rpc(method: &str, params: Option<Value>) -> Result<Value, String> {
     let timeout = if method == "session.list" || method == "core.status" {
         CORE_PROBE_TIMEOUT
+    } else if method == "session.create" || method == "session.attach_rpc" {
+        CORE_SPAWN_RPC_TIMEOUT
     } else {
         CORE_RPC_TIMEOUT
     };
@@ -836,17 +839,24 @@ pub async fn shutdown_core_daemon(force: Option<bool>) -> serde_json::Value {
 pub async fn poll_terminal_snapshot_bin(
     request: serde_json::Value,
 ) -> Result<tauri::ipc::Response, String> {
-    let req = request.get("request").unwrap_or(&request);
-    let session_id = req.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
-    let since_seq = req.get("sinceSeq").and_then(|v| v.as_u64());
+    let bin_bytes = tauri::async_runtime::spawn_blocking(move || {
+        let req = request.get("request").unwrap_or(&request);
+        let session_id = req.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
+        let since_seq = req.get("sinceSeq").and_then(|v| v.as_u64());
 
-    if !crate::terminal::has_local_terminal_instance(session_id)
-        && !is_external_daemon_owner()
-    {
-        return Err(format!("Session {} not found", session_id));
-    }
+        if !crate::terminal::has_local_terminal_instance(session_id)
+            && !is_external_daemon_owner()
+        {
+            return Err(format!("Session {} not found", session_id));
+        }
 
-    let bin_bytes = crate::terminal::poll_terminal_snapshot_bin_bytes(session_id, since_seq);
+        Ok(crate::terminal::poll_terminal_snapshot_bin_bytes(
+            session_id, since_seq,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
     Ok(tauri::ipc::Response::new(bin_bytes))
 }
 

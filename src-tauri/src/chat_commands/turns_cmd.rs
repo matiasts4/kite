@@ -255,7 +255,7 @@ pub fn start_chat_turn(request: Option<Value>) -> Value {
 
 pub fn start_agent_chat_turn(request: Option<Value>) -> Value {
     let req = body(&request);
-    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or("c3333333-3333-4333-8333-333333333333");
+    let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID);
     let thread_id = req.and_then(|r| r.get("threadId")).and_then(|v| v.as_str()).unwrap_or("11111111-1111-4111-8111-111111111111");
     let prompt = req.and_then(|r| r.get("prompt")).and_then(|v| v.as_str()).unwrap_or("");
     let display_prompt = req.and_then(|r| r.get("displayPrompt")).and_then(|v| v.as_str());

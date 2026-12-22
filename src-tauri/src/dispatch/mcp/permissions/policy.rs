@@ -373,6 +373,15 @@ impl ToolPermissions {
                 "Permission denied: tool pack for '{tool_name}' is disabled in disabled_plugin_ids."
             ));
         }
+        if canon == "kite_show"
+            && crate::show_canvas::store::read_agent_ui_mode()
+                == kite_show::surface::mode::AgentUiMode::Off
+        {
+            return Err(
+                "Inline Agent UI is turned off in Settings -> Chat (Agent UI: Off). Respond in plain text or Markdown instead."
+                    .to_string(),
+            );
+        }
         if canon == "kite_routine" && !self.allow_scheduling {
             return Err(
                 "Permission denied: allowAgentScheduling is disabled for this agent.".to_string(),

@@ -82,7 +82,20 @@ pub fn parse_mcp_proxy_args(args: &[String]) -> Result<McpProxyArgs, String> {
     })
 }
 
-pub fn should_stub_slim_tier(server_name: &str, daemon_tier: Option<&str>, allow_list: Option<&str>) -> bool {
+const SLIM_CORE_ALLOWLIST: &[&str] = &["kite-dispatch", "kite-memory", "codegraph"];
+
+fn is_core_slim_mcp_server(server_name: &str) -> bool {
+    let lower = server_name.trim().to_ascii_lowercase();
+    SLIM_CORE_ALLOWLIST
+        .iter()
+        .any(|allowed| lower == *allowed || lower.starts_with(&format!("{allowed}_")))
+}
+
+pub fn should_stub_slim_tier(
+    server_name: &str,
+    daemon_tier: Option<&str>,
+    allow_list: Option<&str>,
+) -> bool {
     let is_slim = daemon_tier
         .map(str::trim)
         .is_some_and(|t| t.eq_ignore_ascii_case("slim"));
@@ -90,6 +103,9 @@ pub fn should_stub_slim_tier(server_name: &str, daemon_tier: Option<&str>, allow
         return false;
     }
     let clean_server = server_name.trim();
+    if is_core_slim_mcp_server(clean_server) {
+        return false;
+    }
     let allowed = allow_list.unwrap_or("").split(',').any(|entry| {
         let trimmed = entry.trim();
         !trimmed.is_empty() && trimmed.eq_ignore_ascii_case(clean_server)
@@ -706,6 +722,31 @@ mod tests {
         assert!(!should_stub_slim_tier("engram", Some("slim"), Some("context7, engram")));
         assert!(!should_stub_slim_tier("engram", Some("full"), None));
         assert!(!should_stub_slim_tier("engram", None, None));
+
+        // Core Kite coding servers stay allowed under slim tier without explicit env allowlist
+        assert!(!should_stub_slim_tier("kite-dispatch", Some("slim"), None));
+        assert!(!should_stub_slim_tier("kite-memory", Some("slim"), None));
+        assert!(!should_stub_slim_tier("codegraph", Some("slim"), None));
+        assert!(!should_stub_slim_tier("codegraph_index", Some("SLIM"), None));
+
+        // Heavy non-coding third-party servers are stubbed under slim tier unless opted in
+        assert!(should_stub_slim_tier("google-stitch", Some("slim"), None));
+        assert!(should_stub_slim_tier(
+            "google-stitch_stitch_3de414b1",
+            Some("slim"),
+            None
+        ));
+        assert!(should_stub_slim_tier("context7", Some("slim"), None));
+        assert!(should_stub_slim_tier(
+            "context7_context7_6a680606",
+            Some("slim"),
+            None
+        ));
+        assert!(!should_stub_slim_tier(
+            "context7",
+            Some("slim"),
+            Some("context7")
+        ));
 
         let input = concat!(
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,

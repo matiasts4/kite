@@ -317,6 +317,7 @@ pub(super) fn reasoning_delta(update: &Value) -> Vec<ProviderTurnEvent> {
 }
 
 pub(super) fn usage_events(update: &Value, frame: &Value) -> Vec<ProviderTurnEvent> {
+    let billing_only = update.get("billingOnly").and_then(Value::as_bool) == Some(true);
     let usage = update
         .pointer("/tokenUsage/total")
         .or_else(|| update.get("tokenUsage"))
@@ -351,8 +352,10 @@ pub(super) fn usage_events(update: &Value, frame: &Value) -> Vec<ProviderTurnEve
         .get("contextWindowTokens")
         .or_else(|| usage.get("context_window_tokens"))
         .or_else(|| usage.get("modelContextWindow"))
+        .or_else(|| usage.get("size"))
         .or_else(|| update.pointer("/tokenUsage/modelContextWindow"))
         .or_else(|| update.get("modelContextWindow"))
+        .or_else(|| update.get("size"))
         .and_then(Value::as_i64);
     let duration_seconds = usage
         .get("durationSeconds")
@@ -365,13 +368,60 @@ pub(super) fn usage_events(update: &Value, frame: &Value) -> Vec<ProviderTurnEve
                 .and_then(Value::as_f64)
                 .map(|ms| ms / 1000.0)
         });
+    let now_ms = crate::chat::utils::now_ms();
+    let context_usage = if billing_only {
+        None
+    } else if update.pointer("/tokenUsage/last").is_some() {
+        parse_codex_context_usage(update, now_ms)
+    } else if update.get("sessionUpdate").and_then(Value::as_str) == Some("usage_update")
+        && (update.get("used").is_some() || usage.get("used").is_some())
+    {
+        parse_acp_usage_update(update, now_ms)
+    } else if update.pointer("/message/usage").is_some() {
+        parse_claude_assistant_usage(update, now_ms)
+    } else if frame.pointer("/message/usage").is_some() {
+        parse_claude_assistant_usage(frame, now_ms)
+    } else if let Some(in_tok) = input_tokens.filter(|&v| v > 0) {
+        let cache_creation = usage
+            .get("cache_creation_input_tokens")
+            .or_else(|| usage.get("cacheCreationInputTokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cache_read = usage
+            .get("cache_read_input_tokens")
+            .or_else(|| usage.get("cacheReadInputTokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let window = context_window_tokens
+            .filter(|&w| w > 0)
+            .map(|tokens| ContextUsageWindow {
+                tokens: tokens as u64,
+                captured_at: now_ms,
+            });
+        Some(ContextUsageFacts {
+            window,
+            used: Some(ContextUsageUsed::Estimate {
+                usage: ContextTokenEstimate {
+                    input_tokens: in_tok as u64,
+                    cache_creation_input_tokens: cache_creation,
+                    cache_read_input_tokens: cache_read,
+                    output_tokens: output_tokens.filter(|&v| v > 0).unwrap_or(0) as u64,
+                },
+                captured_at: now_ms,
+            }),
+        })
+    } else {
+        None
+    };
     vec![ProviderTurnEvent::UsageUpdated {
-        usage: usage_from_provider(
+        usage: usage_from_provider_with_context(
             input_tokens.unwrap_or(0),
             output_tokens.unwrap_or(0),
             cached_input_tokens,
             context_window_tokens,
             duration_seconds,
+            context_usage,
+            billing_only,
         ),
     }]
 }

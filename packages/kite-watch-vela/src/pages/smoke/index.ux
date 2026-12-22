@@ -1,0 +1,217 @@
+<template>
+  <div class="screen">
+    <div class="safe-zone">
+      <div class="top-arc" onclick="goBack">
+        <text class="back-chevron">‹</text>
+        <text class="title">Bridge probe</text>
+      </div>
+
+      <image
+        class="sprite-img"
+        src="/common/sprites/coordinator-working.png"
+      ></image>
+
+      <div class="diag-group">
+        <text class="pkg-line">dev.kite.mobile · v0.2</text>
+        <text class="diag-line">Link · {{ linkStatus }}</text>
+        <text class="diag-line">RTT · {{ rttLabel }}</text>
+        <text class="diag-hint" if="{{ reasonLabel }}">{{ reasonLabel }}</text>
+      </div>
+
+      <div class="btn-row">
+        <input
+          class="action-btn btn-retry"
+          type="button"
+          value="Retry"
+          onclick="retryConnect"
+        />
+        <input
+          class="action-btn btn-ping"
+          type="button"
+          value="Ping"
+          onclick="sendPing"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<style>
+  /* Xiaomi Watch S4 M2425W1: native 466x466 round AMOLED @ designWidth: 466 */
+  .screen {
+    width: 466px;
+    height: 466px;
+    background-color: #000000;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .safe-zone {
+    width: 466px;
+    height: 466px;
+    padding: 40px 54px 54px 54px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .top-arc {
+    width: 244px;
+    height: 40px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .back-chevron {
+    font-size: 24px;
+    color: #9aa0ac;
+    margin-right: 8px;
+  }
+
+  .title {
+    font-size: 21px;
+    font-weight: bold;
+    color: #f3f4f6;
+  }
+
+  .sprite-img {
+    width: 84px;
+    height: 84px;
+    object-fit: contain;
+  }
+
+  .diag-group {
+    width: 336px;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .pkg-line {
+    font-size: 16px;
+    color: #7d8492;
+    text-align: center;
+  }
+
+  .diag-line {
+    font-size: 19px;
+    color: #d0d5df;
+    margin-top: 3px;
+    text-align: center;
+  }
+
+  .diag-hint {
+    font-size: 17px;
+    color: #c89a6e;
+    text-align: center;
+    margin-top: 5px;
+    lines: 2;
+    text-overflow: ellipsis;
+  }
+
+  .btn-row {
+    width: 238px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .action-btn {
+    height: 56px;
+    border-radius: 28px;
+    text-align: center;
+  }
+
+  .btn-retry {
+    width: 112px;
+    background-color: #1a1d24;
+    border: 2px solid #2e3440;
+    font-size: 19px;
+    color: #e5e7eb;
+  }
+
+  .btn-ping {
+    width: 114px;
+    background-color: #f3f4f6;
+    font-size: 20px;
+    font-weight: bold;
+    color: #0b0d11;
+  }
+</style>
+
+<script>
+import router from '@system.router';
+import { createRequestId } from '../../lib/store.js';
+
+function getAppDef(vm) {
+  return (vm.$app && (vm.$app.$def || vm.$app)) || null;
+}
+
+export default {
+  private: {
+    linkStatus: 'idle',
+    rttLabel: '--',
+    reasonLabel: '',
+    _unsubStore: null,
+    _unsubStatus: null,
+  },
+
+  onInit() {
+    const def = getAppDef(this);
+    if (!def || typeof def.getStore !== 'function' || typeof def.getTransport !== 'function') {
+      this.linkStatus = 'app_def_missing';
+      return;
+    }
+    const store = def.getStore();
+    const transport = def.getTransport();
+    this.syncDiag(transport.getDiagnostics());
+    this.syncStore(store.getSnapshot());
+
+    this._unsubStatus = transport.onStatus((diag) => this.syncDiag(diag));
+    this._unsubStore = store.subscribe((snap) => this.syncStore(snap));
+  },
+
+  onDestroy() {
+    if (typeof this._unsubStore === 'function') this._unsubStore();
+    if (typeof this._unsubStatus === 'function') this._unsubStatus();
+  },
+
+  syncDiag(diag) {
+    if (!diag) return;
+    this.linkStatus = diag.status || 'unknown';
+    this.reasonLabel = diag.diagnosis || diag.reason || '';
+  },
+
+  syncStore(snap) {
+    const rtt = snap.smoke && snap.smoke.lastPongRttMs;
+    this.rttLabel = typeof rtt === 'number' ? `${rtt} ms` : '--';
+  },
+
+  retryConnect() {
+    const def = getAppDef(this);
+    if (!def || typeof def.getTransport !== 'function') return;
+    const tr = def.getTransport();
+    const diag = tr.connect();
+    this.syncDiag(diag);
+    if (typeof tr.runDiagnosis === 'function') {
+      tr.runDiagnosis();
+    }
+  },
+
+  sendPing() {
+    const def = getAppDef(this);
+    if (!def || typeof def.getStore !== 'function') return;
+    const reqId = createRequestId('ping', Date.now());
+    const payload = def.getStore().recordPingSent(reqId, Date.now());
+    const res = def.sendAction(payload);
+    if (!res.ok) {
+      this.reasonLabel = res.reason || 'send_blocked';
+    }
+  },
+
+  goBack() {
+    router.back();
+  },
+};
+</script>

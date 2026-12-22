@@ -31,20 +31,44 @@ export async function waitForThreadSurfaceSettled(
 }
 
 /**
- * Switches into Thread mode and ensures an active SingleThreadPane composer is ready.
+ * Switches work mode cleanly through the Command Palette (real user keyboard/click path,
+ * zero forced clicks) now that the rigid top-bar Code | Thread switcher has been retired.
+ *
+ * @param {import('playwright-core').Page} page
+ * @param {'code' | 'chat'} targetMode
+ */
+export async function switchWorkModeViaCommandPalette(page, targetMode) {
+  const currentMode = await page.evaluate(
+    () => document.querySelector('.app-frame')?.getAttribute('data-work-mode') || null,
+  );
+  if (currentMode === targetMode) {
+    return;
+  }
+  await page.keyboard.press('Control+KeyK');
+  const dialog = page.locator('[role="dialog"][aria-label*="Command palette"]').first();
+  await dialog.waitFor({ state: 'visible', timeout: 8_000 });
+  const input = dialog.locator('input').first();
+  const query = targetMode === 'code' ? 'Switch to Code Workspace Mode' : 'Switch to Chat Mode';
+  await input.fill(query);
+  const item = dialog.locator('button', { hasText: query }).first();
+  await assertVisibleAndClickableRect(item, `Command Palette "${query}"`);
+  await item.click();
+  await page.waitForFunction(
+    (expected) => document.querySelector('.app-frame')?.getAttribute('data-work-mode') === expected,
+    targetMode,
+    { timeout: 10_000 },
+  );
+}
+
+/**
+ * Ensures Thread mode is active and an active SingleThreadPane composer is ready.
  * Never uses `{ force: true }`.
  *
  * @param {import('playwright-core').Page} page
  * @returns {Promise<import('playwright-core').Locator>}
  */
 export async function enterActiveThreadComposer(page) {
-  const threadModeBtn = page.locator(
-    'fieldset[aria-label="Work mode"] button[data-label="Thread"]',
-  );
-  await assertVisibleAndClickableRect(threadModeBtn, 'TitleBar Thread mode toggle');
-  if ((await threadModeBtn.getAttribute('aria-pressed')) !== 'true') {
-    await threadModeBtn.click();
-  }
+  await switchWorkModeViaCommandPalette(page, 'chat');
 
   await page.waitForFunction(
     () =>

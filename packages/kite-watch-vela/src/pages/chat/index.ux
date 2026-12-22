@@ -1,0 +1,424 @@
+<template>
+  <div class="screen">
+    <div class="safe-zone">
+      <div class="top-arc">
+        <div class="agent-pill" onclick="goBack">
+          <text class="back-chevron">‹</text>
+          <image class="sprite-mini-img" src="{{ spritePath }}"></image>
+          <text class="agent-pill-name">{{ agentName }}</text>
+          <div class="status-dot dot-{{ liveState }}"></div>
+        </div>
+      </div>
+
+      <div class="feed-shell">
+        <scroll class="feed" scroll-y="true" bounces="true" if="{{ hasMessages }}">
+          <div
+            class="msg-row {{ item.role === 'user' ? 'row-user' : 'row-assistant' }}"
+            for="{{ item in messages }}"
+          >
+            <div class="bubble-user" if="{{ item.role === 'user' }}">
+              <text class="msg-text-user">{{ item.text }}</text>
+              <text class="msg-meta-user" if="{{ item.meta }}">{{ item.meta }}</text>
+            </div>
+            <div class="msg-assistant" else>
+              <text class="msg-text-assistant">{{ item.text }}</text>
+              <text class="msg-meta-assistant" if="{{ item.meta }}">{{ item.meta }}</text>
+            </div>
+          </div>
+        </scroll>
+
+        <div class="empty-feed" else>
+          <text class="empty-text">No messages yet</text>
+          <text class="empty-sub">Tap Mic to talk</text>
+        </div>
+
+        <div class="scroll-track">
+          <div class="scroll-thumb"></div>
+        </div>
+      </div>
+
+      <div class="dock">
+        <input
+          class="dock-btn dock-mic"
+          type="button"
+          value="Mic"
+          onclick="startDictate"
+        />
+        <input
+          class="dock-btn dock-call"
+          type="button"
+          value="Call"
+          onclick="startCall"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<style>
+  /* Xiaomi Watch S4 M2425W1: native 466x466 round AMOLED @ designWidth: 466 */
+  .screen {
+    width: 466px;
+    height: 466px;
+    background-color: #000000;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .safe-zone {
+    width: 466px;
+    height: 466px;
+    padding: 38px 54px 52px 54px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .top-arc {
+    width: 248px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .agent-pill {
+    height: 46px;
+    padding: 0 16px 0 10px;
+    border-radius: 23px;
+    background-color: #14161c;
+    border: 2px solid #262a33;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .back-chevron {
+    font-size: 24px;
+    color: #9aa0ac;
+    margin-right: 6px;
+  }
+
+  .sprite-mini-img {
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
+    margin-right: 8px;
+  }
+
+  .agent-pill-name {
+    font-size: 20px;
+    font-weight: bold;
+    color: #f3f4f6;
+    lines: 1;
+    text-overflow: ellipsis;
+    margin-right: 8px;
+  }
+
+  .status-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background-color: #6b7280;
+  }
+
+  .dot-needs_you {
+    background-color: #d99a3a;
+  }
+
+  .dot-issue {
+    background-color: #c85a5a;
+  }
+
+  .dot-working {
+    background-color: #7aa2d4;
+  }
+
+  .dot-done {
+    background-color: #5fa87c;
+  }
+
+  .dot-waiting {
+    background-color: #6b7280;
+  }
+
+  .dot-retired {
+    background-color: #4b5563;
+  }
+
+  .feed-shell {
+    width: 350px;
+    height: 244px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .feed {
+    width: 336px;
+    height: 244px;
+    flex-direction: column;
+  }
+
+  .msg-row {
+    width: 332px;
+    flex-direction: column;
+    margin-bottom: 12px;
+  }
+
+  .row-assistant {
+    align-items: flex-start;
+  }
+
+  .row-user {
+    align-items: flex-end;
+  }
+
+  .msg-assistant {
+    width: 316px;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  /* Compact, scannable multi-line watch text */
+  .msg-text-assistant {
+    font-size: 18px;
+    line-height: 24px;
+    color: #eceff4;
+    text-align: left;
+    lines: 3;
+    text-overflow: ellipsis;
+  }
+
+  .msg-meta-assistant {
+    font-size: 14px;
+    color: #6e7480;
+    margin-top: 3px;
+  }
+
+  .bubble-user {
+    max-width: 276px;
+    padding: 8px 14px;
+    border-radius: 18px;
+    background-color: #1c2028;
+    border: 2px solid #282d38;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  .msg-text-user {
+    font-size: 18px;
+    line-height: 24px;
+    color: #eceff4;
+    text-align: left;
+    lines: 3;
+    text-overflow: ellipsis;
+  }
+
+  .msg-meta-user {
+    font-size: 14px;
+    color: #7d8492;
+    margin-top: 3px;
+  }
+
+  .empty-feed {
+    width: 336px;
+    height: 244px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .empty-text {
+    font-size: 20px;
+    color: #9aa0ac;
+  }
+
+  .empty-sub {
+    font-size: 17px;
+    color: #6e7480;
+    margin-top: 6px;
+  }
+
+  .scroll-track {
+    width: 4px;
+    height: 120px;
+    border-radius: 2px;
+    background-color: #1c2028;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+  }
+
+  .scroll-thumb {
+    width: 4px;
+    height: 44px;
+    border-radius: 2px;
+    background-color: #505664;
+  }
+
+  .dock {
+    width: 224px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .dock-btn {
+    height: 56px;
+    border-radius: 28px;
+    text-align: center;
+  }
+
+  .dock-mic {
+    width: 116px;
+    background-color: #f3f4f6;
+    font-size: 20px;
+    font-weight: bold;
+    color: #0b0d11;
+  }
+
+  .dock-call {
+    width: 98px;
+    background-color: #1a1d24;
+    border: 2px solid #2e3440;
+    font-size: 20px;
+    color: #e5e7eb;
+  }
+</style>
+
+<script>
+import router from '@system.router';
+
+function formatMessageTime(timestampMs) {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
+  const d = new Date(timestampMs);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function getAppDef(vm) {
+  return (vm.$app && (vm.$app.$def || vm.$app)) || null;
+}
+
+function navigateTo(uri) {
+  try {
+    router.push({ uri });
+  } catch {
+    // Ignore router push failure.
+  }
+}
+
+export default {
+  private: {
+    agentId: 'argos',
+    activeThreadId: null,
+    agentName: 'Argos',
+    liveState: 'waiting',
+    spritePath: '/common/sprites/coordinator-waiting.png',
+    messages: [],
+    hasMessages: false,
+    _unsub: null,
+  },
+
+  onInit() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      const store = def.getStore();
+      this.syncFromStore(store.getSnapshot());
+      this._unsub = store.subscribe((snap) => this.syncFromStore(snap));
+    }
+  },
+
+  onHide() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      def.getStore().onScreenTimeout();
+    }
+  },
+
+  onDestroy() {
+    if (typeof this._unsub === 'function') this._unsub();
+  },
+
+  syncFromStore(snap) {
+    const agent = snap.currentAgent;
+    if (!agent) return;
+    this.agentId = agent.agentId;
+    this.activeThreadId = agent.activeThreadId || null;
+    this.agentName = agent.name || agent.agentId;
+    this.liveState = agent.liveState || 'waiting';
+    this.spritePath = agent.spritePath || '/common/sprites/coordinator-waiting.png';
+
+    const machine = agent.machine || 'local';
+    const raw = Array.isArray(agent.recentMessages) ? agent.recentMessages : [];
+    const formatted = raw.map((msg) => {
+      const time = formatMessageTime(msg.timestampMs);
+      const meta =
+        msg.role === 'assistant'
+          ? time
+            ? `${time} · ${machine}`
+            : machine
+          : time;
+      return {
+        role: msg.role === 'user' ? 'user' : 'assistant',
+        text: msg.text || '',
+        meta,
+      };
+    });
+    this.messages = formatted;
+    this.hasMessages = formatted.length > 0;
+  },
+
+  startDictate() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      const store = def.getStore();
+      const action = store.beginVoiceTurn({
+        mode: 'dictate',
+        agentId: this.agentId,
+        threadId: this.activeThreadId,
+        nowMs: Date.now(),
+      });
+      const res = def.sendAction(action);
+      if (!res || !res.ok) {
+        store.updateVoiceState({
+          reqId: action.reqId,
+          agentId: action.agentId,
+          status: 'error',
+          snippet: 'Phone not linked. Open Kite Mobile.',
+        });
+      }
+    }
+    navigateTo('/pages/voice');
+  },
+
+  startCall() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      const store = def.getStore();
+      const action = store.beginVoiceTurn({
+        mode: 'call',
+        agentId: this.agentId,
+        threadId: this.activeThreadId,
+        nowMs: Date.now(),
+      });
+      const res = def.sendAction(action);
+      if (!res || !res.ok) {
+        store.updateVoiceState({
+          reqId: action.reqId,
+          agentId: action.agentId,
+          status: 'error',
+          snippet: 'Phone not linked. Open Kite Mobile.',
+        });
+      }
+    }
+    navigateTo('/pages/voice');
+  },
+
+  goBack() {
+    router.back();
+  },
+};
+</script>

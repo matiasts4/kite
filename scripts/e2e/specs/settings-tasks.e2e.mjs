@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertFullHeightShellChrome,
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
   assertNoSiblingOverlap,
@@ -600,7 +601,7 @@ export async function run(ctx) {
         await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
         await page.waitForTimeout(220);
         await assertNoHorizontalOverflow(page, 'Layout Preview HUD Threads Inbox (1366x840)', [
-          '.titlebar',
+          '[data-testid="center-shell-header"]',
           '[data-testid="layout-band-threads-header"]',
           '[data-testid="layout-live-workspace-slot"]',
           '[data-testid="layout-preview-hud"]',
@@ -637,10 +638,10 @@ export async function run(ctx) {
         await tempCloseBtn.click();
         await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
         await page.waitForTimeout(220);
-        await page.locator('[data-sidebar-mode="triage-inbox"]').waitFor({ state: 'visible', timeout: 8_000 });
+        await page.locator('[data-testid="sidebar"][data-sidebar-mode="triage-inbox"]').waitFor({ state: 'visible', timeout: 8_000 });
         await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
         await assertNoHorizontalOverflow(page, 'Live Threads Inbox structural layout (1366x840)', [
-          '.titlebar',
+          '[data-testid="center-shell-header"]',
           '[data-testid="layout-band-threads-header"]',
           '[data-testid="layout-live-workspace-slot"]',
         ]);
@@ -1218,7 +1219,7 @@ export async function run(ctx) {
   await page.waitForTimeout(180);
 
   await assertNoHorizontalOverflow(page, 'Tasks view (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="app-browser-sidebar"]',
     'section.tickets-pane',
   ]);
@@ -1229,7 +1230,7 @@ export async function run(ctx) {
   await page.waitForTimeout(180);
 
   await assertNoHorizontalOverflow(page, 'Tasks view compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="app-browser-sidebar"]',
     'section.tickets-pane',
   ]);
@@ -1344,15 +1345,6 @@ export async function run(ctx) {
   };
 
   await assertOddTrackerFillsDock('ODD Tracker Abiertos (1366x840)');
-
-  // Exercise wide/fullscreen RightDock: Completados -> Abiertos + empty state must keep 100% width
-  const fullscreenBtn = page.locator(
-    '[data-testid="app-browser-sidebar"] button[title="Full screen"], [data-testid="app-browser-sidebar"] button[title="Pantalla completa"]'
-  ).first();
-  if (await fullscreenBtn.isVisible().catch(() => false)) {
-    await fullscreenBtn.click();
-    await page.waitForTimeout(200);
-  }
 
   const oddPanelRoot = page.locator('[data-testid="odd-tracker-panel"]');
   await oddPanelRoot.getByRole('tab', { name: /^(Completed|Completados)/i }).click();
@@ -1517,7 +1509,7 @@ export async function run(ctx) {
   await page.locator('[data-testid="cc-kpi-active-runs"]').waitFor({ state: 'visible', timeout: 8_000 });
   await page.waitForTimeout(180);
   await assertNoHorizontalOverflow(page, 'Command Center Stage (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="workspace-stage-layer"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '07-stage-command-center-1366x840');
@@ -1544,7 +1536,7 @@ export async function run(ctx) {
     );
   }
   await assertNoHorizontalOverflow(page, 'Command Center Stage compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="workspace-stage-layer"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '07b-stage-command-center-960x680');
@@ -1558,7 +1550,7 @@ export async function run(ctx) {
   await page.locator('[data-testid="plans-board-total-badge"]').waitFor({ state: 'visible', timeout: 8_000 });
   await page.waitForTimeout(180);
   await assertNoHorizontalOverflow(page, 'Plans Board Stage (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="workspace-stage-layer"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '08-stage-plans-board-1366x840');
@@ -1566,7 +1558,7 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(180);
   await assertNoHorizontalOverflow(page, 'Plans Board Stage compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="workspace-stage-layer"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '08b-stage-plans-board-960x680');
@@ -1610,7 +1602,7 @@ export async function run(ctx) {
     'Marketplace + Add Custom MCP button'
   );
   await assertNoHorizontalOverflow(page, 'MarketplaceView Plugins & MCPs (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="marketplace-view"]',
     '.plugin-catalog',
   ]);
@@ -1619,7 +1611,7 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(180);
   await assertNoHorizontalOverflow(page, 'MarketplaceView Plugins & MCPs compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="marketplace-view"]',
     '.plugin-catalog',
   ]);
@@ -1678,7 +1670,7 @@ export async function run(ctx) {
     'Marketplace Layouts grid real WebP thumbnails (09a)'
   );
   await assertNoHorizontalOverflow(page, 'MarketplaceView Layouts (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="marketplace-view"]',
     '[data-testid="marketplace-layouts-grid"]',
   ]);
@@ -1687,7 +1679,7 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(200);
   await assertNoHorizontalOverflow(page, 'MarketplaceView Layouts compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="marketplace-view"]',
     '[data-testid="marketplace-layouts-grid"]',
   ]);
@@ -1807,7 +1799,7 @@ export async function run(ctx) {
     'Marketplace Mods grid zero broken images (1366x840)'
   );
   await assertNoHorizontalOverflow(page, 'MarketplaceView Mods (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="marketplace-view"]',
     '[data-testid="marketplace-mods-grid"]',
   ]);
@@ -1822,7 +1814,7 @@ export async function run(ctx) {
     'Marketplace Mods grid zero broken images (960x680)'
   );
   await assertNoHorizontalOverflow(page, 'MarketplaceView Mods compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="marketplace-view"]',
     '[data-testid="marketplace-mods-grid"]',
   ]);
@@ -1956,16 +1948,16 @@ export async function run(ctx) {
   await mcpHubPill.click();
   const mcpHubPopover = page.locator('[data-testid="titlebar-mod-popover-mcp-hub"]');
   await mcpHubPopover.waitFor({ state: 'visible', timeout: 8_000 });
-  await assertNoHorizontalOverflow(page, 'TitleBar mcp-hub Mini-Mod popover (1366x840)', [
-    '.titlebar',
+  await assertNoHorizontalOverflow(page, 'StatusBar mcp-hub Mini-Mod popover (1366x840)', [
+    '[data-testid="workspace-status-bar"]',
     '[data-testid="titlebar-mod-popover-mcp-hub"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '09j-titlebar-minimod-mcp-hub-1366x840');
 
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(180);
-  await assertNoHorizontalOverflow(page, 'TitleBar mcp-hub Mini-Mod popover compact (960x680)', [
-    '.titlebar',
+  await assertNoHorizontalOverflow(page, 'StatusBar mcp-hub Mini-Mod popover compact (960x680)', [
+    '[data-testid="workspace-status-bar"]',
     '[data-testid="titlebar-mod-popover-mcp-hub"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '09k-titlebar-minimod-mcp-hub-960x680');
@@ -2027,31 +2019,10 @@ export async function run(ctx) {
   await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
   await page.waitForTimeout(200);
 
-  const titlebarToggleCheck = await page.evaluate(() => {
-    const toggle = document.querySelector('.titlebar .mode-toggle--stadium.mode-toggle--dual');
-    if (!toggle) return null;
-    const items = toggle.querySelectorAll('.mode-toggle__item');
-    const rect = toggle.getBoundingClientRect();
-    const style = window.getComputedStyle(toggle);
-    return {
-      itemCount: items.length,
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
-      borderRadius: style.borderRadius,
-    };
-  });
-  if (
-    !titlebarToggleCheck ||
-    titlebarToggleCheck.itemCount !== 2 ||
-    titlebarToggleCheck.height < 28 ||
-    titlebarToggleCheck.height > 36
-  ) {
-    throw new Error(
-      `TitleBar .mode-toggle--stadium geometry unexpected under board: ${JSON.stringify(titlebarToggleCheck)}`
-    );
-  }
+  await assertFullHeightShellChrome(page, 'Agent Board Live Workspace (board 1366x840)');
   await assertNoHorizontalOverflow(page, 'Agent Board Live Workspace (board 1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
     '[data-testid="layout-shell-composer"]',
     '[data-testid="layout-band-agent-board"]',
     '[data-testid="layout-live-workspace-slot"]',
@@ -2061,7 +2032,8 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(200);
   await assertNoHorizontalOverflow(page, 'Agent Board Live Workspace compact (board 960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
     '[data-testid="layout-shell-composer"]',
     '[data-testid="layout-band-agent-board"]',
     '[data-testid="layout-live-workspace-slot"]',

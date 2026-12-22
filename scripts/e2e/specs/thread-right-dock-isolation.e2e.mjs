@@ -11,6 +11,7 @@ import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
 import {
   enterActiveThreadComposer,
   switchToSidebarThread,
+  switchWorkModeViaCommandPalette,
 } from '../helpers/thread-helpers.mjs';
 
 export const meta = {
@@ -338,9 +339,7 @@ export async function run(ctx) {
   await captureArtifactScreenshot(page, artifactsDir, '03-thread-alpha-restored-1366x840');
 
   // 4. Switch to Code mode -> Code keeps its own independent RightDock state (not Alpha's tabs/visibility)
-  const codeModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
-  await assertVisibleAndClickableRect(codeModeBtn, 'TitleBar Code mode toggle');
-  await codeModeBtn.click();
+  await switchWorkModeViaCommandPalette(page, 'code');
   await page.waitForTimeout(300);
 
   const codeVisibleInitially = await dock.isVisible().catch(() => false);
@@ -353,15 +352,14 @@ export async function run(ctx) {
     throw new Error(`Thread tabs leaked into Code mode: [${codeTabs.join(',')}]`);
   }
   await assertNoHorizontalOverflow(page, 'Code mode independent RightDock 1366x840', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
     '[data-testid="app-browser-sidebar"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '04-code-mode-independent-1366x840');
 
   // 5. Compact viewport (960x680) back on Thread Alpha -> responsive clamping & zero overflow
-  const threadModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-  await assertVisibleAndClickableRect(threadModeBtn, 'TitleBar Thread mode toggle');
-  await threadModeBtn.click();
+  await switchWorkModeViaCommandPalette(page, 'chat');
   await page.waitForTimeout(250);
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(350);
@@ -369,7 +367,8 @@ export async function run(ctx) {
   await dock.waitFor({ state: 'visible', timeout: 8_000 });
   await waitForDockSettled(page);
   await assertNoHorizontalOverflow(page, 'Thread Alpha compact RightDock 960x680', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
     '[data-testid="app-browser-sidebar"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '05-thread-alpha-compact-960x680');

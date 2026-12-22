@@ -1,0 +1,379 @@
+<template>
+  <div class="screen">
+    <div class="safe-zone">
+      <div class="top-arc" onclick="goBack">
+        <text class="back-chevron">‹</text>
+        <div class="tier-dot dot-{{ riskDotClass }}" if="{{ activeApproval }}"></div>
+        <text class="top-label">{{ topLabel }}</text>
+      </div>
+
+      <div class="body-card" if="{{ activeApproval }}">
+        <div class="requester-row">
+          <image class="sprite-mini-img" src="{{ requesterSprite }}"></image>
+          <text class="requester-text">{{ requesterName }} asks to run</text>
+        </div>
+
+        <div class="command-card">
+          <text class="command-text">{{ activeApproval.summary }}</text>
+        </div>
+
+        <text class="armed-hint" if="{{ isArmed }}">Tap Confirm once more to allow</text>
+
+        <div class="action-row">
+          <input
+            class="pill-btn btn-deny"
+            type="button"
+            value="Deny"
+            onclick="tapDeny"
+          />
+          <input
+            class="pill-btn btn-confirm"
+            type="button"
+            value="Confirm"
+            onclick="tapApprove"
+          />
+        </div>
+      </div>
+
+      <div class="empty-card" else>
+        <text class="empty-title">No pending approvals</text>
+        <text class="empty-sub">Fail-closed wrist guard active</text>
+      </div>
+
+      <input
+        class="estop-control {{ estopActive || estopArmed ? 'estop-active' : '' }}"
+        type="button"
+        value="{{ estopLabel }}"
+        onclick="tapEstop"
+      />
+    </div>
+  </div>
+</template>
+
+<style>
+  /* Xiaomi Watch S4 M2425W1: native 466x466 round AMOLED @ designWidth: 466 */
+  .screen {
+    width: 466px;
+    height: 466px;
+    background-color: #000000;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .safe-zone {
+    width: 466px;
+    height: 466px;
+    padding: 40px 54px 52px 54px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .top-arc {
+    width: 244px;
+    height: 40px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .back-chevron {
+    font-size: 24px;
+    color: #9aa0ac;
+    margin-right: 8px;
+  }
+
+  .tier-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background-color: #d99a3a;
+    margin-right: 8px;
+  }
+
+  .dot-critical {
+    background-color: #c85a5a;
+  }
+
+  .dot-high {
+    background-color: #d99a3a;
+  }
+
+  .dot-low {
+    background-color: #5fa87c;
+  }
+
+  .top-label {
+    font-size: 21px;
+    font-weight: bold;
+    color: #e5e7eb;
+    lines: 1;
+  }
+
+  .body-card {
+    width: 344px;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .requester-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 8px;
+  }
+
+  .sprite-mini-img {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+    margin-right: 8px;
+  }
+
+  .requester-text {
+    font-size: 18px;
+    color: #b4bac6;
+    lines: 1;
+    text-overflow: ellipsis;
+  }
+
+  .command-card {
+    width: 332px;
+    padding: 12px 16px;
+    border-radius: 18px;
+    background-color: #14161c;
+    border: 2px solid #262a33;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .command-text {
+    font-size: 18px;
+    line-height: 24px;
+    color: #eceff4;
+    text-align: center;
+    lines: 2;
+    text-overflow: ellipsis;
+  }
+
+  .armed-hint {
+    font-size: 17px;
+    color: #c89a6e;
+    margin-top: 6px;
+    text-align: center;
+  }
+
+  .action-row {
+    width: 306px;
+    margin-top: 14px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .pill-btn {
+    width: 144px;
+    height: 58px;
+    border-radius: 29px;
+    text-align: center;
+  }
+
+  .btn-deny {
+    background-color: #1a1d24;
+    border: 2px solid #2e3440;
+    font-size: 20px;
+    color: #e5e7eb;
+  }
+
+  .btn-confirm {
+    background-color: #f3f4f6;
+    font-size: 20px;
+    font-weight: bold;
+    color: #0b0d11;
+  }
+
+  .empty-card {
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .empty-title {
+    font-size: 22px;
+    color: #eceff4;
+    text-align: center;
+  }
+
+  .empty-sub {
+    font-size: 17px;
+    color: #7d8492;
+    text-align: center;
+    margin-top: 8px;
+  }
+
+  .estop-control {
+    width: 214px;
+    height: 46px;
+    border-radius: 23px;
+    background-color: #161114;
+    border: 2px solid #3a2024;
+    font-size: 18px;
+    color: #d07878;
+    text-align: center;
+  }
+
+  .estop-active {
+    background-color: #c84444;
+    border: 2px solid #e06060;
+    color: #f3f4f6;
+    font-weight: bold;
+  }
+</style>
+
+<script>
+import router from '@system.router';
+
+const TIER_LABELS = {
+  critical: 'Critical',
+  high: 'High',
+  low: 'Low',
+};
+
+function getAppDef(vm) {
+  return (vm.$app && (vm.$app.$def || vm.$app)) || null;
+}
+
+export default {
+  private: {
+    activeApproval: null,
+    topLabel: 'Approvals',
+    riskDotClass: 'high',
+    requesterName: 'Argos',
+    requesterSprite: '/common/sprites/coordinator-waiting.png',
+    isArmed: false,
+    estopActive: false,
+    estopArmed: false,
+    estopLabel: 'Hold for ESTOP',
+    _unsub: null,
+  },
+
+  onInit() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      const store = def.getStore();
+      this.syncFromStore(store.getSnapshot());
+      this._unsub = store.subscribe((snap) => this.syncFromStore(snap));
+    }
+  },
+
+  onHide() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      def.getStore().onScreenTimeout();
+    }
+  },
+
+  onDestroy() {
+    if (typeof this._unsub === 'function') this._unsub();
+  },
+
+  syncFromStore(snap) {
+    const def = getAppDef(this);
+    const store = def && typeof def.getStore === 'function' ? def.getStore() : null;
+    const now = Date.now();
+    const list = snap.pendingApprovals || [];
+    this.activeApproval = list[0] || null;
+    if (this.activeApproval) {
+      const tier = this.activeApproval.riskTier || 'high';
+      const tierLabel = TIER_LABELS[tier] || 'High';
+      this.riskDotClass = tier;
+      this.topLabel = `${tierLabel} · 1 of ${list.length}`;
+
+      const agent =
+        snap.roster.find((a) => a.agentId === this.activeApproval.agentId) ||
+        snap.currentAgent;
+      this.requesterName = agent ? agent.name : this.activeApproval.agentId || 'Agent';
+      this.requesterSprite = agent
+        ? agent.spritePath
+        : '/common/sprites/coordinator-waiting.png';
+
+      this.isArmed = store
+        ? store.isApprovalArmed(this.activeApproval.approvalId, now)
+        : false;
+    } else {
+      this.topLabel = 'Approvals';
+      this.isArmed = false;
+    }
+    this.estopActive = Boolean(snap.estopActive);
+    this.estopArmed = store ? store.isEstopArmed(now) : false;
+    this.estopLabel = this.estopActive
+      ? 'ESTOP active'
+      : this.estopArmed
+      ? 'Tap again for ESTOP'
+      : 'Hold for ESTOP';
+  },
+
+  tapApprove() {
+    if (!this.activeApproval) return;
+    const def = getAppDef(this);
+    if (!def || typeof def.getStore !== 'function') return;
+    const res = def.getStore().tapApprove(
+      this.activeApproval.approvalId,
+      Date.now()
+    );
+    if (res.action === 'decide') {
+      def.sendAction({
+        type: 'approval.decide',
+        approvalId: res.approvalId,
+        threadId: res.threadId,
+        agentId: res.agentId,
+        decision: 'approve',
+        riskTier: res.riskTier,
+        reqId: res.reqId,
+      });
+    }
+  },
+
+  tapDeny() {
+    if (!this.activeApproval) return;
+    const def = getAppDef(this);
+    if (!def || typeof def.getStore !== 'function') return;
+    const res = def.getStore().tapDeny(
+      this.activeApproval.approvalId,
+      Date.now()
+    );
+    if (res.action === 'decide') {
+      def.sendAction({
+        type: 'approval.decide',
+        approvalId: res.approvalId,
+        threadId: res.threadId,
+        agentId: res.agentId,
+        decision: 'deny',
+        riskTier: res.riskTier,
+        reqId: res.reqId,
+      });
+    }
+  },
+
+  tapEstop() {
+    const def = getAppDef(this);
+    if (!def || typeof def.getStore !== 'function') return;
+    const res = def.getStore().tapEstop(Date.now());
+    if (res.action === 'activate') {
+      def.sendAction({
+        type: 'estop.activate',
+        reqId: res.reqId,
+      });
+    }
+  },
+
+  goBack() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      def.getStore().onScreenTimeout();
+    }
+    router.back();
+  },
+};
+</script>

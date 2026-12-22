@@ -12,6 +12,14 @@ import { Spot07AgentsCampaigns } from './scenes/Spot07AgentsCampaigns';
 import { Spot08KiteMobile } from './scenes/Spot08KiteMobile';
 import { Spot09CodeModeDiffs } from './scenes/Spot09CodeModeDiffs';
 import { Spot10UnifiedClosing } from './scenes/Spot10UnifiedClosing';
+import { KiteTeaser01 } from './teasers/KiteTeaser01';
+import {
+  TEASER_01_DURATION_FRAMES,
+  TEASER_01_FPS,
+  TEASER_01_HEIGHT,
+  TEASER_01_ID,
+  TEASER_01_WIDTH,
+} from './teasers/teaserConfig';
 import {
   DESIGN_SYSTEM_PREVIEW,
   SPOT_01_COLD_OPEN,
@@ -129,6 +137,15 @@ export const RemotionRoot: React.FC = () => {
         fps={DESIGN_SYSTEM_PREVIEW.fps}
         width={DESIGN_SYSTEM_PREVIEW.width}
         height={DESIGN_SYSTEM_PREVIEW.height}
+      />
+      <Composition
+        id={TEASER_01_ID}
+        component={KiteTeaser01}
+        durationInFrames={TEASER_01_DURATION_FRAMES}
+        fps={TEASER_01_FPS}
+        width={TEASER_01_WIDTH}
+        height={TEASER_01_HEIGHT}
+        defaultProps={{ enableAudio: true }}
       />
     </>
   );

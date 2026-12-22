@@ -1,4 +1,5 @@
 import {
+  assertFullHeightShellChrome,
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
   assertVisibleAndClickableRect,
@@ -8,7 +9,7 @@ import {
 
 export const meta = {
   id: 'TOPBAR-POPOVERS-01',
-  title: 'Verify expanded top-bar popovers (Resources, Quotas, Notifications, Updates) across 1366x840 and 960x680',
+  title: 'Verify upward bottom-StatusBar popovers (Notifications, Quotas, Resources, Updates) & cluster layout across 1366x840 and 960x680',
 };
 
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
@@ -58,6 +59,80 @@ async function assertDialogClean(page, dialogLocator, label) {
   }
 }
 
+async function assertOpensUpwardAboveStatusBar(page, dialogLocator, label) {
+  const dialogBox = await dialogLocator.boundingBox();
+  const statusBarBox = await page.locator('[data-testid="workspace-status-bar"]').boundingBox();
+  if (dialogBox && statusBarBox && dialogBox.y + dialogBox.height > statusBarBox.y + 4) {
+    throw new Error(
+      `Expected ${label} to open upward above StatusBar: popoverBottom=${(dialogBox.y + dialogBox.height).toFixed(1)} statusBarTop=${statusBarBox.y.toFixed(1)}`,
+    );
+  }
+}
+
+async function assertStatusBarClusterLayout(page, label) {
+  const layout = await page.evaluate(() => {
+    const bar = document.querySelector('[data-testid="workspace-status-bar"]');
+    if (!bar) return { error: 'Missing [data-testid="workspace-status-bar"]' };
+    const leftCluster = bar.querySelector('.kite-statusbar__left-cluster');
+    const rightCluster = bar.querySelector('.kite-statusbar__right-cluster');
+    if (!leftCluster || !rightCluster) {
+      return {
+        error: `Missing StatusBar clusters: left=${Boolean(leftCluster)} right=${Boolean(rightCluster)}`,
+      };
+    }
+    const bell = rightCluster.querySelector('button.notification-bell');
+    const operatorOrb = rightCluster.querySelector('[data-testid="operator-toggle"]');
+    const quotas = rightCluster.querySelector('[data-zone="quotas"]');
+    const telemetry = rightCluster.querySelector('[data-zone="telemetry"]');
+    const rect = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    return {
+      vw: window.innerWidth,
+      barScrollW: bar.scrollWidth,
+      barClientW: bar.clientWidth,
+      bar: rect(bar),
+      leftCluster: rect(leftCluster),
+      rightCluster: rect(rightCluster),
+      bellInRight: Boolean(bell),
+      operatorInRight: Boolean(operatorOrb),
+      quotas: rect(quotas),
+      telemetry: rect(telemetry),
+    };
+  });
+
+  if (layout.error) {
+    throw new Error(`[${label}] ${layout.error}`);
+  }
+  if (layout.barScrollW > layout.barClientW + 2) {
+    throw new Error(
+      `[${label}] StatusBar overflows horizontally: scrollWidth=${layout.barScrollW} > clientWidth=${layout.barClientW}`,
+    );
+  }
+  if (!layout.bellInRight || !layout.operatorInRight) {
+    throw new Error(
+      `[${label}] Expected button.notification-bell and [data-testid="operator-toggle"] inside .kite-statusbar__right-cluster (bell=${layout.bellInRight}, operator=${layout.operatorInRight})`,
+    );
+  }
+  if (!layout.quotas || layout.quotas.width < 2 || !layout.telemetry || layout.telemetry.width < 2) {
+    throw new Error(
+      `[${label}] Expected both [data-zone="quotas"] and [data-zone="telemetry"] visible inside .kite-statusbar__right-cluster, got quotas=${JSON.stringify(layout.quotas)} telemetry=${JSON.stringify(layout.telemetry)}`,
+    );
+  }
+  if (layout.rightCluster.left < layout.leftCluster.right - 1) {
+    throw new Error(
+      `[${label}] StatusBar right cluster overlaps left cluster: left.right=${layout.leftCluster.right.toFixed(1)} right.left=${layout.rightCluster.left.toFixed(1)}`,
+    );
+  }
+  if (layout.rightCluster.left <= layout.vw * 0.35) {
+    throw new Error(
+      `[${label}] Expected StatusBar right cluster on right half (>35% vw=${(layout.vw * 0.35).toFixed(1)}), got left=${layout.rightCluster.left.toFixed(1)}`,
+    );
+  }
+}
+
 /**
  * @param {{
  *   page: import('playwright-core').Page,
@@ -72,6 +147,8 @@ export async function run(ctx) {
   await waitForBootCoverCleared(page);
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(350);
+  await assertFullHeightShellChrome(page, 'TOPBAR-POPOVERS-01 (1366x840)');
+  await assertStatusBarClusterLayout(page, 'StatusBar clusters (1366x840)');
 
   // Wait for SystemResourceBadge initial telemetry poll (2.5s deferred on startup)
   await page.waitForFunction(
@@ -90,6 +167,7 @@ export async function run(ctx) {
 
   const resourceDialog = page.locator('.system-resource-popover[role="dialog"]');
   await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Overview (1366x840)');
+  await assertOpensUpwardAboveStatusBar(page, resourceDialog, 'SystemResourcePopover (1366x840)');
   await captureArtifactScreenshot(page, artifactsDir, '01-resource-overview-1366x840');
 
   const ramTab = resourceDialog.getByRole('tab', { name: 'RAM' });
@@ -119,13 +197,14 @@ export async function run(ctx) {
   await page.keyboard.press('Escape');
   await resourceDialog.waitFor({ state: 'hidden', timeout: 5_000 });
 
-  // 2. Subscription Quota Monitor at 1366x840
-  const quotaBadge = page.locator('.subscription-quota-badge');
+  // 2. Subscription Quota Monitor at 1366x840 (opens upward from bottom StatusBar)
+  const quotaBadge = page.locator('.subscription-quota-badge').first();
   await assertVisibleAndClickableRect(quotaBadge, 'Subscription Quota Badge');
   await quotaBadge.click();
 
   const quotaDialog = page.locator('.subscription-quota-popover[role="dialog"]');
   await assertDialogClean(page, quotaDialog, 'SubscriptionQuotaPopover (1366x840)');
+  await assertOpensUpwardAboveStatusBar(page, quotaDialog, 'SubscriptionQuotaPopover (1366x840)');
   await captureArtifactScreenshot(page, artifactsDir, '04-quota-popover-1366x840');
 
   // 2b. Quota Consumption & Agent Attribution Modal opened from popover footer (1366x840)
@@ -152,17 +231,37 @@ export async function run(ctx) {
   await page.keyboard.press('Escape');
   await usageModal.waitFor({ state: 'hidden', timeout: 5_000 });
 
-  // 3. Notifications Popover at 1366x840
-  const notifBell = page.locator('button.notification-bell');
+  // 3. Notifications Popover at 1366x840 (opens upward from bottom-right StatusBar)
+  const notifBell = page.locator('[data-testid="workspace-status-bar"] .kite-statusbar__right-cluster button.notification-bell');
   await assertVisibleAndClickableRect(notifBell, 'Notification Bell');
   await notifBell.click();
 
   const notifDialog = page.locator('.notification-center--popover[role="dialog"]');
   await assertDialogClean(page, notifDialog, 'AppNotificationsPopover (1366x840)');
+  await assertOpensUpwardAboveStatusBar(page, notifDialog, 'AppNotificationsPopover (1366x840)');
   await captureArtifactScreenshot(page, artifactsDir, '05-notifications-popover-1366x840');
 
   await page.keyboard.press('Escape');
   await notifDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+
+  // 3b. Hosts & SSH Popover at 1366x840 (opens upward from bottom-right StatusBar)
+  const hostsBtn = page.locator('[data-testid="statusbar-host-segment"]');
+  await assertVisibleAndClickableRect(hostsBtn, 'StatusBar Host Segment');
+  await hostsBtn.click();
+
+  const hostsDialog = page.locator('[data-testid="statusbar-hosts-popover"]');
+  await assertDialogClean(page, hostsDialog, 'StatusBarHostsPopover (1366x840)');
+  await assertOpensUpwardAboveStatusBar(page, hostsDialog, 'StatusBarHostsPopover (1366x840)');
+  await captureArtifactScreenshot(page, artifactsDir, '05a-hosts-popover-1366x840');
+
+  await page.keyboard.press('Escape');
+  await hostsDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+
+  // Confirm retired Floating Terminal button is not rendered in the StatusBar
+  const floatTermCount = await page.locator('[data-testid="statusbar-floating-terminal-btn"]').count();
+  if (floatTermCount !== 0) {
+    throw new Error(`Expected Floating Terminal button to be removed from StatusBar, found ${floatTermCount}`);
+  }
 
   // 4. Agent Updates Popover (when outdated engines exist on host)
   const updatesBadge = page.locator('[data-agent-updates-badge]');
@@ -181,11 +280,17 @@ export async function run(ctx) {
   // 5. Compact 960x680 geometry checks
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(220);
-  await assertNoHorizontalOverflow(page, 'Compact 960x680 TitleBar', ['.titlebar']);
+  await assertFullHeightShellChrome(page, 'TOPBAR-POPOVERS-01 (960x680)');
+  await assertStatusBarClusterLayout(page, 'StatusBar clusters (960x680)');
+  await assertNoHorizontalOverflow(page, 'Compact 960x680 Shell Chrome & StatusBar', [
+    '[data-testid="workbench-tab-strip"], .chat-thread-header, [data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
+  ]);
 
   await assertVisibleAndClickableRect(resourceBadge, 'System Resource Badge (960x680)');
   await resourceBadge.click();
   await assertDialogClean(page, resourceDialog, 'SystemResourcePopover (960x680)');
+  await assertOpensUpwardAboveStatusBar(page, resourceDialog, 'SystemResourcePopover (960x680)');
   await captureArtifactScreenshot(page, artifactsDir, '07-resource-compact-960x680');
   const contextTabCompact = resourceDialog.getByRole('tab', { name: 'Context' });
   await assertVisibleAndClickableRect(contextTabCompact, 'Resource Monitor Context tab (960x680)');
@@ -198,6 +303,7 @@ export async function run(ctx) {
   await assertVisibleAndClickableRect(quotaBadge, 'Subscription Quota Badge (960x680)');
   await quotaBadge.click();
   await assertDialogClean(page, quotaDialog, 'SubscriptionQuotaPopover (960x680)');
+  await assertOpensUpwardAboveStatusBar(page, quotaDialog, 'SubscriptionQuotaPopover (960x680)');
   await captureArtifactScreenshot(page, artifactsDir, '08-quota-compact-960x680');
 
   await assertVisibleAndClickableRect(usageFooterBtn, 'Quota Popover Usage & Agents button (960x680)');
@@ -210,9 +316,18 @@ export async function run(ctx) {
   await assertVisibleAndClickableRect(notifBell, 'Notification Bell (960x680)');
   await notifBell.click();
   await assertDialogClean(page, notifDialog, 'AppNotificationsPopover (960x680)');
+  await assertOpensUpwardAboveStatusBar(page, notifDialog, 'AppNotificationsPopover (960x680)');
   await captureArtifactScreenshot(page, artifactsDir, '09-notifications-compact-960x680');
   await page.keyboard.press('Escape');
   await notifDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+
+  await assertVisibleAndClickableRect(hostsBtn, 'StatusBar Host Segment (960x680)');
+  await hostsBtn.click();
+  await assertDialogClean(page, hostsDialog, 'StatusBarHostsPopover (960x680)');
+  await assertOpensUpwardAboveStatusBar(page, hostsDialog, 'StatusBarHostsPopover (960x680)');
+  await captureArtifactScreenshot(page, artifactsDir, '09a-hosts-compact-960x680');
+  await page.keyboard.press('Escape');
+  await hostsDialog.waitFor({ state: 'hidden', timeout: 5_000 });
 
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors during TOPBAR-POPOVERS-01:\n${pageErrors.join('\n')}`);

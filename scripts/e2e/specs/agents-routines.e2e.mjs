@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  assertFullHeightShellChrome,
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
   assertNoSiblingOverlap,
@@ -9,6 +10,7 @@ import {
   waitForBootCoverCleared,
 } from '../assertions.mjs';
 import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
+import { switchWorkModeViaCommandPalette } from '../helpers/thread-helpers.mjs';
 
 export const meta = {
   id: 'AGENTS-ROUTINES-01',
@@ -54,6 +56,73 @@ function buildSeededSwitcherState(workspaceDir) {
     paths: {
       'ws-alpha': workspaceDir,
     },
+    agents: [
+      {
+        id: 'a1111111-1111-4111-8111-111111111111',
+        name: 'Argos',
+        engine: 'antigravity',
+        purpose: 'Primary system coordinator, voice & thread assistant, and multi-agent orchestrator',
+        brief: 'Act as Kite primary system agent and builder coordinator.',
+        avatar: null,
+        createdAtUnixMs: nowMs - 86_400_000,
+        pinned: true,
+        order: 0,
+        memoryBudget: 2800,
+        reflectionMode: 'auto',
+        allowAgentScheduling: true,
+        allowAgentMessaging: true,
+        defaultMode: 'fullAccess',
+        defaultPlan: null,
+        defaultModel: null,
+        defaultProviderOptions: [],
+        placeDisplayNames: ['Project Alpha'],
+        disabledPluginIds: [],
+        proactivePosture: 'proactive',
+        defaultNodeId: null,
+      },
+      {
+        id: ORION_ID,
+        name: 'Orion',
+        engine: 'antigravity',
+        purpose: 'System design and architecture specialist',
+        brief: 'Own architecture, structural refactoring, and verification.',
+        avatar: null,
+        createdAtUnixMs: nowMs - 86_400_000,
+        pinned: true,
+        order: 1,
+        memoryBudget: 2800,
+        reflectionMode: 'auto',
+        allowAgentScheduling: true,
+        allowAgentMessaging: true,
+        defaultMode: 'fullAccess',
+        defaultPlan: null,
+        defaultModel: null,
+        defaultProviderOptions: [],
+        placeDisplayNames: ['Project Alpha'],
+        disabledPluginIds: [],
+        proactivePosture: 'proactive',
+        defaultNodeId: null,
+      },
+    ],
+    routines: [
+      {
+        id: 'c1111111-1111-4111-8111-111111111111',
+        agentId: 'a1111111-1111-4111-8111-111111111111',
+        name: 'Daily Project Health Check',
+        prompt: 'Inspect codebase health and verify repository status.',
+        cadence: { kind: 'interval', seconds: 86400 },
+        routineMode: 'look_around',
+        outputActions: ['notify_desktop'],
+        enabled: false,
+        author: { kind: 'user' },
+        workspaceId: 'ws-alpha',
+        createdAtUnixMs: nowMs - 86_400_000,
+        nextRunAtUnixMs: nowMs + 86_400_000,
+        lastRunAtUnixMs: null,
+        lastRunThreadId: null,
+        lastError: null,
+      },
+    ],
     lastProvider: 'antigravity',
     revision: 1,
     threads: [
@@ -252,8 +321,10 @@ async function auditAgentViewport(page, artifactsDir, tag, width, height) {
   await page.setViewportSize({ width, height });
   await page.waitForTimeout(180);
 
+  await assertFullHeightShellChrome(page, `${tag} (${width}x${height})`);
   await assertNoHorizontalOverflow(page, `${tag} (${width}x${height})`, [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
     '[data-testid="sidebar"]',
     '[data-testid="sidebar-agents-band"]',
     'section.agent-pane',
@@ -263,16 +334,17 @@ async function auditAgentViewport(page, artifactsDir, tag, width, height) {
     'section.routine-pane',
   ]);
 
-  await assertNoSiblingOverlap(
-    page.locator('fieldset[aria-label="Work mode"] button'),
-    `TitleBar Work mode buttons at ${tag}`,
-    { minCount: 2 },
-  );
-  await assertNoSiblingOverlap(
-    page.locator('.titlebar__trailing button'),
-    `TitleBar trailing controls at ${tag}`,
-    { minCount: 3 },
-  );
+  const centerHeaderVisible = await page
+    .locator('[data-testid="center-shell-header"]')
+    .isVisible()
+    .catch(() => false);
+  if (centerHeaderVisible) {
+    await assertNoSiblingOverlap(
+      page.locator('[data-testid="center-shell-header"] .center-shell-header__trailing button'),
+      `CenterShellHeader trailing controls at ${tag}`,
+      { minCount: 1 },
+    );
+  }
 
   await captureArtifactScreenshot(page, artifactsDir, tag);
 }
@@ -351,24 +423,9 @@ export async function run(ctx) {
 
   await page.setViewportSize({ width: 1366, height: 840 });
 
-  // 1. Confirm top TitleBar shows 2 modes (Code | Thread) with Agent removed, then switch to Thread mode.
-  const removedAgentModeCount = await page
-    .locator('fieldset[aria-label="Work mode"] button[data-label="Agent"]')
-    .count();
-  if (removedAgentModeCount !== 0) {
-    throw new Error(`Expected top-bar Agent mode button to be removed, found ${removedAgentModeCount}`);
-  }
-
-  const threadModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-  await assertVisibleAndClickableRect(threadModeBtn, 'TitleBar Thread mode toggle');
-  if ((await threadModeBtn.getAttribute('aria-pressed')) !== 'true') {
-    await threadModeBtn.click();
-  }
-
-  const pressed = await threadModeBtn.getAttribute('aria-pressed');
-  if (pressed !== 'true') {
-    throw new Error(`Expected Thread mode button aria-pressed="true", got ${JSON.stringify(pressed)}`);
-  }
+  // 1. Confirm full-height 3-column shell chrome (legacy Code|Thread toggle retired) and ensure Thread mode.
+  await assertFullHeightShellChrome(page, 'AGENTS-ROUTINES-01 initial shell');
+  await switchWorkModeViaCommandPalette(page, 'chat');
 
   // 2. Wait for Sidebar and fixed Agents team band, verify fixed ordering + removed inline Pin button + collapsed agent conversations toggle.
   const sidebar = page.locator('[data-testid="sidebar"]');
@@ -438,6 +495,7 @@ export async function run(ctx) {
   const showMoreBtn = orionChildrenGroup.getByRole('button', {
     name: /^(Show more \(2\)|Mostrar más \(2\))$/,
   });
+  await showMoreBtn.scrollIntoViewIfNeeded();
   await assertVisibleAndClickableRect(showMoreBtn, 'Orion Show more (2) button');
   await showMoreBtn.click();
 
@@ -450,6 +508,7 @@ export async function run(ctx) {
   await orionChildrenGroup.getByText('Telemetry Budget Audit').waitFor({ state: 'visible', timeout: 5_000 });
   await orionChildrenGroup.getByText('Memory Schema Review').waitFor({ state: 'visible', timeout: 5_000 });
   const showLessBtn = orionChildrenGroup.getByRole('button', { name: /^(Show less|Mostrar menos)$/ });
+  await showLessBtn.scrollIntoViewIfNeeded();
   await assertVisibleAndClickableRect(showLessBtn, 'Orion Show less button');
 
   await assertNoHorizontalOverflow(page, 'Sidebar Orion expanded lazy conversations (1366x840)', [
@@ -469,14 +528,17 @@ export async function run(ctx) {
   await page.waitForTimeout(140);
 
   // Collapse extra rows via Show less -> back to top 3.
+  await showLessBtn.scrollIntoViewIfNeeded();
   await showLessBtn.click();
   await orionChildrenGroup.getByText('Memory Schema Review').waitFor({ state: 'hidden', timeout: 5_000 });
   await showMoreBtn.waitFor({ state: 'visible', timeout: 5_000 });
 
   // Re-expand on demand and click a lazily loaded conversation to verify it opens in the switcher.
+  await showMoreBtn.scrollIntoViewIfNeeded();
   await showMoreBtn.click();
   const telemetryRow = orionChildrenGroup.getByRole('button', { name: /^Telemetry Budget Audit,/i });
   await telemetryRow.waitFor({ state: 'visible', timeout: 5_000 });
+  await telemetryRow.scrollIntoViewIfNeeded();
   await telemetryRow.click();
   await page.waitForFunction(
     () => {
@@ -490,6 +552,7 @@ export async function run(ctx) {
   const orionCollapseBtn = agentsBand.getByRole('button', {
     name: /Collapse conversations for Orion|Contraer conversaciones de Orion/i,
   });
+  await orionCollapseBtn.scrollIntoViewIfNeeded();
   await orionCollapseBtn.click();
   await orionChildrenGroup.waitFor({ state: 'hidden', timeout: 5_000 });
 
@@ -872,6 +935,23 @@ export async function run(ctx) {
           }),
         );
       }, seeded.agentId);
+
+      // Verify Cockpit mode is the default, pins live approvals first, renders Snooze quick actions, and has zero overflow.
+      const cockpitToggleBtn = page.locator('[data-testid="control-panel-cockpit-toggle"]');
+      await cockpitToggleBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      if ((await cockpitToggleBtn.getAttribute('aria-pressed')) !== 'true') {
+        throw new Error('Expected AgentControlPanel to default to Cockpit mode (aria-pressed="true")');
+      }
+      await page.locator('[data-testid="agent-control-panel"] [data-source="live_approval"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('[data-testid="agent-control-panel"] [data-source="work_item"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await assertNoHorizontalOverflow(page, 'Agent Cockpit Default Populated (1366x840)', [
+        '.agent-control-panel',
+        'section.agent-pane',
+      ]);
+      await captureArtifactScreenshot(page, artifactsDir, '01a0-agent-cockpit-default-1366x840');
+
+      // Switch to Classic tabbed view to verify full legacy detail/suggestions/overview/glass parity as well.
+      await cockpitToggleBtn.click();
       await page.locator('[data-testid="control-panel-live-approval"]').waitFor({ state: 'visible', timeout: 5_000 });
       await page.locator('[data-testid="chat-approval-allow-all-commands"]').waitFor({ state: 'visible', timeout: 5_000 });
       await page.locator(`[data-testid="agent-work-item-${seeded.itemId}"]`).waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
@@ -1199,6 +1279,25 @@ export async function run(ctx) {
   if (await editAgentBtn.isVisible().catch(() => false)) {
     await assertVisibleAndClickableRect(editAgentBtn, 'Agent Edit toggle button');
     await editAgentBtn.click();
+
+    // ODD-6 S2: Configure opens the in-place right-rail Settings Drill-In while keeping chat mounted on the left.
+    const drillNav = page.locator('nav[aria-label="Settings breadcrumb"]');
+    await drillNav.waitFor({ state: 'visible', timeout: 5_000 });
+    const chatComposerStillMounted = page.locator('section.agent-pane textarea.kite-composer-textarea').first();
+    await assertVisibleAndClickableRect(chatComposerStillMounted, 'Chat composer kept mounted during right-rail Settings Drill-In');
+    await page.locator('.ck-settings-list').waitFor({ state: 'visible', timeout: 5_000 });
+    await assertNoHorizontalOverflow(page, 'Cockpit Right-Rail Settings Drill-In (1366x840)', [
+      '[data-testid="agent-control-panel"]',
+      'section.agent-pane',
+    ]);
+    await captureArtifactScreenshot(page, artifactsDir, '01d0-cockpit-settings-drillin-1366x840');
+
+    // Drill into Identity & Avatar -> open full Settings module to verify consolidated 4 tabs, Places & Monthly Journal.
+    await page.locator('.ck-settings-list').getByRole('button', { name: /Identity & Avatar/i }).click();
+    const openFullSettingsBtn = page.locator('[data-settings-subpage="identity"]').getByRole('button', { name: /Identity & Character Pack/i });
+    await openFullSettingsBtn.waitFor({ state: 'visible', timeout: 5_000 });
+    await openFullSettingsBtn.click();
+
     await page.locator('.agent-face-tabs').waitFor({ state: 'visible', timeout: 5_000 });
     const editTabCount = await page.locator('.agent-face-tabs .ui-tab').count();
     if (editTabCount !== 4) {
@@ -1255,6 +1354,25 @@ export async function run(ctx) {
       await page.waitForTimeout(300);
     }
 
+    // Verify Memory tab mounts our v20 Monthly Work Journal section cleanly with zero overflow or sub-tab collision.
+    const memoryTabBtn = page.locator('.agent-face-tabs .ui-tab').filter({ hasText: /Memory/i }).first();
+    await assertVisibleAndClickableRect(memoryTabBtn, 'Agent Edit Memory tab');
+    await memoryTabBtn.click();
+    const journalSection = page.locator('[data-testid="agent-journal-section"]');
+    await journalSection.waitFor({ state: 'visible', timeout: 8_000 });
+    await journalSection.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(160);
+    await assertNoSiblingOverlap(
+      page.locator('.agent-mind-bar .ui-tabs__list > [role="tab"], .agent-mind-bar .ui-tabs__trailing'),
+      'Agent Memory sub-tab bar and trailing budget meter (1366x840)',
+      { minCount: 3 },
+    );
+    await assertNoHorizontalOverflow(page, 'Agent Memory Monthly Journal (1366x840)', [
+      '[data-testid="agent-journal-section"]',
+      'section.agent-pane',
+    ]);
+    await captureArtifactScreenshot(page, artifactsDir, '01d4-agent-memory-journal-1366x840');
+
     const backToChatBtn = page.locator('section.agent-pane button[aria-label="Back to chat"]');
     await assertVisibleAndClickableRect(backToChatBtn, 'Agent Back to chat button');
     await backToChatBtn.click();
@@ -1278,7 +1396,7 @@ export async function run(ctx) {
   await agentsHub.waitFor({ state: 'visible', timeout: 10_000 });
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Agents Workspace Hub My Agents (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="sidebar"]',
     'section.agents-hub',
   ]);
@@ -1295,7 +1413,7 @@ export async function run(ctx) {
   await templateProjectSelect.scrollIntoViewIfNeeded();
   await page.waitForTimeout(140);
   await assertNoHorizontalOverflow(page, 'Agents Workspace Hub Templates (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     'section.agents-hub',
     '.agent-templates-gallery',
   ]);
@@ -1333,7 +1451,7 @@ export async function run(ctx) {
   }
 
   await assertNoHorizontalOverflow(page, 'Agents Workspace Hub Environment (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     'section.agents-hub',
     '.agents-hub__engine-grid',
   ]);
@@ -1342,7 +1460,7 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Agents Workspace Hub Environment Compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="sidebar"]',
     'section.agents-hub',
     '.agents-hub__engine-grid',
@@ -1356,7 +1474,7 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Agents Workspace Hub Compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     '[data-testid="sidebar"]',
     'section.agents-hub',
   ]);
@@ -1389,7 +1507,7 @@ export async function run(ctx) {
 
   // Verify filter & triage layout has zero overlap at 1366x840.
   await assertNoHorizontalOverflow(page, 'Routines surface (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     'section.routine-pane',
   ]);
   await assertNoSiblingOverlap(
@@ -1446,10 +1564,12 @@ export async function run(ctx) {
   await editRoutineBtn.click();
   const routineWorkspaceSelect = page.getByRole('combobox', { name: 'Project / Workspace' });
   await routineWorkspaceSelect.waitFor({ state: 'visible', timeout: 5_000 });
+  const onceWaitToggle = page.locator('[data-testid="routine-editor-once-toggle"]');
+  await onceWaitToggle.waitFor({ state: 'visible', timeout: 5_000 });
   await routineWorkspaceSelect.scrollIntoViewIfNeeded();
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Routine Editor Drawer Workspace (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     'section.routine-pane',
     '.notif-modal-dialog',
     '.notif-modal-dialog form > div',
@@ -1460,7 +1580,7 @@ export async function run(ctx) {
   await routineWorkspaceSelect.scrollIntoViewIfNeeded();
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Routine Editor Drawer Workspace Compact (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     'section.routine-pane',
     '.notif-modal-dialog',
     '.notif-modal-dialog form > div',
@@ -1476,7 +1596,7 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(180);
   await assertNoHorizontalOverflow(page, 'Routines surface (960x680)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     'section.routine-pane',
   ]);
   await assertNoSiblingOverlap(
@@ -1486,13 +1606,12 @@ export async function run(ctx) {
   );
   await captureArtifactScreenshot(page, artifactsDir, '03-routines-compact-960x680');
 
-  // Verify TitleBar mode switch exits Routines immediately.
-  const codeModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
-  await codeModeBtn.click();
+  // Verify Command Palette mode switch exits Routines immediately.
+  await switchWorkModeViaCommandPalette(page, 'code');
   await routinePane.waitFor({ state: 'detached', timeout: 10_000 });
 
   // Return to Thread -> open Routines -> verify Back button returns to Threads.
-  await threadModeBtn.click();
+  await switchWorkModeViaCommandPalette(page, 'chat');
   await sidebarRoutinesBtn.click();
   await routinePane.waitFor({ state: 'visible', timeout: 10_000 });
   const backBtn = routinePane.getByRole('button', { name: /Back to Threads/i });

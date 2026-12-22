@@ -1,0 +1,206 @@
+<script>
+import { createInterconnectAdapter } from './lib/interconnect.js';
+import { createWatchStore } from './lib/store.js';
+
+const OFFLINE_PREVIEW_ROSTER = [
+  {
+    agentId: 'argos',
+    name: 'Argos',
+    figureId: 'argos',
+    liveState: 'waiting',
+    machine: 'local',
+    lastSnippet: 'Open Kite Mobile to sync live agents.',
+    recentMessages: [
+      {
+        role: 'assistant',
+        text: 'Argos ready on Watch S4.\nOpen Kite Mobile to link.',
+        timestampMs: 0,
+      },
+      {
+        role: 'user',
+        text: 'Check connection',
+        timestampMs: 0,
+      },
+      {
+        role: 'assistant',
+        text: 'Tap Probe above to test\nNotify or Mi Fitness link.',
+        timestampMs: 0,
+      },
+    ],
+    pinned: true,
+    order: 0,
+  },
+  {
+    agentId: 'scout',
+    name: 'Scout',
+    figureId: 'scout',
+    liveState: 'working',
+    machine: 'local',
+    lastSnippet: 'Waiting for Kite Mobile digest.',
+    recentMessages: [
+      {
+        role: 'assistant',
+        text: 'Scout standing by.\nLive updates sync automatically.',
+        timestampMs: 0,
+      },
+    ],
+    pinned: true,
+    order: 1,
+  },
+  {
+    agentId: 'sentinel',
+    name: 'Sentinel',
+    figureId: 'sentinel',
+    liveState: 'done',
+    machine: 'local',
+    lastSnippet: 'Fail-closed guard armed.',
+    recentMessages: [
+      {
+        role: 'assistant',
+        text: 'Sentinel guard active.\nApprovals require phone link.',
+        timestampMs: 0,
+      },
+    ],
+    pinned: true,
+    order: 2,
+  },
+];
+
+export default {
+  transport: null,
+  store: null,
+  diagnostics: null,
+  lastError: null,
+  _unsubMsg: null,
+  _unsubStatus: null,
+  _connectTimer: null,
+
+  ensureReady() {
+    if (!this.store) {
+      this.store = createWatchStore({ initialRoster: OFFLINE_PREVIEW_ROSTER });
+    }
+    if (!this.transport) {
+      this.transport = createInterconnectAdapter();
+
+      this._unsubStatus = this.transport.onStatus((status) => {
+        this.diagnostics = status;
+        if (
+          status.status === 'disconnected' ||
+          status.status === 'interconnect_unavailable'
+        ) {
+          this.store.onDisconnect(Date.now());
+        } else if (status.status === 'connected') {
+          const recovery = this.store.onReconnect(Date.now());
+          if (recovery.shouldFetchLast) {
+            this.sendAction({
+              type: 'voice.last',
+              reqId: recovery.reqId,
+              agentId: recovery.agentId,
+              threadId: recovery.threadId,
+            });
+          } else {
+            this.sendAction({
+              type: 'watch.digest.request',
+              reqId: `conn-${Date.now().toString(36)}`,
+            });
+          }
+        }
+      });
+
+      this._unsubMsg = this.transport.onMessage((msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'ping') {
+          this.sendAction({
+            type: 'pong',
+            reqId: msg.reqId || '',
+            sentAtMs: typeof msg.sentAtMs === 'number' ? msg.sentAtMs : Date.now(),
+          });
+        } else if (msg.type === 'watch.digest' || msg.roster) {
+          this.store.applyDigest(msg, Date.now());
+        } else if (msg.type === 'chat.message') {
+          const current = this.store.getSnapshot().currentAgent;
+          const targetId = msg.agentId || (current ? current.agentId : null);
+          if (targetId && typeof msg.text === 'string') {
+            this.store.appendConversationMessage(targetId, {
+              role: msg.role || 'assistant',
+              text: msg.text,
+              timestampMs: Number.isFinite(msg.timestampMs)
+                ? msg.timestampMs
+                : Number.isFinite(msg.atMs)
+                ? msg.atMs
+                : Date.now(),
+            });
+          }
+        } else if (msg.type === 'voice.state') {
+          this.store.updateVoiceState(msg, Date.now());
+        } else if (msg.type === 'pong') {
+          this.store.recordPong(msg, Date.now());
+        }
+      });
+    }
+  },
+
+  getStore() {
+    this.ensureReady();
+    return this.store;
+  },
+
+  getTransport() {
+    this.ensureReady();
+    return this.transport;
+  },
+
+  onCreate() {
+    try {
+      this.ensureReady();
+      // Defer native interconnect probe slightly so the first UI frame paints cleanly.
+      this._connectTimer = setTimeout(() => {
+        this._connectTimer = null;
+        try {
+          if (this.transport && typeof this.transport.connect === 'function') {
+            this.transport.connect();
+          }
+        } catch (err) {
+          this.lastError = err && err.message ? String(err.message) : 'connect_error';
+        }
+      }, 300);
+    } catch (err) {
+      this.lastError = err && err.message ? String(err.message) : 'create_error';
+    }
+  },
+
+  onError(err) {
+    this.lastError =
+      err && err.message ? String(err.message) : String(err || 'runtime_error');
+  },
+
+  sendAction(payload) {
+    this.ensureReady();
+    if (!this.transport) return { ok: false, reason: 'transport_missing' };
+    try {
+      return this.transport.send(payload);
+    } catch (err) {
+      return {
+        ok: false,
+        reason: err && err.message ? String(err.message) : 'send_error',
+      };
+    }
+  },
+
+  onDestroy() {
+    if (this._connectTimer) {
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
+    }
+    if (typeof this._unsubMsg === 'function') this._unsubMsg();
+    if (typeof this._unsubStatus === 'function') this._unsubStatus();
+    if (this.transport && typeof this.transport.disconnect === 'function') {
+      try {
+        this.transport.disconnect();
+      } catch {
+        // Ignore teardown errors on firmware shutdown.
+      }
+    }
+  },
+};
+</script>

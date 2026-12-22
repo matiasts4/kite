@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  assertFullHeightShellChrome,
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
   assertNoSiblingOverlap,
@@ -9,6 +10,7 @@ import {
   waitForBootCoverCleared,
 } from '../assertions.mjs';
 import { REPO_ROOT } from '../launch-desktop.mjs';
+import { switchWorkModeViaCommandPalette } from '../helpers/thread-helpers.mjs';
 
 export const meta = {
   id: 'CODE-DIFFS-01',
@@ -289,8 +291,10 @@ async function auditCodeViewport(page, artifactsDir, tag, width, height) {
   await page.setViewportSize({ width, height });
   await page.waitForTimeout(180);
 
+  await assertFullHeightShellChrome(page, `${tag} (${width}x${height})`);
   await assertNoHorizontalOverflow(page, `${tag} (${width}x${height})`, [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
     'section.workspace-pane-canvas',
     'section.code-empty',
     'section.empty-roster-surface',
@@ -298,14 +302,9 @@ async function auditCodeViewport(page, artifactsDir, tag, width, height) {
   ]);
 
   await assertNoSiblingOverlap(
-    page.locator('fieldset[aria-label="Work mode"] button'),
-    `TitleBar Work mode buttons at ${tag}`,
+    page.locator('[data-testid="center-shell-header"] .center-shell-header__trailing button'),
+    `CenterShellHeader trailing controls at ${tag}`,
     { minCount: 2 },
-  );
-  await assertNoSiblingOverlap(
-    page.locator('.titlebar__trailing button'),
-    `TitleBar trailing controls at ${tag}`,
-    { minCount: 3 },
   );
 
   await captureArtifactScreenshot(page, artifactsDir, tag);
@@ -485,15 +484,6 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
   );
   await assertNoHorizontalOverflow(page, 'Files text view docked (1366x840)', ['[data-testid="side-files"]']);
   await captureArtifactScreenshot(page, artifactsDir, '03a-files-docked-1366x840');
-
-  // Expand RightDock to full width to inspect full single-row header labels + media players cleanly
-  const maximizeDockBtn = page.locator('button[aria-label="Full screen"]').first();
-  const maximized = await maximizeDockBtn.isVisible().catch(() => false);
-  if (maximized) {
-    await assertVisibleAndClickableRect(maximizeDockBtn, 'RightDock Full screen button');
-    await maximizeDockBtn.click();
-    await page.waitForTimeout(220);
-  }
 
   await header.locator('button[aria-label="Reveal"]').waitFor({ state: 'visible', timeout: 10_000 });
   await assertNoSiblingOverlap(
@@ -771,17 +761,9 @@ export async function run(ctx) {
   await waitForBootCoverCleared(page);
   await page.setViewportSize({ width: 1366, height: 840 });
 
-  // 1. Switch to Code work mode via genuine TitleBar toggle click.
-  const codeModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
-  await assertVisibleAndClickableRect(codeModeBtn, 'TitleBar Code mode toggle');
-  if ((await codeModeBtn.getAttribute('aria-pressed')) !== 'true') {
-    await codeModeBtn.click();
-  }
-
-  const pressed = await codeModeBtn.getAttribute('aria-pressed');
-  if (pressed !== 'true') {
-    throw new Error(`Expected Code mode button aria-pressed="true", got ${JSON.stringify(pressed)}`);
-  }
+  // 1. Switch to Code work mode via Command Palette (legacy top-bar Code|Thread toggle retired).
+  await assertFullHeightShellChrome(page, 'CODE-DIFFS-01 initial shell');
+  await switchWorkModeViaCommandPalette(page, 'code');
 
   // 2. Wait for CodeWorkspace (pane canvas, empty workspace launcher, or CodeHome) to mount.
   await page.waitForFunction(

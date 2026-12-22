@@ -1,0 +1,544 @@
+<template>
+  <div class="screen">
+    <div class="safe-zone">
+      <div class="top-arc">
+        <div class="dots-row">
+          <div
+            class="pdot {{ dot.active ? 'pdot-active' : '' }}"
+            for="{{ dot in dots }}"
+          ></div>
+        </div>
+
+        <div
+          class="waiting-pill"
+          if="{{ pendingApprovalCount > 0 }}"
+          onclick="openApprovals"
+        >
+          <div class="waiting-dot"></div>
+          <text class="waiting-text">{{ pendingApprovalCount }} waiting</text>
+        </div>
+        <div class="probe-pill" else onclick="openSmoke">
+          <div class="link-dot {{ isConnected ? 'link-dot-on' : 'link-dot-off' }}"></div>
+          <text class="clock-text">{{ clockLabel }} · {{ linkTag }}</text>
+        </div>
+      </div>
+
+      <div class="hero-body" onswipe="handleSwipe">
+        <div class="hero-stage">
+          <input
+            class="nav-step"
+            type="button"
+            value="‹"
+            if="{{ hasMultipleAgents }}"
+            onclick="prevAgent"
+          />
+          <image
+            class="sprite-img"
+            src="{{ currentAgent.spritePath }}"
+            onclick="openChat"
+          ></image>
+          <input
+            class="nav-step"
+            type="button"
+            value="›"
+            if="{{ hasMultipleAgents }}"
+            onclick="nextAgent"
+          />
+        </div>
+
+        <div class="title-row" onclick="openChat">
+          <text class="agent-name">{{ currentAgent.name }}</text>
+          <div class="status-dot dot-{{ currentAgent.liveState }}"></div>
+          <text class="status-text">{{ stateLabel }}</text>
+        </div>
+
+        <text class="snippet" onclick="openChat">{{ snippetLabel }}</text>
+      </div>
+
+      <div class="dock">
+        <input
+          class="circle-btn btn-secondary"
+          type="button"
+          value="Chat"
+          onclick="openChat"
+        />
+        <input
+          class="circle-btn btn-primary"
+          type="button"
+          value="Mic"
+          onclick="startDictate"
+        />
+        <input
+          class="circle-btn btn-secondary"
+          type="button"
+          value="Call"
+          onclick="startCall"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<style>
+  /* Xiaomi Watch S4 M2425W1: native 466x466 round AMOLED @ designWidth: 466 */
+  .screen {
+    width: 466px;
+    height: 466px;
+    background-color: #000000;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Strict circular safe inset: every interactive edge stays inside r <= 205px (R = 233px) */
+  .safe-zone {
+    width: 466px;
+    height: 466px;
+    padding: 38px 52px 54px 52px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .top-arc {
+    width: 224px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .dots-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 6px;
+  }
+
+  .pdot {
+    width: 7px;
+    height: 7px;
+    border-radius: 4px;
+    background-color: #343842;
+    margin-left: 4px;
+    margin-right: 4px;
+  }
+
+  .pdot-active {
+    width: 20px;
+    background-color: #e5e7eb;
+  }
+
+  .probe-pill {
+    padding: 4px 14px;
+    border-radius: 16px;
+    background-color: #12151b;
+    border: 1px solid #232833;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .link-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    margin-right: 7px;
+  }
+
+  .link-dot-on {
+    background-color: #5fa87c;
+  }
+
+  .link-dot-off {
+    background-color: #d99a3a;
+  }
+
+  .clock-text {
+    font-size: 18px;
+    color: #9aa0ac;
+  }
+
+  .waiting-pill {
+    padding: 5px 14px;
+    border-radius: 16px;
+    background-color: #14161c;
+    border: 2px solid #2c2419;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .waiting-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background-color: #d99a3a;
+    margin-right: 7px;
+  }
+
+  .waiting-text {
+    font-size: 18px;
+    color: #e6c58b;
+  }
+
+  .hero-body {
+    width: 356px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .hero-stage {
+    width: 312px;
+    height: 108px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .nav-step {
+    width: 52px;
+    height: 52px;
+    border-radius: 26px;
+    background-color: #12151b;
+    color: #9aa0ac;
+    font-size: 30px;
+  }
+
+  .sprite-img {
+    width: 106px;
+    height: 106px;
+    object-fit: contain;
+  }
+
+  .title-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    margin-top: 6px;
+  }
+
+  .agent-name {
+    font-size: 27px;
+    font-weight: bold;
+    color: #f3f4f6;
+    lines: 1;
+    text-overflow: ellipsis;
+  }
+
+  .status-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background-color: #6b7280;
+    margin-left: 10px;
+    margin-right: 6px;
+  }
+
+  .dot-needs_you {
+    background-color: #d99a3a;
+  }
+
+  .dot-issue {
+    background-color: #c85a5a;
+  }
+
+  .dot-working {
+    background-color: #7aa2d4;
+  }
+
+  .dot-done {
+    background-color: #5fa87c;
+  }
+
+  .dot-waiting {
+    background-color: #6b7280;
+  }
+
+  .dot-retired {
+    background-color: #4b5563;
+  }
+
+  .status-text {
+    font-size: 17px;
+    color: #9aa0ac;
+  }
+
+  /* Compact 1–2 line summary readable at a glance */
+  .snippet {
+    width: 320px;
+    font-size: 18px;
+    line-height: 23px;
+    color: #c5cbd6;
+    text-align: center;
+    margin-top: 6px;
+    lines: 2;
+    text-overflow: ellipsis;
+  }
+
+  /* Compact 236px circular dock at bottom -> corners stay <= 201px from watch center */
+  .dock {
+    width: 236px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .circle-btn {
+    text-align: center;
+  }
+
+  .btn-secondary {
+    width: 68px;
+    height: 68px;
+    border-radius: 34px;
+    background-color: #1a1d24;
+    border: 2px solid #2e3440;
+    font-size: 19px;
+    color: #e5e7eb;
+  }
+
+  .btn-primary {
+    width: 80px;
+    height: 80px;
+    border-radius: 40px;
+    background-color: #f3f4f6;
+    font-size: 21px;
+    font-weight: bold;
+    color: #0b0d11;
+  }
+</style>
+
+<script>
+import router from '@system.router';
+
+const STATE_LABELS = {
+  needs_you: 'Needs you',
+  issue: 'Issue',
+  working: 'Working',
+  waiting: 'Waiting',
+  done: 'Done',
+  special: 'Active',
+  retired: 'Retired',
+};
+
+function formatClock(nowMs) {
+  const d = new Date(nowMs);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function getAppDef(vm) {
+  return (vm.$app && (vm.$app.$def || vm.$app)) || null;
+}
+
+function navigateTo(uri, onError) {
+  try {
+    router.push({ uri });
+  } catch (err) {
+    if (onError) onError(err && err.message ? err.message : 'nav_error');
+  }
+}
+
+export default {
+  private: {
+    currentAgent: {
+      agentId: 'argos',
+      name: 'Argos',
+      figureId: 'argos',
+      liveState: 'waiting',
+      spritePath: '/common/sprites/coordinator-waiting.png',
+      lastSnippet: 'Open Kite Mobile to sync live agents.',
+    },
+    dots: [{ active: true }],
+    hasMultipleAgents: false,
+    clockLabel: '00:00',
+    isConnected: false,
+    linkTag: 'Probe',
+    pendingApprovalCount: 0,
+    stateLabel: 'Waiting',
+    snippetLabel: 'Open Kite Mobile to sync live agents.',
+    _unsub: null,
+    _unsubStatus: null,
+    _clockTimer: null,
+  },
+
+  onInit() {
+    this.clockLabel = formatClock(Date.now());
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      const store = def.getStore();
+      this.syncFromStore(store.getSnapshot());
+      this._unsub = store.subscribe((snap) => this.syncFromStore(snap));
+    }
+    if (def && typeof def.getTransport === 'function') {
+      const tr = def.getTransport();
+      this.syncDiag(tr.getDiagnostics());
+      this._unsubStatus = tr.onStatus((diag) => this.syncDiag(diag));
+    }
+    this._clockTimer = setInterval(() => {
+      this.clockLabel = formatClock(Date.now());
+    }, 30000);
+  },
+
+  onShow() {
+    this.clockLabel = formatClock(Date.now());
+    const def = getAppDef(this);
+    if (!def || typeof def.getStore !== 'function') return;
+    const store = def.getStore();
+    const check = store.requestOnShowRefresh(Date.now());
+    if (check.shouldFetch) {
+      def.sendAction({
+        type: 'watch.digest.request',
+        reqId: check.reqId,
+      });
+    }
+    const snap = store.getSnapshot();
+    if (snap.voice && snap.voice.needsLastRecovery) {
+      def.sendAction({
+        type: 'voice.last',
+        reqId: snap.voice.reqId,
+        agentId: snap.voice.agentId,
+        threadId: snap.voice.threadId,
+      });
+    }
+  },
+
+  onHide() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      def.getStore().onScreenTimeout();
+    }
+  },
+
+  onDestroy() {
+    if (this._clockTimer) clearInterval(this._clockTimer);
+    if (typeof this._unsub === 'function') this._unsub();
+    if (typeof this._unsubStatus === 'function') this._unsubStatus();
+  },
+
+  syncDiag(diag) {
+    const connected = Boolean(diag && diag.status === 'connected');
+    this.isConnected = connected;
+    this.linkTag = connected ? 'Live' : 'Probe';
+  },
+
+  syncFromStore(snap) {
+    const agent = snap.currentAgent || this.currentAgent;
+    this.currentAgent = agent;
+    const total = Math.max(1, snap.roster.length);
+    this.hasMultipleAgents = total > 1;
+    const activeIdx = Math.min(Math.max(0, snap.selectedIndex || 0), total - 1);
+    const nextDots = [];
+    for (let i = 0; i < total; i++) {
+      nextDots.push({ active: i === activeIdx });
+    }
+    this.dots = nextDots;
+    this.pendingApprovalCount = snap.pendingApprovalCount || 0;
+    this.stateLabel = STATE_LABELS[agent.liveState] || 'Waiting';
+    this.snippetLabel = agent.lastSnippet || 'Tap Chat to read updates';
+  },
+
+  handleSwipe(evt) {
+    if (!evt) return;
+    if (evt.direction === 'left') {
+      this.nextAgent();
+    } else if (evt.direction === 'right') {
+      this.prevAgent();
+    } else if (evt.direction === 'up') {
+      if (this.pendingApprovalCount > 0) {
+        this.openApprovals();
+      } else {
+        this.openChat();
+      }
+    } else if (evt.direction === 'down') {
+      this.openSmoke();
+    }
+  },
+
+  nextAgent(evt) {
+    if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      def.getStore().nextAgent();
+    }
+  },
+
+  prevAgent(evt) {
+    if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      def.getStore().prevAgent();
+    }
+  },
+
+  openChat() {
+    navigateTo('/pages/chat', (msg) => {
+      this.snippetLabel = msg;
+    });
+  },
+
+  startDictate() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      const store = def.getStore();
+      const action = store.beginVoiceTurn({
+        mode: 'dictate',
+        agentId: this.currentAgent.agentId,
+        threadId: this.currentAgent.activeThreadId,
+        nowMs: Date.now(),
+      });
+      const res = def.sendAction(action);
+      if (!res || !res.ok) {
+        store.updateVoiceState({
+          reqId: action.reqId,
+          agentId: action.agentId,
+          status: 'error',
+          snippet: 'Phone not linked. Open Kite Mobile.',
+        });
+      }
+    }
+    navigateTo('/pages/voice', (msg) => {
+      this.snippetLabel = msg;
+    });
+  },
+
+  startCall() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      const store = def.getStore();
+      const action = store.beginVoiceTurn({
+        mode: 'call',
+        agentId: this.currentAgent.agentId,
+        threadId: this.currentAgent.activeThreadId,
+        nowMs: Date.now(),
+      });
+      const res = def.sendAction(action);
+      if (!res || !res.ok) {
+        store.updateVoiceState({
+          reqId: action.reqId,
+          agentId: action.agentId,
+          status: 'error',
+          snippet: 'Phone not linked. Open Kite Mobile.',
+        });
+      }
+    }
+    navigateTo('/pages/voice', (msg) => {
+      this.snippetLabel = msg;
+    });
+  },
+
+  openApprovals() {
+    navigateTo('/pages/approvals', (msg) => {
+      this.snippetLabel = msg;
+    });
+  },
+
+  openSmoke() {
+    navigateTo('/pages/smoke', (msg) => {
+      this.snippetLabel = msg;
+    });
+  },
+};
+</script>

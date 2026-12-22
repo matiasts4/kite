@@ -139,6 +139,7 @@ export interface UseTerminalSnapshotPollerOptions {
   lastSeqRef?: React.MutableRefObject<number>;
   hasNotifiedExitRef?: React.MutableRefObject<boolean>;
   preferBinarySnapshot?: boolean;
+  enabled?: boolean;
 }
 
 export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOptions) {
@@ -167,6 +168,7 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
     onProcessExit,
     scheduleRender,
     preferBinarySnapshot = true,
+    enabled = true,
   } = options;
 
   const internalLastSeqRef = useRef<number>(0);
@@ -180,6 +182,8 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
   const internalResizeInFlightRef = useRef<boolean>(false);
   const resizeInFlightRef = options.resizeInFlightRef ?? internalResizeInFlightRef;
   const reconcilePtySizeRef = options.reconcilePtySizeRef;
+  const lastReconcileTargetRef = useRef<string>('');
+  const reconcileAttemptsRef = useRef<number>(0);
   const packedGridRef = useRef<GridState | null>(null);
   const preferBinarySnapshotRef = useRef(preferBinarySnapshot);
   preferBinarySnapshotRef.current = preferBinarySnapshot;
@@ -320,14 +324,24 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
         depth: snapshot.scrollbackDepth ?? 0,
       });
 
-      if (
-        appliedPtyColsRef.current > 0 &&
-        !resizeInFlightRef.current &&
-        (snapshot.cols !== appliedPtyColsRef.current ||
-          snapshot.rows !== appliedPtyRowsRef.current) &&
-        !isTerminalDividerDragging()
-      ) {
-        reconcilePtySizeRef?.current?.();
+      if (appliedPtyColsRef.current > 0 && appliedPtyRowsRef.current > 0) {
+        const targetKey = `${appliedPtyColsRef.current}x${appliedPtyRowsRef.current}`;
+        if (
+          snapshot.cols === appliedPtyColsRef.current &&
+          snapshot.rows === appliedPtyRowsRef.current
+        ) {
+          lastReconcileTargetRef.current = targetKey;
+          reconcileAttemptsRef.current = 0;
+        } else if (!resizeInFlightRef.current && !isTerminalDividerDragging()) {
+          if (lastReconcileTargetRef.current !== targetKey) {
+            lastReconcileTargetRef.current = targetKey;
+            reconcileAttemptsRef.current = 0;
+          }
+          if (reconcileAttemptsRef.current < 2) {
+            reconcileAttemptsRef.current += 1;
+            reconcilePtySizeRef?.current?.();
+          }
+        }
       }
 
       if (snapshot.full || scrollbackChanged) {
@@ -368,6 +382,10 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
   const paceRef = useRef<OutputPace>('focused');
 
   useEffect(() => {
+    if (!enabled) return;
+    packedGridRef.current = null;
+    lastReconcileTargetRef.current = '';
+    reconcileAttemptsRef.current = 0;
     let active = true;
     let inFlight = false;
     let pendingWake = false;
@@ -548,6 +566,9 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
         }
       } catch {
         inFlight = false;
+        if (active && liveRef.current && shouldScheduleFollowUp(pendingWake)) {
+          void pull(pendingFull, pendingFull);
+        }
       }
     };
 
@@ -593,6 +614,9 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
           return;
         }
         unlisten = stop;
+        if (liveRef.current && (lastSeqRef.current === 0 || matrixRef.current.length === 0)) {
+          void pull(true, true);
+        }
       });
 
       void listen<{
@@ -626,7 +650,7 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
       unlisten?.();
       unlistenRotated?.();
     };
-  }, [applySnapshot, hasNotifiedExitRef, lastSeqRef, sessionId]);
+  }, [applySnapshot, enabled, hasNotifiedExitRef, lastSeqRef, sessionId]);
 
   const immediatePoll = useCallback(() => {
     immediatePollRef.current?.();

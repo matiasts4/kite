@@ -811,4 +811,384 @@ describe('TerminalCanvasSurface', () => {
       rectSpy.mockRestore();
     }
   });
+
+  it('recovers initial paint when host becomes measurable after >8 empty rAF frames without manual resize', async () => {
+    const prevRO = globalThis.ResizeObserver;
+    const prevGetContext = HTMLCanvasElement.prototype.getContext;
+    const prevCanvasRect = HTMLCanvasElement.prototype.getBoundingClientRect;
+    const prevDivRect = HTMLDivElement.prototype.getBoundingClientRect;
+    const observers: Array<() => void> = [];
+    const fillText = vi.fn();
+
+    class CapturingResizeObserver {
+      private cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        observers.push(() => this.cb([], this as unknown as ResizeObserver));
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+
+    let box = { width: 0, height: 0 };
+    const makeRect = () =>
+      ({
+        width: box.width,
+        height: box.height,
+        top: 0,
+        left: 0,
+        right: box.width,
+        bottom: box.height,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const mockCtx = {
+      fillStyle: '',
+      font: '',
+      textBaseline: 'alphabetic',
+      textAlign: 'left',
+      imageSmoothingEnabled: true,
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      fillText,
+      measureText: () => ({ width: 8 }),
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      translate: vi.fn(),
+      strokeRect: vi.fn(),
+    };
+
+    globalThis.ResizeObserver = CapturingResizeObserver as unknown as typeof ResizeObserver;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx as any);
+    HTMLCanvasElement.prototype.getBoundingClientRect = makeRect;
+    HTMLDivElement.prototype.getBoundingClientRect = makeRect;
+
+    try {
+      (invokeCommand as any).mockImplementation((cmd: string) => {
+        if (cmd === 'poll_terminal_snapshot') {
+          return Promise.resolve({
+            kind: 'snapshot',
+            snapshot: {
+              seq: 1,
+              cols: 20,
+              rows: 4,
+              alternateScreen: false,
+              cursor: { visible: true, col: 0, row: 0, shape: 'bar' },
+              dirtyRows: [
+                {
+                  rowIdx: 0,
+                  cells: Array.from('PROMPT').map((ch) => ({
+                    ch,
+                    width: 1,
+                    fg: [250, 250, 250] as [number, number, number],
+                    bg: [10, 10, 10] as [number, number, number],
+                    hasBg: false,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    inverse: false,
+                    dim: false,
+                  })),
+                },
+              ],
+              full: true,
+            },
+          });
+        }
+        return Promise.resolve(null);
+      });
+
+      const { container } = render(<TerminalCanvasSurface sessionId="late-paint-1" />);
+      const canvas = container.querySelector('canvas.terminal-canvas-surface') as HTMLCanvasElement;
+
+      // Exhaust >8 rAF retry frames while container is still 0x0 (jsdom default canvas is 300x150).
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      });
+      expect(canvas.width).toBe(300);
+      expect(fillText).not.toHaveBeenCalled();
+
+      // Container finally commits real layout dimensions; observer notifies surface.
+      box = { width: 400, height: 200 };
+      await act(async () => {
+        for (const fire of observers) fire();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+
+      expect(canvas.width).toBe(400);
+      expect(fillText.mock.calls.some(([txt]) => String(txt).includes('PROMPT'))).toBe(true);
+      // Even while the backend snapshot lags at 20x4, reconcile retries stay strictly bounded (no infinite resize<->poll loop).
+      const resizeCalls = vi
+        .mocked(invokeCommand)
+        .mock.calls.filter(([cmd]) => cmd === 'resize_terminal');
+      expect(resizeCalls.length).toBeLessThanOrEqual(4);
+    } finally {
+      globalThis.ResizeObserver = prevRO;
+      HTMLCanvasElement.prototype.getContext = prevGetContext;
+      HTMLCanvasElement.prototype.getBoundingClientRect = prevCanvasRect;
+      HTMLDivElement.prototype.getBoundingClientRect = prevDivRect;
+    }
+  });
+
+  it('ignores kite:retained-surface-attached events for unrelated resourceKeys', async () => {
+    (invokeCommand as any).mockResolvedValue({ kind: 'unchanged', seq: 0 });
+    render(
+      <div className="workbench-retained-surface" data-resource-key="terminal:mine">
+        <TerminalCanvasSurface sessionId="mine" />
+      </div>
+    );
+
+    await waitFor(() => {
+      expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+        sessionId: 'mine',
+        live: true,
+      });
+    });
+
+    vi.mocked(invokeCommand).mockClear();
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:retained-surface-attached', {
+          detail: { resourceKey: 'thread:other' },
+        })
+      );
+    });
+
+    expect(
+      vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'replenish_terminal_credit')
+    ).toHaveLength(0);
+    expect(
+      vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'poll_terminal_snapshot_bin' || cmd === 'poll_terminal_snapshot')
+    ).toHaveLength(0);
+  });
+
+  it('freezes canvas CSS size and skips redraw/resize during divider drag, then resyncs once on drag end', async () => {
+    const prevRO = globalThis.ResizeObserver;
+    const prevGetContext = HTMLCanvasElement.prototype.getContext;
+    const prevCanvasRect = HTMLCanvasElement.prototype.getBoundingClientRect;
+    const prevDivRect = HTMLDivElement.prototype.getBoundingClientRect;
+    const observers: Array<() => void> = [];
+    const fillRect = vi.fn();
+
+    class CapturingResizeObserver {
+      private cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        observers.push(() => this.cb([], this as unknown as ResizeObserver));
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+
+    let box = { width: 400, height: 200 };
+    const makeRect = () =>
+      ({
+        width: box.width,
+        height: box.height,
+        top: 0,
+        left: 0,
+        right: box.width,
+        bottom: box.height,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const mockCtx = {
+      fillStyle: '',
+      font: '',
+      textBaseline: 'alphabetic',
+      textAlign: 'left',
+      imageSmoothingEnabled: true,
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      clearRect: vi.fn(),
+      fillRect,
+      fillText: vi.fn(),
+      measureText: () => ({ width: 8 }),
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      translate: vi.fn(),
+      strokeRect: vi.fn(),
+    };
+
+    const { setTerminalDividerDragging } = await import('../../lib/terminalViewport');
+    globalThis.ResizeObserver = CapturingResizeObserver as unknown as typeof ResizeObserver;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx as any);
+    HTMLCanvasElement.prototype.getBoundingClientRect = makeRect;
+    HTMLDivElement.prototype.getBoundingClientRect = makeRect;
+    vi.useFakeTimers();
+
+    try {
+      (invokeCommand as any).mockResolvedValue({ kind: 'unchanged', seq: 0 });
+      const { container } = render(<TerminalCanvasSurface sessionId="drag-freeze-1" />);
+      const canvas = container.querySelector('canvas.terminal-canvas-surface') as HTMLCanvasElement;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(canvas.width).toBe(400);
+      expect(canvas.height).toBe(200);
+
+      vi.mocked(invokeCommand).mockClear();
+      fillRect.mockClear();
+
+      act(() => {
+        setTerminalDividerDragging(true);
+      });
+
+      // Simulate multiple drag frames resizing the container.
+      for (const nextWidth of [450, 500, 560]) {
+        box = { width: nextWidth, height: 200 };
+        await act(async () => {
+          for (const fire of observers) fire();
+          await vi.advanceTimersByTimeAsync(20);
+        });
+      }
+
+      // Canvas stays frozen at pre-drag dimensions with zero backing-store reallocation or redraw.
+      expect(canvas.width).toBe(400);
+      expect(canvas.style.width).toBe('400px');
+      expect(canvas.style.height).toBe('200px');
+      expect(fillRect).not.toHaveBeenCalled();
+      expect(
+        vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'resize_terminal')
+      ).toHaveLength(0);
+
+      // Releasing the divider restores 100% sizing and sends a single resize_terminal.
+      act(() => {
+        setTerminalDividerDragging(false);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+
+      expect(canvas.style.width).toBe('100%');
+      expect(canvas.style.height).toBe('100%');
+      expect(canvas.width).toBe(560);
+      expect(
+        vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'resize_terminal')
+      ).toHaveLength(1);
+    } finally {
+      setTerminalDividerDragging(false);
+      vi.useRealTimers();
+      globalThis.ResizeObserver = prevRO;
+      HTMLCanvasElement.prototype.getContext = prevGetContext;
+      HTMLCanvasElement.prototype.getBoundingClientRect = prevCanvasRect;
+      HTMLDivElement.prototype.getBoundingClientRect = prevDivRect;
+    }
+  });
+
+  it('recovers a bottom/split terminal that mounts at 0x0 and later commits real dimensions without toggling aria-hidden', async () => {
+    const prevRO = globalThis.ResizeObserver;
+    const prevDivRect = HTMLDivElement.prototype.getBoundingClientRect;
+    const observers: Array<() => void> = [];
+    class MockRO {
+      private cb: () => void;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = () => cb([], this as unknown as ResizeObserver);
+      }
+      observe() {
+        observers.push(this.cb);
+      }
+      disconnect() {}
+    }
+
+    let box = { width: 0, height: 0 };
+    HTMLDivElement.prototype.getBoundingClientRect = () =>
+      ({
+        width: box.width,
+        height: box.height,
+        top: 0,
+        left: 0,
+        right: box.width,
+        bottom: box.height,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    globalThis.ResizeObserver = MockRO as unknown as typeof ResizeObserver;
+
+    try {
+      (invokeCommand as any).mockResolvedValue({ kind: 'unchanged', seq: 0 });
+      render(<TerminalCanvasSurface sessionId="bottom-zero-mount-1" />);
+
+      await waitFor(() => {
+        expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+          sessionId: 'bottom-zero-mount-1',
+          live: true,
+        });
+      });
+
+      vi.mocked(invokeCommand).mockClear();
+
+      // Simulate bottom drawer / vertical bottom split committing its real height after mount.
+      box = { width: 720, height: 220 };
+      await act(async () => {
+        for (const fire of observers) fire();
+      });
+
+      await waitFor(() => {
+        expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+          sessionId: 'bottom-zero-mount-1',
+          live: true,
+        });
+        expect(invokeCommand).toHaveBeenCalledWith('replenish_terminal_credit', {
+          sessionId: 'bottom-zero-mount-1',
+          amount: 1,
+        });
+        expect(invokeCommand).toHaveBeenCalledWith(
+          'resize_terminal',
+          expect.objectContaining({ sessionId: 'bottom-zero-mount-1' }),
+        );
+        expect(invokeCommand).toHaveBeenCalledWith(
+          'poll_terminal_snapshot',
+          expect.objectContaining({ sessionId: 'bottom-zero-mount-1', sinceSeq: 0 }),
+        );
+      });
+    } finally {
+      globalThis.ResizeObserver = prevRO;
+      HTMLDivElement.prototype.getBoundingClientRect = prevDivRect;
+    }
+  });
+
+  it('defers snapshot polling and presentation RPCs until sessionReady becomes true', async () => {
+    (invokeCommand as any).mockResolvedValue({ kind: 'unchanged', seq: 0 });
+
+    const { rerender } = render(
+      <TerminalCanvasSurface sessionId="deferred-attach-1" sessionReady={false} sessionReadySeq={0} />
+    );
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+
+    expect(invokeCommand).not.toHaveBeenCalled();
+
+    rerender(
+      <TerminalCanvasSurface sessionId="deferred-attach-1" sessionReady={true} sessionReadySeq={1} />
+    );
+
+    await waitFor(() => {
+      expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+        sessionId: 'deferred-attach-1',
+        live: true,
+      });
+      expect(invokeCommand).toHaveBeenCalledWith(
+        'poll_terminal_snapshot',
+        expect.objectContaining({ sessionId: 'deferred-attach-1', sinceSeq: 0 }),
+      );
+    });
+  });
 });

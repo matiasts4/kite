@@ -128,6 +128,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     setEngine,
     status,
     setStatus,
+    sessionReadySeq,
     exitCode,
     setExitCode,
     oscTitle,
@@ -544,6 +545,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             workspaceId={workspaceId}
             engine={effectiveEngine}
             isFallbackShell={isFallbackShell}
+            sessionReady={status === 'running' || status === 'exited'}
+            sessionReadySeq={sessionReadySeq}
             isFocused={isFocused}
             className="terminal-surface-host"
             onTitleChange={handleTitleChange}

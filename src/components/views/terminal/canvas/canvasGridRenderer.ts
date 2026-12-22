@@ -1,5 +1,10 @@
 import { resolveTerminalFontFamily, type TerminalAppearancePrefs } from '../../../../lib/terminalAppearancePrefs';
 import { isProceduralSpriteChar, drawProceduralSprite } from '../../../../lib/terminalSprites';
+import {
+  ensureReadableContrast,
+  hexToRgb,
+  rgbToHex,
+} from '../../../../lib/terminalUx/terminalThemeImport';
 import { isTerminalBenchmarkActive, recordFramePaint } from './terminalBenchMetrics';
 import type { GridFindHit } from './terminalGridText';
 import {
@@ -16,6 +21,37 @@ import {
 } from './terminalCanvasTypes';
 
 export const MAX_TERMINAL_CANVAS_DPR = 1.5;
+
+const MAX_CONTRAST_CACHE_SIZE = 512;
+const contrastCssCache = new Map<string, string>();
+
+function resolveContrastedFgCss(
+  fgR: number,
+  fgG: number,
+  fgB: number,
+  bgR: number,
+  bgG: number,
+  bgB: number,
+  minRatio: number,
+): string {
+  const key = `${minRatio}|${(fgR << 16) | (fgG << 8) | fgB}|${(bgR << 16) | (bgG << 8) | bgB}`;
+  const cached = contrastCssCache.get(key);
+  if (cached !== undefined) return cached;
+
+  const fgHex = rgbToHex([fgR, fgG, fgB]);
+  const bgHex = rgbToHex([bgR, bgG, bgB]);
+  const result = ensureReadableContrast(fgHex, bgHex, minRatio);
+  const outRgb = result.adjusted ? hexToRgb(result.color) : null;
+  const css = outRgb
+    ? `rgb(${outRgb[0]},${outRgb[1]},${outRgb[2]})`
+    : `rgb(${fgR},${fgG},${fgB})`;
+
+  if (contrastCssCache.size >= MAX_CONTRAST_CACHE_SIZE) {
+    contrastCssCache.clear();
+  }
+  contrastCssCache.set(key, css);
+  return css;
+}
 
 export function resolveTerminalCanvasDpr(): number {
   const raw = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
@@ -55,6 +91,8 @@ export interface CanvasRenderState {
   cursorBlinkOn?: boolean;
   onPaintRow?: (row: number) => void;
   theme?: TerminalCanvasThemeColors;
+  /** Optional minimum WCAG contrast ratio (e.g. 4.5) for auto-boosting cell foregrounds. Disabled when omitted or <= 1. */
+  minContrastRatio?: number;
 }
 
 export function renderCanvasGrid(state: CanvasRenderState): number {
@@ -78,7 +116,15 @@ export function renderCanvasGrid(state: CanvasRenderState): number {
     cursorBlinkOn = true,
     onPaintRow,
     theme = resolveTerminalCanvasTheme(),
+    minContrastRatio,
   } = state;
+
+  const effectiveMinContrast =
+    typeof minContrastRatio === 'number' &&
+    Number.isFinite(minContrastRatio) &&
+    minContrastRatio > 1
+      ? minContrastRatio
+      : 0;
 
   const ctx = canvas.getContext('2d', { alpha: true });
   if (!ctx) return 0;
@@ -261,7 +307,13 @@ export function renderCanvasGrid(state: CanvasRenderState): number {
       const cp = ch ? ch.codePointAt(0) ?? 32 : 32;
 
       const [fgR, fgG, fgB] = remapTerminalCellRgb(cell.fg, theme);
-      const fgCss = `rgb(${fgR},${fgG},${fgB})`;
+      let fgCss: string;
+      if (effectiveMinContrast > 0) {
+        const bgRgb = cell.hasBg ? remapTerminalCellRgb(cell.bg, theme) : theme.bgRgb;
+        fgCss = resolveContrastedFgCss(fgR, fgG, fgB, bgRgb[0], bgRgb[1], bgRgb[2], effectiveMinContrast);
+      } else {
+        fgCss = `rgb(${fgR},${fgG},${fgB})`;
+      }
 
       // Underline decoration
       if (cell.underline) {
@@ -334,7 +386,13 @@ export function renderCanvasGrid(state: CanvasRenderState): number {
             nextCell.underline !== cell.underline ||
             nextCell.fg[0] !== cell.fg[0] ||
             nextCell.fg[1] !== cell.fg[1] ||
-            nextCell.fg[2] !== cell.fg[2]
+            nextCell.fg[2] !== cell.fg[2] ||
+            (effectiveMinContrast > 0 &&
+              (nextCell.hasBg !== cell.hasBg ||
+                (cell.hasBg &&
+                  (nextCell.bg[0] !== cell.bg[0] ||
+                    nextCell.bg[1] !== cell.bg[1] ||
+                    nextCell.bg[2] !== cell.bg[2]))))
           ) {
             break;
           }

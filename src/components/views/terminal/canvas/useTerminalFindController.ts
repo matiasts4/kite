@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
-import { collectFindHits, type GridFindHit } from './terminalGridText';
+import { collectFindHitsDetailed, type GridFindHit } from './terminalGridText';
 import type { CellSnapshot } from './terminalCanvasTypes';
 
 export interface UseTerminalFindControllerOptions {
@@ -13,6 +13,8 @@ export interface UseTerminalFindControllerOptions {
   findHitsRef: React.MutableRefObject<GridFindHit[]>;
   findIndexRef: React.MutableRefObject<number>;
   findOpenRef: React.MutableRefObject<boolean>;
+  caseSensitive?: boolean;
+  useRegex?: boolean;
 }
 
 export function useTerminalFindController({
@@ -25,14 +27,23 @@ export function useTerminalFindController({
   findHitsRef,
   findIndexRef,
   findOpenRef,
+  caseSensitive = false,
+  useRegex = false,
 }: UseTerminalFindControllerOptions) {
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findIndex, setFindIndex] = useState(0);
   const [findCount, setFindCount] = useState(0);
+  const [regexError, setRegexError] = useState<string | null>(null);
 
   const findQueryRef = useRef('');
   const findInputRef = useRef<HTMLInputElement>(null);
+  const caseSensitiveRef = useRef(caseSensitive);
+  const useRegexRef = useRef(useRegex);
+  const prevFindOptsRef = useRef({ caseSensitive, useRegex });
+
+  caseSensitiveRef.current = caseSensitive;
+  useRegexRef.current = useRegex;
 
   useEffect(() => {
     if (findOpen) findInputRef.current?.focus();
@@ -47,6 +58,7 @@ export function useTerminalFindController({
     setFindQuery('');
     setFindIndex(0);
     setFindCount(0);
+    setRegexError(null);
   }, [sessionId]);
 
   const applyFindQuery = useCallback(
@@ -55,15 +67,33 @@ export function useTerminalFindController({
       setFindQuery(query);
       if (!query.trim()) {
         findHitsRef.current = [];
+        findIndexRef.current = 0;
         setFindCount(0);
         setFindIndex(0);
+        setRegexError(null);
         scheduleRender();
         return;
       }
-      const local = collectFindHits(matrixRef.current, rowWrappedRef.current, query);
-      if (local.length > 0) {
-        findHitsRef.current = local;
-        setFindCount(local.length);
+      const opts = { caseSensitive, useRegex };
+      const localResult = collectFindHitsDetailed(
+        matrixRef.current,
+        rowWrappedRef.current,
+        query,
+        opts,
+      );
+      if (localResult.error) {
+        findHitsRef.current = [];
+        findIndexRef.current = 0;
+        setFindCount(0);
+        setFindIndex(0);
+        setRegexError(localResult.error);
+        scheduleRender();
+        return;
+      }
+      setRegexError(null);
+      if (localResult.hits.length > 0) {
+        findHitsRef.current = localResult.hits;
+        setFindCount(localResult.hits.length);
         setFindIndex(0);
         findIndexRef.current = 0;
         scheduleRender();
@@ -74,9 +104,13 @@ export function useTerminalFindController({
         { sessionId, query, limit: 40 },
       )
         .then(async (res) => {
+          const isStale = () =>
+            findQueryRef.current !== query ||
+            caseSensitiveRef.current !== caseSensitive ||
+            useRegexRef.current !== useRegex;
           const hit = res?.hits?.[0];
-          if (!hit || findQueryRef.current !== query) {
-            if (findQueryRef.current === query) {
+          if (!hit || isStale()) {
+            if (!isStale()) {
               findHitsRef.current = [];
               setFindCount(0);
               scheduleRender();
@@ -84,18 +118,37 @@ export function useTerminalFindController({
             return;
           }
           await pullViewport({ absoluteOffset: hit.scrollbackOffset });
-          if (findQueryRef.current !== query) return;
-          const next = collectFindHits(matrixRef.current, rowWrappedRef.current, query);
-          findHitsRef.current = next;
-          setFindCount(next.length);
+          if (isStale()) return;
+          const nextResult = collectFindHitsDetailed(
+            matrixRef.current,
+            rowWrappedRef.current,
+            query,
+            { caseSensitive, useRegex },
+          );
+          findHitsRef.current = nextResult.hits;
+          setRegexError(nextResult.error);
+          setFindCount(nextResult.hits.length);
           setFindIndex(0);
           findIndexRef.current = 0;
           scheduleRender();
         })
         .catch(() => {});
     },
-    [pullViewport, scheduleRender, sessionId, matrixRef, rowWrappedRef]
+    [pullViewport, scheduleRender, sessionId, matrixRef, rowWrappedRef, caseSensitive, useRegex]
   );
+
+  useEffect(() => {
+    const changed =
+      prevFindOptsRef.current.caseSensitive !== caseSensitive ||
+      prevFindOptsRef.current.useRegex !== useRegex;
+    prevFindOptsRef.current = { caseSensitive, useRegex };
+    if (!changed) return;
+    if (!findOpenRef.current || !findQueryRef.current.trim()) {
+      setRegexError(null);
+      return;
+    }
+    applyFindQuery(findQueryRef.current);
+  }, [caseSensitive, useRegex, applyFindQuery, findOpenRef]);
 
   const stepFind = useCallback(
     (direction: 1 | -1) => {
@@ -114,18 +167,22 @@ export function useTerminalFindController({
     findHitsRef.current = [];
     setFindOpen(false);
     setFindCount(0);
+    setRegexError(null);
     scheduleRender();
     inputRef.current?.focus();
   }, [scheduleRender, inputRef]);
 
   const onViewportMetricsFind = useCallback((_depth: number) => {
     if (findOpenRef.current && findQueryRef.current.trim()) {
-      findHitsRef.current = collectFindHits(
+      const result = collectFindHitsDetailed(
         matrixRef.current,
         rowWrappedRef.current,
         findQueryRef.current,
+        { caseSensitive: caseSensitiveRef.current, useRegex: useRegexRef.current },
       );
-      const count = findHitsRef.current.length;
+      findHitsRef.current = result.hits;
+      setRegexError((prev) => (prev === result.error ? prev : result.error));
+      const count = result.hits.length;
       setFindCount((prev) => (prev === count ? prev : count));
       setFindIndex((prev) => {
         const next = count === 0 ? 0 : Math.min(prev, count - 1);
@@ -141,6 +198,7 @@ export function useTerminalFindController({
     findQuery,
     findIndex,
     findCount,
+    regexError,
     findHitsRef,
     findIndexRef,
     findQueryRef,

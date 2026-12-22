@@ -4,13 +4,16 @@ import type { TerminalAppearancePrefs } from '../../../../lib/terminalAppearance
 import {
   isTerminalDividerDragging,
   onTerminalDividerDragEnd,
+  onTerminalDividerDragStart,
 } from '../../../../lib/terminalViewport';
+import { resolveTerminalCanvasDpr } from './canvasGridRenderer';
 import { finishPtyResize, planStartupNudge, requestPtyResize } from './ptyResizeGate';
 import { measureTerminalCanvasGrid } from './terminalCanvasTypes';
 
 export interface UseTerminalPtyResizeOptions {
   sessionId?: string;
   containerRef: React.RefObject<HTMLDivElement | null>;
+  canvasRef?: React.RefObject<HTMLCanvasElement | null>;
   cachedRectRef: React.MutableRefObject<DOMRect | null>;
   cellWidthRef: React.MutableRefObject<number>;
   cellHeightRef: React.MutableRefObject<number>;
@@ -26,11 +29,13 @@ export interface UseTerminalPtyResizeOptions {
   resizeInFlightRef: React.MutableRefObject<boolean>;
   queuedPtyRef: React.MutableRefObject<{ cols: number; rows: number } | null>;
   reconcilePtySizeRef?: React.MutableRefObject<(() => void) | null>;
+  enabled?: boolean;
 }
 
 export function useTerminalPtyResize({
   sessionId,
   containerRef,
+  canvasRef,
   cachedRectRef,
   cellWidthRef,
   cellHeightRef,
@@ -46,11 +51,36 @@ export function useTerminalPtyResize({
   resizeInFlightRef,
   queuedPtyRef,
   reconcilePtySizeRef,
+  enabled = true,
 }: UseTerminalPtyResizeOptions) {
   const startupNudgeArmedRef = useRef(false);
   const startupNudgeTimerRef = useRef<number | null>(null);
   const postResizeResyncTimerRef = useRef<number | null>(null);
   const queuedForceRef = useRef(false);
+  const canvasFrozenRef = useRef(false);
+
+  const freezeCanvasForDrag = useCallback(() => {
+    const canvas = canvasRef?.current;
+    if (!canvas || canvasFrozenRef.current) return;
+    if (canvas.width <= 0 || canvas.height <= 0) return;
+    const dpr = resolveTerminalCanvasDpr();
+    canvas.style.width = `${canvas.width / dpr}px`;
+    canvas.style.height = `${canvas.height / dpr}px`;
+    canvasFrozenRef.current = true;
+  }, [canvasRef]);
+
+  const unfreezeCanvasAfterDrag = useCallback(() => {
+    const canvas = canvasRef?.current;
+    if (canvas && canvasFrozenRef.current) {
+      canvas.style.width = '100%';
+      canvas.style.height = '100%';
+    }
+    canvasFrozenRef.current = false;
+  }, [canvasRef]);
+
+  useEffect(() => {
+    startupNudgeArmedRef.current = false;
+  }, [sessionId]);
 
   const flushPtyResizeRef = useRef<() => void>(() => {});
   const sendPtyResizeRef = useRef<(cols: number, rows: number, force?: boolean) => void>(() => {});
@@ -84,7 +114,6 @@ export function useTerminalPtyResize({
     resizeInFlightRef.current = decision.gate.inFlight;
     if (!decision.send) {
       resizeInFlightRef.current = false;
-      resumePoll();
       schedulePostResizeSettle();
       return;
     }
@@ -106,6 +135,7 @@ export function useTerminalPtyResize({
 
     if (reconcilePtySizeRef) {
       reconcilePtySizeRef.current = () => {
+        if (appliedPtyColsRef.current <= 0 || appliedPtyRowsRef.current <= 0) return;
         sendPtyResizeRef.current(
           appliedPtyColsRef.current,
           appliedPtyRowsRef.current,
@@ -195,11 +225,14 @@ export function useTerminalPtyResize({
       if (isTerminalDividerDragging() && !forceImmediate) {
         return;
       }
+      if (!enabled) {
+        return;
+      }
 
       sendPtyResizeRef.current(metrics.cols, metrics.rows, forceImmediate);
       armStartupNudge(metrics.cols, metrics.rows);
     },
-    [prefs, scheduleRender, sessionId, containerRef, cachedRectRef, cellWidthRef, cellHeightRef, baselineOffsetRef, gridColsRef, gridRowsRef]
+    [enabled, prefs, scheduleRender, sessionId, containerRef, cachedRectRef, cellWidthRef, cellHeightRef, baselineOffsetRef, gridColsRef, gridRowsRef]
   );
 
   // Sync PTY whenever prefs change
@@ -214,6 +247,10 @@ export function useTerminalPtyResize({
 
     let resizeTimer: number | null = null;
     const onContainerResize = () => {
+      if (isTerminalDividerDragging()) {
+        freezeCanvasForDrag();
+        return;
+      }
       const rect = container.getBoundingClientRect();
       cachedRectRef.current = rect;
       if (rect.width < 120 || rect.height < 60) return;
@@ -225,10 +262,6 @@ export function useTerminalPtyResize({
       gridColsRef.current = metrics.cols;
       gridRowsRef.current = metrics.rows;
       scheduleRender();
-
-      if (isTerminalDividerDragging()) {
-        return;
-      }
 
       if (
         metrics.cols === appliedPtyColsRef.current &&
@@ -247,7 +280,7 @@ export function useTerminalPtyResize({
 
       resizeTimer = window.setTimeout(() => {
         resizeTimer = null;
-        if (isTerminalDividerDragging()) return;
+        if (!enabled || isTerminalDividerDragging()) return;
         const latestRect = container.getBoundingClientRect();
         cachedRectRef.current = latestRect;
         if (latestRect.width < 120 || latestRect.height < 60) return;
@@ -264,11 +297,20 @@ export function useTerminalPtyResize({
       ro.observe(container);
     }
 
+    const unbindDragStart = onTerminalDividerDragStart(() => {
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = null;
+      }
+      freezeCanvasForDrag();
+    });
+
     const unbindDragEnd = onTerminalDividerDragEnd(() => {
       if (resizeTimer !== null) {
         window.clearTimeout(resizeTimer);
         resizeTimer = null;
       }
+      unfreezeCanvasAfterDrag();
       syncGridAndResizePty(true);
     });
 
@@ -283,7 +325,9 @@ export function useTerminalPtyResize({
 
     return () => {
       ro?.disconnect();
+      unbindDragStart();
       unbindDragEnd();
+      unfreezeCanvasAfterDrag();
       window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('kite:layout-resized', handleLayoutResize);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
@@ -296,7 +340,7 @@ export function useTerminalPtyResize({
         postResizeResyncTimerRef.current = null;
       }
     };
-  }, [prefs, scheduleRender, syncGridAndResizePty, containerRef, cachedRectRef, cellWidthRef, cellHeightRef, baselineOffsetRef, gridColsRef, gridRowsRef]);
+  }, [prefs, scheduleRender, syncGridAndResizePty, containerRef, cachedRectRef, cellWidthRef, cellHeightRef, baselineOffsetRef, gridColsRef, gridRowsRef, freezeCanvasForDrag, unfreezeCanvasAfterDrag]);
 
   // Fonts ready listener
   useEffect(() => {

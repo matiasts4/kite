@@ -123,6 +123,10 @@ export interface TerminalCanvasSurfaceProps {
   workspaceId?: string | null;
   engine?: string;
   isFallbackShell?: boolean;
+  /** True once the owning view has finished attaching/starting the session (defaults to true). */
+  sessionReady?: boolean;
+  /** Monotonic sequence incremented each time the owning session finishes attaching or restarting. */
+  sessionReadySeq?: number;
   className?: string;
   isFocused?: boolean;
   onFocus?: () => void;

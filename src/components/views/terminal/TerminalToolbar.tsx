@@ -1,7 +1,12 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Zap } from 'lucide-react';
+import { invokeCommand } from '../../../lib/ipc';
 import { type TerminalAppearancePrefs } from '../../../lib/terminalAppearancePrefs';
 import { useMessages } from '../../../lib/i18n';
 import { codeTerminalMessages } from '../../../lib/i18n/messages/codeTerminal';
+import type { QuickCommand } from '../../../lib/terminalUx/quickCommandsStore';
+import { QuickCommandsPopover } from '../../terminal-ux/QuickCommandsPopover';
+import { CHAT_INSERT_DRAFT_EVENT } from '../../terminal-ux/useTerminalUxOverlay';
 import {
   CloseIcon,
   FolderIcon,
@@ -28,6 +33,7 @@ export interface TerminalToolbarProps {
   onTerminate: () => void;
   onLaunch: () => void;
   onClose?: () => void;
+  onRunQuickCommand?: (command: QuickCommand) => void;
 }
 
 export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
@@ -44,8 +50,54 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
   onTerminate,
   onLaunch,
   onClose,
+  onRunQuickCommand,
 }) => {
   const { t } = useMessages(codeTerminalMessages);
+  const [quickCommandsOpen, setQuickCommandsOpen] = useState(false);
+  const quickCommandsWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!quickCommandsOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (quickCommandsWrapRef.current && !quickCommandsWrapRef.current.contains(event.target as Node)) {
+        setQuickCommandsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [quickCommandsOpen]);
+
+  const handleRunQuickCommand = useCallback(
+    (command: QuickCommand) => {
+      setQuickCommandsOpen(false);
+      if (onRunQuickCommand) {
+        onRunQuickCommand(command);
+        return;
+      }
+      if (command.kind === 'prompt') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent(CHAT_INSERT_DRAFT_EVENT, {
+              detail: { text: command.body, source: 'terminal-quick-command', sessionId, workspaceId },
+            }),
+          );
+        }
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(command.body).catch((err) => {
+            console.warn('[TerminalToolbar] Clipboard write failed:', err);
+          });
+        }
+        return;
+      }
+      if (!sessionId) return;
+      const input = command.executeOnRun ? `${command.body}\r` : command.body;
+      void invokeCommand('write_terminal', { sessionId, input }).catch((err) => {
+        console.warn('[TerminalToolbar] Failed to send quick command:', err);
+      });
+    },
+    [onRunQuickCommand, sessionId, workspaceId],
+  );
+
   return (
     <header className="terminal-toolbar">
       <div className="terminal-toolbar__left">
@@ -95,6 +147,31 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
           <option value="codex">Codex</option>
           <option value="gemini">Gemini CLI</option>
         </select>
+
+        <div ref={quickCommandsWrapRef} style={{ position: 'relative' }}>
+          <button
+            onClick={() => setQuickCommandsOpen((prev) => !prev)}
+            className="terminal-btn terminal-btn--ghost"
+            title="Quick Commands"
+            aria-label="Quick Commands"
+            aria-haspopup="dialog"
+            aria-expanded={quickCommandsOpen}
+            type="button"
+          >
+            <Zap size={13} aria-hidden="true" />
+            <span>Commands</span>
+          </button>
+          {quickCommandsOpen ? (
+            <div style={{ position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 90 }}>
+              <QuickCommandsPopover
+                open={quickCommandsOpen}
+                workspaceId={workspaceId}
+                onRunCommand={handleRunQuickCommand}
+                onClose={() => setQuickCommandsOpen(false)}
+              />
+            </div>
+          ) : null}
+        </div>
 
         <button
           onClick={onClear}

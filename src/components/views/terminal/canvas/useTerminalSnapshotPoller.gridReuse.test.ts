@@ -266,4 +266,42 @@ describe('useTerminalSnapshotPoller packed grid reuse', () => {
     const latestRelRow = -(MAX_ROW_CACHE_ENTRIES + 119);
     expect(cache.get(latestRelRow)).toBe(row);
   });
+
+  it('retries a queued wake after a transient binary/JSON poll error instead of dropping it', async () => {
+    let rejectFirst!: (err: Error) => void;
+    let binCallCount = 0;
+    const recoveredFrame = encodeBinarySnapshot(frame(1, true, [{ idx: 0, text: 'RECOVER' }]));
+
+    vi.mocked(invokeCommand).mockImplementation((cmd: string) => {
+      if (cmd === 'poll_terminal_snapshot_bin') {
+        binCallCount += 1;
+        if (binCallCount === 1) {
+          return new Promise<Uint8Array>((_resolve, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve(recoveredFrame);
+      }
+      if (cmd === 'poll_terminal_snapshot') {
+        return Promise.reject(new Error('transient ipc failure'));
+      }
+      return Promise.resolve(null);
+    });
+
+    const { options, matrixRef } = makeOptions({ sessionId: 'retry-after-err-1' });
+    const { result } = renderHook(() => useTerminalSnapshotPoller(options));
+
+    await waitFor(() => expect(binCallCount).toBe(1));
+
+    // Queue a wake while the first pull is still in flight and will reject.
+    act(() => {
+      result.current.immediatePoll();
+      rejectFirst(new Error('temporary daemon restart'));
+    });
+
+    await waitFor(() => {
+      expect(binCallCount).toBe(2);
+      expect(matrixRef.current[0]?.slice(0, 7).map((c) => c.ch).join('')).toBe('RECOVER');
+    });
+  });
 });

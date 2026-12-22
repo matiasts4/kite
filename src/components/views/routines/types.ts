@@ -12,7 +12,11 @@ export type RoutineEventKind =
   | 'on_task_state_change'
   | 'on_teammate_message'
   | 'on_routine_complete'
-  | 'on_session_open';
+  | 'on_session_open'
+  | 'on_github_pr_review_requested'
+  | 'on_github_ci_failed'
+  | 'on_github_pr_merged'
+  | 'on_github_issue_opened';
 
 export type RoutineOutputAction =
   | 'notify_desktop'
@@ -68,6 +72,9 @@ export interface RoutineItem {
   precheckCommand?: string | null;
   precheckExpect?: RoutinePrecheckExpect;
   oneShot?: boolean;
+  once?: boolean;
+  onceCompletedReason?: string | null;
+  linkedItemId?: string | null;
   deadlineUnixMs?: number | null;
   routineMode?: RoutineMode | null;
   backgroundPreset?: SafeBackgroundPreset | null;
@@ -124,6 +131,9 @@ export interface RoutineDraft {
   precheckCommand?: string | null;
   precheckExpect?: RoutinePrecheckExpect;
   oneShot?: boolean;
+  once?: boolean;
+  onceCompletedReason?: string | null;
+  linkedItemId?: string | null;
   deadlineUnixMs?: number | null;
   nodeId?: string | null;
   budgetPolicy?: {

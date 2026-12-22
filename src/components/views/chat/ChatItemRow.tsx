@@ -51,9 +51,11 @@ import { BrowserContextPills } from './composer/BrowserContextPills';
 import {
   extractShowCanvasPayload,
   groupTranscriptRows,
+  isFailedShowCanvasToolItem,
   isHeartbeatOkText,
   isHiddenNoteItem,
   isInternalDispatchItem,
+  isStrictShowCanvasInvocation,
   liveActivityRowIndex,
   liveThoughtLine,
   reasoningPreviewRemainder,
@@ -65,11 +67,13 @@ import {
   type TranscriptRow,
 } from './chatItemHelpers';
 import { ChatWorkEntry, ChatWorkGroup } from './ChatWorkLog';
+import { CompactionDividerRow, type CompactionDividerRowProps } from './CompactionDividerRow';
 import { AssistantCitationChip } from './ChatCitationChip';
 import { useSmoothStreamingText } from './useSmoothStreamingText';
 import { McpAppFrame } from '../plugins/McpAppFrame';
-import { ShowInlineCard } from '../../mods/show/ShowInlineCard';
-import type { ShowBlockType } from '../../../lib/show/types';
+import { InlineSurfaceEntry } from '../../surfaces/InlineSurfaceEntry';
+import type { ShowViewSpec } from '../../../lib/show/types';
+import type { TranscriptSurfaceHome } from '../../../lib/surfaces/surfaceStore';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
@@ -303,62 +307,6 @@ function resolveInlineMcpApp(item: ChatItemWithMcpApp): ChatItemMcpAppMeta | nul
   };
 }
 
-interface InlineShowCardMeta {
-  pane: string;
-  title: string;
-  blockTypes: ShowBlockType[];
-  blockCount: number;
-  hasPendingQuestion: boolean;
-}
-
-const KNOWN_SHOW_BLOCK_TYPES = new Set<string>([
-  'markdown',
-  'stats',
-  'table',
-  'chart',
-  'flow',
-  'sequence',
-  'mermaid',
-  'blueprint',
-  'image',
-  'compare',
-  'diff',
-  'log',
-  'choice',
-  'confirm',
-  'prototype',
-]);
-
-function resolveInlineShowCard(item: ChatItemWithMcpApp, locale: AppLocale): InlineShowCardMeta | null {
-  const parsedInput = extractShowCanvasPayload(item);
-  if (!parsedInput) return null;
-
-  const pane = firstNonEmptyString(parsedInput.pane) ?? 'show';
-  const title =
-    firstNonEmptyString(parsedInput.title) ??
-    translate(chatViewCoreMessages, 'showCanvasFallback', undefined, locale);
-  const blocksRaw = Array.isArray(parsedInput.blocks) ? parsedInput.blocks : [];
-  const blockTypes: ShowBlockType[] = [];
-  let hasPendingQuestion = false;
-  for (const rawBlock of blocksRaw) {
-    const rec = asRecord(rawBlock);
-    const kind = typeof rec?.type === 'string' ? rec.type : '';
-    if (KNOWN_SHOW_BLOCK_TYPES.has(kind)) {
-      blockTypes.push(kind as ShowBlockType);
-      if ((kind === 'choice' || kind === 'confirm') && !rec?.answered) {
-        hasPendingQuestion = true;
-      }
-    }
-  }
-  return {
-    pane,
-    title,
-    blockTypes,
-    blockCount: blocksRaw.length || blockTypes.length || 1,
-    hasPendingQuestion,
-  };
-}
-
 function restoreErrorText(error: unknown, locale: AppLocale): string {
   if (typeof error === 'string' && error.trim()) return error;
   if (error instanceof Error && error.message.trim()) return error.message;
@@ -408,9 +356,13 @@ export interface ChatItemRowProps {
   item: ChatItemWithMcpApp;
   threadId?: string;
   workspaceId?: string | null;
+  workspacePath?: string | null;
   subagentRuns?: SubagentRun[] | null;
   matchedSubagentRun?: SubagentRun | null;
   swarmState?: SwarmState | null;
+  surfaceHomeMeta?: TranscriptSurfaceHome | null;
+  liveShowViews?: readonly ShowViewSpec[];
+  onShowViewUpdated?: (view: ShowViewSpec) => void;
   /** True when this row is new and should animate in. */
   enter?: boolean;
   onEditUserMessage?: (text: string) => void;
@@ -426,9 +378,13 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   item,
   threadId,
   workspaceId = null,
+  workspacePath = null,
   subagentRuns = null,
   matchedSubagentRun,
   swarmState = null,
+  surfaceHomeMeta = null,
+  liveShowViews,
+  onShowViewUpdated,
   enter = false,
   onEditUserMessage,
   onRewindTranscript,
@@ -856,6 +812,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                         openFileInRightDock({
                           candidate: targetCandidate,
                           workspaceId: effectiveWorkspaceId,
+                          ...(isDir ? { isDirectory: true } : {}),
                         });
                       }}
                     >
@@ -1134,8 +1091,12 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         />
       );
     }
-    const inlineShowCard = resolveInlineShowCard(item, locale);
-    if (inlineShowCard) {
+    const isSurfaceEntry =
+      isStrictShowCanvasInvocation(item) &&
+      (extractShowCanvasPayload(item) !== null ||
+        isFailedShowCanvasToolItem(item) ||
+        Boolean(item.streaming));
+    if (isSurfaceEntry) {
       return (
         <div className="chat-work-entry-app">
           <ChatWorkEntry
@@ -1144,13 +1105,14 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             running={item.streaming}
             enter={enter}
           />
-          <ShowInlineCard
-            pane={inlineShowCard.pane}
-            title={inlineShowCard.title}
-            blockTypes={inlineShowCard.blockTypes}
-            blockCount={inlineShowCard.blockCount}
-            hasPendingQuestion={inlineShowCard.hasPendingQuestion}
+          <InlineSurfaceEntry
+            item={item}
             threadId={threadId ?? null}
+            workspaceId={effectiveWorkspaceId}
+            workspacePath={workspacePath}
+            homeMeta={surfaceHomeMeta}
+            liveViews={liveShowViews}
+            onViewUpdated={onShowViewUpdated}
           />
         </div>
       );
@@ -1201,6 +1163,12 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         </div>
       </div>
     );
+  }
+
+  // Compaction Divider Row
+  if ((item as { kind: string }).kind === 'compaction') {
+    const compaction = (item as { compaction?: CompactionDividerRowProps }).compaction;
+    return <CompactionDividerRow {...compaction} />;
   }
 
   // Note Row
@@ -1256,6 +1224,7 @@ function areChatItemsVisuallyEqual(prev: ChatItemWithMcpApp, next: ChatItemWithM
     prev.serverName !== next.serverName ||
     prev.createdAtUnixMs !== next.createdAtUnixMs ||
     Boolean(prev.internalDispatch) !== Boolean(next.internalDispatch) ||
+    Boolean(prev.internalCompaction) !== Boolean(next.internalCompaction) ||
     Boolean(prev.pinned) !== Boolean(next.pinned) ||
     prev.delegatedThreadId !== next.delegatedThreadId ||
     prev.delegatedMode !== next.delegatedMode ||
@@ -1264,6 +1233,23 @@ function areChatItemsVisuallyEqual(prev: ChatItemWithMcpApp, next: ChatItemWithM
     prev.handoffOffer !== next.handoffOffer
   ) {
     return false;
+  }
+  if (prev.compaction !== next.compaction) {
+    if (!prev.compaction || !next.compaction) return false;
+    if (
+      prev.compaction.state !== next.compaction.state ||
+      prev.compaction.tokensBefore !== next.compaction.tokensBefore ||
+      prev.compaction.tokensAfter !== next.compaction.tokensAfter ||
+      Boolean(prev.compaction.idle) !== Boolean(next.compaction.idle) ||
+      Boolean(prev.compaction.auto) !== Boolean(next.compaction.auto) ||
+      prev.compaction.mode !== next.compaction.mode ||
+      prev.compaction.detail !== next.compaction.detail ||
+      prev.compaction.summary !== next.compaction.summary ||
+      prev.compaction.maskedToolOutputs !== next.compaction.maskedToolOutputs ||
+      prev.compaction.droppedReasoningBlocks !== next.compaction.droppedReasoningBlocks
+    ) {
+      return false;
+    }
   }
   const prevAtts = prev.attachments ?? [];
   const nextAtts = next.attachments ?? [];
@@ -1364,6 +1350,15 @@ function areChatItemRowPropsEqual(prev: ChatItemRowProps, next: ChatItemRowProps
     if (!areSubagentRunCardsEqual(prevRun, nextRun)) return false;
   }
   if (usesSwarm && prev.swarmState !== next.swarmState) return false;
+  if (
+    isTool &&
+    isStrictShowCanvasInvocation(next.item) &&
+    (prev.surfaceHomeMeta !== next.surfaceHomeMeta ||
+      prev.liveShowViews !== next.liveShowViews ||
+      prev.workspacePath !== next.workspacePath)
+  ) {
+    return false;
+  }
   return true;
 }
 

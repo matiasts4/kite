@@ -10,7 +10,6 @@ import { invokeCommand } from '../../../lib/ipc';
 import { getAppLocale, useMessages } from '../../../lib/i18n';
 import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import { useRemoteNodes } from '../../../hooks/useRemoteNodes';
-import type { RemoteNodeInfo } from '../../../lib/ipc/remote';
 import { SelectMenu } from '../../ui/SelectMenu';
 import type {
   RoutineItem,
@@ -44,68 +43,37 @@ import {
 } from './routineIcons';
 
 
-export interface RoutineBudgetPolicy {
-  maxTokensPerDay?: number | null;
-  maxWallTimeSecs?: number | null;
-  maxRunsPerDay?: number | null;
-  circuitBreakerThreshold: number;
-}
+import {
+  DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
+  DEFAULT_MAX_RUNS_PER_DAY,
+  DEFAULT_MAX_TOKENS_PER_DAY,
+  DEFAULT_MAX_WALL_TIME_SECS,
+  fromDatetimeLocalValue,
+  getNodeStatusColor,
+  getNodeStatusMessageKey,
+  isNodeEligibleForAutomations,
+  routinePermissionFromAgentMode,
+  toDatetimeLocalValue,
+  CRON_PRESETS,
+  ROUTINE_EVENT_OPTIONS,
+  OUTPUT_ACTION_OPTIONS,
+  CANONICAL_CADENCE_PRESETS,
+  type RemoteNodeWithPolicy,
+  type RoutineBudgetPolicy,
+} from './routineEditorConfig';
+export {
+  isNodeEligibleForAutomations,
+  CRON_PRESETS,
+  ROUTINE_EVENT_OPTIONS,
+  OUTPUT_ACTION_OPTIONS,
+  CANONICAL_CADENCE_PRESETS,
+};
+export type { RemoteNodeWithPolicy, RoutineBudgetPolicy };
 
 export type RoutineItemWithRemote = RoutineItem & {
   nodeId?: string | null;
   budgetPolicy?: RoutineBudgetPolicy | null;
 };
-
-const DEFAULT_MAX_TOKENS_PER_DAY = 500000;
-const DEFAULT_MAX_RUNS_PER_DAY = 24;
-const DEFAULT_MAX_WALL_TIME_SECS = 1800;
-const DEFAULT_CIRCUIT_BREAKER_THRESHOLD = 3;
-
-function getNodeStatusColor(status: RemoteNodeInfo['status'] | string | undefined): string {
-  if (status === 'connected') return 'var(--status-running)';
-  if (status === 'error') return 'var(--status-failed)';
-  if (status === 'connecting' || status === 'reconnecting') {
-    return 'var(--warning-text, var(--accent))';
-  }
-  return 'var(--text-secondary)';
-}
-
-function getNodeStatusMessageKey(
-  status: RemoteNodeInfo['status'] | string | undefined,
-):
-  | 'editorExecutionHostStatusConnected'
-  | 'editorExecutionHostStatusConnecting'
-  | 'editorExecutionHostStatusReconnecting'
-  | 'editorExecutionHostStatusError'
-  | 'editorExecutionHostStatusDisconnected' {
-  switch (status) {
-    case 'connected':
-      return 'editorExecutionHostStatusConnected';
-    case 'connecting':
-      return 'editorExecutionHostStatusConnecting';
-    case 'reconnecting':
-      return 'editorExecutionHostStatusReconnecting';
-    case 'error':
-      return 'editorExecutionHostStatusError';
-    default:
-      return 'editorExecutionHostStatusDisconnected';
-  }
-}
-
-export type RemoteNodeWithPolicy = RemoteNodeInfo & {
-  allowAutomations?: boolean;
-  hostProfile?: (NonNullable<RemoteNodeInfo['hostProfile']> & {
-    automationsEnabled?: boolean;
-  }) | null;
-};
-
-export function isNodeEligibleForAutomations(node: RemoteNodeInfo): boolean {
-  const policyNode = node as RemoteNodeWithPolicy;
-  return (
-    policyNode.allowAutomations === true &&
-    policyNode.hostProfile?.automationsEnabled !== false
-  );
-}
 
 export interface RoutineEditorDrawerProps {
   isOpen: boolean;
@@ -126,6 +94,7 @@ export interface RoutineEditorDrawerProps {
     precheckCommand?: string | null;
     precheckExpect?: RoutinePrecheckExpect;
     oneShot?: boolean;
+    once?: boolean;
     deadlineUnixMs?: number | null;
     routineMode?: RoutineMode;
     backgroundPreset?: SafeBackgroundPreset | null;
@@ -150,63 +119,6 @@ interface SkillOption {
   scope?: string;
   eligible?: boolean;
 }
-
-function toDatetimeLocalValue(timestampMs?: number | null): string {
-  if (!timestampMs || !Number.isFinite(timestampMs)) return '';
-  const d = new Date(timestampMs);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function fromDatetimeLocalValue(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parsed = new Date(trimmed).getTime();
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
-
-function routinePermissionFromAgentMode(mode?: string | null): RoutinePermissionMode {
-  const norm = (mode || '').trim().toLowerCase();
-  if (norm === 'readonly' || norm === 'read-only' || norm === 'read_only' || norm === 'plan') {
-    return 'readOnly';
-  }
-  if (norm === 'acceptedits' || norm === 'accept-edits' || norm === 'accept_edits' || norm === 'auto') {
-    return 'auto';
-  }
-  return 'fullAccess';
-}
-
-export const CRON_PRESETS = [
-  { id: 'cron-15m', label: 'Every 15m (UTC)', expr: '*/15 * * * *' },
-  { id: 'cron-weekdays-9', label: 'Weekdays 09:00 UTC', expr: '0 9 * * 1-5' },
-  { id: 'cron-daily-midnight', label: 'Daily 00:00 UTC', expr: '0 0 * * *' },
-];
-
-export const ROUTINE_EVENT_OPTIONS: Array<{ value: RoutineEventKind; label: string }> = [
-  { value: 'on_git_commit', label: 'Git commit (on_git_commit)' },
-  { value: 'on_branch_change', label: 'Branch change (on_branch_change)' },
-  { value: 'on_task_state_change', label: 'Kite Task state change (on_task_state_change)' },
-  { value: 'on_teammate_message', label: 'Teammate inbox message (on_teammate_message)' },
-  { value: 'on_routine_complete', label: 'Chained routine completion (on_routine_complete)' },
-  { value: 'on_session_open', label: 'Session open (on_session_open · 4h cooldown)' },
-];
-
-export const OUTPUT_ACTION_OPTIONS: Array<{ id: RoutineOutputAction; label: string }> = [
-  { id: 'notify_desktop', label: 'Desktop notification' },
-  { id: 'announce_via_argos', label: 'Announce via Argos' },
-  { id: 'create_kite_task_on_findings', label: 'Create Kite Task on findings' },
-  { id: 'notify_teammate', label: 'Notify teammate' },
-];
-
-export const CANONICAL_CADENCE_PRESETS = [
-  { id: 'every-hour', label: 'Every hour', cadence: { kind: 'interval' as const, seconds: 3600 } },
-  { id: 'daily-nine', label: 'Every day at 9:00', cadence: { kind: 'clock' as const, hour: 9, minute: 0, weekdays: null } },
-  { id: 'weekdays-nine', label: 'Weekdays at 9:00', cadence: { kind: 'clock' as const, hour: 9, minute: 0, weekdays: [2, 3, 4, 5, 6] } },
-  { id: 'every-fifteen', label: 'Every 15 minutes', cadence: { kind: 'interval' as const, seconds: 900 } },
-  { id: 'every-six-hours', label: 'Every 6 hours', cadence: { kind: 'interval' as const, seconds: 21600 } },
-  { id: 'daily-midnight', label: 'Every day at midnight', cadence: { kind: 'clock' as const, hour: 0, minute: 0, weekdays: null } },
-];
 
 export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
   isOpen,
@@ -267,6 +179,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
   const [precheckCommand, setPrecheckCommand] = useState('');
   const [precheckExpect, setPrecheckExpect] = useState<RoutinePrecheckExpect>('zero');
   const [oneShot, setOneShot] = useState(false);
+  const [once, setOnce] = useState(false);
   const [deadlineLocal, setDeadlineLocal] = useState('');
   const [customIntervalMinutes, setCustomIntervalMinutes] = useState(60);
   const [customHour, setCustomHour] = useState(9);
@@ -352,6 +265,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       setPrecheckCommand(editingRoutine.precheckCommand || '');
       setPrecheckExpect(editingRoutine.precheckExpect === 'nonzero' ? 'nonzero' : 'zero');
       setOneShot(Boolean(editingRoutine.oneShot));
+      setOnce(editingRoutine?.once ?? false);
       setDeadlineLocal(toDatetimeLocalValue(editingRoutine.deadlineUnixMs));
       setMaxRetries(editingRoutine.maxRetries ?? 0);
       setOutputActions(editingRoutine.outputActions ?? ['notify_desktop']);
@@ -433,6 +347,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       setPrecheckCommand('');
       setPrecheckExpect('zero');
       setOneShot(false);
+      setOnce(false);
       setDeadlineLocal('');
       setCustomIntervalMinutes(60);
       setCustomHour(9);
@@ -573,6 +488,10 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       { value: 'on_teammate_message', label: t('editorEventTeammateMsg') },
       { value: 'on_routine_complete', label: t('editorEventRoutineComplete') },
       { value: 'on_session_open', label: t('editorEventSessionOpen') },
+      { value: 'on_github_pr_review_requested', label: t('editorEventGithubPrReview') },
+      { value: 'on_github_ci_failed', label: t('editorEventGithubCiFailed') },
+      { value: 'on_github_pr_merged', label: t('editorEventGithubPrMerged') },
+      { value: 'on_github_issue_opened', label: t('editorEventGithubIssueOpened') },
     ],
     [t],
   );
@@ -707,6 +626,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
         precheckCommand: precheckCommand.trim() ? precheckCommand.trim() : null,
         precheckExpect,
         oneShot,
+        once,
         deadlineUnixMs: fromDatetimeLocalValue(deadlineLocal),
         routineMode,
         ...(isSafeBg
@@ -2221,6 +2141,17 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                   onChange={(e) => setOneShot(e.currentTarget.checked)}
                 />
                 <span>{t('editorOneShotLabel')}</span>
+              </label>
+
+              <label className="notification-confirm-card__checkbox">
+                <input
+                  type="checkbox"
+                  data-testid="routine-editor-once-toggle"
+                  checked={once}
+                  disabled={busy}
+                  onChange={(e) => setOnce(e.currentTarget.checked)}
+                />
+                <span>{t('editorOnceWaitLabel')}</span>
               </label>
 
               <div className="routine-form__field">

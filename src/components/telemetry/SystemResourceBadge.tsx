@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
+import { Activity } from 'lucide-react';
 import { CpuChipIcon } from '@canto-ui/icons';
 import {
   type SystemMetricsSnapshot,
@@ -20,12 +21,18 @@ const SystemResourcePopover = lazy(() =>
 
 export interface SystemResourceBadgeProps {
   className?: string;
+  placement?: 'top' | 'bottom';
+  surface?: 'default' | 'status-bar';
 }
 
 const MAX_HISTORY_POINTS = 24;
 const IDLE_POLL_FLOOR_MS = 10000;
 
-export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ className = '' }) => {
+export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({
+  className = '',
+  placement = 'bottom',
+  surface = 'default',
+}) => {
   const { t } = useMessages(rightDockChromeMessages);
   const [snapshot, setSnapshot] = useState<SystemMetricsSnapshot | null>(null);
   const [history, setHistory] = useState<SystemMetricsHistoryPoint[]>([]);
@@ -134,9 +141,10 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
 
   // Listen to preference updates from popover
   useEffect(() => {
-    const handler = (e: any) => {
-      if (e?.detail) {
-        setPrefs(e.detail);
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<typeof prefs>).detail;
+      if (detail) {
+        setPrefs(detail);
       }
     };
     window.addEventListener(SYSTEM_METRICS_PREFS_EVENT, handler);
@@ -155,8 +163,9 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
   const pressureTheme = getPressureColors(pressure);
   const sysPct = snapshot?.memory.systemUsagePercent ?? 0;
   const isElevatedPressure = pressure === 'critical' || pressure === 'high';
+  const isStatusBar = surface === 'status-bar';
 
-  // Mini ring math (13x13 svg)
+  // Mini ring math (13x13 svg for default top-bar surface)
   const ringSize = 13;
   const ringStroke = 2;
   const radius = (ringSize - ringStroke) / 2;
@@ -181,64 +190,84 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
     '--sr-pressure-stroke': pressureTheme.stroke,
   } as React.CSSProperties;
 
+  const badgeClasses = [
+    'system-resource-badge',
+    isStatusBar ? 'system-resource-badge--status-bar' : '',
+    isOpen ? 'system-resource-badge--open' : '',
+    isElevatedPressure ? 'system-resource-badge--elevated' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div className={`system-resource-container ${className}`.trim()}>
+    <div
+      data-surface={surface}
+      className={`system-resource-container ${className}`.trim()}
+    >
       <button
         ref={buttonRef}
         type="button"
         data-testid="system-resource-badge"
+        data-surface={surface}
         onClick={handleToggle}
         title={tooltipText}
         aria-label={tooltipText}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
-        className="system-resource-badge"
+        className={badgeClasses}
         style={badgeVars}
       >
-        <span
-          aria-hidden="true"
-          data-slot="resource-status-dot"
-          data-pressure={pressure}
-          className="system-resource-badge__status-dot"
-        />
-
-        <CpuChipIcon
-          size={14}
-          primaryColor={pressureTheme.color}
-          secondaryColor={pressureTheme.color}
-          className={`system-resource-badge__icon${isRefreshing ? ' system-resource-badge__icon--refreshing' : ''}`}
-        />
-
-        {/* Micro Progress Ring */}
-        <svg
-          width={ringSize}
-          height={ringSize}
-          className="system-resource-badge__ring"
-          aria-hidden="true"
-        >
-          <circle
-            cx={ringSize / 2}
-            cy={ringSize / 2}
-            r={radius}
-            stroke="color-mix(in srgb, var(--text-secondary) 26%, transparent)"
-            strokeWidth={ringStroke}
-            fill="transparent"
+        {isStatusBar ? (
+          <Activity
+            size={13}
+            strokeWidth={1.85}
+            aria-hidden="true"
+            className={`system-resource-badge__icon${isRefreshing ? ' system-resource-badge__icon--refreshing' : ''}`}
           />
-          <circle
-            cx={ringSize / 2}
-            cy={ringSize / 2}
-            r={radius}
-            stroke={pressureTheme.color}
-            strokeWidth={ringStroke}
-            strokeDasharray={circumference}
-            strokeDashoffset={dashOffset}
-            strokeLinecap="round"
-            fill="transparent"
-            className="system-resource-badge__ring-arc"
-          />
-        </svg>
+        ) : (
+          <>
+            <span
+              aria-hidden="true"
+              data-slot="resource-status-dot"
+              data-pressure={pressure}
+              className="system-resource-badge__status-dot"
+            />
+            <CpuChipIcon
+              size={14}
+              primaryColor={pressureTheme.color}
+              secondaryColor={pressureTheme.color}
+              className={`system-resource-badge__icon${isRefreshing ? ' system-resource-badge__icon--refreshing' : ''}`}
+            />
+            <svg
+              width={ringSize}
+              height={ringSize}
+              className="system-resource-badge__ring"
+              aria-hidden="true"
+            >
+              <circle
+                cx={ringSize / 2}
+                cy={ringSize / 2}
+                r={radius}
+                stroke="color-mix(in srgb, var(--text-secondary) 26%, transparent)"
+                strokeWidth={ringStroke}
+                fill="transparent"
+              />
+              <circle
+                cx={ringSize / 2}
+                cy={ringSize / 2}
+                r={radius}
+                stroke={pressureTheme.color}
+                strokeWidth={ringStroke}
+                strokeDasharray={circumference}
+                strokeDashoffset={dashOffset}
+                strokeLinecap="round"
+                fill="transparent"
+                className="system-resource-badge__ring-arc"
+              />
+            </svg>
+          </>
+        )}
 
-        {/* Label & Primary RAM Metric */}
         <span className="system-resource-badge__label">RAM</span>
 
         <span
@@ -250,7 +279,6 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
             : appRamFormatted}
         </span>
 
-        {/* Optional CPU readout when badgeMode === 'ram_and_cpu' */}
         {prefs.badgeMode === 'ram_and_cpu' && snapshot && (
           <span className="system-resource-badge__cpu">
             <span>CPU</span>
@@ -270,6 +298,7 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
             onClose={() => setIsOpen(false)}
             anchorRect={anchorRect}
             phase={popoverPresence.phase}
+            placement={placement}
           />
         </Suspense>
       )}

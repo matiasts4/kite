@@ -193,10 +193,14 @@ export function useStreamSubscriptions({
 
     void import('@tauri-apps/api/event')
       .then(({ listen }) =>
-        listen<{ threadId?: string }>('chat-thread-repaired', (event) => {
+        listen<{ threadId?: string; reason?: string }>('chat-thread-repaired', (event) => {
           if (cancelled || !isMountedRef.current) return;
           const targetId = event.payload?.threadId;
           if (!targetId) return;
+          if (event.payload?.reason === 'compacting') {
+            void checkLiveRunsRef.current();
+            return;
+          }
           if (inFlightSendsRef.current.has(targetId) || activePollThreadsRef.current.has(targetId)) {
             return;
           }

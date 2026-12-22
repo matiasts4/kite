@@ -263,6 +263,7 @@ export const MOD_WIDGET_ACTIONS = [
   'panel.open:diffs',
   'panel.open:files',
   'panel.open:tasks',
+  'panel.open:prompts',
   'panel.open:quotas',
   'panel.open:skills',
   'panel.open:odd-tracker',
@@ -689,7 +690,7 @@ export type ModOrigin = 'built-in' | 'installed';
 export interface RegisteredModEntry {
   manifest: KiteModManifest;
   origin: ModOrigin;
-  builtInPanelId?: 'quotas' | 'skills' | 'odd-tracker' | 'project-roadmap' | 'show';
+  builtInPanelId?: 'prompts' | 'quotas' | 'skills' | 'odd-tracker' | 'project-roadmap' | 'show';
   installedAtMs?: number;
   sha256?: string;
 }

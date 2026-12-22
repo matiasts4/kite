@@ -75,7 +75,6 @@ describe('composer menu motion', () => {
     expect(indexCss).toContain('.mode-layer:not(.mode-layer--visible) .workspace-tab-layer--active');
     expect(indexCss).toMatch(/\.mode-layer\[aria-hidden=['"]true['"]\] \.workspace-tab-layer--active/);
     expect(indexCss).toContain('.mode-layer:not(.mode-layer--visible) .main-pane__layer--visible');
-    expect(indexCss).toContain('.workspace-shell:has(> .app-browser-sidebar--fullscreen)');
   });
 
   it('uses higher-density translucent composer tokens across the main composer and top/bottom strips', async () => {

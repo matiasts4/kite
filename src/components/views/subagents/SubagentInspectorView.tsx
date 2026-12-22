@@ -11,7 +11,10 @@ import {
 import { openSettingsTab } from '../../../lib/settingsNav';
 import { useMessages } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
-import type { OpenRightDockSubagentDetail } from '../../../lib/subagentNav';
+import {
+  openSubagentInWorkbench,
+  type OpenRightDockSubagentDetail,
+} from '../../../lib/subagentNav';
 import type { SwarmMember, Workspace } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { applySubagentEvent } from '../chat/hooks/useSubagentEvents';
@@ -24,6 +27,7 @@ import { SwarmBoardInspector } from './SwarmBoardInspector';
 import { formatInspectorModelName } from './swarmBoardHelpers';
 import {
   filterInspectorSteps,
+  formatSubagentDisplayTitle,
   isRunActive,
   resolveRequestedRunId,
   type InspectorMode,
@@ -290,6 +294,20 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     );
   };
 
+  const handleOpenInSplit = () => {
+    const targetThreadId = thread?.id ?? activeThreadId;
+    if (!activeRun || !targetThreadId) return;
+    openSubagentInWorkbench({
+      threadId: targetThreadId,
+      subagentId: activeRun.subagentId,
+      childThreadId: activeRun.childThreadId ?? null,
+      role: formatSubagentDisplayTitle(activeRun, locale),
+      mode: 'subagent',
+      workspaceId: thread?.workspaceId ?? workspaceId ?? null,
+      splitBesideThread: true,
+    });
+  };
+
   const handleChildApprovalDecision = useCallback(
     async (
       decision:
@@ -481,6 +499,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
         onSelectScope={handleSelectScope}
         onJumpToParent={handleJumpToParent}
         onPopOutChildThread={handlePopOutChildThread}
+        onOpenInSplit={handleOpenInSplit}
         onSelectMode={(nextMode) => {
           setMode(nextMode);
           setFromSwarmRoster(false);

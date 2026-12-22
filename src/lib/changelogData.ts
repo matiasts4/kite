@@ -22,6 +22,338 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.154',
+    tag: 'v0.1.154',
+    date: 'Dec 22, 2026',
+    title: 'Kite Code v0.1.154',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'defer parent unread and completion notifications while async subagents or swarm workers remain active, suppress subagent and swarm child completion and tool approval notifications, and deduplicate backend routine, autopilot, attention, and dual-channel announce notifications',
+      },
+    ],
+  },
+  {
+    version: '0.1.153',
+    tag: 'v0.1.153',
+    date: 'Dec 21, 2026',
+    title: 'Fix chat composer overlap and transcript scroll containment',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'restore flex column containment on ContextClearFade so chat transcripts stay bounded and scrollable above the docked composer without overlapping or drifting on scroll',
+      },
+    ],
+  },
+  {
+    version: '0.1.152',
+    tag: 'v0.1.152',
+    date: 'Dec 21, 2026',
+    title: 'Autonomous Agents v20 runtime, context occupancy and compaction v2, and mobile/wearable RPC parity',
+    items: [
+      {
+        kind: 'added',
+        description: 'Wire Autonomous Agents v20 live runtime hooks (Close Guard active one-shot waits, AgentWorkLink subagent tracking, PR Watch GitHub event evaluation, first-run setup-notes lifecycle, automatic usage-limit wait/resume, and Re-Add Guard owner-edit tracking)',
+      },
+      {
+        kind: 'added',
+        description: 'Extend kite_agent_items and kite_routine MCP/CLI tools with one-shot waits, deadlines, GitHub event triggers, PR Watch actions, work links, and monthly work journal queries',
+      },
+      {
+        kind: 'added',
+        description: 'Add Routines GitHub event triggers and one-shot wait toggle, Memory Monthly Work Journal section, Group Room cascade stop and reply modes, and 11 additive mobile/remote agent cockpit RPCs',
+      },
+      {
+        kind: 'added',
+        description: 'Add four-state active context occupancy separated from billing spend across providers, full /compact and /clear lifecycle with deterministic fallback, editorial compaction divider, and Chat Settings compaction controls',
+      },
+      {
+        kind: 'added',
+        description: 'Add compact watch.digest remote RPC/HTTP endpoint and optional agentId/threadId voice routing for wearable companions',
+      },
+      {
+        kind: 'changed',
+        description: 'Upgrade 5 GitHub-aware agent templates with TS catalog parity, add compiled runtime reliability contract, and bump agent reconciliation contract to v20',
+      },
+      {
+        kind: 'changed',
+        description: 'Surface provider-native background tasks and thread watches in the compact BackgroundTasksPill popover above the composer',
+      },
+      {
+        kind: 'fixed',
+        description: 'Resolve sub-tab bar overlap in Agent Memory view, repair template installation contract version stamping, and preserve ephemeral browser tabs on background-thread dock reveals',
+      },
+    ],
+  },
+  {
+    version: '0.1.151',
+    tag: 'v0.1.151',
+    date: 'Dec 21, 2026',
+    title: 'Subagent mission-based naming, terminal recovery, and instant draft switching',
+    items: [
+      {
+        kind: 'added',
+        description: 'Separate subagent mission titles (title/titles/--title) from execution role profiles across MCP, CLI, ACP, and Swarm with deterministic task-derived fallback',
+      },
+      {
+        kind: 'changed',
+        description: 'Display mission titles and functional role badges (Explorer, Implementer, Reviewer, UI QA, Monitor) across chat cards, RightDock inspector, Center Workbench tabs, and Swarm roster while preserving Pack avatars and @handles',
+      },
+      {
+        kind: 'changed',
+        description: 'Update kite-dispatch agent instructions and bump agent reconciliation contract to v19',
+      },
+      {
+        kind: 'fixed',
+        description: 'Recover blank initial terminal renders after layout or split moves with bounded resize reconciliation',
+      },
+      {
+        kind: 'fixed',
+        description: 'Smooth out multi-pane divider resizing across split workbench layouts',
+      },
+      {
+        kind: 'fixed',
+        description: 'Eliminate persistent loading spinners when switching between newly created draft thread tabs',
+      },
+    ],
+  },
+  {
+    version: '0.1.150',
+    tag: 'v0.1.150',
+    date: 'Dec 20, 2026',
+    title: 'Snap drag polish, instant new threads, and stable sidebar/tab layout',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'Occlude native Browser WebView2 panes behind their freeze-frame backdrop during snap drags so the drop preview and floating tab render on top cleanly',
+      },
+      {
+        kind: 'changed',
+        description: 'Restyle snap-drag overlay and dragged tab previews to a refined neutral frosted-glass palette',
+      },
+      {
+        kind: 'fixed',
+        description: 'Hydrate ephemeral new threads synchronously in the primary view, self-heal missing split leaves, and vertically center transient thread loading spinners',
+      },
+      {
+        kind: 'changed',
+        description: 'Hydrate sidebar thread summaries from local cache on frame 0 and load fresh summaries concurrently with bootstrap',
+      },
+      {
+        kind: 'fixed',
+        description: 'Lock workbench tab action dimensions and sidebar row padding on hover to eliminate layout shift and move the tab focus ring onto the outer tab wrapper',
+      },
+      {
+        kind: 'changed',
+        description: 'Add subtle frosted tonal backing and hairline borders to inactive workbench tabs and sidebar thread rows so they stay distinct from the backdrop',
+      },
+      {
+        kind: 'added',
+        description: 'Allow dragging transferable terminal and diffs tabs out of RightDock secondary bottom splits to Center Workbench or back to the top dock tab bar',
+      },
+    ],
+  },
+  {
+    version: '0.1.149',
+    tag: 'v0.1.149',
+    date: 'Dec 20, 2026',
+    title: 'Cross-Surface Snap Drag, Terminal Handoff and Split Thread Isolation',
+    items: [
+      {
+        kind: 'added',
+        description: 'Cross-surface snap drag with Morphing Ghost Overlay, lifted floating tab ghost, balanced 4-direction splits, and bidirectional Terminal/Diffs transfers between Center Workbench and RightDock',
+      },
+      {
+        kind: 'changed',
+        description: 'Remove RightDock fullscreen mode while preserving vertical RightDock split and Code pane fullscreen',
+      },
+      {
+        kind: 'changed',
+        description: 'Match Center Workbench terminal glass translucency with RightDock and preserve independent per-thread split and dock proportions',
+      },
+      {
+        kind: 'fixed',
+        description: 'Prevent infinite thread-switching loop when closing a non-anchor or draft thread in a fused Workbench view',
+      },
+      {
+        kind: 'fixed',
+        description: 'Isolate embedded split New thread panes from the global saved thread grid so new split threads open immediately as clean blank drafts without duplicating existing conversations',
+      },
+      {
+        kind: 'fixed',
+        description: 'Ref-count live terminal presentations across cross-surface transfers and refresh terminals on slot attach and split resize to eliminate blank or frozen terminals',
+      },
+      {
+        kind: 'fixed',
+        description: 'Stop selected RightDock tabs from stretching on narrow widths and size the subscription quota popover to fit its content cleanly',
+      },
+    ],
+  },
+  {
+    version: '0.1.148',
+    tag: 'v0.1.148',
+    date: 'Dec 20, 2026',
+    title: 'Subagent Row Polish, RightDock Detail & Per-Thread Workbench',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'Move subagent row hover and focus actions inline before the diff chip so Stop and Open never overlap line counts, with stable 30px height and readable narrow role titles',
+      },
+      {
+        kind: 'added',
+        description: 'Route subagent card clicks to RightDock Agents by default with an optional Open in Split action and calmer Result/Failed detail layout',
+      },
+      {
+        kind: 'added',
+        description: 'Isolate Workbench views and RightDock scopes per thread by default with explicit symmetric thread fusion via Add Conversation and New pane',
+      },
+      {
+        kind: 'added',
+        description: 'Simplify RightDock core panels, move Browser to Center Workbench, add Prompts mod, declutter top chrome, and redesign the symmetrical 2x2 New pane launcher',
+      },
+    ],
+  },
+  {
+    version: '0.1.147',
+    tag: 'v0.1.147',
+    date: 'Dec 19, 2026',
+    title: 'Context Summary Redesign and Compaction Slash Routing',
+    items: [
+      {
+        kind: 'added',
+        description: 'Redesign the context occupancy popover with a floating-card layout, tabular hero readout, calm tonal segmented meter, anchored auto-compact threshold, aligned breakdown grid, 3-column kite-ctx telemetry strip, and full-width actions',
+      },
+      {
+        kind: 'fixed',
+        description: 'Bypass instruction envelopes, workspace snapshots, mind-update deltas, rolling history, and active-subagent notices when delivering standalone /compact or /compress commands',
+      },
+      {
+        kind: 'fixed',
+        description: 'Exclude unintercepted compaction commands advertised by Antigravity ACP so /compact is refused cleanly and Fresh context is offered instead of sending plain prose',
+      },
+    ],
+  },
+  {
+    version: '0.1.146',
+    tag: 'v0.1.146',
+    date: 'Dec 19, 2026',
+    title: 'CSP Restoration, Calm Subagents, Companion Splits and StatusBar Polish',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'Restore production WebView2 CSP for WASM highlighting and custom character pack, wallpaper, and media URI schemes',
+      },
+      {
+        kind: 'fixed',
+        description: 'Fix boot-time dynamic wallpaper sanitization race and Center Workbench file/media preview styling and resolution',
+      },
+      {
+        kind: 'added',
+        description: 'Add companion split Subagent pane in Center Workbench using standard translucent glass styling',
+      },
+      {
+        kind: 'changed',
+        description: 'Redesign chat subagent rows and groups into calm single-line disclosures with simplified inspector filters',
+      },
+      {
+        kind: 'added',
+        description: 'Move sidebar account footer controls into the bottom StatusBar left cluster and align mini-mods beside Quotas',
+      },
+      {
+        kind: 'changed',
+        description: 'Lock System Resources, Notifications, and Quotas popovers to fixed dimensions with unified toggles and mini quota bars',
+      },
+      {
+        kind: 'added',
+        description: 'Add stale-while-revalidate disk model caching, picker-open revalidation, generic model display names, and compact thinking panel',
+      },
+      {
+        kind: 'changed',
+        description: 'Optimize VirtualizedCodeViewer high-velocity scrolling with rAF coalescing, chunked windowing, and GPU layer transforms',
+      },
+      {
+        kind: 'fixed',
+        description: 'Keep generated and provider thread titles aligned with the conversation and app locale',
+      },
+      {
+        kind: 'changed',
+        description: 'Remove legacy Remote Nodes pill and filter from the sidebar in favor of the bottom StatusBar Hosts popover',
+      },
+    ],
+  },
+  {
+    version: '0.1.145',
+    tag: 'v0.1.145',
+    date: 'Dec 19, 2026',
+    title: 'Unified Center Workbench, Branch Cards & Tree-Only Inspector',
+    items: [
+      {
+        kind: 'added',
+        description: 'Unified 36px center tab strip at y=0, 30px thread sub-bar, recursive splits, and Project/Worktree Space scoping',
+      },
+      {
+        kind: 'added',
+        description: 'Collapsible Branch/Worktree group cards inside each Project with active rounded highlight and clean project header',
+      },
+      {
+        kind: 'added',
+        description: 'Persisted draggable Agents split height using maxHeight to remove empty gaps when few agents exist',
+      },
+      {
+        kind: 'changed',
+        description: 'Decomposed FilesView into a tree-only RightDock inspector and routed file/diff opens to Center Workbench',
+      },
+      {
+        kind: 'fixed',
+        description: 'Stopped seeding synthetic legacy agent profiles so fresh setups show Argos and user-created agents only',
+      },
+      {
+        kind: 'fixed',
+        description: 'Kept hidden selected threads auto-expanded when clearing an active search filter',
+      },
+    ],
+  },
+  {
+    version: '0.1.144',
+    tag: 'v0.1.144',
+    date: 'Dec 18, 2026',
+    title: 'Full-Height Shell Chrome, Minimalist StatusBar & Unified Workbench',
+    items: [
+      {
+        kind: 'added',
+        description: 'Full-height 3-column shell chrome aligned to y = 0 with lifted 36px active thread header and seamless Left Sidebar Kite header',
+      },
+      {
+        kind: 'added',
+        description: 'Sleek 26px bottom telemetry StatusBar consolidating Quotas, Context Ring, Hosts, System Resources, Argos Orb, Notifications, and Agent Updates on the right',
+      },
+      {
+        kind: 'added',
+        description: 'Minimalist upward Hosts & SSH popover listing Local Machine, paired Remote Nodes, and recent SSH endpoints with quick connect and management actions',
+      },
+      {
+        kind: 'added',
+        description: 'Redesigned minimalist Quotas and System Resources popovers with neutral meters, Detailed/Compact & Left/Used toggles, single-row 40px tabs-as-header bar, and segmented 4px memory attribution bar',
+      },
+      {
+        kind: 'added',
+        description: 'Unified Center Workbench adapter with split views, Unified Session Hierarchy sidebar adapter, Pro Markdown/Shiki/CSV/Image diff viewers, Calm Agent Cockpit, and Provider-Logo Subagent Identity',
+      },
+      {
+        kind: 'added',
+        description: 'Terminal UX quick commands, OSC-8 clickable links, Case-Sensitive (Aa) and Regex (.*) find matching, Browser Design Mode DOM grab & named profiles IPC, and Plugin Platform v2 manifest/capability/install commands',
+      },
+      {
+        kind: 'fixed',
+        description: 'Purged legacy seeded default agent profiles on startup while keeping Argos primary agent intact and preserving user-customized agents',
+      },
+      {
+        kind: 'fixed',
+        description: 'Resolved split-pane thread header text overlap, upward popover sizing/clamping, and status-bar badge alignment across standard and compact viewports',
+      },
+    ],
+  },
+  {
     version: '0.1.143',
     tag: 'v0.1.143',
     date: 'Dec 17, 2026',

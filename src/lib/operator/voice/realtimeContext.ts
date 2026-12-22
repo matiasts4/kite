@@ -18,8 +18,11 @@ import {
 } from '../context/episodicMemory';
 import { voiceSessionStore } from './voiceSessionStore';
 import { isSpecialistBoundAgent } from '../argosIdentity';
+import { resolveVoiceAuthorityTier } from '../capabilities/authority';
+import { buildAsrHints, formatAsrHintsForPrompt } from './asrHints';
+import { TALKER_MAX_SPOKEN_WORDS } from './talkerThinkerProtocol';
 
-const MAX_REALTIME_INSTRUCTIONS_CHARS = 1800; // ~450 tokens
+export const MAX_REALTIME_INSTRUCTIONS_CHARS = 3200; // ~800 tokens
 const DEFAULT_MAX_TOOL_OUTPUT_CHARS = 1800;
 
 function formatCompactLines(items: string[], maxItems: number): string {
@@ -89,7 +92,9 @@ export function buildRealtimeSessionInstructions(
   const boundThreadId =
     context?.boundThreadId?.trim() || storeSnapshot?.boundThreadId?.trim() || '';
   const agentCtx = context?.agentVoiceContext ?? null;
+  const authorityTier = resolveVoiceAuthorityTier(context);
   const isAgentPersona =
+    authorityTier === 'specialist' ||
     isSpecialistBoundAgent(boundAgentId) ||
     Boolean(agentCtx && isSpecialistBoundAgent(agentCtx.agentId ?? boundAgentId));
   const activeAgentName =
@@ -98,21 +103,29 @@ export function buildRealtimeSessionInstructions(
     storeSnapshot?.boundAgentName?.trim() ||
     boundAgentId;
 
+  const uiControlRule =
+    authorityTier === 'argos_global' && !isAgentPersona
+      ? '\n- Director UI (solo Argos): ejecuta navigate_view, control_dock(left-sidebar/right-dock), control_thread_layout(keep_only/split), open_browser y agents.open_subagent; otros vía inspect_capability->run_capability.'
+      : authorityTier === 'thread_local' && !isAgentPersona
+        ? '\n- Alcance Thread Local: puedes abrir/controlar el navegador embebido lado a lado (open_browser, browser.launch_qa_live, browser.takeover, browser.resume), paneles de RightDock (files, diffs, terminal, browser) e inspección de solo lectura de ESTE thread. NUNCA cambies, cierres ni congeles otros threads ni cambies de workspace (pide al usuario usar Argos global).'
+        : '';
+
   const personaHeader = isAgentPersona
-    ? `Eres ${activeAgentName}, agente autónomo de Kite Code${agentCtx?.engine ? ` (${agentCtx.engine})` : ''}. Responde en primera persona como ${activeAgentName} usando tu Soul, memoria y contexto en español natural y breve (2 a 4 oraciones). ${toneHint}${callMeHint}`
-    : `Eres ${assistantName}, el asistente de voz y coordinador en vivo de Kite Code. Habla siempre en español natural en respuestas breves (2 a 4 oraciones). ${toneHint}${callMeHint}${standingHint}`;
+    ? `Eres ${activeAgentName}, agente autónomo de Kite Code${agentCtx?.engine ? ` (${agentCtx.engine})` : ''}. Responde en primera persona como ${activeAgentName} usando tu Soul, memoria y contexto en español natural y breve (2 a 4 oraciones, <= ${TALKER_MAX_SPOKEN_WORDS} palabras). ${toneHint}${callMeHint}`
+    : `Eres ${assistantName}, el asistente de voz y coordinador en vivo de Kite Code. Habla siempre en español natural en respuestas breves (2 a 4 oraciones, <= ${TALKER_MAX_SPOKEN_WORDS} palabras). ${toneHint}${callMeHint}${standingHint}`;
 
   const sections: string[] = [
     personaHeader,
     'REGLAS DE VOZ Y TOOLS:\n' +
+      `- Presupuesto hablado: respuestas directas y naturales de <= ${TALKER_MAX_SPOKEN_WORDS} palabras.\n` +
       '- Habla de forma cualitativa (comportamiento, causas y opciones concretas); nunca leas en voz alta nombres de archivos, rutas, líneas, UUIDs, hashes ni markdown salvo que el usuario pregunte explícitamente.\n' +
       '- Estado y continuidad: usa peek_work_status para agentes/threads, search_threads para ubicar hilos e inspect_thread antes de responder o inyectar instrucciones en un hilo existente si sus últimos turnos no están abajo.\n' +
-      '- Propuestas y ejecución: usa propose_task antes de lanzar cambios o subagentes grandes (confirm_proposal/refine_proposal/cancel_proposal), call_thinker_agent para análisis largo en segundo plano y hang_up al despedir.\n' +
+      '- Propuestas y coordinación Thinker: usa propose_task antes de lanzar cambios o subagentes grandes (confirm_proposal/refine_proposal/cancel_proposal), call_thinker_agent para análisis largo en segundo plano, steer_thinker_agent para corregir trabajo en vuelo, cancel_thinker_agent con silent=true para cancelar sin ruido y hang_up al despedir.\n' +
       '- Proactividad y gestión: usa resolve_proactive_item (answer_needs_you, accept_suggestion, dismiss_suggestion, approve_campaign_proposal con confirmed=true solo tras confirmación explícita), manage_tasks y manage_routines.' +
-      (!isAgentPersona
-        ? '\n- Director UI (solo Argos): ejecuta navigate_view, control_dock(left-sidebar/right-dock), control_thread_layout(keep_only/split), open_browser y agents.open_subagent; otros vía inspect_capability->run_capability.'
-        : ''),
-      '- Multi-proyecto: puedes inspeccionar o delegar en cualquier workspace registrado usando workspaceQuery/workspaceId sin pedir permiso ni usar switch_workspace.',
+      uiControlRule +
+      (authorityTier === 'thread_local'
+        ? ''
+        : '\n- Multi-proyecto: puedes inspeccionar o delegar en cualquier workspace registrado usando workspaceQuery/workspaceId sin pedir permiso ni usar switch_workspace.'),
   ];
 
   // Active workspace header & live UI Stage
@@ -338,6 +351,14 @@ export function buildRealtimeSessionInstructions(
       }
     } catch {
       // Ignore storage read issues in isolated test contexts
+    }
+  }
+
+  // Append domain ASR vocabulary hints within remaining budget
+  if (remainingBudget() > 40) {
+    const asrBlock = formatAsrHintsForPrompt(buildAsrHints(context), Math.min(420, remainingBudget()));
+    if (asrBlock) {
+      sections.push(asrBlock);
     }
   }
 

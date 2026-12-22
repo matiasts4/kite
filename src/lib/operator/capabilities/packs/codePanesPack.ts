@@ -22,6 +22,7 @@ export const codePanesPack: CapabilityPackSpec = {
   title: 'Code Terminals, Pane Layout, Checks & Diffs',
   indexSummary: 'Abrir/cerrar terminales, inyectar comandos, narrar terminal, igualar/dividir paneles, leer diffs o correr checks.',
   directorOnly: true,
+  scope: 'argos_global',
   operations: {
     open_terminals: {
       name: 'open_terminals',
@@ -93,6 +94,7 @@ export const codePanesPack: CapabilityPackSpec = {
       summary: 'Ejecutar verificación allowlisted (tsc, vitest, cargo_check, cargo_test, sanitizer, verify_ipc, verify_design).',
       paramsHint: '{ preset: tsc|vitest|cargo_check|cargo_test|sanitizer|verify_ipc|verify_design, targetFilter?: string }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: RunCheckActionSchema.omit({ type: true }),
       execute: async (params, { actionIdx, context }) =>
         executeRunCheckAction(
@@ -106,6 +108,7 @@ export const codePanesPack: CapabilityPackSpec = {
       summary: 'Leer diffs git actuales y opcionalmente abrir el panel Diffs.',
       paramsHint: '{ path?: string, reveal?: boolean }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({
         path: z.string().optional(),
         workspaceId: z.string().optional(),

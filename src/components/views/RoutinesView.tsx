@@ -466,6 +466,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     precheckCommand?: string | null;
     precheckExpect?: RoutinePrecheckExpect;
     oneShot?: boolean;
+    once?: boolean;
     deadlineUnixMs?: number | null;
     routineMode?: RoutineMode;
     backgroundPreset?: SafeBackgroundPreset | null;
@@ -514,6 +515,24 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               linkedSkillRefs: [] as string[],
             };
 
+      const commonPayload = {
+        name: draft.name,
+        prompt: draft.prompt,
+        cadence: draft.cadence,
+        triggerType: draft.triggerType,
+        permissionMode: effectivePermission,
+        maxRetries: draft.maxRetries ?? 0,
+        outputActions: draft.outputActions ?? [],
+        notifyTeammateId: draft.notifyTeammateId ?? null,
+        precheckCommand: draft.precheckCommand ?? null,
+        precheckExpect: draft.precheckExpect ?? 'zero',
+        oneShot: Boolean(draft.oneShot),
+        once: draft.once ?? false,
+        deadlineUnixMs: draft.deadlineUnixMs ?? null,
+        routineMode: effectiveMode,
+        ...(draft.budgetPolicy !== undefined ? { budgetPolicy: draft.budgetPolicy } : {}),
+        ...safeBackgroundPayload,
+      };
       if (editingRoutine) {
         const updatedSnapshot = await invokeRoutineWithConflictRetry<RoutineCollection>(agentId, (rev) =>
           invokeCommand<RoutineCollection>('update_routine', {
@@ -521,66 +540,28 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
             routineId: editingRoutine.id,
             expectedRevision: rev,
             update: {
-              name: draft.name,
-              prompt: draft.prompt,
-              cadence: draft.cadence,
-              triggerType: draft.triggerType,
-              workspaceId:
-                draft.workspaceId !== undefined
-                  ? draft.workspaceId
-                  : (editingRoutine.workspaceId ?? workspaceId ?? null),
-              permissionMode: effectivePermission,
-              maxRetries: draft.maxRetries ?? 0,
-              outputActions: draft.outputActions ?? [],
-              notifyTeammateId: draft.notifyTeammateId ?? null,
-              precheckCommand: draft.precheckCommand ?? null,
-              precheckExpect: draft.precheckExpect ?? 'zero',
-              oneShot: Boolean(draft.oneShot),
-              deadlineUnixMs: draft.deadlineUnixMs ?? null,
-              routineMode: effectiveMode,
+              ...commonPayload,
+              workspaceId: draft.workspaceId !== undefined ? draft.workspaceId : (editingRoutine.workspaceId ?? workspaceId ?? null),
               nodeId: draft.nodeId !== undefined ? draft.nodeId : (editingRoutine.nodeId ?? null),
-              ...(draft.budgetPolicy !== undefined ? { budgetPolicy: draft.budgetPolicy } : {}),
-              ...safeBackgroundPayload,
             },
           })
         );
         setCollection(updatedSnapshot);
-        setStatusMessage({
-          type: 'success',
-          text: t('routineUpdatedToast', { name: draft.name }),
-        });
+        setStatusMessage({ type: 'success', text: t('routineUpdatedToast', { name: draft.name }) });
       } else {
         const updatedSnapshot = await invokeRoutineWithConflictRetry<RoutineCollection>(agentId, (rev) =>
           invokeCommand<RoutineCollection>('create_routine', {
             agentId,
             expectedRevision: rev,
             draft: {
-              name: draft.name,
-              prompt: draft.prompt,
-              cadence: draft.cadence,
-              triggerType: draft.triggerType,
-              workspaceId:
-                draft.workspaceId !== undefined ? draft.workspaceId : (workspaceId ?? null),
-              permissionMode: effectivePermission,
-              maxRetries: draft.maxRetries ?? 0,
-              outputActions: draft.outputActions ?? [],
-              notifyTeammateId: draft.notifyTeammateId ?? null,
-              precheckCommand: draft.precheckCommand ?? null,
-              precheckExpect: draft.precheckExpect ?? 'zero',
-              oneShot: Boolean(draft.oneShot),
-              deadlineUnixMs: draft.deadlineUnixMs ?? null,
-              routineMode: effectiveMode,
+              ...commonPayload,
+              workspaceId: draft.workspaceId !== undefined ? draft.workspaceId : (workspaceId ?? null),
               nodeId: draft.nodeId ?? null,
-              ...(draft.budgetPolicy !== undefined ? { budgetPolicy: draft.budgetPolicy } : {}),
-              ...safeBackgroundPayload,
             },
           })
         );
         setCollection(updatedSnapshot);
-        setStatusMessage({
-          type: 'success',
-          text: t('routineCreatedToast', { name: draft.name }),
-        });
+        setStatusMessage({ type: 'success', text: t('routineCreatedToast', { name: draft.name }) });
       }
 
       setTimeout(() => setStatusMessage(null), 4000);

@@ -15,6 +15,7 @@ import {
   PROVIDER_CATALOG,
   type OrchestratorSelection,
 } from '../types';
+import { formatModelDisplayName } from '../../../../lib/modelDisplayName';
 import {
   getLiveChatProviderDescriptors,
   getMergedProviderCatalog,
@@ -223,7 +224,7 @@ export interface ModelPickerPopoverProps {
 }
 
 const PANEL_WIDTH = 416;
-const PANEL_HEIGHT = 436;
+const PANEL_HEIGHT = 384;
 
 export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   provider,
@@ -457,7 +458,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   const currentModelName =
     !model || model === AUTOMATIC_MODEL_ID
       ? t('automatic')
-      : currentModelOption?.label || model;
+      : formatModelDisplayName(currentModelOption?.label || model);
   const modelTriggerLabel = currentModelName.replace(/^Claude /u, '');
 
   const effectiveEffortId =
@@ -635,7 +636,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
         const favMeta = mergedCatalog[fav.provider] ?? PROVIDER_CATALOG[fav.provider];
         return {
           id: fav.modelId,
-          label: match?.label ?? fav.label ?? fav.modelId,
+          label: formatModelDisplayName(match?.label ?? fav.label ?? fav.modelId),
           detail: match?.detail ?? fav.detail ?? favMeta?.label ?? fav.provider,
           engine: favMeta?.engineId ?? fav.provider,
           itemProvider: fav.provider,
@@ -659,7 +660,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
           .filter((m) => m.id !== AUTOMATIC_MODEL_ID)
           .map((m) => ({
             id: m.id,
-            label: m.name,
+            label: formatModelDisplayName(m.name || m.id),
             detail: m.description,
             supportsEffort: m.supportsEffort,
             effortLevels: m.effortLevels,
@@ -697,7 +698,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
           .filter((m) => m.id !== AUTOMATIC_MODEL_ID)
           .map((m) => ({
             id: m.id,
-            label: m.name,
+            label: formatModelDisplayName(m.name || m.id),
             detail: m.description,
             supportsEffort: m.supportsEffort,
             effortLevels: m.effortLevels,
@@ -848,17 +849,6 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
             </span>
           </span>
         ) : null}
-        {(selectedQuotaExhausted || selectedQuotaLow) && (
-          <span
-            className={`kite-composer-model-quota ${
-              selectedQuotaExhausted
-                ? 'kite-composer-model-quota--exhausted'
-                : 'kite-composer-model-quota--low'
-            }`}
-          >
-            {selectedQuotaExhausted ? '0%' : `${selectedQuotaPct}%`}
-          </span>
-        )}
         <ComposerControlChevron />
       </ComposerControl>
 
@@ -1242,6 +1232,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
 
                   <ThinkingEffortSelector
                     compact
+                    showDescription={false}
                     choices={activeRoleEffortSteps}
                     value={activeRoleEffortId}
                     defaultValue={activeRoleEffortResolved?.defaultEffort ?? null}
@@ -1261,6 +1252,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                   data-testid="model-picker-effort-section"
                 >
                   <ThinkingEffortSelector
+                    showDescription={false}
                     choices={effortSteps}
                     value={effectiveEffortId}
                     defaultValue={declaration.defaultEffort ?? null}

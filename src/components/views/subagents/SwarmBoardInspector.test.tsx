@@ -1035,4 +1035,53 @@ describe('SwarmBoardInspector', () => {
     });
     expect(screen.getByTestId('swarm-raw-copy')).toHaveTextContent('Copy');
   });
+
+  it('preserves @handle and Pack pills while showing mission title and functional role badge in Swarm roster', () => {
+    const missionSwarm: SwarmState = {
+      swarmId: 'swarm-mission-1',
+      title: 'Naming Wave',
+      members: [
+        {
+          name: 'hunter-1',
+          role: 'hunter',
+          title: 'Fix draft tab spinner',
+          model: 'gemini-4-hydrogen',
+          provider: 'antigravity',
+          workspaceMode: 'share',
+          state: 'working',
+          channels: ['main'],
+          brief: 'Investigate draft tab hydration spinner',
+        },
+        {
+          name: 'sentinel-1',
+          role: 'sentinel',
+          model: 'gemini-4-hydrogen',
+          provider: 'antigravity',
+          workspaceMode: 'inherit',
+          state: 'waiting',
+          channels: ['main'],
+          brief: 'Audit IPC handler permissions.',
+        },
+      ],
+      channels: [{ name: 'main' }],
+      posts: [],
+    };
+
+    render(
+      <SwarmBoardInspector
+        swarmState={missionSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('swarm-tab-members'));
+    expect(screen.getByText('@hunter-1')).toBeInTheDocument();
+    expect(screen.getByText('Fix draft tab spinner')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-member-functional-role-hunter-1')).toHaveTextContent('Implementer');
+
+    expect(screen.getByText('@sentinel-1')).toBeInTheDocument();
+    expect(screen.getByText('Audit IPC handler permissions')).toBeInTheDocument();
+    expect(screen.getByTestId('swarm-member-functional-role-sentinel-1')).toHaveTextContent('Reviewer');
+  });
 });

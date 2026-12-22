@@ -5,7 +5,7 @@ import type {
   BrowserSurfaceView,
   PendingBrowserApproval,
 } from '../../types';
-import { invokeCommand, isTauriEnvironment } from './core';
+import { invokeCommand, invokeFlatCommand, isTauriEnvironment } from './core';
 
 export interface BrowserOwnerRef {
   workspaceId: string;
@@ -538,4 +538,46 @@ export async function setCtxEconomyConfig(
     'set_ctx_economy_config',
     request as Record<string, unknown>
   );
+}
+
+export type BrowserProfileKindDto = 'default' | 'persistent' | 'ephemeral';
+
+export interface BrowserProfileSpecDto {
+  profileId: string;
+  displayName: string;
+  kind: BrowserProfileKindDto;
+  webviewProfileName: string;
+  dataDirRelative: string;
+}
+
+export async function listBrowserProfiles(): Promise<BrowserProfileSpecDto[]> {
+  return invokeFlatCommand<BrowserProfileSpecDto[]>('list_browser_profiles');
+}
+
+export async function registerBrowserProfile(params: {
+  profileId: string;
+  displayName: string;
+  kind: BrowserProfileKindDto;
+}): Promise<BrowserProfileSpecDto> {
+  return invokeFlatCommand<BrowserProfileSpecDto>('register_browser_profile', {
+    profileId: params.profileId,
+    displayName: params.displayName,
+    kind: params.kind,
+  });
+}
+
+export async function resolveBrowserProfile(params: {
+  profileId?: string | null;
+  isolated: boolean;
+  displayName?: string | null;
+}): Promise<BrowserProfileSpecDto> {
+  return invokeFlatCommand<BrowserProfileSpecDto>('resolve_browser_profile', {
+    profileId: params.profileId ?? null,
+    isolated: params.isolated,
+    displayName: params.displayName ?? null,
+  });
+}
+
+export async function removeBrowserProfile(profileId: string): Promise<boolean> {
+  return invokeFlatCommand<boolean>('remove_browser_profile', { profileId });
 }

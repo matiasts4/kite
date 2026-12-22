@@ -8,6 +8,7 @@ import type { VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionSt
 import { isEphemeralDraftId } from './ephemeralDraft';
 import { isInternalDispatchItem } from './chatItemHelpers';
 import { isTauriEnvironment, syncVoiceTurnToThread } from '../../../lib/ipc';
+import { classifyVoiceTurnTimelineVisibility } from '../../../lib/operator/voice/talkerThinkerProtocol';
 
 export interface LiveVoiceStage {
   turnId: string;
@@ -841,6 +842,7 @@ export function syncCompletedVoiceTurnsToThread(
 
   for (const turn of turns) {
     if (!isCompletedSyncableVoiceTurn(turn)) continue;
+    if (classifyVoiceTurnTimelineVisibility(turn) !== 'thinker_milestone') continue;
     const syncKey = `${targetThreadId}:${turn.turnId}`;
     const userPrompt = (turn.userPrompt || '').trim();
     const assistantReply = (turn.reply || '').trim();

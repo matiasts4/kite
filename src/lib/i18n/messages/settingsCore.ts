@@ -155,6 +155,26 @@ export const settingsCoreMessages = defineMessages({
       'Adds the follow-up to the FIFO queue and sends it automatically when the current turn ends.',
     chatSteerTitle: 'Steer turn (Steer)',
     chatSteerDetail: 'Interrupts the active turn and sends your follow-up message immediately.',
+    chatCompactionSection: 'Context & compaction',
+    chatAutoCompactionTitle: 'Auto-compact at context limit',
+    chatAutoCompactionDetail:
+      'Automatically compacts between turns once active context crosses your target zone (native first, deterministic fallback) to prevent context rot without interrupting active tool loops.',
+    chatAutoCompactionAria: 'Auto-compact at context limit',
+    chatAutoCompactionLimitTitle: 'Auto-compact context limit',
+    chatAutoCompactionLimitDetail:
+      'Active token ceiling before post-turn auto-compaction triggers (smaller windows still compact at 80% capacity).',
+    chatAutoCompactionPreset200k: '200k tokens · Smart zone (Recommended)',
+    chatAutoCompactionPreset300k: '300k tokens · Extended',
+    chatAutoCompactionPreset400k: '400k tokens · Deep',
+    chatAutoCompactionPresetWindow: '80% of model window (No token cap)',
+    chatIdleCompactionTitle: 'Compact idle chats',
+    chatIdleCompactionDetail:
+      'Deterministically compacts idle chats (>=120k tokens idle >15 min, 0 LLM tokens) on Antigravity/Codex, and compacts Claude chats (>200k tokens) before the 1h prompt cache expires.',
+    chatIdleCompactionAria: 'Compact idle chats',
+    chatBackgroundCompactionTitle: 'Background compaction',
+    chatBackgroundCompactionDetail:
+      'Prepares context summaries while the agent works in Codex, Claude, and OpenCode. Precomputed summaries count toward usage.',
+    chatBackgroundCompactionAria: 'Background compaction',
 
     // AboutTab & ChangelogTab
     aboutAppSection: 'Application',
@@ -389,6 +409,26 @@ export const settingsCoreMessages = defineMessages({
       'Agrega el seguimiento a la cola FIFO y lo envía automáticamente al terminar el turno actual.',
     chatSteerTitle: 'Redirigir turno (Steer)',
     chatSteerDetail: 'Interrumpe el turno activo y envía tu mensaje de seguimiento de inmediato.',
+    chatCompactionSection: 'Contexto y compactación',
+    chatAutoCompactionTitle: 'Auto-compactar al límite de contexto',
+    chatAutoCompactionDetail:
+      'Compacta automáticamente entre turnos cuando el contexto activo cruza tu zona objetivo (nativo primero, respaldo determinista) para evitar degradación sin cortar herramientas en curso.',
+    chatAutoCompactionAria: 'Auto-compactar al límite de contexto',
+    chatAutoCompactionLimitTitle: 'Límite de auto-compactación',
+    chatAutoCompactionLimitDetail:
+      'Tope de tokens activos para disparar la auto-compactación entre turnos (ventanas menores siguen compactando al 80%).',
+    chatAutoCompactionPreset200k: '200k tokens · Zona inteligente (Recomendado)',
+    chatAutoCompactionPreset300k: '300k tokens · Extendido',
+    chatAutoCompactionPreset400k: '400k tokens · Profundo',
+    chatAutoCompactionPresetWindow: '80% de la ventana del modelo (Sin tope)',
+    chatIdleCompactionTitle: 'Compactar chats inactivos',
+    chatIdleCompactionDetail:
+      'Compacta de forma determinista chats inactivos (>=120k tokens inactivos >15 min, 0 tokens LLM) en Antigravity/Codex, y compacta chats de Claude (>200k tokens) antes de que expire la caché de prompt de 1 h.',
+    chatIdleCompactionAria: 'Compactar chats inactivos',
+    chatBackgroundCompactionTitle: 'Compactación en segundo plano',
+    chatBackgroundCompactionDetail:
+      'Prepara resúmenes de contexto mientras el agente trabaja en Codex, Claude y OpenCode. Los resúmenes precalculados cuentan para el uso.',
+    chatBackgroundCompactionAria: 'Compactación en segundo plano',
 
     // AboutTab & ChangelogTab
     aboutAppSection: 'Aplicación',

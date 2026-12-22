@@ -29,6 +29,7 @@ export const planningPack: CapabilityPackSpec = {
   title: 'Tasks, Routines, Memory & Deep Inspection',
   indexSummary: 'Gestionar tareas Kanban, rutinas programadas, notas de memoria, búsqueda en archivos y hallazgos CCR.',
   directorOnly: false,
+  scope: 'argos_global',
   operations: {
     manage_tasks: {
       name: 'manage_tasks',

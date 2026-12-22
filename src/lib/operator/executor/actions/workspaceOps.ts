@@ -5,7 +5,7 @@
 import * as ipc from '../../../ipc';
 import type { WorkspaceChanges, WorkspaceFileDiff } from '../../../ipc';
 import {
-  buildDirectorRestrictedReceipt,
+  buildScopeRestrictedReceipt,
   isArgosDirectorAuthorized,
 } from '../../capabilities/authority';
 import { ctxClient } from '../../context/ctxClient';
@@ -374,7 +374,7 @@ export async function executeNavigateViewAction(
   context?: TurnContext
 ): Promise<ActionReceipt> {
   if (!isArgosDirectorAuthorized(context)) {
-    return buildDirectorRestrictedReceipt('navigate_view', actionIdx);
+    return buildScopeRestrictedReceipt('navigate_view', context, actionIdx);
   }
 
   const ack = await sendUiRequest('navigate-view', {

@@ -44,7 +44,8 @@ import {
   type WorkspaceCandidate,
 } from '../executor/actions/resolveWorkspace';
 import type { SubagentSettings } from '../../ipc/chat';
-import { voiceSessionStore } from '../voice/voiceSessionStore';
+import { ARGOS_DIRECTOR_SESSION_KEY, voiceSessionStore } from '../voice/voiceSessionStore';
+import type { VoiceAuthorityTier } from '../capabilities/authority';
 import { ctxClient } from './ctxClient';
 import { getCachedWorkspaceEpisodicMemory } from './episodicMemory';
 import { getSessionWorkingContext } from './workingContext';
@@ -688,6 +689,17 @@ export async function buildEnrichedTurnContext(
   const inspectedThreads = activeThreadContext
     ? { [activeThreadContext.threadId]: activeThreadContext }
     : undefined;
+  const directorMode = Boolean(voiceSnapshot.directorMode);
+  const voiceAuthorityTier: VoiceAuthorityTier =
+    isSpecialist ||
+    (agentVoiceContext && isSpecialistBoundAgent(agentVoiceContext.agentId ?? boundAgentId))
+      ? 'specialist'
+      : isVoiceSessionActive &&
+          !directorMode &&
+          Boolean(boundThreadId) &&
+          boundThreadId !== ARGOS_DIRECTOR_SESSION_KEY
+        ? 'thread_local'
+        : 'argos_global';
 
   return {
     mode: resolvedMode,
@@ -714,13 +726,9 @@ export async function buildEnrichedTurnContext(
     ...(inspectedThreads ? { inspectedThreads } : {}),
     voiceSessionActive: isVoiceSessionActive,
     stage: liveStage,
-    directorAuthorized:
-      !isVoiceSessionActive ||
-      (!isSpecialist &&
-        !(
-          agentVoiceContext &&
-          isSpecialistBoundAgent(agentVoiceContext.agentId ?? boundAgentId)
-        )),
+    directorMode,
+    voiceAuthorityTier,
+    directorAuthorized: voiceAuthorityTier === 'argos_global',
     activeTerminals: snapshot.activeTerminals,
     activeThreads: snapshot.activeThreads,
     activeSubagents: snapshot.activeSubagents,

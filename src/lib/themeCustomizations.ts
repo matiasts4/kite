@@ -951,6 +951,8 @@ export const DEFAULT_THEME_CUSTOMIZATIONS: KiteThemeCustomizations = {
   },
 };
 
+export const INSTALLED_WALLPAPER_IDS_CACHE_KEY = 'kite.installedWallpaperIds';
+
 const VALID_BACKDROP_PRESETS = new Set<string>(
   BACKDROP_PRESETS.map((item) => item.id)
 );
@@ -966,6 +968,23 @@ export function registerDynamicBackdropPresetId(id: string): void {
     id !== 'custom-image'
   ) {
     DYNAMIC_BACKDROP_PRESETS.add(id);
+  }
+}
+
+export function hydrateDynamicBackdropIdsFromCache(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(INSTALLED_WALLPAPER_IDS_CACHE_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    for (const item of parsed) {
+      if (typeof item === 'string') {
+        registerDynamicBackdropPresetId(item);
+      }
+    }
+  } catch {
+    // Ignore malformed cache entries.
   }
 }
 
@@ -1323,6 +1342,9 @@ export function sanitizeThemeCustomizations(raw: unknown): KiteThemeCustomizatio
 }
 
 export function readThemeCustomizations(): KiteThemeCustomizations {
+  // Hydrate cached installed wallpaper IDs before sanitizing persisted backdrop preset,
+  // because preseedThemeCustomizationsOnBoot() runs before wallpaperRegistry.ts is imported.
+  hydrateDynamicBackdropIdsFromCache();
   try {
     const rawJson = localStorage.getItem(THEME_CUSTOMIZATIONS_STORAGE_KEY);
     if (rawJson) {

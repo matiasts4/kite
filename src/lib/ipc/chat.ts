@@ -1023,20 +1023,17 @@ export async function listChatProviderModels(
   provider: string,
   forceRefresh = false
 ): Promise<{
-  provider?: string;
-  catalogState?: string;
-  models: ChatProviderModelOption[];
-  orchestratorConfig?: unknown;
+  provider?: string; catalogState?: string; cached?: boolean; stale?: boolean;
+  models: ChatProviderModelOption[]; orchestratorConfig?: unknown;
 }> {
   const res = await invokeCommand<{
-    provider?: string;
-    catalogState?: string;
-    models?: ChatProviderModelOption[];
-    orchestratorConfig?: unknown;
+    provider?: string; catalogState?: string; cached?: boolean; stale?: boolean;
+    models?: ChatProviderModelOption[]; orchestratorConfig?: unknown;
   }>('list_chat_provider_models', { provider, forceRefresh });
   return {
-    provider: res?.provider ?? provider,
-    catalogState: res?.catalogState,
+    provider: res?.provider ?? provider, catalogState: res?.catalogState,
+    ...(res?.cached !== undefined ? { cached: res.cached } : {}),
+    ...(res?.stale !== undefined ? { stale: res.stale } : {}),
     models: Array.isArray(res?.models) ? res.models : [],
     ...(res?.orchestratorConfig !== undefined ? { orchestratorConfig: res.orchestratorConfig } : {}),
   };

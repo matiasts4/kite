@@ -201,4 +201,50 @@ describe('TitleBarModPills (T6 — titlebar.pill Mini-Mods system)', () => {
     const pill = screen.getByTestId('titlebar-mod-pill-quick-notes');
     expect(pill).toHaveTextContent('Ideas0');
   });
+
+  it('anchors popovers upward with viewport clamping and applies compact status-bar surface', async () => {
+    const user = userEvent.setup();
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      writable: true,
+      value: 840,
+    });
+
+    try {
+      registerInstalledMod(makeTitlebarModManifest('pill-up', 'Upward Mod'));
+      enableMod('pill-up', 'titlebar.pill');
+
+      render(<TitleBarModPills placement="top" surface="status-bar" />);
+      const pill = screen.getByTestId('titlebar-mod-pill-pill-up');
+      expect(pill).toHaveAttribute('data-surface', 'status-bar');
+      expect(pill.style.height).toBe('20px');
+
+      vi.spyOn(pill, 'getBoundingClientRect').mockReturnValue({
+        x: 320,
+        y: 814,
+        top: 814,
+        bottom: 840,
+        left: 320,
+        right: 400,
+        width: 80,
+        height: 26,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      await user.click(pill);
+      const popover = screen.getByTestId('titlebar-mod-popover-pill-up');
+      expect(popover).toHaveAttribute('data-placement', 'top');
+      expect(popover.style.bottom).toBe('32px');
+      expect(popover.style.top).toBe('');
+      expect(popover.style.maxHeight).toBe('calc(100vh - 72px)');
+      expect(popover.style.left).toBe('320px');
+    } finally {
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: originalHeight,
+      });
+    }
+  });
 });

@@ -4,7 +4,6 @@ import './styles/background-tasks-pill.css';
 import { isTauriEnvironment } from '../../../lib/ipc/core';
 import {
   BACKGROUND_TASKS_UPDATED_EVENT,
-  clearCompletedBackgroundTasks,
   listThreadBackgroundTasks,
   normalizeBackgroundTasksSnapshot,
   stopBackgroundTask,
@@ -59,13 +58,7 @@ const KIND_LABEL_KEY: Record<BackgroundTaskKind, BackgroundTasksMessageKey> = {
   teammate: 'kindTeammate',
   process: 'kindProcess',
   terminal: 'kindTerminal',
-};
-const STATUS_LABEL_KEY: Record<BackgroundTaskStatus, BackgroundTasksMessageKey> = {
-  running: 'statusRunning',
-  waiting: 'statusWaiting',
-  done: 'statusDone',
-  error: 'statusError',
-  stopped: 'statusStopped',
+  provider_task: 'kindProviderTask',
 };
 const STATUS_WEIGHT: Record<BackgroundTaskStatus, number> = {
   waiting: 0,
@@ -75,11 +68,10 @@ const STATUS_WEIGHT: Record<BackgroundTaskStatus, number> = {
   done: 4,
 };
 const isActiveStatus = (s: BackgroundTaskStatus) => s === 'running' || s === 'waiting';
-const isFinishedStatus = (s: BackgroundTaskStatus) => s === 'done' || s === 'error' || s === 'stopped';
 const shouldSkipThread = (id: string | null | undefined) => !id || id === 'draft' || isEphemeralDraftId(id);
 const normalizeThreadKey = (id: string | null | undefined) => (id ?? '').trim().replace(/^thread:/, '');
 
-/** Compact composer pill + upward popover listing active/recent background tasks. */
+/** Compact composer pill + upward popover listing live active background tasks only. */
 export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   threadId,
   className = '',
@@ -90,7 +82,6 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
   const [pendingById, setPendingById] = useState<Record<string, 'stopping' | 'unwatching'>>({});
   const [expandedOutputIds, setExpandedOutputIds] = useState<Record<string, boolean>>({});
-  const [clearingFinished, setClearingFinished] = useState(false);
   const [stoppingAll, setStoppingAll] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -122,7 +113,6 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     setCoords(null);
     setPendingById({});
     setExpandedOutputIds({});
-    setClearingFinished(false);
     setStoppingAll(false);
     setActionError(null);
     setSnapshot(EMPTY_SNAPSHOT);
@@ -139,11 +129,11 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
       if (cancelled || !mountedRef.current) return;
       const target = normalizeThreadKey(payload?.ownerThreadId ?? payload?.threadId);
       if (target && target !== normalizedCurrent) return;
-      if (payload?.snapshot && Array.isArray(payload.snapshot.tasks)) {
+      if (target === normalizedCurrent && payload?.snapshot && Array.isArray(payload.snapshot.tasks)) {
         setSnapshot(normalizeBackgroundTasksSnapshot(payload.snapshot));
         return;
       }
-      if (Array.isArray(payload?.tasks)) {
+      if (target === normalizedCurrent && Array.isArray(payload?.tasks)) {
         setSnapshot(normalizeBackgroundTasksSnapshot(payload));
         return;
       }
@@ -177,23 +167,30 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     };
   }, [threadId, isSkipThread, refreshTasks]);
 
+  const normalizedThreadKey = normalizeThreadKey(threadId);
   const visibleTasks = useMemo(() => {
-    if (isSkipThread || !threadId) return [];
+    if (isSkipThread || !normalizedThreadKey) return [];
     return snapshot.tasks
-      .filter((task) => String((task as { targetKind?: string }).targetKind ?? '').toLowerCase() !== 'subagent')
+      .filter(
+        (task) =>
+          String((task as { targetKind?: string }).targetKind ?? '').toLowerCase() !== 'subagent' &&
+          isActiveStatus(task.status) &&
+          normalizeThreadKey(task.ownerThreadId) === normalizedThreadKey,
+      )
       .slice()
       .sort((a, b) => {
         const diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
         return diff !== 0 ? diff : (b.updatedAtUnixMs || b.startedAtUnixMs) - (a.updatedAtUnixMs || a.startedAtUnixMs);
       });
-  }, [isSkipThread, threadId, snapshot.tasks]);
+  }, [isSkipThread, normalizedThreadKey, snapshot.tasks]);
 
-  const activeTasks = useMemo(() => visibleTasks.filter((task) => isActiveStatus(task.status)), [visibleTasks]);
+  const stoppableTasks = useMemo(
+    () => visibleTasks.filter((task) => task.targetKind !== 'provider_task'),
+    [visibleTasks],
+  );
+
   const waitingCount = useMemo(() => visibleTasks.filter((task) => task.status === 'waiting').length, [visibleTasks]);
-  const failedCount = useMemo(() => visibleTasks.filter((task) => task.status === 'error').length, [visibleTasks]);
-  const activeCount = activeTasks.length;
-  const hasError = failedCount > 0;
-  const hasFinishedTasks = useMemo(() => visibleTasks.some((task) => isFinishedStatus(task.status)), [visibleTasks]);
+  const activeCount = visibleTasks.length;
 
   useEffect(() => {
     if (visibleTasks.length === 0 && open) setOpen(false);
@@ -280,21 +277,16 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   };
 
   const handleStopTask = async (task: BackgroundTaskItem) => {
-    if (pendingById[task.id]) return;
+    if (pendingById[task.id] || task.targetKind === 'provider_task' || !normalizedThreadKey) return;
     setActionError(null);
     setPendingById((prev) => ({ ...prev, [task.id]: 'stopping' }));
     try {
-      const ownerId = task.ownerThreadId || threadId || undefined;
-      const res = await stopBackgroundTask(task.id, ownerId);
+      const res = await stopBackgroundTask(task.id, normalizedThreadKey);
       if (mountedRef.current) {
         if (res.ok) {
           setSnapshot((prev) =>
             normalizeBackgroundTasksSnapshot({
-              tasks: prev.tasks.map((item) =>
-                item.id === task.id
-                  ? { ...item, status: 'stopped', finishedAtUnixMs: item.finishedAtUnixMs ?? Date.now() }
-                  : item,
-              ),
+              tasks: prev.tasks.filter((item) => item.id !== task.id),
             }),
           );
         } else {
@@ -308,12 +300,11 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   };
 
   const handleUnwatchTask = async (task: BackgroundTaskItem) => {
-    if (pendingById[task.id]) return;
+    if (pendingById[task.id] || !normalizedThreadKey) return;
     setActionError(null);
     setPendingById((prev) => ({ ...prev, [task.id]: 'unwatching' }));
     try {
-      const ownerId = task.ownerThreadId || threadId || undefined;
-      const res = await unwatchBackgroundTask(task.id, ownerId);
+      const res = await unwatchBackgroundTask(task.id, normalizedThreadKey);
       if (mountedRef.current) {
         if (res.ok) {
           setSnapshot((prev) =>
@@ -329,39 +320,18 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     }
   };
 
-  const handleClearFinished = async () => {
-    if (!threadId || clearingFinished) return;
-    setActionError(null);
-    setClearingFinished(true);
-    try {
-      const res = await clearCompletedBackgroundTasks(threadId);
-      if (mountedRef.current) {
-        if (res.ok) {
-          setSnapshot((prev) =>
-            normalizeBackgroundTasksSnapshot({ tasks: prev.tasks.filter((i) => !isFinishedStatus(i.status)) }),
-          );
-        } else {
-          setActionError(res.error || t('actionErrorFallback'));
-        }
-      }
-      await refreshTasks();
-    } finally {
-      if (mountedRef.current) setClearingFinished(false);
-    }
-  };
-
   const handleStopAllActive = async () => {
-    if (stoppingAll || activeTasks.length < 2) return;
+    if (stoppingAll || stoppableTasks.length < 2 || !normalizedThreadKey) return;
     setActionError(null);
     setStoppingAll(true);
     setPendingById((prev) => {
       const next = { ...prev };
-      for (const task of activeTasks) next[task.id] = 'stopping';
+      for (const task of stoppableTasks) next[task.id] = 'stopping';
       return next;
     });
     try {
       const results = await Promise.allSettled(
-        activeTasks.map((task) => stopBackgroundTask(task.id, task.ownerThreadId || threadId || undefined)),
+        stoppableTasks.map((task) => stopBackgroundTask(task.id, normalizedThreadKey)),
       );
       if (mountedRef.current) {
         const failed = results.find(
@@ -378,7 +348,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
       await refreshTasks();
     } finally {
       if (mountedRef.current) {
-        for (const task of activeTasks) clearPendingId(task.id);
+        for (const task of stoppableTasks) clearPendingId(task.id);
         setStoppingAll(false);
       }
     }
@@ -386,14 +356,8 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
   if (visibleTasks.length === 0) return null;
 
-  const dotVariant =
-    waitingCount > 0 ? 'waiting' : activeCount > 0 ? 'running' : hasError ? 'error' : 'done';
-  const pillLabel =
-    activeCount > 0
-      ? t(activeCount === 1 ? 'pillOne' : 'pillMany', { count: activeCount })
-      : failedCount === visibleTasks.length
-        ? t(visibleTasks.length === 1 ? 'pillFailedOne' : 'pillFailedMany', { count: visibleTasks.length })
-        : t(visibleTasks.length === 1 ? 'pillFinishedOne' : 'pillFinishedMany', { count: visibleTasks.length });
+  const dotVariant = waitingCount > 0 ? 'waiting' : 'running';
+  const pillLabel = t(activeCount === 1 ? 'pillOne' : 'pillMany', { count: activeCount });
 
   return (
     <div className={className ? `bg-tasks-strip ${className}` : 'bg-tasks-strip'}>
@@ -434,17 +398,6 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
                 <span className="bg-tasks-popover__title">{t('headerTitle')}</span>
                 <span className="bg-tasks-popover__count">{visibleTasks.length}</span>
               </div>
-              {hasFinishedTasks && (
-                <button
-                  type="button"
-                  className="bg-tasks-header__clear"
-                  data-testid="background-tasks-clear"
-                  disabled={clearingFinished}
-                  onClick={() => void handleClearFinished()}
-                >
-                  {t('actionClearFinished')}
-                </button>
-              )}
             </div>
 
             {actionError && (
@@ -459,13 +412,22 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
             <div className="bg-tasks-popover__list" role="list">
               {visibleTasks.map((task) => {
-                const isActive = isActiveStatus(task.status);
                 const isPending = Boolean(pendingById[task.id]);
-                const isStopping = pendingById[task.id] === 'stopping';
-                const isOutputCapable = task.targetKind === 'process' || task.targetKind === 'terminal';
+                const isProviderTask = task.targetKind === 'provider_task';
+                const isStopping = !isProviderTask && pendingById[task.id] === 'stopping';
+                const isOutputCapable =
+                  task.targetKind === 'process' ||
+                  task.targetKind === 'terminal' ||
+                  isProviderTask;
                 const isOutputOpen = Boolean(expandedOutputIds[task.id]);
                 const outputText = task.outputTail || task.summary || task.command || '';
-                const canDismissOrUnwatch = !isActive || task.targetKind !== 'process';
+                const canDismissOrUnwatch = task.targetKind !== 'process';
+                const dismissLabel = isProviderTask ? t('actionDismissProviderTask') : t('actionUnwatch');
+                const statusLabel = isStopping
+                  ? t('statusStopping')
+                  : task.status === 'waiting'
+                    ? t('statusWaiting')
+                    : t('statusRunning');
 
                 return (
                   <div
@@ -514,7 +476,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
                             </button>
                           )}
 
-                          {isActive && (
+                          {!isProviderTask && (
                             <button
                               type="button"
                               className="bg-tasks-row__action bg-tasks-row__action--danger"
@@ -533,8 +495,8 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
                               type="button"
                               className="bg-tasks-row__action"
                               data-testid={`background-task-unwatch-${task.id}`}
-                              aria-label={isActive ? t('actionUnwatch') : t('actionDismiss')}
-                              title={isActive ? t('actionUnwatch') : t('actionDismiss')}
+                              aria-label={dismissLabel}
+                              title={dismissLabel}
                               disabled={isPending}
                               onClick={() => void handleUnwatchTask(task)}
                             >
@@ -547,21 +509,17 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
                       <div className="bg-tasks-row__meta">
                         <span className={`bg-tasks-row__status bg-tasks-row__status--${task.status}`}>
                           <i className="bg-tasks-row__status-dot" aria-hidden="true" />
-                          <span>{isStopping ? t('statusStopping') : t(STATUS_LABEL_KEY[task.status])}</span>
+                          <span>{statusLabel}</span>
                         </span>
-                        {!isActive && task.exitCode !== null && task.exitCode !== undefined ? (
-                          <span className="bg-tasks-row__exit">
-                            {t('exitCodeLabel', { code: task.exitCode })}
-                          </span>
-                        ) : task.startedAtUnixMs > 0 ? (
+                        {task.startedAtUnixMs > 0 && (
                           <LiveElapsedClock
-                            running={isActive}
+                            running={true}
                             startedAtUnixMs={task.startedAtUnixMs}
-                            completedAtUnixMs={task.finishedAtUnixMs ?? null}
+                            completedAtUnixMs={null}
                             idleLabel=""
                             className="bg-tasks-row__clock"
                           />
-                        ) : null}
+                        )}
                       </div>
                     </div>
 
@@ -575,7 +533,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
               })}
             </div>
 
-            {activeTasks.length >= 2 && (
+            {stoppableTasks.length >= 2 && (
               <div className="bg-tasks-popover__footer">
                 <button
                   type="button"

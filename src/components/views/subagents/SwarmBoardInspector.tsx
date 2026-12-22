@@ -6,7 +6,7 @@ import {
   swarmPostFromUi,
   swarmSwitchWorkerModel,
 } from '../../../lib/ipc/chat';
-import { openFileInRightDock } from '../../../lib/filePreviewNav';
+import { openFileInCenterWorkbench } from '../../../lib/filePreviewNav';
 import { useMessages } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
@@ -441,7 +441,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
             setSwitchProvider(member.provider ?? '');
             setSwitchModel(member.model ?? '');
           }}
-          onOpenFilePath={(filePath) => openFileInRightDock({ candidate: filePath })}
+          onOpenFilePath={(filePath) => openFileInCenterWorkbench({ path: filePath, preview: true })}
           onSendFeedback={(prefill) => {
             pendingComposerFocusRef.current = true;
             setActiveTab('feed');

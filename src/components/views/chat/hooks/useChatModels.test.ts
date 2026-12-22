@@ -211,6 +211,38 @@ describe('useChatModels', () => {
     expect(invocationsFor(provider)).toHaveLength(2);
   });
 
+  it('serves stale disk models immediately and silently revalidates once in the background', async () => {
+    const provider = dynamicProviders[0];
+    const staleModels: ModelOption[] = [{ id: 'gemini-helium', name: 'Gemini Helium' }];
+    const freshModels: ModelOption[] = [
+      { id: 'gemini-helium', name: 'Gemini Helium' },
+      { id: 'gemini-quantum', name: 'Gemini Quantum' },
+    ];
+    let forceCalls = 0;
+    vi.mocked(invokeCommand).mockImplementation((async (
+      _command: string,
+      args: Record<string, unknown>
+    ) => {
+      if ((args.provider as ChatProvider) === provider && args.forceRefresh === true) {
+        forceCalls += 1;
+        return { models: freshModels, cached: false };
+      }
+      if ((args.provider as ChatProvider) === provider) {
+        return { models: staleModels, cached: true, stale: true };
+      }
+      return { models: liveModels(args.provider as ChatProvider) };
+    }) as unknown as typeof invokeCommand);
+
+    const { result } = renderHook(() => useChatModels(provider));
+
+    await waitFor(() => expect(result.current.dynamicModelsMap[provider]).toEqual(freshModels));
+    expect(result.current.catalogStateMap[provider]).toBe('ready');
+    expect(forceCalls).toBe(1);
+    expect(invocationsFor(provider)).toHaveLength(2);
+    expect((invocationsFor(provider)[0][1] as { forceRefresh?: boolean }).forceRefresh).toBe(false);
+    expect((invocationsFor(provider)[1][1] as { forceRefresh?: boolean }).forceRefresh).toBe(true);
+  });
+
   it('fetches the active dynamic provider immediately and staggers non-active providers', async () => {
     vi.useFakeTimers();
     renderHook(() => useChatModels('claude'));

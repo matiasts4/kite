@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { RoutinesView } from '../RoutinesView';
-import { RoutineEditorDrawer } from './RoutineEditorDrawer';
+import { RoutineEditorDrawer, ROUTINE_EVENT_OPTIONS } from './RoutineEditorDrawer';
 import { RoutineCard } from './RoutineCard';
 import { SAFE_BACKGROUND_PRESETS } from './safeBackgroundPresets';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
@@ -1645,5 +1645,66 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
     expect(badges).toHaveLength(2);
     expect(badges[0]).toHaveTextContent('Ubuntu VPS');
     expect(badges[1]).toHaveTextContent('node-orphan-99');
+  });
+
+  it('includes GitHub event kinds and submits once toggle in RoutineEditorDrawer', async () => {
+    const eventValues = ROUTINE_EVENT_OPTIONS.map((opt) => opt.value);
+    expect(eventValues).toContain('on_github_pr_review_requested');
+    expect(eventValues).toContain('on_github_ci_failed');
+    expect(eventValues).toContain('on_github_pr_merged');
+    expect(eventValues).toContain('on_github_issue_opened');
+
+    const onSave = vi.fn().mockResolvedValue(true);
+    render(
+      <RoutineEditorDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        onSave={onSave}
+        editingRoutine={{
+          id: 'r-once-1',
+          agentId: 'agent-1',
+          name: 'Wait for PR merge',
+          prompt: 'Report merge summary',
+          cadence: { kind: 'event', eventKind: 'on_github_pr_merged', debounceSecs: 10 },
+          enabled: true,
+          author: 'builder',
+          workspaceId: null,
+          createdAtUnixMs: 1000,
+          nextRunAtUnixMs: Date.now() + 60000,
+          lastRunAtUnixMs: null,
+          lastRunThreadId: null,
+          lastError: null,
+          triggerType: 'event',
+          once: false,
+        }}
+        agents={[
+          {
+            id: 'agent-1',
+            name: 'Reviewer',
+            engine: 'claude',
+            avatar: null,
+            createdAtUnixMs: 1000,
+            pinned: false,
+            order: 0,
+          },
+        ]}
+        busy={false}
+      />,
+    );
+
+    const onceToggle = screen.getByTestId('routine-editor-once-toggle') as HTMLInputElement;
+    expect(onceToggle.checked).toBe(false);
+    fireEvent.click(onceToggle);
+    expect(onceToggle.checked).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /save routine/i }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Wait for PR merge',
+          once: true,
+        }),
+      );
+    });
   });
 });

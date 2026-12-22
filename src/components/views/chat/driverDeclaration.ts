@@ -7,6 +7,7 @@ import type {
   OrchestratorSelection,
 } from '../../../lib/session/types';
 import { listChatProviders, type ChatProviderDescriptor } from '../../../lib/ipc/chat';
+import { formatModelDisplayName } from '../../../lib/modelDisplayName';
 import { catalogEmptyMessage } from './catalogEmptyState';
 import type { WorkModeOption } from './hooks/useChatAgents';
 import {
@@ -358,7 +359,7 @@ export function reconcileEffortForModel(
 function toDriverModelChoice(model: ModelOption): DriverModelChoice {
   return {
     id: model.id,
-    label: model.name,
+    label: formatModelDisplayName(model.name || model.id),
     detail: model.description,
     supportsEffort: model.supportsEffort,
     effortLevels: model.effortLevels,
@@ -390,7 +391,7 @@ function buildRoleChoices(
     const meta = STATIC_AGY_ROLE_META[id];
     return {
       id,
-      label: meta?.name ?? id,
+      label: meta?.name ?? formatModelDisplayName(id),
       detail: meta?.detail,
       supportsEffort: true,
       effortLevels: meta?.effortLevels ?? ['low', 'medium', 'high', 'xhigh'],

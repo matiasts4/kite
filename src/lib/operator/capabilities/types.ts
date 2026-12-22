@@ -2,6 +2,7 @@
 
 import type { z } from 'zod';
 import type { ActionReceipt, TurnContext } from '../contract';
+import type { CapabilityScope } from './authority';
 
 export type CapabilityPackId =
   | 'stage'
@@ -25,6 +26,7 @@ export interface CapabilityOperationSpec<TParams = Record<string, unknown>> {
   paramsHint: string;
   destructive?: boolean;
   directorOnly?: boolean;
+  scope?: CapabilityScope;
   schema: z.ZodType<TParams>;
   execute: (params: TParams, ctx: CapabilityExecContext) => Promise<ActionReceipt>;
 }
@@ -34,5 +36,6 @@ export interface CapabilityPackSpec {
   title: string;
   indexSummary: string;
   directorOnly?: boolean;
+  scope?: CapabilityScope;
   operations: Record<string, CapabilityOperationSpec<any>>;
 }

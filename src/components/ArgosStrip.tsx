@@ -36,10 +36,7 @@ import {
   useVoiceSessionSelector,
   voiceSessionStore,
 } from '../lib/operator/voice/voiceSessionStore';
-import {
-  isArgosPrimaryAgentId,
-  isSpecialistBoundAgent,
-} from '../lib/operator/argosIdentity';
+import { isArgosPrimaryAgentId } from '../lib/operator/argosIdentity';
 import {
   captureCurrentTurnContext,
   captureFastStageContext,
@@ -64,6 +61,9 @@ import {
 } from '../lib/operator/voice/pcm24kPlayer';
 import { clearStageOverlays, getStageOverlaySnapshot } from '../lib/operator/context/stageOverlayStore';
 import { captureInternalVisualSight, isVisualSightCue } from '../lib/operator/voice/visualSight';
+import { buildAsrHints } from '../lib/operator/voice/asrHints';
+import { classifyVoiceTurnTimelineVisibility } from '../lib/operator/voice/talkerThinkerProtocol';
+import { resolveVoiceAuthorityTier } from '../lib/operator/capabilities/authority';
 import { RealtimeVoiceBridge } from '../lib/operator/voice/realtimeBridge';
 import type { ActionReceipt } from '../lib/operator/contract';
 import {
@@ -485,18 +485,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       } else if (
         targetThreadId !== ARGOS_DIRECTOR_SESSION_KEY &&
         !isEphemeralDraftId(targetThreadId) &&
-        isTauriEnvironment()
+        isTauriEnvironment() &&
+        classifyVoiceTurnTimelineVisibility({ receipts: res.receipts, reply: res.reply }) === 'thinker_milestone'
       ) {
-        void syncVoiceTurnToThread({
-          threadId: targetThreadId,
-          voiceTurnId: res.turnId,
-          userPrompt,
-          assistantReply: res.reply,
-          source,
-          strategy: res.strategy,
-          createdAtUnixMs: startedAt,
-          completedAtUnixMs: completedAt,
-        }).catch((err) => {
+        void syncVoiceTurnToThread({ threadId: targetThreadId, voiceTurnId: res.turnId, userPrompt, assistantReply: res.reply, source, strategy: res.strategy, createdAtUnixMs: startedAt, completedAtUnixMs: completedAt }).catch((err) => {
           console.warn('[ArgosStrip] syncVoiceTurnToThread failed:', err);
         });
       }
@@ -1095,18 +1087,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
                 trimmedReply &&
                 boundTid !== ARGOS_DIRECTOR_SESSION_KEY &&
                 !isEphemeralDraftId(boundTid) &&
-                isTauriEnvironment()
+                isTauriEnvironment() &&
+                classifyVoiceTurnTimelineVisibility({ receipts: activeRt.receipts, reply: trimmedReply }) === 'thinker_milestone'
               ) {
-                void syncVoiceTurnToThread({
-                  threadId: boundTid,
-                  voiceTurnId: activeRt.turnId,
-                  userPrompt: activeRt.userPrompt,
-                  assistantReply: trimmedReply,
-                  source: turnSource,
-                  strategy: 'realtime',
-                  createdAtUnixMs: activeRt.createdAt,
-                  completedAtUnixMs: completedAt,
-                }).catch((err) => {
+                void syncVoiceTurnToThread({ threadId: boundTid, voiceTurnId: activeRt.turnId, userPrompt: activeRt.userPrompt, assistantReply: trimmedReply, source: turnSource, strategy: 'realtime', createdAtUnixMs: activeRt.createdAt, completedAtUnixMs: completedAt }).catch((err) => {
                   console.warn('[ArgosStrip] syncVoiceTurnToThread realtime failed:', err);
                 });
               }
@@ -1254,16 +1238,9 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         }
         const instructions = buildRealtimeSessionInstructions(enrichedCtx, radar);
         bridge.syncInspectedContext(enrichedCtx);
-        return bridge.connect({
-          provider,
-          apiKey,
-          endpoint,
-          voice: providerVoice,
-          ...(model ? { model } : {}),
-          instructions,
-          deviceId: micDeviceId || null,
-          isBoundAgent: isSpecialistBoundAgent(voiceSessionStore.getSnapshot().boundAgentId),
-        });
+        const snap = voiceSessionStore.getSnapshot();
+        const tier = resolveVoiceAuthorityTier({ boundAgentId: snap.boundAgentId, boundThreadId: snap.boundThreadId ?? undefined, directorMode: Boolean(snap.directorMode) });
+        return bridge.connect({ provider, apiKey, endpoint, voice: providerVoice, ...(model ? { model } : {}), instructions, deviceId: micDeviceId || null, isBoundAgent: tier === 'specialist', authorityTier: tier, asrHints: buildAsrHints(enrichedCtx) });
       })
       .then(async (res) => {
         reconnectPulseStopRef.current?.();
@@ -1418,7 +1395,11 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       }
       if (realtimeActiveRef.current && realtimeBridgeRef.current?.isConnected()) {
         // S4: Intercept high-confidence Tier-A Director UI typed commands locally before cloud Realtime round-trip.
-        const fastCtx = captureFastStageContext('thread', wsId ?? workspaceId);
+        const snapFast = voiceSessionStore.getSnapshot();
+        const fastDirMode = Boolean(snapFast.directorMode);
+        const fastTier = resolveVoiceAuthorityTier({ boundAgentId: snapFast.boundAgentId, boundThreadId: snapFast.boundThreadId ?? undefined, directorMode: fastDirMode });
+        const fastAuth = { directorMode: fastDirMode, voiceAuthorityTier: fastTier, directorAuthorized: fastTier === 'argos_global' };
+        const fastCtx = { ...captureFastStageContext('thread', wsId ?? workspaceId), ...fastAuth };
         const fastUi = parseDirectorUiIntent(text, {
           stage: fastCtx.stage,
           directorAuthorized: fastCtx.directorAuthorized,
@@ -1458,7 +1439,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
               completedAt: Math.max(startedAt + 1, Date.now()),
             });
           }
-          const updatedStageCtx = captureFastStageContext('thread', wsId ?? workspaceId);
+          const updatedStageCtx = { ...captureFastStageContext('thread', wsId ?? workspaceId), ...fastAuth };
           void realtimeBridgeRef.current.updateInstructions(
             buildRealtimeSessionInstructions(updatedStageCtx, null)
           );
@@ -2427,7 +2408,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
 
         // S4: Intercept high-confidence Tier-A Director UI typed commands locally before cloud Realtime round-trip.
         const fastMode = vsBefore.activeSurface === 'thread' ? 'thread' : 'code';
-        const fastCtx = captureFastStageContext(fastMode, workspaceId);
+        const fastDirMode = Boolean(vsBefore.directorMode);
+        const fastTier = resolveVoiceAuthorityTier({ boundAgentId: vsBefore.boundAgentId, boundThreadId: vsBefore.boundThreadId ?? undefined, directorMode: fastDirMode });
+        const fastAuth = { directorMode: fastDirMode, voiceAuthorityTier: fastTier, directorAuthorized: fastTier === 'argos_global' };
+        const fastCtx = { ...captureFastStageContext(fastMode, workspaceId), ...fastAuth };
         const fastUi = parseDirectorUiIntent(text, {
           stage: fastCtx.stage,
           directorAuthorized: fastCtx.directorAuthorized,
@@ -2468,7 +2452,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
               completedAt: Math.max(startedAt + 1, Date.now()),
             });
           }
-          const updatedStageCtx = captureFastStageContext(fastMode, workspaceId);
+          const updatedStageCtx = { ...captureFastStageContext(fastMode, workspaceId), ...fastAuth };
           void realtimeBridgeRef.current.updateInstructions(
             buildRealtimeSessionInstructions(updatedStageCtx, null)
           );

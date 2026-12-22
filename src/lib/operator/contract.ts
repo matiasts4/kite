@@ -749,12 +749,7 @@ export interface ThreadRecentContextSnapshot {
   pendingUserInputSummary?: string;
   failedTools?: Array<{ name: string; error: string }>;
   activeTools?: Array<{ name: string; status: string; summary?: string }>;
-  subagentRuns?: Array<{
-    role: string;
-    status: string;
-    summary?: string;
-    changedFilesCount?: number;
-  }>;
+  subagentRuns?: Array<{ role: string; status: string; summary?: string; changedFilesCount?: number }>;
   recentTurns: ThreadRecentContextTurn[];
   lastAssistantItemId?: string | null;
   source: 'bound' | 'stage' | 'referenced' | 'pre_injection' | 'inspect_thread';
@@ -778,6 +773,8 @@ export interface TurnContext {
   voiceSessionActive?: boolean;
   stage?: LiveStageSnapshot;
   directorAuthorized?: boolean;
+  directorMode?: boolean;
+  voiceAuthorityTier?: 'argos_global' | 'thread_local' | 'specialist';
   configuredOrchestrator?: ConfiguredTierModel | null;
   configuredWorker?: ConfiguredTierModel | null;
   projectPulse?: string;

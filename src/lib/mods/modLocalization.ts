@@ -6,6 +6,16 @@ export interface LocalizedModCopy {
 }
 
 const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedModCopy>>> = {
+  prompts: {
+    en: {
+      name: 'Prompts',
+      description: 'Reusable prompt library and quick templates accessible from the dock or sidebar.',
+    },
+    es: {
+      name: 'Prompts',
+      description: 'Biblioteca de prompts reutilizables y plantillas rápidas en el dock o la barra lateral.',
+    },
+  },
   quotas: {
     en: {
       name: 'Quotas & Usage',
@@ -206,6 +216,10 @@ export interface LocalizedModWidgetCopy {
 const MOD_WIDGET_LOCALIZED_COPY: Readonly<
   Record<string, Record<AppLocale, LocalizedModWidgetCopy>>
 > = {
+  'prompts:prompts-open-panel': {
+    en: { label: 'Prompts Library', actionLabel: 'Open Prompts' },
+    es: { label: 'Biblioteca de Prompts', actionLabel: 'Abrir Prompts' },
+  },
   'quotas:quotas-summary': {
     en: { label: 'Quota usage', actionLabel: 'Quotas' },
     es: { label: 'Uso de cuota', actionLabel: 'Cuotas' },

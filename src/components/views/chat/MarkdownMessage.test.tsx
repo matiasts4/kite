@@ -130,6 +130,7 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     expect(openFileSpy).toHaveBeenCalledWith({
       candidate: 'src/components/views',
       workspaceId: 'ws-folders',
+      isDirectory: true,
     });
 
     const plainPaths = container.querySelectorAll('.md-path');
@@ -142,6 +143,7 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     expect(openFileSpy).toHaveBeenCalledWith({
       candidate: 'docs/',
       workspaceId: 'ws-folders',
+      isDirectory: true,
     });
 
     const codePaths = container.querySelectorAll('.md-inline-code--path');
@@ -152,6 +154,7 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     expect(openFileSpy).toHaveBeenCalledWith({
       candidate: 'odd/tasks/',
       workspaceId: 'ws-folders',
+      isDirectory: true,
     });
 
     // Top-level folder with explicit trailing slash inside inline code is detected & clickable
@@ -161,6 +164,7 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     expect(openFileSpy).toHaveBeenCalledWith({
       candidate: 'src-tauri/',
       workspaceId: 'ws-folders',
+      isDirectory: true,
     });
 
     // Bare single words without slash (even if matching a folder name) stay non-clickable
@@ -247,6 +251,55 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
       { text: 'src/components/views', kind: 'folder' },
       { text: 'server/', kind: 'folder' },
       { text: 'src/App.tsx', kind: 'file' },
+    ]);
+  });
+
+  it('rejects ambiguous prose slash pairs in fallback and truncated modes while recognizing dotted folders with trailing slash and extra code extensions', () => {
+    const prosePairs = [
+      'client/server',
+      'web/mobile',
+      'android/ios',
+      'public/private',
+      'core/shared',
+      'config/env',
+      'test/spec',
+      'plugins/mods',
+      'tools/mcp',
+      'app/web',
+    ];
+    for (const pair of prosePairs) {
+      expect(isFilePathCandidate(pair), `Fallback must not treat prose pair ${JSON.stringify(pair)} as path`).toBe(false);
+    }
+
+    expect(isFilePathCandidate('scripts/quality/verify-design.mjs')).toBe(true);
+    expect(isFilePathCandidate('src/v1.0/')).toBe(true);
+
+    // Truncated workspace: prose pairs starting with a real top-level folder must NOT become fake folders
+    seedWorkspaceEntriesCache('ws-trunc', {
+      topLevelFolders: ['src', 'server', 'public', 'docs', 'scripts'],
+      folders: ['src', 'src/components', 'server', 'public', 'docs', 'scripts', 'scripts/quality'],
+      files: ['src/App.tsx', 'scripts/quality/verify-design.mjs'],
+      truncated: true,
+    });
+
+    const { container } = render(
+      <MarkdownMessage
+        workspaceId="ws-trunc"
+        text="Probamos `server/client`, `public/private`, `docs/guia` (no existen), pero SÍ `scripts/quality/verify-design.mjs`, `src/v1.0/` y `src/components`."
+      />,
+    );
+
+    const detected = Array.from(
+      container.querySelectorAll('.md-path, .md-inline-code--path'),
+    ).map((el) => ({
+      text: el.textContent,
+      kind: el.getAttribute('data-path-kind'),
+    }));
+
+    expect(detected).toEqual([
+      { text: 'scripts/quality/verify-design.mjs', kind: 'file' },
+      { text: 'src/v1.0/', kind: 'folder' },
+      { text: 'src/components', kind: 'folder' },
     ]);
   });
 

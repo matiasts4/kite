@@ -28,6 +28,8 @@ export interface SubscriptionQuotaBadgeProps {
   activeEngine?: string | null;
   onOpenTokenUsage?: () => void;
   className?: string;
+  placement?: 'top' | 'bottom';
+  surface?: 'default' | 'status-bar';
 }
 
 export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
@@ -35,6 +37,8 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
   activeEngine = null,
   onOpenTokenUsage,
   className = '',
+  placement = 'bottom',
+  surface = 'default',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
   const [quotas, setQuotas] = useState<Record<string, ProviderQuotaStatus>>({});
@@ -140,9 +144,12 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
 
   const isUsedMode = prefs.displayMode === 'percent_used';
 
+  const isStatusBar = surface === 'status-bar';
+
   return (
     <div
       ref={containerRef}
+      data-surface={surface}
       className={`subscription-quota-container ${className}`}
       style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
     >
@@ -154,27 +161,52 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
         aria-label={badgeTitle}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
+        data-surface={surface}
         className="subscription-quota-pill subscription-quota-badge"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          padding: '0 10px',
-          height: '24px',
-          width: 'auto',
-          borderRadius: '9999px',
-          border: '1px solid var(--block-stroke)',
-          backgroundColor: isOpen ? 'var(--block-stroke)' : 'var(--block-fill)',
-          color: 'var(--text-primary, var(--text-primary))',
-          fontSize: '11px',
-          fontWeight: 500,
-          cursor: 'pointer',
-          transition: 'all 120ms ease',
-          outline: 'none',
-          whiteSpace: 'nowrap',
-          flexShrink: 0,
-          lineHeight: 1,
-        }}
+        style={
+          isStatusBar
+            ? {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '0 6px',
+                height: '20px',
+                width: 'auto',
+                borderRadius: 'var(--vl-radius-xs, 4px)',
+                border: 'none',
+                backgroundColor: isOpen ? 'var(--hover-fill)' : 'transparent',
+                color: 'var(--text-primary)',
+                fontSize: '11px',
+                fontWeight: 500,
+                fontVariantNumeric: 'tabular-nums',
+                cursor: 'pointer',
+                transition: 'background-color 120ms ease',
+                outline: 'none',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                lineHeight: 1,
+              }
+            : {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '0 10px',
+                height: '24px',
+                width: 'auto',
+                borderRadius: 'var(--pill-radius, 9999px)',
+                border: '1px solid var(--block-stroke)',
+                backgroundColor: isOpen ? 'var(--block-stroke)' : 'var(--block-fill)',
+                color: 'var(--text-primary, var(--text-primary))',
+                fontSize: '11px',
+                fontWeight: 500,
+                cursor: 'pointer',
+                transition: 'all 120ms ease',
+                outline: 'none',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                lineHeight: 1,
+              }
+        }
       >
         {/* Brand Logo Icon */}
         {displayProvider ? (
@@ -284,6 +316,7 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
           prefs={prefs}
           anchorRect={anchorRect}
           phase={popoverPresence.phase}
+          placement={placement}
         />
       )}
     </div>

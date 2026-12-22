@@ -66,6 +66,7 @@ export interface ThreadGridProps {
   /** Driver declarations supplied by the caller, keyed by thread id. */
   driverDeclarations?: Record<string, DriverDeclaration> | null;
   ensureDynamicAgents?: (provider: ChatProvider) => void;
+  ensureDynamicModels?: (provider: ChatProvider) => void;
   isRefreshingModels?: boolean;
   onRefreshModels?: (provider: ChatProvider) => void;
   activeDropdown: { threadId: string; type: 'provider' | 'model' | 'mode' } | null;
@@ -249,6 +250,14 @@ function nodeContainsLeaf(node: ThreadSplitNode, leafId: string | null): boolean
   return Boolean(findLeafById(node, leafId));
 }
 
+function getTopLeftLeafId(root: ThreadSplitNode | null | undefined): string | null {
+  let node = root;
+  while (node && node.type === 'split') {
+    node = node.children[0] ?? null;
+  }
+  return node?.id ?? null;
+}
+
 interface ThreadGridCellMotionProps {
   threadId: string;
   className: string;
@@ -364,6 +373,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
   catalogStateMap,
   dynamicAgentsMap,
   ensureDynamicAgents,
+  ensureDynamicModels,
   sessionProjections,
   driverDeclarations,
   isRefreshingModels,
@@ -449,6 +459,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
 
   const isMulti = leaves.length > 1;
   const rightDockToggleLeafId = activeMaximizedLeafId ?? getRightmostTopLeafId(effectiveTree);
+  const topLeftLeafId = activeMaximizedLeafId ?? getTopLeftLeafId(effectiveTree);
   const canSplit = !embedded && leaves.length < MAX_THREAD_SPLIT_PANES;
   const contextReduceMotion = useReduceMotion();
   const reducedMotion = contextReduceMotion || prefersReducedMotion();
@@ -714,7 +725,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
     if (!thread) {
       return (
         <div className="thread-split-picker" onClick={() => focusLeafOrThread(leaf)}>
-          <div className="thread-split-picker__body">
+          <div className="thread-split-picker__body thread-split-picker__body--loading">
             <SpinnerIcon size={24} />
           </div>
         </div>
@@ -738,6 +749,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         isFocused={isFocused}
         isMulti={isMulti}
         showRightDockToggle={!isMulti || leaf.id === rightDockToggleLeafId}
+        isTopLeftPane={!isMulti || leaf.id === topLeftLeafId}
         canSplit={canSplit}
         isMaximized={isLeafMaximized}
         embedded={embedded}
@@ -753,6 +765,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         })()}
         dynamicAgents={dynamicAgentsMap?.[thread.provider] || EMPTY_DYNAMIC_AGENTS}
         ensureDynamicAgents={ensureDynamicAgents}
+        ensureDynamicModels={ensureDynamicModels}
         driverDeclaration={driverDeclarations?.[tid] ?? null}
         session={sessionProjections?.[tid] ?? null}
         isRefreshingModels={isRefreshingModels}

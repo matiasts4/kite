@@ -109,4 +109,47 @@ describe('stageSnapshot — Live UI Stage Tracking & Compact Prompt Formatting (
     expect(line).toContain('UI Polish');
     expect(line).toContain('Backend Tests');
   });
+
+  it('tracks live browser telemetry fields and formats compact status tags within 240 chars', () => {
+    let notifications = 0;
+    const unsub = subscribeStageSnapshot(() => {
+      notifications += 1;
+    });
+
+    publishStageSnapshot({
+      browserSurfaceId: 'surf-42',
+      browserUrl: 'http://localhost:5173',
+      browserTitle: 'Kite Preview',
+      browserAgentControlled: true,
+      browserTakeoverRequested: false,
+      browserActiveStepLabel: null,
+    });
+    expect(notifications).toBe(1);
+    expect(formatStageSnapshotForPrompt(getLiveStageSnapshot())).toContain(
+      'browser=http://localhost:5173[agent-live]'
+    );
+
+    // Same browser fields are deduplicated
+    publishStageSnapshot({
+      browserSurfaceId: 'surf-42',
+      browserUrl: 'http://localhost:5173',
+      browserTitle: 'Kite Preview',
+      browserAgentControlled: true,
+      browserTakeoverRequested: false,
+      browserActiveStepLabel: null,
+    });
+    expect(notifications).toBe(1);
+
+    publishStageSnapshot({ browserActiveStepLabel: 'Clicking submit' });
+    const stepLine = formatStageSnapshotForPrompt(getLiveStageSnapshot());
+    expect(stepLine.length).toBeLessThanOrEqual(240);
+    expect(stepLine).toContain('browser=http://localhost:5173[step:Clicking submit]');
+
+    publishStageSnapshot({ browserTakeoverRequested: true, browserAgentControlled: false });
+    const takeoverLine = formatStageSnapshotForPrompt(getLiveStageSnapshot());
+    expect(takeoverLine.length).toBeLessThanOrEqual(240);
+    expect(takeoverLine).toContain('browser=http://localhost:5173[takeover]');
+
+    unsub();
+  });
 });

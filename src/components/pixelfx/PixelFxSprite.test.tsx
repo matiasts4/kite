@@ -299,4 +299,49 @@ describe('Kite PixelFX + Built-In Core V4 (48x48 / 64x48) & Dynamic Marketplace 
     expect(packStage.container.querySelector('[data-testid="pixelfx-char-aura-surge-front"]')).not.toBeNull();
     expect(packStage.container.querySelector('[data-testid="pixelfx-pack-complete-back"]')).toBeNull();
   });
+
+  it('allows wasm-unsafe-eval and Kite custom URI schemes in tauri.conf.json CSP without unsafe-eval', async () => {
+    const confModule = (await import('../../../src-tauri/tauri.conf.json?raw')) as { default: string };
+    const conf = JSON.parse(confModule.default) as {
+      app?: { security?: { csp?: string } };
+    };
+    const csp = conf.app?.security?.csp ?? '';
+    expect(csp.length).toBeGreaterThan(0);
+    expect(csp).not.toContain("'unsafe-eval'");
+
+    const directives = new Map<string, string[]>();
+    for (const part of csp.split(';')) {
+      const tokens = part.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length > 0) {
+        directives.set(tokens[0], tokens.slice(1));
+      }
+    }
+
+    const scriptSrc = directives.get('script-src') ?? [];
+    expect(scriptSrc).toContain("'self'");
+    expect(scriptSrc).toContain("'wasm-unsafe-eval'");
+
+    const workerSrc = directives.get('worker-src') ?? [];
+    expect(workerSrc).toContain("'self'");
+    expect(workerSrc).toContain('blob:');
+
+    const imgSrc = directives.get('img-src') ?? [];
+    for (const scheme of [
+      'kite-char-pack',
+      'kite-media',
+      'kite-campaign-media',
+      'kite-wallpaper',
+    ]) {
+      expect(imgSrc).toContain(`${scheme}:`);
+      expect(imgSrc).toContain(`http://${scheme}.localhost`);
+      expect(imgSrc).toContain(`https://${scheme}.localhost`);
+    }
+
+    const mediaSrc = directives.get('media-src') ?? [];
+    for (const scheme of ['kite-media', 'kite-campaign-media']) {
+      expect(mediaSrc).toContain(`${scheme}:`);
+      expect(mediaSrc).toContain(`http://${scheme}.localhost`);
+      expect(mediaSrc).toContain(`https://${scheme}.localhost`);
+    }
+  });
 });

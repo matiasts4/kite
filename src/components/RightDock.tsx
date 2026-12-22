@@ -3,7 +3,7 @@ import {
   closeInactiveBrowserSurfaces,
   hideInactiveBrowserSurfaces,
 } from './views/browser/browserSurfaceRegistry';
-import { openFileInRightDock } from '../lib/filePreviewNav';
+import { openFileInCenterWorkbench } from '../lib/filePreviewNav';
 import { dispatchPanelCommand } from '../lib/panels/panelCommands';
 import { useDockAvailableMods } from '../lib/mods/useRegionMods';
 import type { ModWidgetAction } from '../lib/mods/modTypes';
@@ -15,11 +15,20 @@ import {
   type DockTabItem,
   computeResponsiveDockWidth,
 } from './dock/dockConfig';
+import {
+  endSnapDrag,
+  getSnapDragState,
+  updateSnapDragPointer,
+} from '../lib/workbench/tabSnapDragStore';
+import {
+  detachDockTabWithoutKill,
+  emitCrossSurfaceTransfer,
+} from './app/workbenchTabTransfer';
 import { useMessages } from '../lib/i18n';
 import { rightDockChromeMessages } from '../lib/i18n/messages/rightDockChrome';
 import {
   type DockScopeKey,
-  setDockScopeFullScreen,
+  setSideDockSplit,
   updateDockScopeTabs,
   useDockScopeState,
 } from './dock/dockScopeStore';
@@ -49,6 +58,7 @@ export interface RightDockProps {
   layoutResizeWidthPx?: number;
   modRuntimeData?: ModRuntimeDataContext;
   onModAction?: (action: ModWidgetAction) => void;
+  dockToggleTestId?: string;
 }
 
 const RightDockInner: React.FC<RightDockProps> = ({
@@ -67,16 +77,11 @@ const RightDockInner: React.FC<RightDockProps> = ({
   layoutResizeWidthPx,
   modRuntimeData,
   onModAction,
+  dockToggleTestId,
 }) => {
   const { locale, t } = useMessages(rightDockChromeMessages);
   const enabledDockMods = useDockAvailableMods();
-  const menuDockMods = useMemo(
-    () =>
-      enabledDockMods.filter(
-        (entry) => !entry.manifest.hasBuiltInPanel && !entry.entry.builtInPanelId
-      ),
-    [enabledDockMods]
-  );
+  const menuDockMods = enabledDockMods;
   const fallbackModData = useMemo<ModRuntimeDataContext>(
     () => ({
       workspaceName: 'Workspace',
@@ -130,7 +135,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const scopeState = useDockScopeState(effectiveScopeKey);
   const tabs = scopeState.tabs;
   const activeTabId = scopeState.activeTabId;
-  const isFullScreen = scopeState.isFullScreen;
   const tabsRef = useRef<DockTabItem[]>(tabs);
   tabsRef.current = tabs;
   const activeTabIdRef = useRef<string>(activeTabId);
@@ -154,13 +158,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
         tabs: prevTabs,
         activeTabId: nextTabId,
       }));
-    },
-    []
-  );
-
-  const setIsFullScreen = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setDockScopeFullScreen(effectiveScopeKeyRef.current, next);
     },
     []
   );
@@ -197,11 +194,14 @@ const RightDockInner: React.FC<RightDockProps> = ({
   }, [visible, workspaceId]);
 
   const effectiveWorkspaceId = useMemo(() => {
-    if (workspaceId) return workspaceId;
+    const hasWorkspaceCatalog = Boolean(workspaces && workspaces.length > 0);
+    if (workspaceId && (!hasWorkspaceCatalog || workspaces.some((w) => w.id === workspaceId))) {
+      return workspaceId;
+    }
     if (savedWorkspaceId && workspaces?.some((w) => w.id === savedWorkspaceId)) {
       return savedWorkspaceId;
     }
-    return workspaces?.[0]?.id ?? null;
+    return workspaces?.[0]?.id ?? workspaceId ?? null;
   }, [workspaceId, savedWorkspaceId, workspaces]);
   const effectiveWorkspaceIdRef = useRef<string | null>(effectiveWorkspaceId);
   effectiveWorkspaceIdRef.current = effectiveWorkspaceId;
@@ -269,7 +269,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
     activeTabIdRef,
     setTabs,
     setActiveTabId,
-    setIsFullScreen,
     setIsNewTabMenuOpen,
     uiSidecarsRef,
     refreshUiSidecars,
@@ -316,8 +315,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
     scopeState,
     tabs,
     activeTabId,
-    isFullScreen,
-    setIsFullScreen,
     activeLayoutId,
     seededDockRatioPct,
     layoutResizeWidthPx,
@@ -368,6 +365,37 @@ const RightDockInner: React.FC<RightDockProps> = ({
       })
     : [];
 
+  const canMoveToCenter = Boolean(
+    activeTab &&
+      (activeTab.kind === 'terminal' || activeTab.kind === 'diffs')
+  );
+
+  const handleMoveActiveTabToCenter = useCallback(() => {
+    if (!activeTab || typeof window === 'undefined') return;
+    if (activeTab.kind === 'terminal') {
+      window.dispatchEvent(
+        new CustomEvent('kite:workbench:open-terminal', {
+          detail: {
+            terminalId: activeTab.terminalSessionId || activeTab.id,
+            title: activeTab.title?.trim() || 'Terminal',
+            workspaceId: effectiveWorkspaceId,
+          },
+        })
+      );
+      detachDockTabWithoutKill(effectiveScopeKeyRef.current, activeTab.id);
+    } else if (activeTab.kind === 'diffs') {
+      window.dispatchEvent(
+        new CustomEvent('kite:workbench:open-diff', {
+          detail: {
+            path: '',
+            workspaceId: effectiveWorkspaceId,
+          },
+        })
+      );
+      detachDockTabWithoutKill(effectiveScopeKeyRef.current, activeTab.id);
+    }
+  }, [activeTab, effectiveWorkspaceId]);
+
   const buildPanelRenderContext = (
     tab: DockTabItem,
     overrides?: { isFocusedOverride?: boolean }
@@ -389,9 +417,10 @@ const RightDockInner: React.FC<RightDockProps> = ({
     requestedVoiceCallId,
     requestedVoiceThreadId,
     onOpenFileInEditor: (filePath) => {
-      openFileInRightDock({
-        candidate: filePath,
+      openFileInCenterWorkbench({
+        path: filePath,
         workspaceId: effectiveWorkspaceId,
+        preview: true,
       });
     },
     onOpenBrowserUrl: (url) => {
@@ -426,37 +455,52 @@ const RightDockInner: React.FC<RightDockProps> = ({
       {draggingSplit && dockMounted && (
         <div aria-hidden="true" className="side-dock-split__drag-overlay" />
       )}
-      {isFullScreen && dockMounted && (
-        <div
-          aria-hidden="true"
-          className="app-browser-sidebar__spacer"
-          style={{ '--app-browser-width': `${renderedPanelWidth}px`, width: renderedPanelWidth, minWidth: renderedPanelWidth, flex: 'none' } as React.CSSProperties}
-        />
-      )}
       {dockMounted && (
         <aside
           ref={asideRef}
           aria-hidden={isClosing || undefined}
           data-dock-motion={dockPhase}
+          data-scope-key={effectiveScopeKey}
+          data-dock-tab-count={tabs.length}
           data-split-active={isSplitActive ? 'true' : undefined}
-          className={`app-browser-sidebar${isFullScreen ? ' app-browser-sidebar--fullscreen' : ''}${dragging ? ' app-browser-sidebar--resizing' : ''}${isEntering || isClosing ? ' app-browser-sidebar--transitioning' : ''}${isClosing ? ' app-browser-sidebar--closing' : ''}${isWidthGliding ? ' app-browser-sidebar--width-gliding' : ''}`}
+          className={`app-browser-sidebar${dragging ? ' app-browser-sidebar--resizing' : ''}${isEntering || isClosing ? ' app-browser-sidebar--transitioning' : ''}${isClosing ? ' app-browser-sidebar--closing' : ''}${isWidthGliding ? ' app-browser-sidebar--width-gliding' : ''}`}
           data-testid="app-browser-sidebar"
           style={asideInlineStyle}
+          onDragOver={(event) => {
+            if (!getSnapDragState().active) return;
+            const target = updateSnapDragPointer(event.clientX, event.clientY);
+            if (target?.allowed && target.surface === 'right-dock') {
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'move';
+            } else {
+              event.dataTransfer.dropEffect = 'none';
+            }
+          }}
+          onDrop={(event) => {
+            if (!getSnapDragState().active) return;
+            const { payload, target } = endSnapDrag();
+            if (!payload || !target || !target.allowed || target.surface !== 'right-dock') return;
+            if (payload.sourceSurface !== 'center') return;
+            event.preventDefault();
+            emitCrossSurfaceTransfer({
+              direction: 'to-right-dock',
+              payload,
+              target: { ...target, scopeKey: effectiveScopeKeyRef.current },
+            });
+          }}
         >
-          {!isFullScreen && (
-            <hr
-              className="app-browser-sidebar__grip"
-              aria-label={t('resizeSidePanel')}
-              aria-orientation="vertical"
-              aria-valuemin={viewportWidth < 900 ? 260 : 320}
-              aria-valuemax={computeResponsiveDockWidth(viewportWidth, viewportWidth)}
-              aria-valuenow={renderedPanelWidth}
-              data-dragging={dragging ? 'true' : undefined}
-              onPointerDown={onGripDown}
-              onDoubleClick={onGripDoubleClick}
-              tabIndex={0}
-            />
-          )}
+          <hr
+            className="app-browser-sidebar__grip"
+            aria-label={t('resizeSidePanel')}
+            aria-orientation="vertical"
+            aria-valuemin={viewportWidth < 900 ? 260 : 320}
+            aria-valuemax={computeResponsiveDockWidth(viewportWidth, viewportWidth)}
+            aria-valuenow={renderedPanelWidth}
+            data-dragging={dragging ? 'true' : undefined}
+            onPointerDown={onGripDown}
+            onDoubleClick={onGripDoubleClick}
+            tabIndex={0}
+          />
 
           <div className="app-browser-sidebar__inner">
             <DockTabBar
@@ -471,10 +515,10 @@ const RightDockInner: React.FC<RightDockProps> = ({
               effectiveScopeKeyRef={effectiveScopeKeyRef}
               viewportWidth={viewportWidth}
               isResizing={dragging}
-              isFullScreen={isFullScreen}
-              setIsFullScreen={setIsFullScreen}
               canSplitDock={canSplitDock}
               isSplitActive={isSplitActive}
+              canMoveToCenter={canMoveToCenter}
+              onMoveActiveTabToCenter={handleMoveActiveTabToCenter}
               isNewTabMenuOpen={isNewTabMenuOpen}
               setIsNewTabMenuOpen={setIsNewTabMenuOpen}
               uiSidecars={uiSidecars}
@@ -492,6 +536,8 @@ const RightDockInner: React.FC<RightDockProps> = ({
               agentsDockSummary={agentsDockSummary}
               locale={locale}
               t={t}
+              onClose={onClose}
+              dockToggleTestId={dockToggleTestId}
             />
 
             <DockSplitContent
@@ -507,6 +553,10 @@ const RightDockInner: React.FC<RightDockProps> = ({
               onSplitDividerDown={onSplitDividerDown}
               onSplitDividerDoubleClick={onSplitDividerDoubleClick}
               onSplitDividerKeyDown={onSplitDividerKeyDown}
+              onPromoteSecondaryTab={(tabId) => {
+                setSideDockSplit(effectiveScopeKeyRef.current, { enabled: false });
+                setActiveTabId(tabId);
+              }}
               effectiveScopeKeyRef={effectiveScopeKeyRef}
               buildPanelRenderContext={buildPanelRenderContext}
               locale={locale}

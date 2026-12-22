@@ -112,6 +112,9 @@ export const subagentsCampaignsEn = {
     openSubagentThreadAria: 'Open subagent thread in main pane',
     openSubagentThreadTitle: 'Open subagent conversation in main pane',
     openThreadLabel: 'Open thread',
+    openSubagentInSplitAria: 'Open subagent in split pane',
+    openSubagentInSplitTitle: 'Open subagent side by side in center split',
+    openInSplitLabel: 'Split',
     backToAllThreadsAria: '← All Threads',
     backToSubagentsAria: '← Sub-agents',
     backToSwarmRosterAria: '← Back to Swarm Roster',
@@ -149,6 +152,7 @@ export const subagentsCampaignsEn = {
 
     // SubagentStepStream & SubagentInspectorView
     subagentExecutionFailed: 'Subagent execution failed',
+    subagentResultLabel: 'Result',
     subagentFailedFallback:
       'The subagent exited with an error. Check provider credentials, model availability, or CLI arguments.',
     taskBriefLabel: 'Task Brief',

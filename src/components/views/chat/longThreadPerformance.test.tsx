@@ -206,6 +206,36 @@ describe('Long-Thread & Subagent UI Runtime Performance Guardrails (30 turns, 1,
     }
   });
 
+  it('never collapses a heavy trailing turn down to just the final assistant reply', () => {
+    const heavyItems: ChatItem[] = [
+      makeItem({ id: 'u1', kind: 'user', text: 'First prompt' }),
+      makeItem({ id: 'a1', kind: 'assistant', text: 'First answer' }),
+      makeItem({ id: 'u2', kind: 'user', text: 'Second prompt' }),
+    ];
+    for (let i = 1; i <= 160; i += 1) {
+      heavyItems.push(
+        makeItem({
+          id: `tool-${i}`,
+          kind: 'tool',
+          title: `Tool ${i}`,
+          detail: `Step ${i}`,
+        })
+      );
+    }
+    heavyItems.push(makeItem({ id: 'a2', kind: 'assistant', text: 'Second answer' }));
+
+    const rows = groupTranscriptRows(heavyItems);
+    const windowed = sliceTranscriptRowsByWindow(rows, INITIAL_VISIBLE_TRANSCRIPT_ROWS);
+    const visibleIds = windowed
+      .filter((r): r is Extract<typeof r, { kind: 'item' }> => r.kind === 'item')
+      .map((r) => r.item.id);
+
+    expect(visibleIds).toContain('a2');
+    expect(visibleIds).toContain('u2');
+    expect(visibleIds).toContain('a1');
+    expect(visibleIds).toContain('u1');
+  });
+
   it('Suppresses kite:threads-changed across 50 consecutive subagentStepsUpdated events and prevents historical subagent row re-renders', () => {
     const { thread, items, subagentRuns } = buildLongThreadFixture();
     const seen = new Map<string, string>();

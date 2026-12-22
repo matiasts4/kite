@@ -376,12 +376,55 @@ describe('ArgosStrip — Manual Error Reset, Post-TTS Guard & Realtime Lifecycle
       expect(turns[0].receipts).toHaveLength(1);
       expect(turns[0].receipts?.[0].type).toBe('peek_changes');
 
+      // S2: Read-only Talker peek turns remain in voiceSessionStore (teleprompter + post-call card)
+      // and do NOT pollute the main thread's persisted Thinker history.
+      expect(voiceContextIpc.syncVoiceTurnToThread).not.toHaveBeenCalled();
+
+      // Genuine Thinker dispatches DO sync to the thread history.
+      execSpy.mockResolvedValueOnce({
+        overallSuccess: true,
+        reply: 'Lancé un subagente para auditar auth.',
+        receipts: [
+          {
+            actionIdx: 0,
+            type: 'spawn_subagent',
+            ok: true,
+            summaryEs: 'Subagente Explorer lanzado',
+            durationMs: 35,
+          },
+        ],
+      });
+      await act(async () => {
+        emitNativeEvent('voice:realtime-user-speech', {
+          text: 'Lanza un subagente para auditar auth',
+          interim: false,
+        });
+        emitNativeEvent('voice:realtime-tool-call', {
+          callId: 'rt-call-2',
+          name: 'call_thinker_agent',
+          arguments: { task: 'Auditar modulo auth', targetKind: 'subagent' },
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(execSpy).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        emitNativeEvent('voice:realtime-transcript', {
+          type: 'response.audio_transcript.delta',
+          delta: 'Listo, lancé el subagente de auditoría.',
+        });
+        emitNativeEvent('voice:realtime-transcript', {
+          type: 'response.done',
+        });
+      });
+
+      const updatedTurns = voiceSessionStore.getThreadVoiceTurns('thr-rt-open');
+      expect(updatedTurns).toHaveLength(2);
       expect(voiceContextIpc.syncVoiceTurnToThread).toHaveBeenCalledWith(
         expect.objectContaining({
           threadId: 'thr-rt-open',
-          voiceTurnId: turns[0].turnId,
-          userPrompt: 'Revisa los cambios recientes',
-          assistantReply: 'Hay un archivo modificado en tu rama.',
+          voiceTurnId: updatedTurns[1].turnId,
+          userPrompt: 'Lanza un subagente para auditar auth',
+          assistantReply: 'Listo, lancé el subagente de auditoría.',
           strategy: 'realtime',
         })
       );

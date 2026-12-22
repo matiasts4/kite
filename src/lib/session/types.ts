@@ -82,11 +82,68 @@ export interface SessionPlan {
   sourceTurnId?: string;
 }
 
+export interface ContextUsageCategory {
+  name: string;
+  tokens: number;
+  deferred?: boolean;
+}
+
+export interface ContextUsageReport {
+  model: string;
+  usedTokens: number;
+  windowTokens: number;
+  percentage: number;
+  autoCompactAtTokens?: number | null;
+  categories: ContextUsageCategory[];
+  capturedAt: number;
+}
+
+export interface ContextTokenEstimate {
+  inputTokens: number;
+  cacheCreationInputTokens: number;
+  cacheReadInputTokens: number;
+  outputTokens: number;
+}
+
+export interface ContextUsageWindow {
+  tokens: number;
+  capturedAt: number;
+}
+
+export type ContextUsageUsed =
+  | ({ kind: 'report' } & ContextUsageReport)
+  | { kind: 'estimate'; usage: ContextTokenEstimate; capturedAt: number }
+  | { kind: 'percentage'; percentage: number; capturedAt: number }
+  | { kind: 'unknown'; capturedAt: number };
+
+export interface ContextUsageFacts {
+  window?: ContextUsageWindow | null;
+  used?: ContextUsageUsed | null;
+}
+
+export interface CompactionItemMeta {
+  tokensBefore?: number | null;
+  tokensAfter?: number | null;
+  idle?: boolean;
+  auto?: boolean;
+  mode?: 'native' | 'deterministic';
+  state?: 'running' | 'compacted' | 'failed';
+  detail?: string | null;
+  summary?: string | null;
+  maskedToolOutputs?: number;
+  droppedReasoningBlocks?: number;
+}
+
 /** Token and cost metadata reported by the provider wire. */
 export interface SessionUsage {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
+  cachedInputTokens?: number;
+  contextWindowTokens?: number;
+  contextUsedTokens?: number;
+  contextUsage?: ContextUsageFacts | null;
+  billingOnly?: boolean;
   durationSeconds?: number;
 }
 
@@ -165,7 +222,8 @@ export type SessionEvent =
       schema?: string | null;
     })
   | (SessionEventBase & { kind: 'error'; text: string; title?: string | null })
-  | (SessionEventBase & { kind: 'usage'; usage: SessionUsage });
+  | (SessionEventBase & { kind: 'usage'; usage: SessionUsage })
+  | (SessionEventBase & { kind: 'contextUsage'; contextUsage: ContextUsageFacts });
 
 export interface SessionApprovalResolution {
   requestId: string;

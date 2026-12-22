@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n';
 import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
+import { isTauriEnvironment, startLocalHtmlPreview } from '../../../lib/ipc';
 import { readShowLocalHtml, readShowLocalImage } from '../../../lib/ipc/showCanvas';
 import { preparePrototypeSrcDoc } from '../../../lib/security/htmlSandboxCsp';
 import type {
@@ -46,12 +47,6 @@ export interface ShowPrototypeBlockProps {
   ) => Promise<void> | void;
   onOpenBrowserUrl?: (url: string, title?: string) => void;
   onExportBrowser?: () => void;
-}
-
-function toFileUrl(filePath: string): string {
-  const normalized = filePath.trim().replace(/\\/g, '/');
-  if (/^file:\/\//i.test(normalized)) return normalized;
-  return normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
 }
 
 export const ShowPrototypeBlock: React.FC<ShowPrototypeBlockProps> = ({
@@ -214,9 +209,20 @@ export const ShowPrototypeBlock: React.FC<ShowPrototypeBlockProps> = ({
     (onOpenBrowserUrl && block.htmlPath?.trim()) || onExportBrowser
   );
 
-  const handleOpenBrowser = () => {
-    if (onOpenBrowserUrl && block.htmlPath?.trim()) {
-      onOpenBrowserUrl(toFileUrl(block.htmlPath), block.title);
+  const handleOpenBrowser = async () => {
+    const htmlPath = block.htmlPath?.trim();
+    if (onOpenBrowserUrl && htmlPath) {
+      if (!isTauriEnvironment()) {
+        setHtmlError('Opening local HTML in the built-in browser requires the desktop app.');
+        return;
+      }
+      try {
+        const session = await startLocalHtmlPreview({ path: htmlPath });
+        onOpenBrowserUrl(session.url, block.title);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setHtmlError(msg || 'Failed to start local preview server.');
+      }
       return;
     }
     onExportBrowser?.();

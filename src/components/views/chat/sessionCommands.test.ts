@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resetAppLocaleForTests } from '../../../lib/i18n';
 import { consumeFreshContext, resolveSessionCommand } from './sessionCommands';
 
-const COMPACT_REFUSAL = 'This provider cannot compact.';
-
 describe('session commands', () => {
   beforeEach(() => {
     resetAppLocaleForTests('en');
@@ -12,31 +10,93 @@ describe('session commands', () => {
   afterEach(() => {
     resetAppLocaleForTests();
   });
-  it('asks to compact only when /compact is the whole trimmed message on codex or claude', () => {
-    expect(resolveSessionCommand('/compact', 'codex')).toEqual({ kind: 'compact' });
-    expect(resolveSessionCommand('  /compact  ', 'claude')).toEqual({ kind: 'compact' });
-    expect(resolveSessionCommand('/compact', 'grok')).toEqual({
-      kind: 'refuse-compact',
-      notice: COMPACT_REFUSAL,
+
+  it('resolves native (with and without instructions), advertised, and deterministic /compact and /compress commands', () => {
+    expect(resolveSessionCommand('/compact', 'codex')).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'native',
+      supportsInstructions: true,
+    });
+    expect(resolveSessionCommand('  /compact  ', 'claude')).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'native',
+      supportsInstructions: true,
+    });
+    expect(resolveSessionCommand('/compact', 'omp')).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'native',
+      supportsInstructions: true,
+    });
+    expect(resolveSessionCommand('/compact', 'pi')).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'native',
+      supportsInstructions: true,
     });
     expect(resolveSessionCommand('/compact', 'opencode')).toEqual({
-      kind: 'refuse-compact',
-      notice: COMPACT_REFUSAL,
+      kind: 'compact',
+      command: '/compact',
+      mode: 'native',
+      supportsInstructions: true,
+    });
+    expect(resolveSessionCommand('/compress', 'hermes')).toEqual({
+      kind: 'compact',
+      command: '/compress',
+      mode: 'native',
+      supportsInstructions: true,
+    });
+    expect(
+      resolveSessionCommand('/compact', 'grok', 'en', [{ name: '/compact' }])
+    ).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'native',
+      supportsInstructions: true,
+    });
+    // antigravity supports bare /compact natively without instructions
+    expect(
+      resolveSessionCommand('/compact', 'antigravity', 'en', [{ name: '/compact' }])
+    ).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'native',
+      supportsInstructions: false,
+    });
+    // Providers without native compaction use Kite's deterministic fallback
+    expect(resolveSessionCommand('/compact', 'grok')).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'deterministic',
+      supportsInstructions: true,
     });
     expect(resolveSessionCommand('/compact', 'cursor')).toEqual({
-      kind: 'refuse-compact',
-      notice: COMPACT_REFUSAL,
+      kind: 'compact',
+      command: '/compact',
+      mode: 'deterministic',
+      supportsInstructions: true,
     });
-    expect(resolveSessionCommand('/compact', 'cursor', 'es')).toEqual({
-      kind: 'refuse-compact',
-      notice: 'Este proveedor no admite compactación.',
+    expect(resolveSessionCommand('/compact', 'gemini', 'es')).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'deterministic',
+      supportsInstructions: true,
     });
     expect(resolveSessionCommand('please /compact', 'codex')).toEqual({ kind: 'message' });
-    expect(resolveSessionCommand('/compact now', 'claude')).toEqual({ kind: 'message' });
+    expect(resolveSessionCommand('/compact now', 'claude')).toEqual({
+      kind: 'compact',
+      command: '/compact',
+      mode: 'native',
+      supportsInstructions: true,
+      instructions: 'now',
+    });
+    expect(resolveSessionCommand('/compact now', 'antigravity')).toEqual({ kind: 'message' });
     expect(resolveSessionCommand('/Compact', 'codex')).toEqual({ kind: 'message' });
   });
 
-  it('arms /clear only for the whole trimmed message and does not drop earlier messages', () => {
+  it('arms /clear (and /new alias for codex/antigravity) without dropping earlier messages', () => {
     expect(resolveSessionCommand('/clear', 'grok')).toEqual({
       kind: 'arm-clear',
       dropEarlierMessages: false,
@@ -45,6 +105,15 @@ describe('session commands', () => {
       kind: 'arm-clear',
       dropEarlierMessages: false,
     });
+    expect(resolveSessionCommand('/new', 'codex')).toEqual({
+      kind: 'arm-clear',
+      dropEarlierMessages: false,
+    });
+    expect(resolveSessionCommand('/new', 'antigravity')).toEqual({
+      kind: 'arm-clear',
+      dropEarlierMessages: false,
+    });
+    expect(resolveSessionCommand('/new', 'claude')).toEqual({ kind: 'message' });
     expect(resolveSessionCommand('later /clear', 'claude')).toEqual({ kind: 'message' });
     expect(resolveSessionCommand('/clear now', 'grok')).toEqual({ kind: 'message' });
     expect(resolveSessionCommand('/clear\n$review', 'grok')).toEqual({ kind: 'message' });

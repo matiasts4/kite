@@ -218,32 +218,14 @@ export const GlobalSubagentsView: React.FC<GlobalSubagentsViewProps> = ({
       </div>
 
       <div className="subagent-global__toolbar subagent-global__toolbar--compact">
-        <div
-          className="subagent-inspector__segmented"
-          role="tablist"
-          aria-label={t('filterGlobalSubagentsAria')}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={statusFilter === 'all'}
-            className={`subagent-inspector__segment-btn${statusFilter === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
-            onClick={() => setStatusFilter('all')}
-          >
-            {t('allCountTab', { count: scopedAllCount })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={statusFilter === 'live'}
-            className={`subagent-inspector__segment-btn${statusFilter === 'live' ? ' subagent-inspector__segment-btn--active' : ''}`}
-            onClick={() => setStatusFilter('live')}
-          >
-            {t('liveCountTab', { count: scopedLiveCount })}
-          </button>
-        </div>
-
         <AgentsFilterMenus
+          statusFilter={statusFilter}
+          statusAriaLabel={t('filterGlobalSubagentsAria')}
+          statusOptions={[
+            { id: 'all', label: t('allCountTab', { count: scopedAllCount }) },
+            { id: 'live', label: t('liveCountTab', { count: scopedLiveCount }) },
+          ]}
+          onChangeStatusFilter={(next) => setStatusFilter(next === 'live' ? 'live' : 'all')}
           showWorkspaceFilter={showWorkspaceToggle}
           workspaceFilter={workspaceFilter}
           workspaceAriaLabel={t('workspaceFilterAria')}

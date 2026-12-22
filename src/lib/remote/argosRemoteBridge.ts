@@ -39,6 +39,8 @@ export interface ArgosRemoteTurnRequestEvent {
   turnId?: string;
   transcript?: string;
   workspaceId?: string | null;
+  agentId?: string | null;
+  threadId?: string | null;
   history?: ProviderMessage[];
   mode?: string;
   language?: string;
@@ -227,6 +229,22 @@ export async function handleArgosRemoteTurnRequest(
       deps.getDraftProposal ??
       ((scopeKey?: string | null) => voiceSessionStore.getDraftProposal(scopeKey));
 
+    const explicitThreadId =
+      typeof payload.threadId === 'string' && payload.threadId.trim()
+        ? payload.threadId.trim()
+        : undefined;
+    const explicitAgentId =
+      typeof payload.agentId === 'string' && payload.agentId.trim()
+        ? payload.agentId.trim()
+        : undefined;
+    const targetContext =
+      explicitThreadId || explicitAgentId
+        ? {
+            ...(explicitThreadId ? { boundThreadId: explicitThreadId } : {}),
+            ...(explicitAgentId ? { boundAgentId: explicitAgentId } : {}),
+          }
+        : undefined;
+
     const argosStartedAt = now();
     let turnResult: OperatorTurnResult;
     try {
@@ -238,6 +256,7 @@ export async function handleArgosRemoteTurnRequest(
           history: payload.history,
           turnId: payload.turnId,
           mode: payload.mode ?? (payload.language ? `remote:${payload.language}` : undefined),
+          ...(targetContext ? { context: targetContext } : {}),
         }),
         timeoutMs
       );

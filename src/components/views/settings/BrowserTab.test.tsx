@@ -152,6 +152,12 @@ describe('Settings BrowserTab', () => {
     fireEvent.click(linksSwitch);
     expect(linksSwitch).toHaveAttribute('aria-checked', 'false');
 
+    // Change default HTML file open action
+    expect(screen.getByTestId('browser-html-target-preview')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('browser-html-target-browser'));
+    expect(screen.getByTestId('browser-html-target-browser')).toHaveAttribute('aria-pressed', 'true');
+    expect(localStorage.getItem('kite.htmlOpenTarget')).toBe('browser');
+
     // Change JS eval policy
     fireEvent.click(screen.getByTestId('browser-jseval-deny'));
     await waitFor(() => {

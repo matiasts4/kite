@@ -258,8 +258,12 @@ export function useChatTurnActions({
   ): Promise<boolean> => {
     const thread = overrideThread || threadsMapRef?.current[threadId] || threadsMap[threadId];
     const rawPrompt = (overridePrompt !== undefined ? overridePrompt : promptMap[threadId] || '').trim();
-    const currentAttachments =
-      overrideAttachments !== undefined ? overrideAttachments : (attachmentsMap[threadId] || []);
+    const isBareCompactionPrompt = /^\/(compact|compress)(?:\s|$)/i.test(rawPrompt);
+    const currentAttachments = isBareCompactionPrompt
+      ? []
+      : overrideAttachments !== undefined
+        ? overrideAttachments
+        : (attachmentsMap[threadId] || []);
     const preseededUserItem = sendOptions?.preseededUserItem;
     const { expandedPrompt, promptText, userItem } = buildOptimisticUserTurnPayload(
       rawPrompt,
@@ -267,7 +271,11 @@ export function useChatTurnActions({
       currentAttachments,
       preseededUserItem?.id
     );
-    const resolvedUserItem = preseededUserItem ?? userItem;
+    const resolvedUserItem = preseededUserItem
+      ? preseededUserItem
+      : isBareCompactionPrompt
+        ? { ...userItem, internalCompaction: true }
+        : userItem;
 
     if (
       !promptText &&
@@ -324,7 +332,7 @@ export function useChatTurnActions({
     if (overridePrompt === undefined) {
       setPromptMap((prev) => ({ ...prev, [threadId]: '' }));
     }
-    if (overrideAttachments === undefined) {
+    if (overrideAttachments === undefined && !isBareCompactionPrompt) {
       writeAttachments(threadId, []);
     }
 

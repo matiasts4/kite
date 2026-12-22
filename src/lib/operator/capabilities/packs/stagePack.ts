@@ -27,6 +27,7 @@ export const stagePack: CapabilityPackSpec = {
   title: 'Stage & Workspace Navigation',
   indexSummary: 'Cambiar vistas (threads, agents, code, tasks, settings), enfocar agente, cambiar workspace o consultar pantalla actual.',
   directorOnly: true,
+  scope: 'argos_global',
   operations: {
     navigate: {
       name: 'navigate',
@@ -124,6 +125,7 @@ export const stagePack: CapabilityPackSpec = {
       summary: 'Consultar qué vista, hilos divididos, agente y panel RightDock están visibles ahora.',
       paramsHint: '{}',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({}).passthrough(),
       execute: async (_params, { actionIdx }) => {
         const snap = getLiveStageSnapshot();
@@ -144,6 +146,7 @@ export const stagePack: CapabilityPackSpec = {
       summary: 'Capturar bajo demanda el estado visual actual de Kite y una imagen del browser embebido si está abierto.',
       paramsHint: '{ includeBrowserScreenshot?: boolean, force?: boolean }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({
         includeBrowserScreenshot: z.boolean().optional(),
         force: z.boolean().optional(),

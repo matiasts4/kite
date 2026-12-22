@@ -166,16 +166,92 @@ function areOrchestratorSelectionsEqual(
   );
 }
 
+function areContextUsageFactsEqual(
+  a: ExtendedChatThread['contextUsage'],
+  b: ExtendedChatThread['contextUsage']
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return !a && !b;
+  if (
+    (a.window?.tokens ?? null) !== (b.window?.tokens ?? null) ||
+    (a.window?.capturedAt ?? null) !== (b.window?.capturedAt ?? null)
+  ) {
+    return false;
+  }
+  const au = a.used ?? null;
+  const bu = b.used ?? null;
+  if (au === bu) return true;
+  if (!au || !bu || au.kind !== bu.kind || au.capturedAt !== bu.capturedAt) {
+    return false;
+  }
+  if (au.kind === 'estimate' && bu.kind === 'estimate') {
+    return (
+      au.usage.inputTokens === bu.usage.inputTokens &&
+      au.usage.cacheCreationInputTokens === bu.usage.cacheCreationInputTokens &&
+      au.usage.cacheReadInputTokens === bu.usage.cacheReadInputTokens &&
+      au.usage.outputTokens === bu.usage.outputTokens
+    );
+  }
+  if (au.kind === 'report' && bu.kind === 'report') {
+    return (
+      au.usedTokens === bu.usedTokens &&
+      au.windowTokens === bu.windowTokens &&
+      au.percentage === bu.percentage &&
+      (au.autoCompactAtTokens ?? null) === (bu.autoCompactAtTokens ?? null) &&
+      au.categories.length === bu.categories.length
+    );
+  }
+  if (au.kind === 'percentage' && bu.kind === 'percentage') {
+    return au.percentage === bu.percentage;
+  }
+  return true;
+}
+
+function areCompactionMetaEqual(
+  a: ExtendedChatThread['items'][number]['compaction'],
+  b: ExtendedChatThread['items'][number]['compaction']
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return !a && !b;
+  return (
+    (a.state ?? null) === (b.state ?? null) &&
+    (a.tokensBefore ?? null) === (b.tokensBefore ?? null) &&
+    (a.tokensAfter ?? null) === (b.tokensAfter ?? null) &&
+    Boolean(a.idle) === Boolean(b.idle) &&
+    Boolean(a.auto) === Boolean(b.auto) &&
+    (a.detail ?? null) === (b.detail ?? null)
+  );
+}
+
+function checkpointStamp(cp: Record<string, unknown> | null | undefined): string {
+  if (!cp || typeof cp !== 'object') return '';
+  return `${String(cp.createdAtUnixMs ?? '')}:${String(cp.tokensAfter ?? '')}`;
+}
+
 export function areThreadSnapshotsEquivalent(
   current: ExtendedChatThread | undefined,
   incoming: ExtendedChatThread
 ): boolean {
   if (!current || current.id !== incoming.id) return false;
+  const sameContextAndUsage =
+    (current.usage?.inputTokens ?? null) === (incoming.usage?.inputTokens ?? null) &&
+    (current.usage?.outputTokens ?? null) === (incoming.usage?.outputTokens ?? null) &&
+    (current.usage?.contextUsedTokens ?? null) === (incoming.usage?.contextUsedTokens ?? null) &&
+    (current.usage?.contextWindowTokens ?? null) === (incoming.usage?.contextWindowTokens ?? null) &&
+    areContextUsageFactsEqual(current.contextUsage, incoming.contextUsage) &&
+    checkpointStamp(current.compactionCheckpoint) === checkpointStamp(incoming.compactionCheckpoint);
+  const lastCur = current.items?.length ? current.items[current.items.length - 1] : null;
+  const lastInc = incoming.items?.length ? incoming.items[incoming.items.length - 1] : null;
+  const sameTailCompaction =
+    (lastCur?.kind !== 'compaction' && lastInc?.kind !== 'compaction') ||
+    (lastCur?.id === lastInc?.id && areCompactionMetaEqual(lastCur?.compaction, lastInc?.compaction));
   if (
     current.id === incoming.id &&
     Boolean(current.revision) &&
     current.revision === incoming.revision &&
     current.updatedAtUnixMs === incoming.updatedAtUnixMs &&
+    sameContextAndUsage &&
+    sameTailCompaction &&
     (current.items?.length ?? 0) === (incoming.items?.length ?? 0) &&
     (current.loadedFromIndex ?? 0) === (incoming.loadedFromIndex ?? 0) &&
     current.status === incoming.status &&
@@ -229,8 +305,7 @@ export function areThreadSnapshotsEquivalent(
     current.stoppedByBuilder !== incoming.stoppedByBuilder ||
     current.updatedAtUnixMs !== incoming.updatedAtUnixMs ||
     current.revision !== incoming.revision ||
-    current.usage?.inputTokens !== incoming.usage?.inputTokens ||
-    current.usage?.outputTokens !== incoming.usage?.outputTokens
+    !sameContextAndUsage
   ) {
     return false;
   }
@@ -268,7 +343,8 @@ export function areThreadSnapshotsEquivalent(
       cur.exitCode !== next.exitCode ||
       cur.text !== next.text ||
       cur.detail !== next.detail ||
-      (cur.attachments?.length ?? 0) !== (next.attachments?.length ?? 0)
+      (cur.attachments?.length ?? 0) !== (next.attachments?.length ?? 0) ||
+      !areCompactionMetaEqual(cur.compaction, next.compaction)
     ) {
       return false;
     }
@@ -374,6 +450,7 @@ export function mergeThreadConfigUpdate(
     quotaHandoffOffer: existing.quotaHandoffOffer,
     reflectionCandidate: existing.reflectionCandidate,
     usage: existing.usage,
+    contextUsage: existing.contextUsage,
     ...(existingExtra.liveActivity !== undefined
       ? { liveActivity: existingExtra.liveActivity }
       : {}),

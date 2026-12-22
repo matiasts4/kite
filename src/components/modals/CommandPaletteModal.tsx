@@ -6,6 +6,7 @@ import {
   Kanban,
   LayoutGrid,
   Mic,
+  PanelBottom,
   PanelLeft,
   PanelRight,
   Puzzle,
@@ -40,6 +41,7 @@ import { Icon } from '../ui/Icon';
 import { BrandLogo } from '../ui/BrandLogo';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
+import { readStatusBarPrefs, saveStatusBarPrefs } from '../status-bar/statusBarPrefs';
 import './commandPalette.css';
 
 export interface CommandPaletteItem {
@@ -274,6 +276,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         glyph: <Icon icon={PanelRight} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
         keywords: ['dock', 'browser', 'right panel', 'navegador'],
         run: () => onToggleDock?.(),
+      },
+      {
+        id: 'toggle-status-bar',
+        label: t('paletteToggleStatusBarLabel'),
+        subtitle: t('paletteToggleStatusBarSubtitle'),
+        category: t('paletteCategoryNavigation'),
+        glyph: <Icon icon={PanelBottom} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
+        keywords: ['status bar', 'footer', 'telemetry', 'quotas', 'barra de estado', 'cuotas'],
+        run: () => {
+          const current = readStatusBarPrefs();
+          saveStatusBarPrefs({ visible: !current.visible });
+        },
       },
       {
         id: 'toggle-operator',

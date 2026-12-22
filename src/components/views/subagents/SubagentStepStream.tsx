@@ -25,7 +25,9 @@ import {
   type TranscriptRow,
 } from '../chat/ChatItemRow';
 import { changedFilesForTurn } from '../chat/pane/threadTurnHelpers';
+import { MarkdownMessage } from '../chat/MarkdownMessage';
 import { SubagentGroupRow } from '../chat/SubagentActivityCard';
+import { extractSubagentEnding } from '../chat/subagents/subagentSheetHelpers';
 import { humanizeActivityText } from '../chat/subagentRunHelpers';
 import { TurnActivityStatus } from '../chat/TurnActivityStatus';
 import type { ApprovalRequest } from '../chat/types';
@@ -122,7 +124,34 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
     finishedAt && activeRun.startedAtUnixMs && finishedAt >= activeRun.startedAtUnixMs
       ? Math.max(0, Math.round((finishedAt - activeRun.startedAtUnixMs) / 1000))
       : null;
-  const liveWorkIdx = activeRunRunning ? liveActivityRowIndex(groupedRows) : -1;
+  const ending = React.useMemo(() => {
+    const candidate = extractSubagentEnding(activeRun, visibleSteps);
+    if (!candidate) return null;
+    // Avoid repeating latestActivity already displayed by subagent-failure-card
+    // when a failed run ended before producing any assistant message.
+    const hasAssistantMessage = visibleSteps.some(
+      (item) => item.kind === 'assistant' && item.text.trim() === candidate.text,
+    );
+    if (!hasAssistantMessage) return null;
+    return candidate;
+  }, [activeRun, visibleSteps]);
+  const bodyRows = React.useMemo(() => {
+    if (!ending) return groupedRows;
+    const copy = [...groupedRows];
+    for (let i = copy.length - 1; i >= 0; i -= 1) {
+      const row = copy[i];
+      if (
+        row.kind === 'item' &&
+        row.item.kind === 'assistant' &&
+        row.item.text.trim() === ending.text
+      ) {
+        copy.splice(i, 1);
+        break;
+      }
+    }
+    return copy;
+  }, [ending, groupedRows]);
+  const liveWorkIdx = activeRunRunning ? liveActivityRowIndex(bodyRows) : -1;
   const enterFor = (id: string) => !reduceMotion && !seenStepIdsRef.current.has(id);
   const changedFiles = React.useMemo(() => changedFilesForTurn(visibleSteps), [visibleSteps]);
   const totalAdded = React.useMemo(
@@ -302,42 +331,58 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
                 )}
               </div>
             ) : (
-              groupedRows.map((row, rowIdx) => {
-                const targetThreadId = activeRun.childThreadId ?? parentThreadId;
-                if (row.kind === 'work') {
+              <>
+                {bodyRows.map((row, rowIdx) => {
+                  const targetThreadId = activeRun.childThreadId ?? parentThreadId;
+                  if (row.kind === 'work') {
+                    return (
+                      <ChatWorkGroup
+                        key={row.id}
+                        items={row.items}
+                        workspaceId={workspaceId}
+                        running={activeRunRunning && rowIdx === liveWorkIdx}
+                        enterFor={enterFor}
+                        interrupted={isInterrupted && rowIdx === bodyRows.length - 1}
+                      />
+                    );
+                  }
+                  if (row.kind === 'subagentGroup') {
+                    return (
+                      <SubagentGroupRow
+                        key={row.id}
+                        items={row.items}
+                        threadId={targetThreadId}
+                        workspaceId={workspaceId}
+                        enterFor={enterFor}
+                      />
+                    );
+                  }
                   return (
-                    <ChatWorkGroup
-                      key={row.id}
-                      items={row.items}
-                      running={activeRunRunning && rowIdx === liveWorkIdx}
-                      enterFor={enterFor}
-                      interrupted={isInterrupted && rowIdx === groupedRows.length - 1}
-                    />
-                  );
-                }
-                if (row.kind === 'subagentGroup') {
-                  return (
-                    <SubagentGroupRow
-                      key={row.id}
-                      items={row.items}
+                    <ChatItemRow
+                      key={row.item.id}
+                      item={row.item}
                       threadId={targetThreadId}
                       workspaceId={workspaceId}
-                      enterFor={enterFor}
+                      subagentRuns={null}
+                      swarmState={null}
+                      enter={enterFor(row.item.id)}
                     />
                   );
-                }
-                return (
-                  <ChatItemRow
-                    key={row.item.id}
-                    item={row.item}
-                    threadId={targetThreadId}
-                    workspaceId={workspaceId}
-                    subagentRuns={null}
-                    swarmState={null}
-                    enter={enterFor(row.item.id)}
-                  />
-                );
-              })
+                })}
+                {ending && (
+                  <section
+                    className={`subagent-inspector__ending chat-assistant-row${
+                      ending.kind === 'failed' ? ' subagent-inspector__ending--failed' : ''
+                    }`}
+                    data-testid={`subagent-inspector-${ending.kind}`}
+                  >
+                    <h3 className="subagent-inspector__ending-title">
+                      {ending.kind === 'failed' ? t('statusFailed') : t('subagentResultLabel')}
+                    </h3>
+                    <MarkdownMessage text={ending.text} workspaceId={workspaceId} />
+                  </section>
+                )}
+              </>
             )}
 
             {(visibleSteps.length > 0 || (isInterrupted && !activeRunRunning)) && (

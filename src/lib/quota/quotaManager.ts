@@ -70,12 +70,16 @@ export function readQuotaPreferences(): QuotaPreferences {
           setupVersion < QUOTA_SETUP_VERSION
           ? providerOrder
           : [];
+      const statusBarHiddenProviders = Array.isArray(parsed?.statusBarHiddenProviders)
+        ? normalizeProviderIds(parsed.statusBarHiddenProviders)
+        : [];
       return {
         ...DEFAULT_QUOTA_PREFERENCES,
         ...parsed,
         setupVersion,
         providerOrder,
         enabledProviders,
+        statusBarHiddenProviders,
       };
     }
   } catch (_) {}
@@ -90,6 +94,9 @@ export function saveQuotaPreferences(prefs: Partial<QuotaPreferences>): QuotaPre
     providerOrder: normalizeProviderOrder(prefs.providerOrder ?? current.providerOrder),
     enabledProviders: normalizeProviderIds(
       prefs.enabledProviders ?? current.enabledProviders
+    ),
+    statusBarHiddenProviders: normalizeProviderIds(
+      prefs.statusBarHiddenProviders ?? current.statusBarHiddenProviders ?? []
     ),
   };
   if (writeStorageIfChanged(PREFS_STORAGE_KEY, next)) {

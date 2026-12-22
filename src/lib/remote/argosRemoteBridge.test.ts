@@ -538,4 +538,46 @@ describe('argosRemoteBridge', () => {
     cleanup();
     expect(unlistenSpy).toHaveBeenCalledTimes(4);
   });
+
+  it('forwards optional watch agentId and threadId into operator turn context', async () => {
+    const runTurn = vi.fn().mockResolvedValue({
+      turnId: 'turn-watch-1',
+      plan: { strategy: 'llm', actions: [], reply: 'Enviado a Hunter.' },
+      receipts: [],
+      reply: 'Enviado a Hunter.',
+      overallSuccess: true,
+      durationMs: 120,
+      strategy: 'llm',
+    });
+    const sendReply = vi.fn().mockResolvedValue(undefined);
+
+    await handleArgosRemoteTurnRequest(
+      {
+        requestId: 'req-watch-1',
+        transcript: 'Corre los tests del modulo watch',
+        workspaceId: 'ws-kite',
+        agentId: 'agent-hunter',
+        threadId: 'thread-42',
+      },
+      {
+        runOperatorTurn: runTurn,
+        getSnapshot: () => makeBaseSnapshot(),
+        getDraftProposal: () => null,
+        replyRemoteArgosTurn: sendReply,
+      }
+    );
+
+    expect(runTurn).toHaveBeenCalledWith('Corre los tests del modulo watch', {
+      source: 'voz',
+      ttsEnabled: false,
+      workspaceId: 'ws-kite',
+      history: undefined,
+      turnId: undefined,
+      mode: undefined,
+      context: {
+        boundThreadId: 'thread-42',
+        boundAgentId: 'agent-hunter',
+      },
+    });
+  });
 });

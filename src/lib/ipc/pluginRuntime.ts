@@ -613,3 +613,184 @@ export async function pluginScheduledSidecarsStatus(
   );
   return Array.isArray(res) ? res : [];
 }
+
+export type PluginExecutionTierDto =
+  | 'data'
+  | 'declarative'
+  | 'sandboxed-ui'
+  | 'managed-sidecar'
+  | 'trusted-worker';
+
+export interface ManifestSlotV2Dto {
+  id: string;
+  slot: string;
+  title: string;
+  component?: string | null;
+}
+
+export interface ManifestStatusBarItemV2Dto {
+  id: string;
+  text: string;
+  tooltip?: string | null;
+  alignment?: string | null;
+}
+
+export interface ManifestKeybindingV2Dto {
+  command: string;
+  key: string;
+  when?: string | null;
+}
+
+export interface ManifestTsxComponentV2Dto {
+  id: string;
+  title: string;
+  path: string;
+  slot?: string | null;
+}
+
+export interface ManifestMcpServerV2Dto {
+  id: string;
+  transport: string;
+  command?: string | null;
+  url?: string | null;
+}
+
+export interface ManifestSidecarV2Dto {
+  id: string;
+  command: string;
+  args: string[];
+  hasWebUi: boolean;
+}
+
+export interface ManifestHookV2Dto {
+  id: string;
+  event: string;
+  entrypoint: string;
+}
+
+export interface KitePluginManifestV2Dto {
+  schemaVersion: number;
+  id: string;
+  publisher: string;
+  name: string;
+  version: string;
+  description?: string | null;
+  executionTier: PluginExecutionTierDto;
+  capabilities: string[];
+  slots: ManifestSlotV2Dto[];
+  statusBarItems: ManifestStatusBarItemV2Dto[];
+  keybindings: ManifestKeybindingV2Dto[];
+  tsxComponents: ManifestTsxComponentV2Dto[];
+  mcpServers: ManifestMcpServerV2Dto[];
+  sidecar?: ManifestSidecarV2Dto | null;
+  hooks: ManifestHookV2Dto[];
+}
+
+export interface ManifestValidationErrorDto {
+  field: string;
+  code: string;
+  message: string;
+}
+
+export interface ValidatedManifestV2Dto {
+  manifest: KitePluginManifestV2Dto;
+  qualifiedId: string;
+  canonicalCapabilities: string[];
+  consentFingerprint: string;
+}
+
+export interface ValidatePluginV2ManifestResponseDto {
+  valid: boolean;
+  manifest: ValidatedManifestV2Dto | null;
+  errors: ManifestValidationErrorDto[];
+}
+
+export interface AccessGrowthReportDto {
+  requiresReconsent: boolean;
+  addedCapabilities: string[];
+  removedCapabilities: string[];
+  addedNetworkHosts: string[];
+  removedNetworkHosts: string[];
+}
+
+export interface InspectPluginV2CapabilitiesResponseDto {
+  canonicalGranted: string[];
+  canonicalRequested: string[];
+  consentFingerprint: string;
+  accessGrowth: AccessGrowthReportDto;
+}
+
+export interface PluginInstallStateDto {
+  publisher: string;
+  pluginId: string;
+  activeHash: string;
+  previousHash: string | null;
+  installedHashes: string[];
+  grantedCapabilities: string[];
+  consentFingerprint: string;
+}
+
+export interface StageActivateOutcomeDto {
+  state: PluginInstallStateDto;
+  installDir: string;
+  accessGrowth: AccessGrowthReportDto;
+}
+
+export async function validatePluginV2Manifest(
+  rawJson: string,
+): Promise<ValidatePluginV2ManifestResponseDto> {
+  return invokeFlatCommand<ValidatePluginV2ManifestResponseDto>('validate_plugin_v2_manifest', {
+    rawJson,
+  });
+}
+
+export async function inspectPluginV2Capabilities(params: {
+  pluginId: string;
+  grantedCapabilities: string[];
+  requestedCapabilities: string[];
+}): Promise<InspectPluginV2CapabilitiesResponseDto> {
+  return invokeFlatCommand<InspectPluginV2CapabilitiesResponseDto>(
+    'inspect_plugin_v2_capabilities',
+    {
+      pluginId: params.pluginId,
+      grantedCapabilities: params.grantedCapabilities,
+      requestedCapabilities: params.requestedCapabilities,
+    },
+  );
+}
+
+export async function stageActivatePluginV2(params: {
+  publisher: string;
+  pluginId: string;
+  sourceDir: string;
+  requestedCapabilities: string[];
+  reconsentGranted: boolean;
+}): Promise<StageActivateOutcomeDto> {
+  return invokeFlatCommand<StageActivateOutcomeDto>('stage_activate_plugin_v2', {
+    publisher: params.publisher,
+    pluginId: params.pluginId,
+    sourceDir: params.sourceDir,
+    requestedCapabilities: params.requestedCapabilities,
+    reconsentGranted: params.reconsentGranted,
+  });
+}
+
+export async function rollbackPluginV2(params: {
+  publisher: string;
+  pluginId: string;
+}): Promise<PluginInstallStateDto> {
+  return invokeFlatCommand<PluginInstallStateDto>('rollback_plugin_v2', {
+    publisher: params.publisher,
+    pluginId: params.pluginId,
+  });
+}
+
+export async function getPluginV2InstallState(params: {
+  publisher: string;
+  pluginId: string;
+}): Promise<PluginInstallStateDto | null> {
+  return invokeFlatCommand<PluginInstallStateDto | null>('get_plugin_v2_install_state', {
+    publisher: params.publisher,
+    pluginId: params.pluginId,
+  });
+}

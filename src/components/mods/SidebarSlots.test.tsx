@@ -301,4 +301,23 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
 
     expect(screen.getByText('Active Mods')).toBeTruthy();
   });
+
+  it('collapses SidebarModStrip to null when conditional sidebar mods have no active items', () => {
+    act(() => {
+      registerSlotMod('approvals-triage', 'Approvals', ['sidebar.mod-dock'], [
+        { id: 'ap-w', kind: 'metric-row', label: 'Asks', dataKey: 'agents.needsYouCount' },
+      ], ['asks']);
+      registerSlotMod('local-ports-watcher', 'Ports', ['sidebar.mod-dock'], [
+        { id: 'lp-w', kind: 'metric-row', label: 'Ports', dataKey: 'workspace.changedCount' },
+      ], ['ports']);
+      enableMod('approvals-triage', 'sidebar.mod-dock');
+      enableMod('local-ports-watcher', 'sidebar.mod-dock');
+      batchPublishModHostSlices({ asks: [], ports: [] });
+    });
+
+    const { container } = render(
+      <SidebarModStrip data={TEST_DATA} onAction={vi.fn()} workspaceId="ws-1" effectiveMode="chat" />
+    );
+    expect(container.querySelector('[data-testid="sidebar-mod-strip"]')).toBeNull();
+  });
 });

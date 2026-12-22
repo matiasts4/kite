@@ -14,6 +14,8 @@ export interface OpenBrowserInDockRequest {
   surface?: BrowserSurfaceView;
   workspaceId?: string | null;
   threadId?: string | null;
+  placement?: 'right-dock' | 'workbench';
+  focusOnNavigation?: boolean;
 }
 
 export interface ExtractedTerminalLink {
@@ -175,11 +177,28 @@ export function consumePendingBrowserRequest(): OpenBrowserInDockRequest | null 
 
 export function openBrowserInRightDock(req: OpenBrowserInDockRequest): void {
   if (typeof window === 'undefined') return;
+  if (req.placement !== 'right-dock') {
+    const workbenchEvent = new CustomEvent('kite:workbench:open-browser', {
+      cancelable: true,
+      detail: {
+        url: req.url,
+        workspaceId: req.workspaceId ?? null,
+        ...(req.placement ? { placement: req.placement } : {}),
+        ...(typeof req.focusOnNavigation === 'boolean'
+          ? { focusOnNavigation: req.focusOnNavigation }
+          : {}),
+      },
+    });
+    window.dispatchEvent(workbenchEvent);
+    if (workbenchEvent.defaultPrevented) {
+      return;
+    }
+  }
   pendingBrowserRequest = req;
   dispatchPanelCommand({
     type: 'panel.open',
     panelId: 'browser',
-    region: 'right-dock',
+    region: req.placement === 'right-dock' ? 'right-dock' : 'main-stage',
     source: 'legacy-nav',
     payload: req as Record<string, unknown>,
   });

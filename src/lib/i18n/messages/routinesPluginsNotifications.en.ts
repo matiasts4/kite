@@ -305,6 +305,10 @@ export const routinesPluginsNotificationsEn = {
     editorEventTeammateMsg: 'Teammate inbox message (on_teammate_message)',
     editorEventRoutineComplete: 'Chained routine completion (on_routine_complete)',
     editorEventSessionOpen: 'Session open (on_session_open · 4h cooldown)',
+    editorEventGithubPrReview: 'GitHub PR review requested (on_github_pr_review_requested)',
+    editorEventGithubCiFailed: 'GitHub CI failed (on_github_ci_failed)',
+    editorEventGithubPrMerged: 'GitHub PR merged (on_github_pr_merged)',
+    editorEventGithubIssueOpened: 'GitHub issue opened (on_github_issue_opened)',
     editorSessionOpenCooldownAria: 'Session open cooldown',
     editorSessionOpenCooldownNote:
       'Runs automatically on app startup with a minimum 4-hour cooldown between triggers.',
@@ -318,6 +322,7 @@ export const routinesPluginsNotificationsEn = {
     editorPrecheckExitZero: 'Exit 0 = Run',
     editorPrecheckNonzero: 'Non-zero = Run',
     editorOneShotLabel: 'Run once (one-shot)',
+    editorOnceWaitLabel: 'One-shot wait (auto-disable after firing once)',
     editorDeadlineLabel: 'Deadline (optional)',
     editorMaxRetriesLabel: 'Max Retries (exponential backoff)',
     editorMaxRetriesSelectLabel: 'Max Retries',

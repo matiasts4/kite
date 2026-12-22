@@ -461,4 +461,92 @@ describe('ContextTab', () => {
     expect(screen.getByText('Top Cause')).toBeInTheDocument();
     expect(screen.getByText('provider_ttl')).toBeInTheDocument();
   });
+
+  it('renders Quota Economy (7d) row and hygiene badge in Audits & QA when quotaEconomy is present', async () => {
+    const user = userEvent.setup();
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+
+    const withDup = {
+      status: 'online' as const,
+      view: {
+        ...online.view,
+        engineVersion: '0.6.0',
+        quotaEconomy: {
+          cacheHitPct: 93.2,
+          subagentSharePct: 24.5,
+          avgTurnsPerSubagent: 2.4,
+          highEffortSharePct: 10.0,
+          turnCount: 55,
+          duplicateRulesCount: 3,
+        },
+      },
+    };
+
+    const { rerender } = render(<ContextTab load={vi.fn().mockResolvedValue(withDup)} intervalMs={0} />);
+    expect(await screen.findByText(/kite-ctx v0.6.0/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Audits & QA' }));
+    const qe = screen.getByTestId('ctx-quota-economy');
+    expect(qe).toBeInTheDocument();
+    expect(qe).toHaveTextContent('Quota Economy (7d)');
+    expect(qe).toHaveTextContent(formatPercent(93.2));
+    expect(qe).toHaveTextContent('2.4 t/th');
+    expect(qe).toHaveTextContent(formatPercent(24.5));
+    expect(qe).toHaveTextContent(formatPercent(10.0));
+    expect(screen.getByTestId('ctx-quota-hygiene-badge')).toHaveTextContent('3 dup rules/hooks');
+
+    rerender(
+      <ContextTab
+        externalState={{
+          status: 'online',
+          view: {
+            ...withDup.view,
+            quotaEconomy: { ...withDup.view.quotaEconomy, duplicateRulesCount: 0 },
+          },
+        }}
+        intervalMs={0}
+      />
+    );
+    expect(screen.getByTestId('ctx-quota-hygiene-badge')).toHaveTextContent('Clean');
+  });
+
+  it('renders balanced loading, offline (with Check again CTA), and sparse online states', async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn().mockResolvedValue(online);
+
+    const { rerender } = render(
+      <ContextTab externalState={{ status: 'loading' }} onRefresh={onRefresh} intervalMs={3000} />
+    );
+    expect(screen.getByTestId('ctx-state-loading')).toHaveTextContent('3s');
+
+    rerender(
+      <ContextTab
+        externalState={{ status: 'offline', message: 'Standby until first prompt.' }}
+        onRefresh={onRefresh}
+        intervalMs={3000}
+      />
+    );
+    const offlineCard = screen.getByTestId('ctx-state-offline');
+    expect(offlineCard).toHaveTextContent('Standby until first prompt.');
+    await user.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+    rerender(
+      <ContextTab
+        externalState={{
+          status: 'online',
+          view: {
+            ...online.view,
+            features: [],
+            categories: [],
+          },
+        }}
+        onRefresh={onRefresh}
+        intervalMs={3000}
+      />
+    );
+    expect(screen.getByText('Raw Input')).toBeInTheDocument();
+    expect(screen.getByText('Delivered')).toBeInTheDocument();
+  });
 });

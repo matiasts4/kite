@@ -115,6 +115,9 @@ export const subagentsCampaignsEs: { readonly [K in keyof typeof subagentsCampai
     openSubagentThreadAria: 'Abrir hilo del subagente en el panel principal',
     openSubagentThreadTitle: 'Abrir conversación del subagente en el panel principal',
     openThreadLabel: 'Abrir hilo',
+    openSubagentInSplitAria: 'Abrir subagente en panel dividido',
+    openSubagentInSplitTitle: 'Abrir subagente en paralelo en el panel central',
+    openInSplitLabel: 'Dividir',
     backToAllThreadsAria: '← Todos los hilos',
     backToSubagentsAria: '← Subagentes',
     backToSwarmRosterAria: '← Volver al equipo Swarm',
@@ -152,6 +155,7 @@ export const subagentsCampaignsEs: { readonly [K in keyof typeof subagentsCampai
 
     // SubagentStepStream & SubagentInspectorView
     subagentExecutionFailed: 'La ejecución del subagente falló',
+    subagentResultLabel: 'Resultado',
     subagentFailedFallback:
       'El subagente terminó con un error. Verifica las credenciales del proveedor, la disponibilidad del modelo o los argumentos de CLI.',
     taskBriefLabel: 'Resumen de tarea',

@@ -1,6 +1,10 @@
 import type { ChatItem } from '../../types';
 import {
   SESSION_LIFECYCLES,
+  type ContextUsageCategory,
+  type ContextUsageFacts,
+  type ContextUsageUsed,
+  type ContextUsageWindow,
   type SessionApproval,
   type SessionApprovalDecision,
   type SessionApprovalResolution,
@@ -129,6 +133,102 @@ function readDecision(value: unknown): SessionApprovalDecision | null {
   return (APPROVAL_DECISIONS as readonly string[]).includes(value)
     ? (value as SessionApprovalDecision)
     : null;
+}
+
+function readContextUsageWindow(value: unknown): ContextUsageWindow | null {
+  if (!isRecord(value)) return null;
+  const tokens = readNumber(value, 'tokens');
+  if (tokens === null || tokens <= 0) return null;
+  return {
+    tokens,
+    capturedAt: readNumber(value, 'capturedAt', 'captured_at') ?? 0,
+  };
+}
+
+function readContextUsageCategories(value: unknown): ContextUsageCategory[] {
+  if (!Array.isArray(value)) return [];
+  const categories: ContextUsageCategory[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const name = readString(entry, 'name');
+    const tokens = readNumber(entry, 'tokens');
+    if (name === null || tokens === null) continue;
+    const deferred = readBoolean(entry, 'deferred');
+    categories.push({
+      name,
+      tokens,
+      ...(deferred === null ? {} : { deferred }),
+    });
+  }
+  return categories;
+}
+
+function readContextUsageUsed(value: unknown): ContextUsageUsed | null {
+  if (!isRecord(value)) return null;
+  const kind = readString(value, 'kind');
+  const capturedAt = readNumber(value, 'capturedAt', 'captured_at') ?? 0;
+  switch (kind) {
+    case 'report': {
+      const model = readString(value, 'model') ?? '';
+      const usedTokens = readNumber(value, 'usedTokens', 'used_tokens');
+      const windowTokens = readNumber(value, 'windowTokens', 'window_tokens');
+      const percentage = readNumber(value, 'percentage');
+      if (usedTokens === null || windowTokens === null || percentage === null) return null;
+      const autoCompactAtTokens = readNumber(value, 'autoCompactAtTokens', 'auto_compact_at_tokens');
+      return {
+        kind: 'report',
+        model,
+        usedTokens,
+        windowTokens,
+        percentage,
+        ...(autoCompactAtTokens === null ? {} : { autoCompactAtTokens }),
+        categories: readContextUsageCategories(value.categories),
+        capturedAt,
+      };
+    }
+    case 'estimate': {
+      if (!isRecord(value.usage)) return null;
+      return {
+        kind: 'estimate',
+        usage: {
+          inputTokens: readNumber(value.usage, 'inputTokens', 'input_tokens') ?? 0,
+          cacheCreationInputTokens:
+            readNumber(
+              value.usage,
+              'cacheCreationInputTokens',
+              'cache_creation_input_tokens'
+            ) ?? 0,
+          cacheReadInputTokens:
+            readNumber(value.usage, 'cacheReadInputTokens', 'cache_read_input_tokens') ?? 0,
+          outputTokens: readNumber(value.usage, 'outputTokens', 'output_tokens') ?? 0,
+        },
+        capturedAt,
+      };
+    }
+    case 'percentage': {
+      const percentage = readNumber(value, 'percentage');
+      if (percentage === null) return null;
+      return { kind: 'percentage', percentage, capturedAt };
+    }
+    case 'unknown':
+      return { kind: 'unknown', capturedAt };
+    default:
+      return null;
+  }
+}
+
+function readContextUsage(value: unknown): ContextUsageFacts | null {
+  if (!isRecord(value)) return null;
+  const hasWindow = 'window' in value;
+  const hasUsed = 'used' in value;
+  if (!hasWindow && !hasUsed) return null;
+  const window = hasWindow ? readContextUsageWindow(value.window) : undefined;
+  const used = hasUsed ? readContextUsageUsed(value.used) : undefined;
+  if (window === undefined && used === undefined) return null;
+  return {
+    ...(window === undefined ? {} : { window }),
+    ...(used === undefined ? {} : { used }),
+  };
 }
 
 function readBinding(value: unknown): SessionBinding | undefined {
@@ -348,6 +448,27 @@ export function normalizeSessionFrame(
     }
     case 'usage': {
       const durationSeconds = readNumber(payload, 'durationSeconds', 'duration_seconds');
+      const cachedInputTokens = readNumber(
+        payload,
+        'cachedInputTokens',
+        'cached_input_tokens',
+        'cache_read_input_tokens'
+      );
+      const contextWindowTokens = readNumber(
+        payload,
+        'contextWindowTokens',
+        'context_window_tokens',
+        'modelContextWindow'
+      );
+      const contextUsedTokens = readNumber(
+        payload,
+        'contextUsedTokens',
+        'context_used_tokens'
+      );
+      const contextUsage = readContextUsage(
+        payload.contextUsage ?? payload.context_usage
+      );
+      const billingOnly = readBoolean(payload, 'billingOnly', 'billing_only');
       return {
         ...base,
         kind: 'usage',
@@ -355,8 +476,24 @@ export function normalizeSessionFrame(
           inputTokens: readNumber(payload, 'inputTokens', 'input_tokens') ?? 0,
           outputTokens: readNumber(payload, 'outputTokens', 'output_tokens') ?? 0,
           costUsd: readNumber(payload, 'costUsd', 'cost_usd') ?? 0,
+          ...(cachedInputTokens === null ? {} : { cachedInputTokens }),
+          ...(contextWindowTokens === null ? {} : { contextWindowTokens }),
+          ...(contextUsedTokens === null ? {} : { contextUsedTokens }),
+          ...(contextUsage === null ? {} : { contextUsage }),
+          ...(billingOnly === null ? {} : { billingOnly }),
           ...(durationSeconds === null ? {} : { durationSeconds }),
         },
+      };
+    }
+    case 'contextUsage': {
+      const contextUsage = readContextUsage(
+        payload.contextUsage ?? payload.context_usage ?? payload
+      );
+      if (contextUsage === null) return noticeEvent(frame, context, 'invalidFrame');
+      return {
+        ...base,
+        kind: 'contextUsage',
+        contextUsage,
       };
     }
     default:
@@ -423,7 +560,7 @@ export function projectSession(
   let lifecycle: SessionLifecycle = 'creating';
   let binding: SessionBinding | null = null;
   let plan: SessionPlan | null = null;
-  let usage: SessionUsage | null = null;
+  let usage = null as SessionUsage | null;
   let lastSequence = 0;
   let unknownEventCount = 0;
 
@@ -578,14 +715,62 @@ export function projectSession(
         break;
       }
       case 'usage': {
+        const prevUsage = usage as SessionUsage | null;
+        if (event.usage.billingOnly && prevUsage !== null) {
+          break;
+        }
         usage = {
           inputTokens: event.usage.inputTokens,
           outputTokens: event.usage.outputTokens,
           costUsd: event.usage.costUsd,
+          ...(event.usage.cachedInputTokens === undefined
+            ? {}
+            : { cachedInputTokens: event.usage.cachedInputTokens }),
+          ...(event.usage.contextWindowTokens === undefined
+            ? {}
+            : { contextWindowTokens: event.usage.contextWindowTokens }),
+          ...(event.usage.contextUsedTokens === undefined
+            ? {}
+            : { contextUsedTokens: event.usage.contextUsedTokens }),
+          ...(event.usage.contextUsage === undefined
+            ? prevUsage?.contextUsage === undefined
+              ? {}
+              : { contextUsage: prevUsage.contextUsage }
+            : { contextUsage: event.usage.contextUsage }),
+          ...(event.usage.billingOnly === undefined
+            ? {}
+            : { billingOnly: event.usage.billingOnly }),
           ...(event.usage.durationSeconds === undefined
             ? {}
             : { durationSeconds: event.usage.durationSeconds }),
         };
+        break;
+      }
+      case 'contextUsage': {
+        const prevUsage = usage as SessionUsage | null;
+        const mergedContextUsage: ContextUsageFacts = {
+          window:
+            event.contextUsage.window !== undefined
+              ? event.contextUsage.window
+              : prevUsage?.contextUsage?.window ?? null,
+          used:
+            event.contextUsage.used !== undefined
+              ? event.contextUsage.used
+              : prevUsage?.contextUsage?.used ?? null,
+        };
+        if (prevUsage === null) {
+          usage = {
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            contextUsage: mergedContextUsage,
+          };
+        } else {
+          usage = {
+            ...prevUsage,
+            contextUsage: mergedContextUsage,
+          };
+        }
         break;
       }
     }

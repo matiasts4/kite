@@ -41,6 +41,8 @@ export interface LayoutShellComposerProps extends LayoutBandBaseProps {
   onOpenFile?: (filePath: string) => void;
   onStartAgent?: () => void;
   onOpenBrowserUrl?: (url: string) => void;
+  /** Shared 36px top shell header rendered at y = 0 above composed layout bands. */
+  chromeHeader?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -95,6 +97,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
   onSelectThread,
   onSelectWorkspace,
   onNewChat,
+  chromeHeader,
   children,
 }) => {
   const layout = useEffectiveLayoutStructure();
@@ -659,6 +662,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
         data-layout-composer-id={activeLayoutId}
         data-testid="layout-shell-composer"
       >
+        {chromeHeader}
         <SurfaceTreeRenderer
           activeLayoutId={activeLayoutId}
           tree={activeSurfaceTree}
@@ -676,6 +680,7 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
       data-layout-composer-id={isComposed ? activeLayoutId : undefined}
       data-testid={isComposed ? 'layout-shell-composer' : undefined}
     >
+      {isComposed && chromeHeader}
       {isComposed && topBand && (
         <>
           <div

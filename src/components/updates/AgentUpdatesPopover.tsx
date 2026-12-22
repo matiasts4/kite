@@ -28,7 +28,11 @@ export interface AgentUpdatesPopoverProps {
   onRefresh: () => void;
   onClose: () => void;
   anchorRect?: DOMRect | null;
+  placement?: 'top' | 'bottom';
+  align?: 'left' | 'right' | 'auto';
 }
+
+const UPDATES_POPOVER_WIDTH = 376;
 
 export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
   summary,
@@ -39,6 +43,8 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
   onRefresh,
   onClose,
   anchorRect,
+  placement = 'bottom',
+  align = 'right',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -49,16 +55,40 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
     radius: 14,
   });
 
-  // Compute fixed position anchored directly under the badge
-  const [position, setPosition] = useState<{ top: number; right: number }>({ top: 44, right: 16 });
+  // Compute fixed position anchored to trigger with viewport clamping
+  const [, setViewportTick] = useState(0);
 
   useEffect(() => {
-    if (anchorRect) {
-      const top = Math.round(anchorRect.bottom + 6);
-      const right = Math.max(12, Math.round(window.innerWidth - anchorRect.right));
-      setPosition({ top, right });
-    }
-  }, [anchorRect]);
+    const onResize = () => setViewportTick((v) => v + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1366;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 840;
+  const useLeftAlign =
+    align === 'left' || (align === 'auto' && anchorRect != null && anchorRect.left < vw / 2);
+  const maxHorizontalOffset = Math.max(12, vw - UPDATES_POPOVER_WIDTH - 12);
+  const horizontalStyle: React.CSSProperties = anchorRect
+    ? useLeftAlign
+      ? { left: `${Math.max(12, Math.min(Math.round(anchorRect.left), maxHorizontalOffset))}px` }
+      : { right: `${Math.max(12, Math.min(Math.round(vw - anchorRect.right), maxHorizontalOffset))}px` }
+    : useLeftAlign
+      ? { left: '16px' }
+      : { right: '16px' };
+  const popoverPositionStyle: React.CSSProperties =
+    placement === 'top'
+      ? {
+          ...horizontalStyle,
+          bottom: `${anchorRect ? Math.max(32, Math.round(vh - anchorRect.top + 6)) : 32}px`,
+          maxHeight: 'calc(100vh - 72px)',
+          transformOrigin: useLeftAlign ? 'bottom left' : 'bottom right',
+        }
+      : {
+          ...horizontalStyle,
+          top: `${anchorRect ? Math.round(anchorRect.bottom + 6) : 44}px`,
+          transformOrigin: useLeftAlign ? 'top left' : 'top right',
+        };
 
   // Click outside and escape handler
   useEffect(() => {
@@ -115,21 +145,21 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
     openSettingsTab('quotas', providerId);
   };
 
+  const motionYOffset = placement === 'top' ? 6 : -6;
+
   const popoverNode = (
     <motion.div
       ref={popoverRef}
       role="dialog"
       aria-label={t('agentUpdatesDialogLabel')}
       data-runtime="desktop"
+      data-placement={placement}
       className="tp-popover agent-updates-popover canto-kite-scope"
-      initial={{ opacity: 0, scale: 0.97, y: -4 }}
+      initial={{ opacity: 0, scale: 0.97, y: motionYOffset }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.97, y: -4 }}
+      exit={{ opacity: 0, scale: 0.97, y: motionYOffset }}
       transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-      style={{
-        top: `${position.top}px`,
-        right: `${position.right}px`,
-      }}
+      style={popoverPositionStyle}
     >
       {/* Header */}
       <div className="tp-popover__header">

@@ -38,6 +38,12 @@ export interface UsageSummaryMetrics {
   estimatedTurnCount: number;
   activeDays: number;
   peakDay: UsagePeakDay | null;
+  cacheHitPct?: number;
+  effectiveTokens?: number;
+  avgFreshTokensPerTurn?: number;
+  subagentAvgTurnsPerThread?: number;
+  highEffortSharePct?: number;
+  unattributedQuotaPct?: number;
 }
 
 export interface ProviderConsumptionEntry {
@@ -105,6 +111,16 @@ export interface ThreadConsumptionEntry {
   firstActiveAtMs: number;
   lastActiveAtMs: number;
   heavyReason: 'autonomous_loop' | 'long_duration' | 'high_tokens' | null;
+  effort?: string | null;
+  cacheHitPct?: number;
+  effectiveTokens?: number;
+}
+
+export interface UsageEfficiencyAlert {
+  kind: string;
+  severity: 'warning' | 'info';
+  metric: string | number;
+  detail: string;
 }
 
 export interface DailyConsumptionEntry {
@@ -137,6 +153,7 @@ export interface QuotaConsumptionReport {
   threads: ThreadConsumptionEntry[];
   days: DailyConsumptionEntry[];
   heatmapDays: HeatmapConsumptionDay[];
+  efficiencyAlerts?: UsageEfficiencyAlert[];
 }
 
 export async function getQuotaConsumptionReport(

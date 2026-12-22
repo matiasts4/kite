@@ -13,6 +13,7 @@ export type CatalogAvailability = CatalogEmptyKind | 'ready';
 type ProviderModelsResponse = {
   models: ModelOption[];
   cached?: boolean;
+  stale?: boolean;
   catalogState?: CatalogEmptyKind | 'ready';
   orchestratorConfig?: OrchestratorCatalogConfig | null;
 };
@@ -39,6 +40,7 @@ export function useChatModels(activeProvider?: ChatProvider) {
   // account cache is read).
   const requestedProvidersRef = useRef<Set<string>>(new Set());
   const fetchedAtRef = useRef<Map<string, number>>(new Map());
+  const revalidatedStaleRef = useRef<Set<string>>(new Set());
   const inFlightRef = useRef<Map<string, Promise<void>>>(new Map());
 
   const fetchDynamicModels = useCallback((provider: ChatProvider, forceRefresh = false) => {
@@ -51,6 +53,7 @@ export function useChatModels(activeProvider?: ChatProvider) {
     if (!revalidating) {
       setCatalogStateMap((prev) => ({ ...prev, [provider]: 'loading' }));
     }
+    let shouldRevalidateStale = false;
     const run = (async () => {
       try {
         const res = await invokeCommand<ProviderModelsResponse>('list_chat_provider_models', {
@@ -63,7 +66,16 @@ export function useChatModels(activeProvider?: ChatProvider) {
         }
         if (models.length > 0) {
           requestedProvidersRef.current.add(provider);
-          fetchedAtRef.current.set(provider, Date.now());
+          if (res?.stale) {
+            fetchedAtRef.current.set(provider, 0);
+            if (!forceRefresh && !revalidatedStaleRef.current.has(provider)) {
+              revalidatedStaleRef.current.add(provider);
+              shouldRevalidateStale = true;
+            }
+          } else {
+            fetchedAtRef.current.set(provider, Date.now());
+            revalidatedStaleRef.current.delete(provider);
+          }
           setDynamicModelsMap((prev) => ({ ...prev, [provider]: models }));
           setCatalogStateMap((prev) => ({ ...prev, [provider]: 'ready' }));
           return;
@@ -84,6 +96,9 @@ export function useChatModels(activeProvider?: ChatProvider) {
         }));
       } finally {
         inFlightRef.current.delete(provider);
+        if (shouldRevalidateStale) {
+          void fetchDynamicModels(provider, true);
+        }
       }
     })();
     inFlightRef.current.set(provider, run);

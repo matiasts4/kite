@@ -38,11 +38,15 @@ describe('realtimeContext — Unified Argos Instructions & Tool Output Compactio
       null
     );
 
-    expect(instructions.length).toBeLessThanOrEqual(1800);
+    expect(instructions.length).toBeLessThanOrEqual(3200);
     expect(instructions).toContain('Kite Code');
     expect(instructions).toContain('feat/agents-platform-v4');
     expect(instructions).toContain('peek_work_status');
     expect(instructions).toContain('search_threads');
+    expect(instructions).toContain('<= 150 palabras');
+    expect(instructions).toContain('steer_thinker_agent');
+    expect(instructions).toContain('cancel_thinker_agent');
+    expect(instructions).toContain('VOCABULARIO ASR:');
     expect(instructions).toMatch(/cualitativa/i);
     expect(instructions).toMatch(/nombres de archivos/i);
     expect(instructions).toContain('Nova');
@@ -106,7 +110,7 @@ describe('realtimeContext — Unified Argos Instructions & Tool Output Compactio
     expect(specialistInstructions).not.toContain('Director UI (solo Argos)');
   });
 
-  it('S2: documents inspect_thread before existing-thread follow-ups and injects focused thread recent turns within <=1800 chars', () => {
+  it('S2: documents inspect_thread before existing-thread follow-ups and injects focused thread recent turns within <=3200 chars', () => {
     const instructions = buildRealtimeSessionInstructions({
       workspaceId: 'ws-kite',
       workspaceName: 'Kite Code',
@@ -130,10 +134,26 @@ describe('realtimeContext — Unified Argos Instructions & Tool Output Compactio
       },
     });
 
-    expect(instructions.length).toBeLessThanOrEqual(1800);
+    expect(instructions.length).toBeLessThanOrEqual(3200);
     expect(instructions).toContain('inspect_thread');
     expect(instructions).toContain('HILO EN FOCO');
     expect(instructions).toContain('Contexto Argos');
     expect(instructions).toContain('Opción A: hidratar al entrar');
+  });
+
+  it('S3: tailors Realtime instructions for thread_local authority tier without global Director rules', () => {
+    const instructions = buildRealtimeSessionInstructions({
+      workspaceId: 'ws-kite',
+      workspaceName: 'Kite Code',
+      boundThreadId: 'thr-local-7',
+      directorMode: false,
+      voiceAuthorityTier: 'thread_local',
+    });
+
+    expect(instructions.length).toBeLessThanOrEqual(3200);
+    expect(instructions).toContain('Alcance Thread Local');
+    expect(instructions).toContain('browser.launch_qa_live');
+    expect(instructions).toContain('NUNCA cambies, cierres ni congeles otros threads');
+    expect(instructions).not.toContain('Director UI (solo Argos)');
   });
 });

@@ -23,6 +23,15 @@ export interface UsageOverviewTabProps {
 
 type DailyChartMode = 'origin' | 'provider';
 
+function formatEfficiencyAlertMetric(kind: string, metric: string | number): string {
+  if (typeof metric === 'string') return metric;
+  if (!Number.isFinite(metric)) return '0';
+  if (kind === 'low_cache_hit') return formatPct(metric);
+  if (kind === 'subagent_cold_churn') return `${metric.toFixed(1)} t/th`;
+  if (kind === 'high_effort_autonomous') return `${Math.round(metric)}`;
+  return String(metric);
+}
+
 function resolveProviderSeriesClass(provider: string): string {
   switch (provider) {
     case 'claude':
@@ -206,6 +215,84 @@ export const UsageOverviewTab: React.FC<UsageOverviewTabProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Cache & Efficiency Strip */}
+      {(typeof summary.cacheHitPct === 'number' ||
+        typeof summary.effectiveTokens === 'number' ||
+        typeof summary.subagentAvgTurnsPerThread === 'number' ||
+        typeof summary.avgFreshTokensPerTurn === 'number' ||
+        typeof summary.highEffortSharePct === 'number') && (
+        <section className="usage-dash__card" data-testid="usage-efficiency-strip">
+          <h2>
+            {t('usageEfficiencyTitle')} <span>{t('usageEfficiencySub')}</span>
+          </h2>
+          <div className="usage-dash__providers-grid">
+            {typeof summary.cacheHitPct === 'number' && (
+              <div className="usage-dash__tile">
+                <span className="usage-dash__tile-label">{t('usageEfficiencyCacheHit')}</span>
+                <span className="usage-dash__provider-share">
+                  {formatPct(summary.cacheHitPct)}
+                </span>
+              </div>
+            )}
+            {typeof summary.effectiveTokens === 'number' && (
+              <div className="usage-dash__tile">
+                <span className="usage-dash__tile-label">{t('usageEfficiencyEffectiveTokens')}</span>
+                <span className="usage-dash__provider-share">
+                  {compactTokenLabel(summary.effectiveTokens)}
+                </span>
+              </div>
+            )}
+            {typeof summary.subagentAvgTurnsPerThread === 'number' && (
+              <div className="usage-dash__tile">
+                <span className="usage-dash__tile-label">{t('usageEfficiencySubagentReuse')}</span>
+                <span className="usage-dash__provider-share">
+                  {summary.subagentAvgTurnsPerThread.toFixed(1)}
+                </span>
+              </div>
+            )}
+            {typeof summary.avgFreshTokensPerTurn === 'number' && (
+              <div className="usage-dash__tile">
+                <span className="usage-dash__tile-label">{t('usageEfficiencyAvgFresh')}</span>
+                <span className="usage-dash__provider-share">
+                  {compactTokenLabel(summary.avgFreshTokensPerTurn)}
+                </span>
+              </div>
+            )}
+            {typeof summary.highEffortSharePct === 'number' && (
+              <div className="usage-dash__tile">
+                <span className="usage-dash__tile-label">{t('usageEfficiencyHighEffort')}</span>
+                <span className="usage-dash__provider-share">
+                  {formatPct(summary.highEffortSharePct)}
+                </span>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Efficiency Alerts */}
+      {report.efficiencyAlerts && report.efficiencyAlerts.length > 0 && (
+        <section className="usage-dash__card" data-testid="usage-efficiency-alerts">
+          <h2>{t('usageEfficiencyAlertsTitle')}</h2>
+          <div className="usage-dash__split-legend">
+            {report.efficiencyAlerts.map((alert, idx) => (
+              <div key={`${alert.kind}-${idx}`} className="usage-dash__legend-item">
+                <span
+                  className={`usage-dash__chip ${
+                    alert.severity === 'warning'
+                      ? 'usage-dash__chip--warn'
+                      : 'usage-dash__chip--muted'
+                  }`}
+                >
+                  {formatEfficiencyAlertMetric(alert.kind, alert.metric)}
+                </span>
+                <span>{alert.detail}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Autonomous vs Manual Split Bar */}
       <section className="usage-dash__card">

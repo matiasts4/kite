@@ -147,7 +147,7 @@ function resolveCurrentAudioTime(
 export const VoiceTeleprompterDock: React.FC<VoiceTeleprompterDockProps> = ({
   open,
   lines,
-  showUserTurns = false,
+  showUserTurns = true,
   isThinking = false,
   isTranscribing = false,
   linkPhase,

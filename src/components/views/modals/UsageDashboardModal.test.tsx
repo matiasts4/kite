@@ -310,6 +310,54 @@ describe('UsageDashboardModal', () => {
     });
   });
 
+  it('renders efficiency strip, efficiency alerts, and thread effort/cache chips when present', async () => {
+    const user = userEvent.setup();
+    const enrichedReport: QuotaConsumptionReport = {
+      ...SAMPLE_REPORT,
+      summary: {
+        ...SAMPLE_REPORT.summary,
+        cacheHitPct: 88.4,
+        effectiveTokens: 61_500,
+        subagentAvgTurnsPerThread: 2.3,
+        avgFreshTokensPerTurn: 4_200,
+        highEffortSharePct: 14.0,
+      },
+      threads: SAMPLE_REPORT.threads.map((t, i) => ({
+        ...t,
+        effort: i === 0 ? 'xhigh' : 'low',
+        cacheHitPct: i === 0 ? 96.1 : 72.4,
+      })),
+      efficiencyAlerts: [
+        {
+          kind: 'high_effort_auto',
+          severity: 'warning',
+          metric: 'xhigh 14%',
+          detail: 'Autonomous runs spent 14% of turns on high/xhigh effort.',
+        },
+      ],
+    };
+    mockGetQuotaConsumptionReport.mockResolvedValueOnce(enrichedReport);
+
+    render(<UsageDashboardModal isOpen={true} onClose={vi.fn()} />);
+
+    const strip = await screen.findByTestId('usage-efficiency-strip');
+    expect(strip).toHaveTextContent('88.4%');
+    expect(strip).toHaveTextContent('61.5k');
+    expect(strip).toHaveTextContent('2.3');
+
+    const alerts = screen.getByTestId('usage-efficiency-alerts');
+    expect(alerts).toHaveTextContent('xhigh 14%');
+    expect(alerts).toHaveTextContent('Autonomous runs spent 14% of turns');
+
+    await user.click(screen.getByTestId('usage-tab-btn-threads'));
+    const nightRow = screen.getByTestId('usage-thread-row-thread-night-watch');
+    expect(nightRow).toHaveTextContent('xhigh');
+    expect(nightRow).toHaveTextContent('96% cache');
+    const manualRow = screen.getByTestId('usage-thread-row-thread-manual-chat');
+    expect(manualRow).toHaveTextContent('low');
+    expect(manualRow).toHaveTextContent('72% cache');
+  });
+
   it('surfaces an explicit error alert when report fetch fails', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     mockGetQuotaConsumptionReport.mockRejectedValueOnce(new Error('SQLite busy'));

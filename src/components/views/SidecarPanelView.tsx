@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { BrowserCostSummaryView } from '../../types';
 import { isTauriEnvironment } from '../../lib/ipc/core';
-import { openFileInRightDock } from '../../lib/filePreviewNav';
+import { openFileInCenterWorkbench } from '../../lib/filePreviewNav';
 import {
   buildSidecarThemeCssVariables,
   fileUriToLocalPath,
@@ -333,9 +333,10 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
           if (onOpenFileInEditorRef.current) {
             onOpenFileInEditorRef.current(localPath);
           } else {
-            openFileInRightDock({
-              candidate: localPath,
+            openFileInCenterWorkbench({
+              path: localPath,
               workspaceId: workspaceIdRef.current ?? null,
+              preview: true,
             });
           }
         }

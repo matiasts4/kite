@@ -5,7 +5,6 @@ import { translate } from '../../../lib/i18n/core';
 import { useMessages } from '../../../lib/i18n/react';
 import {
   chatComposerToolsMessages,
-  type ChatComposerToolsKey,
 } from '../../../lib/i18n/messages/chatComposerTools';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
@@ -22,17 +21,14 @@ import {
   useWorkspaceEntries,
 } from '../../../lib/workspaceEntriesCache';
 import {
-  buildVoiceSessionBoundaryItem,
   extractSeededThreadMessages,
   flushPendingVoiceTranscriptTail,
-  liveVoiceStageItem,
-  mergeTimeline,
-  projectUnmatchedVoiceSubagentRuns,
   syncCompletedVoiceTurnsToThread,
-  voiceTurnsToChatItems,
 } from './voiceTranscript';
+import { projectCleanVoiceTimelineItems } from './voiceTimelineProjection';
 import { VoiceTeleprompterDock } from './composer/VoiceTeleprompterDock';
 import { VoiceTranscriptCard } from './VoiceTranscriptCard';
+import { ContextClearFade } from './CompactionDividerRow';
 import { ensureVoiceCallReceiptsHook } from '../../../lib/operator/voice/voiceCallReceipts';
 import { useThreadVoiceReceipt } from '../../../lib/voice/voiceReceiptCache';
 import { ensureVoiceSessionPrewarmHook } from '../../../lib/operator/voice/sessionPrewarm';
@@ -87,6 +83,7 @@ import {
 import { SessionLifecycleBar } from './SessionLifecycleBar';
 import { declarationFromCatalog } from './driverDeclaration';
 import { getSavedSelectedModel, getSavedSelectedAgent } from './modelPersistence';
+import { formatModelDisplayName } from '../../../lib/modelDisplayName';
 import type { DriverDeclaration, SessionProjection } from '../../../lib/session/types';
 import { ChatPlanPanel, PlanActionPayload } from './ChatPlanPanel';
 import { useThreadFailureBanner } from './ThreadErrorBanner';
@@ -96,7 +93,8 @@ import { ChatApprovalCard, type ApprovalDecision } from './ChatApprovalCard';
 import { useApprovalPlacement, type ApprovalPlacement } from './approvalPlacement';
 import { ThreadUsageCard } from './ThreadUsageCard';
 import { bringBackAllowed, childApprovals, childStopIds, directMessageNotice } from './childApprovals';
-import { compactSendText, fileRestoreAllowed } from './threadInteraction';
+import { fileRestoreAllowed, resolveCompactionCapability } from './threadInteraction';
+import { compactThreadContext } from '../../../lib/ipc/sessionContext';
 import { QuotaHandoffBanner } from '../../chat/QuotaHandoffBanner';
 import { AgentReflectionCard } from './AgentReflectionCard';
 import {
@@ -114,38 +112,29 @@ import {
 import { useThreadBranches } from './pane/useThreadBranches';
 import { SingleThreadHeader } from './pane/SingleThreadHeader';
 import { useTranscriptFullHistory } from './hooks/useTranscriptFullHistory';
+import type { ShowViewSpec } from '../../../lib/show/types';
+import type { TranscriptSurfaceHome } from '../../../lib/surfaces/surfaceStore';
+import {
+  ThreadInlineSurfaceChrome,
+  useThreadInlineSurfaces,
+} from '../../surfaces/ThreadInlineSurfaceChrome';
 
-export { composeRewoundPrompt, changedFilesForTurn };
+import {
+  INITIAL_VISIBLE_TRANSCRIPT_ROWS,
+  INITIAL_VISIBLE_UNDERLYING_ITEMS,
+  VOICE_EYEBROW_KEYS,
+  VOICE_STAGE_QUICK_PROMPTS,
+  renderVoiceQuickPromptIcon,
+  sliceTranscriptRowsByWindow,
+} from './pane/transcriptWindow';
 
-export const INITIAL_VISIBLE_TRANSCRIPT_ROWS = 48;
-export const INITIAL_VISIBLE_UNDERLYING_ITEMS = 150;
-
-export function sliceTranscriptRowsByWindow(
-  transcriptRows: ReturnType<typeof groupTranscriptRows>,
-  visibleLimit: number
-): ReturnType<typeof groupTranscriptRows> {
-  const totalRows = transcriptRows.length;
-  if (totalRows === 0 || visibleLimit >= totalRows) {
-    if (visibleLimit > totalRows) return transcriptRows;
-  }
-  const scaledItemBudget = Math.max(
-    INITIAL_VISIBLE_UNDERLYING_ITEMS,
-    Math.round((visibleLimit / INITIAL_VISIBLE_TRANSCRIPT_ROWS) * INITIAL_VISIBLE_UNDERLYING_ITEMS)
-  );
-  let rowCount = 0;
-  let itemCount = 0;
-  let startIdx = totalRows;
-  for (let i = totalRows - 1; i >= 0; i -= 1) {
-    const row = transcriptRows[i]!;
-    const weight = row.kind === 'work' || row.kind === 'subagentGroup' ? row.items.length : 1;
-    if (rowCount >= visibleLimit) break;
-    if (rowCount > 0 && itemCount + weight > scaledItemBudget) break;
-    rowCount += 1;
-    itemCount += weight;
-    startIdx = i;
-  }
-  return startIdx <= 0 ? transcriptRows : transcriptRows.slice(startIdx);
-}
+export {
+  composeRewoundPrompt,
+  changedFilesForTurn,
+  INITIAL_VISIBLE_TRANSCRIPT_ROWS,
+  INITIAL_VISIBLE_UNDERLYING_ITEMS,
+  sliceTranscriptRowsByWindow,
+};
 
 export interface SingleThreadPaneProps {
   thread: ExtendedChatThread;
@@ -166,6 +155,7 @@ export interface SingleThreadPaneProps {
   catalogState?: CatalogEmptyKind | null;
   dynamicAgents?: any[];
   ensureDynamicAgents?: (provider: ChatProvider) => void;
+  ensureDynamicModels?: (provider: ChatProvider) => void;
   /** Declaration supplied by the session layer for this thread. */
   driverDeclaration?: DriverDeclaration | null;
   /** Projection supplied by the session layer for this thread. */
@@ -224,68 +214,7 @@ export interface SingleThreadPaneProps {
   onEnsureFullHydrated?: () => void | Promise<void>;
   embedded?: boolean;
   showRightDockToggle?: boolean;
-}
-
-const VOICE_STAGE_QUICK_PROMPTS = [
-  { id: 'agents', key: 'voiceQuickPromptAgents' },
-  { id: 'terminals', key: 'voiceQuickPromptTerminals' },
-  { id: 'summary', key: 'voiceQuickPromptSummary' },
-] as const;
-
-type VoiceQuickPromptId = (typeof VOICE_STAGE_QUICK_PROMPTS)[number]['id'];
-
-const VOICE_EYEBROW_KEYS: Record<
-  'listening' | 'transcribing' | 'thinking' | 'speaking' | 'muted',
-  ChatComposerToolsKey
-> = {
-  muted: 'voiceEyebrowMuted',
-  speaking: 'voiceEyebrowSpeaking',
-  thinking: 'voiceEyebrowThinking',
-  transcribing: 'voiceEyebrowTranscribing',
-  listening: 'voiceEyebrowLive',
-};
-
-function renderVoiceQuickPromptIcon(id: VoiceQuickPromptId) {
-  const props = {
-    width: 12,
-    height: 12,
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 2,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    'aria-hidden': true,
-  };
-  if (id === 'agents') {
-    return (
-      <svg {...props}>
-        <path d="M12 8V4H8" />
-        <rect width="16" height="12" x="4" y="8" rx="2" />
-        <path d="M2 14h2" />
-        <path d="M20 14h2" />
-        <path d="M15 13v2" />
-        <path d="M9 13v2" />
-      </svg>
-    );
-  }
-  if (id === 'terminals') {
-    return (
-      <svg {...props}>
-        <polyline points="4 17 10 11 4 5" />
-        <line x1="12" y1="19" x2="20" y2="19" />
-      </svg>
-    );
-  }
-  return (
-    <svg {...props}>
-      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-      <path d="M10 9H8" />
-      <path d="M16 13H8" />
-      <path d="M16 17H8" />
-    </svg>
-  );
+  isTopLeftPane?: boolean;
 }
 
 interface SingleThreadTranscriptProps {
@@ -328,6 +257,10 @@ interface SingleThreadTranscriptProps {
   onEditUserMessage: (text: string) => void;
   onDismissReflection: (note: string | null) => void;
   voiceTranscriptCard?: React.ReactNode;
+  workspacePath?: string | null;
+  surfaceHomes?: ReadonlyMap<number, TranscriptSurfaceHome>;
+  liveShowViews?: readonly ShowViewSpec[];
+  onShowViewUpdated?: (view: ShowViewSpec) => void;
 }
 
 /** Memoized transcript and turn-rail subtree so composer typing never re-renders message rows. */
@@ -371,12 +304,21 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   onEditUserMessage,
   onDismissReflection,
   voiceTranscriptCard,
+  workspacePath = null,
+  surfaceHomes,
+  liveShowViews,
+  onShowViewUpdated,
 }: SingleThreadTranscriptProps) {
   const { t } = useMessages(chatComposerToolsMessages);
   const dedupedSubagentRuns = React.useMemo(
     () => dedupeSubagentRuns(subagentRuns),
     [subagentRuns]
   );
+  const timelineIndexById = React.useMemo(() => {
+    const map = new Map<string, number>();
+    timelineItems.forEach((it, idx) => map.set(it.id, idx));
+    return map;
+  }, [timelineItems]);
   return (
     <>
       <ThreadTurnRail
@@ -444,6 +386,14 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
                     item={row.item}
                     threadId={threadId}
                     workspaceId={activeWsId}
+                    workspacePath={workspacePath}
+                    surfaceHomeMeta={
+                      surfaceHomes && timelineIndexById.has(row.item.id)
+                        ? surfaceHomes.get(timelineIndexById.get(row.item.id)!) ?? null
+                        : null
+                    }
+                    liveShowViews={liveShowViews}
+                    onShowViewUpdated={onShowViewUpdated}
                     matchedSubagentRun={
                       (row.item.kind === 'tool' || row.item.kind === 'command') &&
                       (row.item.toolKind === 'subagent' || Boolean(row.item.subagentMeta))
@@ -546,6 +496,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   isMulti,
   embedded = false,
   showRightDockToggle = true,
+  isTopLeftPane = true,
   running,
   prompt,
   attachments,
@@ -555,6 +506,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   catalogState = null,
   dynamicAgents = [],
   ensureDynamicAgents,
+  ensureDynamicModels,
   driverDeclaration,
   session,
   editingTitleId,
@@ -743,7 +695,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   const providerMeta = (PROVIDER_CATALOG as Record<string, any>)[thread.provider] || PROVIDER_CATALOG.claude;
   const currentModelOption = dynamicModels.find((m) => m.id === thread.model);
-  const currentModelName = currentModelOption?.name || (thread.model ? thread.model : t('automatic'));
+  const currentModelName = currentModelOption?.name
+    ? formatModelDisplayName(currentModelOption.name)
+    : thread.model
+      ? formatModelDisplayName(thread.model)
+      : t('automatic');
 
   const totalTokens = (thread.usage?.inputTokens || 0) + (thread.usage?.outputTokens || 0);
   const directNotice = directMessageNotice(thread);
@@ -1054,44 +1010,24 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   const latestThreadReceipt = useThreadVoiceReceipt(thread.id, voiceSessionEndedAt);
 
-  // Voice turns are projected as regular chat items so they render with the exact same rows,
-  // widths and spacing as any other conversation.
-  const timelineItems = React.useMemo(() => {
-    const projected = voiceTurnsToChatItems(voiceTurns, {
-      includeSessionSummary: !isVoiceActiveHere && voiceTurns.length > 0 && !latestThreadReceipt,
-      sessionEndedAt: voiceSessionEndedAt,
-    });
-    if (voiceTurns.length > 0) {
-      const firstAt = voiceTurns.reduce(
-        (min, t) => (t.createdAt > 0 ? Math.min(min, t.createdAt) : min),
-        Number.POSITIVE_INFINITY
-      );
-      const startTs = Number.isFinite(firstAt) ? Math.max(1, firstAt - 1) : 1;
-      projected.unshift(buildVoiceSessionBoundaryItem(thread.id, 'started', startTs));
-      if (!isVoiceActiveHere) {
-        const lastTurn = voiceTurns[voiceTurns.length - 1];
-        const endTs = voiceSessionEndedAt ?? lastTurn?.completedAt ?? lastTurn?.createdAt ?? Date.now();
-        const durationMs = Number.isFinite(firstAt) && endTs > firstAt ? endTs - firstAt : undefined;
-        const summaryIdx = projected.findIndex((item) => item.id === 'voice-session-summary');
-        const endItem = buildVoiceSessionBoundaryItem(thread.id, 'ended', endTs + 1, durationMs);
-        if (summaryIdx >= 0) {
-          projected.splice(summaryIdx, 0, endItem);
-        } else {
-          projected.push(endItem);
-        }
-      }
-    }
-    const merged = mergeTimeline(transcriptItems, projected);
-    const withVoiceRuns =
-      isVoiceActiveHere || voiceTurns.length > 0
-        ? projectUnmatchedVoiceSubagentRuns(
-            merged,
-            dedupeSubagentRuns(thread.subagentRuns),
-            Array.isArray(thread.items) ? thread.items : undefined
-          )
-        : merged;
-    return liveVoiceTurn ? [...withVoiceRuns, liveVoiceStageItem(liveVoiceTurn)] : withVoiceRuns;
-  }, [transcriptItems, voiceTurns, liveVoiceTurn, isVoiceActiveHere, voiceSessionEndedAt, thread.id, thread.subagentRuns, thread.items, latestThreadReceipt]);
+  // Project only call boundaries, fallback post-call summary, and Thinker milestones into main chat.
+  const timelineItems = React.useMemo(
+    () =>
+      projectCleanVoiceTimelineItems({
+        threadId: thread.id,
+        voiceTurns,
+        transcriptItems,
+        isVoiceActiveHere,
+        voiceSessionEndedAt,
+        hasPostCallReceipt: Boolean(latestThreadReceipt),
+        subagentRuns: dedupeSubagentRuns(thread.subagentRuns),
+        rawThreadItems: Array.isArray(thread.items) ? thread.items : undefined,
+      }),
+    [transcriptItems, voiceTurns, isVoiceActiveHere, voiceSessionEndedAt, thread.id, thread.subagentRuns, thread.items, latestThreadReceipt]
+  );
+
+  const workspacePath = (currentWorkspace as { path?: string } | undefined)?.path ?? unregisteredWorkingDir?.path ?? null;
+  const inlineSurfaces = useThreadInlineSurfaces({ threadId: thread.id, timelineItems, promptRef, onChangePromptRef, paneRef });
 
   const [voicePlaybackSpeed, setVoicePlaybackSpeed] = useState<number>(() =>
     clampVoicePlaybackSpeed(loadOperatorConfig().ttsRate || 1)
@@ -1119,12 +1055,15 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const boundAgentMeta = React.useMemo(() => {
     const profileId = (thread as ExtendedChatThread & { profileId?: string | null }).profileId;
     if (!profileId) {
-      return { agentId: null, agentName: null };
+      return { agentId: null, agentName: null, agentAvatar: null };
     }
-    const matched = agents.find((a) => a.id === profileId);
+    const matched = agents.find((a) => a.id === profileId) as
+      | { id: string; name?: string; engine?: string; avatar?: string | null }
+      | undefined;
     return {
       agentId: profileId,
       agentName: matched?.name || agentName || null,
+      agentAvatar: matched?.avatar ?? null,
     };
   }, [thread, agents, agentName]);
 
@@ -1364,6 +1303,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       contentKey: transcriptScrollKeys.contentKey,
       followTrigger: `${transcriptScrollKeys.followTrigger}:${voiceTurns.length}:${liveVoiceTurn?.turnId ?? ''}`,
       overflowPauseMinPx: 48,
+      hydrating: Boolean(thread.isHydratingTail),
       onPauseChange: setAutoScrollPaused,
     },
   );
@@ -1450,6 +1390,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     }, 1800);
     setPendingScrollItem(null);
   }, [pendingScrollItem, thread.id, thread.hasEarlierItems, onEnsureFullHydrated, timelineItems.length, displayedRows.length, totalRows, pauseLiveEdge]);
+  const [isClearingContext, setIsClearingContext] = useState(false);
+  const clearFadeTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (clearFadeTimerRef.current !== null) {
+      window.clearTimeout(clearFadeTimerRef.current);
+      clearFadeTimerRef.current = null;
+    }
+  }, []);
   const handleDismissReflection = useCallback((note: string | null) => {
     setDismissedReflectionNote(note);
   }, []);
@@ -1517,6 +1465,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
           running={running}
           onNewThread={onNewThread}
           showRightDockToggle={showRightDockToggle}
+          isTopLeftPane={isTopLeftPane}
           isMulti={isMulti}
           canSplit={canSplit}
           isMaximized={isMaximized}
@@ -1562,7 +1511,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                       flexDirection: 'column',
                     }}
                   >
-                    <SingleThreadTranscript
+                    <ContextClearFade clearing={isClearingContext}>
+                      <SingleThreadTranscript
                       threadId={thread.id}
                       activeWsId={activeWsId ?? null}
                       timelineItems={timelineItems}
@@ -1606,7 +1556,12 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                           <VoiceTranscriptCard receipt={latestThreadReceipt} />
                         ) : null
                       }
-                    />
+                      workspacePath={workspacePath}
+                      surfaceHomes={inlineSurfaces.surfaceHomes}
+                      liveShowViews={inlineSurfaces.liveShowViews}
+                      onShowViewUpdated={inlineSurfaces.onShowViewUpdated}
+                      />
+                    </ContextClearFade>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -1865,7 +1820,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
             <VoiceTeleprompterDock
               open={isVoiceActiveHere}
-              showUserTurns={false}
+              showUserTurns={true}
               lines={voice.liveTeleprompterLines ?? []}
               isThinking={Boolean(liveVoiceTurn && liveVoiceTurn.stage !== 'speaking')}
               isTranscribing={Boolean(voice.isTranscribing)}
@@ -1926,7 +1881,10 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                   />
                 ) : null
               }
-              agentName={agentName}
+              agentId={boundAgentMeta.agentId}
+              agentName={boundAgentMeta.agentName || agentName}
+              agentAvatar={boundAgentMeta.agentAvatar}
+              companionHasError={Boolean(thread.turnFailure)}
               engineLabel={engineLabel}
               threadMode={thread.mode}
               threadPlan={thread.plan}
@@ -1973,8 +1931,13 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               prompt={prompt}
               attachments={attachments}
               totalTokens={totalTokens}
+              threadUsage={thread.usage}
+              threadContextUsage={thread.contextUsage}
+              compactionCheckpoint={thread.compactionCheckpoint}
+              contextWindowTokens={thread.contextWindowTokens}
               declaration={declaration}
               ensureDynamicAgents={ensureDynamicAgents}
+              ensureDynamicModels={ensureDynamicModels}
               isRefreshingModels={isRefreshingModels}
               onRefreshModels={onRefreshModels}
               onChangePrompt={onChangePrompt}
@@ -1987,20 +1950,45 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                       return onSend();
                     }
               }
-              onFreshContext={() =>
-                invokeCommand('update_chat_configuration', {
+              onFreshContext={() => {
+                setIsClearingContext(true);
+                if (clearFadeTimerRef.current !== null) {
+                  window.clearTimeout(clearFadeTimerRef.current);
+                }
+                clearFadeTimerRef.current = window.setTimeout(() => {
+                  clearFadeTimerRef.current = null;
+                  setIsClearingContext(false);
+                }, 180);
+                return invokeCommand('update_chat_configuration', {
                   threadId: thread.id,
                   freshContext: true,
                 }).catch((err) => {
                   console.warn('[SingleThreadPane] Failed to apply freshContext:', err);
-                })
-              }
-              onCompact={() => {
+                });
+              }}
+              onCompact={(instructions) => {
                 if (directNotice) return;
-                const text = compactSendText(thread.provider);
-                if (!text) return;
+                const cap = resolveCompactionCapability(thread.provider, thread.availableCommands);
+                if (!cap.supported) return;
+                if (cap.mode === 'deterministic') {
+                  void compactThreadContext(thread.id, instructions)
+                    .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
+                    .catch((err) => {
+                      console.warn('[SingleThreadPane] Failed to compact thread context:', err);
+                    });
+                  return;
+                }
+                const baseCmd = cap.command ?? '/compact';
+                const cmd =
+                  cap.supportsInstructions && instructions?.trim()
+                    ? `${baseCmd} ${instructions.trim()}`
+                    : baseCmd;
+                if (running && onQueuePrompt) {
+                  void onQueuePrompt(cmd, []);
+                  return;
+                }
                 capturePreSendGeometry();
-                void onSend(text);
+                void onSend(cmd);
               }}
               onStop={stopRunning}
               onSendVoiceTurn={(text) => {
@@ -2038,6 +2026,12 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
             <div aria-hidden="true" className="chat-thread-layout__tail" />
           </div>
         </div>
+        <ThreadInlineSurfaceChrome
+          threadId={thread.id}
+          workspaceId={activeWsId ?? null}
+          workspacePath={workspacePath}
+          controller={inlineSurfaces}
+        />
       </div>
     </section>
   );

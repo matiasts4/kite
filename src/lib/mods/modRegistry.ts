@@ -314,6 +314,37 @@ export const OFFICIAL_SHOW_MOD: KiteModManifest = {
   ],
 };
 
+export const OFFICIAL_PROMPTS_MOD: KiteModManifest = {
+  schemaVersion: 2,
+  id: 'prompts',
+  name: 'Prompts',
+  version: '2.0.0',
+  description:
+    'Biblioteca de prompts reutilizables y plantillas rápidas en el Dock o la barra lateral.',
+  author: 'Kite Code',
+  minKiteVersion: '0.1.0',
+  category: 'workflow',
+  runtimeKind: 'declarative',
+  tags: ['prompts', 'plantillas', 'macros', 'oficial'],
+  iconName: 'notebook-pen',
+  allowedRegions: ['right-dock', 'sidebar'],
+  defaultRegion: 'right-dock',
+  allowedSlots: ['right-dock', 'sidebar.mod-dock'],
+  defaultSlots: ['right-dock'],
+  hasBuiltInPanel: true,
+  dataSources: ['workspace'],
+  widgets: [
+    {
+      id: 'prompts-open-panel',
+      kind: 'action-bar',
+      label: 'Biblioteca de Prompts',
+      action: 'panel.open:prompts',
+      actionLabel: 'Abrir Prompts',
+      slots: ['right-dock', 'sidebar.mod-dock'],
+    },
+  ],
+};
+
 export const OFFICIAL_BUILTIN_MODS: readonly RegisteredModEntry[] = [
   {
     manifest: OFFICIAL_QUOTAS_MOD,
@@ -339,6 +370,11 @@ export const OFFICIAL_BUILTIN_MODS: readonly RegisteredModEntry[] = [
     manifest: OFFICIAL_SHOW_MOD,
     origin: 'built-in',
     builtInPanelId: 'show',
+  },
+  {
+    manifest: OFFICIAL_PROMPTS_MOD,
+    origin: 'built-in',
+    builtInPanelId: 'prompts',
   },
 ] as const;
 

@@ -15,143 +15,39 @@ import { runLedger } from '../runLedger';
 import { voiceSessionStore, type RealtimeProviderId } from './voiceSessionStore';
 import { formatRealtimeToolOutput } from './realtimeContext';
 import {
+  buildThreadScopeRestrictedReceipt,
+  resolveVoiceAuthorityTier,
+  type VoiceAuthorityTier,
+} from '../capabilities/authority';
+import {
+  DEFAULT_REALTIME_SILENCE_MS,
+  EXTENDED_TALKER_THINKER_TOOLS,
+  THREAD_LOCAL_REALTIME_TOOLS,
+  type RealtimeToolSchema,
+} from './talkerThinkerProtocol';
+import {
   DEFAULT_HYDRATE_MAX_TURNS,
   isDeicticThreadAlias,
   isRealPersistentThreadId,
   resolveActiveScreenThreadId,
 } from '../context/threadContextHydrator';
 
+export type { RealtimeToolSchema };
+export { THREAD_LOCAL_REALTIME_TOOLS };
+
 export const ARGOS_DIRECTOR_REALTIME_TOOLS = new Set([
-  'peek_work_status',
-  'search_threads',
-  'inspect_thread',
-  'peek_changes',
-  'navigate_view',
-  'control_dock',
-  'control_thread_layout',
-  'open_browser',
-  'launch_thread',
-  'control_subagent',
-  'resolve_proactive_item',
-  'inspect_capability',
-  'run_capability',
-  'stay_silent',
+  'peek_work_status', 'search_threads', 'inspect_thread', 'peek_changes', 'navigate_view',
+  'control_dock', 'control_thread_layout', 'open_browser', 'launch_thread', 'control_subagent',
+  'resolve_proactive_item', 'inspect_capability', 'run_capability', 'stay_silent',
 ]);
 
 export const BOUND_AGENT_REALTIME_TOOLS = new Set([
-  'peek_work_status',
-  'peek_changes',
-  'peek_files',
-  'peek_search',
-  'read_diff',
-  'read_finding',
-  'manage_tasks',
-  'manage_memory',
-  'resolve_proactive_item',
-  'propose_task',
-  'refine_proposal',
-  'confirm_proposal',
-  'cancel_proposal',
-  'stay_silent',
+  'peek_work_status', 'peek_changes', 'peek_files', 'peek_search', 'read_diff', 'read_finding',
+  'manage_tasks', 'manage_memory', 'resolve_proactive_item', 'propose_task', 'refine_proposal',
+  'confirm_proposal', 'cancel_proposal', 'stay_silent',
 ]);
 
-export interface RealtimeToolSchema {
-  type: 'function';
-  name: string;
-  description: string;
-  parameters: Record<string, unknown>;
-}
-
-export const TALKER_THINKER_TOOLS: RealtimeToolSchema[] = [
-  {
-    type: 'function',
-    name: 'call_thinker_agent',
-    description:
-      'Delegate coding, workspace edits, multi-step analysis, or background tasks asynchronously to the Thinker layer (subagent, thread, or autonomous agent) without blocking spoken dialogue.',
-    parameters: {
-      type: 'object',
-      properties: {
-        task: {
-          type: 'string',
-          description: 'Actionable task instructions for the Thinker worker.',
-        },
-        targetKind: {
-          type: 'string',
-          enum: ['subagent', 'thread', 'agent'],
-          default: 'subagent',
-          description: 'Execution surface: subagent (default), thread, or autonomous agent.',
-        },
-        role: {
-          type: 'string',
-          description: 'Optional subagent role label or autonomous agent name.',
-        },
-        provider: {
-          type: 'string',
-          enum: ['grok', 'claude', 'codex', 'antigravity', 'opencode'],
-          description: 'Optional coding model provider for the Thinker task.',
-        },
-        oddMode: {
-          type: 'boolean',
-          description: 'Enable ODD spec-first execution framing.',
-        },
-        mode: {
-          type: 'string',
-          enum: ['explore', 'execute', 'odd'],
-          description: 'Execution mode: explore (read-only/worker), execute (default), or odd (ODD spec-first).',
-        },
-        tier: {
-          type: 'string',
-          enum: ['worker', 'orchestrator'],
-          description: 'Target model tier: worker or orchestrator.',
-        },
-      },
-      required: ['task'],
-    },
-  },
-  {
-    type: 'function',
-    name: 'cancel_thinker_agent',
-    description: 'Cancel a running delegated Thinker subagent or worker.',
-    parameters: {
-      type: 'object',
-      properties: {
-        target: {
-          type: 'string',
-          description: 'Optional subagent ID, role, or 1-based index to cancel (defaults to latest active).',
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    name: 'set_progress_updates',
-    description: 'Enable or mute spoken background progress updates while Thinker tasks run.',
-    parameters: {
-      type: 'object',
-      properties: {
-        enabled: {
-          type: 'boolean',
-          description: 'Whether to narrate background Thinker progress updates aloud.',
-        },
-      },
-      required: ['enabled'],
-    },
-  },
-  {
-    type: 'function',
-    name: 'hang_up',
-    description: 'End the active voice session cleanly when the user says goodbye or asks to hang up.',
-    parameters: {
-      type: 'object',
-      properties: {
-        reason: {
-          type: 'string',
-          description: 'Optional concise reason for hanging up.',
-        },
-      },
-    },
-  },
-];
+export const TALKER_THINKER_TOOLS: RealtimeToolSchema[] = EXTENDED_TALKER_THINKER_TOOLS;
 
 export interface RealtimeConnectOptions {
   provider?: RealtimeProviderId;
@@ -165,6 +61,8 @@ export interface RealtimeConnectOptions {
   deviceId?: string | null;
   captureLocalMic?: boolean;
   isBoundAgent?: boolean;
+  authorityTier?: VoiceAuthorityTier;
+  asrHints?: string[];
   resumptionHandle?: string;
   mediaResolution?: 'MEDIA_RESOLUTION_LOW' | 'MEDIA_RESOLUTION_MEDIUM';
 }
@@ -196,6 +94,7 @@ export interface RealtimeBridgeHandlers {
     receipts?: ActionReceipt[];
   }) => void;
   onStatusError?: (error: string) => void;
+  onHealth?: (ev: { status: string; rttMs?: number; reason?: string }) => void;
   onGoAway?: (ev: { timeLeft?: string; resumptionHandle?: string | null }) => void;
   onUsage?: (ev: { provider: string; usage: Record<string, unknown> }) => void;
   onHangUp?: (reason?: string) => void;
@@ -203,11 +102,19 @@ export interface RealtimeBridgeHandlers {
 
 export function buildRealtimeToolsPayload(options?: {
   isBoundAgent?: boolean;
+  authorityTier?: VoiceAuthorityTier;
 }): RealtimeToolSchema[] {
-  const isBoundAgent = Boolean(options?.isBoundAgent);
-  const allowedSet = isBoundAgent
-    ? BOUND_AGENT_REALTIME_TOOLS
-    : ARGOS_DIRECTOR_REALTIME_TOOLS;
+  const tier: VoiceAuthorityTier = options?.authorityTier
+    ? options.authorityTier
+    : options?.isBoundAgent
+      ? 'specialist'
+      : 'argos_global';
+  const allowedSet =
+    tier === 'specialist'
+      ? BOUND_AGENT_REALTIME_TOOLS
+      : tier === 'thread_local'
+        ? THREAD_LOCAL_REALTIME_TOOLS
+        : ARGOS_DIRECTOR_REALTIME_TOOLS;
   const nativeTools: RealtimeToolSchema[] = OPERATOR_NATIVE_TOOLS.filter((t) =>
     allowedSet.has(t.function.name)
   ).map((t) => ({
@@ -458,6 +365,7 @@ export class RealtimeVoiceBridge {
 
     const realtimeTools = buildRealtimeToolsPayload({
       isBoundAgent: Boolean(options.isBoundAgent),
+      authorityTier: options.authorityTier,
     });
 
     try {
@@ -475,11 +383,14 @@ export class RealtimeVoiceBridge {
         instructions: options.instructions || '',
         tools: realtimeTools,
         prefixPaddingMs: options.prefixPaddingMs ?? 300,
-        silenceDurationMs: options.silenceDurationMs ?? 500,
+        silenceDurationMs: options.silenceDurationMs ?? DEFAULT_REALTIME_SILENCE_MS,
         deviceId: options.deviceId ?? null,
         provider: options.provider,
         apiKey: options.apiKey,
         model: options.model,
+        ...(options.asrHints && options.asrHints.length > 0
+          ? { asrHints: options.asrHints }
+          : {}),
         ...(options.resumptionHandle
           ? { resumptionHandle: options.resumptionHandle }
           : {}),
@@ -721,12 +632,28 @@ export class RealtimeVoiceBridge {
         return;
       }
 
-      await register(eventMod.listen, 'voice:realtime-usage', (ev) => {
-        const payload = ev?.payload;
-        if (payload && typeof payload.usage === 'object' && payload.usage) {
-          this.handlers.onUsage?.({
-            provider: typeof payload.provider === 'string' ? payload.provider : 'realtime',
-            usage: payload.usage as Record<string, unknown>,
+      if (
+        !(await register(eventMod.listen, 'voice:realtime-usage', (ev) => {
+          const payload = ev?.payload;
+          if (payload && typeof payload.usage === 'object' && payload.usage) {
+            this.handlers.onUsage?.({
+              provider: typeof payload.provider === 'string' ? payload.provider : 'realtime',
+              usage: payload.usage as Record<string, unknown>,
+            });
+          }
+        }))
+      ) {
+        return;
+      }
+
+      await register(eventMod.listen, 'voice:realtime-health', (ev) => {
+        const p = ev?.payload;
+        if (p && typeof p.status === 'string') {
+          const healthReason = typeof p.detail === 'string' ? p.detail : typeof p.reason === 'string' ? p.reason : undefined;
+          this.handlers.onHealth?.({
+            status: p.status,
+            ...(typeof p.rttMs === 'number' ? { rttMs: p.rttMs } : {}),
+            ...(healthReason ? { reason: healthReason } : {}),
           });
         }
       });
@@ -765,6 +692,10 @@ export class RealtimeVoiceBridge {
         : parsedMode === 'odd' || parsedTier === 'orchestrator'
           ? 'thread'
           : 'subagent';
+    if (resolveVoiceAuthorityTier(context) === 'thread_local' && targetKind !== 'subagent') {
+      const receipt = buildThreadScopeRestrictedReceipt('call_thinker_agent', 0, `targetKind=${targetKind}`);
+      return { ok: false, outputPayload: { ok: false, error: receipt.errorCode, reply: receipt.spokenSummaryEs, receipts: [receipt] } };
+    }
     const role = typeof parsedArgs.role === 'string' && parsedArgs.role.trim() ? parsedArgs.role.trim() : undefined;
     const provider =
       typeof parsedArgs.provider === 'string' && parsedArgs.provider.trim()
@@ -830,33 +761,69 @@ export class RealtimeVoiceBridge {
     };
   }
 
+  private async executeSteerThinker(
+    parsedArgs: Record<string, unknown>,
+    context: TurnContext,
+    turnId: string
+  ): Promise<{ ok: boolean; outputPayload: Record<string, unknown> }> {
+    const instruction = typeof parsedArgs.instruction === 'string' ? parsedArgs.instruction.trim() : '';
+    if (!instruction) {
+      return { ok: false, outputPayload: { ok: false, error: 'steer_thinker_agent requires a non-empty instruction' } };
+    }
+    const threadId = typeof parsedArgs.threadId === 'string' && parsedArgs.threadId.trim() ? parsedArgs.threadId.trim() : undefined;
+    if (
+      threadId &&
+      resolveVoiceAuthorityTier(context) === 'thread_local' &&
+      threadId !== context.boundThreadId
+    ) {
+      const receipt = buildThreadScopeRestrictedReceipt('steer_thinker_agent', 0, `threadId=${threadId}`);
+      return { ok: false, outputPayload: { ok: false, error: receipt.errorCode, reply: receipt.spokenSummaryEs, receipts: [receipt] } };
+    }
+    const rawTarget = parsedArgs.target;
+    const target = typeof rawTarget === 'number' ? rawTarget : typeof rawTarget === 'string' && rawTarget.trim() ? rawTarget.trim() : 1;
+
+    if (threadId && isTauriEnvironment()) {
+      try {
+        const res = await invokeCommand<{ status?: string; error?: string }>('dispatch_send', {
+          id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          address: `thread:${threadId}`,
+          body: instruction,
+          caller: 'human',
+        });
+        if (!res?.error) {
+          const receipt: ActionReceipt = { actionIdx: 0, type: 'steer_thinker_agent', ok: true, summaryEs: 'Instrucción enviada al hilo en curso.', data: { threadId, instruction } };
+          return { ok: true, outputPayload: { ok: true, status: 'steered', threadId, receipts: [receipt] } };
+        }
+      } catch {
+        // Fall back cleanly to subagent steering when thread dispatch is unavailable.
+      }
+    }
+
+    const validated = ActionSchema.parse({ type: 'control_subagent', operation: 'send', target, message: instruction });
+    const execRes = await executePlan({ strategy: 'llm', actions: [validated] }, context, turnId);
+    const receipt: ActionReceipt = { ...(execRes.receipts?.[0] ?? { actionIdx: 0, ok: execRes.overallSuccess, summaryEs: execRes.reply || 'Instrucción enviada al Thinker.' }), type: 'steer_thinker_agent' };
+    return {
+      ok: execRes.overallSuccess,
+      outputPayload: { ok: execRes.overallSuccess, status: execRes.overallSuccess ? 'steered' : 'failed', reply: execRes.reply, receipts: [receipt] },
+    };
+  }
+
   private async executeCancelThinker(
     parsedArgs: Record<string, unknown>,
     context: TurnContext,
     turnId: string
   ): Promise<{ ok: boolean; outputPayload: Record<string, unknown> }> {
     const rawTarget = parsedArgs.target;
-    const target =
-      typeof rawTarget === 'number'
-        ? rawTarget
-        : typeof rawTarget === 'string' && rawTarget.trim()
-        ? rawTarget.trim()
-        : 1;
+    const silent = parsedArgs.silent === true;
+    const target = typeof rawTarget === 'number' ? rawTarget : typeof rawTarget === 'string' && rawTarget.trim() ? rawTarget.trim() : 1;
 
-    const validated = ActionSchema.parse({
-      type: 'control_subagent',
-      operation: 'cancel',
-      target,
-    });
+    const validated = ActionSchema.parse({ type: 'control_subagent', operation: 'cancel', target });
     const execRes = await executePlan({ strategy: 'llm', actions: [validated] }, context, turnId);
-    return {
-      ok: execRes.overallSuccess,
-      outputPayload: {
-        ok: execRes.overallSuccess,
-        reply: execRes.reply,
-        receipts: execRes.receipts,
-      },
-    };
+    if (silent) {
+      const receipts = (execRes.receipts || []).map((r) => ({ ...r, silent: true, spokenSummaryEs: '' }));
+      return { ok: execRes.overallSuccess, outputPayload: { ok: execRes.overallSuccess, silent: true, spokenSummaryEs: '', receipts } };
+    }
+    return { ok: execRes.overallSuccess, outputPayload: { ok: execRes.overallSuccess, reply: execRes.reply, receipts: execRes.receipts } };
   }
 
   public async handleToolCallEvent(
@@ -877,6 +844,13 @@ export class RealtimeVoiceBridge {
     try {
       if (toolCall.name === 'call_thinker_agent') {
         const res = await this.executeThinkerCall(parsedArgs, context, turnId);
+        ok = res.ok;
+        outputPayload = res.outputPayload;
+        if (Array.isArray(res.outputPayload.receipts)) {
+          executedReceipts = res.outputPayload.receipts as ActionReceipt[];
+        }
+      } else if (toolCall.name === 'steer_thinker_agent') {
+        const res = await this.executeSteerThinker(parsedArgs, context, turnId);
         ok = res.ok;
         outputPayload = res.outputPayload;
         if (Array.isArray(res.outputPayload.receipts)) {
@@ -1002,7 +976,8 @@ export class RealtimeVoiceBridge {
       firstReceiptData.visualFrameJpegBase64.trim().length > 0
         ? firstReceiptData.visualFrameJpegBase64.trim()
         : undefined;
-    const silentAck = firstReceiptData?.silentRealtimeAck === true;
+    const silentAck =
+      firstReceiptData?.silentRealtimeAck === true || outputPayload.silent === true;
     if (isTauriEnvironment()) {
       try {
         await invokeFlatCommand('voice_realtime_submit_tool_result', {

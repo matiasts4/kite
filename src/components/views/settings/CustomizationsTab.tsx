@@ -837,7 +837,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
               </span>
 
               <span className="customizations-indicator-preview__chip">
-                <SubagentRoleIcon typeName="research" role="Explorer" size={13} />
+                <SubagentRoleIcon scope="autonomous-agent" typeName="research" role="Explorer" size={13} />
                 <span>{t('previewChipExplorer')}</span>
                 <AgentStatusIndicator status="running" size={14} />
                 <span className="customizations-indicator-preview__time">0:14</span>

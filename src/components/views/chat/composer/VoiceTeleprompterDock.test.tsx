@@ -482,7 +482,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
     expect(screen.getByTestId('live-agent-turn').querySelectorAll('.kite-voice-teleprompter__word--spoken')).toHaveLength(3);
   });
 
-  it('stays hidden when idle listening and renders transcribing and Thinking states without duplicating user speech', () => {
+  it('stays hidden when idle listening, shows user echo by default (S2), and supports showUserTurns={false}', () => {
     const { rerender } = render(
       <VoiceTeleprompterDock
         open={true}
@@ -517,7 +517,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
     expect(transcribingTurn).toHaveTextContent('Transcribiendo tu voz');
     expect(screen.queryByTestId('live-user-echo')).toBeNull();
 
-    // Once user speech commits and agent thinks before replying, show Pensando without duplicating user speech
+    // Default showUserTurns={true} renders live-user-echo cleanly in the teleprompter above the composer
     rerender(
       <VoiceTeleprompterDock
         open={true}
@@ -541,14 +541,15 @@ describe('VoiceTeleprompterDock (S2)', () => {
 
     const thinkingTurn = screen.getByTestId('live-thinking-turn');
     expect(thinkingTurn).toHaveTextContent('Pensando');
-    expect(screen.queryByTestId('live-user-echo')).toBeNull();
-    expect(screen.queryByTestId('live-user-turn')).toBeNull();
+    const echo = screen.getByTestId('live-user-echo');
+    expect(echo).toBeInTheDocument();
+    expect(echo).toHaveTextContent('Abre el panel de agentes');
 
-    // Explicit opt-in showUserTurns={true} preserves live-user-echo compatibility
+    // Explicit opt-out showUserTurns={false} hides user echo
     rerender(
       <VoiceTeleprompterDock
         open={true}
-        showUserTurns={true}
+        showUserTurns={false}
         isTranscribing={false}
         isThinking={true}
         micLevel={0.01}
@@ -567,9 +568,8 @@ describe('VoiceTeleprompterDock (S2)', () => {
       />,
     );
 
-    const echo = screen.getByTestId('live-user-echo');
-    expect(echo).toBeInTheDocument();
-    expect(echo).toHaveTextContent('Abre el panel de agentes');
+    expect(screen.queryByTestId('live-user-echo')).toBeNull();
+    expect(screen.queryByTestId('live-user-turn')).toBeNull();
   });
 
   it('stays hidden across rapid micLevel spikes while idle listening (zero VoiceWaveRibbon flicker)', () => {

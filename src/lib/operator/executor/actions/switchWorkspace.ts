@@ -3,6 +3,10 @@
 // optionally, changes the view mode. No sidebar or Git side effects.
 
 import { invokeCommand } from '../../../ipc';
+import {
+  buildScopeRestrictedReceipt,
+  isArgosDirectorAuthorized,
+} from '../../capabilities/authority';
 import type { ActionReceipt, SwitchWorkspaceAction, TurnContext } from '../../contract';
 
 interface WorkspaceCandidate {
@@ -111,6 +115,10 @@ export async function executeSwitchWorkspaceAction(
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
+  if (!isArgosDirectorAuthorized(context)) {
+    return buildScopeRestrictedReceipt('switch_workspace', context, actionIdx);
+  }
+
   const query = (args.workspaceQuery || '').trim();
   if (!query) {
     return {

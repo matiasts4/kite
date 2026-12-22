@@ -27,6 +27,9 @@ import {
   type PendingDisambiguationState,
 } from '../voice/voiceSessionStore';
 import { getLastAttachedContextSnapshot } from '../voice/companionTransfer';
+import { resolveVoiceAuthorityTier } from '../capabilities/authority';
+import { buildAsrHints, formatAsrHintsForPrompt } from '../voice/asrHints';
+import { TALKER_MAX_SPOKEN_WORDS } from '../voice/talkerThinkerProtocol';
 
 const COMPANION_SNAPSHOT_MAX_AGE_MS = 300_000;
 
@@ -226,7 +229,7 @@ REGLAS CRÍTICAS:
 2b. NUNCA intentes invocar herramientas MCP externas ni herramientas de edición directa desde el CLI durante este turno de planificación; para explorar o delegar código a modelos más capaces usa exclusivamente las acciones "peek_*", "propose_task", "spawn_subagent" o "launch_thread" en el JSON.
 3. RESUMEN HABLADO MEDIDO — PROSODIA Y ESTILO (VOZ NATURAL):
    - El campo "answer" (conversación/aclaración sin acciones), "preamble" (anticipo breve de acción asíncrona) o "reply" (confirmación de acción) se reproduce en voz alta en español neutro y natural.
-   - Redacta respuestas breves de 2 a 4 oraciones completas para conversación (1 a 2 para confirmaciones). En turnos sin acciones coloca SIEMPRE el campo "answer" PRIMERO en el JSON para habilitar streaming de voz inmediato.
+   - Redacta respuestas breves de 2 a 4 oraciones completas para conversación (1 a 2 para confirmaciones, siempre <= ${TALKER_MAX_SPOKEN_WORDS} palabras). En turnos sin acciones coloca SIEMPRE el campo "answer" PRIMERO en el JSON para habilitar streaming de voz inmediato.
    - STREAMING DE "preamble" EN PLANES ASÍNCRONOS NO DESTRUCTIVOS: Cuando emitas acciones asíncronas seguras ("spawn_subagent", "launch_thread", "launch_agent") o de inspección read-only ("peek_*", "search_threads", "inspect_thread"), coloca un campo "preamble" de 1 oración breve y natural PRIMERO en el JSON (ej: "Dale, ya reviso eso." o "Perfecto, ya lanzo ese hilo.") para iniciar la voz en los primeros tokens mientras las acciones se ejecutan.
    - SEGURIDAD DE "preamble": NUNCA incluyas "preamble" en turnos "stay_silent" ni en acciones destructivas ("close_terminals", "cancel_proposal", "cancel_subagent", "kill" de swarm, "approve_campaign_proposal"). NUNCA afirmes en "preamble" que la tarea ya terminó ni inventes resultados antes de ejecutarla (di solo qué estás iniciando o revisando).
    - Habla de forma cualitativa: explica comportamientos, causas, impacto, tradeoffs y opciones concretas para analizar juntos. NUNCA recites nombres de archivos, extensiones (.ts, .tsx, .rs, etc.), rutas de disco, números de línea, UUIDs, hashes, flags CLI ni frases como "se editó/revisó el archivo X", salvo que el usuario te pregunte explícitamente qué archivo es.
@@ -551,9 +554,19 @@ export function buildDynamicVoiceContextTail(
           .join(', ')}`
       : '';
 
+  const authorityTier = resolveVoiceAuthorityTier(context);
+  const authorityScopeLine =
+    authorityTier === 'thread_local'
+      ? '\nAlcance de voz: thread_local (controla browser embebido, RightDock e inspección de ESTE thread; prohibido cambiar/cerrar otros threads o workspaces — derivar a Argos global).'
+      : authorityTier === 'specialist'
+        ? '\nAlcance de voz: specialist (sin control de layout ni UI global).'
+        : '\nAlcance de voz: argos_global (control completo de vistas, threads, dock y navegador).';
+  const asrHintsLine = formatAsrHintsForPrompt(buildAsrHints(context));
+  const asrHintsSection = asrHintsLine ? `\n${asrHintsLine}` : '';
+
   return `CONTEXTO ACTUAL DEL SISTEMA:
 Proyecto actual: ${context?.workspaceName ? `"${context.workspaceName}"` : 'Proyecto activo'}${context?.gitBranch ? ` (Rama: ${context.gitBranch})` : ''}${context?.workspacePath ? ` (Ruta: ${context.workspacePath})` : ''}${context?.workspaceId ? ` [ID: ${context.workspaceId}]` : ''}${registeredWorkspacesSection}
-Modo actual: ${context?.mode || 'code'}${stageSection}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${agentVoiceSection}${inspectedThreadSection}${boundThreadMessagesSection}${companionVisualSection}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
+Modo actual: ${context?.mode || 'code'}${authorityScopeLine}${stageSection}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${asrHintsSection}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${agentVoiceSection}${inspectedThreadSection}${boundThreadMessagesSection}${companionVisualSection}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
 }
 
 export function buildOperatorPromptParts(

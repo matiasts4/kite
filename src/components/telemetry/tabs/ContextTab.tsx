@@ -112,7 +112,7 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
     : view.discovery.topCandidates.slice(0, LIST_CAP);
 
   return (
-    <div className="ctx-card">
+    <div className="ctx-card ctx-card--online">
       {/* BLOCK 1: Live Hero + Engine Health 2x2 */}
       <div className="ctx-hero">
         <div className="ctx-hero-main">
@@ -319,7 +319,7 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
             ) : null}
           </div>
 
-          {view.cacheLedger && view.cacheLedger.requests > 0 ? (
+          {view.cacheLedger && (view.cacheLedger.requests > 0 || view.cacheLedger.inputTokens > 0) ? (
             <div className="ctx-section ctx-section--divided" data-testid="ctx-cache-ledger">
               <div className="ctx-section-title">{t('ctxCacheLedgerTitle')}</div>
               <MetricLine
@@ -342,6 +342,27 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
                 label={t('ctxCacheLedgerTopCause')}
                 value={view.cacheLedger.topAttributionCause ?? t('ctxCacheLedgerNoCause')}
               />
+            </div>
+          ) : null}
+
+          {view.features.length === 0 && view.categories.length === 0 ? (
+            <div className="ctx-section ctx-section--divided">
+              <div className="ctx-health-grid">
+                <div className="ctx-health-tile">
+                  <span className="ctx-health-tile-label">Raw Input</span>
+                  <span className="ctx-health-tile-value">
+                    {formatTokenCount(view.session.rawTokens)}
+                  </span>
+                  <span className="ctx-health-tile-sub">Session total</span>
+                </div>
+                <div className="ctx-health-tile">
+                  <span className="ctx-health-tile-label">Delivered</span>
+                  <span className="ctx-health-tile-value">
+                    {formatTokenCount(view.session.compressedTokens)}
+                  </span>
+                  <span className="ctx-health-tile-sub">Compressed output</span>
+                </div>
+              </div>
             </div>
           ) : null}
 
@@ -426,6 +447,42 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
             browserCost={view.browserCost}
             androidCost={view.androidCost}
           />
+
+          {view.quotaEconomy ? (
+            <div className="ctx-section ctx-section--divided" data-testid="ctx-quota-economy">
+              <div className="ctx-section-title">{t('ctxQuotaEconomyTitle')}</div>
+              <MetricLine
+                label={t('ctxQuotaCacheHit')}
+                value={formatPercent(view.quotaEconomy.cacheHitPct)}
+              />
+              <MetricLine
+                label={t('ctxQuotaSubagentReuse')}
+                value={t('ctxQuotaSubagentReuseVal', {
+                  turns: view.quotaEconomy.avgTurnsPerSubagent.toFixed(1),
+                  share: formatPercent(view.quotaEconomy.subagentSharePct),
+                })}
+              />
+              <MetricLine
+                label={t('ctxQuotaHighEffort')}
+                value={formatPercent(view.quotaEconomy.highEffortSharePct)}
+              />
+              <div className="ctx-metric-row">
+                <span className="ctx-metric-label">{t('ctxQuotaPrefixHygiene')}</span>
+                <span
+                  className={
+                    view.quotaEconomy.duplicateRulesCount > 0
+                      ? 'ctx-alert-pill ctx-alert-pill--warn'
+                      : 'ctx-alert-pill'
+                  }
+                  data-testid="ctx-quota-hygiene-badge"
+                >
+                  {view.quotaEconomy.duplicateRulesCount > 0
+                    ? t('ctxQuotaHygieneDup', { count: view.quotaEconomy.duplicateRulesCount })
+                    : t('ctxQuotaHygieneClean')}
+                </span>
+              </div>
+            </div>
+          ) : null}
 
           {view.economy &&
           view.economy.activeEnvFacts +
@@ -697,7 +754,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   })();
 
   return (
-    <section aria-label={t('ctxMonitorAria')}>
+    <section aria-label={t('ctxMonitorAria')} className="ctx-tab-root">
       <div className="ctx-tab-toolbar">
         <span className="ctx-live-pill" data-testid="ctx-live-indicator">
           <span className="ctx-live-dot" aria-hidden="true" />
@@ -713,13 +770,68 @@ export const ContextTab: React.FC<ContextTabProps> = ({
         </div>
       </div>
       {effectiveState.status === 'loading' ? (
-        <div role="status" className="ctx-card ctx-card--muted">
-          {t('ctxReadingMetrics')}
+        <div
+          role="status"
+          className="ctx-card ctx-card--muted ctx-state-card"
+          data-testid="ctx-state-loading"
+        >
+          <div className="ctx-state-card__center">
+            <div className="ctx-section-title">kite-ctx Telemetry</div>
+            <div className="ctx-state-card__title">{t('ctxReadingMetrics')}</div>
+            <div className="ctx-state-card__desc">
+              Querying context compression, KV-cache hits, and session savings ledger.
+            </div>
+          </div>
+          <div className="ctx-health-grid">
+            <div className="ctx-health-tile">
+              <span className="ctx-health-tile-label">Poll Cadence</span>
+              <span className="ctx-health-tile-value">
+                {intervalMs > 0 ? `${intervalMs / 1000}s` : 'Manual'}
+              </span>
+              <span className="ctx-health-tile-sub">Auto-sync</span>
+            </div>
+            <div className="ctx-health-tile">
+              <span className="ctx-health-tile-label">Feed Status</span>
+              <span className="ctx-health-tile-value">Connecting</span>
+              <span className="ctx-health-tile-sub">{liveLabel}</span>
+            </div>
+          </div>
         </div>
       ) : null}
       {effectiveState.status === 'offline' ? (
-        <div role="status" className="ctx-card ctx-card--muted">
-          {effectiveState.message || CONTEXT_OFFLINE_MESSAGE}
+        <div
+          role="status"
+          className="ctx-card ctx-card--muted ctx-state-card"
+          data-testid="ctx-state-offline"
+        >
+          <div className="ctx-state-card__center">
+            <div className="ctx-section-title">Context Engine Standby</div>
+            <div className="ctx-state-card__title">
+              {effectiveState.message || CONTEXT_OFFLINE_MESSAGE}
+            </div>
+            <div className="ctx-state-card__desc">
+              Metrics populate automatically once a session executes reads, commands, or compressed context queries.
+            </div>
+            <div className="ctx-state-card__actions">
+              <button type="button" onClick={() => void refresh()} className="ctx-tab-btn">
+                Check again
+              </button>
+            </div>
+          </div>
+          <div className="ctx-health-grid">
+            <div className="ctx-health-tile">
+              <span className="ctx-health-tile-label">Engine State</span>
+              <span className="ctx-health-tile-value">Standby</span>
+              <span className="ctx-health-tile-sub">No active records</span>
+            </div>
+            <div className="ctx-health-tile">
+              <span className="ctx-health-tile-label">Poll Cadence</span>
+              <span className="ctx-health-tile-value">
+                {intervalMs > 0 ? `${intervalMs / 1000}s` : 'Manual'}
+              </span>
+              <span className="ctx-health-tile-sub">{liveLabel}</span>
+            </div>
+          </div>
         </div>
       ) : null}
       {effectiveState.status === 'online' ? <ContextPanel view={effectiveState.view} /> : null}

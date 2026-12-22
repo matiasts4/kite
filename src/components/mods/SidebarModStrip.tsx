@@ -5,7 +5,7 @@ import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
 import { reorderRegionMod } from '../../lib/mods/modRuntime';
 import type { ActiveRegionMod, ModWidgetAction } from '../../lib/mods/modTypes';
-import { useLegacyModRuntimeData } from '../../lib/mods/useModHostSlice';
+import { useLegacyModRuntimeData, useModHostSlice } from '../../lib/mods/useModHostSlice';
 import { useRegionModsForSlot } from '../../lib/mods/useRegionMods';
 import { useThreadShowViews } from '../../lib/show/showStore';
 import { countPendingQuestions, type ShowViewSpec } from '../../lib/show/types';
@@ -157,6 +157,8 @@ export const SidebarModStrip: React.FC<SidebarModStripProps> = ({
     workspaceId,
     mode: effectiveMode,
   });
+  const asks = useModHostSlice('asks');
+  const ports = useModHostSlice('ports');
   const [collapsed, setCollapsed] = useState<boolean>(readPersistedCollapsed);
 
   const hasShowMod = enabledMods.some((mod) => mod.manifest.id === 'show');
@@ -176,9 +178,15 @@ export const SidebarModStrip: React.FC<SidebarModStripProps> = ({
         if (mod.manifest.id === 'show') {
           return showHasContent;
         }
+        if (mod.manifest.id === 'approvals-triage') {
+          return asks.length > 0;
+        }
+        if (mod.manifest.id === 'local-ports-watcher') {
+          return ports.length > 0;
+        }
         return true;
       }),
-    [enabledMods, showHasContent]
+    [asks.length, enabledMods, ports.length, showHasContent]
   );
 
   if (visibleMods.length === 0) {

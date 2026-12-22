@@ -9,6 +9,7 @@ import {
   plainPreviewLine,
   structuredReportToMarkdown,
 } from '../chat/subagentRunHelpers';
+import { resolveSubagentPrimaryTitle } from '../../../lib/subagentIdentity/subagentRoleLabels';
 
 export type InspectorMode = 'subagent' | 'swarm';
 export type InspectorScope = 'all' | 'subagents' | 'thread';
@@ -100,25 +101,20 @@ export function formatSubagentDisplayTitle(
   run: SubagentRun,
   locale: AppLocale = getAppLocale(),
 ): string {
-  const rawRole = (run.role ?? '').trim();
-  if (rawRole && rawRole.toLowerCase() !== 'subagent') {
-    return rawRole;
-  }
-  const swarmMember = (run.swarmMemberName ?? '').trim();
-  if (swarmMember) {
-    return `@${swarmMember}`;
-  }
-  const typeName = (run.typeName ?? '').trim();
-  if (typeName && typeName.toLowerCase() !== (run.provider ?? '').trim().toLowerCase() && typeName.toLowerCase() !== 'subagent') {
-    return typeName.charAt(0).toUpperCase() + typeName.slice(1);
-  }
-  const rawPrompt = isRawDispatchCommand(run.prompt) ? '' : plainPreviewLine(run.prompt);
-  const excerptSource = rawPrompt || cleanRunPreviewText(run);
-  if (excerptSource) {
-    const clipped = excerptSource.length > 36 ? `${excerptSource.slice(0, 35).trimEnd()}…` : excerptSource;
-    return clipped;
-  }
-  return translate(subagentsCampaignsMessages, 'subagentFallbackTitle', undefined, locale);
+  const rawPrompt = isRawDispatchCommand(run.prompt) ? '' : run.prompt || '';
+  const preview = cleanRunPreviewText(run);
+  return resolveSubagentPrimaryTitle(
+    {
+      title: run.title,
+      role: run.role,
+      swarmMemberName: run.swarmMemberName,
+      typeName: run.typeName,
+      provider: run.provider,
+      prompt: rawPrompt,
+      fallbackActivity: preview,
+    },
+    translate(subagentsCampaignsMessages, 'subagentFallbackTitle', undefined, locale),
+  );
 }
 
 /** True when a failed run has no recorded steps or backing transcript/thread. */

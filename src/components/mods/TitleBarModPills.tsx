@@ -36,6 +36,8 @@ export interface TitleBarModPillsProps {
   threadId?: string | null;
   onAction?: (action: ModWidgetAction) => void;
   onOpenFile?: (relativePath: string, line?: number) => void;
+  placement?: 'top' | 'bottom';
+  surface?: 'default' | 'status-bar';
 }
 
 interface PillSummary {
@@ -54,8 +56,9 @@ const TitleBarPillButton: React.FC<{
   mod: ActiveRegionMod;
   locale: AppLocale;
   expanded: boolean;
+  surface: 'default' | 'status-bar';
   onToggle: (modId: string, rect: DOMRect) => void;
-}> = ({ mod, locale, expanded, onToggle }) => {
+}> = ({ mod, locale, expanded, surface, onToggle }) => {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const mcp = useModHostSlice('mcp');
   const context = useModHostSlice('context');
@@ -244,6 +247,19 @@ const TitleBarPillButton: React.FC<{
     timerState,
   ]);
 
+  const statusBarStyle: React.CSSProperties | undefined =
+    surface === 'status-bar'
+      ? {
+          height: '20px',
+          minHeight: '20px',
+          padding: '0 6px',
+          borderRadius: 'var(--vl-radius-xs, 4px)',
+          border: 'none',
+          background: expanded ? 'var(--hover-fill)' : 'transparent',
+          boxShadow: 'none',
+        }
+      : undefined;
+
   return (
     <button
       ref={buttonRef}
@@ -251,9 +267,11 @@ const TitleBarPillButton: React.FC<{
       className="titlebar-mod-pill"
       data-testid={`titlebar-mod-pill-${mod.manifest.id}`}
       data-tone={summary.tone}
+      data-surface={surface}
       aria-expanded={expanded}
       aria-haspopup="dialog"
       title={summary.tooltip ?? `${localizedTitle}${summary.value ? ` · ${summary.value}` : ''}`}
+      style={statusBarStyle}
       onClick={() => {
         const rect = buttonRef.current?.getBoundingClientRect();
         if (rect) onToggle(mod.manifest.id, rect);
@@ -275,6 +293,8 @@ export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
   threadId = null,
   onAction,
   onOpenFile,
+  placement = 'bottom',
+  surface = 'default',
 }) => {
   const { locale } = useMessages(rightDockChromeMessages);
   const [mods, setMods] = useState<ActiveRegionMod[]>(() => getActiveModsForSlot('titlebar.pill'));
@@ -397,12 +417,26 @@ export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
 
   const computePopoverStyle = (rect: DOMRect, widthPx: number): React.CSSProperties => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1366;
-    const rawRight = Math.max(12, vw - rect.right);
-    const maxRight = Math.max(12, vw - widthPx - 12);
-    const clampedRight = Math.min(rawRight, maxRight);
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 840;
+    const maxHorizontal = Math.max(12, vw - widthPx - 12);
+    const useLeft = placement === 'top' && rect.left < vw / 2;
+    const horizontalStyle: React.CSSProperties = useLeft
+      ? { left: `${Math.max(12, Math.min(Math.round(rect.left), maxHorizontal))}px` }
+      : { right: `${Math.max(12, Math.min(Math.round(vw - rect.right), maxHorizontal))}px` };
+
+    if (placement === 'top') {
+      return {
+        ...horizontalStyle,
+        bottom: `${Math.max(32, Math.round(vh - rect.top + 6))}px`,
+        maxHeight: 'calc(100vh - 72px)',
+        transformOrigin: useLeft ? 'bottom left' : 'bottom right',
+      };
+    }
+
     return {
+      ...horizontalStyle,
       top: `${Math.round(rect.bottom + 6)}px`,
-      right: `${Math.round(clampedRight)}px`,
+      transformOrigin: 'top right',
     };
   };
 
@@ -417,6 +451,7 @@ export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
           aria-label={locale === 'es' ? 'Más mini mods' : 'More mini mods'}
           className="titlebar-mod-popover titlebar-mod-popover--overflow"
           data-testid="titlebar-mod-overflow-popover"
+          data-placement={placement}
           style={computePopoverStyle(activePopover.rect, 240)}
           onClick={(e) => e.stopPropagation()}
         >
@@ -462,6 +497,7 @@ export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
         aria-label={localizedName}
         className="titlebar-mod-popover"
         data-testid={`titlebar-mod-popover-${manifest.id}`}
+        data-placement={placement}
         style={computePopoverStyle(activePopover.rect, 332)}
         onClick={(e) => e.stopPropagation()}
       >
@@ -540,11 +576,25 @@ export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
     );
   };
 
+  const overflowStatusBarStyle: React.CSSProperties | undefined =
+    surface === 'status-bar'
+      ? {
+          height: '20px',
+          minHeight: '20px',
+          padding: '0 6px',
+          borderRadius: 'var(--vl-radius-xs, 4px)',
+          border: 'none',
+          background: activePopover?.kind === 'overflow' ? 'var(--hover-fill)' : 'transparent',
+          boxShadow: 'none',
+        }
+      : undefined;
+
   return (
     <div
       ref={containerRef}
       className="titlebar-mod-pills"
       data-testid="titlebar-mod-pills"
+      data-surface={surface}
       role="group"
       aria-label={locale === 'es' ? 'Mini mods en barra superior' : 'TitleBar mini mods'}
     >
@@ -554,6 +604,7 @@ export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
           mod={mod}
           locale={locale}
           expanded={activePopover?.kind === 'mod' && activePopover.modId === mod.manifest.id}
+          surface={surface}
           onToggle={handleToggleMod}
         />
       ))}
@@ -564,9 +615,11 @@ export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
           type="button"
           className="titlebar-mod-pill titlebar-mod-pill--overflow"
           data-testid="titlebar-mod-pills-overflow"
+          data-surface={surface}
           aria-expanded={activePopover?.kind === 'overflow'}
           aria-haspopup="dialog"
           title={locale === 'es' ? `${overflowMods.length} mini mods más` : `${overflowMods.length} more mini mods`}
+          style={overflowStatusBarStyle}
           onClick={handleToggleOverflow}
         >
           +{overflowMods.length}

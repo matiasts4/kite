@@ -172,11 +172,11 @@ export async function run(ctx) {
   }
   await assertVisibleAndClickableRect(
     page.locator('[data-rail-toggle]'),
-    'TitleBar sidebar toggle during live stream',
+    'SidebarTopChrome sidebar toggle during live stream',
   );
   await assertNoSiblingOverlap(
-    page.locator('.titlebar__leading > *'),
-    'TitleBar leading controls during live stream',
+    page.locator('[data-testid="sidebar-top-chrome"] > *'),
+    'SidebarTopChrome controls during live stream',
     { minCount: 2 },
   );
 
@@ -604,7 +604,7 @@ export async function run(ctx) {
     await page.setViewportSize({ width, height });
     await page.waitForTimeout(180);
     await assertNoHorizontalOverflow(page, `${tag} (${width}x${height})`, [
-      '.titlebar',
+      '[data-testid="center-shell-header"]',
       'section.chat-surface--thread',
       '.kite-composer-shell',
     ]);

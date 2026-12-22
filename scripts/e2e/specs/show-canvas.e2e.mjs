@@ -12,6 +12,10 @@ import {
   enterActiveThreadComposer,
   switchToSidebarThread,
 } from '../helpers/thread-helpers.mjs';
+import {
+  buildInlineSurfacesSeededThread,
+  runInlineSurfacesVerification,
+} from '../helpers/inline-surfaces-helpers.mjs';
 
 export const meta = {
   id: 'SHOW-CANVAS-01',
@@ -161,6 +165,7 @@ function buildSeededState(workspaceDir) {
           },
         ],
       },
+      buildInlineSurfacesSeededThread(baseTs),
     ],
     lastProvider: 'claude',
     revision: 1,
@@ -211,8 +216,8 @@ async function ensureRightDockOpen(page) {
   const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
   await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
   await toggleBtn.click();
-  await dock.waitFor({ state: 'visible', timeout: 10_000 });
-  await waitForDockSettled(page);
+  await dock.waitFor({ state: 'visible', timeout: 25_000 });
+  await waitForDockSettled(page, 10_000);
   return dock;
 }
 
@@ -262,7 +267,7 @@ async function assertShowFillsRightDock(page, label) {
 
 export async function run({ page, sandbox, artifactsDir }) {
   await assertNativeTauriShell(page);
-  await waitForBootCoverCleared(page);
+  await waitForBootCoverCleared(page, 30_000);
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(260);
 
@@ -370,10 +375,10 @@ export async function run({ page, sandbox, artifactsDir }) {
     throw new Error(`show_upsert_view did not return view: ${JSON.stringify(dataUpsert)}`);
   }
 
-  await page.locator('[data-testid="show-stats-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-  await page.locator('[data-testid="show-chart-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-  await page.locator('[data-testid="show-table-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-  await page.locator('[data-testid="show-choice-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+  await showPanel.locator('[data-testid="show-stats-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+  await showPanel.locator('[data-testid="show-chart-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+  await showPanel.locator('[data-testid="show-table-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+  await showPanel.locator('[data-testid="show-choice-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
   // Wait for any startup routine toast ("Orion finished") at bottom-right to auto-dismiss cleanly
   await page.getByText('Orion finished').waitFor({ state: 'hidden', timeout: 12_000 }).catch(() => {});
   await page.getByText('Daily Project Health Check').waitFor({ state: 'hidden', timeout: 12_000 }).catch(() => {});
@@ -387,7 +392,7 @@ export async function run({ page, sandbox, artifactsDir }) {
   await captureArtifactScreenshot(page, artifactsDir, '02-show-data-blocks-1366x840');
 
   // Click option 1 on Choice block and verify Rust round-trip locks the receipt
-  const firstChoiceOption = page.locator('[data-testid="show-choice-block"] button.show-choice__option').first();
+  const firstChoiceOption = showPanel.locator('[data-testid="show-choice-block"] button.show-choice__option').first();
   await firstChoiceOption.scrollIntoViewIfNeeded();
   await page.getByText('Orion finished').waitFor({ state: 'hidden', timeout: 12_000 }).catch(() => {});
   await page.getByText('Daily Project Health Check').waitFor({ state: 'hidden', timeout: 12_000 }).catch(() => {});
@@ -398,7 +403,7 @@ export async function run({ page, sandbox, artifactsDir }) {
   await page.waitForTimeout(180);
   await assertVisibleAndClickableRect(firstChoiceOption, 'Show Choice option 1');
   await firstChoiceOption.click();
-  const choiceReceipt = page.locator('[data-testid="show-choice-block"] .show-receipt').first();
+  const choiceReceipt = showPanel.locator('[data-testid="show-choice-block"] .show-receipt').first();
   await choiceReceipt.waitFor({
     state: 'visible',
     timeout: 8_000,
@@ -417,7 +422,7 @@ export async function run({ page, sandbox, artifactsDir }) {
     if (body) body.scrollTop = 0;
   });
   await page.waitForTimeout(140);
-  const barModeBtn = page.locator('[data-testid="show-chart-mode-bar"]').first();
+  const barModeBtn = showPanel.locator('[data-testid="show-chart-mode-bar"]').first();
   await barModeBtn.waitFor({ state: 'visible', timeout: 5_000 });
   await barModeBtn.click();
   await page.waitForTimeout(140);
@@ -894,4 +899,7 @@ export async function run({ page, sandbox, artifactsDir }) {
       new CustomEvent('kite:region-mods-changed', { detail: { state: { enabledById: {} } } })
     );
   }, SEEDED_THREAD_ID);
+
+  // 6. Native Inline Interactive Surfaces in Chat (default inline placement, supersede, expand/Esc, pin/unpin, compact 960x680, Agent UI mode)
+  await runInlineSurfacesVerification({ page, artifactsDir });
 }

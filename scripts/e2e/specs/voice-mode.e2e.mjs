@@ -10,6 +10,7 @@ import { prepareFakeDriverSandbox, readDriverCallLog } from '../fake-driver/setu
 import {
   enterActiveThreadComposer,
   selectThreadProvider,
+  switchWorkModeViaCommandPalette,
 } from '../helpers/thread-helpers.mjs';
 
 export const meta = {
@@ -44,6 +45,51 @@ const ariaIs = (values) => attrIs('aria-label', values);
 
 const SCENARIO = {
   rules: [
+    {
+      driver: 'grok',
+      promptIncludes: 'Director propone auditar arquitectura',
+      steps: [
+        {
+          delayMs: 60,
+          rawLine: JSON.stringify({
+            reply: 'Propongo lanzar un subagente explorador sobre arquitectura. ¿Confirmamos?',
+            actions: [
+              {
+                type: 'propose_task',
+                targetKind: 'subagent',
+                title: 'Auditar arquitectura',
+                taskBrief: 'Revisar la arquitectura general del workspace',
+                role: 'Explorer',
+                provider: 'claude',
+                mode: 'explore',
+                oddMode: false,
+                questionForUser: '¿Lo lanzamos?',
+              },
+            ],
+          }),
+        },
+      ],
+    },
+    {
+      driver: 'grok',
+      promptIncludes: 'Director UI dock rapido',
+      steps: [
+        {
+          delayMs: 60,
+          rawLine: JSON.stringify({
+            reply: 'Panel derecho abierto.',
+            actions: [
+              {
+                type: 'control_dock',
+                operation: 'open',
+                region: 'right-dock',
+                panel: 'browser',
+              },
+            ],
+          }),
+        },
+      ],
+    },
     {
       driver: 'grok',
       promptIncludes: 'Revisar autenticacion en voz',
@@ -88,51 +134,6 @@ const SCENARIO = {
       steps: [
         { delayMs: 120, textDelta: 'Auditando auth... ' },
         { delayMs: 250, textDelta: 'Auditoria auth completada.' },
-      ],
-    },
-    {
-      driver: 'grok',
-      promptIncludes: 'Director UI dock rapido',
-      steps: [
-        {
-          delayMs: 60,
-          rawLine: JSON.stringify({
-            reply: 'Panel derecho abierto.',
-            actions: [
-              {
-                type: 'control_dock',
-                operation: 'open',
-                region: 'right-dock',
-                panel: 'browser',
-              },
-            ],
-          }),
-        },
-      ],
-    },
-    {
-      driver: 'grok',
-      promptIncludes: 'Director propone auditar arquitectura',
-      steps: [
-        {
-          delayMs: 60,
-          rawLine: JSON.stringify({
-            reply: 'Propongo lanzar un subagente explorador sobre arquitectura. ¿Confirmamos?',
-            actions: [
-              {
-                type: 'propose_task',
-                targetKind: 'subagent',
-                title: 'Auditar arquitectura',
-                taskBrief: 'Revisar la arquitectura general del workspace',
-                role: 'Explorer',
-                provider: 'claude',
-                mode: 'explore',
-                oddMode: false,
-                questionForUser: '¿Lo lanzamos?',
-              },
-            ],
-          }),
-        },
       ],
     },
   ],
@@ -260,7 +261,7 @@ export async function run(ctx) {
 
   // Verify geometry and zero sibling overlap on VoiceModeFooterBar controls.
   await assertNoHorizontalOverflow(page, 'Voice Mode active footer', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
     'section.chat-surface--thread',
     '.kite-composer-shell',
   ]);
@@ -300,7 +301,8 @@ export async function run(ctx) {
   await speakerUnmuteBtn.click();
   await speakerMuteBtn.waitFor({ state: 'visible', timeout: 5_000 });
 
-  // 3b. Verify call controls remain visible alongside Send when typing, and teleprompter stays agent-only while thinking.
+  // 3b. Verify call controls remain visible alongside Send when typing, and casual voice Q&A
+  // stays inside VoiceTeleprompterDock without polluting the main thread chat timeline (S2).
   const voiceTextarea = page
     .locator(`.chat-surface--thread textarea${attrIs('placeholder', LABELS.voicePlaceholder)}`)
     .first();
@@ -316,21 +318,23 @@ export async function run(ctx) {
 
   const liveThinkingTurn = page.locator('[data-testid="live-thinking-turn"]');
   await liveThinkingTurn.waitFor({ state: 'visible', timeout: 5_000 });
-  if ((await page.locator('[data-testid="live-user-echo"]').count()) !== 0) {
-    throw new Error('Expected live-user-echo count to be 0 in agent-only teleprompter');
-  }
-  if ((await page.locator('[data-testid="live-user-turn"]').count()) !== 0) {
-    throw new Error('Expected live-user-turn count to be 0 in agent-only teleprompter');
-  }
   await captureArtifactScreenshot(page, artifactsDir, '01b-voice-agent-thinking');
   await page.waitForFunction(
     () =>
-      Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
-        (el.textContent || '').includes('Eco de voz verificado correctamente.'),
+      (document.querySelector('[data-testid="live-agent-turn"]')?.textContent || '').includes(
+        'Eco de voz verificado correctamente.',
       ),
     null,
     { timeout: 25_000 },
   );
+  const casualPollutedMainTimeline = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
+      (el.textContent || '').includes('Eco de voz verificado correctamente.'),
+    ),
+  );
+  if (casualPollutedMainTimeline) {
+    throw new Error('Expected casual voice reply to remain in teleprompter without polluting main chat timeline (S2)');
+  }
 
   // 4. Submit a voice-mode text turn triggering `propose_task` -> ConsultativeDraftCard.
   await assertVisibleAndClickableRect(voiceTextarea, 'Voice Mode composer textarea');
@@ -379,7 +383,9 @@ export async function run(ctx) {
   );
 
   // Verify chronological timeline DOM ordering: user turn -> SubagentActivityCard -> assistant reply (S5).
-  const voiceSubagentCard = page.locator('.chat-subagent-card[data-subagent-id]').first();
+  const voiceSubagentCard = page
+    .locator('.chat-subagent-row[data-subagent-id], .chat-subagent-card[data-subagent-id]')
+    .first();
   await voiceSubagentCard.waitFor({ state: 'visible', timeout: 15_000 });
   await assertVisibleAndClickableRect(voiceSubagentCard, 'Voice Mode SubagentActivityCard');
 
@@ -397,7 +403,9 @@ export async function run(ctx) {
     const pos = confirmUser.compareDocumentPosition(confirmAssistant);
     const userPrecedesAssistant = Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING);
 
-    const subagentCards = Array.from(document.querySelectorAll('.chat-subagent-card[data-subagent-id]'));
+    const subagentCards = Array.from(
+      document.querySelectorAll('.chat-subagent-row[data-subagent-id], .chat-subagent-card[data-subagent-id]'),
+    );
     const subagentCard =
       subagentCards.find((el) => {
         const text = (el.textContent || '').toLowerCase();
@@ -405,7 +413,10 @@ export async function run(ctx) {
       }) || subagentCards[0] || null;
     const subagentCardCount = subagentCards.length;
     const subagentId = subagentCard ? (subagentCard.getAttribute('data-subagent-id') || '').trim() : '';
-    const isInspectableButton = Boolean(subagentCard && subagentCard.tagName === 'BUTTON');
+    const isInspectableButton = Boolean(
+      subagentCard &&
+        (subagentCard.tagName === 'BUTTON' || subagentCard.querySelector('button.chat-subagent-row__trigger')),
+    );
     let subagentBetween = false;
     if (subagentCard) {
       const afterUser = Boolean(
@@ -523,7 +534,7 @@ export async function run(ctx) {
 
   const assertTranscriptSplitGeometry = async (label, minCenterWidth) => {
     await assertNoHorizontalOverflow(page, label, [
-      '.titlebar',
+      '[data-testid="center-shell-header"]',
       'section.chat-surface--thread',
       '[data-testid="app-browser-sidebar"]',
       '[data-testid="voice-transcript-pane"]',
@@ -612,12 +623,7 @@ export async function run(ctx) {
 
   // 7. S3: Selective Argos Director Voice Persistence Without View Hijack.
   const ARGOS_PRIMARY_AGENT_ID = 'a1111111-1111-4111-8111-111111111111';
-  const codeModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
-  await assertVisibleAndClickableRect(codeModeBtn, 'TitleBar Code mode toggle');
-  await codeModeBtn.click();
-  if ((await codeModeBtn.getAttribute('aria-pressed')) !== 'true') {
-    throw new Error('Expected Code mode button aria-pressed="true" before Director voice test');
-  }
+  await switchWorkModeViaCommandPalette(page, 'code');
 
   const getArgosSummaryCount = async () =>
     page.evaluate(async (agentId) => {
@@ -648,7 +654,7 @@ export async function run(ctx) {
   const zedSend = argosCard.locator('[data-testid="zed-send"]');
 
   // 7a. Quick UI-only command (control_dock) must stay ephemeral and NOT create an Argos conversation.
-  await zedInput.fill('Director UI dock rapido', { force: true });
+  await zedInput.fill('Director UI dock rapido');
   await zedSend.evaluate((btn) => btn.click());
 
   let quickCalled = false;
@@ -674,7 +680,7 @@ export async function run(ctx) {
   }
 
   // 7b. Substantive delegation/planning turn (propose_task) silently persists under Argos WITHOUT view hijack.
-  await zedInput.fill('Director propone auditar arquitectura', { force: true });
+  await zedInput.fill('Director propone auditar arquitectura');
   await zedSend.evaluate((btn) => btn.click());
 
   const directorDraftCard = argosCard.locator('[data-testid="consultative-draft-card"]');
@@ -694,8 +700,11 @@ export async function run(ctx) {
   }
 
   // Verify zero view hijack: Code mode remains active, Agent pane is not opened, and Argos pill stays visible.
-  if ((await codeModeBtn.getAttribute('aria-pressed')) !== 'true') {
-    throw new Error('Expected Code mode to remain active (zero view hijack) after background Argos persistence');
+  const activeWorkMode = await page.evaluate(
+    () => document.querySelector('.app-frame')?.getAttribute('data-work-mode') || null,
+  );
+  if (activeWorkMode !== 'code') {
+    throw new Error(`Expected Code mode to remain active (zero view hijack) after background Argos persistence, got ${JSON.stringify(activeWorkMode)}`);
   }
   const agentPaneVisible = await page.locator('section.agent-pane').isVisible().catch(() => false);
   if (agentPaneVisible) {

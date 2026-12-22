@@ -17,7 +17,7 @@ import {
 export const meta = {
   id: 'BG-TASKS-E2E-01',
   title:
-    'Verify subagents never appear as background tasks and real background processes support live preview, stop, dismiss, and clear finished over native Tauri IPC',
+    'Verify subagents and finished tasks never appear in BackgroundTasksPill and live background processes support preview and stop over native Tauri IPC',
 };
 
 const DEV_SERVER_CMD =
@@ -36,7 +36,7 @@ const SCENARIO = {
     // Order from latest turn -> earliest turn so `--- Previous Conversation History ---`
     // in multi-turn prompts never shadows the current request rule.
 
-    // 3. Two fast background tasks that complete cleanly -> verify finished copy + Clear finished
+    // 3. Two fast background tasks that complete cleanly -> must NOT linger in live-only pill
     {
       driver: 'claude',
       promptIncludes: 'E2E run two finished tasks',
@@ -207,7 +207,7 @@ export async function run(ctx) {
     throw new Error('BackgroundTasksPill appeared after a subagent finished!');
   }
 
-  // --- Phase 2: Real background dev server -> live pill, preview output, Stop, Dismiss ---
+  // --- Phase 2: Real background dev server -> live pill, preview output, compact check, Stop ---
   await submitThreadPrompt(page, 'E2E start background dev server');
   await page.waitForFunction(
     () => (document.body.innerText || '').includes('DEV_SERVER_LAUNCHED'),
@@ -254,31 +254,23 @@ export async function run(ctx) {
   );
   await captureArtifactScreenshot(page, artifactsDir, '01-bg-task-running-popover');
 
-  // Stop the real process and confirm Stopped status + finished pill copy + Dismiss button
+  // Compact viewport geometry check (960x680) while popover is live
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(250);
+  await assertVisibleAndClickableRect(stopBtn, 'Stop button at 960x680');
+  await captureArtifactScreenshot(page, artifactsDir, '02-bg-tasks-compact-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(150);
+
+  // Stop the real process and verify the live-only pill vanishes cleanly (no finished history)
   await stopBtn.click();
-  await page.waitForFunction(
-    () => {
-      const p = document.querySelector('[data-testid="background-tasks-pill"]');
-      const dismiss = document.querySelector('[data-testid^="background-task-unwatch-"]');
-      return Boolean(p && (p.textContent || '').includes('1 finished task') && dismiss);
-    },
-    null,
-    { timeout: 12_000 },
-  );
-  await captureArtifactScreenshot(page, artifactsDir, '02-bg-task-stopped-popover');
-
-  // Click Dismiss (X) and verify row is deleted in SQLite and pill vanishes permanently
-  const dismissBtn = popover.locator('[data-testid^="background-task-unwatch-"]').first();
-  await assertVisibleAndClickableRect(dismissBtn, 'Dismiss stopped background task button');
-  await dismissBtn.click();
-
-  await pill.waitFor({ state: 'hidden', timeout: 10_000 });
+  await pill.waitFor({ state: 'hidden', timeout: 12_000 });
   await page.waitForTimeout(500);
   if ((await pill.count()) !== 0) {
-    throw new Error('Dismissed background task reappeared after refresh!');
+    throw new Error('Stopped background task remained visible in live-only pill!');
   }
 
-  // --- Phase 3: Finished tasks copy + Clear finished at standard & compact viewports ---
+  // --- Phase 3: Fast tasks that complete cleanly must NEVER linger as history ---
   await submitThreadPrompt(page, 'E2E run two finished tasks');
   await page.waitForFunction(
     () => (document.body.innerText || '').includes('QUICK_TASKS_LAUNCHED'),
@@ -286,35 +278,14 @@ export async function run(ctx) {
     { timeout: 20_000 },
   );
   await waitForTurnIdle(page);
+  await page.waitForTimeout(1_500);
 
-  await page.waitForFunction(
-    () => {
-      const p = document.querySelector('[data-testid="background-tasks-pill"]');
-      return Boolean(p && (p.textContent || '').includes('2 finished tasks'));
-    },
-    null,
-    { timeout: 15_000 },
-  );
-
-  await assertVisibleAndClickableRect(pill, 'BackgroundTasksPill finished state trigger');
-  await pill.click();
-  await popover.waitFor({ state: 'visible', timeout: 8_000 });
-  await captureArtifactScreenshot(page, artifactsDir, '03-bg-tasks-finished-popover');
-
-  // Compact viewport geometry check (960x680)
-  await page.setViewportSize({ width: 960, height: 680 });
-  await page.waitForTimeout(250);
-  const clearBtn = popover.locator('[data-testid="background-tasks-clear"]');
-  await assertVisibleAndClickableRect(clearBtn, 'Clear finished button at 960x680');
-  await captureArtifactScreenshot(page, artifactsDir, '04-bg-tasks-compact-960x680');
-
-  // Clear finished -> popover closes and pill hides permanently
-  await clearBtn.click();
-  await pill.waitFor({ state: 'hidden', timeout: 10_000 });
-  await page.waitForTimeout(500);
   if ((await pill.count()) !== 0) {
-    throw new Error('Cleared finished background tasks reappeared after refresh!');
+    throw new Error(
+      `Finished background tasks must not appear in live-only pill, got: ${JSON.stringify(await pill.textContent())}`,
+    );
   }
+  await captureArtifactScreenshot(page, artifactsDir, '03-bg-tasks-finished-hidden');
 
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors during BG-TASKS-E2E-01: ${pageErrors.join(' | ')}`);

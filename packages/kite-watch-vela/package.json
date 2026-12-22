@@ -1,0 +1,20 @@
+{
+  "name": "@kite/watch-vela",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone Xiaomi Watch S4 (M2425W1, 466x466, HyperOS 2 / Xiaomi Vela) wearable companion QuickApp and Android bridge kit for Kite.",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "pack:sprites": "node scripts/pack-sprites.mjs",
+    "build:rpk": "node scripts/build-rpk.mjs",
+    "build:smoke": "node scripts/build-rpk.mjs --smoke",
+    "compile:vela": "aiot build",
+    "release:vela": "aiot release",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "aiot-toolkit": "^2.0.5"
+  }
+}

@@ -1,0 +1,308 @@
+<template>
+  <div class="screen">
+    <div class="safe-zone">
+      <div class="top-arc">
+        <text class="timer-text">{{ timerLabel }}</text>
+        <text class="audio-sub">{{ audioSubLabel }}</text>
+      </div>
+
+      <div class="center-col">
+        <image class="sprite-img" src="{{ spritePath }}"></image>
+
+        <text class="agent-name">{{ agentName }}</text>
+        <text class="status-text">{{ statusLabel }}</text>
+
+        <div class="meter-row">
+          <div
+            class="meter-bar {{ muted ? 'meter-bar-muted' : '' }}"
+            style="height: {{ bar }}px"
+            for="{{ bar in bars }}"
+          ></div>
+        </div>
+
+        <text class="transcript-text">{{ snippet }}</text>
+      </div>
+
+      <div class="dock">
+        <input
+          class="circle-btn btn-mute {{ muted ? 'btn-mute-active' : '' }}"
+          type="button"
+          value="{{ muteLabel }}"
+          onclick="toggleMute"
+        />
+        <input
+          class="circle-btn btn-end"
+          type="button"
+          value="End"
+          onclick="stopVoice"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<style>
+  /* Xiaomi Watch S4 M2425W1: native 466x466 round AMOLED @ designWidth: 466 */
+  .screen {
+    width: 466px;
+    height: 466px;
+    background-color: #000000;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .safe-zone {
+    width: 466px;
+    height: 466px;
+    padding: 38px 54px 54px 54px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .top-arc {
+    width: 220px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .timer-text {
+    font-size: 24px;
+    font-weight: bold;
+    color: #f3f4f6;
+  }
+
+  .audio-sub {
+    font-size: 16px;
+    color: #7d8492;
+    margin-top: 2px;
+  }
+
+  .center-col {
+    width: 344px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .sprite-img {
+    width: 84px;
+    height: 84px;
+    object-fit: contain;
+  }
+
+  .agent-name {
+    font-size: 24px;
+    font-weight: bold;
+    color: #f3f4f6;
+    margin-top: 4px;
+    lines: 1;
+    text-overflow: ellipsis;
+  }
+
+  .status-text {
+    font-size: 17px;
+    color: #9aa0ac;
+    margin-top: 2px;
+  }
+
+  .meter-row {
+    height: 30px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    margin-top: 6px;
+    margin-bottom: 6px;
+  }
+
+  .meter-bar {
+    width: 7px;
+    border-radius: 4px;
+    background-color: #d4d8e0;
+    margin-left: 5px;
+    margin-right: 5px;
+  }
+
+  .meter-bar-muted {
+    background-color: #2b303a;
+  }
+
+  /* Compact 1–2 line live caption */
+  .transcript-text {
+    width: 320px;
+    font-size: 18px;
+    line-height: 23px;
+    color: #cfd4de;
+    text-align: center;
+    lines: 2;
+    text-overflow: ellipsis;
+  }
+
+  .dock {
+    width: 204px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .circle-btn {
+    width: 80px;
+    height: 80px;
+    border-radius: 40px;
+    text-align: center;
+  }
+
+  .btn-mute {
+    background-color: #1a1d24;
+    border: 2px solid #2e3440;
+    font-size: 18px;
+    color: #e5e7eb;
+  }
+
+  .btn-mute-active {
+    background-color: #2a2f3a;
+    border: 2px solid #6e7480;
+    font-size: 17px;
+    color: #f3f4f6;
+  }
+
+  .btn-end {
+    background-color: #c84444;
+    font-size: 20px;
+    font-weight: bold;
+    color: #f3f4f6;
+  }
+</style>
+
+<script>
+import router from '@system.router';
+
+const STATUS_LABELS = {
+  idle: 'Done',
+  listening: 'Listening',
+  thinking: 'Thinking',
+  speaking: 'Speaking',
+  in_call: 'In call',
+  polling_last: 'Syncing reply',
+  ended: 'Ended',
+  error: 'Offline',
+};
+
+const METER_FRAMES = [
+  [10, 18, 26, 20, 14, 8],
+  [16, 24, 14, 28, 20, 12],
+  [8, 14, 22, 16, 26, 16],
+  [14, 28, 18, 12, 22, 10],
+];
+
+function formatDuration(elapsedMs) {
+  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const ss = String(totalSec % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function getAppDef(vm) {
+  return (vm.$app && (vm.$app.$def || vm.$app)) || null;
+}
+
+export default {
+  private: {
+    agentName: 'Argos',
+    spritePath: '/common/sprites/coordinator-working.png',
+    statusLabel: 'Listening',
+    audioSubLabel: 'Bluetooth audio',
+    snippet: 'Speak into Watch S4 mic',
+    timerLabel: '00:00',
+    muted: false,
+    muteLabel: 'Mute',
+    bars: [10, 18, 26, 20, 14, 8],
+    _startedAtMs: 0,
+    _frameIdx: 0,
+    _unsub: null,
+    _tickTimer: null,
+    _pollTimer: null,
+  },
+
+  onInit() {
+    this._startedAtMs = Date.now();
+    const def = getAppDef(this);
+    const store = def && typeof def.getStore === 'function' ? def.getStore() : null;
+    if (store) {
+      this.syncFromStore(store.getSnapshot());
+      this._unsub = store.subscribe((snap) => this.syncFromStore(snap));
+    }
+
+    this._tickTimer = setInterval(() => {
+      const now = Date.now();
+      this.timerLabel = formatDuration(now - this._startedAtMs);
+      if (this.muted || this.statusLabel === 'Offline' || this.statusLabel === 'Done') {
+        this.bars = [6, 6, 6, 6, 6, 6];
+      } else {
+        this._frameIdx = (this._frameIdx + 1) % METER_FRAMES.length;
+        this.bars = METER_FRAMES[this._frameIdx];
+      }
+    }, 1000);
+
+    this._pollTimer = setInterval(() => {
+      if (!store || !def) return;
+      const slow = store.checkSlowTurn(Date.now());
+      if (slow.shouldPollLast) {
+        def.sendAction({
+          type: 'voice.last',
+          reqId: slow.reqId,
+          agentId: slow.agentId,
+          threadId: slow.threadId,
+        });
+      }
+    }, 2000);
+  },
+
+  onDestroy() {
+    if (this._tickTimer) clearInterval(this._tickTimer);
+    if (this._pollTimer) clearInterval(this._pollTimer);
+    if (typeof this._unsub === 'function') this._unsub();
+  },
+
+  syncFromStore(snap) {
+    const v = snap.voice;
+    if (v && v.startedAtMs > 0) {
+      this._startedAtMs = v.startedAtMs;
+      this.timerLabel = formatDuration(Date.now() - this._startedAtMs);
+    }
+    const agent =
+      snap.roster.find((a) => a.agentId === v.agentId) || snap.currentAgent;
+    this.agentName = agent ? agent.name : 'Argos';
+    this.spritePath = agent
+      ? agent.spritePath
+      : '/common/sprites/coordinator-working.png';
+    this.statusLabel = STATUS_LABELS[v.status] || 'Listening';
+    this.audioSubLabel =
+      v.status === 'speaking'
+        ? 'Bluetooth audio · speaker'
+        : v.status === 'error'
+        ? 'Bluetooth audio · offline'
+        : 'Bluetooth audio';
+    this.snippet =
+      v.snippet ||
+      (v.mode === 'call' ? 'Voice call active' : 'Speak into Watch S4 mic');
+  },
+
+  toggleMute() {
+    this.muted = !this.muted;
+    this.muteLabel = this.muted ? 'Muted' : 'Mute';
+    this.bars = this.muted ? [6, 6, 6, 6, 6, 6] : METER_FRAMES[this._frameIdx];
+  },
+
+  stopVoice() {
+    const def = getAppDef(this);
+    if (def && typeof def.getStore === 'function') {
+      const action = def.getStore().stopVoiceTurn(Date.now());
+      def.sendAction(action);
+    }
+    router.back();
+  },
+};
+</script>

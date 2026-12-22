@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertFullHeightShellChrome,
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
   assertNoSiblingOverlap,
@@ -17,8 +18,10 @@ import {
   openSubagentsRightDockTab,
   selectThreadProvider,
   submitThreadPrompt,
+  switchWorkModeViaCommandPalette,
   waitForThreadSurfaceSettled,
 } from '../helpers/thread-helpers.mjs';
+import { verifyWorkbenchAndCodeLayoutChecks } from '../helpers/ui-layout-workbench-checks.mjs';
 
 export const meta = {
   id: 'UI-LAYOUT-01',
@@ -152,16 +155,32 @@ async function runViewportGeometryAudit(page, artifactsDir, tag, width, height) 
 
   await captureArtifactScreenshot(page, artifactsDir, `${tag}-${width}x${height}`);
 
+  await assertFullHeightShellChrome(page, `${tag} (${width}x${height})`);
   await assertNoHorizontalOverflow(page, `${tag} (${width}x${height})`, [
-    '.titlebar',
+    '[data-testid="workbench-tab-strip"]',
+    '.chat-thread-header',
+    '[data-testid="workspace-status-bar"]',
     'section.chat-surface--thread',
     '.kite-composer-shell',
   ]);
 
-  await assertVisibleAndClickableRect(
-    page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]'),
-    `TitleBar Thread toggle at ${tag}`,
-  );
+  const workbenchTabStrip = page.locator('[data-testid="workbench-tab-strip"]').first();
+  if (await workbenchTabStrip.isVisible().catch(() => false)) {
+    await assertNoSiblingOverlap(
+      workbenchTabStrip.locator('.workbench-tab-strip__trailing button'),
+      `WorkbenchTabStrip trailing controls at ${tag}`,
+      { minCount: 1 },
+    );
+    const visibleTabs = await workbenchTabStrip.locator('[role="tab"]').count();
+    if (visibleTabs >= 2) {
+      await assertNoSiblingOverlap(
+        workbenchTabStrip.locator('.workbench-tab'),
+        `WorkbenchTabStrip tabs at ${tag}`,
+        { minCount: 2 },
+      );
+    }
+  }
+
   await assertVisibleAndClickableRect(
     page.locator('.chat-surface--thread textarea.kite-composer-textarea').first(),
     `Thread composer textarea at ${tag}`,
@@ -172,19 +191,19 @@ async function runViewportGeometryAudit(page, artifactsDir, tag, width, height) 
   );
 
   await assertNoSiblingOverlap(
-    page.locator('fieldset[aria-label="Work mode"] button'),
-    `TitleBar Work mode buttons at ${tag}`,
+    page.locator('.chat-thread-header .chat-thread-header__trailing button'),
+    `SingleThreadHeader trailing controls at ${tag}`,
     { minCount: 2 },
   );
   await assertNoSiblingOverlap(
-    page.locator('.titlebar__leading > *'),
-    `TitleBar leading lockup vs switcher at ${tag}`,
-    { minCount: 2 },
+    page.locator('[data-testid="workspace-status-bar"] .kite-statusbar__right-cluster button'),
+    `Bottom StatusBar right-cluster controls at ${tag}`,
+    { minCount: 4 },
   );
   await assertNoSiblingOverlap(
-    page.locator('.titlebar__trailing button'),
-    `TitleBar trailing controls at ${tag}`,
-    { minCount: 3 },
+    page.locator('[data-testid="workspace-status-bar"] .kite-statusbar-btn'),
+    `Bottom StatusBar buttons at ${tag}`,
+    { minCount: 2 },
   );
   await assertNoSiblingOverlap(
     page.locator('.chat-surface--thread .kite-composer-footer button'),
@@ -292,6 +311,27 @@ async function assertComposerPermissionCompact(page, tag, expectedCompact) {
         out.push(
           `composer ${index}: expected expanded permission trigger on wide container, got label=${labelDisplay}, width=${tRect.width.toFixed(1)}px`,
         );
+      }
+      const footer = trigger.closest('.kite-composer-footer');
+      const main = trigger.closest('.kite-composer-main');
+      if (footer && main) {
+        const mainRect = main.getBoundingClientRect();
+        const fRect = footer.getBoundingClientRect();
+        if (fRect.height > 48) out.push(`composer ${index}: footer wrapped/tall (${fRect.height.toFixed(1)}px at main=${mainRect.width.toFixed(1)}px)`);
+        const btns = Array.from(footer.querySelectorAll('button')).filter((el) => {
+          const cs = window.getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0.5 && r.height > 0.5;
+        });
+        if (btns.length >= 2) {
+          const cy0 = btns[0].getBoundingClientRect().top + btns[0].getBoundingClientRect().height / 2;
+          btns.forEach((btn, bIdx) => {
+            const br = btn.getBoundingClientRect();
+            const cy = br.top + br.height / 2;
+            if (Math.abs(cy - cy0) > 4) out.push(`composer ${index}: btn ${bIdx} wrapped off row (dy=${(cy - cy0).toFixed(1)}px, main=${mainRect.width.toFixed(1)}px)`);
+            if (br.right > mainRect.right + 1) out.push(`composer ${index}: btn ${bIdx} overflows right edge (${br.right.toFixed(1)} > ${mainRect.right.toFixed(1)})`);
+          });
+        }
       }
     });
     return out;
@@ -646,9 +686,11 @@ export async function run(ctx) {
   await page.mouse.move(railBox.x + 18, railCenterY, { steps: 6 });
   await page.mouse.up();
   await page.waitForTimeout(140);
-  const draggedLowText = await effortSection.innerText();
-  if (!draggedLowText.includes('Quick responses with focused reasoning')) {
-    throw new Error(`Expected dragging thinking rail left to select Low, got: ${draggedLowText}`);
+  const lowChecked = await effortSection
+    .locator('[role="radio"][aria-label="Low"]')
+    .getAttribute('aria-checked');
+  if (lowChecked !== 'true') {
+    throw new Error(`Expected dragging thinking rail left to select Low, got aria-checked=${lowChecked}`);
   }
   await page.mouse.move(railBox.x + 18, railCenterY);
   await page.mouse.down();
@@ -661,9 +703,15 @@ export async function run(ctx) {
     await hoverRow.hover();
   }
   await page.waitForTimeout(120);
-  const effortDetailVisible = await effortSection.innerText();
-  if (!effortDetailVisible.includes('Intensive multi-step reasoning and verification')) {
-    throw new Error(`Expected Very High thinking detail inside popover, got: ${effortDetailVisible}`);
+  const captionCount = await effortSection.locator('.kite-thinking-caption-row').count();
+  if (captionCount !== 0) {
+    throw new Error(`Expected compact thinking panel with zero caption row, got ${captionCount}`);
+  }
+  const veryHighChecked = await effortSection
+    .locator('[role="radio"][aria-label="Very High"]')
+    .getAttribute('aria-checked');
+  if (veryHighChecked !== 'true') {
+    throw new Error(`Expected dragging thinking rail right to select Very High, got aria-checked=${veryHighChecked}`);
   }
   await captureArtifactScreenshot(page, artifactsDir, '07a0-standard-model-thinking-picker-1366x840');
 
@@ -831,7 +879,9 @@ export async function run(ctx) {
   }
 
   await assertNoHorizontalOverflow(page, 'thread-split-1366x840', [
-    '.titlebar',
+    '[data-testid="workbench-tab-strip"]',
+    '.chat-thread-header',
+    '[data-testid="workspace-status-bar"]',
     '.thread-split-tree',
     'section.chat-surface--thread',
     '.kite-composer-shell',
@@ -842,8 +892,11 @@ export async function run(ctx) {
 
   await openSubagentsRightDockTab(page);
   await page.waitForTimeout(160);
+  await assertFullHeightShellChrome(page, 'thread-split-rightdock-1366x840');
   await assertNoHorizontalOverflow(page, 'thread-split-rightdock-1366x840', [
-    '.titlebar',
+    '[data-testid="workbench-tab-strip"]',
+    '.chat-thread-header',
+    '[data-testid="workspace-status-bar"]',
     '.thread-split-tree',
     'section.chat-surface--thread',
     '.kite-composer-shell',
@@ -855,8 +908,11 @@ export async function run(ctx) {
 
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(160);
+  await assertFullHeightShellChrome(page, 'thread-split-960x680');
   await assertNoHorizontalOverflow(page, 'thread-split-960x680', [
-    '.titlebar',
+    '[data-testid="workbench-tab-strip"]',
+    '.chat-thread-header',
+    '[data-testid="workspace-status-bar"]',
     '.thread-split-tree',
     'section.chat-surface--thread',
     '.kite-composer-shell',
@@ -906,52 +962,7 @@ export async function run(ctx) {
     { timeout: 10_000 },
   );
 
-  // Verify live seeded Code Workbench states (WorkspaceEmptyLauncher + 36px CodeWorkbenchTabBar + 32px CodePaneHeader) at 1366x840 & 960x680.
-  const codeModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
-  await assertVisibleAndClickableRect(codeModeBtn, 'TitleBar Code mode button');
-  await codeModeBtn.click();
-
-  const workspaceEmpty = page.locator('section.code-empty .workspace-empty');
-  await workspaceEmpty.waitFor({ state: 'visible', timeout: 10_000 });
-  await page.waitForTimeout(160);
-  await assertNoHorizontalOverflow(page, 'Code Workbench Empty Launcher (1366x840)', [
-    '.titlebar',
-    '.sidebar__footer',
-    'section.code-empty',
-  ]);
-  await captureArtifactScreenshot(page, artifactsDir, '08-code-workbench-launcher-1366x840');
-
-  const launchTermBtn = page.locator('section.code-empty button.workspace-empty__utility-card', {
-    hasText: /^Terminal/,
-  });
-  await assertVisibleAndClickableRect(launchTermBtn, 'WorkspaceEmptyLauncher Terminal card');
-  await launchTermBtn.click();
-
-  await page.locator('.code-workbench-tabbar').waitFor({ state: 'visible', timeout: 10_000 });
-  await page.locator('.code-pane-header').first().waitFor({ state: 'visible', timeout: 10_000 });
-  await page.waitForTimeout(220);
-  await assertNoHorizontalOverflow(page, 'Code Workbench TabBar (1366x840)', [
-    '.titlebar',
-    '.code-workbench-tabbar',
-    'section.workspace-pane-canvas',
-    '.sidebar__footer',
-  ]);
-  await assertNoSiblingOverlap(
-    page.locator('.code-workbench-tabbar__actions button'),
-    'Code Workbench TabBar actions at 1366x840',
-    { minCount: 2 },
-  );
-  await captureArtifactScreenshot(page, artifactsDir, '09-code-workbench-tabbar-1366x840');
-
-  await page.setViewportSize({ width: 960, height: 680 });
-  await page.waitForTimeout(200);
-  await assertNoHorizontalOverflow(page, 'Code Workbench TabBar Compact (960x680)', [
-    '.titlebar',
-    '.code-workbench-tabbar',
-    'section.workspace-pane-canvas',
-    '.sidebar__footer',
-  ]);
-  await captureArtifactScreenshot(page, artifactsDir, '10-code-workbench-compact-960x680');
+  await verifyWorkbenchAndCodeLayoutChecks(page, artifactsDir);
 
   if (pageErrors.length > 0) {
     throw new Error(`Unexpected uncaught page errors during UI-LAYOUT-01: ${pageErrors.join(' | ')}`);

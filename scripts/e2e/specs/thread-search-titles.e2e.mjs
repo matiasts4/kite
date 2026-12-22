@@ -198,13 +198,14 @@ export async function run(ctx) {
 
   await captureArtifactScreenshot(page, artifactsDir, '02-content-search-snippet-1366x840');
   await assertNoHorizontalOverflow(page, 'Content search standard (1366x840)', [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
     '.sidebar',
     'section.chat-surface--thread',
   ]);
   await assertNoSiblingOverlap(
-    page.locator('.titlebar__leading > *'),
-    'TitleBar leading controls during search',
+    page.locator('[data-testid="sidebar-top-chrome"] > *'),
+    'SidebarTopChrome controls during search',
     { minCount: 2 },
   );
 

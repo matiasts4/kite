@@ -304,8 +304,8 @@ export async function run(ctx) {
       throw new Error(`Expected RightDock-bounded browser anchor, got: ${JSON.stringify(anchorBox)}`);
     }
     await assertVisibleAndClickableRect(
-      page.locator('fieldset[aria-label="Work mode"]'),
-      'Main Work mode toggle while browser is active'
+      page.locator('[data-testid="center-shell-header"]'),
+      'CenterShellHeader while browser is active'
     );
 
     const agentTabBtn = page.locator(`[data-testid="browser-tab-${openedSurfaceId}"]`);

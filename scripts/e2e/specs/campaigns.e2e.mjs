@@ -1,4 +1,5 @@
 import {
+  assertFullHeightShellChrome,
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
   assertNoSiblingOverlap,
@@ -6,6 +7,7 @@ import {
   captureArtifactScreenshot,
   waitForBootCoverCleared,
 } from '../assertions.mjs';
+import { switchWorkModeViaCommandPalette } from '../helpers/thread-helpers.mjs';
 
 export const meta = {
   id: 'CAMPAIGNS-01',
@@ -17,8 +19,10 @@ async function auditCampaignsViewport(page, artifactsDir, tag, width, height) {
   await page.setViewportSize({ width, height });
   await page.waitForTimeout(180);
 
+  await assertFullHeightShellChrome(page, `${tag} (${width}x${height})`);
   await assertNoHorizontalOverflow(page, `${tag} (${width}x${height})`, [
-    '.titlebar',
+    '[data-testid="center-shell-header"]',
+    '[data-testid="workspace-status-bar"]',
     '[data-testid="sidebar"]',
     'section.campaigns-pane',
     '.campaigns-rail',
@@ -28,14 +32,9 @@ async function auditCampaignsViewport(page, artifactsDir, tag, width, height) {
   ]);
 
   await assertNoSiblingOverlap(
-    page.locator('fieldset[aria-label="Work mode"] button'),
-    `TitleBar Work mode buttons at ${tag}`,
+    page.locator('[data-testid="center-shell-header"] .center-shell-header__trailing button'),
+    `CenterShellHeader trailing controls at ${tag}`,
     { minCount: 2 },
-  );
-  await assertNoSiblingOverlap(
-    page.locator('.titlebar__trailing button'),
-    `TitleBar trailing controls at ${tag}`,
-    { minCount: 3 },
   );
 
   const toolbarButtons = page.locator('section.campaigns-pane .campaigns-toolbar > *');
@@ -82,12 +81,8 @@ export async function run(ctx) {
 
     await page.setViewportSize({ width: 1366, height: 840 });
 
-    // 1. Enter unified Thread/Agents mode via TitleBar toggle.
-    const threadModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-    await assertVisibleAndClickableRect(threadModeBtn, 'TitleBar Thread mode toggle');
-    if ((await threadModeBtn.getAttribute('aria-pressed')) !== 'true') {
-      await threadModeBtn.click();
-    }
+    // 1. Ensure unified Thread/Agents mode.
+    await switchWorkModeViaCommandPalette(page, 'chat');
 
     const sidebar = page.locator('[data-testid="sidebar"]');
     await sidebar.waitFor({ state: 'visible', timeout: 15_000 });

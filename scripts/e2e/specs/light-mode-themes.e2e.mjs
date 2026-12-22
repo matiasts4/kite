@@ -7,6 +7,7 @@ import {
   captureArtifactScreenshot,
   waitForBootCoverCleared,
 } from '../assertions.mjs';
+import { switchWorkModeViaCommandPalette } from '../helpers/thread-helpers.mjs';
 
 export const meta = {
   id: 'LIGHT-MODE-THEMES-01',
@@ -104,21 +105,26 @@ async function readTitleBarAndShellLightMetrics(page) {
     };
 
     const root = document.documentElement;
-    const titlebar = document.querySelector('header.titlebar');
-    const brand = document.querySelector('.titlebar .brand-lockup');
-    const stadium = document.querySelector('.mode-toggle--stadium');
+    const titlebar =
+      document.querySelector('[data-testid="sidebar-top-chrome"]') ||
+      document.querySelector('[data-testid="center-shell-header"]');
+    const brand =
+      document.querySelector('.sidebar-top-chrome__brand') ||
+      document.querySelector('[data-testid="center-shell-breadcrumb"]');
     const pane =
       document.querySelector('.main-pane .chat-surface') ||
       document.querySelector('.main-pane .pane') ||
       document.querySelector('.main-pane .code-pane-panel');
+    const sidebarEl = document.querySelector('[data-testid="sidebar"]');
 
     const rootStyle = window.getComputedStyle(root);
     const tbStyle = titlebar ? window.getComputedStyle(titlebar) : null;
+    const sidebarStyle = sidebarEl ? window.getComputedStyle(sidebarEl) : null;
     const brandStyle = brand ? window.getComputedStyle(brand) : null;
-    const stadiumStyle = stadium ? window.getComputedStyle(stadium) : null;
     const paneStyle = pane ? window.getComputedStyle(pane) : null;
 
-    const tbBg = parseRgba(tbStyle?.backgroundColor);
+    const rawTbBg = parseRgba(tbStyle?.backgroundColor);
+    const tbBg = rawTbBg && rawTbBg.a > 0.05 ? rawTbBg : parseRgba(sidebarStyle?.backgroundColor);
     const brandFg = parseRgba(brandStyle?.color);
     const paneBg = parseRgba(paneStyle?.backgroundColor);
 
@@ -136,15 +142,14 @@ async function readTitleBarAndShellLightMetrics(page) {
       dataBackdrop: root.getAttribute('data-backdrop'),
       dataSurfaceGlass: root.getAttribute('data-surface-glass'),
       colorScheme: rootStyle.colorScheme,
-      titlebarBg: tbStyle?.backgroundColor || null,
+      titlebarBg: tbStyle?.backgroundColor || sidebarStyle?.backgroundColor || null,
       titlebarAlpha: tbBg?.a ?? 0,
       titlebarLuminanceOverDark: Number(tbLum.toFixed(3)),
       brandColor: brandStyle?.color || null,
       brandContrastOverTitlebar: Number(brandContrast.toFixed(2)),
       paneBg: paneStyle?.backgroundColor || null,
       paneLuminanceOverDark: Number(paneLum.toFixed(3)),
-      stadiumHeight: stadium ? Math.round(stadium.getBoundingClientRect().height) : 0,
-      stadiumRadius: stadiumStyle?.borderRadius || null,
+      chromeBandHeight: titlebar ? Math.round(titlebar.getBoundingClientRect().height) : 0,
     };
   });
 }
@@ -185,9 +190,9 @@ function assertLightMetrics(metrics, label) {
       `[${label}] TitleBar brand contrast too low (${metrics.brandContrastOverTitlebar}:1, fg=${metrics.brandColor}, bg=${metrics.titlebarBg})`,
     );
   }
-  if (metrics.stadiumHeight !== 32) {
+  if (metrics.chromeBandHeight < 34 || metrics.chromeBandHeight > 38) {
     throw new Error(
-      `[${label}] Protected TitleBar stadium mode switcher height changed: expected 32px, got ${metrics.stadiumHeight}px`,
+      `[${label}] Full-height top chrome band height changed: expected 36px, got ${metrics.chromeBandHeight}px`,
     );
   }
 }
@@ -207,10 +212,11 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(350);
 
-  // Sabotage-sensitive clickable check on primary TitleBar mode switcher before theme transitions
-  const threadModeBtn = page.locator('.mode-toggle__item[data-label="Thread"]');
-  const codeModeBtn = page.locator('.mode-toggle__item[data-label="Code"]');
-  await assertVisibleAndClickableRect(threadModeBtn, 'TitleBar Thread mode button');
+  // Sabotage-sensitive clickable check on primary top shell chrome before theme transitions
+  await assertVisibleAndClickableRect(
+    page.locator('[data-testid="sidebar-top-chrome"] [data-rail-toggle]'),
+    'SidebarTopChrome collapse toggle',
+  );
 
   // 1. Dark Mode with dark `aurora-mesh` backdrop + dark custom surface/ink overrides -> Live click to Light Mode
   await applyThemeInApp(page, {
@@ -233,8 +239,7 @@ export async function run(ctx) {
     },
   });
 
-  await assertVisibleAndClickableRect(threadModeBtn, 'Thread mode button (dark aurora)');
-  await threadModeBtn.click();
+  await switchWorkModeViaCommandPalette(page, 'chat');
   await page.waitForTimeout(300);
 
   const toggleLightBtn = page
@@ -251,8 +256,7 @@ export async function run(ctx) {
   await assertNoHorizontalOverflow(page, 'Dark Aurora -> Light Switch (Thread 1366x840)');
   await captureArtifactScreenshot(page, artifactsDir, '01-dark-aurora-to-light-thread-1366x840');
 
-  await assertVisibleAndClickableRect(codeModeBtn, 'Code mode button (light over aurora)');
-  await codeModeBtn.click();
+  await switchWorkModeViaCommandPalette(page, 'code');
   await page.waitForTimeout(400);
   await captureArtifactScreenshot(page, artifactsDir, '02-dark-aurora-to-light-code-1366x840');
 
@@ -286,11 +290,7 @@ export async function run(ctx) {
       },
     });
 
-    if (theme.view === 'thread') {
-      await threadModeBtn.click();
-    } else {
-      await codeModeBtn.click();
-    }
+    await switchWorkModeViaCommandPalette(page, theme.view === 'thread' ? 'chat' : 'code');
     await page.waitForTimeout(350);
 
     const metrics = await readTitleBarAndShellLightMetrics(page);

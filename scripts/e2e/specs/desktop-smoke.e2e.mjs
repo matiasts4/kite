@@ -1,4 +1,5 @@
 import {
+  assertFullHeightShellChrome,
   assertNativeTauriShell,
   assertVisibleAndClickableRect,
   captureArtifactScreenshot,
@@ -7,7 +8,7 @@ import {
 
 export const meta = {
   id: 'DESKTOP-SMOKE-01',
-  title: 'Boot isolated desktop shell, verify real Tauri IPC, switch to Thread mode, and open a Thread',
+  title: 'Boot isolated desktop shell, verify full-height chrome + bottom StatusBar, real Tauri IPC, and open a Thread',
 };
 
 /**
@@ -24,15 +25,18 @@ export async function run(ctx) {
   await assertNativeTauriShell(page);
   await waitForBootCoverCleared(page);
 
-  // 2. Click the Thread toggle button in TitleBar using genuine pointer interaction (never force:true).
-  const threadModeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-  await assertVisibleAndClickableRect(threadModeBtn, 'TitleBar Thread mode toggle');
-  await threadModeBtn.click();
-
-  const pressed = await threadModeBtn.getAttribute('aria-pressed');
-  if (pressed !== 'true') {
-    throw new Error(`Expected Thread mode button aria-pressed="true", got ${JSON.stringify(pressed)}`);
+  // 2. Verify full-height 3-column chrome at y=0, retired Code|Thread switcher, and 26px bottom StatusBar.
+  await assertFullHeightShellChrome(page, 'DESKTOP-SMOKE-01 initial shell');
+  const workMode = await page.evaluate(
+    () => document.querySelector('.app-frame')?.getAttribute('data-work-mode') || null,
+  );
+  if (workMode !== 'chat') {
+    throw new Error(`Expected default startup data-work-mode="chat", got ${JSON.stringify(workMode)}`);
   }
+  await assertVisibleAndClickableRect(
+    page.locator('[data-testid="workspace-status-bar"]'),
+    'Bottom telemetry StatusBar',
+  );
 
   // 3. Either ChatView empty state ("New thread") or ChatHome (#chat-composer) renders immediately.
   const newThreadBtn = page.locator('section.chat-surface--empty button.secondary-button', {

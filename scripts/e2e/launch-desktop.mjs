@@ -369,11 +369,15 @@ export async function launchIsolatedDesktop(options = {}) {
       null,
       { timeout: bootTimeoutMs, polling: 200 }
     );
-    // Wait until the intro splash releases and the main shell work mode toggle renders.
-    await page.locator('fieldset[aria-label="Work mode"]').waitFor({
-      state: 'visible',
-      timeout: bootTimeoutMs,
-    });
+    // Wait until the intro splash releases and the full-height shell chrome header renders
+    // (Unified Center Tab Strip, CenterShellHeader, or a lifted active SingleThreadHeader).
+    await page
+      .locator('[data-testid="workbench-tab-strip"], [data-testid="center-shell-header"], .chat-thread-header')
+      .first()
+      .waitFor({
+        state: 'visible',
+        timeout: bootTimeoutMs,
+      });
 
     return {
       browser,

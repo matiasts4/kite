@@ -34,6 +34,7 @@ export const ComposerAttachments: React.FC<ComposerAttachmentsProps> = ({
           openFileInRightDock({
             candidate: openCandidate,
             workspaceId: workspaceId ?? null,
+            ...(isDir ? { isDirectory: true } : {}),
           });
         };
 

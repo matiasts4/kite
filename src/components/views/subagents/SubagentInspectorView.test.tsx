@@ -2,7 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { SubagentInspectorView } from './SubagentInspectorView';
-import { getActiveSubagentInspection } from '../../../lib/subagentNav';
+import {
+  getActiveSubagentInspection,
+  WORKBENCH_OPEN_SUBAGENT_EVENT,
+  type OpenRightDockSubagentDetail,
+} from '../../../lib/subagentNav';
 
 async function readInspectorCss(): Promise<string> {
   const fsSpecifier = ['node', 'fs'].join(':');
@@ -898,8 +902,8 @@ describe('SubagentInspectorView', () => {
     expect(globalView).toHaveTextContent('Remote Repo Audit');
     expect(screen.getAllByTestId('global-subagent-thread-group')).toHaveLength(2);
 
-    // Project workspace filter narrows to ws-1 via compact SelectMenu
-    expect(globalView.querySelectorAll('.subagent-inspector__segmented')).toHaveLength(1);
+    // All filters sit inside compact SelectMenu controls (zero stacked segmented switch boxes).
+    expect(globalView.querySelectorAll('.subagent-inspector__segmented')).toHaveLength(0);
     fireEvent.click(screen.getByRole('combobox', { name: /Workspace filter/i }));
     fireEvent.click(screen.getByRole('option', { name: /This project/i }));
     expect(screen.getAllByTestId('global-subagent-thread-group')).toHaveLength(1);
@@ -1950,5 +1954,171 @@ describe('SubagentInspectorView', () => {
     expect(await screen.findByText('Explorer')).toBeInTheDocument();
     expect(await screen.findByText('Found modal footer spacing mismatch.')).toBeInTheDocument();
     expect(screen.queryByTestId('subagent-inspector-empty')).not.toBeInTheDocument();
+  });
+
+  it('offers an optional Open in Split header button and renders a deduplicated Result callout for settled runs', async () => {
+    const splitEvents: OpenRightDockSubagentDetail[] = [];
+    const onWorkbenchSplit = (ev: Event) => {
+      ev.preventDefault();
+      splitEvents.push((ev as CustomEvent<OpenRightDockSubagentDetail>).detail);
+    };
+    window.addEventListener(WORKBENCH_OPEN_SUBAGENT_EVENT, onWorkbenchSplit);
+
+    try {
+      const settledThread = makeThread({
+        id: 'thread-split-1',
+        workspaceId: 'ws-split-1',
+        subagentRuns: [
+          {
+            subagentId: 'sub-settled-1',
+            parentThreadId: 'thread-split-1',
+            parentToolCallId: 'call-settled-1',
+            childThreadId: 'child-settled-1',
+            role: 'API Auditor',
+            provider: 'gemini',
+            model: 'gemini-2.5-pro',
+            workspaceMode: 'inherit',
+            status: 'completed',
+            prompt: 'Check API contract parity across endpoints.',
+            stepCount: 2,
+            startedAtUnixMs: Date.now() - 8_000,
+            completedAtUnixMs: Date.now() - 1_000,
+            updatedAtUnixMs: Date.now() - 1_000,
+            items: [
+              makeItem({
+                id: 'step-tool-1',
+                kind: 'tool',
+                title: 'Read src/lib/api.ts',
+                toolKind: 'read',
+                status: 'completed',
+              }),
+              makeItem({
+                id: 'step-final-1',
+                kind: 'assistant',
+                text: 'All 6 endpoints match the declared schema.',
+                status: 'completed',
+              }),
+            ],
+          },
+        ],
+      });
+      loadChatThreadMock.mockResolvedValueOnce(settledThread);
+
+      render(
+        <SubagentInspectorView
+          workspaceId="ws-split-1"
+          selectedThreadId="thread-split-1"
+          requestedTarget={{
+            threadId: 'thread-split-1',
+            subagentId: 'sub-settled-1',
+            childThreadId: 'child-settled-1',
+            mode: 'subagent',
+            workspaceId: 'ws-split-1',
+          }}
+        />,
+      );
+
+      const resultCallout = await screen.findByTestId('subagent-inspector-result');
+      expect(resultCallout).toBeInTheDocument();
+      expect(resultCallout.className).toContain('chat-assistant-row');
+      expect(screen.getAllByText('All 6 endpoints match the declared schema.')).toHaveLength(1);
+
+      const splitBtn = screen.getByTestId('subagent-open-in-split-btn');
+      fireEvent.click(splitBtn);
+      expect(splitEvents).toEqual([
+        {
+          threadId: 'thread-split-1',
+          subagentId: 'sub-settled-1',
+          childThreadId: 'child-settled-1',
+          role: 'API Auditor',
+          mode: 'subagent',
+          workspaceId: 'ws-split-1',
+          splitBesideThread: true,
+        },
+      ]);
+    } finally {
+      window.removeEventListener(WORKBENCH_OPEN_SUBAGENT_EVENT, onWorkbenchSplit);
+    }
+  });
+
+  it('displays mission titles and functional role badges across RightDock overview, header, and split handoff', async () => {
+    const splitEvents: OpenRightDockSubagentDetail[] = [];
+    const onWorkbenchSplit = (ev: Event) => {
+      ev.preventDefault();
+      splitEvents.push((ev as CustomEvent<OpenRightDockSubagentDetail>).detail);
+    };
+    window.addEventListener(WORKBENCH_OPEN_SUBAGENT_EVENT, onWorkbenchSplit);
+
+    try {
+      const missionThread = makeThread({
+        id: 'thread-mission-1',
+        workspaceId: 'ws-1',
+        subagentRuns: [
+          {
+            subagentId: 'sub-m1',
+            parentThreadId: 'thread-mission-1',
+            parentToolCallId: 'call-m1',
+            childThreadId: 'child-m1',
+            role: 'hunter',
+            title: 'Fix draft tab spinner',
+            provider: 'antigravity',
+            model: 'gemini-4-hydrogen',
+            workspaceMode: 'share',
+            status: 'completed',
+            prompt: 'Fix loading spinner when switching draft tabs.',
+            stepCount: 2,
+            startedAtUnixMs: Date.now() - 8_000,
+            completedAtUnixMs: Date.now() - 1_000,
+            updatedAtUnixMs: Date.now() - 1_000,
+            items: [
+              makeItem({
+                id: 'step-m1-a',
+                kind: 'assistant',
+                text: 'Fixed draft tab spinner.',
+                status: 'completed',
+              }),
+            ],
+          },
+          {
+            subagentId: 'sub-m2',
+            parentThreadId: 'thread-mission-1',
+            parentToolCallId: 'call-m2',
+            childThreadId: 'child-m2',
+            role: 'sentinel',
+            title: null,
+            provider: 'antigravity',
+            model: 'gemini-4-hydrogen',
+            workspaceMode: 'inherit',
+            status: 'completed',
+            prompt: 'Audit IPC permissions across dispatch handlers.',
+            stepCount: 1,
+            startedAtUnixMs: Date.now() - 6_000,
+            completedAtUnixMs: Date.now() - 2_000,
+            updatedAtUnixMs: Date.now() - 2_000,
+            items: [],
+          },
+        ],
+      });
+      loadChatThreadMock.mockResolvedValueOnce(missionThread);
+
+      render(
+        <SubagentInspectorView
+          workspaceId="ws-1"
+          selectedThreadId="thread-mission-1"
+          initialScope="thread"
+        />,
+      );
+
+      expect(await screen.findByText('Fix draft tab spinner')).toBeInTheDocument();
+      expect(screen.getByText('Audit IPC permissions across dispatch handlers')).toBeInTheDocument();
+      const roleChips = screen.getAllByTestId('subagent-run-card-role-chip').map((el) => el.textContent);
+      expect(roleChips).toEqual(expect.arrayContaining(['Implementer', 'Reviewer']));
+
+      fireEvent.click(screen.getByRole('button', { name: /Inspect Fix draft tab spinner/i }));
+      fireEvent.click(await screen.findByTestId('subagent-open-in-split-btn'));
+      expect(splitEvents[0]?.role).toBe('Fix draft tab spinner');
+    } finally {
+      window.removeEventListener(WORKBENCH_OPEN_SUBAGENT_EVENT, onWorkbenchSplit);
+    }
   });
 });

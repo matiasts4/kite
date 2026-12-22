@@ -2,7 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ShowPrototypeBlock } from './ShowPrototypeBlock';
 import * as showCanvasIpc from '../../../lib/ipc/showCanvas';
+import * as ipc from '../../../lib/ipc';
 import { resetAppLocaleForTests } from '../../../lib/i18n';
+
+vi.mock('../../../lib/ipc', () => ({
+  isTauriEnvironment: vi.fn(() => true),
+  startLocalHtmlPreview: vi.fn(async () => ({
+    sessionId: 'proto-sess-1',
+    url: 'http://127.0.0.1:43210/__kite_preview/tok/checkout.html',
+    entryFile: 'C:/Users/PC/AppData/Roaming/Kite/show/checkout.html',
+    rootDir: 'C:/Users/PC/AppData/Roaming/Kite/show',
+    port: 43210,
+  })),
+}));
 
 vi.mock('../../../lib/ipc/showCanvas', () => ({
   readShowLocalHtml: vi.fn(),
@@ -121,10 +133,15 @@ describe('ShowPrototypeBlock', () => {
     });
 
     fireEvent.click(screen.getByTestId('show-prototype-open-browser'));
-    expect(onOpenBrowserUrl).toHaveBeenCalledWith(
-      'file:///C:/Users/PC/AppData/Roaming/Kite/show/checkout.html',
-      'Checkout'
-    );
+    await waitFor(() => {
+      expect(ipc.startLocalHtmlPreview).toHaveBeenCalledWith({
+        path: 'C:/Users/PC/AppData/Roaming/Kite/show/checkout.html',
+      });
+      expect(onOpenBrowserUrl).toHaveBeenCalledWith(
+        'http://127.0.0.1:43210/__kite_preview/tok/checkout.html',
+        'Checkout'
+      );
+    });
 
     fireEvent.click(screen.getByTestId('show-prototype-implement-btn'));
     expect(onSubmitAnswer).toHaveBeenCalledWith({

@@ -127,6 +127,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
         {isNative ? (
           <span aria-hidden="true" className="chat-subagent-card__icon">
             <SubagentRoleIcon
+              scope="swarm"
               typeName="orchestrator"
               variant="badge"
               size={20}

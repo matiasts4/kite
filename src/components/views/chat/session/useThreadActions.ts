@@ -192,7 +192,13 @@ export function useThreadActions({
   );
 
   useEffect(() => {
-    const activeIds = new Set(getThreadIdsInTree(splitTree));
+    // Union committed state with live refs so intermediate renders during
+    // layout-effect thread switches never discard the incoming or outgoing draft.
+    const activeIds = new Set<string>([
+      ...getThreadIdsInTree(splitTree),
+      ...getThreadIdsInTree(splitTreeRef.current),
+      ...(focusedThreadIdRef.current ? [focusedThreadIdRef.current] : []),
+    ]);
     for (const [id, draft] of Object.entries(threadsMapRef.current)) {
       if (
         isEphemeralDraftId(id) &&
@@ -203,7 +209,7 @@ export function useThreadActions({
         discardEphemeralDraft(id);
       }
     }
-  }, [splitTree, discardEphemeralDraft, hasRetainableDraftText, threadsMapRef]);
+  }, [splitTree, splitTreeRef, focusedThreadIdRef, discardEphemeralDraft, hasRetainableDraftText, threadsMapRef]);
 
   const materializeEphemeralDraft = useCallback(
     async (

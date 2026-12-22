@@ -1,5 +1,5 @@
 import type React from 'react';
-import type { ChatItem, SubagentRun } from '../../../types';
+import type { ChatItem, ContextUsageFacts, SubagentRun } from '../../../types';
 import { invokeCommand } from '../../../lib/ipc';
 import { ExtendedChatThread, ReflectionCandidate } from './types';
 import { isInternalDispatchItem } from './chatItemHelpers';
@@ -213,7 +213,7 @@ export async function pollTurnUpdates({
       error?: string;
       events: Array<{
         sequence: number;
-        kind: 'status' | 'upsert' | 'delta' | 'remove' | 'finished' | 'approvalOpened' | 'approvalResolved' | 'reflectionCandidate';
+        kind: 'status' | 'upsert' | 'delta' | 'remove' | 'finished' | 'approvalOpened' | 'approvalResolved' | 'reflectionCandidate' | 'contextUsage';
         status?: 'idle' | 'running' | 'waiting' | 'error';
         item?: ChatItem;
         itemId?: string;
@@ -224,6 +224,7 @@ export async function pollTurnUpdates({
         approval?: any;
         requestId?: string;
         candidate?: ReflectionCandidate;
+        contextUsage?: ContextUsageFacts;
       }>;
     }>(
       agentId ? 'read_agent_chat_turn_updates' : 'read_chat_turn_updates',
@@ -289,6 +290,7 @@ export async function pollTurnUpdates({
           let pendingApproval = target.pendingApproval;
           let reflectionCandidate = target.reflectionCandidate;
           let stoppedByBuilder = Boolean(target.stoppedByBuilder);
+          let contextUsage = target.contextUsage;
 
           for (const ev of events) {
             if (ev.kind === 'status' && ev.status) {
@@ -378,6 +380,8 @@ export async function pollTurnUpdates({
               pendingApproval = null;
             } else if (ev.kind === 'reflectionCandidate' && ev.candidate) {
               reflectionCandidate = ev.candidate;
+            } else if (ev.kind === 'contextUsage' && ev.contextUsage) {
+              contextUsage = ev.contextUsage;
             } else if (ev.kind === 'finished') {
               status = ev.ok === false ? 'error' : 'idle';
               stoppedByBuilder = Boolean(ev.stoppedByBuilder);
@@ -413,6 +417,7 @@ export async function pollTurnUpdates({
               pendingApproval,
               reflectionCandidate,
               stoppedByBuilder,
+              contextUsage,
             },
           };
         });

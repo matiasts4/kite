@@ -7,6 +7,8 @@ import type { SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
+import { normalizeProviderEngine } from '../../../lib/subagentIdentity/subagentPresentation';
+import { resolveSubagentRoleChip } from '../../../lib/subagentIdentity/subagentRoleLabels';
 import { formatInspectorModelName } from './swarmBoardHelpers';
 import {
   cleanRunPreviewText,
@@ -15,6 +17,24 @@ import {
   isRunBlocked,
   settledPrefixLabel,
 } from './subagentInspectorHelpers';
+
+function getRunWaitingFlags(status?: string | null) {
+  const s = (status ?? '').trim().toLowerCase();
+  const hasPendingApproval =
+    s === 'pendingapproval' ||
+    s === 'pending_approval' ||
+    s === 'waiting_approval' ||
+    s === 'waitingapproval' ||
+    s === 'awaiting_approval';
+  const hasPendingUserInput =
+    !hasPendingApproval &&
+    (s === 'needsinput' ||
+      s === 'needs_input' ||
+      s === 'waiting_input' ||
+      s === 'waitinginput' ||
+      s === 'awaiting_input');
+  return { hasPendingApproval, hasPendingUserInput };
+}
 
 export interface SubagentRunSwitcherProps {
   runs: SubagentRun[];
@@ -58,9 +78,18 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
     if (!q) return runs;
     return runs.filter((run) => {
       const title = formatSubagentDisplayTitle(run, locale).toLowerCase();
+      const roleChip = (
+        resolveSubagentRoleChip(run.role, title, run.typeName, run.provider) ?? ''
+      ).toLowerCase();
       const preview = cleanRunPreviewText(run).toLowerCase();
       const model = formatInspectorModelName(run.model, run.provider, locale).toLowerCase();
-      return title.includes(q) || preview.includes(q) || model.includes(q);
+      return (
+        title.includes(q) ||
+        roleChip.includes(q) ||
+        (run.role ?? '').toLowerCase().includes(q) ||
+        preview.includes(q) ||
+        model.includes(q)
+      );
     });
   }, [runs, query, locale]);
 
@@ -144,10 +173,14 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
           filteredRuns.map((run) => {
             const selected = run.subagentId === activeRun.subagentId;
             const title = formatSubagentDisplayTitle(run, locale);
+            const roleChip = resolveSubagentRoleChip(run.role, title, run.typeName, run.provider);
             const preview = cleanRunPreviewText(run);
             const shortModel = formatInspectorModelName(run.model, run.provider, locale);
             const blocked = isRunBlocked(run.status);
             const active = !blocked && isRunActive(run.status);
+            const waitingFlags = getRunWaitingFlags(run.status);
+            const optionHasProviderLogo =
+              normalizeProviderEngine(run.provider, run.model) !== null;
             const statusText = blocked
               ? t('statusWaiting')
               : active
@@ -169,9 +202,15 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
               >
                 <span className="subagent-switcher__option-icon">
                   <SubagentRoleIcon
+                    scope="subagent"
+                    provider={run.provider}
+                    model={run.model}
                     typeName={run.typeName}
                     role={run.role}
+                    id={run.subagentId}
                     status={run.status}
+                    hasPendingApproval={waitingFlags.hasPendingApproval}
+                    hasPendingUserInput={waitingFlags.hasPendingUserInput}
                     variant="badge"
                     size={18}
                   />
@@ -180,13 +219,18 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
                   <span className="subagent-switcher__option-top">
                     <span className="subagent-switcher__option-title">{title}</span>
                     <span className="subagent-switcher__option-meta">
+                      {roleChip && (
+                        <span className="subagent-inspector__type-label">{roleChip}</span>
+                      )}
                       <AgentStatusIndicator
                         status={run.status}
                         size={11}
                         aria-label={statusText}
                       />
                       <span className="subagent-badge subagent-badge--model">
-                        {run.provider && <BrandLogo engine={run.provider} size={11} />}
+                        {run.provider && !optionHasProviderLogo && (
+                          <BrandLogo engine={run.provider} size={11} />
+                        )}
                         <span>{shortModel}</span>
                       </span>
                     </span>
@@ -202,6 +246,8 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
       </div>
     </div>
   ) : null;
+
+  const activeWaitingFlags = getRunWaitingFlags(activeRun.status);
 
   return (
     <>
@@ -224,9 +270,15 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
         }}
       >
         <SubagentRoleIcon
+          scope="subagent"
+          provider={activeRun.provider}
+          model={activeRun.model}
           typeName={activeRun.typeName}
           role={activeRun.role}
+          id={activeRun.subagentId}
           status={activeRun.status}
+          hasPendingApproval={activeWaitingFlags.hasPendingApproval}
+          hasPendingUserInput={activeWaitingFlags.hasPendingUserInput}
           variant="badge"
           size={18}
         />

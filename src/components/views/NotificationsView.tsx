@@ -180,6 +180,8 @@ const SettingsIcon: React.FC<{ size?: number; strokeWidth?: number }> = ({ size 
   </svg>
 );
 
+type NotificationFilter = 'all' | 'unread' | 'needsYou';
+
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onUnreadCountChange,
   onNavigateAgent,
@@ -197,6 +199,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [snapshot, setSnapshot] = useState<NotificationsSnapshot | null>(null);
   const [dismissedIds] = useState<Set<string>>(() => getDismissedSet());
+  const [activeFilter, setActiveFilter] = useState<NotificationFilter>('all');
   const lookups = useMemo(() => ({ agents, threads }), [agents, threads]);
 
   const syncSnapshot = useCallback(
@@ -349,18 +352,35 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     }
   };
 
+  const allRecords = useMemo(
+    () => ((snapshot?.records || []) as NotificationRecord[]).filter((r) => !dismissedIds.has(r.id)),
+    [snapshot, dismissedIds]
+  );
+
+  const unreadCount = snapshot?.unreadCount ?? allRecords.filter((r) => !r.isRead).length;
+  const needsYouCount = useMemo(
+    () => allRecords.filter(isWaitingForInput).length,
+    [allRecords]
+  );
+
+  const filteredRecords = useMemo(() => {
+    if (activeFilter === 'unread') {
+      return allRecords.filter((r) => !r.isRead);
+    }
+    if (activeFilter === 'needsYou') {
+      return allRecords.filter(isWaitingForInput);
+    }
+    return allRecords;
+  }, [allRecords, activeFilter]);
+
   // Grouping into 'Needs you', 'Today', and 'Earlier'
   const groupedSections = useMemo(() => {
-    const records = ((snapshot?.records || []) as NotificationRecord[]).filter(
-      (r) => !dismissedIds.has(r.id)
-    );
-
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
     const startOfTodayMs = startOfToday.getTime();
 
-    const needsYou = records.filter(isWaitingForInput);
-    const notWaiting = records.filter((r) => !isWaitingForInput(r));
+    const needsYou = filteredRecords.filter(isWaitingForInput);
+    const notWaiting = filteredRecords.filter((r) => !isWaitingForInput(r));
     const today = notWaiting.filter((r) => r.createdAtUnixMs >= startOfTodayMs);
     const earlier = notWaiting.filter((r) => r.createdAtUnixMs < startOfTodayMs);
 
@@ -369,14 +389,41 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       { id: 'today', title: t('notifSectionToday'), isNeedsYou: false, records: today },
       { id: 'earlier', title: t('notifSectionEarlier'), isNeedsYou: false, records: earlier },
     ].filter((g) => g.records.length > 0);
-  }, [snapshot, dismissedIds, t]);
+  }, [filteredRecords, t]);
 
-  const allRecords = useMemo(
-    () => ((snapshot?.records || []) as NotificationRecord[]).filter((r) => !dismissedIds.has(r.id)),
-    [snapshot, dismissedIds]
+  const filterTabs: Array<{ id: NotificationFilter; label: string; count: number }> = useMemo(
+    () => [
+      { id: 'all', label: locale === 'es' ? 'Todas' : 'All', count: allRecords.length },
+      { id: 'unread', label: locale === 'es' ? 'Sin leer' : 'Unread', count: unreadCount },
+      { id: 'needsYou', label: t('notifSectionNeedsYou'), count: needsYouCount },
+    ],
+    [locale, allRecords.length, unreadCount, needsYouCount, t]
   );
 
-  const unreadCount = snapshot?.unreadCount ?? allRecords.filter((r) => !r.isRead).length;
+  const emptyStateCopy = useMemo(() => {
+    if (allRecords.length > 0 && activeFilter === 'unread') {
+      return {
+        title: locale === 'es' ? 'No hay notificaciones sin leer' : 'No unread notifications',
+        desc:
+          locale === 'es'
+            ? 'Estás al día con toda tu actividad reciente.'
+            : "You're caught up on all recent activity.",
+      };
+    }
+    if (allRecords.length > 0 && activeFilter === 'needsYou') {
+      return {
+        title: locale === 'es' ? 'Nada esperando tu respuesta' : 'Nothing waiting for you',
+        desc:
+          locale === 'es'
+            ? 'Ningún agente requiere confirmación o respuesta ahora.'
+            : 'No agents are waiting for input or confirmation.',
+      };
+    }
+    return {
+      title: t('notifEmptyTitle'),
+      desc: t('notifEmptyDesc'),
+    };
+  }, [allRecords.length, activeFilter, locale, t]);
 
   const AutoSwitchConfirmCard: React.FC<{ rec: NotificationRecord }> = ({ rec }) => {
     const confirm = rec.autoSwitchConfirm!;
@@ -499,7 +546,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         aria-label={title}
       >
         <span className="notification-row__icon notification-row__icon--waiting">
-          <HandIcon size={15} strokeWidth={1.8} />
+          <HandIcon size={14} strokeWidth={1.8} />
         </span>
 
         <div className="notification-row__copy">
@@ -612,7 +659,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       rec.kind?.kind === 'needsInput' ||
       (rec.kind?.kind === 'autoSwitchConfirm' && isWaitingForInput(rec))
     ) {
-      return <HandIcon size={15} strokeWidth={1.8} />;
+      return <HandIcon size={14} strokeWidth={1.8} />;
     }
     if (
       (rec.kind?.kind === 'settled' && rec.kind.outcome === 'failed') ||
@@ -620,9 +667,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       rec.kind?.kind === 'modelQuotaExhausted' ||
       rec.kind?.kind === 'campaignQuotaPaused'
     ) {
-      return <CircleAlertIcon size={15} strokeWidth={1.8} />;
+      return <CircleAlertIcon size={14} strokeWidth={1.8} />;
     }
-    return <CircleCheckIcon size={15} strokeWidth={1.8} />;
+    return <CircleCheckIcon size={14} strokeWidth={1.8} />;
   };
 
   const getIconClass = (rec: NotificationRecord) => {
@@ -669,15 +716,41 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         )}
       </header>
 
+      {/* Compact Filter Tabs Strip */}
+      {allRecords.length > 0 && (
+        <div
+          className="notification-center__tabs"
+          role="tablist"
+          aria-label={locale === 'es' ? 'Filtros de notificaciones' : 'Notification filters'}
+        >
+          {filterTabs.map((tab) => {
+            const isActive = activeFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`notification-center__tab${isActive ? ' notification-center__tab--active' : ''}`}
+                onClick={() => setActiveFilter(tab.id)}
+              >
+                <span className="notification-center__tab-label">{tab.label}</span>
+                <span className="notification-center__tab-count">{tab.count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Notifications List or Empty State */}
-      {allRecords.length === 0 ? (
+      {filteredRecords.length === 0 ? (
         <div className="notification-center__body">
           <div className="notification-center__empty">
             <span className="notification-center__empty-icon" aria-hidden="true">
-              <BellIcon size={20} strokeWidth={1.6} />
+              <BellIcon size={18} strokeWidth={1.6} />
             </span>
-            <strong>{t('notifEmptyTitle')}</strong>
-            <p>{t('notifEmptyDesc')}</p>
+            <strong>{emptyStateCopy.title}</strong>
+            <p>{emptyStateCopy.desc}</p>
           </div>
         </div>
       ) : (

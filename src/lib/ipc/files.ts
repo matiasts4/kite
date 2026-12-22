@@ -195,3 +195,29 @@ export async function openFileDefault(params: {
     ...params,
   });
 }
+
+export interface LocalHtmlPreviewSession {
+  sessionId: string;
+  url: string;
+  entryFile: string;
+  rootDir: string;
+  port: number;
+}
+
+export async function startLocalHtmlPreview(params: {
+  workspaceId?: string | null;
+  relativePath?: string;
+  path?: string;
+}): Promise<LocalHtmlPreviewSession> {
+  return invokeCommand<LocalHtmlPreviewSession>('start_local_html_preview', {
+    supportedSchemaVersion: 1,
+    ...params,
+  });
+}
+
+export async function stopLocalHtmlPreview(sessionId: string): Promise<{ ok: boolean; stopped: boolean }> {
+  return invokeCommand<{ ok: boolean; stopped: boolean }>('stop_local_html_preview', {
+    supportedSchemaVersion: 1,
+    sessionId,
+  });
+}

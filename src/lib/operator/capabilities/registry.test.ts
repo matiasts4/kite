@@ -8,6 +8,7 @@ import {
 import {
   DIRECTOR_RESTRICTED_ERROR_CODE,
   CONFIRMATION_REQUIRED_ERROR_CODE,
+  THREAD_SCOPE_RESTRICTED_ERROR_CODE,
   isArgosDirectorAuthorized,
 } from './authority';
 import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
@@ -218,5 +219,97 @@ describe('Progressive-Disclosure Capability Registry & Argos-Only Authority (S1,
       boundAgentId: ARGOS_PRIMARY_AGENT_ID,
     });
     expect(argosInspect.ok).toBe(true);
+  });
+
+  it('scopes capability index, inspection, and execution strictly for thread_local and specialist tiers', async () => {
+    const threadLocalCtx = {
+      workspaceId: 'ws-1',
+      boundThreadId: 'thread-123',
+      directorMode: false,
+      voiceAuthorityTier: 'thread_local' as const,
+    };
+    const specialistCtx = {
+      workspaceId: 'ws-1',
+      boundAgentId: 'agent-sentinel',
+    };
+
+    expect(buildCapabilityIndexPrompt(specialistCtx)).toBe('');
+
+    const localIndex = buildCapabilityIndexPrompt(threadLocalCtx);
+    expect(localIndex).toContain('- stage:');
+    expect(localIndex).toContain('- dock:');
+    expect(localIndex).toContain('- browser:');
+    expect(localIndex).toContain('- code_panes:');
+    expect(localIndex).toContain('- ui_dom:');
+    expect(localIndex).not.toContain('- threads:');
+    expect(localIndex).not.toContain('- agents:');
+    expect(localIndex).not.toContain('- planning:');
+
+    for (const globalOnlyPack of ['threads', 'agents', 'planning'] as const) {
+      const inspectRes = inspectCapabilityPack(globalOnlyPack, threadLocalCtx);
+      expect(inspectRes.ok).toBe(false);
+      expect(inspectRes.errorCode).toBe(THREAD_SCOPE_RESTRICTED_ERROR_CODE);
+    }
+
+    const stageLocal = inspectCapabilityPack('stage', threadLocalCtx);
+    expect(stageLocal.ok).toBe(true);
+    const stageOps = (stageLocal.data as { operations: Array<{ operation: string }> }).operations.map(
+      (o) => o.operation
+    );
+    expect(stageOps).toEqual(['get_stage', 'capture_visual_sight']);
+
+    const dockLocal = inspectCapabilityPack('dock', threadLocalCtx);
+    expect(dockLocal.ok).toBe(true);
+    const dockOps = (dockLocal.data as { operations: Array<{ operation: string }> }).operations.map(
+      (o) => o.operation
+    );
+    expect(dockOps).toEqual([
+      'open_panel',
+      'close_panel',
+      'focus_panel',
+      'toggle_dock',
+      'open_transcript',
+    ]);
+
+    const codeOps = (inspectCapabilityPack('code_panes', threadLocalCtx).data as {
+      operations: Array<{ operation: string }>;
+    }).operations.map((o) => o.operation);
+    expect(codeOps).toEqual(['run_check', 'read_diff']);
+
+    const uiDomOps = (inspectCapabilityPack('ui_dom', threadLocalCtx).data as {
+      operations: Array<{ operation: string }>;
+    }).operations.map((o) => o.operation);
+    expect(uiDomOps).toEqual(['inspect_elements', 'guide', 'clear_guide']);
+
+    // Execution guards in thread_local
+    const allowedStage = await executeCapabilityOperation('stage', 'get_stage', {}, threadLocalCtx);
+    expect(allowedStage.ok).toBe(true);
+
+    const blockedThreadOp = await executeCapabilityOperation(
+      'threads',
+      'open',
+      { threadId: 'other-thread' },
+      threadLocalCtx
+    );
+    expect(blockedThreadOp.ok).toBe(false);
+    expect(blockedThreadOp.errorCode).toBe(THREAD_SCOPE_RESTRICTED_ERROR_CODE);
+
+    const blockedSidebar = await executeCapabilityOperation(
+      'dock',
+      'toggle_sidebar',
+      { visible: false },
+      threadLocalCtx
+    );
+    expect(blockedSidebar.ok).toBe(false);
+    expect(blockedSidebar.errorCode).toBe(THREAD_SCOPE_RESTRICTED_ERROR_CODE);
+
+    const blockedAgents = await executeCapabilityOperation(
+      'agents',
+      'list_running',
+      {},
+      threadLocalCtx
+    );
+    expect(blockedAgents.ok).toBe(false);
+    expect(blockedAgents.errorCode).toBe(THREAD_SCOPE_RESTRICTED_ERROR_CODE);
   });
 });

@@ -188,36 +188,57 @@ describe('BackgroundTasksPill', () => {
     expect(pill).toHaveTextContent('1 esperando');
   });
 
-  it('uses distinct failed/finished labels (never claiming finished tasks are running in background)', async () => {
+  it('hides finished, failed, and stopped tasks completely (live-only pill, never history)', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
     invokeMock.mockResolvedValueOnce(
-      mockSnapshot([makeTask({ id: 't-err', status: 'error', exitCode: 1 })]),
-    );
-
-    const { rerender } = render(<BackgroundTasksPill threadId="thread-err" />);
-    const errPill = await screen.findByTestId('background-tasks-pill');
-    expect(errPill).toHaveTextContent('1 failed task');
-    expect(errPill.querySelector('.bg-tasks-pill__dot--error')).not.toBeNull();
-
-    invokeMock.mockResolvedValueOnce(
       mockSnapshot([
-        makeTask({ id: 't-done-1', status: 'done', exitCode: 0 }),
-        makeTask({ id: 't-done-2', status: 'stopped', exitCode: 0 }),
+        makeTask({ id: 't-err', status: 'error', exitCode: 1 }),
+        makeTask({ id: 't-done', status: 'done', exitCode: 0 }),
+        makeTask({ id: 't-stop', status: 'stopped', exitCode: 0 }),
       ]),
     );
-    await act(async () => {
-      rerender(<BackgroundTasksPill threadId="thread-done" />);
-      await Promise.resolve();
-      await Promise.resolve();
+
+    render(<BackgroundTasksPill threadId="thread-terminal-only" />);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('list_thread_background_tasks', {
+        threadId: 'thread-terminal-only',
+      });
     });
-    const donePill = await screen.findByTestId('background-tasks-pill');
-    expect(donePill).toHaveTextContent('2 finished tasks');
-    expect(donePill.querySelector('.bg-tasks-pill__dot--done')).not.toBeNull();
+    expect(screen.queryByTestId('background-tasks-pill')).toBeNull();
+
+    // Even if a live event includes terminal rows alongside a running task,
+    // only the live task appears and no history/clear UI is rendered.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(BACKGROUND_TASKS_UPDATED_EVENT, {
+          detail: {
+            ownerThreadId: 'thread-terminal-only',
+            snapshot: mockSnapshot([
+              makeTask({ id: 't-live', ownerThreadId: 'thread-terminal-only', status: 'running', title: 'Live Dev Server' }),
+              makeTask({ id: 't-done-2', ownerThreadId: 'thread-terminal-only', status: 'done', exitCode: 0, title: 'Finished Build' }),
+              makeTask({ id: 't-err-2', ownerThreadId: 'thread-terminal-only', status: 'error', exitCode: 2, title: 'Failed Check' }),
+              makeTask({ id: 't-stop-2', ownerThreadId: 'thread-terminal-only', status: 'stopped', exitCode: 0, title: 'Stopped Script' }),
+            ]),
+          },
+        }),
+      );
+    });
+
+    const pill = await screen.findByTestId('background-tasks-pill');
+    expect(pill).toHaveTextContent('1 background task');
+    fireEvent.click(pill);
+
+    const popover = await screen.findByTestId('background-tasks-popover');
+    expect(within(popover).getByTestId('background-task-row-t-live')).toBeInTheDocument();
+    expect(within(popover).queryByTestId('background-task-row-t-done-2')).toBeNull();
+    expect(within(popover).queryByTestId('background-task-row-t-err-2')).toBeNull();
+    expect(within(popover).queryByTestId('background-task-row-t-stop-2')).toBeNull();
+    expect(within(popover).queryByTestId('background-tasks-clear')).toBeNull();
 
     await act(async () => {
       setAppLocale('es');
     });
-    expect(donePill).toHaveTextContent('2 tareas finalizadas');
+    expect(pill).toHaveTextContent('1 tarea en segundo plano');
   });
 
   it('never renders subagents even if an unexpected payload includes targetKind="subagent"', async () => {
@@ -295,9 +316,8 @@ describe('BackgroundTasksPill', () => {
             targetKind: 'process',
             targetId: 'proc-11',
             title: 'Dev server',
-            status: 'error',
-            exitCode: 2,
-            outputTail: 'error[E0425]: cannot find value',
+            status: 'running',
+            outputTail: 'VITE ready on http://localhost:5173',
           }),
         ]),
       );
@@ -308,13 +328,12 @@ describe('BackgroundTasksPill', () => {
       fireEvent.click(pill);
       const popover = await screen.findByTestId('background-tasks-popover');
       expect(popover.parentElement).toBe(document.body);
-      expect(within(popover).getByText('Exit 2')).toBeInTheDocument();
 
       // Toggle process output inline without closing popover
       fireEvent.click(screen.getByTestId('background-task-preview-bg-proc'));
       const outputPre = screen.getByTestId('background-task-output-bg-proc');
       expect(outputPre.tagName).toBe('PRE');
-      expect(outputPre).toHaveTextContent('error[E0425]: cannot find value');
+      expect(outputPre).toHaveTextContent('VITE ready on http://localhost:5173');
 
       // Open thread -> dispatches kite:select-thread and closes popover
       fireEvent.click(screen.getByTestId('background-task-open-bg-thread'));
@@ -335,7 +354,7 @@ describe('BackgroundTasksPill', () => {
     }
   });
 
-  it('prevents silently unwatching an active hidden process, supports Stop -> Dismiss, Unwatch non-process, and Clear finished', async () => {
+  it('prevents silently unwatching an active hidden process, removes stopped tasks immediately, and supports Unwatch on non-process tasks', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
     let currentTasks: BackgroundTaskItem[] = [
       makeTask({ id: 'p1', targetKind: 'process', title: 'Vite Dev Server', status: 'running' }),
@@ -366,17 +385,12 @@ describe('BackgroundTasksPill', () => {
         currentTasks = currentTasks.filter((t) => t.id !== taskId);
         return { ok: true };
       }
-      if (cmd === 'clear_completed_background_tasks') {
-        currentTasks = currentTasks.filter(
-          (t) => t.status === 'running' || t.status === 'waiting',
-        );
-        return { ok: true, cleared: 2 };
-      }
       return null;
     });
 
     render(<BackgroundTasksPill threadId="thread-1" />);
     const pill = await screen.findByTestId('background-tasks-pill');
+    expect(pill).toHaveTextContent('2 background tasks');
     fireEvent.click(pill);
 
     // Active hidden process exposes Stop, NOT Unwatch (never leaks an orphan hidden process)
@@ -390,12 +404,9 @@ describe('BackgroundTasksPill', () => {
       'Stop watching (keeps running)',
     );
 
-    // Finished process exposes Dismiss (no Stop)
-    expect(screen.queryByTestId('background-task-stop-p3')).toBeNull();
-    expect(screen.getByTestId('background-task-unwatch-p3')).toHaveAttribute(
-      'aria-label',
-      'Dismiss',
-    );
+    // Finished process is never rendered in live-only popover and Clear button is absent
+    expect(screen.queryByTestId('background-task-row-p3')).toBeNull();
+    expect(screen.queryByTestId('background-tasks-clear')).toBeNull();
 
     // Footer "Stop all active" visible when >= 2 active tasks
     expect(screen.getByTestId('background-tasks-stop-all')).toBeInTheDocument();
@@ -412,23 +423,12 @@ describe('BackgroundTasksPill', () => {
       resolveStop({ ok: true });
     });
 
-    await waitFor(() => {
-      expect(screen.queryByTestId('background-task-stop-p1')).toBeNull();
-      // Once stopped, Dismiss button appears cleanly on p1
-      expect(screen.getByTestId('background-task-unwatch-p1')).toHaveAttribute(
-        'aria-label',
-        'Dismiss',
-      );
-    });
-    expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull();
-
-    // Clear finished removes p1 (stopped) and p3 (done)
-    fireEvent.click(screen.getByTestId('background-tasks-clear'));
+    // Stopped task leaves the live-only popover immediately
     await waitFor(() => {
       expect(screen.queryByTestId('background-task-row-p1')).toBeNull();
-      expect(screen.queryByTestId('background-task-row-p3')).toBeNull();
       expect(screen.getByTestId('background-task-row-t2')).toBeInTheDocument();
     });
+    expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull();
 
     // Unwatch remaining active thread task t2 -> pill disappears cleanly
     fireEvent.click(screen.getByTestId('background-task-unwatch-t2'));
@@ -437,18 +437,18 @@ describe('BackgroundTasksPill', () => {
     });
   });
 
-  it('surfaces inline error alert instead of failing silently when dismiss or stop IPC fails', async () => {
+  it('surfaces inline error alert instead of failing silently when stop IPC fails', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
-    const task = makeTask({ id: 't-fail', status: 'done', exitCode: 0 });
+    const task = makeTask({ id: 't-fail', status: 'running' });
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'list_thread_background_tasks') return mockSnapshot([task]);
-      if (cmd === 'unwatch_background_task') return { ok: false, error: 'SQLite database locked' };
+      if (cmd === 'stop_background_task') return { ok: false, error: 'SQLite database locked' };
       return { ok: true };
     });
 
     render(<BackgroundTasksPill threadId="thread-1" />);
     fireEvent.click(await screen.findByTestId('background-tasks-pill'));
-    fireEvent.click(screen.getByTestId('background-task-unwatch-t-fail'));
+    fireEvent.click(screen.getByTestId('background-task-stop-t-fail'));
 
     const alert = await screen.findByTestId('background-tasks-error');
     expect(alert).toHaveAttribute('role', 'alert');
@@ -456,7 +456,7 @@ describe('BackgroundTasksPill', () => {
     expect(screen.getByTestId('background-task-row-t-fail')).toBeInTheDocument();
   });
 
-  it('triggers Stop all active when 2+ active tasks exist', async () => {
+  it('triggers Stop all active when 2+ active tasks exist and hides pill once stopped', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
     let currentTasks: BackgroundTaskItem[] = [
       makeTask({ id: 'a1', title: 'Server 1', status: 'running' }),
@@ -496,7 +496,7 @@ describe('BackgroundTasksPill', () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull();
-      expect(screen.getByTestId('background-tasks-pill')).toHaveTextContent('2 finished tasks');
+      expect(screen.queryByTestId('background-tasks-pill')).toBeNull();
     });
   });
 
@@ -595,7 +595,7 @@ describe('BackgroundTasksPill', () => {
       tauriCallback?.({ payload: { ownerThreadId: 'thread:thread-1' } });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('background-tasks-pill')).toHaveTextContent('1 finished task');
+      expect(screen.queryByTestId('background-tasks-pill')).toBeNull();
     });
 
     unmount();
@@ -614,6 +614,7 @@ describe('BackgroundTasksPill', () => {
           return mockSnapshot([
             makeTask({
               id: 'proc-live',
+              ownerThreadId: 'thread-live',
               targetKind: 'process',
               targetId: 'proc-live',
               status: currentStatus,
@@ -692,9 +693,8 @@ describe('BackgroundTasksPill', () => {
         await Promise.resolve();
       });
       expect(listCallCount()).toBe(5);
-      expect(screen.getByTestId('background-task-output-proc-live')).toHaveTextContent(
-        'line 4: finished ok',
-      );
+      expect(screen.queryByTestId('background-tasks-pill')).toBeNull();
+      expect(screen.queryByTestId('background-tasks-popover')).toBeNull();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
@@ -703,5 +703,121 @@ describe('BackgroundTasksPill', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('renders provider_task as read-only monitor with preview and immediate dismiss (zero prompt Stop)', async () => {
+    setAppLocale('es');
+    const invokeMock = vi.mocked(ipcCore.invokeCommand);
+    const taskId = 'provider:antigravity:thread-1:conv-1/task-9';
+    const task = makeTask({
+      id: taskId,
+      ownerThreadId: 'thread-1',
+      targetKind: 'provider_task',
+      targetId: 'conv-1/task-9',
+      title: 'Start Vite server',
+      status: 'running',
+      stopRequested: false,
+      outputTail: 'ready in 200ms',
+    });
+
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === 'list_thread_background_tasks') {
+        return mockSnapshot([task]);
+      }
+      if (cmd === 'unwatch_background_task') {
+        return { ok: true };
+      }
+      return null;
+    });
+
+    render(<BackgroundTasksPill threadId="thread-1" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('background-tasks-pill')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('background-tasks-pill'));
+    const row = screen.getByTestId(`background-task-row-${taskId}`);
+    expect(within(row).getByText('Tarea')).toBeInTheDocument();
+    expect(screen.getByTestId(`background-task-preview-${taskId}`)).toBeInTheDocument();
+    // Option A: no Stop button for provider-owned tasks (never sends a chat prompt).
+    expect(screen.queryByTestId(`background-task-stop-${taskId}`)).not.toBeInTheDocument();
+    // Immediate Dismiss is available and explains that the provider task keeps running.
+    const dismissBtn = screen.getByTestId(`background-task-unwatch-${taskId}`);
+    expect(dismissBtn).toHaveAttribute('aria-label', 'Ocultar (sigue corriendo en el proveedor)');
+
+    fireEvent.click(dismissBtn);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('unwatch_background_task', {
+        taskId,
+        ownerThreadId: 'thread-1',
+      });
+    });
+    expect(invokeMock).not.toHaveBeenCalledWith('stop_background_task', expect.anything());
+  });
+
+  it('isolates pill rows and live event snapshots strictly to the active thread and excludes provider_task from Stop All', async () => {
+    const invokeMock = vi.mocked(ipcCore.invokeCommand);
+    const ownProcess = makeTask({
+      id: 'proc-own',
+      ownerThreadId: 'thread-1',
+      targetKind: 'process',
+      title: 'Own dev server',
+      status: 'running',
+    });
+    const ownProvider = makeTask({
+      id: 'provider:antigravity:thread-1:conv-1/task-2',
+      ownerThreadId: 'thread-1',
+      targetKind: 'provider_task',
+      targetId: 'conv-1/task-2',
+      title: 'Own provider task',
+      status: 'running',
+    });
+    const foreignTask = makeTask({
+      id: 'proc-foreign',
+      ownerThreadId: 'thread-other',
+      targetKind: 'process',
+      title: 'Foreign thread server',
+      status: 'running',
+    });
+
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === 'list_thread_background_tasks') {
+        return mockSnapshot([ownProcess, ownProvider, foreignTask]);
+      }
+      return { ok: true };
+    });
+
+    render(<BackgroundTasksPill threadId="thread-1" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('background-tasks-pill')).toHaveTextContent('2 background tasks');
+    });
+
+    fireEvent.click(screen.getByTestId('background-tasks-pill'));
+    expect(screen.getByText('Own dev server')).toBeInTheDocument();
+    expect(screen.getByText('Own provider task')).toBeInTheDocument();
+    expect(screen.queryByText('Foreign thread server')).not.toBeInTheDocument();
+    // Only 1 directly stoppable task exists (ownProcess), so Stop All is hidden.
+    expect(screen.queryByTestId('background-tasks-stop-all')).not.toBeInTheDocument();
+
+    // Unscoped snapshot event without ownerThreadId must NOT inject foreign tasks; it triggers a scoped refresh instead.
+    const callsBefore = invokeMock.mock.calls.filter(
+      ([cmd]) => cmd === 'list_thread_background_tasks',
+    ).length;
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(BACKGROUND_TASKS_UPDATED_EVENT, {
+          detail: {
+            snapshot: mockSnapshot([foreignTask]),
+          },
+        }),
+      );
+    });
+    await waitFor(() => {
+      const callsAfter = invokeMock.mock.calls.filter(
+        ([cmd]) => cmd === 'list_thread_background_tasks',
+      ).length;
+      expect(callsAfter).toBeGreaterThan(callsBefore);
+    });
+    expect(screen.queryByText('Foreign thread server')).not.toBeInTheDocument();
   });
 });

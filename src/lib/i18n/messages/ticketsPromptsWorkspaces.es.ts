@@ -524,6 +524,15 @@ export const ticketsPromptsWorkspacesEs: { readonly [K in keyof typeof ticketsPr
     usageEstimatedBadge: '~est',
     usageEstimatedTooltip: 'Estimado según el contenido del turno porque el proveedor no devolvió conteo exacto',
     usageFootnoteExact: '{exact} turnos exactos · {estimated} estimados · % de cuota atribuido por deltas reales de consulta',
+    usageEfficiencyTitle: 'Caché y eficiencia',
+    usageEfficiencySub: 'Acierto de prefijo, tokens efectivos y reuso de subagentes',
+    usageEfficiencyCacheHit: 'Acierto caché %',
+    usageEfficiencyEffectiveTokens: 'Tokens efectivos',
+    usageEfficiencySubagentReuse: 'Turnos/hilo subagente',
+    usageEfficiencyAvgFresh: 'Prom. frescos/turno',
+    usageEfficiencyHighEffort: 'Esfuerzo alto/xHigh',
+    usageEfficiencyAlertsTitle: 'Alertas de eficiencia',
+    usageThreadCacheChip: '{pct} caché',
 
     // WhatsNewModal
     whatsNewBadge: 'Novedades',

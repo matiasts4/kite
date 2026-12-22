@@ -80,6 +80,8 @@ export interface QuotaPreferences {
   autoDetectActive: boolean;
   providerOrder: string[];
   enabledProviders: string[];
+  /** Providers explicitly hidden from the bottom status bar strip. */
+  statusBarHiddenProviders?: string[];
   displayMode: 'percent_remaining' | 'percent_used' | 'compact';
   /**
    * 1 = legacy install where every supported provider was enabled implicitly.

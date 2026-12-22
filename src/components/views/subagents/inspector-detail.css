@@ -1,0 +1,173 @@
+/* Calm, unified detail polish for the RightDock Subagent Inspector */
+
+.subagent-inspector__header {
+  gap: 6px;
+  padding: 8px 12px 9px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+}
+
+.subagent-inspector__top-actions {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.subagent-inspector__popout-btn,
+.subagent-inspector__back-btn {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.subagent-inspector__popout-btn:hover,
+.subagent-inspector__back-btn:hover {
+  background: var(--hover-fill);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.subagent-inspector__back-btn {
+  margin-left: -4px;
+}
+
+.subagent-inspector__identity-row {
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.subagent-inspector__status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.subagent-switcher__trigger {
+  height: var(--vl-control-sm, 26px);
+  margin-left: -6px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.subagent-switcher__trigger:hover,
+.subagent-switcher__trigger[aria-expanded='true'] {
+  background: var(--hover-fill);
+  border-color: transparent;
+}
+
+.subagent-inspector__meta-subtitle {
+  color: var(--text-tertiary);
+}
+
+.subagent-inspector__workspace-chip {
+  background: transparent;
+  border-color: var(--separator);
+}
+
+.subagent-inspector__failure-card {
+  margin: 10px 14px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--separator);
+  border-left: 2px solid var(--status-failed, var(--text-tertiary));
+  border-radius: var(--control-radius, 8px);
+  background: var(--block-fill);
+}
+
+.subagent-inspector__transcript-column {
+  gap: 10px;
+  padding: 12px 14px 36px;
+}
+
+.chat-user-row.chat-user-row--bubble.subagent-brief-card {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--card-radius, 12px);
+  background: var(--block-fill);
+  gap: 5px;
+}
+
+.chat-user-row.subagent-brief-card > .subagent-brief-card__toggle {
+  color: var(--text-tertiary);
+}
+
+.subagent-brief-card__body {
+  font-size: var(--text-row, 13px);
+  line-height: 1.45;
+}
+
+.subagent-inspector__ending {
+  margin: 2px 0 0;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 42%, var(--separator));
+  min-width: 0;
+}
+
+.subagent-inspector__ending--failed {
+  border-left-color: var(--status-failed, var(--text-tertiary));
+}
+
+.subagent-inspector__ending-title {
+  margin: 0 0 4px;
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-tertiary);
+}
+
+.subagent-inspector__ending--failed .subagent-inspector__ending-title {
+  color: var(--status-failed, var(--text-secondary));
+}
+
+.subagent-inspector__readonly-footer {
+  padding: 6px 12px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+}
+
+.subagent-inspector__readonly-telemetry {
+  gap: 8px;
+}
+
+.subagent-inspector__telemetry-item {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+.subagent-inspector__readonly-actions {
+  gap: 4px;
+}
+
+.subagent-inspector__readonly-action {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 7px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.subagent-inspector__readonly-action:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+@container (max-width: 390px) {
+  .subagent-inspector__action-label {
+    display: none;
+  }
+
+  .subagent-inspector__popout-btn {
+    width: var(--vl-control-sm, 26px);
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@container (max-width: 350px) {
+  .subagent-inspector__readonly-label,
+  .subagent-inspector__workspace-chip {
+    display: none;
+  }
+}

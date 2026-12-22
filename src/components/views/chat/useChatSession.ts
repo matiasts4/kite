@@ -71,9 +71,17 @@ export function useChatSession({
   ownsNewThreadRequests,
   onThreadsChanged,
 }: UseChatSessionProps) {
+  const currentAgent = agentId ? agents?.find((a) => a.id === agentId) : undefined;
+  const defaultProvider: ChatProvider = resolveDefaultProvider(agentEngine, currentAgent?.engine);
+
   // Synchronous cache hydration so Thread paints immediately without blocking on IPC
   const initialHydration = useMemo(
-    () => hydrateInitialChatState(agentId, initialThreadId),
+    () =>
+      hydrateInitialChatState(agentId, initialThreadId, {
+        embedded,
+        defaultProvider,
+        workspaceId,
+      }),
     // Computed strictly for initial mount state; later agent/thread changes reconcile in initChatView
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -93,9 +101,6 @@ export function useChatSession({
     setIsLoadingInitialState(next);
   }, []);
   const [switchRejectedSeq, setSwitchRejectedSeq] = useState(0);
-
-  const currentAgent = agentId ? agents?.find((a) => a.id === agentId) : undefined;
-  const defaultProvider: ChatProvider = resolveDefaultProvider(agentEngine, currentAgent?.engine);
 
   // Agent surface draft: provider, mode, model and effort chosen before the
   // first thread exists. An existing thread's own fields take precedence.
@@ -140,6 +145,7 @@ export function useChatSession({
     orchestratorConfig,
     isRefreshingModels,
     fetchDynamicModels,
+    ensureDynamicModels,
     refreshModels,
   } = useChatModels(defaultProvider);
   const dynamicModelsMapRef = useRef(dynamicModelsMap);
@@ -377,6 +383,7 @@ export function useChatSession({
     maximizedLeafId,
     skipInitialSpinnerRef,
     isMountedRef,
+    threadsMap,
     threadsMapRef,
     setThreadsMap,
     knownThreadsListRef,
@@ -624,6 +631,7 @@ export function useChatSession({
     dynamicAgentsMap,
     ensureDynamicAgents,
     refreshAgents,
+    ensureDynamicModels,
     isRefreshingModels,
     refreshModels,
     setFocusedThreadId,

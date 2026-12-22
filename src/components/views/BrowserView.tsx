@@ -8,29 +8,19 @@ import type {
   RemotePreviewServer,
 } from '../../lib/ipc';
 import {
-  captureBrowserSurfaceScreenshot,
-  clearBrowserSessionData,
-  closeBrowserSurface,
-  discoverBrowserServers,
-  isTauriEnvironment,
-  listBrowserSurfaces,
-  resumeBrowserSurface,
-  takeoverBrowserSurface,
+  captureBrowserSurfaceScreenshot, clearBrowserSessionData, closeBrowserSurface,
+  discoverBrowserServers, isTauriEnvironment, listBrowserSurfaces,
+  resumeBrowserSurface, takeoverBrowserSurface,
 } from '../../lib/ipc';
 import { openExternalLink } from '../../lib/terminalLinkNav';
 import { WifiOffIcon } from './browser/browserIcons';
 import {
-  BROWSER_DRAG_BOUNDS_EVENT,
-  BROWSER_DRAG_STATE_EVENT,
-  fitDeviceBounds,
-  getDeviceDimensions,
-  invalidateBrowserChromeRectCache,
+  BROWSER_DRAG_BOUNDS_EVENT, BROWSER_DRAG_STATE_EVENT, fitDeviceBounds,
+  getDeviceDimensions, invalidateBrowserChromeRectCache,
 } from './browser/browserGeometry';
 import {
-  getBrowserSurfaceSession,
-  getCachedScopeSurfaces,
-  setCachedScopeSurfaces,
-  surfaceMatchesBrowserScope,
+  getBrowserSurfaceSession, getCachedScopeSurfaces,
+  setCachedScopeSurfaces, surfaceMatchesBrowserScope,
 } from './browser/browserSurfaceRegistry';
 import { threadIdFromDockScopeKey, type DockScopeKey } from '../dock/dockScopeStore';
 import { upsertSurfaceList } from './browser/browserSurfaceSession';
@@ -46,13 +36,15 @@ import { BrowserFindBar } from './browser/BrowserFindBar';
 import { BrowserToolbar } from './browser/BrowserToolbar';
 import { BrowserInspectorDrawer } from './browser/BrowserInspectorDrawer';
 import { useBrowserProFeatures } from './browser/useBrowserProFeatures';
-import {
-  isBrowserBookmarked,
-  recordBrowserVisit,
-  toggleBrowserBookmark,
-} from './browser/browserHistoryStore';
+import { useBrowserStageSync } from './browser/useBrowserStageSync';
+import { isBrowserBookmarked, recordBrowserVisit, toggleBrowserBookmark } from './browser/browserHistoryStore';
 import { useBrowserApprovalsAndCost } from './browser/useBrowserApprovalsAndCost';
 import { useIsBrowserOccluded } from '../../lib/browserOcclusion';
+import {
+  resolveActiveProfileSummary,
+  resolveSmartNavigation,
+  setActiveBrowserDesignTarget,
+} from '../../lib/browserWorkbench/useBrowserDesignBridge';
 import { useMessages } from '../../lib/i18n';
 import { browserMarketplacePanelsMessages } from '../../lib/i18n/messages/browserMarketplacePanels';
 import './browser.css';
@@ -89,12 +81,8 @@ function transportOf(displayUrl: string): 'secure' | 'local' | 'insecure' {
 async function callListRemoteNodePreviews(): Promise<{ servers: RemotePreviewServer[] }> {
   try {
     const fn = (ipc as Record<string, unknown>).listRemoteNodePreviews;
-    if (typeof fn === 'function') {
-      return await (fn as () => Promise<{ servers: RemotePreviewServer[] }>)();
-    }
-  } catch {
-    // Partial mocks of `../../lib/ipc` that omit `listRemoteNodePreviews` throw on lookup.
-  }
+    if (typeof fn === 'function') return await (fn as () => Promise<{ servers: RemotePreviewServer[] }>)();
+  } catch { /* Partial mocks of `../../lib/ipc` may omit `listRemoteNodePreviews`. */ }
   return { servers: [] };
 }
 
@@ -178,26 +166,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const {
-    findOpen,
-    setFindOpen,
-    findQuery,
-    setFindQuery,
-    findMatch,
-    setFindMatch,
-    runFindInPage,
-    handleCloseFind,
-    handleToggleFind,
-    inspectorOpen,
-    setInspectorOpen,
-    inspectorTab,
-    setInspectorTab,
-    consoleEntries,
-    networkEntries,
-    activeAgentSteps,
-    fetchDiagnostics,
-    clearInspectorTab,
-    downloads,
-    clearDownloads,
+    findOpen, setFindOpen, findQuery, setFindQuery, findMatch, setFindMatch,
+    runFindInPage, handleCloseFind, handleToggleFind,
+    inspectorOpen, setInspectorOpen, inspectorTab, setInspectorTab,
+    consoleEntries, networkEntries, activeAgentSteps, fetchDiagnostics,
+    clearInspectorTab, downloads, clearDownloads,
   } = useBrowserProFeatures(view?.surfaceId ?? null);
 
   const designMode = view?.designMode ?? false;
@@ -211,13 +184,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   }, []);
 
   const {
-    approvals,
-    approvalBusy,
-    costSummary,
-    costStripVisible,
-    toggleCostStrip,
-    refreshCostSummary,
-    handleResolveApproval,
+    approvals, approvalBusy, costSummary, costStripVisible,
+    toggleCostStrip, refreshCostSummary, handleResolveApproval,
   } = useBrowserApprovalsAndCost(surfaces, flashNotice);
 
   const globalOccluded = useIsBrowserOccluded();
@@ -226,14 +194,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const effectiveOccluded = localOccluded || globalOccluded;
   const { freezeFrameSrc, freezeFrame, isDraggingResize, onMouseLeavePane, invalidateFreezeFrame } =
     useBrowserAttachAndBackdrop({
-      session,
-      view,
-      phase,
-      surfaces,
-      workspaceId,
-      scopeKey,
-      effectiveOccluded,
-      anchorRef,
+      session, view, phase, surfaces, workspaceId, scopeKey, effectiveOccluded, anchorRef,
     });
 
   useEffect(() => {
@@ -487,15 +448,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       if (!draggingNow) {
         syncNow(false);
         if (typeof requestAnimationFrame === 'function') {
-          // Wait 2 animation frames so the final expanded divider line is painted and
-          // committed to DWM before running the authoritative present settle flush.
+          // Wait 1 animation frame so the final divider position commits before the settle flush.
           postDragSettleRafId = requestAnimationFrame(() => {
-            postDragSettleRafId = requestAnimationFrame(() => {
-              postDragSettleRafId = null;
-              if (!draggingNow) {
-                session.refreshPresentation(true);
-              }
-            });
+            postDragSettleRafId = null;
+            if (!draggingNow) {
+              session.refreshPresentation(true);
+            }
           });
         } else {
           session.refreshPresentation(true);
@@ -536,6 +494,9 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   }, [session, isDeviceMode]);
 
   // Record visited URLs into persisted history once a page finishes loading.
+  useEffect(() => {
+    setActiveBrowserDesignTarget({ surfaceId: view?.surfaceId ?? null, url: view?.displayUrl ?? '' });
+  }, [view?.surfaceId, view?.displayUrl]);
   useEffect(() => {
     if (!view || view.loading || !view.displayUrl || view.displayUrl === 'about:blank') return;
     const visitKey = `${view.surfaceId}|${view.displayUrl}|${view.title ?? ''}`;
@@ -585,8 +546,22 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       )
     : t('browserCostTitleEmpty');
 
-  const openAddress = (raw: string): void => {
+  const activeProfile = useMemo(() => resolveActiveProfileSummary(view), [view]);
+
+  const openAddress = (raw: string, modifiers?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }): void => {
     setServersOpen(false);
+    const { decision, reusedSurface } = resolveSmartNavigation(raw, surfaces, {
+      activeSurfaceId: view?.surfaceId ?? null,
+      modifiers: modifiers ? { ...modifiers, platform: typeof navigator !== 'undefined' && /mac/i.test(navigator.platform) ? 'mac' : 'win' } : undefined,
+    });
+    if (decision.action === 'reject' && /^(javascript|vbscript|data):/i.test(raw.trim())) {
+      flashNotice(decision.reason);
+      return;
+    }
+    if (decision.action === 'reuse' && reusedSurface && reusedSurface.surfaceId !== view?.surfaceId) {
+      void session.attachSurface(reusedSurface);
+      return;
+    }
     void session.openAddress(raw);
   };
 
@@ -654,6 +629,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       setActionBusy(false);
     }
   };
+  useBrowserStageSync({ view, isAgentControlled, activeAgentSteps, onTakeover: handleTakeover, onResume: handleResumeAgent });
 
   const handleCaptureScreenshot = async (): Promise<void> => {
     if (!view || capturingScreenshot) return;
@@ -736,16 +712,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   };
 
   const { onPaneKeyDown } = useBrowserContextActions({
-    activeSurface: view,
-    busy,
-    onControl: control,
+    activeSurface: view, busy, onControl: control,
     onFocusAddress: () => setIsEditingAddress(true),
     onNewTab: handleNewTab,
-    onCloseActiveTab: () => {
-      if (view) void handleCloseTab(view);
-    },
-    onToggleFind: handleToggleFind,
-    onFlashNotice: flashNotice,
+    onCloseActiveTab: () => { if (view) void handleCloseTab(view); },
+    onToggleFind: handleToggleFind, onFlashNotice: flashNotice,
   });
 
   const zoomFactor = view?.zoomFactor ?? 1;
@@ -755,6 +726,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     <div
       className="browser-pane-host"
       data-testid="app-browser-pane"
+      data-profile-id={activeProfile.profileId}
+      data-profile-incognito={activeProfile.incognito ? 'true' : 'false'}
       onMouseLeave={(e) => onMouseLeavePane(e as never)}
       onKeyDown={onPaneKeyDown}
     >
@@ -858,9 +831,10 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         onClearSession={() => void handleClearSession()}
       />
 
-      {/* Transient status feedback banner */}
-      {actionNotice && (
-        <div className="browser-capture-feedback" role="status" data-testid="browser-action-notice">
+      {/* Transient status feedback banner & non-default named profile indicator */}
+      {(actionNotice || activeProfile.profileId !== 'default') && (
+        <div className="browser-capture-feedback" role="status" data-testid={actionNotice ? 'browser-action-notice' : 'browser-active-profile-badge'}>
+          {activeProfile.profileId !== 'default' && <span data-testid="browser-active-profile-label">{activeProfile.label}{activeProfile.incognito ? ' (ephemeral)' : ''}{actionNotice ? ' · ' : ''}</span>}
           {actionNotice}
         </div>
       )}

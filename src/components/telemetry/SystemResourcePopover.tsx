@@ -7,13 +7,13 @@ import {
   type SystemMetricsPreferences,
   type BadgeMetricDisplayMode,
   formatBytes,
-  formatUptime,
   getPressureColors,
   saveSystemMetricsPreferences,
 } from '../../lib/systemMetrics';
 import { MOTION_EXIT_MS } from '../../motion/contract';
 import { surfaceMotion } from '../../motion/standard/surfaces';
 import { CircularGauge, Sparkline } from './TelemetryGauges';
+import { SystemResourceMemoryCard } from './SystemResourceMemoryCard';
 import { MemoryProcessTab } from './tabs/MemoryProcessTab';
 import { OverviewTab } from './tabs/OverviewTab';
 import { CpuTab } from './tabs/CpuTab';
@@ -26,13 +26,7 @@ import {
   type ContextMonitorState,
 } from '../../lib/contextMonitor';
 import { getRuntimeTransportMetrics, type RuntimeTransportMetrics } from '../../lib/ipc/chat';
-import { CpuChipIcon } from '@canto-ui/icons';
-import {
-  ArrowRightIcon,
-  CloseIcon,
-  InfoCircleIcon,
-  RefreshIcon,
-} from '../titlebar/TopbarPopoverIcons';
+import { RefreshIcon } from '../titlebar/TopbarPopoverIcons';
 import '../titlebar/topbar-popovers.css';
 import './telemetry-popover.css';
 import { useMessages } from '../../lib/i18n';
@@ -48,7 +42,11 @@ export interface SystemResourcePopoverProps {
   onClose: () => void;
   anchorRect?: DOMRect | null;
   phase?: 'in' | 'out';
+  placement?: 'top' | 'bottom';
+  align?: 'left' | 'right' | 'auto';
 }
+
+const TELEMETRY_POPOVER_WIDTH = 416;
 
 type ResourceTab = 'overview' | 'memory' | 'cpu' | 'disk' | 'context';
 
@@ -69,8 +67,10 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
   onClose,
   anchorRect,
   phase = 'in',
+  placement = 'bottom',
+  align = 'right',
 }) => {
-  const { locale, t } = useMessages(rightDockChromeMessages);
+  const { t } = useMessages(rightDockChromeMessages);
   const popoverRef = useRef<HTMLDivElement>(null);
   useBrowserOverlayOcclusion(true, 'resource-monitor', {
     elementRef: popoverRef,
@@ -79,10 +79,14 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
   const [activeTab, setActiveTab] = useState<ResourceTab>('overview');
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [uiFps, setUiFps] = useState<number>(60);
-  const [procCategoryFilter, setProcCategoryFilter] = useState<'all' | 'agents' | 'mcp' | 'terminals' | 'webview' | 'core' | 'build'>('all');
+  const [procCategoryFilter, setProcCategoryFilter] = useState<
+    'all' | 'agents' | 'mcp' | 'terminals' | 'webview' | 'core' | 'build'
+  >('all');
   const [procSearchQuery, setProcSearchQuery] = useState<string>('');
   const hasWorkspaces = Boolean(snapshot?.runtime.workspaces && snapshot.runtime.workspaces.length > 0);
-  const [procViewMode, setProcViewMode] = useState<'projects' | 'terminals' | 'flat'>(hasWorkspaces ? 'projects' : 'flat');
+  const [procViewMode, setProcViewMode] = useState<'projects' | 'terminals' | 'flat'>(
+    hasWorkspaces ? 'projects' : 'flat'
+  );
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
   const [contextState, setContextState] = useState<ContextMonitorState | { status: 'loading' }>({
     status: 'loading',
@@ -285,16 +289,40 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
     };
   }, [activeTab, phase]);
 
-  // Position anchored to the TitleBar pill
-  const [position, setPosition] = useState<{ top: number; right: number }>({ top: 44, right: 80 });
+  // Position anchored to trigger with viewport clamping
+  const [, setViewportTick] = useState(0);
 
   useEffect(() => {
-    if (anchorRect) {
-      const top = Math.round(anchorRect.bottom + 6);
-      const right = Math.max(12, Math.round(window.innerWidth - anchorRect.right));
-      setPosition({ top, right });
-    }
-  }, [anchorRect]);
+    const onResize = () => setViewportTick((v) => v + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1366;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 840;
+  const useLeftAlign =
+    align === 'left' || (align === 'auto' && anchorRect != null && anchorRect.left < vw / 2);
+  const maxHorizontalOffset = Math.max(12, vw - TELEMETRY_POPOVER_WIDTH - 12);
+  const horizontalStyle: React.CSSProperties = anchorRect
+    ? useLeftAlign
+      ? { left: `${Math.max(12, Math.min(Math.round(anchorRect.left), maxHorizontalOffset))}px` }
+      : { right: `${Math.max(12, Math.min(Math.round(vw - anchorRect.right), maxHorizontalOffset))}px` }
+    : useLeftAlign
+      ? { left: '16px' }
+      : { right: '80px' };
+  const popoverPositionStyle: React.CSSProperties =
+    placement === 'top'
+      ? {
+          ...horizontalStyle,
+          bottom: `${anchorRect ? Math.max(32, Math.round(vh - anchorRect.top + 6)) : 32}px`,
+          maxHeight: 'calc(100vh - 72px)',
+          transformOrigin: useLeftAlign ? 'bottom left' : 'bottom right',
+        }
+      : {
+          ...horizontalStyle,
+          top: `${anchorRect ? Math.round(anchorRect.bottom + 6) : 44}px`,
+          transformOrigin: useLeftAlign ? 'top left' : 'top right',
+        };
 
   // Close on click outside or Escape
   useEffect(() => {
@@ -355,28 +383,49 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
     { id: 'ram_percent', label: t('badgeModeSystemPct') },
   ];
 
-  const breakdownItems = snapshot.runtime.breakdown.map((group) => {
-    const pctOfApp =
-      snapshot.memory.appTotalBytes > 0
-        ? Math.round((group.memoryBytes / snapshot.memory.appTotalBytes) * 100)
-        : 0;
-    return {
-      ...group,
-      pctOfApp,
-      tone: getBreakdownTone(group.id),
-    };
-  });
+  const breakdownItems = useMemo(
+    () =>
+      snapshot.runtime.breakdown.map((group) => ({
+        ...group,
+        pctOfApp:
+          snapshot.memory.appTotalBytes > 0
+            ? Math.round((group.memoryBytes / snapshot.memory.appTotalBytes) * 100)
+            : 0,
+        tone: getBreakdownTone(group.id),
+      })),
+    [snapshot.memory.appTotalBytes, snapshot.runtime.breakdown]
+  );
+
+  const handleToggleSegment = useCallback((id: string) => {
+    setActiveSegmentId((prev) => (prev === id ? null : id));
+  }, []);
+
+  const baseMotion = surfaceMotion('popover', { exitMs: MOTION_EXIT_MS });
+  const motionYOffset = placement === 'top' ? 6 : -6;
+  const popoverMotion = {
+    ...baseMotion,
+    initial: { ...(baseMotion.initial as Record<string, unknown>), y: motionYOffset },
+    exit: { ...(baseMotion.exit as Record<string, unknown>), y: motionYOffset },
+  };
+
+  const tabs: ReadonlyArray<{ id: ResourceTab; label: string }> = [
+    { id: 'overview', label: t('tabOverview') },
+    { id: 'memory', label: t('tabRam') },
+    { id: 'cpu', label: t('tabCpu') },
+    { id: 'disk', label: t('tabDisk') },
+    { id: 'context', label: t('tabContext') },
+  ];
 
   const popoverNode = (
     <motion.div
-      {...surfaceMotion('popover', { exitMs: MOTION_EXIT_MS })}
+      {...popoverMotion}
       ref={popoverRef}
       role="dialog"
       aria-label={t('telemetryDialogAria')}
+      data-placement={placement}
       className="tp-popover tp-popover--opaque system-resource-popover"
       style={{
-        top: `${position.top}px`,
-        right: `${position.right}px`,
+        ...popoverPositionStyle,
         background: 'var(--menu-plate, var(--pane))',
         backdropFilter: 'none',
         WebkitBackdropFilter: 'none',
@@ -384,89 +433,15 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
       }}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Top Header */}
-      <div className="tp-popover__header">
-        <div className="tp-popover__identity">
-          <div
-            className="tm-emblem"
-            style={{
-              backgroundColor: pressureTheme.tint,
-              borderColor: pressureTheme.stroke,
-              color: pressureTheme.color,
-            }}
-            aria-hidden="true"
-          >
-            <CpuChipIcon
-              size={15}
-              primaryColor={pressureTheme.color}
-              secondaryColor={pressureTheme.color}
-            />
-          </div>
-          <div className="tp-popover__title-group">
-            <div className="tp-popover__title-row">
-              <h3 className="tp-popover__title">{t('resourceMonitorTitle')}</h3>
-              <span
-                className="tm-pressure-pill"
-                style={{
-                  backgroundColor: pressureTheme.tint,
-                  color: pressureTheme.color,
-                  borderColor: pressureTheme.stroke,
-                }}
-              >
-                <span className="tm-pressure-pill__dot" aria-hidden="true" />
-                {pressureTheme.label}
-              </span>
-            </div>
-            <div className="tp-popover__subtitle">
-              {t('telemetryHeaderMeta', {
-                pid: snapshot.pid,
-                uptime: formatUptime(snapshot.uptimeSeconds),
-                latency: snapshot.ipcLatencyMs,
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* Refresh & Close Controls */}
-        <div className="tp-popover__actions">
-          <button
-            type="button"
-            className="tp-icon-btn"
-            onClick={handleManualRefresh}
-            title={t('refreshMetricsNow')}
-            aria-label={t('refreshMetricsNow')}
-          >
-            <RefreshIcon size={13} className={isRefreshing ? 'tp-spin' : undefined} />
-          </button>
-
-          <button
-            type="button"
-            className="tp-icon-btn"
-            onClick={onClose}
-            title={t('close')}
-            aria-label={t('closeResourceMonitor')}
-          >
-            <CloseIcon size={14} />
-          </button>
-        </div>
-      </div>
-
-      {/* Category Switcher Tabs */}
-      <div className="tm-tabs-wrap">
+      {/* Tabs-as-header (38px–40px): single hairline row with compact tabs + refresh */}
+      <div className="tm-header-bar">
+        <h3 className="tm-sr-only">{t('resourceMonitorTitle')}</h3>
         <div
           role="tablist"
           aria-label={t('resourceCategoriesAria')}
-          className="tp-segmented tm-tabs"
+          className="tp-segmented tm-tabs-header"
         >
-          {(
-            [
-              { id: 'overview', label: t('tabOverview') },
-              { id: 'memory', label: t('tabRam') },
-              { id: 'cpu', label: t('tabCpu') },
-              { id: 'disk', label: t('tabDisk') },
-              { id: 'context', label: t('tabContext') },
-            ] as const
-          ).map((tab) => {
+          {tabs.map((tab) => {
             const isSelected = activeTab === tab.id;
             return (
               <button
@@ -482,6 +457,16 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
             );
           })}
         </div>
+
+        <button
+          type="button"
+          className="tp-icon-btn"
+          onClick={handleManualRefresh}
+          title={t('refreshMetricsNow')}
+          aria-label={t('refreshMetricsNow')}
+        >
+          <RefreshIcon size={13} className={isRefreshing ? 'tp-spin' : undefined} />
+        </button>
       </div>
 
       {/* Main Content Area — compositor-isolated single scroll viewport */}
@@ -494,7 +479,6 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
           overscrollBehavior: 'contain',
         }}
       >
-        {/* OVERVIEW CIRCULAR GAUGES + INTERACTIVE MEMORY ALLOCATION */}
         {activeTab === 'overview' && (
           <>
             <div className="tm-gauges-grid">
@@ -505,8 +489,8 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
               >
                 <CircularGauge
                   percentage={snapshot.memory.systemUsagePercent}
-                  size={62}
-                  strokeWidth={5}
+                  size={58}
+                  strokeWidth={4.5}
                   color={pressureTheme.color}
                   label={`${Math.round(snapshot.memory.systemUsagePercent)}%`}
                   caption={t('tabRam')}
@@ -524,18 +508,17 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
                   </span>
                   <div className="tm-trend-stats" data-slot="resource-trend-stats">
                     <span>
-                      {locale === 'es' ? 'Ahora' : 'Now'}{' '}
-                      <strong>{Math.round(snapshot.memory.systemUsagePercent)}%</strong>
+                      {t('trendNow')} <strong>{Math.round(snapshot.memory.systemUsagePercent)}%</strong>
                     </span>
                     <span>
-                      {locale === 'es' ? 'Pico' : 'Peak'} <strong>{memPeak}%</strong>
+                      {t('trendPeak')} <strong>{memPeak}%</strong>
                     </span>
                   </div>
                   <Sparkline
                     values={appRamHistory}
                     color={pressureTheme.color}
-                    width={156}
-                    height={28}
+                    width={148}
+                    height={26}
                     label="Memory utilization trend"
                   />
                 </div>
@@ -548,8 +531,8 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
               >
                 <CircularGauge
                   percentage={snapshot.cpu.systemUsagePercent}
-                  size={62}
-                  strokeWidth={5}
+                  size={58}
+                  strokeWidth={4.5}
                   color={cpuColor}
                   label={`${Math.round(snapshot.cpu.systemUsagePercent)}%`}
                   caption={t('tabCpu')}
@@ -564,292 +547,85 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
                   </span>
                   <div className="tm-trend-stats" data-slot="resource-trend-stats">
                     <span>
-                      {locale === 'es' ? 'Ahora' : 'Now'}{' '}
-                      <strong>{Math.round(snapshot.cpu.systemUsagePercent)}%</strong>
+                      {t('trendNow')} <strong>{Math.round(snapshot.cpu.systemUsagePercent)}%</strong>
                     </span>
                     <span>
-                      {locale === 'es' ? 'Pico' : 'Peak'} <strong>{cpuPeak}%</strong>
+                      {t('trendPeak')} <strong>{cpuPeak}%</strong>
                     </span>
                   </div>
                   <Sparkline
                     values={appCpuHistory}
                     maxVal={100}
                     color={cpuColor}
-                    width={156}
-                    height={28}
+                    width={148}
+                    height={26}
                     label="CPU utilization trend"
                   />
                 </div>
               </button>
             </div>
 
-            <div className="tm-hero-card tm-segments-card">
-              <div className="tm-alloc-section tm-alloc-section--flush">
-                {breakdownItems.some((group) => group.memoryBytes > 0) && (
-                  <div className="tm-alloc-bar" aria-hidden="true">
-                    {breakdownItems
-                      .filter((group) => group.memoryBytes > 0)
-                      .map((group) => (
-                        <div
-                          key={group.id}
-                          data-dimmed={
-                            activeSegmentId && activeSegmentId !== group.id ? 'true' : undefined
-                          }
-                          data-highlighted={activeSegmentId === group.id ? 'true' : undefined}
-                          className={`tm-alloc-seg tm-alloc-seg--${group.tone}`}
-                          style={{ width: `${Math.max(4, group.pctOfApp)}%` }}
-                        />
-                      ))}
-                  </div>
-                )}
+            <SystemResourceMemoryCard
+              variant="overview"
+              snapshot={snapshot}
+              breakdownItems={breakdownItems}
+              activeSegmentId={activeSegmentId}
+              onToggleSegment={handleToggleSegment}
+              onInspectProcesses={() => setActiveTab('memory')}
+            />
 
-                <div className="tm-segments-legend">
-                  {breakdownItems.map((group) => {
-                    const isSelected = activeSegmentId === group.id;
-                    return (
-                      <button
-                        key={group.id}
-                        type="button"
-                        aria-pressed={isSelected}
-                        data-slot="resource-segment-chip"
-                        data-active={isSelected ? 'true' : undefined}
-                        className="tm-segment-chip"
-                        onClick={() =>
-                          setActiveSegmentId((prev) => (prev === group.id ? null : group.id))
-                        }
-                      >
-                        <span className={`tm-dot tm-dot--${group.tone}`} aria-hidden="true" />
-                        <span className="tm-segment-chip__label">{group.label}</span>
-                        <strong className="tm-segment-chip__val">
-                          {formatBytes(group.memoryBytes)}{' '}
-                          <span className="tm-breakdown-pct">({group.pctOfApp}%)</span>
-                        </strong>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <button
-                  type="button"
-                  className="tm-nav-row"
-                  onClick={() => setActiveTab('memory')}
-                >
-                  <span>
-                    {t('viewSubprocessBreakdown', {
-                      count: snapshot.runtime.processes?.length || snapshot.runtime.processCount,
-                    })}
-                  </span>
-                  <span className="tm-nav-row__cta">
-                    <ArrowRightIcon size={12} />
-                  </span>
-                </button>
-
-                <div className="tm-spec-sheet">
-                  <div className="tm-spec-row">
-                    <span className="tm-spec-label">{t('hostPhysicalRamColon')}</span>
-                    <span className="tm-spec-val">
-                      {formatBytes(snapshot.memory.systemUsedBytes)} /{' '}
-                      {formatBytes(snapshot.memory.systemTotalBytes)} (
-                      {snapshot.memory.systemUsagePercent}%)
-                    </span>
-                  </div>
-
-                  {snapshot.memory.jsHeapUsedBytes != null && (
-                    <div className="tm-spec-row">
-                      <span className="tm-spec-label">{t('jsHeapMemoryColon')}</span>
-                      <span className="tm-spec-val">
-                        {formatBytes(snapshot.memory.jsHeapUsedBytes)}
-                        {snapshot.memory.jsHeapLimitBytes
-                          ? ` / ${formatBytes(snapshot.memory.jsHeapLimitBytes, 0)}`
-                          : ''}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+            <OverviewTab
+              snapshot={snapshot}
+              diskColor={diskColor}
+              uiFps={uiFps}
+              contextSummary={contextSummary}
+              transportMetrics={transportMetrics}
+              onSelectTab={setActiveTab}
+            />
           </>
         )}
 
-        {/* HERO CARD: App Total RAM (Visible in Memory tab) */}
         {activeTab === 'memory' && (
-          <div className="tm-hero-card">
-            <div className="tm-hero-top">
-              <div className="tm-hero-left">
-                <CircularGauge
-                  percentage={snapshot.memory.systemUsagePercent}
-                  color={pressureTheme.color}
-                  label={`${Math.round(snapshot.memory.systemUsagePercent)}%`}
-                />
-                <div>
-                  <div className="tm-hero-kicker">{t('appTotalRam')}</div>
-                  <div className="tm-hero-value">
-                    {formatBytes(snapshot.memory.appTotalBytes)}
-                  </div>
-                  <div className="tm-hero-sub">
-                    {t('pctOfSystemRam', {
-                      pct: snapshot.memory.appShareOfSystemPercent,
-                      total: formatBytes(snapshot.memory.systemTotalBytes, 0),
-                    })}
-                    {snapshot.memory.appPrivateBytes != null && (
-                      <span className="tm-hero-sub--accent">
-                        · {formatBytes(snapshot.memory.appPrivateBytes)} {t('privShort')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="tm-hero-sub">
-                    {t('uiPlusCoreColon')} <strong>{formatBytes(snapshot.memory.appCoreBytes)}</strong>
-                    {' · '}
-                    {t('agentsColon')}{' '}
-                    <strong>
-                      {formatBytes(
-                        snapshot.memory.appAgentsBytes ?? snapshot.memory.appTerminalsBytes
-                      )}
-                    </strong>
-                    {snapshot.memory.appMcpsBytes != null && snapshot.memory.appMcpsBytes > 0 && (
-                      <>
-                        {' · '}
-                        MCPs:{' '}
-                        <strong className="tm-hero-sub--violet">
-                          {formatBytes(snapshot.memory.appMcpsBytes)}
-                        </strong>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
+          <>
+            <SystemResourceMemoryCard
+              variant="memory"
+              snapshot={snapshot}
+              breakdownItems={breakdownItems}
+              pressureColor={pressureTheme.color}
+              appRamHistory={appRamHistory}
+              sampleCount={history.length}
+            />
 
-              <div className="tm-hero-spark">
-                <Sparkline
-                  values={appRamHistory}
-                  color={pressureTheme.color}
-                  width={114}
-                  height={34}
-                />
-                <span className="tm-hero-spark__caption">
-                  {t('liveTrendSamples', { count: history.length })}
-                </span>
-              </div>
-            </div>
-
-            {/* Explanatory note in Memory Tab */}
-            <div className="tm-callout">
-              <InfoCircleIcon size={13} />
-              <div>
-                <strong>{t('whyDoesUsageVary')}</strong> <em>{t('memoryExplainPrivateLabel')}</em>{' '}
-                {t('memoryExplainPart1')} <em>{t('memoryExplainWorkingSetLabel')}</em>{' '}
-                {t('memoryExplainPart2')}
-              </div>
-            </div>
-
-            {/* Unified Segmented Memory Allocation Bar & Legend */}
-            <div className="tm-alloc-section">
-              {breakdownItems.some((group) => group.memoryBytes > 0) && (
-                <div className="tm-alloc-bar" aria-hidden="true">
-                  {breakdownItems
-                    .filter((group) => group.memoryBytes > 0)
-                    .map((group) => (
-                      <div
-                        key={group.id}
-                        className={`tm-alloc-seg tm-alloc-seg--${group.tone}`}
-                        style={{ width: `${Math.max(4, group.pctOfApp)}%` }}
-                      />
-                    ))}
-                </div>
-              )}
-
-              <div className="tm-breakdown-list">
-                {breakdownItems.map((group) => (
-                  <div key={group.id} className="tm-breakdown-row">
-                    <div className="tm-breakdown-left">
-                      <span className={`tm-dot tm-dot--${group.tone}`} aria-hidden="true" />
-                      <span className="tm-breakdown-label">{group.label}</span>
-                      <span className="tm-breakdown-count">
-                        {t('procCountParens', { count: group.processCount })}
-                      </span>
-                    </div>
-                    <div className="tm-breakdown-value">
-                      {formatBytes(group.memoryBytes)}{' '}
-                      <span className="tm-breakdown-pct">({group.pctOfApp}%)</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* System Host RAM & JS Heap Spec Sheet */}
-              <div className="tm-spec-sheet">
-                <div className="tm-spec-row">
-                  <span className="tm-spec-label">{t('hostPhysicalRamColon')}</span>
-                  <span className="tm-spec-val">
-                    {formatBytes(snapshot.memory.systemUsedBytes)} /{' '}
-                    {formatBytes(snapshot.memory.systemTotalBytes)} (
-                    {snapshot.memory.systemUsagePercent}%)
-                  </span>
-                </div>
-
-                {snapshot.memory.jsHeapUsedBytes != null && (
-                  <div className="tm-spec-row">
-                    <span className="tm-spec-label">{t('jsHeapMemoryColon')}</span>
-                    <span className="tm-spec-val">
-                      {formatBytes(snapshot.memory.jsHeapUsedBytes)}
-                      {snapshot.memory.jsHeapLimitBytes
-                        ? ` / ${formatBytes(snapshot.memory.jsHeapLimitBytes, 0)}`
-                        : ''}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+            <MemoryProcessTab
+              snapshot={snapshot}
+              onRefresh={handleManualRefresh}
+              procCategoryFilter={procCategoryFilter}
+              setProcCategoryFilter={setProcCategoryFilter}
+              procSearchQuery={procSearchQuery}
+              setProcSearchQuery={setProcSearchQuery}
+              procViewMode={procViewMode}
+              setProcViewMode={setProcViewMode}
+              expandedSections={expandedSections}
+              setExpandedSections={setExpandedSections}
+            />
+          </>
         )}
 
-        {/* DETAILED PROCESS BREAKDOWN (Exclusively in Memory Tab) */}
-        {activeTab === 'memory' && (
-          <MemoryProcessTab
-            snapshot={snapshot}
-            onRefresh={handleManualRefresh}
-            procCategoryFilter={procCategoryFilter}
-            setProcCategoryFilter={setProcCategoryFilter}
-            procSearchQuery={procSearchQuery}
-            setProcSearchQuery={setProcSearchQuery}
-            procViewMode={procViewMode}
-            setProcViewMode={setProcViewMode}
-            expandedSections={expandedSections}
-            setExpandedSections={setExpandedSections}
-          />
-        )}
-
-        {/* OVERVIEW DISK GAUGE, RUNTIME KPI TILES & HEALTH CARDS */}
-        {activeTab === 'overview' && (
-          <OverviewTab
-            snapshot={snapshot}
-            diskColor={diskColor}
-            uiFps={uiFps}
-            contextSummary={contextSummary}
-            transportMetrics={transportMetrics}
-            onSelectTab={setActiveTab}
-          />
-        )}
-
-        {/* DETAILED CPU TAB */}
         {activeTab === 'cpu' && (
           <CpuTab
             snapshot={snapshot}
             sysCpuHistory={sysCpuHistory}
+            appCpuHistory={appCpuHistory}
             cpuColor={cpuColor}
             uiFps={uiFps}
+            refreshIntervalMs={prefs.refreshIntervalMs}
           />
         )}
 
-        {/* DETAILED DISK TAB */}
         {activeTab === 'disk' && (
-          <DiskTab
-            snapshot={snapshot}
-            diskColor={diskColor}
-          />
+          <DiskTab snapshot={snapshot} diskColor={diskColor} />
         )}
 
-        {/* CONTEXT ENGINE TELEMETRY TAB */}
         {activeTab === 'context' && (
           <ContextTab
             externalState={contextState}
@@ -861,7 +637,7 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
         )}
       </div>
 
-      {/* Footer Controls: Update Frequency & Badge Display Mode */}
+      {/* Compact Footer Controls */}
       <div className="tm-footer">
         <div className="tm-footer__row">
           <span className="tm-footer__label">{t('topBarDisplayColon')}</span>

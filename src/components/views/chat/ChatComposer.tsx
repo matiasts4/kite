@@ -57,7 +57,6 @@ import { ComposerCommandMenu } from './ComposerCommandMenu';
 import {
   buildCommandMenuItems,
   commandQueryAt,
-  normalizeProviderSlashName,
   replaceCommandToken,
   type CommandMenuItem,
 } from './composerCommandModel';
@@ -72,6 +71,7 @@ import { loadOperatorConfig, saveOperatorConfig } from '../../../lib/operator/op
 import {
   isCrossProviderSwarmCommand,
   isNativeSwarmCommand,
+  resolveCompactionCapability,
   restoreStash,
   slashIntent,
   stashDraft,
@@ -81,6 +81,7 @@ import {
 import { pasteBecomesFile } from './threadInteraction';
 import { consumeFreshContext, resolveSessionCommand } from './sessionCommands';
 import { askThreadSideQuestion } from '../../../lib/ipc/learningGovernance';
+import type { ContextUsageFacts } from '../../../lib/session/types';
 import { ComposerContextStrip } from './composer/ComposerContextStrip';
 import { AttachMenuPopover } from './composer/AttachMenuPopover';
 import { isPlainKey } from './composer/composerTextHelpers';
@@ -111,6 +112,9 @@ import { usePromptHistory } from './composer/usePromptHistory';
 import type { ChangedFile } from './ChangedFilesCard';
 import { FileCodeIcon, FolderIcon } from './ChatIcons';
 import { ComposerModToolbar } from '../../mods/ComposerModToolbar';
+import { ComposerContextRing } from './composer/ComposerContextRing';
+import { ComposerBotCompanion } from './composer/ComposerBotCompanion';
+import type { AvatarChoice } from '../../AgentAvatar';
 
 export {
   extractUserPromptHistory,
@@ -122,7 +126,10 @@ export {
 
 export interface ChatComposerProps {
   threadId: string;
+  agentId?: string | null;
   agentName?: string;
+  agentAvatar?: AvatarChoice | string | null;
+  companionHasError?: boolean;
   engineLabel?: string;
   threadMode: ChatMode;
   threadPlan?: boolean;
@@ -149,6 +156,16 @@ export interface ChatComposerProps {
   prompt: string;
   attachments: ChatAttachment[];
   totalTokens?: number;
+  threadUsage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedInputTokens?: number;
+    contextWindowTokens?: number;
+    contextUsedTokens?: number;
+  } | null;
+  threadContextUsage?: ContextUsageFacts | null;
+  compactionCheckpoint?: Record<string, unknown> | null;
+  contextWindowTokens?: number | null;
   isRefreshingModels?: boolean;
   catalogState?: CatalogEmptyKind | null;
   onRefreshModels?: (provider: ChatProvider) => void;
@@ -164,8 +181,8 @@ export interface ChatComposerProps {
   onSend: () => void;
   /** Called when the next real message should start a fresh provider session. */
   onFreshContext?: () => void | Promise<unknown>;
-  /** Asks a supporting provider to compact. Does not invent a protocol frame. */
-  onCompact?: () => void;
+  /** Asks a supporting provider to compact, or triggers local deterministic compaction. */
+  onCompact?: (instructions?: string) => void;
   onQueue?: (text: string, attachments?: ChatAttachment[]) => void;
   onSteer?: (text: string, attachments?: ChatAttachment[]) => void | Promise<boolean | void>;
   editingQueuedId?: string | null;
@@ -222,7 +239,10 @@ export interface ChatComposerProps {
 
 export const ChatComposer: React.FC<ChatComposerProps> = ({
   threadId,
+  agentId = null,
   agentName,
+  agentAvatar = null,
+  companionHasError = false,
   engineLabel: _engineLabel,
   threadMode,
   threadPlan,
@@ -248,6 +268,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   paused = false,
   prompt,
   attachments,
+  threadUsage = null,
+  threadContextUsage = null,
+  compactionCheckpoint = null,
+  contextWindowTokens = null,
   catalogState = null,
   isRefreshingModels = false,
   onRefreshModels,
@@ -320,10 +344,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     (voice.boundThreadId === threadId ||
       (voice.activeSurface === 'thread' && !voice.boundThreadId && !voice.directorMode));
   const liveInterim = isVoiceModeActive ? (voice.interimTranscript ?? '').trim() : '';
-  const [holdLiveSpeech, setHoldLiveSpeech] = useState(false);
-  useEffect(() => {
-    if (!liveInterim) setHoldLiveSpeech(false);
-  }, [liveInterim]);
   const {
     items: browserContextSpans,
     prose: draftProse,
@@ -333,7 +353,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     () => browserContextSpans.map((span) => span.context),
     [browserContextSpans],
   );
-  const showLiveSpeech = isVoiceModeActive && !voice.isPausedForDictation && !holdLiveSpeech && liveInterim.length > 0;
+  const showLiveSpeech = false; // Live user speech renders in VoiceTeleprompterDock; keep textarea clean.
   const composerValue = composerTextWithLiveSpeech(draftProse, liveInterim, showLiveSpeech);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const caretRef = useRef({ start: 0, end: 0 });
@@ -352,7 +372,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, []);
   const commitComposerValue = (display: string) => {
     const next = typedDraftFromComposer(display, draftProse, liveInterim, showLiveSpeech);
-    if (next.holdLive) setHoldLiveSpeech(true);
     if (next.typed !== draftProse) onChangeProse(next.typed);
   };
   const onHeightChangeRef = useRef(onHeightChange);
@@ -899,18 +918,20 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
 
-    const providerAdvertisesCompact = availableCommands.some((cmd) => {
-      const normalized = normalizeProviderSlashName(cmd.name);
-      return normalized?.toLowerCase() === '/compact';
-    });
-
-    const command = resolveSessionCommand(draftProse, threadProvider);
+    const compactionCapability = resolveCompactionCapability(threadProvider, availableCommands);
+    const command = resolveSessionCommand(draftProse, threadProvider, undefined, availableCommands);
     if (command.kind === 'compact') {
-      onChangePrompt('');
-      onCompact?.();
-      return;
+      if (onCompact) {
+        onChangePrompt('');
+        onCompact(command.instructions);
+        return;
+      }
+      if (!compactionCapability.supported) {
+        onChangePrompt('');
+        return;
+      }
     }
-    if (command.kind === 'refuse-compact' && !providerAdvertisesCompact) {
+    if (command.kind === 'refuse-compact' && !compactionCapability.supported) {
       setCompactNoticeUnsupported(true);
       onChangePrompt('');
       return;
@@ -1215,7 +1236,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
 
-    if (item.kind === 'command' && item.insertText === '/clear') {
+    if (item.kind === 'command' && (item.insertText === '/clear' || item.insertText === '/new')) {
       setNewSessionArmed(true);
       setCommandActiveIdx(0);
       setDismissedCommandKey(null);
@@ -1224,12 +1245,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
 
-    if (item.kind === 'command' && item.insertText === '/compact') {
+    if (item.kind === 'command' && (item.insertText === '/compact' || item.insertText === '/compress')) {
       setCommandActiveIdx(0);
       setDismissedCommandKey(null);
-      onCompact?.();
-      restoreEditorFocus(0);
-      onChangePrompt('');
+      if (onCompact) {
+        onCompact();
+        restoreEditorFocus(0);
+        onChangePrompt('');
+        return;
+      }
+      onSend();
       return;
     }
 
@@ -1451,6 +1476,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         modelSwitchedLabel={commandNoticeModel ? t('modelSwitchedTo', { model: commandNoticeModel }) : ''}
         newSessionArmed={newSessionArmed}
         newSessionArmedLabel={t('newSessionArmed')}
+        newSessionArmedDetailLabel={t('newSessionArmedDetail')}
         dismissLabel={t('dismiss')}
         onDismissNewSession={() => setNewSessionArmed(false)}
         changedFiles={changedFiles}
@@ -1761,6 +1787,23 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
             {/* Right Actions */}
             <div className="kite-composer-footer-right">
+              {/* Context Occupancy Ring & Compaction Popover */}
+              <ComposerContextRing
+                threadId={threadId}
+                provider={threadProvider}
+                model={threadModel}
+                usage={threadUsage}
+                threadContextUsage={threadContextUsage}
+                compactionCheckpoint={compactionCheckpoint}
+                contextWindowTokens={contextWindowTokens}
+                items={threadItems}
+                availableCommands={availableCommands}
+                running={running}
+                freshContextArmed={newSessionArmed}
+                onCompact={onCompact}
+                onFreshContext={onFreshContext ? () => setNewSessionArmed((prev) => !prev) : undefined}
+              />
+
               {/* Attachment Button with Popover */}
               <AttachMenuPopover onPickAttachments={onPickAttachments} />
 
@@ -1871,6 +1914,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           </div>
         )}
       </ComposerSurface.Main>
+      <ComposerBotCompanion
+        agentId={agentId}
+        agentName={agentName}
+        agentAvatar={agentAvatar}
+        running={running}
+        needsAttention={Boolean(pendingApproval)}
+        hasError={companionHasError}
+        isTyping={prompt.trim().length > 0}
+        dockObstructed={Boolean(pendingApproval || changedFiles.length > 0 || queuedRunsSlot || isVoiceModeActive || compactNoticeUnsupported || commandNoticeModel || newSessionArmed)}
+      />
       </div>
 
       {/* Tier 2: Recessed Lower Context Strip (draft-only; pops out cleanly once chat starts) */}

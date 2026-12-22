@@ -203,17 +203,19 @@ export const ChatWorkEntry: React.FC<{
             setExpanded((v) => !v);
             return;
           }
+          const likelyFolder = isLikelyFolderPath(openPath, workspaceEntries);
           const openInSidebar =
             sidebarFile ||
             e.ctrlKey ||
             e.metaKey ||
-            (!hasText && Boolean(openPath) && isLikelyFolderPath(openPath, workspaceEntries));
+            (!hasText && Boolean(openPath) && likelyFolder);
           if (openInSidebar) {
             e.preventDefault();
             openFileInRightDock({
               candidate: openPath,
               workspaceId: effectiveWorkspaceId,
               preferRendered: true,
+              ...(likelyFolder ? { isDirectory: true } : {}),
             });
             return;
           }

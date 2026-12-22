@@ -6,6 +6,8 @@ import type { SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
+import { normalizeProviderEngine } from '../../../lib/subagentIdentity/subagentPresentation';
+import { resolveSubagentRoleChip } from '../../../lib/subagentIdentity/subagentRoleLabels';
 import { LiveElapsedClock } from '../chat/LiveElapsedClock';
 import { changedFilesForTurn } from '../chat/pane/threadTurnHelpers';
 import { formatInspectorModelName } from './swarmBoardHelpers';
@@ -49,10 +51,33 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
   }, [running, run.updatedAtUnixMs, run.stalled]);
   const stalled = running && isRunStalled(run, stallClockMs, blocked);
   const silentMinutes = stalled ? getRunSilentMinutes(run, stallClockMs) : 0;
-  const visualStatus = blocked || stalled ? 'waiting' : run.status;
+  const rawRunStatus = (run.status ?? '').trim().toLowerCase();
+  const pendingApprovalFlag =
+    hasPendingApproval ||
+    rawRunStatus === 'pendingapproval' ||
+    rawRunStatus === 'pending_approval' ||
+    rawRunStatus === 'waiting_approval' ||
+    rawRunStatus === 'waitingapproval' ||
+    rawRunStatus === 'awaiting_approval';
+  const pendingInputFlag =
+    !pendingApprovalFlag &&
+    (rawRunStatus === 'needsinput' ||
+      rawRunStatus === 'needs_input' ||
+      rawRunStatus === 'waiting_input' ||
+      rawRunStatus === 'waitinginput' ||
+      rawRunStatus === 'awaiting_input');
+  const leadingHasProviderLogo = normalizeProviderEngine(run.provider, run.model) !== null;
+  const visualStatus = pendingApprovalFlag
+    ? 'waiting_approval'
+    : pendingInputFlag
+      ? 'waiting_input'
+      : blocked || stalled
+        ? 'waiting'
+        : run.status;
   const modelLabel = formatInspectorModelName(run.model, run.provider, locale);
   const preview = (stalled && run.stallReason?.trim()) || cleanRunPreviewText(run);
   const roleLabel = formatSubagentDisplayTitle(run, locale);
+  const roleChip = resolveSubagentRoleChip(run.role, roleLabel, run.typeName, run.provider);
   const settledLabel = settledPrefixLabel(run.status, locale);
   const branchOrWorkspace =
     run.branchName?.trim() ||
@@ -99,20 +124,26 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
           <div className="subagent-run-card__top">
             <div className="subagent-run-card__identity">
               <SubagentRoleIcon
+                scope="subagent"
+                provider={run.provider}
+                model={run.model}
                 typeName={run.typeName}
-                role={roleLabel}
+                role={run.role || roleLabel}
+                id={run.subagentId}
                 status={visualStatus}
+                hasPendingApproval={pendingApprovalFlag}
+                hasPendingUserInput={pendingInputFlag}
                 variant="badge"
                 size={18}
               />
               <span className="subagent-run-card__role">{roleLabel}</span>
-              {run.typeName &&
-                run.typeName.toLowerCase() !== (run.provider ?? '').toLowerCase() &&
-                run.typeName.toLowerCase() !== roleLabel.toLowerCase() && (
-                  <span className="subagent-inspector__type-label">{run.typeName}</span>
-                )}
+              {roleChip && (
+                <span className="subagent-inspector__type-label" data-testid="subagent-run-card-role-chip">
+                  {roleChip}
+                </span>
+              )}
               <span className="subagent-badge subagent-badge--model">
-                {run.provider && <BrandLogo engine={run.provider} size={11} />}
+                {run.provider && !leadingHasProviderLogo && <BrandLogo engine={run.provider} size={11} />}
                 <span>{modelLabel}</span>
               </span>
               {branchOrWorkspace && (

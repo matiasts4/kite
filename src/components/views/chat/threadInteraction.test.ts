@@ -39,6 +39,7 @@ import {
   shelfFor,
   shelfPlacement,
   compactSendText,
+  resolveCompactionCapability,
   resolveThreadCompletedTimestamp,
   sidebarThreads,
   slashIntent,
@@ -548,11 +549,36 @@ describe('stash files, goals, slash position, and handoff', () => {
 });
 
 describe('composer fresh context and compact', () => {
-  it('sends /compact only for codex and claude', () => {
+  it('resolves native (with/without instructions) and deterministic compaction capabilities', () => {
     expect(compactSendText('codex')).toBe('/compact');
     expect(compactSendText('claude')).toBe('/compact');
-    expect(compactSendText('grok')).toBeNull();
-    expect(compactSendText('opencode')).toBeNull();
+    expect(compactSendText('opencode')).toBe('/compact');
+    expect(compactSendText('hermes')).toBe('/compress');
+    expect(compactSendText('antigravity')).toBe('/compact');
+    expect(compactSendText('grok')).toBe('/compact');
+    expect(compactSendText('cursor')).toBe('/compact');
+
+    expect(resolveCompactionCapability('codex')).toEqual({
+      supported: true,
+      mode: 'native',
+      command: '/compact',
+      supportsInstructions: true,
+      source: 'native',
+    });
+    expect(resolveCompactionCapability('antigravity')).toEqual({
+      supported: true,
+      mode: 'native',
+      command: '/compact',
+      supportsInstructions: false,
+      source: 'native',
+    });
+    expect(resolveCompactionCapability('cursor')).toEqual({
+      supported: true,
+      mode: 'deterministic',
+      command: '/compact',
+      supportsInstructions: true,
+      source: 'deterministic',
+    });
   });
 
   it('stores freshContext on the next real send and carries /compact without dropping earlier messages', async () => {
@@ -622,7 +648,6 @@ describe('composer fresh context and compact', () => {
     view.rerender(createElement(Harness, { key: 'grok', provider: 'grok', initial: '/compact' }));
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
     expect(onSend).not.toHaveBeenCalled();
-    expect(screen.getByText('This provider cannot compact.')).toBeInTheDocument();
     expect(screen.getByText('Restore this turn')).toBeInTheDocument();
 
     onSend.mockClear();

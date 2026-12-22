@@ -756,8 +756,12 @@ export const SubagentsTab: React.FC = () => {
                   variant="field"
                   className="settings-select"
                   value={selectedProvider}
-                  triggerEngine={selectedProvider}
-                  triggerLabel={getEngineDisplayName(selectedProvider)}
+                  triggerEngine={selectedProvider || undefined}
+                  triggerLabel={
+                    selectedProvider
+                      ? getEngineDisplayName(selectedProvider)
+                      : t('subagentsLoadingModels')
+                  }
                   rows={providerRows}
                   disabled={saving || loading}
                   onSelect={(id) => {
@@ -836,7 +840,9 @@ export const SubagentsTab: React.FC = () => {
                   className="ui-field subagent-settings__input"
                   aria-label={t('subagentsCustomModelAria')}
                   placeholder={t('subagentsCustomModelPlaceholder', {
-                    provider: getEngineDisplayName(selectedProvider),
+                    provider: selectedProvider
+                      ? getEngineDisplayName(selectedProvider)
+                      : t('subagentsProviderLabel'),
                   })}
                   value={customModel}
                   disabled={saving || loading}

@@ -17,7 +17,11 @@ import {
 } from '../../voice/voiceSessionStore';
 import {
   buildDirectorRestrictedReceipt,
+  buildScopeRestrictedReceipt,
+  buildThreadScopeRestrictedReceipt,
   isArgosDirectorAuthorized,
+  isThreadLocalViewAuthorized,
+  resolveVoiceAuthorityTier,
 } from '../../capabilities/authority';
 import { sendUiRequest } from '../ui-bus';
 import { executeLaunchThreadAction } from './launchThread';
@@ -217,13 +221,24 @@ function resolveOpenSplitThreadByQuery(
   return { notOpen: true };
 }
 
+const THREAD_LOCAL_DOCK_PANELS = new Set<string>([
+  'browser',
+  'files',
+  'diffs',
+  'terminal',
+  'voice-transcript',
+  'show',
+  'odd-tracker',
+  'agents',
+]);
+
 export async function executeControlDockAction(
   args: ControlDockInput,
   actionIdx: number = 0,
   context?: TurnContext,
   options?: { timeoutMs?: number }
 ): Promise<ActionReceipt> {
-  if (!isArgosDirectorAuthorized(context)) {
+  if (!isThreadLocalViewAuthorized(context)) {
     return buildDirectorRestrictedReceipt('control_dock', actionIdx);
   }
 
@@ -233,6 +248,15 @@ export async function executeControlDockAction(
     args.panel === 'left-sidebar'
       ? 'left-sidebar'
       : args.region;
+
+  if (resolveVoiceAuthorityTier(context) === 'thread_local') {
+    if (normalizedRegion === 'left-sidebar') {
+      return buildThreadScopeRestrictedReceipt('control_dock', actionIdx, 'left-sidebar');
+    }
+    if (args.panel && !THREAD_LOCAL_DOCK_PANELS.has(args.panel)) {
+      return buildThreadScopeRestrictedReceipt('control_dock', actionIdx, args.panel);
+    }
+  }
 
   const normalizedUrl = args.url ? normalizeBrowserUrl(args.url) : undefined;
   const payload: Record<string, unknown> = {
@@ -465,7 +489,7 @@ export async function materializeVoiceSessionToThread(
   context?: TurnContext
 ): Promise<ActionReceipt> {
   if (!isArgosDirectorAuthorized(context)) {
-    return buildDirectorRestrictedReceipt('control_thread_layout', actionIdx);
+    return buildScopeRestrictedReceipt('control_thread_layout', context, actionIdx);
   }
 
   const snap = voiceSessionStore.getSnapshot();
@@ -641,7 +665,7 @@ export async function executeControlThreadLayoutAction(
   context?: TurnContext
 ): Promise<ActionReceipt> {
   if (!isArgosDirectorAuthorized(context)) {
-    return buildDirectorRestrictedReceipt('control_thread_layout', actionIdx);
+    return buildScopeRestrictedReceipt('control_thread_layout', context, actionIdx);
   }
 
   if (args.operation === 'materialize_voice') {

@@ -577,11 +577,11 @@ export function sortThreadsForRoster<T extends ThreadChronologyCandidate>(
   };
 }
 
-/** Literal turn text for providers that can compact. Others must not be sent. */
-export function compactSendText(provider: string): '/compact' | null {
-  if (provider === 'codex' || provider === 'claude') return '/compact';
-  return null;
-}
+export {
+  compactSendText,
+  resolveCompactionCapability,
+  type CompactionCapability,
+} from './compactionCapability';
 
 export interface ActiveSubagentSummaryLike {
   subagentId?: string | null;

@@ -63,6 +63,15 @@ export interface CacheLedgerSummaryView {
   topAttributionCause: string | null;
 }
 
+export interface ContextQuotaEconomyView {
+  cacheHitPct: number;
+  subagentSharePct: number;
+  avgTurnsPerSubagent: number;
+  highEffortSharePct: number;
+  turnCount: number;
+  duplicateRulesCount: number;
+}
+
 export interface CtxEconomyConfigView {
   enabled: boolean;
   shadow: boolean;
@@ -215,6 +224,7 @@ export interface ContextMonitorView {
   quotaPreservation: QuotaPreservationView;
   economy?: ContextEconomySummary;
   cacheLedger?: CacheLedgerSummaryView;
+  quotaEconomy?: ContextQuotaEconomyView;
   browserCost?: BrowserCostSummaryView;
   androidCost?: BrowserCostSummaryView;
 }
@@ -736,6 +746,18 @@ export function parseContextMonitorEnvelope(payload: unknown): ContextMonitorSta
           topAttributionCause: text(
             ledgerRaw.topAttributionCause ?? ledgerRaw.top_attribution_cause
           ),
+        };
+      })(),
+      quotaEconomy: (() => {
+        const qeRaw = asRecord(root.quotaEconomy ?? root.quota_economy);
+        if (!qeRaw) return undefined;
+        return {
+          cacheHitPct: num(qeRaw.cacheHitPct ?? qeRaw.cache_hit_pct),
+          subagentSharePct: num(qeRaw.subagentSharePct ?? qeRaw.subagent_share_pct),
+          avgTurnsPerSubagent: num(qeRaw.avgTurnsPerSubagent ?? qeRaw.avg_turns_per_subagent),
+          highEffortSharePct: num(qeRaw.highEffortSharePct ?? qeRaw.high_effort_share_pct),
+          turnCount: num(qeRaw.turnCount ?? qeRaw.turn_count),
+          duplicateRulesCount: num(qeRaw.duplicateRulesCount ?? qeRaw.duplicate_rules_count),
         };
       })(),
       browserCost: parseBrowserCostSummary(root.browser_cost ?? root.browserCost),

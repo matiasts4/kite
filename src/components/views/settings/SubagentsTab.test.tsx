@@ -935,4 +935,41 @@ describe('SubagentsTab', () => {
 
     expect(screen.getByRole('button', { name: 'Strict' })).toHaveAttribute('aria-pressed', 'true');
   });
+
+  it('defaults stack builder provider to configured defaultDelegation instead of hardcoded grok/grok-4.7', async () => {
+    state = {
+      ...structuredClone(INITIAL_SNAPSHOT),
+      settings: {
+        stack: [
+          {
+            provider: 'antigravity',
+            model: 'gemini-3-flash',
+            effort: 'high',
+            enabled: true,
+          },
+        ],
+        defaultDelegation: {
+          provider: 'antigravity',
+          model: 'gemini-3-flash',
+          effort: 'high',
+        },
+        defaultOrchestrator: null,
+        browserDelegation: null,
+        overridePolicy: 'ask',
+      },
+    };
+
+    render(<SubagentsTab />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: 'Provider' })).toHaveTextContent(/Antigravity/i);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent(/Gemini 3 Flash/i);
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      'list_chat_provider_models',
+      expect.objectContaining({ provider: 'grok' })
+    );
+  });
 });

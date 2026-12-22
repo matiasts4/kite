@@ -7,7 +7,8 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
-import { isEphemeralDraftId } from '../ephemeralDraft';
+import { buildEphemeralDraftThread, isEphemeralDraftId } from '../ephemeralDraft';
+import { initEmbeddedChatView, useHealMissingGridThreads } from './embeddedHydration';
 import {
   createDraftConfig,
   type ChatDraftConfig,
@@ -64,6 +65,7 @@ export interface UseThreadHydrationParams {
   maximizedLeafId: string | null;
   skipInitialSpinnerRef: MutableRefObject<boolean>;
   isMountedRef: MutableRefObject<boolean>;
+  threadsMap?: Record<string, ExtendedChatThread>;
   threadsMapRef: MutableRefObject<Record<string, ExtendedChatThread>>;
   setThreadsMap: Dispatch<SetStateAction<Record<string, ExtendedChatThread>>>;
   knownThreadsListRef: MutableRefObject<ExtendedChatThread[]>;
@@ -124,6 +126,7 @@ export function useThreadHydration({
   maximizedLeafId,
   skipInitialSpinnerRef,
   isMountedRef,
+  threadsMap,
   threadsMapRef,
   setThreadsMap,
   knownThreadsListRef,
@@ -383,7 +386,17 @@ export function useThreadHydration({
           updateLayout: true,
           persistLayout: false,
         });
+        return;
       }
+      // If an ephemeral draft tab was restored or discarded, materialize a clean
+      // blank draft instead of silently leaving the previous thread on screen.
+      const draftConfig = createDraftConfig(defaultProvider, null, null, agentId ? { workspaceId: workspaceId ?? null } : undefined);
+      const freshDraft = threadWithResolvedBinding(
+        buildEphemeralDraftThread({ id: threadId, agentId, workspaceId: workspaceId ?? null, draftConfig }),
+      );
+      threadsMapRef.current = { ...threadsMapRef.current, [threadId]: freshDraft };
+      setThreadsMap((prev) => ({ ...prev, [threadId]: freshDraft }));
+      applySwitchedThread(threadId, freshDraft, { updateLayout: true, persistLayout: false });
       return;
     }
 
@@ -680,18 +693,18 @@ export function useThreadHydration({
     }
     void fetchDynamicModels(defaultProvider, false);
     void checkLiveRuns();
+
+    if (embedded && !agentId) {
+      await initEmbeddedChatView({ targetTid: initialThreadIdRef.current, agentId, workspaceId, defaultProvider, requestSeq, switchRequestSeqRef, isMountedRef, gridThreadIdsRef, threadsMapRef, setThreadsMap, setKnownThreadsList, setIsLoadingInitial, threadWithResolvedBinding, applySwitchedThread, loadSummaries: loadChatSummariesWithFallback });
+      return;
+    }
+
     try {
       const [initialSummaries, savedGrid]: [ExtendedChatThread[], SavedGridState | null] = agentId
         ? [await loadChatSummariesWithFallback(agentId), null]
-        : await Promise.all([
-            loadChatSummariesWithFallback(agentId),
-            loadSavedGrid(initialThreadIdRef.current),
-          ]);
+        : await Promise.all([loadChatSummariesWithFallback(agentId), loadSavedGrid(initialThreadIdRef.current)]);
       if (!isMountedRef.current) return;
-      if (switchRequestSeqRef.current !== requestSeq) {
-        setIsLoadingInitial(false);
-        return;
-      }
+      if (switchRequestSeqRef.current !== requestSeq) { setIsLoadingInitial(false); return; }
 
       let summaries = initialSummaries;
       setKnownThreadsList(summaries);
@@ -967,6 +980,8 @@ export function useThreadHydration({
     }
     void switchToThread(initialThreadId);
   }, [workspaceId, agentId, initialThreadId]);
+
+  useHealMissingGridThreads({ enabledRef: hasInitializedRef, gridThreadIds, threadsMap, agentId, workspaceId, defaultProvider, activeSwitchTargetRef, threadsMapRef, setThreadsMap, setIsLoadingInitial, threadWithResolvedBinding, ensureThreadLoaded });
 
   return {
     applySwitchedThread,

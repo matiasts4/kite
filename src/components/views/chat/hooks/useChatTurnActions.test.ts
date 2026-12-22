@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type { ExtendedChatThread } from '../types';
+import type { ChatItem } from '../../../../types';
 import { useChatTurnActions } from './useChatTurnActions';
+import { DEFAULT_TAIL_LIMIT } from '../session/threadPrefetch';
 import { invokeCommand } from '../../../../lib/ipc';
 
 vi.mock('../../../../lib/ipc', () => ({
@@ -735,7 +737,8 @@ describe('useChatTurnActions', () => {
   });
 
   it('omits tailLimit on start_chat_turn when the thread is already fully hydrated so sending never re-truncates history', async () => {
-    const fullItems = Array.from({ length: 65 }, (_, idx) => ({
+    const fullCount = DEFAULT_TAIL_LIMIT + 15;
+    const fullItems = Array.from({ length: fullCount }, (_, idx) => ({
       id: `full-item-${idx + 1}`,
       kind: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
       title: null,
@@ -756,7 +759,7 @@ describe('useChatTurnActions', () => {
       items: fullItems,
       hasEarlierItems: false,
       loadedFromIndex: 0,
-      totalItemsCount: 65,
+      totalItemsCount: fullCount,
     } as unknown as ExtendedChatThread;
 
     let threadsMap: Record<string, ExtendedChatThread> = { 't-full-expanded': fullThread };
@@ -805,6 +808,83 @@ describe('useChatTurnActions', () => {
     const startCall = invokedPayloads.find((c) => c.cmd === 'start_chat_turn');
     expect(startCall).toBeDefined();
     expect(startCall?.payload).not.toHaveProperty('tailLimit');
+    unmount();
+  });
+
+  it('sends /compact without attaching or clearing staged composer attachments and marks optimistic user item internalCompaction', async () => {
+    const thread: ExtendedChatThread = {
+      id: 't-compact-att',
+      provider: 'antigravity',
+      mode: 'agent',
+      status: 'idle',
+      workspaceId: 'ws-1',
+      items: [],
+    } as unknown as ExtendedChatThread;
+
+    let threadsMap: Record<string, ExtendedChatThread> = { 't-compact-att': thread };
+    const threadsMapRef = { current: threadsMap };
+    const optimisticItemsSnapshots: ChatItem[][] = [];
+    const setThreadsMap = vi.fn((updater: any) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+      threadsMapRef.current = threadsMap;
+      if (threadsMap['t-compact-att']?.items?.length) {
+        optimisticItemsSnapshots.push([...threadsMap['t-compact-att'].items]);
+      }
+    });
+    const writeAttachments = vi.fn();
+    const invokedPayloads: Array<{ cmd: string; payload: any }> = [];
+    (invokeCommand as any).mockImplementation(async (cmd: string, payload: any) => {
+      invokedPayloads.push({ cmd, payload });
+      if (cmd === 'start_chat_turn') {
+        return {
+          schemaVersion: 1,
+          runId: 'run-cmp-att-1',
+          thread: { ...thread, status: 'running' },
+        };
+      }
+      return undefined;
+    });
+
+    const stagedImage = {
+      resourceId: 'att-1',
+      name: 'image.png',
+      path: 'C:/tmp/image.png',
+      mimeType: 'image/png',
+    };
+
+    const { result, unmount } = renderHook(() =>
+      useChatTurnActions({
+        agentId: null,
+        threadsMap,
+        threadsMapRef,
+        setThreadsMap,
+        promptMap: { 't-compact-att': 'draft prose' },
+        setPromptMap: vi.fn(),
+        attachmentsMap: { 't-compact-att': [stagedImage as any] },
+        writeAttachments,
+        threadWithResolvedBinding: (t) => t,
+        notifyThreadsChanged: vi.fn(),
+        isMountedRef: { current: true },
+        activePollRunsRef: { current: new Set<string>() },
+        activePollThreadsRef: { current: new Map<string, string>() },
+        inFlightSendsRef: { current: new Map() },
+        sendSeqRef: { current: {} },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSendPrompt('t-compact-att', '/compact');
+    });
+
+    const startCall = invokedPayloads.find((c) => c.cmd === 'start_chat_turn');
+    expect(startCall).toBeDefined();
+    expect(startCall?.payload.prompt).toBe('/compact');
+    expect(startCall?.payload.attachments).toEqual([]);
+    expect(writeAttachments).not.toHaveBeenCalled();
+    const optimisticCompactUser = optimisticItemsSnapshots
+      .flat()
+      .find((it) => it.kind === 'user' && it.text === '/compact');
+    expect(optimisticCompactUser?.internalCompaction).toBe(true);
     unmount();
   });
 });

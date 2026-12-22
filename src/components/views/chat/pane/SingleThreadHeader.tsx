@@ -25,6 +25,7 @@ import { isEphemeralDraftId } from '../ephemeralDraft';
 import { BrandLogo } from '../../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
 import { resolveDockScopeKey, useDockScopeState } from '../../../dock/dockScopeStore';
+import { useThreadViewAnchor } from '../../../../lib/workbench';
 import { useEffectiveLayoutStructure } from '../../../../lib/templates/useSurfaceSlot';
 import { getPlatform } from '../../../../lib/shortcuts/shortcutsRegistry';
 import type { ExtendedChatThread } from '../types';
@@ -33,7 +34,31 @@ import type { UseThreadBranchesResult } from './useThreadBranches';
 import { useMessages } from '../../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
 import { useRemoteNodes } from '../../../../hooks/useRemoteNodes';
+import { useWindowDragHandlers } from '../../../chrome/useWindowDragHandlers';
 import { PortThreadPopover } from './PortThreadPopover';
+
+function useIsWorkbenchTopChrome(headerRef: React.RefObject<HTMLElement | null>): boolean {
+  const [active, setActive] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    return document.querySelector('.app-frame')?.getAttribute('data-workbench-top-chrome') === 'true';
+  });
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const appFrame = headerRef.current?.closest('.app-frame') ?? document.querySelector('.app-frame');
+    if (!appFrame) {
+      setActive(false);
+      return;
+    }
+    const sync = () => setActive(appFrame.getAttribute('data-workbench-top-chrome') === 'true');
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(appFrame, { attributes: true, attributeFilter: ['data-workbench-top-chrome'] });
+    return () => observer.disconnect();
+  }, [headerRef]);
+
+  return active;
+}
 
 export interface SingleThreadHeaderProps {
   thread: ExtendedChatThread;
@@ -62,6 +87,7 @@ export interface SingleThreadHeaderProps {
   dockPosition?: 'right' | 'bottom';
   onToggleRightDock?: () => void;
   showRightDockToggle?: boolean;
+  isTopLeftPane?: boolean;
   isMulti: boolean;
   canSplit?: boolean;
   isMaximized?: boolean;
@@ -99,6 +125,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   dockPosition,
   onToggleRightDock,
   showRightDockToggle = true,
+  isTopLeftPane = true,
   isMulti,
   canSplit = true,
   isMaximized = false,
@@ -109,11 +136,14 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   onClosePane,
 }) => {
   const { t } = useMessages(chatViewCoreMessages);
+  const dragHandlers = useWindowDragHandlers();
   const { nodes: remoteNodes } = useRemoteNodes();
   const [wsDropdownOpen, setWsDropdownOpen] = useState(false);
   const [splitMenuOpen, setSplitMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
   const wsDropdownRef = useRef<HTMLDivElement>(null);
   const splitMenuRef = useRef<HTMLDivElement>(null);
+  const isWorkbenchSubBar = useIsWorkbenchTopChrome(headerRef);
 
   const {
     isRepo,
@@ -172,7 +202,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   const canDragTitle = isMulti && editingTitleId !== thread.id;
   const layoutStructure = useEffectiveLayoutStructure();
   const resolvedDockPosition = dockPosition ?? layoutStructure.dockPosition;
-  const dockScopeState = useDockScopeState(resolveDockScopeKey('chat', thread.id));
+  const dockViewAnchor = useThreadViewAnchor(thread.id);
+  const dockScopeState = useDockScopeState(resolveDockScopeKey('chat', dockViewAnchor));
   const isBottomOnlyDockLayout =
     resolvedDockPosition === 'bottom' &&
     (layoutStructure.bottomDrawer.visibility !== 'closed' || dockScopeState.bottomDrawerTabs.length > 0);
@@ -185,10 +216,23 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   const platform = getPlatform();
 
   return (
-    <header className="chat-thread-header" role="toolbar" aria-label={t('threadHeaderAria')}>
-      <div className="chat-thread-header__place">
+    <header
+      ref={headerRef}
+      className="chat-thread-header"
+      role="toolbar"
+      aria-label={t('threadHeaderAria')}
+      data-top-right-chrome={showRightDockToggle && !isWorkbenchSubBar ? 'true' : undefined}
+      data-top-left-chrome={isTopLeftPane && !isWorkbenchSubBar ? 'true' : undefined}
+      data-workbench-subbar={isWorkbenchSubBar ? 'true' : undefined}
+      data-tauri-drag-region={isWorkbenchSubBar ? undefined : 'deep'}
+      onMouseDown={isWorkbenchSubBar ? undefined : dragHandlers.onMouseDown}
+      onDoubleClick={isWorkbenchSubBar ? undefined : dragHandlers.onDoubleClick}
+    >
+      <div
+        className="chat-thread-header__place"
+      >
         {/* Workspace / Project selector */}
-        <div className="chat-thread-header__menu-wrap" ref={wsDropdownRef}>
+        <div className="chat-thread-header__menu-wrap chat-thread-header__ws-wrap" ref={wsDropdownRef}>
           <button
             type="button"
             className={`chat-thread-header__ws-btn${wsDropdownOpen ? ' chat-thread-header__ws-btn--active' : ''}`}
@@ -212,7 +256,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           </button>
 
           {wsDropdownOpen && (
-            <div className="chat-thread-header__menu" onClick={(e) => e.stopPropagation()}>
+            <div className="chat-thread-header__menu" data-no-drag data-tauri-drag-region="false" onClick={(e) => e.stopPropagation()}>
               <div className="chat-thread-header__menu-header">{t('selectProjectHeader')}</div>
               <div className="chat-thread-header__menu-list">
                 {(() => {
@@ -304,7 +348,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
             </button>
 
             {branchDropdownOpen && (
-              <div className="chat-thread-header__menu chat-thread-header__menu--branch" onClick={(e) => e.stopPropagation()}>
+              <div className="chat-thread-header__menu chat-thread-header__menu--branch" data-no-drag data-tauri-drag-region="false" onClick={(e) => e.stopPropagation()}>
                 <div className="chat-thread-header__menu-header">
                   <span>{t('gitBranchesHeader')}</span>
                   {!isCreatingBranch && (
@@ -422,6 +466,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
         {editingTitleId === thread.id ? (
           <div
             className="chat-rail-rename chat-rail-rename--row"
+            data-no-drag
+            data-tauri-drag-region="false"
             onClick={(e) => e.stopPropagation()}
           >
             <input
@@ -453,11 +499,27 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               <CloseIcon size={12} />
             </button>
           </div>
+        ) : isWorkbenchSubBar ? (
+          <button
+            type="button"
+            className="chat-thread-header__regen-btn"
+            data-testid="thread-subbar-rename-btn"
+            aria-label={t('renameChatTitle')}
+            title={t('renameChatTitle')}
+            onClick={(e) => {
+              e.stopPropagation();
+              onStartRename(thread.id, thread.title);
+            }}
+          >
+            <PencilIcon size={11} />
+          </button>
         ) : (
           <div
             className={`chat-thread-header__title-wrap${
               canDragTitle ? ' chat-thread-header__title-wrap--draggable' : ''
             }`}
+            data-no-drag
+            data-tauri-drag-region="false"
             draggable={canDragTitle}
             onDragStart={(e) => {
               if (!canDragTitle) return;
@@ -501,7 +563,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
       </div>
 
       {/* Trailing controls */}
-      <div className="chat-thread-header__trailing">
+      <div className="chat-thread-header__trailing" data-no-drag data-tauri-drag-region="false">
         {/* Informative model badge */}
         <span className="chat-thread-header__model">
           <BrandLogo
@@ -543,8 +605,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           />
         )}
 
-        {/* Split Controls */}
-        {onSplit && (
+        {/* Split Controls (omitted inside unified Center Workbench where tab strip owns splitting) */}
+        {!isWorkbenchSubBar && onSplit && (
           <div className="chat-thread-header__split-group" ref={splitMenuRef}>
             <button
               type="button"
@@ -689,8 +751,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           </div>
         )}
 
-        {/* RightDock / Side Panel Toggle (only on rightmost top split pane) */}
-        {showRightDockToggle && (
+        {/* RightDock / Side Panel Toggle (only on rightmost top split pane; omitted under workbench tab strip) */}
+        {showRightDockToggle && !isWorkbenchSubBar && (
           <button
             type="button"
             className={`chrome-button${resolvedDockVisible ? ' chrome-button--selected' : ''}`}
@@ -714,8 +776,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           </button>
         )}
 
-        {/* Maximize / Restore pane in multi-pane view */}
-        {isMulti && onToggleMaximize && (
+        {/* Maximize / Restore pane in multi-pane view (omitted under Center Workbench tab strip) */}
+        {!isWorkbenchSubBar && isMulti && onToggleMaximize && (
           <button
             type="button"
             className="chrome-button"
@@ -735,8 +797,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           </button>
         )}
 
-        {/* Close pane if in multi-pane view */}
-        {isMulti && (
+        {/* Close pane if in multi-pane view (omitted under Center Workbench tab strip) */}
+        {!isWorkbenchSubBar && isMulti && (
           <button
             type="button"
             className="chrome-button chat-thread-header__close"

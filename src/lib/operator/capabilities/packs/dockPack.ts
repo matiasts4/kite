@@ -34,12 +34,14 @@ export const dockPack: CapabilityPackSpec = {
   title: 'Sidebars, RightDock & Panel Controls',
   indexSummary: 'Abrir, enfocar u ocultar la barra lateral izquierda, RightDock (agents, browser, diffs, files, terminal, tasks, voice-transcript) o bottom-drawer.',
   directorOnly: true,
+  scope: 'argos_global',
   operations: {
     open_panel: {
       name: 'open_panel',
       summary: 'Abrir o mostrar un panel en RightDock o bottom-drawer.',
       paramsHint: '{ panel: browser|agents|files|diffs|terminal|tasks|prompts|voice-transcript|quotas|skills|odd-tracker|project-roadmap|show, region?, filePath?, url?, taskId? }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: DockPanelParamsSchema,
       execute: async (params, { actionIdx, context }) =>
         executeControlDockAction(
@@ -53,6 +55,7 @@ export const dockPack: CapabilityPackSpec = {
       summary: 'Cerrar una pestaña del RightDock o drawer.',
       paramsHint: '{ panel, region? }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({
         panel: z.enum(DOCK_PANELS),
         region: z.enum(['right-dock', 'bottom-drawer']).optional(),
@@ -69,6 +72,7 @@ export const dockPack: CapabilityPackSpec = {
       summary: 'Enfocar una pestaña ya abierta en el dock.',
       paramsHint: '{ panel, region? }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({
         panel: z.enum(DOCK_PANELS),
         region: z.enum(['right-dock', 'bottom-drawer']).optional(),
@@ -85,6 +89,7 @@ export const dockPack: CapabilityPackSpec = {
       summary: 'Mostrar, ocultar o alternar la barra izquierda, el RightDock derecho o el drawer inferior.',
       paramsHint: '{ visible?: boolean, region?: right-dock|bottom-drawer|left-sidebar }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({
         visible: z.boolean().optional(),
         region: z.enum(['right-dock', 'bottom-drawer', 'left-sidebar']).optional(),
@@ -101,6 +106,7 @@ export const dockPack: CapabilityPackSpec = {
       summary: 'Mostrar, minimizar u alternar la barra lateral izquierda de navegación y proyectos.',
       paramsHint: '{ visible?: boolean }',
       directorOnly: true,
+      scope: 'argos_global',
       schema: z.object({
         visible: z.boolean().optional(),
       }),
@@ -116,6 +122,7 @@ export const dockPack: CapabilityPackSpec = {
       summary: 'Abrir el panel de transcripción en vivo de Voice Mode en el RightDock.',
       paramsHint: '{ threadId?: string }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({
         threadId: z.string().optional(),
       }),

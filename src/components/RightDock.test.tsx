@@ -10,8 +10,8 @@ import { getBrowserSurfaceSession } from './views/browser/browserSurfaceRegistry
 vi.mock('./views/BrowserView', () => ({
   BrowserView: () => <div data-testid="mock-browser-view">Browser View</div>,
 }));
-vi.mock('./views/FilesView', () => ({
-  FilesView: () => <div data-testid="mock-files-view">Files View</div>,
+vi.mock('./views/files/FilesExplorerPanel', () => ({
+  FilesExplorerPanel: () => <div data-testid="mock-files-explorer-panel">Files Explorer Panel</div>,
 }));
 vi.mock('./views/diffs/DiffsView', () => ({
   DiffsView: () => <div data-testid="mock-diffs-view">Diffs View</div>,
@@ -146,27 +146,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(screen.getByTestId('app-browser-sidebar')).toBeInTheDocument();
   });
 
-  it('renders dock aside with resize grip when visible is true and not fullscreen', () => {
-    render(
-      <RightDock
-        visible={true}
-        onClose={vi.fn()}
-        workspaceId="ws-1"
-      />
-    );
-
-    const aside = screen.getByTestId('app-browser-sidebar');
-    expect(aside).toBeInTheDocument();
-    expect(aside.classList.contains('app-browser-sidebar--fullscreen')).toBe(false);
-
-    const grip = screen.getByLabelText('Resize side panel');
-    expect(grip).toBeInTheDocument();
-
-    // Spacer should not exist when not fullscreen
-    expect(document.querySelector('.app-browser-sidebar__spacer')).toBeNull();
-  });
-
-  it('toggles fullscreen mode, renders spacer, and hides resize grip on maximize button click', () => {
+  it('renders dock aside with resize grip when visible is true and omits fullscreen mode', () => {
     render(
       <div className="workspace-shell">
         <div data-testid="sibling-pane">Main Pane</div>
@@ -178,37 +158,61 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       </div>
     );
 
-    const fullscreenBtn = screen.getByTitle('Full screen');
-    expect(fullscreenBtn).toBeInTheDocument();
-
-    // Click to enter fullscreen
-    fireEvent.click(fullscreenBtn);
-
     const aside = screen.getByTestId('app-browser-sidebar');
-    expect(aside.classList.contains('app-browser-sidebar--fullscreen')).toBe(true);
-
-    // Spacer should now be rendered in the DOM
-    const spacer = document.querySelector('.app-browser-sidebar__spacer');
-    expect(spacer).not.toBeNull();
-
-    // Resize grip should be hidden while in fullscreen
-    expect(screen.queryByLabelText('Resize side panel')).toBeNull();
-
-    // Background sibling should have inert attribute
-    const sibling = screen.getByTestId('sibling-pane');
-    expect(sibling.hasAttribute('inert')).toBe(true);
-
-    // Button title changes to Exit full screen
-    const exitBtn = screen.getByTitle('Exit full screen');
-    expect(exitBtn).toBeInTheDocument();
-
-    // Pressing Escape should exit fullscreen
-    fireEvent.keyDown(window, { key: 'Escape' });
-
+    expect(aside).toBeInTheDocument();
     expect(aside.classList.contains('app-browser-sidebar--fullscreen')).toBe(false);
     expect(document.querySelector('.app-browser-sidebar__spacer')).toBeNull();
     expect(screen.getByLabelText('Resize side panel')).toBeInTheDocument();
-    expect(sibling.hasAttribute('inert')).toBe(false);
+
+    fireEvent.click(screen.getByTestId('dock-more-actions-btn'));
+    const overflowMenu = screen.getByTestId('dock-more-actions-menu');
+    expect(within(overflowMenu).queryByTestId('dock-fullscreen-toggle')).toBeNull();
+    expect(within(overflowMenu).queryByTitle('Full screen')).toBeNull();
+    expect(within(overflowMenu).getByTestId('side-dock-split-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('sibling-pane').hasAttribute('inert')).toBe(false);
+  });
+
+  it('keeps selected RightDock tab content-fitted in narrow containers instead of stretching', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const headerCss = fs.readFileSync('src/components/dock/dock-header.css', 'utf8');
+    const selectedRule = headerCss.match(/\.side-panel-tab--selected\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(selectedRule).toContain('flex: 0 1 auto;');
+    expect(selectedRule).toContain('min-width: 0;');
+    expect(selectedRule).not.toContain('flex: 1 1 auto');
+  });
+
+  it('declutters DockTabBar into +, overflow menu, and Hide panel while exposing Move to Center inside overflow', async () => {
+    localStorage.clear();
+    const { resetDockScopeStoreForTest } = await import('./dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+
+    render(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-menu"
+      />
+    );
+
+    // Open Diffs so Move to Center is eligible
+    fireEvent.keyDown(window, { key: 'd', ctrlKey: true, altKey: true });
+    expect(await screen.findByTestId('mock-diffs-view')).toBeInTheDocument();
+
+    const header = document.querySelector('.side-panel-header');
+    expect(header?.querySelectorAll('.side-panel-header__action')).toHaveLength(3);
+    expect(screen.queryByTestId('dock-move-to-center-btn')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('dock-more-actions-btn'));
+    const overflowMenu = screen.getByTestId('dock-more-actions-menu');
+    expect(within(overflowMenu).getByTestId('dock-move-to-center-btn')).toBeInTheDocument();
+    expect(within(overflowMenu).getByTestId('side-dock-split-toggle')).toBeInTheDocument();
+    expect(within(overflowMenu).queryByTestId('dock-fullscreen-toggle')).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('dock-more-actions-menu')).toBeNull();
   });
 
   it('opens and renders DiffsView when triggered via Ctrl+Alt+D shortcut', async () => {
@@ -226,7 +230,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(await screen.findByTestId('mock-diffs-view')).toBeInTheDocument();
   });
 
-  it('opens New tab menu, renders authentic ui-menu rows and handles selection and Escape', () => {
+  it('opens New tab menu with lightweight core items (Files, Diffs, Terminal) plus Explore mods and handles Escape', () => {
     render(
       <RightDock
         visible={true}
@@ -246,19 +250,22 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(menu.classList.contains('side-panel-add-menu')).toBe(true);
     expect(menu.classList.contains('ui-menu')).toBe(true);
 
-    // Verify rows exist and have proper structure
+    // Core RightDock menu exposes only Files, Diffs, Terminal (+ Explore mods...)
     const menuItems = screen.getAllByRole('menuitem');
-    expect(menuItems.length).toBeGreaterThanOrEqual(9);
+    expect(menuItems).toHaveLength(4);
+    expect(screen.queryByRole('menuitem', { name: /Browser/i })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Voice Transcript|Transcripción de voz/i })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Tasks/i })).toBeNull();
 
-    const browserItem = screen.getByText('Browser').closest('[role="menuitem"]');
-    expect(browserItem).not.toBeNull();
-    expect(browserItem?.classList.contains('ui-menu__row')).toBe(true);
-    expect(browserItem?.querySelector('.ui-menu__icon')).not.toBeNull();
-    expect(browserItem?.querySelector('.ui-menu__row-title')).toHaveTextContent('Browser');
+    const filesItem = screen.getByText('Files').closest('[role="menuitem"]');
+    expect(filesItem).not.toBeNull();
+    expect(filesItem?.classList.contains('ui-menu__row')).toBe(true);
+    expect(filesItem?.querySelector('.ui-menu__icon')).not.toBeNull();
+    expect(filesItem?.querySelector('.ui-menu__row-title')).toHaveTextContent('Files');
 
     // Arrow navigation
     fireEvent.keyDown(window, { key: 'ArrowDown' });
-    expect(browserItem?.getAttribute('data-highlighted')).toBe('true');
+    expect(filesItem?.getAttribute('data-highlighted')).toBe('true');
 
     // Press Escape to close menu
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -285,24 +292,38 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(glassMenuBlock).not.toContain('var(--glass-overlay-bg');
   });
 
-  it('opens and switches to Browser tab when OPEN_RIGHT_DOCK_BROWSER_EVENT is fired', () => {
-    render(
-      <RightDock
-        visible={true}
-        onClose={vi.fn()}
-        workspaceId="ws-1"
-      />
-    );
+  it('routes OPEN_RIGHT_DOCK_BROWSER_EVENT to Center Workbench instead of mounting Browser in RightDock', () => {
+    const workbenchBrowserEvents: Array<{ url?: string; workspaceId?: string | null }> = [];
+    const listener = (ev: Event) => {
+      ev.preventDefault();
+      workbenchBrowserEvents.push((ev as CustomEvent).detail ?? {});
+    };
+    window.addEventListener('kite:workbench:open-browser', listener);
 
-    act(() => {
-      window.dispatchEvent(
-        new CustomEvent(OPEN_RIGHT_DOCK_BROWSER_EVENT, {
-          detail: { url: 'https://example.com' },
-        })
+    try {
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-1"
+        />
       );
-    });
 
-    expect(screen.getByTestId('mock-browser-view')).toBeInTheDocument();
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent(OPEN_RIGHT_DOCK_BROWSER_EVENT, {
+            detail: { url: 'https://example.com' },
+          })
+        );
+      });
+
+      expect(workbenchBrowserEvents).toEqual([
+        { url: 'https://example.com', workspaceId: 'ws-1' },
+      ]);
+      expect(screen.queryByTestId('mock-browser-view')).toBeNull();
+    } finally {
+      window.removeEventListener('kite:workbench:open-browser', listener);
+    }
   });
 
   it('pins Agents as default non-closable anchor tab and focuses it via Ctrl+Alt+S shortcut', () => {
@@ -519,7 +540,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(inspector.getAttribute('data-swarm-id')).toBe('swarm-draft');
   });
 
-  it('opens voice-transcript tab with VoiceTranscriptPane on kite:open-voice-transcript', () => {
+  it('opens ephemeral voice-transcript pane on demand on kite:open-voice-transcript', () => {
     localStorage.clear();
     render(
       <RightDock
@@ -540,8 +561,8 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
 
     const pane = screen.getByTestId('voice-transcript-pane');
     expect(pane).toBeInTheDocument();
-    expect(pane).toHaveAttribute('data-call-id', 'call-99');
-    expect(pane).toHaveAttribute('data-thread-id', 'thread-v1');
+    expect(pane.getAttribute('data-call-id')).toBe('call-99');
+    expect(pane.getAttribute('data-thread-id')).toBe('thread-v1');
   });
 
   it('clamps RightDock width responsively at narrow viewports while preserving 440px at 1366px', () => {
@@ -585,22 +606,6 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       expect(closeSpy1).toHaveBeenCalledTimes(1);
     });
     expect(freshCloseSpy2).not.toHaveBeenCalled();
-
-    // Opening and closing browser tab tears down the active workspace session too
-    act(() => {
-      window.dispatchEvent(
-        new CustomEvent(OPEN_RIGHT_DOCK_BROWSER_EVENT, {
-          detail: { url: 'https://example.com' },
-        })
-      );
-    });
-
-    const closeBrowserBtn = screen.getByRole('button', { name: 'Close Browser' });
-    fireEvent.click(closeBrowserBtn);
-
-    await waitFor(() => {
-      expect(freshCloseSpy2).toHaveBeenCalledTimes(1);
-    });
   });
 
   it('avoids repeated localStorage reads during hidden renders when visible is false', () => {
@@ -638,36 +643,36 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     getItemSpy.mockRestore();
   });
 
-  it('displays browser attention badge on the Browser dock tab when approvals or paused sessions exist', async () => {
+  it('surfaces enabled official built-in-panel Mods (such as Prompts) under New tab -> Mods and opens their native panel', async () => {
     localStorage.clear();
-    render(
-      <RightDock
-        visible={true}
-        onClose={vi.fn()}
-        workspaceId="ws-browser-badge"
-      />
-    );
+    const { enableMod, resetRegionModsState } = await import('../lib/mods/modRuntime');
+    resetRegionModsState();
 
-    act(() => {
-      window.dispatchEvent(new CustomEvent(OPEN_RIGHT_DOCK_BROWSER_EVENT, { detail: {} }));
-    });
-    expect(screen.getByTestId('mock-browser-view')).toBeInTheDocument();
-    expect(screen.queryByTestId('right-dock-browser-badge')).toBeNull();
+    try {
+      act(() => {
+        enableMod('prompts', 'right-dock');
+      });
 
-    act(() => {
-      window.dispatchEvent(
-        new CustomEvent('kite:browser-attention-count', {
-          detail: { pendingCount: 2, pausedCount: 0, activeCount: 1 },
-        })
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-mod-prompts"
+        />
       );
-    });
 
-    const badge = await screen.findByTestId('right-dock-browser-badge');
-    expect(badge).toBeInTheDocument();
-    expect(badge.textContent).toContain('2');
+      fireEvent.click(screen.getByLabelText('New tab'));
+      const promptsModItem = screen.getByRole('menuitem', { name: 'Prompts' });
+      expect(promptsModItem).toBeInTheDocument();
+
+      fireEvent.click(promptsModItem);
+      expect(await screen.findByTestId('mock-prompts-view')).toBeInTheDocument();
+    } finally {
+      resetRegionModsState();
+    }
   });
 
-  it('isolates tabs, active tab, width/aspect ratio, fullscreen, and live browser sessions per thread while keeping Code mode separate', async () => {
+  it('isolates tabs, active tab, width/aspect ratio, and live browser sessions per thread while keeping Code mode separate', async () => {
     localStorage.clear();
     const {
       getDockScopeState,
@@ -704,12 +709,12 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       );
 
       act(() => {
-        window.dispatchEvent(new CustomEvent(OPEN_RIGHT_DOCK_BROWSER_EVENT, { detail: {} }));
+        window.dispatchEvent(new CustomEvent('kite:open-right-dock-file'));
       });
-      expect(screen.getByRole('tab', { name: /Browser/i })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('tab', { name: /Files/i })).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '680px' });
 
-      // Switch to Thread B: Browser tab from Thread A is NOT present, width switches to Thread B's ratio,
+      // Switch to Thread B: Files tab from Thread A is NOT present, width switches to Thread B's ratio,
       // and Thread A's browser session is hidden offscreen (NOT closed!).
       rerender(
         <RightDock
@@ -721,7 +726,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
         />
       );
 
-      expect(screen.queryByRole('tab', { name: /Browser/i })).toBeNull();
+      expect(screen.queryByRole('tab', { name: /Files/i })).toBeNull();
       expect(screen.getByRole('tab', { name: /Agents/i })).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '360px' });
       expect(anchorSpyA).toHaveBeenCalledWith(null, false);
@@ -743,12 +748,12 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
           scopeKey="code"
         />
       );
-      expect(screen.queryByRole('tab', { name: /Browser/i })).toBeNull();
+      expect(screen.queryByRole('tab', { name: /Files/i })).toBeNull();
       expect(screen.queryByRole('tab', { name: /Diffs/i })).toBeNull();
       expect(closeSpyA).not.toHaveBeenCalled();
       expect(closeSpyB).not.toHaveBeenCalled();
 
-      // Return to Thread A: Browser tab & wide width are intact, Diffs from B is absent
+      // Return to Thread A: Files tab & wide width are intact, Diffs from B is absent
       rerender(
         <RightDock
           visible={true}
@@ -758,16 +763,10 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
           scopeKey="thread:thread-a"
         />
       );
-      expect(screen.getByRole('tab', { name: /Browser/i })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('tab', { name: /Files/i })).toHaveAttribute('aria-selected', 'true');
       expect(screen.queryByRole('tab', { name: /Diffs/i })).toBeNull();
       expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '680px' });
       expect(getDockScopeState('thread:thread-a').widthRatio).toBeCloseTo(680 / 1366, 3);
-
-      // Explicitly closing Browser tab in Thread A closes ONLY Thread A's session
-      fireEvent.click(screen.getByRole('button', { name: 'Close Browser' }));
-      await waitFor(() => {
-        expect(closeSpyA).toHaveBeenCalledTimes(1);
-      });
       expect(closeSpyB).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(window, 'innerWidth', {
@@ -854,7 +853,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     act(() => {
       openFileInRightDock({ candidate: 'src/App.tsx', workspaceId: 'ws-nav' });
     });
-    expect(await screen.findByTestId('mock-files-view')).toBeInTheDocument();
+    expect(await screen.findByTestId('mock-files-explorer-panel')).toBeInTheDocument();
   });
 
   it('keeps dock smoothly closing on same-thread visible=false and interrupts cleanly when reopened', async () => {
@@ -1329,7 +1328,8 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
         />
       );
 
-      // Initially tabbed (1 pane), split toggle is enabled because >=2 tabs and width > 960
+      // Initially tabbed (1 pane), split toggle is inside overflow menu and enabled because >=2 tabs and width > 960
+      fireEvent.click(screen.getByTestId('dock-more-actions-btn'));
       const splitBtn = screen.getByTestId('side-dock-split-toggle');
       expect(splitBtn).not.toBeDisabled();
       expect(splitBtn).toHaveAttribute('aria-pressed', 'false');
@@ -1337,7 +1337,9 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
 
       // Enable split
       fireEvent.click(splitBtn);
-      expect(splitBtn).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByTestId('dock-more-actions-btn'));
+      expect(screen.getByTestId('side-dock-split-toggle')).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByTestId('dock-more-actions-btn'));
       expect(screen.getByTestId('side-dock-split-primary')).toBeInTheDocument();
       expect(screen.getByTestId('side-dock-split-secondary')).toBeInTheDocument();
       expect(await screen.findByTestId('mock-subagent-inspector-view')).toBeInTheDocument();
@@ -1366,6 +1368,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
         window.dispatchEvent(new Event('resize'));
       });
       expect(screen.queryByTestId('side-dock-split-secondary')).toBeNull();
+      fireEvent.click(screen.getByTestId('dock-more-actions-btn'));
       expect(screen.getByTestId('side-dock-split-toggle')).toBeDisabled();
     } finally {
       Object.defineProperty(window, 'innerWidth', {
@@ -1630,7 +1633,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     }
   });
 
-  it('S5: updates split primary DOM flexBasis via rAF with kite:browser-drag-bounds, commits state before drag-end event, and syncs fullscreen toggle immediately', async () => {
+  it('S5: updates split primary DOM flexBasis via rAF with kite:browser-drag-bounds and commits state before drag-end event', async () => {
     localStorage.clear();
     const {
       resetDockScopeStoreForTest,
@@ -1675,6 +1678,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       expect(widthAtGripEnd).toBe(520);
 
       // 2. Vertical split divider drag updates primary DOM flexBasis in rAF + dispatches browser-drag-bounds without premature store commit
+      fireEvent.click(screen.getByTestId('dock-more-actions-btn'));
       fireEvent.click(screen.getByTestId('side-dock-split-toggle'));
       const primaryPane = screen.getByTestId('side-dock-split-primary');
       const divider = screen.getByTestId('side-dock-split-divider');
@@ -1692,15 +1696,6 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       fireEvent.pointerUp(window);
       expect(ratioAtDragEnd).toBeGreaterThan(50);
       expect(getDockScopeState('code').sideDockSplit.ratioPct).toBe(ratioAtDragEnd);
-
-      // 3. Fullscreen toggle dispatches kite:browser-drag-bounds immediately on layout commit
-      dragBoundsSpy.mockClear();
-      fireEvent.click(screen.getByTitle('Full screen'));
-      expect(dragBoundsSpy).toHaveBeenCalledTimes(1);
-
-      dragBoundsSpy.mockClear();
-      fireEvent.click(screen.getByTitle('Exit full screen'));
-      expect(dragBoundsSpy).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener('kite:browser-drag-bounds', dragBoundsSpy);
       window.removeEventListener('kite:browser-drag-state', onDragState);

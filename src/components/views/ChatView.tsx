@@ -460,6 +460,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
         onStageFiles={(files) => void session.handleStageFiles(draftKey, files)}
         onStagePaths={(paths) => void session.stageDroppedAttachments(draftKey, paths)}
         onRemoveAttachment={(resId) => void session.handleRemoveAttachment(draftKey, resId)}
+        ensureDynamicModels={session.ensureDynamicModels}
         isRefreshingModels={session.isRefreshingModels}
         onRefreshModels={session.refreshModels}
         onUpdateConfig={(patch) =>
@@ -561,6 +562,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
       ensureDynamicAgents={session.ensureDynamicAgents}
       sessionProjections={props.sessionProjections}
       driverDeclarations={props.driverDeclarations}
+      ensureDynamicModels={session.ensureDynamicModels}
       isRefreshingModels={session.isRefreshingModels}
       onRefreshModels={session.refreshModels}
       activeDropdown={session.activeDropdown}

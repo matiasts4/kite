@@ -3,6 +3,9 @@
   position: relative;
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 
 .chat-thread-header__ws-btn {
@@ -11,6 +14,9 @@
   align-items: center;
   gap: var(--space-1);
   padding: 0 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--control-radius);
@@ -22,7 +28,13 @@
   transition: background-color var(--duration-ink) var(--ease-ink), border-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink);
 }
 
-.chat-thread-header__ws-btn strong {
+.chat-thread-header__ws-btn > svg {
+  flex-shrink: 0;
+}
+
+.chat-thread-header__place .chat-thread-header__ws-btn strong {
+  min-width: 0;
+  flex: 0 1 auto;
   max-width: 180px;
   color: var(--text-primary);
   font-weight: var(--weight-semibold);
@@ -54,6 +66,9 @@
   align-items: center;
   gap: var(--space-1);
   padding: 0 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   background: var(--chip-fill);
   border: 1px solid transparent;
   border-radius: var(--control-radius);
@@ -66,7 +81,13 @@
   transition: background-color var(--duration-ink) var(--ease-ink), border-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink);
 }
 
+.chat-thread-header__branch-btn > svg {
+  flex-shrink: 0;
+}
+
 .chat-thread-header__branch-btn span {
+  min-width: 0;
+  flex: 0 1 auto;
   max-width: 140px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -292,6 +313,7 @@
   cursor: pointer;
   min-width: 0;
   max-width: 260px;
+  overflow: hidden;
   transition: background-color var(--duration-ink) var(--ease-ink);
 }
 

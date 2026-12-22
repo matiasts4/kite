@@ -14,6 +14,11 @@ import {
   type ChatProviderModelOption,
 } from '../../../lib/ipc/chat';
 import { PACK_CHARACTERS, resolvePackCharacter } from '../../../lib/packCharacters';
+import {
+  deriveMissionTitleFromPrompt,
+  formatFunctionalRoleLabel,
+  isBuiltinOrGenericRole,
+} from '../../../lib/subagentIdentity/subagentRoleLabels';
 import { useMessages } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmBoardPost, SwarmMember } from '../../../types';
@@ -194,7 +199,9 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
       const haystack = [
         `@${member.name}`,
         member.name,
+        member.title ?? '',
         member.role ?? '',
+        formatFunctionalRoleLabel(member.role) ?? '',
         member.brief ?? '',
         packChar.name,
         packChar.spanishName,
@@ -406,6 +413,19 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                 role: member.role,
                 systemRole: member.systemRole,
               });
+              const functionalRole = formatFunctionalRoleLabel(member.role);
+              const missionBody =
+                member.title?.trim() ||
+                (!isBuiltinOrGenericRole(member.role) ? member.role?.trim() : null) ||
+                deriveMissionTitleFromPrompt(member.brief) ||
+                functionalRole ||
+                member.brief?.trim() ||
+                '';
+              const showFunctionalRoleBadge = Boolean(
+                functionalRole &&
+                  functionalRole.toLowerCase() !== packChar.name.toLowerCase() &&
+                  functionalRole.toLowerCase() !== missionBody.toLowerCase(),
+              );
               const compactActivity = isWorking
                 ? formatCompactSwarmActivity(stateInfo.label)
                 : '';
@@ -444,6 +464,14 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                         <div className="swarm-post-card__author-group">
                           <span className="swarm-post-card__author">@{member.name}</span>
                           <span className="pack-archetype-pill">{packChar.name}</span>
+                          {showFunctionalRoleBadge && (
+                            <span
+                              className="subagent-badge"
+                              data-testid={`swarm-member-functional-role-${member.name}`}
+                            >
+                              {functionalRole}
+                            </span>
+                          )}
                           {hasSystemBadge && (
                             <span
                               className={`swarm-system-role-pill swarm-system-role-pill--${sysRole}`}
@@ -509,9 +537,9 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                         </div>
                       )}
 
-                      {(member.role || member.brief) && (
+                      {missionBody && (
                         <div className="swarm-post-card__body">
-                          {member.role || member.brief}
+                          {missionBody}
                         </div>
                       )}
 

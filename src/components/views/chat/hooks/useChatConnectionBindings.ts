@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type MutableRefObject } from 'react';
+import { useState, useEffect, useRef, useCallback, type MutableRefObject } from 'react';
 import { listConnections, type ConnectionSummary } from '../../../../lib/ipc';
 import type { ExtendedChatThread } from '../types';
 import {
@@ -80,12 +80,12 @@ export function useChatConnectionBindings({
   const threadConnectionsRef = useRef<Record<string, string>>(threadConnections);
   threadConnectionsRef.current = threadConnections;
 
-  const loadConnections = async (): Promise<ConnectionSummary[]> => {
+  const loadConnections = useCallback(async (): Promise<ConnectionSummary[]> => {
     const list = await listConnections();
     connectionsRef.current = list;
     if (!isMountedRef || isMountedRef.current) setConnections(list);
     return list;
-  };
+  }, [isMountedRef]);
 
   // The shared registry is read once per chat surface. A browser build returns
   // an empty list, so nothing is bound without a verified native connection.
@@ -123,14 +123,14 @@ export function useChatConnectionBindings({
     };
   };
 
-  const selectThreadConnection = async (threadId: string, connectionId: string | null) => {
+  const selectThreadConnection = useCallback(async (threadId: string, connectionId: string | null) => {
     if (connectionId && connectionsRef.current.length === 0) await loadConnections();
     const next = { ...threadConnectionsRef.current };
     if (connectionId) next[threadId] = connectionId;
     else delete next[threadId];
     threadConnectionsRef.current = next;
     setThreadConnections(next);
-  };
+  }, [loadConnections]);
 
   return {
     connections,

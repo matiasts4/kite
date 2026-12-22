@@ -1,5 +1,6 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { Check, Info, RotateCcw } from 'lucide-react';
 import { eases, tweens } from '../../../../motion/standard/tokens';
 import type { ApprovalRequest, ChatMode } from '../types';
 import type { ApprovalPlacement } from '../approvalPlacement';
@@ -9,6 +10,7 @@ import {
   type ApprovalDecision,
 } from '../ChatApprovalCard';
 import { ChangedFilesCard, type ChangedFile } from '../ChangedFilesCard';
+import './composer-notice.css';
 
 export interface ComposerTopDockProps {
   threadId: string;
@@ -25,6 +27,7 @@ export interface ComposerTopDockProps {
   modelSwitchedLabel: string;
   newSessionArmed: boolean;
   newSessionArmedLabel: string;
+  newSessionArmedDetailLabel?: string;
   dismissLabel: string;
   onDismissNewSession: () => void;
   changedFiles: ChangedFile[];
@@ -50,6 +53,7 @@ export const ComposerTopDock: React.FC<ComposerTopDockProps> = ({
   modelSwitchedLabel,
   newSessionArmed,
   newSessionArmedLabel,
+  newSessionArmedDetailLabel,
   dismissLabel,
   onDismissNewSession,
   changedFiles,
@@ -89,19 +93,37 @@ export const ComposerTopDock: React.FC<ComposerTopDockProps> = ({
       )}
 
       {compactNoticeUnsupported ? (
-        <p className="chat-note-row" role="status">
-          {compactUnsupportedLabel}
-        </p>
+        <div className="kite-composer-notice" data-variant="info" role="status">
+          <div className="kite-composer-notice__body">
+            <Info size={13} strokeWidth={1.75} className="kite-composer-notice__icon" aria-hidden="true" />
+            <span className="kite-composer-notice__detail">{compactUnsupportedLabel}</span>
+          </div>
+        </div>
       ) : null}
       {commandNoticeModel ? (
-        <p className="chat-note-row" role="status">
-          {modelSwitchedLabel}
-        </p>
+        <div className="kite-composer-notice" data-variant="info" role="status">
+          <div className="kite-composer-notice__body">
+            <Check size={13} strokeWidth={1.75} className="kite-composer-notice__icon" aria-hidden="true" />
+            <span className="kite-composer-notice__detail">{modelSwitchedLabel}</span>
+          </div>
+        </div>
       ) : null}
       {newSessionArmed ? (
-        <div className="chat-note-row" role="status">
-          <span>{newSessionArmedLabel}</span>
-          <button type="button" onClick={onDismissNewSession}>
+        <div className="kite-composer-notice" data-variant="armed" role="status">
+          <div className="kite-composer-notice__body">
+            <RotateCcw size={13} strokeWidth={1.75} className="kite-composer-notice__icon" aria-hidden="true" />
+            <div className="kite-composer-notice__text">
+              <span className="kite-composer-notice__title">{newSessionArmedLabel}</span>
+              {newSessionArmedDetailLabel ? (
+                <span className="kite-composer-notice__detail">{newSessionArmedDetailLabel}</span>
+              ) : null}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="kite-composer-notice__action"
+            onClick={onDismissNewSession}
+          >
             {dismissLabel}
           </button>
         </div>

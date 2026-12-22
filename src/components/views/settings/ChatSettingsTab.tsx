@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
 import {
   readDefaultFollowUp,
   writeDefaultFollowUp,
@@ -14,6 +15,19 @@ import {
   settingsCoreMessages,
   type SettingsCoreMessageKey,
 } from '../../../lib/i18n/messages/settingsCore';
+import { surfacesMessages } from '../../../lib/i18n/messages/surfaces';
+import {
+  getAgentUiMode,
+  getCachedAgentUiMode,
+  setAgentUiMode,
+} from '../../../lib/surfaces/surfaceIpc';
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  getCompactionSettings,
+  setCompactionSettings,
+  type CompactionSettings,
+} from '../../../lib/ipc/compactionSettings';
+import type { AgentUiMode } from '../../../lib/surfaces/types';
 
 const TOOL_VISIBILITY_ROWS: Array<{
   id: ToolVisibilityMode;
@@ -35,10 +49,86 @@ const FOLLOW_UP_ROWS: Array<{
   { id: 'steer', titleKey: 'chatSteerTitle', detailKey: 'chatSteerDetail' },
 ];
 
+const AGENT_UI_MODE_ROWS: Array<{
+  id: AgentUiMode;
+  titleKey: 'agentUiProactiveTitle' | 'agentUiAskedTitle' | 'agentUiOffTitle';
+  detailKey: 'agentUiProactiveDetail' | 'agentUiAskedDetail' | 'agentUiOffDetail';
+}> = [
+  { id: 'proactive', titleKey: 'agentUiProactiveTitle', detailKey: 'agentUiProactiveDetail' },
+  { id: 'asked', titleKey: 'agentUiAskedTitle', detailKey: 'agentUiAskedDetail' },
+  { id: 'off', titleKey: 'agentUiOffTitle', detailKey: 'agentUiOffDetail' },
+];
+
 export function ChatSettingsTab() {
   const { t } = useMessages(settingsCoreMessages);
+  const { t: tSurfaces } = useMessages(surfacesMessages);
   const [mode, setMode] = useState<ToolVisibilityMode>(() => readToolVisibility());
   const [followUpMode, setFollowUpMode] = useState<FollowUpMode>(() => readDefaultFollowUp());
+  const [agentUiMode, setAgentUiModeState] = useState<AgentUiMode>(() => getCachedAgentUiMode());
+  const [compactionSettings, setCompactionSettingsState] = useState<CompactionSettings>(() => ({
+    ...DEFAULT_COMPACTION_SETTINGS,
+  }));
+
+  useEffect(() => {
+    let alive = true;
+    void getAgentUiMode().then((resolved) => {
+      if (alive) setAgentUiModeState(resolved);
+    });
+    void getCompactionSettings().then((resolved) => {
+      if (alive) setCompactionSettingsState(resolved);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleToggleCompaction = (
+    key: 'autoCompactionEnabled' | 'idleCompactionEnabled' | 'backgroundCompactionEnabled'
+  ) => {
+    const nextValue = !compactionSettings[key];
+    const previous = compactionSettings;
+    setCompactionSettingsState({ ...previous, [key]: nextValue });
+    void setCompactionSettings({ [key]: nextValue })
+      .then((persisted) => {
+        if (persisted) setCompactionSettingsState(persisted);
+      })
+      .catch(() => {
+        setCompactionSettingsState(previous);
+      });
+  };
+
+  const autoThresholdRows: SelectMenuRow[] = useMemo(
+    () => [
+      { id: '200000', title: t('chatAutoCompactionPreset200k') },
+      { id: '300000', title: t('chatAutoCompactionPreset300k') },
+      { id: '400000', title: t('chatAutoCompactionPreset400k') },
+      { id: '0', title: t('chatAutoCompactionPresetWindow') },
+    ],
+    [t]
+  );
+
+  const selectedThresholdValue = String(
+    [200_000, 300_000, 400_000, 0].includes(compactionSettings.autoCompactionThresholdTokens)
+      ? compactionSettings.autoCompactionThresholdTokens
+      : 200_000
+  );
+  const selectedThresholdLabel =
+    autoThresholdRows.find((r) => r.id === selectedThresholdValue)?.title ??
+    t('chatAutoCompactionPreset200k');
+
+  const handleSelectAutoThreshold = (id: string) => {
+    const tokens = Number.parseInt(id, 10);
+    if (!Number.isFinite(tokens) || tokens < 0) return;
+    const previous = compactionSettings;
+    setCompactionSettingsState({ ...previous, autoCompactionThresholdTokens: tokens });
+    void setCompactionSettings({ autoCompactionThresholdTokens: tokens })
+      .then((persisted) => {
+        if (persisted) setCompactionSettingsState(persisted);
+      })
+      .catch(() => {
+        setCompactionSettingsState(previous);
+      });
+  };
 
   return (
     <>
@@ -109,6 +199,132 @@ export function ChatSettingsTab() {
               </button>
             );
           })}
+        </div>
+      </section>
+
+      <section className="settings-group" aria-labelledby="settings-chat-agent-ui">
+        <h2 id="settings-chat-agent-ui" className="settings-group__title">
+          {tSurfaces('agentUiSection')}
+        </h2>
+        <div className="ui-card" role="radiogroup" aria-labelledby="settings-chat-agent-ui">
+          {AGENT_UI_MODE_ROWS.map((row) => {
+            const selected = agentUiMode === row.id;
+            return (
+              <button
+                key={row.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                data-testid={`agent-ui-mode-${row.id}`}
+                className={`ui-card__row settings-row settings-choice-row${selected ? ' is-selected' : ''}`}
+                onClick={() => {
+                  setAgentUiModeState(row.id);
+                  void setAgentUiMode(row.id);
+                }}
+              >
+                <div className="settings-row__copy">
+                  <h3 className="settings-row__title">{tSurfaces(row.titleKey)}</h3>
+                  <p>{tSurfaces(row.detailKey)}</p>
+                </div>
+                <div className="settings-row__control">
+                  <span
+                    className={`settings-radio-dot${selected ? ' is-selected' : ''}`}
+                    aria-hidden="true"
+                  />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="settings-group" aria-labelledby="settings-chat-compaction">
+        <h2 id="settings-chat-compaction" className="settings-group__title">
+          {t('chatCompactionSection')}
+        </h2>
+        <div className="ui-card">
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('chatAutoCompactionTitle')}</h3>
+              <p>{t('chatAutoCompactionDetail')}</p>
+            </div>
+            <div className="settings-row__control">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={compactionSettings.autoCompactionEnabled}
+                aria-label={t('chatAutoCompactionAria')}
+                data-testid="compaction-auto-switch"
+                className="ui-switch"
+                onClick={() => handleToggleCompaction('autoCompactionEnabled')}
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
+            </div>
+          </div>
+
+          {compactionSettings.autoCompactionEnabled && (
+            <div
+              className="ui-card__row settings-row"
+              data-testid="compaction-auto-threshold-row"
+            >
+              <div className="settings-row__copy">
+                <h3 className="settings-row__title">{t('chatAutoCompactionLimitTitle')}</h3>
+                <p>{t('chatAutoCompactionLimitDetail')}</p>
+              </div>
+              <div className="settings-row__control settings-row__control--menu">
+                <SelectMenu
+                  label={t('chatAutoCompactionLimitTitle')}
+                  variant="field"
+                  className="settings-select"
+                  value={selectedThresholdValue}
+                  triggerLabel={selectedThresholdLabel}
+                  rows={autoThresholdRows}
+                  onSelect={handleSelectAutoThreshold}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('chatIdleCompactionTitle')}</h3>
+              <p>{t('chatIdleCompactionDetail')}</p>
+            </div>
+            <div className="settings-row__control">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={compactionSettings.idleCompactionEnabled}
+                aria-label={t('chatIdleCompactionAria')}
+                data-testid="compaction-idle-switch"
+                className="ui-switch"
+                onClick={() => handleToggleCompaction('idleCompactionEnabled')}
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
+            </div>
+          </div>
+
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('chatBackgroundCompactionTitle')}</h3>
+              <p>{t('chatBackgroundCompactionDetail')}</p>
+            </div>
+            <div className="settings-row__control">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={compactionSettings.backgroundCompactionEnabled}
+                aria-label={t('chatBackgroundCompactionAria')}
+                data-testid="compaction-background-switch"
+                className="ui-switch"
+                onClick={() => handleToggleCompaction('backgroundCompactionEnabled')}
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
+            </div>
+          </div>
         </div>
       </section>
     </>

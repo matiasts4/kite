@@ -1,14 +1,24 @@
 // Kite Code — Execute Open Browser Action
 // Defaults to Kite's embedded RightDock BrowserView (`control-dock` / `openBrowserInRightDock`),
-// falling back to external browser only when `external: true`. Optionally coordinates live QA subagent.
+// falling back to external browser only when `external: true`. Optionally coordinates live QA subagent
+// and atomic voice takeover/resume controls.
 
+import { BROWSER_VOICE_CONTROL_EVENT } from '../../../../components/views/browser/useBrowserStageSync';
+import {
+  isTauriEnvironment,
+  resumeBrowserSurface,
+  takeoverBrowserSurface,
+} from '../../../ipc';
 import { openBrowserInRightDock } from '../../../terminalLinkNav';
 import { appOperatorController } from '../../appOperatorController';
 import {
-  buildDirectorRestrictedReceipt,
-  isArgosDirectorAuthorized,
+  buildScopeRestrictedReceipt,
+  isThreadLocalViewAuthorized,
 } from '../../capabilities/authority';
-import { publishStageSnapshot } from '../../context/stageSnapshot';
+import {
+  getLiveStageSnapshot,
+  publishStageSnapshot,
+} from '../../context/stageSnapshot';
 import type { ActionReceipt, TurnContext } from '../../contract';
 import { voiceSessionStore } from '../../voice/voiceSessionStore';
 import { sendUiRequest } from '../ui-bus';
@@ -20,8 +30,8 @@ export async function executeOpenBrowserAction(
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
-  if (!isArgosDirectorAuthorized(context)) {
-    return buildDirectorRestrictedReceipt('open_browser', actionIdx);
+  if (!isThreadLocalViewAuthorized(context)) {
+    return buildScopeRestrictedReceipt('open_browser', context, actionIdx);
   }
 
   const normalizedUrl = normalizeBrowserUrl(args.url || 'https://google.com');
@@ -49,6 +59,7 @@ export async function executeOpenBrowserAction(
 
   let openedEmbedded = false;
   let ackReason: string | undefined;
+  let ackSurfaceId: string | undefined;
 
   if (typeof window !== 'undefined') {
     const ack = await sendUiRequest(
@@ -57,6 +68,8 @@ export async function executeOpenBrowserAction(
         operation: 'open',
         panel: 'browser',
         region: 'right-dock',
+        placement: 'right-dock',
+        focusOnNavigation: false,
         url: normalizedUrl,
         ...(context?.boundThreadId ? { threadId: context.boundThreadId } : {}),
       },
@@ -64,12 +77,15 @@ export async function executeOpenBrowserAction(
     );
     openedEmbedded = ack.ok;
     ackReason = ack.reason;
+    ackSurfaceId = (ack.data as { surfaceId?: string } | undefined)?.surfaceId;
 
     if (!openedEmbedded && (ack.reason || '').includes('sin-receptor')) {
       openBrowserInRightDock({
         url: normalizedUrl,
         workspaceId: context?.workspaceId ?? null,
         threadId: context?.boundThreadId ?? null,
+        placement: 'right-dock',
+        focusOnNavigation: false,
       });
       openedEmbedded = true;
     }
@@ -92,10 +108,17 @@ export async function executeOpenBrowserAction(
     };
   }
 
+  const surfaceId =
+    ackSurfaceId ||
+    getLiveStageSnapshot().browserSurfaceId ||
+    context?.stage?.browserSurfaceId ||
+    undefined;
+
   publishStageSnapshot({
     rightDockVisible: true,
     rightDockActiveTab: 'browser',
     browserUrl: normalizedUrl,
+    ...(surfaceId ? { browserSurfaceId: surfaceId } : {}),
   });
   voiceSessionStore.setLastDirectorAction({
     label: 'Browser embebido',
@@ -106,13 +129,19 @@ export async function executeOpenBrowserAction(
   let qaReceipt: ActionReceipt | undefined;
   const qaTask = args.qaTask?.trim();
   if (qaTask) {
+    const bindingLines = [
+      `URL objetivo: ${normalizedUrl}`,
+      ...(surfaceId ? [`Target surfaceId: ${surfaceId}`] : []),
+      ...(context?.boundThreadId ? [`Bound threadId: ${context.boundThreadId}`] : []),
+      'Reutilizá esa superficie visible en el RightDock sin abrir pestañas duplicadas y respetá inmediatamente el takeover del usuario si se solicita.',
+    ];
     qaReceipt = await executeSpawnSubagentAction(
       {
         role: 'browser',
         via: 'thread',
         mode: 'execute',
         oddMode: false,
-        task: `URL objetivo: ${normalizedUrl}\n\n${qaTask}`,
+        task: `${bindingLines.join('\n')}\n\n${qaTask}`,
       },
       actionIdx + 1,
       context
@@ -134,8 +163,103 @@ export async function executeOpenBrowserAction(
     data: {
       url: normalizedUrl,
       embedded: true,
+      placement: 'right-dock',
+      ...(surfaceId ? { surfaceId } : {}),
       ...(qaReceipt ? { qaSubagent: qaReceipt.data } : {}),
     },
     ...(qaReceipt && !qaReceipt.ok ? { error: qaReceipt.error } : {}),
+  };
+}
+
+export async function executeBrowserControlModeAction(
+  action: 'takeover' | 'resume',
+  surfaceId?: string,
+  actionIdx: number = 0,
+  context?: TurnContext
+): Promise<ActionReceipt> {
+  const actionType = action === 'takeover' ? 'browser_takeover' : 'browser_resume';
+  if (!isThreadLocalViewAuthorized(context)) {
+    return buildScopeRestrictedReceipt(actionType, context, actionIdx);
+  }
+
+  const targetSurfaceId =
+    surfaceId?.trim() ||
+    getLiveStageSnapshot().browserSurfaceId ||
+    context?.stage?.browserSurfaceId ||
+    undefined;
+
+  if (!targetSurfaceId) {
+    const msg = 'No hay una superficie de navegador activa para cambiar el modo de control.';
+    return {
+      actionIdx,
+      type: actionType,
+      ok: false,
+      summaryEs: msg,
+      spokenSummaryEs: msg,
+      error: 'missing_browser_surface',
+    };
+  }
+
+  try {
+    if (isTauriEnvironment()) {
+      if (action === 'takeover') {
+        await takeoverBrowserSurface(targetSurfaceId);
+      } else {
+        await resumeBrowserSurface(targetSurfaceId, context?.boundThreadId ?? null);
+      }
+    } else if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(BROWSER_VOICE_CONTROL_EVENT, {
+          detail: { action, surfaceId: targetSurfaceId },
+        })
+      );
+    }
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const msg =
+      action === 'takeover'
+        ? `No pude pausar al agente en el navegador: ${reason}`
+        : `No pude devolver el control al agente: ${reason}`;
+    return {
+      actionIdx,
+      type: actionType,
+      ok: false,
+      summaryEs: msg,
+      spokenSummaryEs: msg,
+      error: reason,
+      data: { surfaceId: targetSurfaceId, action, placement: 'right-dock' },
+    };
+  }
+
+  publishStageSnapshot(
+    action === 'takeover'
+      ? {
+          browserSurfaceId: targetSurfaceId,
+          browserAgentControlled: false,
+          browserTakeoverRequested: true,
+        }
+      : {
+          browserSurfaceId: targetSurfaceId,
+          browserAgentControlled: true,
+          browserTakeoverRequested: false,
+        }
+  );
+
+  const spoken =
+    action === 'takeover'
+      ? 'Pausé el control del agente en el navegador. Ya podés tomar el control.'
+      : 'Devolví el control del navegador al agente.';
+
+  return {
+    actionIdx,
+    type: actionType,
+    ok: true,
+    summaryEs: spoken,
+    spokenSummaryEs: spoken,
+    data: {
+      surfaceId: targetSurfaceId,
+      action,
+      placement: 'right-dock',
+    },
   };
 }

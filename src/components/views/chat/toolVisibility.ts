@@ -1,5 +1,9 @@
 import type { ChatItem } from '../../../types';
-import { isInternalDispatchItem, visibleAssistantText } from './chatItemHelpers';
+import {
+  isInternalDispatchItem,
+  isStrictShowCanvasInvocation,
+  visibleAssistantText,
+} from './chatItemHelpers';
 
 export type ToolVisibilityMode = 'show-all' | 'hide-successful' | 'hide-all' | 'zen';
 
@@ -32,6 +36,9 @@ export function writeToolVisibility(mode: ToolVisibilityMode): void {
 
 function alwaysVisible(item: ChatItem): boolean {
   if (item.kind === 'error' || item.kind === 'user' || item.kind === 'note' || item.kind === 'quotaHandoff') {
+    return true;
+  }
+  if (isStrictShowCanvasInvocation(item)) {
     return true;
   }
   return item.status === 'pending' || item.status === 'failed';

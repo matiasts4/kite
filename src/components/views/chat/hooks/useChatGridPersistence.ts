@@ -2,9 +2,10 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import type { MutableRefObject, Dispatch, SetStateAction } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
 import { emitThreadGridChanged } from '../../../../lib/threadSplitNav';
-import type { ExtendedChatThread, ChatAttachment } from '../types';
+import type { ChatProvider, ExtendedChatThread, ChatAttachment } from '../types';
 import type { ChatDraftConfig } from './useChatDraftConfig';
 import { buildEphemeralDraftThread, isEphemeralDraftId } from '../ephemeralDraft';
+import { hydrateEmbeddedInitialChatState } from '../session/embeddedHydration';
 import {
   buildTreeFromThreadIds,
   createThreadLeaf,
@@ -424,9 +425,13 @@ export function pickPreferredAgentThread(
 
 export const hydrateInitialChatState = (
   agentId?: string | null,
-  initialThreadId?: string | null
+  initialThreadId?: string | null,
+  options?: { embedded?: boolean; defaultProvider?: ChatProvider; workspaceId?: string | null }
 ): InitialChatHydration => {
   const summaries = readCachedChatSummaries(agentId);
+  if ((options?.embedded && !agentId) || (!agentId && initialThreadId && isEphemeralDraftId(initialThreadId))) {
+    return hydrateEmbeddedInitialChatState({ initialThreadId, summaries, defaultProvider: options?.defaultProvider, workspaceId: options?.workspaceId, readCachedThread });
+  }
   const threadsMap: Record<string, ExtendedChatThread> = {};
 
   if (agentId) {
@@ -436,19 +441,9 @@ export const hydrateInitialChatState = (
     if (cached) {
       threadsMap[cached.id] = cached;
       const leaf = createThreadLeaf(cached.id, cached.id);
-      return {
-        hydrated: true,
-        summaries,
-        threadsMap,
-        grid: { threadIds: [cached.id], focusedThreadId: cached.id, root: leaf, focusedLeafId: leaf.id },
-      };
+      return { hydrated: true, summaries, threadsMap, grid: { threadIds: [cached.id], focusedThreadId: cached.id, root: leaf, focusedLeafId: leaf.id } };
     }
-    return {
-      hydrated: false,
-      summaries,
-      threadsMap,
-      grid: { threadIds: [], focusedThreadId: null, root: null, focusedLeafId: null },
-    };
+    return { hydrated: false, summaries, threadsMap, grid: { threadIds: [], focusedThreadId: null, root: null, focusedLeafId: null } };
   }
 
   const savedGrid = readCachedSavedGrid();
@@ -799,6 +794,7 @@ export function useChatGridPersistence({
       treeOrIds: ThreadSplitNode | null | string[],
       focusedThreadOrLeafId: string | null
     ) => {
+      if (embedded) return;
       if (agentId) {
         const ids = Array.isArray(treeOrIds) ? treeOrIds : getThreadIdsInTree(treeOrIds);
         await persistAgentTabOrder(ids);

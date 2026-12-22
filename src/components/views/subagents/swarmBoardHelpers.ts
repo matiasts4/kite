@@ -7,6 +7,7 @@ import type {
 import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import { formatShortModelLabel } from '../../../lib/subagentNav';
+import { formatModelDisplayName } from '../../../lib/modelDisplayName';
 import { humanizeActivityText } from '../chat/subagentRunHelpers';
 import type { SelectMenuRow } from '../../ui/SelectMenu';
 
@@ -82,6 +83,9 @@ export function formatInspectorModelName(
       .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
       .join(' ');
     return `Gemini ${geminiMatch[1]} ${tier}`;
+  }
+  if (m) {
+    return formatModelDisplayName(m);
   }
   return (
     formatShortModelLabel(model, provider) ||

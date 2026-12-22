@@ -7,7 +7,11 @@ import { voiceSessionStore } from '../voice/voiceSessionStore';
 import {
   buildConfirmationRequiredReceipt,
   buildDirectorRestrictedReceipt,
-  isArgosDirectorAuthorized,
+  buildScopeRestrictedReceipt,
+  buildThreadScopeRestrictedReceipt,
+  isCapabilityScopeAuthorized,
+  resolveVoiceAuthorityTier,
+  type CapabilityScope,
 } from './authority';
 import { agentsPack } from './packs/agentsPack';
 import { browserPack } from './packs/browserPack';
@@ -17,7 +21,7 @@ import { planningPack } from './packs/planningPack';
 import { stagePack } from './packs/stagePack';
 import { threadsPack } from './packs/threadsPack';
 import { uiDomPack } from './packs/uiDomPack';
-import type { CapabilityPackId, CapabilityPackSpec } from './types';
+import type { CapabilityOperationSpec, CapabilityPackId, CapabilityPackSpec } from './types';
 
 export type { CapabilityPackId, CapabilityPackSpec, CapabilityOperationSpec } from './types';
 
@@ -41,17 +45,49 @@ export function getCapabilityPack(packId: string): CapabilityPackSpec | undefine
     : undefined;
 }
 
+function resolveOperationScope(
+  pack: CapabilityPackSpec,
+  op: CapabilityOperationSpec<any>
+): CapabilityScope {
+  return op.scope ?? pack.scope ?? 'argos_global';
+}
+
 /**
  * Compact progressive-disclosure capability index (`~120` tokens) embedded in Argos's static prefix.
+ * Scopes listed packs strictly to the caller's voice authority tier.
  */
-export function buildCapabilityIndexPrompt(): string {
-  const lines = CAPABILITY_PACK_IDS.map((id) => {
+export function buildCapabilityIndexPrompt(context?: TurnContext): string {
+  const tier = resolveVoiceAuthorityTier(context);
+  if (tier === 'specialist') {
+    return '';
+  }
+
+  const packIds =
+    tier === 'thread_local'
+      ? CAPABILITY_PACK_IDS.filter((id) => {
+          const pack = CAPABILITY_PACKS[id];
+          return Object.values(pack.operations).some(
+            (op) => resolveOperationScope(pack, op) === 'thread_local'
+          );
+        })
+      : CAPABILITY_PACK_IDS;
+
+  const lines = packIds.map((id) => {
     const pack = CAPABILITY_PACKS[id];
     const compact = pack.indexSummary.length > 72
       ? `${pack.indexSummary.slice(0, 71).trimEnd()}…`
       : pack.indexSummary;
     return `- ${pack.id}: ${compact}`;
   });
+
+  if (tier === 'thread_local') {
+    return (
+      'PACKS LOCALES DEL THREAD EN VOICE MODE (cambios entre hilos o workspaces bloqueados):\n' +
+      `${lines.join('\n')}\n` +
+      'Uso: llama "inspect_capability"(pack) para ver operaciones locales y "run_capability"(pack, operation, params).'
+    );
+  }
+
   return (
     'PACKS DE DIRECTOR POR DEMANDA (solo Argos en Voice Mode, sin MCP crudo):\n' +
     `${lines.join('\n')}\n` +
@@ -60,7 +96,8 @@ export function buildCapabilityIndexPrompt(): string {
 }
 
 /**
- * Returns the compact operation catalog (`< 300` tokens) for one domain pack.
+ * Returns the compact operation catalog (`< 300` tokens) for one domain pack,
+ * filtered to operations authorized for the caller's voice authority tier.
  */
 export function inspectCapabilityPack(
   packId: string,
@@ -81,11 +118,24 @@ export function inspectCapabilityPack(
     };
   }
 
-  if (pack.directorOnly && !isArgosDirectorAuthorized(context)) {
+  const tier = resolveVoiceAuthorityTier(context);
+  if (tier === 'specialist' && pack.directorOnly) {
     return buildDirectorRestrictedReceipt('inspect_capability', actionIdx);
   }
 
-  const operations = Object.values(pack.operations).map((op) => ({
+  const allOps = Object.values(pack.operations);
+  const allowedOps =
+    tier === 'thread_local'
+      ? allOps.filter((op) => resolveOperationScope(pack, op) === 'thread_local')
+      : tier === 'specialist'
+        ? allOps.filter((op) => !(pack.directorOnly || op.directorOnly))
+        : allOps;
+
+  if (tier === 'thread_local' && allowedOps.length === 0) {
+    return buildThreadScopeRestrictedReceipt('inspect_capability', actionIdx, pack.id);
+  }
+
+  const operations = allowedOps.map((op) => ({
     operation: op.name,
     summary: op.summary,
     params: op.paramsHint,
@@ -133,12 +183,28 @@ export async function executeCapabilityOperation(
     };
   }
 
+  const tier = resolveVoiceAuthorityTier(context);
+  if (pack.directorOnly && tier === 'specialist') {
+    return buildScopeRestrictedReceipt('run_capability', context, actionIdx, pack.id);
+  }
+  const hasAnyAllowedOp = Object.values(pack.operations).some((candidate) =>
+    isCapabilityScopeAuthorized(resolveOperationScope(pack, candidate), context)
+  );
+  if (tier === 'thread_local' && !hasAnyAllowedOp) {
+    return buildThreadScopeRestrictedReceipt('run_capability', actionIdx, pack.id);
+  }
+
   const opKey = (operationName || '').trim();
   const op = Object.prototype.hasOwnProperty.call(pack.operations, opKey)
     ? pack.operations[opKey]
     : undefined;
   if (!op) {
-    const availableOps = Object.keys(pack.operations).join(', ');
+    const visibleOps = Object.values(pack.operations)
+      .filter((candidate) =>
+        isCapabilityScopeAuthorized(resolveOperationScope(pack, candidate), context)
+      )
+      .map((candidate) => candidate.name);
+    const availableOps = visibleOps.join(', ');
     const msg = `Operación "${operationName}" no existe en "${pack.id}". Disponibles: ${availableOps}.`;
     return {
       actionIdx,
@@ -147,13 +213,17 @@ export async function executeCapabilityOperation(
       summaryEs: msg,
       spokenSummaryEs: msg,
       error: 'unknown_capability_operation',
-      data: { availableOperations: Object.keys(pack.operations) },
+      data: { availableOperations: visibleOps },
     };
   }
 
   const needsDirector = pack.directorOnly || op.directorOnly;
-  if (needsDirector && !isArgosDirectorAuthorized(context)) {
-    return buildDirectorRestrictedReceipt('run_capability', actionIdx);
+  const requiredScope = resolveOperationScope(pack, op);
+  if (tier === 'thread_local' && requiredScope !== 'thread_local') {
+    return buildThreadScopeRestrictedReceipt('run_capability', actionIdx, `${pack.id}.${op.name}`);
+  }
+  if (needsDirector && !isCapabilityScopeAuthorized(requiredScope, context)) {
+    return buildScopeRestrictedReceipt('run_capability', context, actionIdx, `${pack.id}.${op.name}`);
   }
 
   const isConfirmed = Boolean(confirmed ?? (rawParams as { confirmed?: unknown })?.confirmed);

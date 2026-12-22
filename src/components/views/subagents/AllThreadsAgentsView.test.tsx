@@ -359,14 +359,16 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
     // Unread completed entries show the solid green unread dot
     expect(screen.getAllByTestId('all-threads-unread-dot').length).toBeGreaterThanOrEqual(3);
 
-    // Filter Unread shows only unread entries
-    fireEvent.click(screen.getByRole('tab', { name: /Unread/i }));
+    // Filter Unread via compact SelectMenu shows only unread entries
+    fireEvent.click(screen.getByRole('combobox', { name: /Filter threads/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Unread/i }));
     expect(screen.queryByText('Refactor Auth Middleware')).toBeNull();
     expect(screen.getByText('Fix Notification Chime')).toBeInTheDocument();
     expect(screen.getByText('Review Release Checklist')).toBeInTheDocument();
 
-    // Filter Live shows only live running/waiting entries
-    fireEvent.click(screen.getByRole('tab', { name: /Live/i }));
+    // Filter Live via compact SelectMenu shows only live running/waiting entries
+    fireEvent.click(screen.getByRole('combobox', { name: /Filter threads/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Live/i }));
     expect(screen.getByText('Refactor Auth Middleware')).toBeInTheDocument();
     expect(screen.queryByText('Fix Notification Chime')).toBeNull();
 
@@ -377,15 +379,16 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
     });
 
     // Return to All and filter by current project (ws-kite) via compact SelectMenu
-    fireEvent.click(screen.getByRole('tab', { name: /^All \(/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Filter threads/i }));
+    fireEvent.click(screen.getByRole('option', { name: /^All \(/i }));
     fireEvent.click(screen.getByRole('combobox', { name: /Workspace filter/i }));
     fireEvent.click(screen.getByRole('option', { name: /This project/i }));
     expect(screen.getByText('Refactor Auth Middleware')).toBeInTheDocument();
     expect(screen.queryByText('Fix Notification Chime')).toBeNull();
     fireEvent.click(screen.getByRole('combobox', { name: /Workspace filter/i }));
     fireEvent.click(screen.getByRole('option', { name: /All projects/i }));
-    // Only 1 segmented switch bar lives inside AllThreadsAgentsView (status filter; project & session use compact SelectMenus)
-    expect(view.querySelectorAll('.subagent-inspector__segmented')).toHaveLength(1);
+    // Zero segmented switch bars live inside AllThreadsAgentsView (all filters use compact SelectMenus)
+    expect(view.querySelectorAll('.subagent-inspector__segmented')).toHaveLength(0);
 
     // Clicking nested subagent card drills into detail stream and Back returns to All Threads
     fireEvent.click(screen.getByRole('button', { name: /Inspect Schema Auditor/i }));

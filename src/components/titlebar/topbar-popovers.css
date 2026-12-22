@@ -453,13 +453,21 @@ html[data-theme='light'] .tp-btn:not(.tp-btn--primary) {
 
 .tp-segmented__item[aria-selected='true'],
 .tp-segmented__item--active {
-  background: var(--vl-surface-raised);
+  background: color-mix(in srgb, var(--text-primary) 13%, var(--vl-surface-raised));
   border-color: var(--vl-stroke-strong);
   color: var(--text-primary);
   font-weight: 600;
   box-shadow:
     var(--vl-inset),
-    0 1px 3px rgba(0, 0, 0, 0.25);
+    0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+html[data-theme='light'] .tp-segmented__item[aria-selected='true'],
+html[data-theme='light'] .tp-segmented__item--active {
+  background: var(--vl-surface-raised);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.12),
+    0 0 0 1px color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
 .tp-segmented__item:focus-visible {

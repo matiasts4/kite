@@ -187,7 +187,7 @@ describe('ModelPickerPopover — Multi-Provider Favorites', () => {
     expect(onSelectModel).toHaveBeenCalledWith('grok-2', 'grok');
   });
 
-  it('marks exhausted model rows and trigger pill with a 0% quota warning badge', () => {
+  it('marks exhausted model rows with a 0% quota badge while omitting quota badges from the trigger pill', () => {
     subscriptionQuotaManager.applyExternalQuotas({
       antigravity: {
         providerId: 'antigravity',
@@ -241,7 +241,8 @@ describe('ModelPickerPopover — Multi-Provider Favorites', () => {
     );
 
     const trigger = screen.getByRole('combobox', { name: 'Model' });
-    expect(trigger).toHaveTextContent('0%');
+    expect(trigger).not.toHaveTextContent('0%');
+    expect(trigger.querySelector('.kite-composer-model-quota')).toBeNull();
 
     fireEvent.click(trigger);
     const options = screen.getAllByRole('option');
@@ -461,7 +462,8 @@ describe('ModelPickerPopover — Connected Providers Rail & Add Shortcut', () =>
     expect(neonRow).not.toHaveTextContent('Fast');
 
     const effortSection = screen.getByTestId('model-picker-effort-section');
-    expect(effortSection).toHaveTextContent('Balanced reasoning for everyday tasks');
+    expect(effortSection.querySelector('.kite-thinking-caption-row')).toBeNull();
+    expect(effortSection).not.toHaveTextContent('Balanced reasoning for everyday tasks');
     fireEvent.click(within(effortSection).getByRole('radio', { name: 'Very High' }));
     expect(onChangeEffort).toHaveBeenCalledWith('xhigh');
 
@@ -520,9 +522,10 @@ describe('ModelPickerPopover — Connected Providers Rail & Add Shortcut', () =>
 
     fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
     expect(screen.getByRole('option', { name: /Automatic/i })).toBeInTheDocument();
-    expect(screen.getByTestId('model-picker-effort-section')).toHaveTextContent(
-      'Balanced reasoning for everyday tasks',
-    );
+    expect(screen.getByTestId('model-picker-effort-section')).toHaveTextContent('Medium');
+    expect(
+      screen.getByTestId('model-picker-effort-section').querySelector('.kite-thinking-caption-row'),
+    ).toBeNull();
 
     act(() => {
       setAppLocale('es');
@@ -530,9 +533,42 @@ describe('ModelPickerPopover — Connected Providers Rail & Add Shortcut', () =>
 
     expect(screen.getByRole('combobox', { name: 'Modelo' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Automático/i })).toBeInTheDocument();
-    expect(screen.getByTestId('model-picker-effort-section')).toHaveTextContent(
-      'Razonamiento equilibrado para tareas cotidianas',
+    expect(screen.getByTestId('model-picker-effort-section')).toHaveTextContent('Medio');
+    expect(
+      screen.getByTestId('model-picker-effort-section').querySelector('.kite-thinking-caption-row'),
+    ).toBeNull();
+  });
+
+  it('formats unseen raw model slugs cleanly in trigger, list, and favorites', () => {
+    resetAppLocaleForTests('en');
+    localStorage.setItem(
+      'kite_favorite_models_v1',
+      JSON.stringify([{ provider: 'antigravity', modelId: 'gemini-helium' }]),
     );
+    const readyOnly: ChatProviderDescriptor[] = [
+      { id: 'antigravity', label: 'Antigravity', transportKind: 'acp', status: 'ready' },
+    ];
+    const decl = declarationFromCatalog({
+      provider: 'antigravity',
+      selectedModel: 'gemini-helium',
+      dynamicModels: [],
+      liveProviders: readyOnly,
+    });
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model="gemini-helium"
+        declaration={decl}
+        liveProviders={readyOnly}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent('Gemini Helium');
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+    fireEvent.click(screen.getByRole('button', { name: /favorite models/i }));
+    expect(screen.getByRole('option', { name: /Gemini Helium/i })).toBeInTheDocument();
   });
 
   it('dynamically adapts thinking tiers (including overthinking and provider defaults) across models and providers', () => {

@@ -1,5 +1,6 @@
 /* Subagent & Swarm Inspector styles */
 @import './inspector.css';
+@import './inspector-detail.css';
 @import './swarm-board.css';
 @import './all-threads.css';
 @import './swarm-layout-polish.css';

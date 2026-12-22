@@ -1148,7 +1148,8 @@
 
 .files-gutter-window,
 .files-code-window {
-  transform: translateY(var(--files-code-offset-y, 0px));
+  will-change: transform;
+  contain: layout style;
 }
 
 .files-gutter-line {
@@ -1180,6 +1181,7 @@
   height: var(--files-code-row-height, 16px);
   line-height: var(--files-code-row-height, 16px);
   white-space: pre;
+  contain: layout style;
 }
 
 .files-code-line--active {

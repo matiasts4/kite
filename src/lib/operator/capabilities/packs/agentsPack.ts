@@ -28,6 +28,7 @@ export const agentsPack: CapabilityPackSpec = {
   title: 'Autonomous Agents, Subagents & Swarm',
   indexSummary: 'Ver agentes y subagentes en ejecución, enfocar un agente, delegar tareas, resolver Needs You o coordinar swarms.',
   directorOnly: false,
+  scope: 'argos_global',
   operations: {
     list_running: {
       name: 'list_running',

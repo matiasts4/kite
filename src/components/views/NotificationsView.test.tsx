@@ -14,7 +14,7 @@ import { invokeCommand } from '../../lib/ipc';
 
 describe('NotificationsView Component', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     resetAccountVaultStoreForTest();
   });
 
@@ -148,7 +148,7 @@ describe('NotificationsView Component', () => {
 
     render(<NotificationsView onNavigateThread={onNavigateThread} />);
 
-    expect(await screen.findByText('Needs you')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /Needs you/i })).toBeInTheDocument();
     expect(screen.getByText(/Personal/i)).toBeInTheDocument();
     expect(screen.getByText(/Free/i)).toBeInTheDocument();
 
@@ -549,5 +549,123 @@ describe('NotificationsView Component', () => {
       window.removeEventListener('kite:focus-terminal-session', onFocusTerm);
       host.remove();
     }
+  });
+
+  it('filters notifications by All, Unread, and Needs you tabs with tailored empty states', async () => {
+    const user = userEvent.setup();
+    const mixedSnapshot = {
+      schemaVersion: 2,
+      revision: 1,
+      records: [
+        {
+          id: 'rec-read-1',
+          createdAtUnixMs: Date.now(),
+          isRead: true,
+          actorName: 'Atlas · Codex',
+          body: 'Finished lint pass',
+          target: { source: 'codeThread', id: 't-1' },
+          kind: { kind: 'settled', outcome: 'completed' },
+        },
+        {
+          id: 'rec-unread-1',
+          createdAtUnixMs: Date.now(),
+          isRead: false,
+          actorName: 'Orion · Codex',
+          body: 'Build completed',
+          target: { source: 'codeThread', id: 't-2' },
+          kind: { kind: 'settled', outcome: 'completed' },
+        },
+      ],
+      unreadCount: 1,
+      openInputRequestCount: 0,
+      authorization: 'authorized',
+      preferences: {
+        schemaVersion: 2,
+        osNotificationsEnabled: true,
+        finishSoundEnabled: true,
+        inputRequestsEnabled: true,
+      },
+      archiveReadOnly: false,
+      openRecordId: null,
+    };
+
+    render(<NotificationsView externalSnapshot={mixedSnapshot} />);
+
+    const tablist = screen.getByRole('tablist', { name: /Notification filters/i });
+    expect(tablist).toBeInTheDocument();
+
+    const allTab = screen.getByRole('tab', { name: /All\s*2/i });
+    const unreadTab = screen.getByRole('tab', { name: /Unread\s*1/i });
+    const needsYouTab = screen.getByRole('tab', { name: /Needs you\s*0/i });
+
+    expect(allTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Atlas · Codex')).toBeInTheDocument();
+    expect(screen.getByText('Orion · Codex')).toBeInTheDocument();
+
+    // Switch to Unread: only unread item visible
+    await user.click(unreadTab);
+    expect(unreadTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByText('Atlas · Codex')).not.toBeInTheDocument();
+    expect(screen.getByText('Orion · Codex')).toBeInTheDocument();
+
+    // Switch to Needs you: calm empty state
+    await user.click(needsYouTab);
+    expect(needsYouTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Nothing waiting for you')).toBeInTheDocument();
+
+    // Mark all read while on Unread tab shows unread empty state
+    await user.click(unreadTab);
+    vi.mocked(invokeCommand).mockResolvedValueOnce({
+      ...mixedSnapshot,
+      records: mixedSnapshot.records.map((r) => ({ ...r, isRead: true })),
+      unreadCount: 0,
+    });
+    await user.click(screen.getByRole('button', { name: /Mark all read/i }));
+    expect(await screen.findByText('No unread notifications')).toBeInTheDocument();
+
+    // Switch back to All: both items still accessible
+    await user.click(allTab);
+    expect(screen.getByText('Atlas · Codex')).toBeInTheDocument();
+    expect(screen.getByText('Orion · Codex')).toBeInTheDocument();
+  });
+
+  it('locks .notification-center to strict fixed dimensions across all tabs and empty states', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const popoverCss = fs.readFileSync('src/components/views/notifications-popover.css', 'utf8');
+    const popoverTsx = fs.readFileSync('src/components/app/AppNotificationsPopover.tsx', 'utf8');
+
+    const rootRule = popoverCss.match(/\.notification-center\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+    expect(rootRule).toContain('width: 392px;');
+    expect(rootRule).toContain('max-width: calc(100vw - 24px);');
+    expect(rootRule).toContain('height: min(500px, calc(100vh - 72px));');
+    expect(rootRule).toContain('min-height: min(500px, calc(100vh - 72px));');
+    expect(rootRule).toContain('max-height: min(500px, calc(100vh - 72px));');
+    expect(rootRule).toContain('overflow: hidden;');
+
+    const contentRule = popoverCss.match(/\.notification-center__content\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+    expect(contentRule).toContain('flex: 1 1 auto;');
+    expect(contentRule).toContain('height: 100%;');
+    expect(contentRule).toContain('min-height: 0;');
+
+    const bodyRule = popoverCss.match(/\.notification-center__body\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+    expect(bodyRule).toContain('flex: 1 1 auto;');
+    expect(bodyRule).toContain('min-height: 0;');
+    expect(bodyRule).toContain('overflow-y: auto;');
+
+    const listRule = popoverCss.match(/\.notification-center__list\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+    expect(listRule).toContain('flex: 1 1 auto;');
+    expect(listRule).toContain('min-height: 0;');
+    expect(listRule).toContain('overflow-y: auto;');
+
+    const emptyRule = popoverCss.match(/\.notification-center__empty\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+    expect(emptyRule).toContain('flex: 1 1 auto;');
+    expect(emptyRule).toContain('height: 100%;');
+    expect(emptyRule).toContain('justify-content: center;');
+    expect(emptyRule).toContain('align-items: center;');
+
+    expect(popoverTsx).not.toContain('maxHeight');
   });
 });

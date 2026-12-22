@@ -9,8 +9,20 @@ import {
   isZeroStepUnbackedFailedItem,
   mergeDuplicateSubagentItems,
 } from './subagentRunHelpers';
+import {
+  extractShowCanvasPayload,
+  isFailedShowCanvasToolItem,
+  isShowCanvasToolItem,
+  isStrictShowCanvasInvocation,
+} from './showItemHelpers';
 
-export { liveThoughtLine };
+export {
+  liveThoughtLine,
+  extractShowCanvasPayload,
+  isFailedShowCanvasToolItem,
+  isShowCanvasToolItem,
+  isStrictShowCanvasInvocation,
+};
 
 const KITE_ENVELOPE_AGENT_HEADER = '\nThis is another agent, not the person.\n';
 
@@ -31,6 +43,12 @@ export function isInternalDispatchPromptText(rawText: string | null | undefined)
 export function isInternalDispatchItem(item: ChatItem | null | undefined): boolean {
   if (!item || item.kind !== 'user') return false;
   return Boolean(item.internalDispatch) || isInternalDispatchPromptText(item.text);
+}
+
+/** Returns true when a user item is a synthetic compaction command (`/compact` / `/compress`) superseded by a CompactionDividerRow. */
+export function isInternalCompactionItem(item: ChatItem | null | undefined): boolean {
+  if (!item || item.kind !== 'user') return false;
+  return Boolean(item.internalCompaction);
 }
 
 const WORK_ITEM_ANSWERED_PREFIX = '[Work Item Answered]';
@@ -493,101 +511,6 @@ function isSwarmItem(item: ChatItem): boolean {
   );
 }
 
-const STRICT_KITE_SHOW_TOOL_RE = /(?:^|[._:/\-\s·])kite_show$/i;
-const STRICT_KITE_SHOW_CMD_RE =
-  /^(?:(?:"[^"]*[\\/])?kite(?:\.exe)?"?)\s+(?:show\b|dispatch\s+agent\s+show\b)/i;
-
-function tryParseShowRecord(raw: string | null | undefined): Record<string, unknown> | null {
-  if (!raw || !raw.trim()) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function unwrapShowPayloadRecord(item: ChatItem): Record<string, unknown> | null {
-  const parsed = tryParseShowRecord(item.detail);
-  if (!parsed) return null;
-  const nestedArgs = parsed.Arguments ?? parsed.arguments;
-  if (nestedArgs && typeof nestedArgs === 'object' && !Array.isArray(nestedArgs)) {
-    return nestedArgs as Record<string, unknown>;
-  }
-  return parsed;
-}
-
-export function isFailedShowCanvasToolItem(item: ChatItem): boolean {
-  const status = (item.status ?? '').trim().toLowerCase();
-  if (
-    status === 'failed' ||
-    status === 'error' ||
-    status === 'denied' ||
-    status === 'canceled' ||
-    status === 'cancelled'
-  ) {
-    return true;
-  }
-  if (typeof item.exitCode === 'number' && item.exitCode !== 0) {
-    return true;
-  }
-  const textLower = (item.text ?? '').trim().toLowerCase();
-  if (
-    textLower.startsWith('permission denied:') ||
-    textLower.startsWith('at /') ||
-    textLower.startsWith('error:') ||
-    textLower.includes('unable to correlate multiplexed caller thread')
-  ) {
-    return true;
-  }
-  return false;
-}
-
-export function extractShowCanvasPayload(item: ChatItem): Record<string, unknown> | null {
-  if (item.kind !== 'tool' && item.kind !== 'command') return null;
-  if (isFailedShowCanvasToolItem(item)) return null;
-
-  let isShowInvocation = false;
-  if (item.kind === 'tool') {
-    const toolName = (item.toolName ?? '').trim();
-    if (toolName) {
-      isShowInvocation = STRICT_KITE_SHOW_TOOL_RE.test(toolName);
-      if (!isShowInvocation && toolName.toLowerCase() === 'call_mcp_tool') {
-        const outer = tryParseShowRecord(item.detail);
-        const innerTool =
-          typeof outer?.ToolName === 'string'
-            ? outer.ToolName
-            : typeof outer?.toolName === 'string'
-              ? outer.toolName
-              : '';
-        isShowInvocation = STRICT_KITE_SHOW_TOOL_RE.test(innerTool.trim());
-      }
-    } else {
-      const title = (item.title ?? '').trim();
-      isShowInvocation = STRICT_KITE_SHOW_TOOL_RE.test(title);
-    }
-  } else {
-    const cmd = (item.title ?? item.detail ?? '').trim();
-    isShowInvocation = STRICT_KITE_SHOW_CMD_RE.test(cmd);
-  }
-
-  if (!isShowInvocation) return null;
-
-  const payload = unwrapShowPayloadRecord(item);
-  if (!payload) return null;
-  const hasPane = typeof payload.pane === 'string' && payload.pane.trim().length > 0;
-  const hasBlocks = Array.isArray(payload.blocks) && payload.blocks.length > 0;
-  if (!hasPane && !hasBlocks) return null;
-  return payload;
-}
-
-export function isShowCanvasToolItem(item: ChatItem): boolean {
-  return extractShowCanvasPayload(item) !== null;
-}
-
 function isUngroupedSubagentOrSwarm(item: ChatItem): boolean {
   return isSubagentItem(item) || isSwarmItem(item);
 }
@@ -601,10 +524,11 @@ const RENDERED_CHAT_KINDS = new Set([
   'error',
   'note',
   'quotaHandoff',
+  'compaction',
 ]);
 
 function isNonRenderedTranscriptItem(item: ChatItem): boolean {
-  if (isInternalDispatchItem(item)) return true;
+  if (isInternalDispatchItem(item) || isInternalCompactionItem(item)) return true;
   const rawKind = String((item as { kind?: unknown }).kind ?? '');
   if (!RENDERED_CHAT_KINDS.has(rawKind)) return true;
   if (item.kind === 'note' && isHiddenNoteItem(item)) return true;
@@ -897,7 +821,10 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
     }
     flushSubagents();
     if (item.kind === 'tool' || item.kind === 'command') {
-      if (isShowCanvasToolItem(item)) {
+      if (
+        isShowCanvasToolItem(item) ||
+        (isStrictShowCanvasInvocation(item) && Boolean(item.streaming))
+      ) {
         flushWork();
         result.push({ kind: 'item', item });
         continue;

@@ -18,6 +18,7 @@ export const threadsPack: CapabilityPackSpec = {
   title: 'Thread Navigation, Splits & Materialization',
   indexSummary: 'Listar hilos pendientes, abrir/splitear hilos en paralelo, enviar mensajes a un hilo o materializar la llamada de Argos en un thread.',
   directorOnly: true,
+  scope: 'argos_global',
   operations: {
     list_pending: {
       name: 'list_pending',

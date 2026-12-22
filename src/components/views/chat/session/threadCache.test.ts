@@ -9,6 +9,7 @@ import {
   evictExcessHydratedThreads,
   mergeEarlierThreadPage,
   mergeFullHydratedThread,
+  mergeThreadConfigUpdate,
 } from './threadCache';
 
 function makeItem(id: string, kind: ChatItem['kind'], text: string): ChatItem {
@@ -169,5 +170,61 @@ describe('threadCache', () => {
     expect(merged.loadedFromIndex).toBe(0);
     expect(merged.hasEarlierItems).toBe(false);
     expect(merged.isHydratingTail).toBe(false);
+  });
+
+  it('detects contextUsage and compaction item updates in areThreadSnapshotsEquivalent and preserves contextUsage on live config updates', () => {
+    const base = makeThread('t-ctx', {
+      revision: '7',
+      updatedAtUnixMs: 5000,
+      contextUsage: {
+        window: { tokens: 1_048_576, capturedAt: 5000 },
+        used: { kind: 'unknown', capturedAt: 5000 },
+      },
+      items: [
+        {
+          ...makeItem('cmp-1', 'compaction', 'Compacting context…'),
+          streaming: true,
+          compaction: { state: 'running', tokensBefore: 205_000, tokensAfter: null },
+        },
+      ],
+    });
+
+    const withEstimate = makeThread('t-ctx', {
+      ...base,
+      contextUsage: {
+        window: { tokens: 1_048_576, capturedAt: 5001 },
+        used: {
+          kind: 'estimate',
+          usage: {
+            inputTokens: 42_000,
+            cacheCreationInputTokens: 0,
+            cacheReadInputTokens: 0,
+            outputTokens: 0,
+          },
+          capturedAt: 5001,
+        },
+      },
+    });
+    expect(areThreadSnapshotsEquivalent(base, withEstimate)).toBe(false);
+
+    const withSettledDivider = makeThread('t-ctx', {
+      ...base,
+      items: [
+        {
+          ...makeItem('cmp-1', 'compaction', 'Compacting context…'),
+          streaming: true,
+          compaction: { state: 'compacted', tokensBefore: 205_000, tokensAfter: 42_000 },
+        },
+      ],
+    });
+    expect(areThreadSnapshotsEquivalent(base, withSettledDivider)).toBe(false);
+
+    const liveMerged = mergeThreadConfigUpdate(
+      withEstimate,
+      { ...base, model: 'gemini-4-neon' },
+      undefined,
+      true
+    );
+    expect(liveMerged.contextUsage).toEqual(withEstimate.contextUsage);
   });
 });

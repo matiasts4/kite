@@ -189,13 +189,13 @@ describe('Subscription Quota UI', () => {
 
     // Hero section checks
     expect(screen.getAllByText('Antigravity').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('95%')).toBeInTheDocument();
-    expect(screen.getByText('Plan: Google AI Pro')).toBeInTheDocument();
+    expect(screen.getAllByText('95%').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Google AI Pro')).toBeInTheDocument();
     expect(screen.getAllByText('developer@kite.local').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Gemini 3.8 Flash (High)')).toBeInTheDocument();
 
-    // Quota usage & agents button
-    const heatmapBtn = screen.getByRole('button', { name: /usage & agents/i });
+    // Quota usage details & history button
+    const heatmapBtn = screen.getByRole('button', { name: /usage details & history/i });
     await user.click(heatmapBtn);
     expect(onOpenTokenUsage).toHaveBeenCalledTimes(1);
   });
@@ -564,7 +564,7 @@ describe('Subscription Quota UI', () => {
       />
     );
 
-    expect(screen.getByText('82%')).toBeInTheDocument();
+    expect(screen.getAllByText('82%').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Gemini Models (Five Hour)')).toBeInTheDocument();
     const notice = screen.getByTestId('quota-stale-notice');
     expect(notice).toBeInTheDocument();

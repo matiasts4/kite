@@ -998,9 +998,9 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
     );
   });
 
-  it('S5: keeps Argos Realtime tool payload <= 18 tools with Director primitives, and strips Director tools for Bound Agents', () => {
+  it('S5: keeps Argos Realtime tool payload <= 19 tools with Director primitives, supports thread_local tier, and strips Director tools for Bound Agents', () => {
     const argosTools = buildRealtimeToolsPayload({ isBoundAgent: false });
-    expect(argosTools.length).toBeLessThanOrEqual(18);
+    expect(argosTools.length).toBeLessThanOrEqual(19);
     const argosNames = argosTools.map((t) => t.name);
     expect(argosNames).toContain('control_dock');
     expect(argosNames).toContain('control_thread_layout');
@@ -1008,6 +1008,16 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
     expect(argosNames).toContain('navigate_view');
     expect(argosNames).toContain('inspect_capability');
     expect(argosNames).toContain('run_capability');
+    expect(argosNames).toContain('steer_thinker_agent');
+
+    const threadLocalTools = buildRealtimeToolsPayload({ authorityTier: 'thread_local' });
+    const threadLocalNames = threadLocalTools.map((t) => t.name);
+    expect(threadLocalNames).toContain('open_browser');
+    expect(threadLocalNames).toContain('control_dock');
+    expect(threadLocalNames).not.toContain('navigate_view');
+    expect(threadLocalNames).not.toContain('control_thread_layout');
+    expect(threadLocalNames).not.toContain('launch_thread');
+    expect(threadLocalNames).not.toContain('search_threads');
 
     const boundAgentTools = buildRealtimeToolsPayload({ isBoundAgent: true });
     const boundNames = boundAgentTools.map((t) => t.name);
@@ -1282,5 +1292,135 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
         imageJpegBase64: 'aW5saW5lLWpwZWc=',
       })
     );
+  });
+
+  it('S3: defaults silenceDurationMs to 320, forwards asrHints, handles steer_thinker_agent, silent cancel_thinker_agent, and voice:realtime-health', async () => {
+    const onHealth = vi.fn();
+    const bridge = new RealtimeVoiceBridge({ onHealth });
+    await bridge.connect({
+      provider: 'gemini_live',
+      apiKey: 'AIza-test',
+      authorityTier: 'thread_local',
+      asrHints: ['Argos', 'RightDock'],
+    });
+
+    expect(vi.mocked(ipc.invokeFlatCommand).mock.calls[0]?.[1]).toMatchObject({
+      silenceDurationMs: 320,
+      asrHints: ['Argos', 'RightDock'],
+    });
+
+    await bridge.subscribeEvents(() => ({ workspaceId: 'ws-kite' }));
+    emitNativeEvent('voice:realtime-health', { status: 'healthy', rttMs: 42 });
+    expect(onHealth).toHaveBeenCalledWith({ status: 'healthy', rttMs: 42 });
+
+    // steer_thinker_agent -> active thread IPC dispatch_send
+    vi.mocked(ipc.invokeCommand).mockResolvedValueOnce({ status: 'submitted' });
+    const steerThreadRes = await bridge.handleToolCallEvent(
+      {
+        callId: 'steer-1',
+        name: 'steer_thinker_agent',
+        arguments: { threadId: 'thr-42', instruction: 'Prioriza los tests unitarios' },
+      },
+      { workspaceId: 'ws-kite' }
+    );
+    expect(steerThreadRes.ok).toBe(true);
+    expect(ipc.invokeCommand).toHaveBeenCalledWith(
+      'dispatch_send',
+      expect.objectContaining({
+        address: 'thread:thr-42',
+        body: 'Prioriza los tests unitarios',
+        caller: 'human',
+      })
+    );
+    expect(JSON.parse(steerThreadRes.outputJson)).toMatchObject({
+      ok: true,
+      status: 'steered',
+      threadId: 'thr-42',
+    });
+
+    // steer_thinker_agent fallback to control_subagent send
+    const execSpy = vi.spyOn(executor, 'executePlan').mockResolvedValueOnce({
+      overallSuccess: true,
+      reply: 'Reorientado.',
+      receipts: [{ actionIdx: 0, type: 'control_subagent', ok: true, summaryEs: 'ok' }],
+    });
+    const steerSubRes = await bridge.handleToolCallEvent(
+      {
+        callId: 'steer-2',
+        name: 'steer_thinker_agent',
+        arguments: { target: 'Explorer', instruction: 'Enfócate en voice/' },
+      },
+      { workspaceId: 'ws-kite' }
+    );
+    expect(steerSubRes.ok).toBe(true);
+    expect(execSpy).toHaveBeenCalledWith(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'control_subagent',
+            operation: 'send',
+            target: 'Explorer',
+            message: 'Enfócate en voice/',
+          },
+        ],
+      },
+      { workspaceId: 'ws-kite' },
+      expect.any(String)
+    );
+
+    // cancel_thinker_agent with silent:true suppresses spoken output
+    execSpy.mockResolvedValueOnce({
+      overallSuccess: true,
+      reply: 'Cancelado.',
+      receipts: [{ actionIdx: 0, type: 'control_subagent', ok: true, summaryEs: 'Cancelado.' }],
+    });
+    const cancelSilent = await bridge.handleToolCallEvent(
+      {
+        callId: 'cancel-silent-1',
+        name: 'cancel_thinker_agent',
+        arguments: { target: 'Explorer', silent: true },
+      },
+      { workspaceId: 'ws-kite' }
+    );
+    expect(cancelSilent.ok).toBe(true);
+    expect(JSON.parse(cancelSilent.outputJson)).toMatchObject({
+      ok: true,
+      silent: true,
+      spokenSummaryEs: '',
+    });
+    expect(ipc.invokeFlatCommand).toHaveBeenCalledWith(
+      'voice_realtime_submit_tool_result',
+      expect.objectContaining({
+        callId: 'cancel-silent-1',
+        silent: true,
+      })
+    );
+
+    emitNativeEvent('voice:realtime-health', { status: 'error', detail: 'ws_read_error' });
+    expect(onHealth).toHaveBeenCalledWith({ status: 'error', reason: 'ws_read_error' });
+
+    // thread_local blocks cross-thread call_thinker_agent & steer_thinker_agent
+    const localCtx = {
+      workspaceId: 'ws-kite',
+      boundThreadId: 'thr-local-1',
+      directorMode: false,
+      voiceAuthorityTier: 'thread_local' as const,
+    };
+    const blockedThinker = await bridge.handleToolCallEvent(
+      { callId: 'blk-1', name: 'call_thinker_agent', arguments: { task: 'Abrir otro hilo', targetKind: 'thread' } },
+      localCtx
+    );
+    expect(blockedThinker.ok).toBe(false);
+    expect(JSON.parse(blockedThinker.outputJson).error).toBe('thread_scope_restricted');
+
+    const blockedSteer = await bridge.handleToolCallEvent(
+      { callId: 'blk-2', name: 'steer_thinker_agent', arguments: { threadId: 'thr-other-99', instruction: 'Cambiar plan' } },
+      localCtx
+    );
+    expect(blockedSteer.ok).toBe(false);
+    expect(JSON.parse(blockedSteer.outputJson).error).toBe('thread_scope_restricted');
+
+    await bridge.disconnect();
   });
 });

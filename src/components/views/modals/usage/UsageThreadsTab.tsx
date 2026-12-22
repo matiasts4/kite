@@ -140,6 +140,22 @@ export const UsageThreadsTab: React.FC<UsageThreadsTabProps> = ({ threads, onOpe
                       >
                         {originLabel(item.origin)}
                       </span>
+                      {item.effort && (
+                        <span
+                          className={`usage-dash__chip ${
+                            item.effort === 'xhigh' || item.effort === 'high'
+                              ? 'usage-dash__chip--warn'
+                              : 'usage-dash__chip--muted'
+                          }`}
+                        >
+                          {item.effort}
+                        </span>
+                      )}
+                      {typeof item.cacheHitPct === 'number' && (
+                        <span className="usage-dash__chip usage-dash__chip--muted">
+                          {t('usageThreadCacheChip', { pct: formatPct(item.cacheHitPct, 0) })}
+                        </span>
+                      )}
                       {heavy && (
                         <span className="usage-dash__chip usage-dash__chip--danger">{heavy}</span>
                       )}

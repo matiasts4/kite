@@ -546,6 +546,35 @@ describe('parseContextMonitorEnvelope', () => {
     });
   });
 
+  it('parses quotaEconomy summary when present and omits when absent', () => {
+    const withoutQe = parseContextMonitorEnvelope(fixture);
+    expect(withoutQe.status).toBe('online');
+    if (withoutQe.status !== 'online') return;
+    expect(withoutQe.view.quotaEconomy).toBeUndefined();
+
+    const withQe = parseContextMonitorEnvelope({
+      ...fixture,
+      quotaEconomy: {
+        cacheHitPct: 91.4,
+        subagentSharePct: 18.2,
+        avgTurnsPerSubagent: 2.6,
+        highEffortSharePct: 12.5,
+        turnCount: 42,
+        duplicateRulesCount: 2,
+      },
+    });
+    expect(withQe.status).toBe('online');
+    if (withQe.status !== 'online') return;
+    expect(withQe.view.quotaEconomy).toEqual({
+      cacheHitPct: 91.4,
+      subagentSharePct: 18.2,
+      avgTurnsPerSubagent: 2.6,
+      highEffortSharePct: 12.5,
+      turnCount: 42,
+      duplicateRulesCount: 2,
+    });
+  });
+
   it('returns offline state when payload is missing or unsuccessful', () => {
     expect(parseContextMonitorEnvelope(null).status).toBe('offline');
     expect(parseContextMonitorEnvelope({ ok: false, error: 'db' }).status).toBe('offline');

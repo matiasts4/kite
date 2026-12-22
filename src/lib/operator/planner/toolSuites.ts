@@ -2,7 +2,7 @@
 // Filters OPERATOR_NATIVE_TOOLS dynamically by tool name without modifying contract.ts.
 
 import { OPERATOR_NATIVE_TOOLS, type TurnContext } from '../contract';
-import { isSpecialistBoundAgent } from '../argosIdentity';
+import { resolveVoiceAuthorityTier } from '../capabilities/authority';
 
 export type ToolSuiteId =
   | 'conversational'
@@ -29,6 +29,13 @@ export const DIRECTOR_ONLY_TOOL_NAMES = new Set<string>([
   'open_browser',
   'inspect_capability',
   'run_capability',
+]);
+
+export const THREAD_LOCAL_BLOCKED_TOOL_NAMES = new Set<string>([
+  'navigate_view',
+  'control_thread_layout',
+  'switch_workspace',
+  'launch_thread',
 ]);
 
 export const TOOL_SUITE_DEFINITIONS: Record<ToolSuiteId, readonly string[]> = {
@@ -132,12 +139,9 @@ export function classifyIntentSuites<T extends { function: { name: string } }>(
   catalog: readonly T[] = OPERATOR_NATIVE_TOOLS as unknown as readonly T[]
 ): IntentSuiteClassification {
   const clean = (input || '').trim();
-  const isBoundAgent = Boolean(
-    isSpecialistBoundAgent(context?.boundAgentId) ||
-      (context?.agentVoiceContext &&
-        isSpecialistBoundAgent(context.agentVoiceContext.agentId ?? context?.boundAgentId)) ||
-      context?.directorAuthorized === false
-  );
+  const tier = resolveVoiceAuthorityTier(context);
+  const isSpecialist = tier === 'specialist';
+  const isThreadLocal = tier === 'thread_local';
   const suites: ToolSuiteId[] = [];
 
   if (context?.draftProposal) {
@@ -158,7 +162,7 @@ export function classifyIntentSuites<T extends { function: { name: string } }>(
   if (WORKSPACE_OPS_RE.test(clean)) {
     suites.push('workspace_ops');
   }
-  if (!isBoundAgent && DIRECTOR_RE.test(clean)) {
+  if (!isSpecialist && DIRECTOR_RE.test(clean)) {
     suites.push('director');
   }
 
@@ -172,26 +176,34 @@ export function classifyIntentSuites<T extends { function: { name: string } }>(
     };
   }
 
-  // Argos Director always has progressive-disclosure discovery on active non-conversational turns
-  if (!isBoundAgent && !suites.includes('director')) {
+  // Argos Director and Thread Voice Mode have progressive-disclosure discovery on active non-conversational turns
+  if (!isSpecialist && !suites.includes('director')) {
     suites.push('director');
   }
 
   let matchedTools = filterToolsBySuites(suites, catalog);
-  if (isBoundAgent) {
+  if (isSpecialist) {
     matchedTools = matchedTools.filter(
       (tool) => !DIRECTOR_ONLY_TOOL_NAMES.has(tool?.function?.name)
+    );
+  } else if (isThreadLocal) {
+    matchedTools = matchedTools.filter(
+      (tool) => !THREAD_LOCAL_BLOCKED_TOOL_NAMES.has(tool?.function?.name)
     );
   }
 
   if (matchedTools.length === 0) {
-    const fallbackSuites: ToolSuiteId[] = isBoundAgent
+    const fallbackSuites: ToolSuiteId[] = isSpecialist
       ? ['orchestration', 'inspect']
       : ['director', 'orchestration', 'inspect'];
     let fallbackTools = filterToolsBySuites(fallbackSuites, catalog);
-    if (isBoundAgent) {
+    if (isSpecialist) {
       fallbackTools = fallbackTools.filter(
         (tool) => !DIRECTOR_ONLY_TOOL_NAMES.has(tool?.function?.name)
+      );
+    } else if (isThreadLocal) {
+      fallbackTools = fallbackTools.filter(
+        (tool) => !THREAD_LOCAL_BLOCKED_TOOL_NAMES.has(tool?.function?.name)
       );
     }
     return {

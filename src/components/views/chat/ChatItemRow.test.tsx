@@ -901,6 +901,14 @@ describe('ChatItemRow Diff Rendering', () => {
     expect(single.getByTestId('agent-status-indicator')).toHaveAttribute('data-status', 'running');
 
     const group = render(<SubagentGroupRow items={[runningItem, secondItem]} />);
+    const groupToggle = group.getByRole('button', { name: /1 subagent running/i });
+    expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
+    // Collapsed headline keeps a calm single status indicator until expanded.
+    expect(
+      group.container.querySelectorAll('[data-testid="agent-status-indicator"][data-status="running"]').length
+    ).toBe(1);
+    fireEvent.click(groupToggle);
+    expect(groupToggle).toHaveAttribute('aria-expanded', 'true');
     expect(
       group.container.querySelectorAll('[data-testid="agent-status-indicator"][data-status="running"]').length
     ).toBeGreaterThanOrEqual(2);
@@ -2005,6 +2013,7 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(openSpy).toHaveBeenCalledWith({
       candidate: 'src/components/views',
       workspaceId: 'ws-project-9',
+      isDirectory: true,
     });
 
     openSpy.mockClear();
@@ -2030,6 +2039,7 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(openSpy).toHaveBeenCalledWith({
       candidate: 'src/components/views/',
       workspaceId: 'ws-project-9',
+      isDirectory: true,
     });
 
     openSpy.mockClear();
@@ -2039,6 +2049,7 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(openSpy).toHaveBeenCalledWith({
       candidate: 'src/components/views',
       workspaceId: 'ws-project-9',
+      isDirectory: true,
     });
 
     openSpy.mockRestore();

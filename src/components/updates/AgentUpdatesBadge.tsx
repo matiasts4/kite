@@ -10,9 +10,15 @@ import './AgentUpdatesBadge.css';
 
 export interface AgentUpdatesBadgeProps {
   className?: string;
+  placement?: 'top' | 'bottom';
+  surface?: 'default' | 'status-bar';
 }
 
-export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className = '' }) => {
+export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({
+  className = '',
+  placement = 'bottom',
+  surface = 'default',
+}) => {
   const { t } = useMessages(rightDockChromeMessages);
   const {
     summary,
@@ -64,14 +70,20 @@ export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className 
         ? t('agentUpdatesFailedOne')
         : t('agentUpdatesFailedMany', { count: failedUpdateCount });
 
+  const isStatusBar = surface === 'status-bar';
+
   return (
-    <div className={`agent-updates-container canto-kite-scope ${className}`.trim()}>
+    <div
+      data-surface={surface}
+      className={`agent-updates-container canto-kite-scope ${className}`.trim()}
+    >
       <button
         ref={buttonRef}
         type="button"
         data-agent-updates-badge=""
         data-slot="agent-updates-pill"
         data-edition="renewed"
+        data-surface={surface}
         data-active={isOpen ? 'true' : undefined}
         data-updating={isUpdatingNow ? 'true' : undefined}
         data-has-updates={outdatedCount > 0 ? 'true' : undefined}
@@ -81,10 +93,22 @@ export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className 
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         onClick={handleToggle}
-        style={{
-          height: 'var(--vl-control-sm, 26px)',
-          minHeight: 'var(--vl-control-sm, 26px)',
-        }}
+        style={
+          isStatusBar
+            ? {
+                height: '20px',
+                minHeight: '20px',
+                padding: '0 6px',
+                borderRadius: 'var(--vl-radius-xs, 4px)',
+                border: 'none',
+                background: isOpen ? 'var(--hover-fill)' : 'transparent',
+                boxShadow: 'none',
+              }
+            : {
+                height: 'var(--vl-control-sm, 26px)',
+                minHeight: 'var(--vl-control-sm, 26px)',
+              }
+        }
       >
         <span
           aria-hidden="true"
@@ -127,6 +151,7 @@ export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className 
           onRefresh={() => refresh(true)}
           onClose={() => setIsOpen(false)}
           anchorRect={anchorRect}
+          placement={placement}
         />
       )}
     </div>

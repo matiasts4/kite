@@ -33,8 +33,16 @@ import { useTerminalFindController } from './terminal/canvas/useTerminalFindCont
 import { useTerminalPtyResize } from './terminal/canvas/useTerminalPtyResize';
 import { TerminalFindBar } from './terminal/canvas/TerminalFindBar';
 import { TerminalCanvasScrollbar } from './terminal/canvas/TerminalCanvasScrollbar';
+import { TerminalContextMenu } from '../terminal-ux/TerminalContextMenu';
+import { useTerminalUxOverlay } from '../terminal-ux/useTerminalUxOverlay';
 import { classifyBinaryPollPayload, decodeBinarySnapshot } from './terminal/canvas/binarySnapshotDecoder';
+import {
+  acquireTerminalPresentation,
+  finalizeTerminalPresentationUnmount,
+  observeAncestorsForVisibility,
+} from './terminal/terminalSessionRegistry';
 import { type OutputPace } from './terminal/canvas/outputClock';
+import { isTerminalDividerDragging } from '../../lib/terminalViewport';
 
 const HIDDEN_CANVAS_RELEASE_GRACE_MS = 5000;
 
@@ -46,6 +54,8 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
   workspaceId,
   engine,
   isFallbackShell = false,
+  sessionReady = true,
+  sessionReadySeq = 0,
   isFocused,
   className = '',
   onTitleChange,
@@ -72,64 +82,34 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
   // Focus is owned by the hidden textarea focus/blur events; the prop only seeds it.
   const rafIdRef = useRef<number | null>(null);
 
-  const cellWidthRef = useRef<number>(9);
-  const cellHeightRef = useRef<number>(18);
-  const baselineOffsetRef = useRef<number>(14);
-  const gridColsRef = useRef<number>(80);
-  const gridRowsRef = useRef<number>(24);
-  const spareYRef = useRef<number>(0);
+  const cellWidthRef = useRef<number>(9), cellHeightRef = useRef<number>(18), baselineOffsetRef = useRef<number>(14);
+  const gridColsRef = useRef<number>(80), gridRowsRef = useRef<number>(24), spareYRef = useRef<number>(0);
   const cachedRectRef = useRef<DOMRect | null>(null);
 
-  const alternateScreenRef = useRef<boolean>(false);
-  const applicationCursorRef = useRef<boolean>(false);
-  const bracketedPasteRef = useRef<boolean>(false);
-  const mouseModeRef = useRef<TerminalMouseMode>('none');
-  const sgrMouseRef = useRef<boolean>(false);
-  const sgrPixelsMouseRef = useRef<boolean>(false);
-  const focusReportingRef = useRef<boolean>(false);
-  const win32InputModeRef = useRef<boolean>(false);
-  const kittyKeyboardFlagsRef = useRef<number>(0);
-  const scrollbackOffsetRef = useRef<number>(0);
-  const rowWrappedRef = useRef<boolean[]>([]);
-  const findHitsRef = useRef<GridFindHit[]>([]);
-  const findIndexRef = useRef(0);
-  const findOpenRef = useRef(false);
+  const alternateScreenRef = useRef(false), applicationCursorRef = useRef(false), bracketedPasteRef = useRef(false);
+  const mouseModeRef = useRef<TerminalMouseMode>('none'), sgrMouseRef = useRef(false), sgrPixelsMouseRef = useRef(false);
+  const focusReportingRef = useRef(false), win32InputModeRef = useRef(false), kittyKeyboardFlagsRef = useRef(0);
+  const scrollbackOffsetRef = useRef(0), rowWrappedRef = useRef<boolean[]>([]), findHitsRef = useRef<GridFindHit[]>([]);
+  const findIndexRef = useRef(0), findOpenRef = useRef(false), viewportDepthRef = useRef(0), buttonsDownRef = useRef(0);
   const onViewportMetricsFindRef = useRef<((depth: number) => void) | null>(null);
   const onStageClipboardBlobRef = useRef(onStageClipboardBlob);
   onStageClipboardBlobRef.current = onStageClipboardBlob;
-  const scrollbarTrackRef = useRef<HTMLDivElement>(null);
-  const jumpInFlightRef = useRef(false);
-  const pendingJumpRef = useRef<number | null>(null);
-  const liveTimerRef = useRef<number | null>(null);
-  const pendingLiveRef = useRef('');
-  const lastLiveTextRef = useRef('');
-  const viewportDepthRef = useRef(0);
-  const buttonsDownRef = useRef<number>(0);
+  const scrollbarTrackRef = useRef<HTMLDivElement>(null), jumpInFlightRef = useRef(false), pendingJumpRef = useRef<number | null>(null);
+  const liveTimerRef = useRef<number | null>(null), pendingLiveRef = useRef(''), lastLiveTextRef = useRef('');
   const lastMouseReportRef = useRef<{ col: number; row: number; buttons: number } | null>(null);
-  const lastSeqRef = useRef<number>(0);
-  const hasNotifiedExitRef = useRef<boolean>(false);
+  const lastSeqRef = useRef(0), hasNotifiedExitRef = useRef(false);
 
-  const appliedPtyColsRef = useRef<number>(0);
-  const appliedPtyRowsRef = useRef<number>(0);
-  const resizeInFlightRef = useRef<boolean>(false);
+  const appliedPtyColsRef = useRef(0), appliedPtyRowsRef = useRef(0), resizeInFlightRef = useRef(false);
   const queuedPtyRef = useRef<{ cols: number; rows: number } | null>(null);
   const reconcilePtySizeRef = useRef<(() => void) | null>(null);
   const syncGridAndResizePtyRef = useRef<((forceImmediate?: boolean) => void) | null>(null);
-  const paintRetryRef = useRef(0);
-  const startupRepaintArmedRef = useRef(false);
-  const hasFullPaintRef = useRef(false);
-  const startupNudgeArmedRef = useRef(false);
-  const startupNudgeTimerRef = useRef<number | null>(null);
-  const scrollInFlightRef = useRef<boolean>(false);
-  const pendingScrollLinesRef = useRef<number>(0);
-  const scrollFlushTimerRef = useRef<number | null>(null);
+  const paintRetryRef = useRef(0), startupRepaintArmedRef = useRef(false), hasFullPaintRef = useRef(false), needsPaintRef = useRef(false);
+  const startupNudgeArmedRef = useRef(false), startupNudgeTimerRef = useRef<number | null>(null);
+  const scrollInFlightRef = useRef(false), pendingScrollLinesRef = useRef(0), scrollFlushTimerRef = useRef<number | null>(null);
 
-  const selectionAnchorRef = useRef<SelectionPoint | null>(null);
-  const selectionStartRef = useRef<SelectionPoint | null>(null);
-  const selectionEndRef = useRef<SelectionPoint | null>(null);
-  const hoveredLinkRef = useRef<HoveredLinkSpan | null>(null);
-  const rowCacheRef = useRef<Map<number, CellSnapshot[]>>(new Map());
-  const syncSelectionOnScrollRef = useRef<(() => void) | null>(null);
+  const selectionAnchorRef = useRef<SelectionPoint | null>(null), selectionStartRef = useRef<SelectionPoint | null>(null), selectionEndRef = useRef<SelectionPoint | null>(null);
+  const hoveredLinkRef = useRef<HoveredLinkSpan | null>(null), rowCacheRef = useRef<Map<number, CellSnapshot[]>>(new Map());
+  const syncSelectionOnScrollRef = useRef<(() => void) | null>(null), openContextMenuRef = useRef<((pos: { x: number; y: number }) => void) | null>(null);
 
   const matrixRef = useRef<CellSnapshot[][]>([]);
   const cursorRef = useRef<CursorSnapshot>({
@@ -156,12 +136,8 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     kittyKeyboardFlagsRef.current = 0;
     buttonsDownRef.current = 0;
     lastMouseReportRef.current = null;
-    hasNotifiedExitRef.current = false;
-    queuedPtyRef.current = null;
-    paintRetryRef.current = 0;
-    startupRepaintArmedRef.current = false;
-    hasFullPaintRef.current = false;
-    startupNudgeArmedRef.current = false;
+    hasNotifiedExitRef.current = false; queuedPtyRef.current = null;
+    paintRetryRef.current = 0; startupRepaintArmedRef.current = false; hasFullPaintRef.current = false; needsPaintRef.current = false; startupNudgeArmedRef.current = false;
     if (startupNudgeTimerRef.current !== null) {
       window.clearTimeout(startupNudgeTimerRef.current);
       startupNudgeTimerRef.current = null;
@@ -215,55 +191,42 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
   }, []);
 
   const renderCanvas = useCallback(() => {
-    if (!surfaceLiveRef.current) return;
+    if (!surfaceLiveRef.current || isTerminalDividerDragging()) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) {
-      // The restored pane has no box yet. Keep the pending rows and try again
-      // so the first snapshot is not discarded before layout commits.
+      // Retain pending paint across >8 empty frames until ResizeObserver/publish sees layout commit.
       if (paintRetryRef.current < 8) {
         paintRetryRef.current += 1;
         rafIdRef.current = window.requestAnimationFrame(() => {
           rafIdRef.current = null;
           renderCanvas();
         });
+      } else {
+        needsPaintRef.current = true;
       }
       return;
     }
     paintRetryRef.current = 0;
+    needsPaintRef.current = false;
 
     const dirtyRows = hasFullPaintRef.current ? paintRowsRef.current : null;
     paintRowsRef.current = [];
     spareYRef.current = renderCanvasGrid({
-      canvas,
-      prefs,
-      matrix: matrixRef.current,
-      cursor: cursorRef.current,
-      dirtyRows,
+      canvas, prefs, matrix: matrixRef.current, cursor: cursorRef.current, dirtyRows,
       cursorBlinkOn: cursorPaintPhase(prefs.cursorBlink, cursorBlinkOnRef.current),
-      selection: {
-        start: selectionStartRef.current,
-        end: selectionEndRef.current,
-      },
-      hoveredLink: hoveredLinkRef.current,
-      findHits: findHitsRef.current,
-      activeFind: findIndexRef.current,
-      isFocused: isFocusedRef.current,
-      scrollbackOffset: scrollbackOffsetRef.current,
-      cellW: cellWidthRef.current,
-      cellH: cellHeightRef.current,
-      baseline: baselineOffsetRef.current,
-      gridRows: gridRowsRef.current,
-      gridCols: gridColsRef.current,
-      theme: terminalThemeRef.current,
+      selection: { start: selectionStartRef.current, end: selectionEndRef.current },
+      hoveredLink: hoveredLinkRef.current, findHits: findHitsRef.current, activeFind: findIndexRef.current,
+      isFocused: isFocusedRef.current, scrollbackOffset: scrollbackOffsetRef.current,
+      cellW: cellWidthRef.current, cellH: cellHeightRef.current, baseline: baselineOffsetRef.current,
+      gridRows: gridRowsRef.current, gridCols: gridColsRef.current, theme: terminalThemeRef.current,
     });
     hasFullPaintRef.current = true;
 
-    // One extra full frame after the first real paint. Restore often commits
-    // the final pane box a frame after the first snapshot.
-    if (!startupRepaintArmedRef.current) {
+    // One extra full frame after real content paints so late pane geometry settles cleanly.
+    if (!startupRepaintArmedRef.current && matrixRef.current.length > 0) {
       startupRepaintArmedRef.current = true;
       rafIdRef.current = window.requestAnimationFrame(() => {
         rafIdRef.current = null;
@@ -351,13 +314,21 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     reconcilePtySizeRef,
     lastSeqRef,
     hasNotifiedExitRef,
+    enabled: sessionReady,
   });
 
   useEffect(() => {
+    if (!sessionReady) {
+      surfaceLiveRef.current = false;
+      setSurfaceLive(false);
+      return;
+    }
     const el = containerRef.current;
     let seenLayout = false;
+    let hadRealBox = false;
     let published: boolean | null = null;
     let releaseTimer: number | null = null;
+    let blankCheckTimer: number | null = null;
     const cancelReleaseTimer = () => {
       if (releaseTimer !== null) {
         window.clearTimeout(releaseTimer);
@@ -396,10 +367,24 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
         }, HIDDEN_CANVAS_RELEASE_GRACE_MS);
       }
       if (published === live) {
-        if (live && el && !hasFullPaintRef.current) {
+        if (live && el) {
           const rect = el.getBoundingClientRect();
           if (rect.width >= 4 && rect.height >= 4) {
-            scheduleRender();
+            const firstRealBox = !hadRealBox;
+            hadRealBox = true;
+            if (firstRealBox || !hasFullPaintRef.current || needsPaintRef.current) {
+              needsPaintRef.current = false;
+              if (firstRealBox) cachedRectRef.current = null;
+              if ((appliedPtyColsRef.current === 0 || firstRealBox) && rect.width >= 120 && rect.height >= 60) {
+                syncGridAndResizePtyRef.current?.(false);
+              }
+              if (firstRealBox && matrixRef.current.length === 0) {
+                void invokeCommand('set_terminal_presentation', { sessionId, live: true }).catch(() => {});
+                void invokeCommand('replenish_terminal_credit', { sessionId, amount: 1 }).catch(() => {});
+                resumePoll();
+              }
+              scheduleRender();
+            }
           }
         }
         return;
@@ -409,6 +394,10 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
       surfaceLiveRef.current = live;
       setSurfaceLive(live);
       if (live) {
+        if (el) {
+          const initialRect = el.getBoundingClientRect();
+          if (initialRect.width >= 4 && initialRect.height >= 4) hadRealBox = true;
+        }
         if (wasHidden) {
           const prevRect = cachedRectRef.current;
           const nextRect = el && el.isConnected ? el.getBoundingClientRect() : null;
@@ -438,47 +427,60 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
         console.warn('[TerminalCanvasSurface] Failed to update terminal presentation:', err);
       });
     };
+    if (acquireTerminalPresentation(sessionId) > 1) {
+      void invokeCommand('set_terminal_presentation', { sessionId, live: true }).catch(() => {});
+      void invokeCommand('replenish_terminal_credit', { sessionId, amount: 2 }).catch(() => {});
+    }
     publish();
     document.addEventListener('visibilitychange', publish);
     window.addEventListener('resize', publish);
-    const observer =
-      typeof IntersectionObserver !== 'undefined' && el
-        ? new IntersectionObserver(() => publish())
-        : null;
+    const observer = typeof IntersectionObserver !== 'undefined' && el ? new IntersectionObserver(() => publish()) : null;
     if (observer && el) observer.observe(el);
-    const sizeObserver =
-      typeof ResizeObserver !== 'undefined' && el
-        ? new ResizeObserver(() => publish())
-        : null;
+    const sizeObserver = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(() => { if (!isTerminalDividerDragging()) publish(); }) : null;
     if (sizeObserver && el) sizeObserver.observe(el);
-    const mutObserver =
-      typeof MutationObserver !== 'undefined' && el
-        ? new MutationObserver(() => publish())
-        : null;
-    if (mutObserver && el) {
-      let ancestor: HTMLElement | null = el.parentElement;
-      while (ancestor && ancestor !== document.documentElement) {
-        mutObserver.observe(ancestor, {
-          attributes: true,
-          attributeFilter: ['aria-hidden', 'hidden', 'class', 'style'],
-        });
-        ancestor = ancestor.parentElement;
+    const mutObserver = typeof MutationObserver !== 'undefined' && el ? new MutationObserver(() => publish()) : null;
+    observeAncestorsForVisibility(mutObserver, el);
+    const onRetainedAttached = (event: Event) => {
+      const detailKey = (event as CustomEvent<{ resourceKey?: string }>).detail?.resourceKey;
+      const retainedOwnerKey = el?.closest('.workbench-retained-surface')?.getAttribute('data-resource-key');
+      if (detailKey && retainedOwnerKey !== detailKey) return;
+      observeAncestorsForVisibility(mutObserver, el);
+      published = null;
+      cachedRectRef.current = null;
+      hasFullPaintRef.current = false;
+      needsPaintRef.current = false;
+      paintRowsRef.current = null;
+      publish();
+      if (surfaceLiveRef.current) {
+        syncGridAndResizePtyRef.current?.(false);
+        void invokeCommand('replenish_terminal_credit', { sessionId, amount: 1 }).catch(() => {});
+        resumePoll();
       }
+    };
+    window.addEventListener('kite:retained-surface-attached', onRetainedAttached);
+    if (sessionReadySeq > 0) {
+      blankCheckTimer = window.setTimeout(() => {
+        blankCheckTimer = null;
+        if (!surfaceLiveRef.current || matrixRef.current.length > 0) return;
+        void invokeCommand('set_terminal_presentation', { sessionId, live: true }).catch(() => {});
+        void invokeCommand('replenish_terminal_credit', { sessionId, amount: 1 }).catch(() => {});
+        resumePoll();
+      }, 350);
     }
     return () => {
       cancelReleaseTimer();
+      if (blankCheckTimer !== null) window.clearTimeout(blankCheckTimer);
       document.removeEventListener('visibilitychange', publish);
       window.removeEventListener('resize', publish);
+      window.removeEventListener('kite:retained-surface-attached', onRetainedAttached);
       observer?.disconnect();
       sizeObserver?.disconnect();
       mutObserver?.disconnect();
       surfaceLiveRef.current = false;
       setSurfaceLive(false);
-      void invokeCommand('set_terminal_presentation', { sessionId, live: false }).catch((err) => {
-        console.warn('[TerminalCanvasSurface] Failed to pause terminal presentation on unmount:', err);
-      });
+      finalizeTerminalPresentationUnmount(sessionId);
     };
-  }, [scheduleRender, sessionId, setOutputPace, setSurfaceLive]);
+  }, [resumePoll, scheduleRender, sessionId, sessionReady, sessionReadySeq, setOutputPace, setSurfaceLive]);
 
   useEffect(() => {
     if (!prefs.cursorBlink) {
@@ -645,6 +647,7 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     workspaceId,
     sendInput,
     pasteTextToTerminal,
+    onOpenContextMenu: (pos) => openContextMenuRef.current?.(pos),
     scheduleRender,
     requestScrollLines,
     onWheelActivity: noteWheelPace,
@@ -653,6 +656,16 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     armFastPoll,
   });
   syncSelectionOnScrollRef.current = syncSelectionOnScroll;
+
+  const ux = useTerminalUxOverlay({
+    sessionId, workspaceId, matrixRef, rowCacheRef, scrollbackOffsetRef,
+    selectionAnchorRef, selectionStartRef, selectionEndRef, hoveredLinkRef,
+    mouseModeRef, sgrMouseRef, sgrPixelsMouseRef, focusReportingRef,
+    win32InputModeRef, kittyKeyboardFlagsRef, buttonsDownRef, lastMouseReportRef,
+    copySelectionToClipboard, pasteTextToTerminal, sendInput, scheduleRender,
+    onFocusInput: () => inputRef.current?.focus(),
+  });
+  openContextMenuRef.current = ux.openContextMenu;
 
   const {
     findOpen,
@@ -675,27 +688,15 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     findHitsRef,
     findIndexRef,
     findOpenRef,
+    caseSensitive: ux.caseSensitive, useRegex: ux.useRegex,
   });
   onViewportMetricsFindRef.current = onViewportMetricsFind;
 
   const { syncGridAndResizePty } = useTerminalPtyResize({
-    sessionId,
-    containerRef,
-    cachedRectRef,
-    cellWidthRef,
-    cellHeightRef,
-    baselineOffsetRef,
-    gridColsRef,
-    gridRowsRef,
-    prefs,
-    scheduleRender,
-    armFastPoll,
-    resumePoll,
-    appliedPtyColsRef,
-    appliedPtyRowsRef,
-    resizeInFlightRef,
-    queuedPtyRef,
-    reconcilePtySizeRef,
+    sessionId, containerRef, canvasRef, cachedRectRef, cellWidthRef, cellHeightRef,
+    baselineOffsetRef, gridColsRef, gridRowsRef, prefs, scheduleRender, armFastPoll,
+    resumePoll, appliedPtyColsRef, appliedPtyRowsRef, resizeInFlightRef, queuedPtyRef, reconcilePtySizeRef,
+    enabled: sessionReady,
   });
   syncGridAndResizePtyRef.current = syncGridAndResizePty;
 
@@ -742,6 +743,7 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
       resync: () => {
         cachedRectRef.current = null;
         hasFullPaintRef.current = false;
+        needsPaintRef.current = false;
         paintRowsRef.current = null;
         if (surfaceLiveRef.current) {
           void invokeCommand('set_terminal_presentation', { sessionId, live: true }).catch((err) => {
@@ -928,10 +930,13 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
         count={findCount}
         index={findIndex}
         findInputRef={findInputRef}
+        caseSensitive={ux.caseSensitive} useRegex={ux.useRegex}
+        onToggleCaseSensitive={ux.toggleCaseSensitive} onToggleRegex={ux.toggleUseRegex}
         onChangeQuery={applyFindQuery}
         onStepFind={stepFind}
         onClose={closeFind}
       />
+      <TerminalContextMenu {...ux.contextMenuProps} />
       <div
         ref={liveRegionRef}
         className="terminal-canvas-live"
@@ -966,20 +971,8 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
           }
         }}
         style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          width: '1px',
-          height: '1px',
-          opacity: 0,
-          pointerEvents: 'none',
-          padding: 0,
-          margin: 0,
-          border: 'none',
-          outline: 'none',
-          resize: 'none',
-          overflow: 'hidden',
-          zIndex: -1,
+          position: 'absolute', top: 0, left: 0, width: '1px', height: '1px', opacity: 0,
+          pointerEvents: 'none', padding: 0, margin: 0, border: 'none', outline: 'none', resize: 'none', overflow: 'hidden', zIndex: -1,
         }}
       />
     </div>

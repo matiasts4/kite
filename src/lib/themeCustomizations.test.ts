@@ -4,6 +4,8 @@ import {
   BACKDROP_PRESETS,
   BACKDROP_WALLPAPER_URLS,
   DEFAULT_THEME_CUSTOMIZATIONS,
+  INSTALLED_WALLPAPER_IDS_CACHE_KEY,
+  THEME_CUSTOMIZATIONS_STORAGE_KEY,
   HERO_CHARACTER_OPTIONS,
   HERO_FIGURE_COLOR_PRESETS,
   HERO_FIGURE_OPTIONS,
@@ -534,5 +536,33 @@ describe('themeCustomizations engine', () => {
     expect(document.documentElement.style.getPropertyValue('--focus-ring')).toBe('');
     expect(document.documentElement.style.getPropertyValue('--selection-fill')).toBe('');
     expect(document.documentElement.style.getPropertyValue('--accent-fill-ring')).toBe('');
+  });
+
+  it('preserves cached dynamic installed wallpaper preset IDs during readThemeCustomizations on boot', () => {
+    unregisterDynamicBackdropPresetId('boot-cached-aurora');
+    expect(isValidBackdropPresetId('boot-cached-aurora')).toBe(false);
+
+    localStorage.setItem(
+      INSTALLED_WALLPAPER_IDS_CACHE_KEY,
+      JSON.stringify(['boot-cached-aurora', '../bad-slug', 'default'])
+    );
+    localStorage.setItem(
+      THEME_CUSTOMIZATIONS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_THEME_CUSTOMIZATIONS,
+        backdrop: {
+          ...DEFAULT_THEME_CUSTOMIZATIONS.backdrop,
+          preset: 'boot-cached-aurora',
+        },
+      })
+    );
+
+    const restored = readThemeCustomizations();
+    expect(restored.backdrop.preset).toBe('boot-cached-aurora');
+    expect(isValidBackdropPresetId('boot-cached-aurora')).toBe(true);
+    expect(isValidBackdropPresetId('../bad-slug')).toBe(false);
+    expect(isValidBackdropPresetId('default')).toBe(false);
+
+    unregisterDynamicBackdropPresetId('boot-cached-aurora');
   });
 });

@@ -65,4 +65,28 @@ describe('filterTranscriptForVisibility', () => {
       expect(visibleIds).not.toContain('u-tagged');
     }
   });
+
+  it('keeps native inline kite_show surfaces visible across hide-successful and hide-all modes', () => {
+    const showSurface = item({
+      id: 'show-1',
+      kind: 'tool',
+      toolName: 'call_mcp_tool',
+      title: 'MCP Tool kite_show',
+      status: 'completed',
+      text: JSON.stringify({
+        surfaceKind: 'diagram',
+        view: {
+          pane: 'arch-flow',
+          title: 'Architecture',
+          surfaceKind: 'diagram',
+          surfaceSpec: { direction: 'LR', nodes: [{ id: 'a', label: 'A', kind: 'service' }], edges: [] },
+        },
+      }),
+    });
+    const transcript = [...items, showSurface];
+    for (const mode of ['show-all', 'hide-successful', 'hide-all', 'zen'] as const) {
+      const visibleIds = filterTranscriptForVisibility(transcript, mode).map((row) => row.id);
+      expect(visibleIds).toContain('show-1');
+    }
+  });
 });

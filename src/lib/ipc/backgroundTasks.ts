@@ -4,7 +4,8 @@ export type BackgroundTaskKind =
   | 'thread'
   | 'teammate'
   | 'process'
-  | 'terminal';
+  | 'terminal'
+  | 'provider_task';
 
 export type BackgroundTaskStatus =
   | 'running'
@@ -35,6 +36,7 @@ export interface BackgroundTaskItem {
   updatedAtUnixMs: number;
   finishedAtUnixMs?: number | null;
   subagentId?: string | null;
+  stopRequested?: boolean;
 }
 
 export interface BackgroundTasksSnapshot {
@@ -45,6 +47,9 @@ export interface BackgroundTasksSnapshot {
 
 export interface BackgroundTaskActionResult {
   ok: boolean;
+  stopped?: boolean;
+  stopRequested?: boolean;
+  task?: BackgroundTaskItem;
   error?: string;
 }
 

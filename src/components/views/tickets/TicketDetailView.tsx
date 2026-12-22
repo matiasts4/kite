@@ -11,7 +11,7 @@ import {
 import { PriorityGlyph, StateGlyph, TicketAvatar } from './TicketCard';
 import { readStoredLabels, readStoredProjects } from './ticketStorage';
 import { TagGlyph } from './ticketIcons';
-import { openFileInRightDock } from '../../../lib/filePreviewNav';
+import { openFileInCenterWorkbench } from '../../../lib/filePreviewNav';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { ChevronLeftGlyph, ChevronRightGlyph, MoreHorizontalGlyph } from '../../dockIcons';
 import { useMessages } from '../../../lib/i18n';
@@ -33,7 +33,7 @@ function renderDescriptionWithOddLinks(text: string): React.ReactNode {
         key={`${idx}-${part}`}
         type="button"
         className="ticket-odd-link"
-        onClick={() => openFileInRightDock({ candidate: part })}
+        onClick={() => openFileInCenterWorkbench({ path: part, preview: true })}
       >
         {part}
       </button>
@@ -458,7 +458,7 @@ export const TicketDetailView: React.FC<TicketDetailViewProps> = ({
                   type="button"
                   className="ticket-traceability__btn ticket-traceability__btn--path"
                   title={t('ticketsDetailOpenOddTitle', { path: issue.oddPath })}
-                  onClick={() => openFileInRightDock({ candidate: issue.oddPath! })}
+                  onClick={() => openFileInCenterWorkbench({ path: issue.oddPath!, preview: true })}
                 >
                   <span className="ticket-traceability__btn-text">{issue.oddPath}</span>
                 </button>

@@ -6,6 +6,7 @@ import { mentionSpans } from './mentionChip';
 import {
   getAntigravitySwarmEnginePreference,
   goalSupported,
+  resolveCompactionCapability,
   type AntigravitySwarmEngine,
 } from './threadInteraction';
 
@@ -125,10 +126,11 @@ function buildBuiltInCommands(
 ): CommandMenuItem[] {
   const t = (key: keyof typeof chatComposerToolsMessages.en) =>
     translate(chatComposerToolsMessages, key, undefined, locale);
-  const canCompact = provider === 'codex' || provider === 'claude';
+  const compaction = resolveCompactionCapability(provider);
   const canGoal = goalSupported(provider);
+  const normalizedProvider = (provider ?? '').trim().toLowerCase();
   const swarmDescription =
-    provider === 'antigravity' && antigravitySwarmEngine === 'native'
+    normalizedProvider === 'antigravity' && antigravitySwarmEngine === 'native'
       ? t('cmdSwarmNativeDesc')
       : t('cmdSwarmKiteDesc');
 
@@ -143,13 +145,27 @@ function buildBuiltInCommands(
     },
   ];
 
-  if (canCompact) {
+  if (normalizedProvider === 'codex' || normalizedProvider === 'antigravity') {
+    items.push({
+      id: 'builtin:/new',
+      kind: 'command',
+      label: '/new',
+      insertText: '/new',
+      description: t('cmdNewDesc'),
+      immediate: true,
+    });
+  }
+
+  if (compaction.supported) {
     items.push({
       id: 'builtin:/compact',
       kind: 'command',
-      label: '/compact',
-      insertText: '/compact',
-      description: t('cmdCompactDesc'),
+      label: compaction.command ?? '/compact',
+      insertText: compaction.command ?? '/compact',
+      description:
+        compaction.mode === 'deterministic'
+          ? t('cmdCompactDeterministicDesc')
+          : t('cmdCompactDesc'),
       immediate: true,
     });
   }
@@ -307,6 +323,12 @@ export function buildCommandMenuItems({
       if (!normalized) return;
       const key = normalized.toLowerCase();
       if (activeBuiltInNames.has(key) || seenProvider.has(key)) return;
+      if (
+        (key === '/compact' || key === '/compress') &&
+        !resolveCompactionCapability(provider, [cmd]).supported
+      ) {
+        return;
+      }
       seenProvider.add(key);
 
       const rank = matchRank(normalized.slice(1), needle);

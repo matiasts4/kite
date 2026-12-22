@@ -738,9 +738,9 @@ describe('ChatComposer - Behavioral Tests', () => {
     );
     await user.click(screen.getByRole('textbox'));
     await user.keyboard('{Enter}');
-    expect(screen.getByText('This provider cannot compact.')).toBeInTheDocument();
+    expect(onCompact).toHaveBeenCalledTimes(1);
     expect(refusedSends).toEqual([]);
-    expect(onCompact).not.toHaveBeenCalled();
+    expect(screen.queryByText('This provider cannot compact.')).not.toBeInTheDocument();
 
     onCompact.mockClear();
     const askedSends: string[] = [];
@@ -1695,7 +1695,7 @@ describe('ChatComposer - Behavioral Tests', () => {
     await user.type(textbox, '/');
 
     const grokListbox = screen.getByRole('listbox', { name: 'Commands' });
-    expect(within(grokListbox).queryByRole('option', { name: '/compact' })).toBeNull();
+    expect(within(grokListbox).getByRole('option', { name: '/compact' })).toBeInTheDocument();
     expect(within(grokListbox).queryByRole('option', { name: '/goal' })).toBeNull();
     expect(within(grokListbox).queryByRole('option', { name: '/kite-swarm' })).toBeNull();
 
@@ -1712,20 +1712,30 @@ describe('ChatComposer - Behavioral Tests', () => {
     expect(within(agyListbox).getByRole('option', { name: '/kite-swarm' })).toBeInTheDocument();
     expect(within(agyListbox).getByRole('option', { name: '/plan' })).toBeInTheDocument();
     expect(within(agyListbox).getByRole('option', { name: '/compact' })).toBeInTheDocument();
+    expect(within(agyListbox).getByRole('option', { name: '/new' })).toBeInTheDocument();
 
     await user.type(textbox, 'plan');
     fireEvent.keyDown(textbox, { key: 'Enter' });
     expect(textbox).toHaveValue('/plan ');
 
-    // Dynamic /compact from ACP should pass through on Enter instead of showing unsupported refusal
+    // Antigravity supports bare /compact (no instructions), so Enter executes immediately
     await user.clear(textbox);
     await user.type(textbox, '/compact');
     fireEvent.keyDown(textbox, { key: 'Enter' });
-    // First Enter completes or sends? For provider-command /compact, Enter inserts '/compact ', then Enter sends
-    expect(textbox).toHaveValue('/compact ');
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // Dynamic /compact from an intercepting ACP provider (e.g. grok) passes through on Enter
+    onSend.mockClear();
+    rerender(
+      <DynamicCommandHarness
+        provider="grok"
+        availableCommands={[{ name: '/compact', description: 'ACP compact session' }]}
+      />,
+    );
+    await user.clear(textbox);
+    await user.type(textbox, '/compact');
     fireEvent.keyDown(textbox, { key: 'Enter' });
     expect(onSend).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('This provider cannot compact.')).not.toBeInTheDocument();
   });
 
   it('intercepts /side on Send button click and handles /model switching or opening the Model picker', async () => {
@@ -2022,6 +2032,7 @@ describe('ChatComposer - Behavioral Tests', () => {
     expect(openSpy).toHaveBeenCalledWith({
       candidate: 'src/components/views',
       workspaceId: 'ws-folder-chat',
+      isDirectory: true,
     });
 
     await user.click(screen.getByRole('textbox'));

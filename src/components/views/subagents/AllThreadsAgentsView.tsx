@@ -201,41 +201,17 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
       </div>
 
       <div className="subagent-global__toolbar subagent-global__toolbar--compact">
-        <div
-          className="subagent-inspector__segmented"
-          role="tablist"
-          aria-label={t('filterThreadsAria')}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={statusFilter === 'all'}
-            className={`subagent-inspector__segment-btn${statusFilter === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
-            onClick={() => setStatusFilter('all')}
-          >
-            {t('allCountTab', { count: scopedStats.total })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={statusFilter === 'live'}
-            className={`subagent-inspector__segment-btn${statusFilter === 'live' ? ' subagent-inspector__segment-btn--active' : ''}`}
-            onClick={() => setStatusFilter('live')}
-          >
-            {t('liveCountTab', { count: scopedStats.live })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={statusFilter === 'unread'}
-            className={`subagent-inspector__segment-btn${statusFilter === 'unread' ? ' subagent-inspector__segment-btn--active' : ''}`}
-            onClick={() => setStatusFilter('unread')}
-          >
-            {t('unreadCountTab', { count: scopedStats.unread })}
-          </button>
-        </div>
-
         <AgentsFilterMenus
+          statusFilter={statusFilter}
+          statusAriaLabel={t('filterThreadsAria')}
+          statusOptions={[
+            { id: 'all', label: t('allCountTab', { count: scopedStats.total }) },
+            { id: 'live', label: t('liveCountTab', { count: scopedStats.live }) },
+            { id: 'unread', label: t('unreadCountTab', { count: scopedStats.unread }) },
+          ]}
+          onChangeStatusFilter={(next) =>
+            setStatusFilter(next === 'live' || next === 'unread' ? next : 'all')
+          }
           showWorkspaceFilter={showWorkspaceToggle}
           workspaceFilter={workspaceFilter}
           workspaceAriaLabel={t('workspaceFilterAria')}

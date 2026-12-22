@@ -18,6 +18,18 @@ import {
   TERMINAL_WEB_LINKS_TARGET_CHANGED_EVENT,
 } from '../../../lib/terminalLinkNav';
 import { readKitePref, writeKitePref } from '../../../lib/kitePrefs';
+import {
+  applyThemeCustomizationsToDocument,
+  readThemeCustomizations,
+  sanitizeThemeCustomizations,
+  writeThemeCustomizations,
+} from '../../../lib/themeCustomizations';
+import {
+  parseGhosttyTheme,
+  parseWarpTheme,
+  type ImportedTerminalTheme,
+  type TerminalThemeFormat,
+} from '../../../lib/terminalUx/terminalThemeImport';
 import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
@@ -47,6 +59,50 @@ export const TerminalTab: React.FC = () => {
   const [terminalAppearance, setTerminalAppearance] = useState<TerminalAppearancePrefs>(
     () => getTerminalAppearancePrefs()
   );
+  const [importOpen, setImportOpen] = useState(false);
+  const [themeFormat, setThemeFormat] = useState<TerminalThemeFormat>('ghostty');
+  const [themeName, setThemeName] = useState('');
+  const [themeInput, setThemeInput] = useState('');
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
+
+  const parsedTheme = useMemo<ImportedTerminalTheme | null>(() => {
+    const trimmed = themeInput.trim();
+    if (!trimmed) return null;
+    return themeFormat === 'warp'
+      ? parseWarpTheme(trimmed, themeName || undefined)
+      : parseGhosttyTheme(trimmed, themeName || undefined);
+  }, [themeFormat, themeInput, themeName]);
+
+  const handleApplyImportedTheme = useCallback(() => {
+    if (!parsedTheme) return;
+    const current = readThemeCustomizations();
+    const next = sanitizeThemeCustomizations({
+      ...current,
+      appearanceMode: parsedTheme.mode,
+      overrides: {
+        ...current.overrides,
+        surface: parsedTheme.background,
+        ink: parsedTheme.foreground,
+        accent: parsedTheme.cursor,
+      },
+    });
+    writeThemeCustomizations(next);
+    const applied = applyThemeCustomizationsToDocument(next);
+    window.dispatchEvent(
+      new CustomEvent('kite:theme-changed', {
+        detail: {
+          theme: applied.resolvedMode,
+          palette: applied.activePalette,
+          appearanceMode: next.appearanceMode,
+          customizations: next,
+          importedTerminalTheme: parsedTheme,
+        },
+      }),
+    );
+    setImportFeedback(
+      `Applied "${parsedTheme.name}" (${parsedTheme.mode}, contrast ${parsedTheme.contrastRatio.toFixed(1)}:1).`,
+    );
+  }, [parsedTheme]);
 
   const fontFamilyRows = useMemo(
     () =>
@@ -358,6 +414,213 @@ export const TerminalTab: React.FC = () => {
               <span className="settings-badge" data-tone="running">{t('terminalHostOnline')}</span>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="settings-group">
+        <h2 className="settings-group__title">Import Ghostty / Warp Theme</h2>
+        <div className="ui-card">
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">Import Ghostty / Warp Theme</h3>
+              <p>Paste a Ghostty config or Warp YAML theme to preview ANSI swatches and apply contrast-safe colors.</p>
+            </div>
+            <div className="settings-row__control">
+              <button
+                type="button"
+                className="settings-control ui-button"
+                aria-expanded={importOpen}
+                onClick={() => setImportOpen((prev) => !prev)}
+              >
+                {importOpen ? 'Hide' : 'Import'}
+              </button>
+            </div>
+          </div>
+
+          {importOpen ? (
+            <div
+              className="ui-card__row"
+              style={{ display: 'flex', flexDirection: 'column', gap: '12px', alignItems: 'stretch' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <fieldset aria-label="Theme format" className="ui-segmented">
+                  <button
+                    type="button"
+                    className="ui-segmented__item"
+                    aria-pressed={themeFormat === 'ghostty'}
+                    onClick={() => {
+                      setThemeFormat('ghostty');
+                      setImportFeedback(null);
+                    }}
+                  >
+                    {themeFormat === 'ghostty' && (
+                      <SegmentedIndicator group="settings-terminal-theme-format" />
+                    )}
+                    <span>Ghostty</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-segmented__item"
+                    aria-pressed={themeFormat === 'warp'}
+                    onClick={() => {
+                      setThemeFormat('warp');
+                      setImportFeedback(null);
+                    }}
+                  >
+                    {themeFormat === 'warp' && (
+                      <SegmentedIndicator group="settings-terminal-theme-format" />
+                    )}
+                    <span>Warp</span>
+                  </button>
+                </fieldset>
+
+                <input
+                  type="text"
+                  aria-label="Imported theme name"
+                  placeholder="Optional theme name"
+                  value={themeName}
+                  onChange={(e) => {
+                    setThemeName(e.target.value);
+                    setImportFeedback(null);
+                  }}
+                  style={{
+                    flex: '1 1 180px',
+                    height: 'var(--vl-control-md)',
+                    padding: '0 10px',
+                    borderRadius: 'var(--control-radius)',
+                    border: '1px solid var(--glass-border)',
+                    background: 'var(--glass-field-bg)',
+                    color: 'var(--text-primary)',
+                    fontSize: 'var(--text-caption)',
+                  }}
+                />
+              </div>
+
+              <textarea
+                aria-label="Theme definition"
+                value={themeInput}
+                onChange={(e) => {
+                  setThemeInput(e.target.value);
+                  setImportFeedback(null);
+                }}
+                placeholder={
+                  themeFormat === 'warp'
+                    ? 'name: My Theme\nbackground: "#1a1b26"\nforeground: "#c0caf5"\naccent: "#7aa2f7"\nterminal_colors:\n  normal:\n    red: "#f7768e"'
+                    : 'background = #1a1b26\nforeground = #c0caf5\ncursor-color = #7aa2f7\npalette = 1=#f7768e'
+                }
+                rows={6}
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  borderRadius: 'var(--control-radius)',
+                  border: '1px solid var(--glass-border)',
+                  background: 'var(--glass-field-bg)',
+                  color: 'var(--text-primary)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 'var(--text-meta)',
+                  resize: 'vertical',
+                }}
+              />
+
+              {parsedTheme ? (
+                <div
+                  data-testid="imported-theme-preview"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    borderRadius: 'var(--card-radius)',
+                    border: '1px solid var(--border-subtle)',
+                    backgroundColor: parsedTheme.background,
+                    color: parsedTheme.foreground,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 600, fontSize: 'var(--text-caption)' }}>
+                      {parsedTheme.name} ({parsedTheme.format} · {parsedTheme.mode})
+                    </span>
+                    <span style={{ fontSize: 'var(--text-meta)', opacity: 0.85 }}>
+                      Contrast {parsedTheme.contrastRatio.toFixed(2)}:1
+                      {parsedTheme.contrastAdjusted ? ' (auto-adjusted)' : ''}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {[
+                      { label: 'BG', color: parsedTheme.background },
+                      { label: 'FG', color: parsedTheme.foreground },
+                      { label: 'Cursor', color: parsedTheme.cursor },
+                      { label: 'Sel', color: parsedTheme.selectionBackground },
+                    ].map((swatch) => (
+                      <span
+                        key={swatch.label}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: 'var(--text-badge)' }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: '12px',
+                            height: '12px',
+                            borderRadius: 'var(--vl-radius-xs)',
+                            backgroundColor: swatch.color,
+                            border: '1px solid var(--border-subtle)',
+                          }}
+                        />
+                        {swatch.label}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div aria-label="ANSI palette swatches" style={{ display: 'grid', gridTemplateColumns: 'repeat(16, minmax(0, 1fr))', gap: '4px' }}>
+                    {parsedTheme.ansi.map((hex, index) => (
+                      <span
+                        key={`${index}-${hex}`}
+                        title={`ANSI ${index}: ${hex}`}
+                        style={{
+                          height: '16px',
+                          borderRadius: 'var(--vl-radius-xs)',
+                          backgroundColor: hex,
+                          border: '1px solid var(--border-subtle)',
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 'var(--text-meta)', color: 'var(--text-muted)' }}>
+                  {importFeedback ?? (parsedTheme ? 'Ready to apply imported theme.' : 'Paste theme text to preview swatches.')}
+                </span>
+                <div style={{ display: 'inline-flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="settings-control ui-button"
+                    onClick={() => {
+                      setThemeInput('');
+                      setThemeName('');
+                      setImportFeedback(null);
+                    }}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-control ui-button"
+                    disabled={!parsedTheme}
+                    onClick={handleApplyImportedTheme}
+                    style={{
+                      background: parsedTheme ? 'var(--accent)' : undefined,
+                      color: parsedTheme ? 'var(--accent-on-fill)' : undefined,
+                    }}
+                  >
+                    Apply Theme
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
     </>

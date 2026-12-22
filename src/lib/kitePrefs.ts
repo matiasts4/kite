@@ -134,10 +134,10 @@ export function normalizeWorkMode(mode: PersistedWorkMode | null): {
   if (mode === 'agent') {
     return { workMode: 'chat', threadSurface: 'agent' };
   }
-  if (mode === 'chat') {
-    return { workMode: 'chat', threadSurface: 'thread' };
+  if (mode === 'code') {
+    return { workMode: 'code', threadSurface: 'thread' };
   }
-  return { workMode: 'code', threadSurface: 'thread' };
+  return { workMode: 'chat', threadSurface: 'thread' };
 }
 
 export function readSavedWorkMode(): PersistedWorkMode | null {

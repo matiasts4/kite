@@ -953,4 +953,55 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
       }
     }
   });
+
+  it('renders enriched CpuTab and DiskTab metrics and enforces fixed popover dimensions in CSS', async () => {
+    const user = userEvent.setup();
+    render(<SystemResourceBadge />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('system-resource-ram-value')).toHaveTextContent('480 MB');
+    });
+
+    await user.click(screen.getByTestId('system-resource-badge'));
+    await screen.findByRole('dialog', {
+      name: /system and application resource monitor/i,
+    });
+
+    // CPU tab enriched views (without Recent CPU Samples noise)
+    await user.click(screen.getByRole('tab', { name: 'CPU' }));
+    expect(screen.getByTestId('cpu-trend-stats')).toHaveTextContent(/Now 13%/);
+    expect(screen.getByTestId('cpu-dual-bars')).toHaveTextContent('App CPU Share');
+    expect(screen.getByTestId('cpu-dual-bars')).toHaveTextContent('Total System CPU');
+    expect(screen.getByTestId('cpu-kpi-tiles')).toHaveTextContent('16 threads');
+    expect(screen.queryByTestId('cpu-history-strip')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Recent CPU Samples/i)).not.toBeInTheDocument();
+
+    // Disk tab enriched views
+    await user.click(screen.getByRole('tab', { name: 'Disk' }));
+    expect(screen.getByTestId('disk-health-badge')).toHaveTextContent('Healthy');
+    expect(screen.getByTestId('disk-meter-markers')).toHaveTextContent(/Used 40\.2%/);
+    expect(screen.getByTestId('disk-meter-markers')).toHaveTextContent(/Free 59\.8%/);
+    expect(screen.getByTestId('disk-kpi-tiles')).toHaveTextContent('App Cache & Scrollback');
+    expect(screen.getByTestId('disk-threshold-guidance')).toHaveTextContent(/before 75% high/);
+
+    // Verify fixed dimensions and zero hardcoded hex colors in telemetry CSS files
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const baseCss = fs.readFileSync('src/components/telemetry/telemetry-popover.css', 'utf8');
+    const compactCss = fs.readFileSync(
+      'src/components/telemetry/telemetry-popover-compact.css',
+      'utf8'
+    );
+    expect(baseCss).toContain('width: min(416px, calc(100vw - 24px));');
+    expect(baseCss).toContain('height: 430px;');
+    expect(baseCss).toContain('min-height: 430px;');
+    expect(baseCss).toContain('max-height: 430px;');
+    expect(compactCss).toContain('height: min(390px, calc(100vh - 156px));');
+    expect(compactCss).toContain('min-height: min(390px, calc(100vh - 156px));');
+    expect(compactCss).toContain('max-height: min(390px, calc(100vh - 156px));');
+    expect(baseCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(compactCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  });
 });

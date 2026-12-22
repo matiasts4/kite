@@ -18,12 +18,14 @@ export const uiDomPack: CapabilityPackSpec = {
   title: 'In-App UI Controls & Visual Guide',
   indexSummary: 'Listar controles visibles (#N), pulsar/alternar/completar UI interna o señalar con Guía visual.',
   directorOnly: true,
+  scope: 'argos_global',
   operations: {
     inspect_elements: {
       name: 'inspect_elements',
       summary: 'Listar controles interactivos visibles en Kite (#1..#N, sin contraseñas ni secretos).',
       paramsHint: '{ query?: string, limit?: number }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({
         query: z.string().optional(),
         limit: z.number().int().min(1).max(60).optional(),
@@ -66,6 +68,7 @@ export const uiDomPack: CapabilityPackSpec = {
       summary: 'Hacer clic, alternar toggle/checkbox, enfocar o completar un control visible de Kite por nombre o #N.',
       paramsHint: '{ target: string, action?: click|toggle|focus|fill, text?: string, confirmed?: boolean }',
       directorOnly: true,
+      scope: 'argos_global',
       schema: z.object({
         target: z.string().min(1),
         action: z.enum(['click', 'toggle', 'focus', 'fill']).optional(),
@@ -102,6 +105,7 @@ export const uiDomPack: CapabilityPackSpec = {
       summary: 'Modo Guía: señalar y resaltar un control en Kite con flecha/etiqueta sin hacer clic ni modificar nada.',
       paramsHint: '{ target: string, label?: string, style?: highlight|arrow|label, ttlMs?: number }',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({
         target: z.string().min(1),
         label: z.string().max(120).optional(),
@@ -136,6 +140,7 @@ export const uiDomPack: CapabilityPackSpec = {
       summary: 'Limpiar inmediatamente todas las marcas visuales o guías de Argos en pantalla.',
       paramsHint: '{}',
       directorOnly: true,
+      scope: 'thread_local',
       schema: z.object({}).passthrough(),
       execute: async (_params, { actionIdx }) => {
         const cleared = clearStageOverlays();

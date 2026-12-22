@@ -79,6 +79,22 @@ export function entryKey(entry: Pick<SubagentStackEntry, 'provider' | 'model'>):
   return `${entry.provider}::${entry.model.toLowerCase()}`;
 }
 
+function pickPreferredBuilderProvider(
+  settings: SubagentSettings | undefined,
+  providers: DiscoveredSubagentProvider[]
+): string {
+  if (providers.length === 0) return '';
+  const hasProvider = (id: string | null | undefined) =>
+    Boolean(id && providers.some((p) => p.provider === id));
+  if (hasProvider(settings?.defaultDelegation?.provider)) {
+    return settings!.defaultDelegation!.provider;
+  }
+  const firstEnabledStack = settings?.stack.find((e) => e.enabled && hasProvider(e.provider));
+  if (firstEnabledStack) return firstEnabledStack.provider;
+  const firstReady = providers.find((p) => p.state === 'ready');
+  return firstReady?.provider ?? providers[0].provider;
+}
+
 interface CachedSubagentSnapshot {
   settings: SubagentSettings;
   providers: DiscoveredSubagentProvider[];
@@ -165,11 +181,14 @@ export function useSubagentsTabState(
   const mutationEpochRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedProvider, setSelectedProvider] = useState(() => {
-    const initialProviders = cachedSnapshot?.providers ?? [];
-    const firstReady = initialProviders.find((p) => p.state === 'ready');
-    return firstReady?.provider ?? initialProviders[0]?.provider ?? 'grok';
-  });
+  const [selectedProvider, setSelectedProviderState] = useState(() =>
+    pickPreferredBuilderProvider(cachedSnapshot?.settings, cachedSnapshot?.providers ?? [])
+  );
+  const userSelectedProviderRef = useRef(false);
+  const setSelectedProvider = useCallback((provider: string) => {
+    userSelectedProviderRef.current = true;
+    setSelectedProviderState(provider);
+  }, []);
   const [providerModels, setProviderModels] = useState<ChatProviderModelOption[]>(
     () => cachedModelsByProvider.get(selectedProvider) ?? []
   );
@@ -194,13 +213,22 @@ export function useSubagentsTabState(
   const orchestratorProviderRef = useRef(orchestratorProvider);
   orchestratorProviderRef.current = orchestratorProvider;
 
-  const updateSelectedProviderFromList = useCallback((nextProviders: DiscoveredSubagentProvider[]) => {
-    setSelectedProvider((prev) => {
-      if (nextProviders.some((p) => p.provider === prev)) return prev;
-      const firstReady = nextProviders.find((p) => p.state === 'ready');
-      return firstReady?.provider ?? nextProviders[0]?.provider ?? prev;
-    });
-  }, []);
+  const updateSelectedProviderFromList = useCallback(
+    (nextProviders: DiscoveredSubagentProvider[], nextSettings?: SubagentSettings) => {
+      setSelectedProviderState((prev) => {
+        if (userSelectedProviderRef.current && nextProviders.some((p) => p.provider === prev)) {
+          return prev;
+        }
+        const preferred = pickPreferredBuilderProvider(
+          nextSettings ?? settingsRef.current,
+          nextProviders
+        );
+        if (preferred) return preferred;
+        return nextProviders.some((p) => p.provider === prev) ? prev : '';
+      });
+    },
+    []
+  );
 
   const applySnapshot = useCallback(
     (snap: {
@@ -221,7 +249,7 @@ export function useSubagentsTabState(
       setRoles(snap.roles);
       setWorkspacePath(normalizedWorkspace);
       setOrchestratorProvider(snap.settings.defaultOrchestrator?.provider ?? AUTO_SENTINEL);
-      updateSelectedProviderFromList(snap.providers);
+      updateSelectedProviderFromList(snap.providers, snap.settings);
     },
     [updateSelectedProviderFromList]
   );
@@ -243,7 +271,7 @@ export function useSubagentsTabState(
       setProviders(nextProviders);
       setRoles(nextRoles);
       setWorkspacePath(normalizedWorkspace);
-      updateSelectedProviderFromList(nextProviders);
+      updateSelectedProviderFromList(nextProviders, settingsRef.current);
     },
     [updateSelectedProviderFromList]
   );

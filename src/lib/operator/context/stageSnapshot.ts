@@ -27,6 +27,11 @@ export interface LiveStageSnapshot {
   rightDockTabs: string[];
   rightDockActiveTab: string | null;
   browserUrl?: string | null;
+  browserSurfaceId?: string | null;
+  browserTitle?: string | null;
+  browserAgentControlled?: boolean;
+  browserTakeoverRequested?: boolean;
+  browserActiveStepLabel?: string | null;
   updatedAt: number;
 }
 
@@ -48,6 +53,11 @@ const DEFAULT_STAGE_SNAPSHOT: LiveStageSnapshot = {
   rightDockTabs: [],
   rightDockActiveTab: null,
   browserUrl: null,
+  browserSurfaceId: null,
+  browserTitle: null,
+  browserAgentControlled: false,
+  browserTakeoverRequested: false,
+  browserActiveStepLabel: null,
   updatedAt: 0,
 };
 
@@ -95,6 +105,11 @@ function snapshotsEqual(a: LiveStageSnapshot, b: LiveStageSnapshot): boolean {
     a.rightDockScopeKey === b.rightDockScopeKey &&
     a.rightDockActiveTab === b.rightDockActiveTab &&
     (a.browserUrl ?? null) === (b.browserUrl ?? null) &&
+    (a.browserSurfaceId ?? null) === (b.browserSurfaceId ?? null) &&
+    (a.browserTitle ?? null) === (b.browserTitle ?? null) &&
+    Boolean(a.browserAgentControlled) === Boolean(b.browserAgentControlled) &&
+    Boolean(a.browserTakeoverRequested) === Boolean(b.browserTakeoverRequested) &&
+    (a.browserActiveStepLabel ?? null) === (b.browserActiveStepLabel ?? null) &&
     arraysEqual(a.openThreadIds, b.openThreadIds) &&
     openThreadsEqual(a.openThreads, b.openThreads) &&
     arraysEqual(a.rightDockTabs, b.rightDockTabs)
@@ -245,8 +260,18 @@ export function formatStageSnapshotForPrompt(snap?: LiveStageSnapshot | null): s
     parts.push('dock=cerrado');
   }
 
-  if (snap.browserUrl) {
-    parts.push(`browser=${clampInline(snap.browserUrl, 40)}`);
+  if (snap.browserUrl || snap.browserSurfaceId) {
+    const base = snap.browserUrl
+      ? clampInline(snap.browserUrl, 40)
+      : clampInline(snap.browserSurfaceId, 24);
+    const statusTag = snap.browserTakeoverRequested
+      ? '[takeover]'
+      : snap.browserActiveStepLabel
+        ? `[step:${clampInline(snap.browserActiveStepLabel, 18)}]`
+        : snap.browserAgentControlled
+          ? '[agent-live]'
+          : '';
+    parts.push(`browser=${base}${statusTag}`);
   }
 
   const line = parts.join(' | ');

@@ -4,6 +4,7 @@ import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
 import {
   classifyIntentSuites,
   filterToolsBySuites,
+  THREAD_LOCAL_BLOCKED_TOOL_NAMES,
   TOOL_SUITE_DEFINITIONS,
 } from './toolSuites';
 
@@ -118,5 +119,28 @@ describe('toolSuites — Dynamic Intent Tool Pruning (S2/T2)', () => {
     const res = classifyIntentSuites('aplica la recomendación 2 y respóndele con eso');
     expect(res.suites).toContain('inspect');
     expect(res.tools.map((t) => t.function.name)).toContain('inspect_thread');
+  });
+
+  it('keeps local director tools in thread_local while stripping cross-thread and global nav tools', () => {
+    const threadLocalCtx = {
+      workspaceId: 'ws-1',
+      boundThreadId: 'thread-abc',
+      directorMode: false,
+      voiceAuthorityTier: 'thread_local' as const,
+    };
+
+    const res = classifyIntentSuites(
+      'abrime el browser en localhost:5173 y cambiá de proyecto o hilo',
+      threadLocalCtx
+    );
+    expect(res.suites).toContain('director');
+    const names = res.tools.map((t) => t.function.name);
+    expect(names).toContain('control_dock');
+    expect(names).toContain('open_browser');
+    expect(names).toContain('inspect_capability');
+    expect(names).toContain('run_capability');
+    for (const blocked of THREAD_LOCAL_BLOCKED_TOOL_NAMES) {
+      expect(names).not.toContain(blocked);
+    }
   });
 });

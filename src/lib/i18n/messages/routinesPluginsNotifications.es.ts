@@ -314,6 +314,10 @@ export const routinesPluginsNotificationsEs: { readonly [K in keyof typeof routi
     editorEventTeammateMsg: 'Mensaje en buzón de compañero (on_teammate_message)',
     editorEventRoutineComplete: 'Finalización de rutina encadenada (on_routine_complete)',
     editorEventSessionOpen: 'Al abrir sesión (on_session_open · espera de 4h)',
+    editorEventGithubPrReview: 'Revisión de PR solicitada en GitHub (on_github_pr_review_requested)',
+    editorEventGithubCiFailed: 'CI de GitHub fallido (on_github_ci_failed)',
+    editorEventGithubPrMerged: 'PR fusionado en GitHub (on_github_pr_merged)',
+    editorEventGithubIssueOpened: 'Issue abierto en GitHub (on_github_issue_opened)',
     editorSessionOpenCooldownAria: 'Espera al abrir sesión',
     editorSessionOpenCooldownNote:
       'Se ejecuta automáticamente al iniciar la aplicación con un tiempo de espera mínimo de 4 horas entre ejecuciones.',
@@ -327,6 +331,7 @@ export const routinesPluginsNotificationsEs: { readonly [K in keyof typeof routi
     editorPrecheckExitZero: 'Salida 0 = Ejecutar',
     editorPrecheckNonzero: 'Distinto de 0 = Ejecutar',
     editorOneShotLabel: 'Ejecutar una sola vez',
+    editorOnceWaitLabel: 'Espera de una sola vez (desactivar automáticamente tras dispararse)',
     editorDeadlineLabel: 'Fecha límite (opcional)',
     editorMaxRetriesLabel: 'Reintentos máximos (espera exponencial)',
     editorMaxRetriesSelectLabel: 'Reintentos máximos',

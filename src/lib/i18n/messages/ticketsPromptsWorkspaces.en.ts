@@ -522,6 +522,15 @@ export const ticketsPromptsWorkspacesEn = {
     usageEstimatedBadge: '~est',
     usageEstimatedTooltip: 'Estimated from turn content because this provider omitted token counts',
     usageFootnoteExact: '{exact} exact turns · {estimated} estimated turns · quota % attributed from live poll deltas',
+    usageEfficiencyTitle: 'Cache & efficiency',
+    usageEfficiencySub: 'Prefix hit rate, effective tokens, and subagent reuse',
+    usageEfficiencyCacheHit: 'Cache Hit %',
+    usageEfficiencyEffectiveTokens: 'Effective tokens',
+    usageEfficiencySubagentReuse: 'Subagent turns/thread',
+    usageEfficiencyAvgFresh: 'Avg fresh/turn',
+    usageEfficiencyHighEffort: 'High/xHigh effort',
+    usageEfficiencyAlertsTitle: 'Efficiency alerts',
+    usageThreadCacheChip: '{pct} cache',
 
     // WhatsNewModal
     whatsNewBadge: 'What’s new',

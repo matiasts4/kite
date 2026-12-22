@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Columns2,
   ExternalLink,
   GitBranch,
   Square,
@@ -14,6 +15,9 @@ import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { PackCharacterAvatar } from '../../ui/PackCharacterAvatar';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
+import { DrilldownScrollStack } from '../../../lib/subagentIdentity/subagentOrchestrationState';
+import { normalizeProviderEngine } from '../../../lib/subagentIdentity/subagentPresentation';
+import { resolveSubagentRoleChip } from '../../../lib/subagentIdentity/subagentRoleLabels';
 import { LiveElapsedClock } from '../chat/LiveElapsedClock';
 import type { ExtendedChatThread } from '../chat/types';
 import { formatInspectorModelName } from './swarmBoardHelpers';
@@ -50,12 +54,14 @@ interface SubagentInspectorHeaderProps {
   onSelectScope: (scope: InspectorScope, preferredMode?: InspectorMode) => void;
   onJumpToParent: () => void;
   onPopOutChildThread: () => void;
+  onOpenInSplit?: () => void;
   onSelectMode: (mode: InspectorMode) => void;
   onSelectRun: (subagentId: string) => void;
   onBackToOverview: () => void;
   onBackToGlobal: () => void;
   onStopActiveRun: () => void;
   onBackToSwarmRoster: () => void;
+  scrollContainerRef?: React.RefObject<HTMLElement | null>;
 }
 
 export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = ({
@@ -81,14 +87,23 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
   onSelectScope,
   onJumpToParent,
   onPopOutChildThread,
+  onOpenInSplit,
   onSelectMode,
   onSelectRun,
   onBackToOverview,
   onBackToGlobal,
   onStopActiveRun,
   onBackToSwarmRoster,
+  scrollContainerRef,
 }) => {
   const { locale, t } = useMessages(subagentsCampaignsMessages);
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const drilldownStackRef = useRef<DrilldownScrollStack | null>(null);
+  if (!drilldownStackRef.current) {
+    drilldownStackRef.current = new DrilldownScrollStack();
+  }
+  const prevDrilledInRef = useRef(false);
+
   const showBackToOverview =
     scope === 'thread' &&
     mode === 'subagent' &&
@@ -98,12 +113,123 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
     !fromSwarmRoster;
 
   const isDrilledIn = fromGlobalView || fromSwarmRoster || showBackToOverview;
+  const drilldownViewId = fromSwarmRoster
+    ? 'swarm'
+    : fromGlobalView
+      ? 'global'
+      : 'overview';
+
+  const resolveScrollContainer = useCallback((): HTMLElement | null => {
+    if (scrollContainerRef?.current) return scrollContainerRef.current;
+    return (
+      (headerRef.current?.closest('.subagent-inspector__body, .subagent-inspector') as HTMLElement | null) ??
+      null
+    );
+  }, [scrollContainerRef]);
+
+  const restoreScrollAndFocus = useCallback(
+    (scrollTop: number, focusedItemId: string | null) => {
+      const apply = () => {
+        const container = resolveScrollContainer();
+        if (container) {
+          container.scrollTop = scrollTop;
+        }
+        if (focusedItemId && typeof document !== 'undefined') {
+          const byData = document.querySelector<HTMLElement>(
+            `[data-subagent-id="${focusedItemId.replace(/"/g, '\\"')}"]`,
+          );
+          const target = byData ?? document.getElementById(focusedItemId);
+          target?.focus();
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(apply);
+      } else {
+        apply();
+      }
+    },
+    [resolveScrollContainer],
+  );
+
+  const triggerBackForView = useCallback(
+    (viewId: string) => {
+      if (viewId === 'swarm') {
+        onBackToSwarmRoster();
+      } else if (viewId === 'overview') {
+        onBackToOverview();
+      } else {
+        onBackToGlobal();
+      }
+    },
+    [onBackToGlobal, onBackToOverview, onBackToSwarmRoster],
+  );
+
+  useEffect(() => {
+    const stack = drilldownStackRef.current!;
+    if (isDrilledIn && (!prevDrilledInRef.current || stack.isEmpty)) {
+      const container = resolveScrollContainer();
+      const activeEl =
+        typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      const focusedItemId =
+        activeEl?.getAttribute('data-subagent-id') ?? (activeEl?.id || null);
+      stack.push({
+        viewId: drilldownViewId,
+        scrollTop: container?.scrollTop ?? 0,
+        focusedItemId,
+      });
+    } else if (!isDrilledIn && prevDrilledInRef.current) {
+      stack.clear();
+    }
+    prevDrilledInRef.current = isDrilledIn;
+  }, [drilldownViewId, isDrilledIn, resolveScrollContainer]);
+
+  useEffect(() => {
+    if (!isDrilledIn) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[role="listbox"], [role="dialog"]'))
+      ) {
+        return;
+      }
+      const stack = drilldownStackRef.current;
+      if (!stack || stack.isEmpty) return;
+      const res = stack.handleEscape();
+      if (!res.handled || !res.restored) return;
+      ev.preventDefault();
+      triggerBackForView(res.restored.viewId);
+      restoreScrollAndFocus(res.restored.scrollTop, res.restored.focusedItemId);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDrilledIn, restoreScrollAndFocus, triggerBackForView]);
+
+  const handleBackClick = useCallback(
+    (fallbackViewId: string) => {
+      const popped = drilldownStackRef.current?.pop() ?? null;
+      triggerBackForView(popped?.viewId ?? fallbackViewId);
+      if (popped) {
+        restoreScrollAndFocus(popped.scrollTop, popped.focusedItemId);
+      }
+    },
+    [restoreScrollAndFocus, triggerBackForView],
+  );
   const showOpenThreadBtn = Boolean(mode === 'subagent' && activeRun?.childThreadId && !showingOverview);
+  const showOpenInSplitBtn = Boolean(onOpenInSplit && mode === 'subagent' && activeRun && !showingOverview);
   const showSwarmSwitch = hasSwarm;
 
   const activeTitle = activeRun
     ? formatSubagentDisplayTitle(activeRun, locale)
     : t('subagentFallbackTitle');
+  const activeRoleChip = activeRun
+    ? resolveSubagentRoleChip(activeRun.role, activeTitle, activeRun.typeName, activeRun.provider)
+    : null;
   const resolvedSubagentModel = activeRun
     ? !activeRun.model || activeRun.model.trim().toLowerCase() === 'inherit'
       ? parentModelLabel
@@ -115,9 +241,29 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
   const parentThreadDisplayTitle = thread?.title || t('untitledThread');
   const settledLabel = activeRun ? settledPrefixLabel(activeRun.status, locale) : '';
   const hasSwarmAvatar = fromSwarmRoster || Boolean(activeRun?.swarmMemberName);
+  const activeRawStatus = (activeRun?.status ?? '').trim().toLowerCase();
+  const activePendingApproval =
+    activeRawStatus === 'pendingapproval' ||
+    activeRawStatus === 'pending_approval' ||
+    activeRawStatus === 'waiting_approval' ||
+    activeRawStatus === 'waitingapproval' ||
+    activeRawStatus === 'awaiting_approval';
+  const activePendingInput =
+    !activePendingApproval &&
+    (activeRawStatus === 'needsinput' ||
+      activeRawStatus === 'needs_input' ||
+      activeRawStatus === 'waiting_input' ||
+      activeRawStatus === 'waitinginput' ||
+      activeRawStatus === 'awaiting_input');
+  const activeProviderEngine = normalizeProviderEngine(
+    activeRun?.provider ?? thread?.provider,
+    activeRun?.model,
+  );
+  const leadingHasSubagentProviderLogo =
+    !hasSwarmAvatar && activeProviderEngine !== null;
 
   return (
-    <div className="subagent-inspector__header">
+    <div ref={headerRef} className="subagent-inspector__header">
       {!isDrilledIn ? (
         <div className="subagent-inspector__scope-row">
           <div
@@ -201,18 +347,33 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
             )}
           </div>
 
-          {showOpenThreadBtn && (
+          {(showOpenInSplitBtn || showOpenThreadBtn) && (
             <div className="subagent-inspector__top-actions">
-              <button
-                type="button"
-                className="subagent-inspector__popout-btn"
-                onClick={onPopOutChildThread}
-                aria-label={t('openSubagentThreadAria')}
-                title={t('openSubagentThreadTitle')}
-              >
-                <ExternalLink size={11} aria-hidden="true" />
-                <span>{t('openThreadLabel')}</span>
-              </button>
+              {showOpenInSplitBtn && (
+                <button
+                  type="button"
+                  className="subagent-inspector__popout-btn subagent-inspector__split-btn"
+                  data-testid="subagent-open-in-split-btn"
+                  onClick={onOpenInSplit}
+                  aria-label={t('openSubagentInSplitAria')}
+                  title={t('openSubagentInSplitTitle')}
+                >
+                  <Columns2 size={11} aria-hidden="true" />
+                  <span className="subagent-inspector__action-label">{t('openInSplitLabel')}</span>
+                </button>
+              )}
+              {showOpenThreadBtn && (
+                <button
+                  type="button"
+                  className="subagent-inspector__popout-btn"
+                  onClick={onPopOutChildThread}
+                  aria-label={t('openSubagentThreadAria')}
+                  title={t('openSubagentThreadTitle')}
+                >
+                  <ExternalLink size={11} aria-hidden="true" />
+                  <span className="subagent-inspector__action-label">{t('openThreadLabel')}</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -228,7 +389,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                     ? t('backToAllThreadsAria')
                     : t('backToSubagentsAria')
                 }
-                onClick={onBackToGlobal}
+                onClick={() => handleBackClick('global')}
               >
                 <ArrowLeft size={12} aria-hidden="true" />
                 <span className="sr-only">← </span>
@@ -242,7 +403,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 type="button"
                 className="subagent-inspector__back-btn"
                 aria-label={t('backToSwarmRosterAria')}
-                onClick={onBackToSwarmRoster}
+                onClick={() => handleBackClick('swarm')}
               >
                 <ArrowLeft size={12} aria-hidden="true" />
                 <span className="sr-only">← </span>
@@ -254,7 +415,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 type="button"
                 className="subagent-inspector__back-btn"
                 aria-label={t('backToThreadRunsAria', { count: runs.length })}
-                onClick={onBackToOverview}
+                onClick={() => handleBackClick('overview')}
               >
                 <ArrowLeft size={12} aria-hidden="true" />
                 <span className="sr-only">← </span>
@@ -286,7 +447,20 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 title={t('switchToSwarmBoardTitle')}
               >
                 <Waypoints size={11} aria-hidden="true" />
-                <span>{t('swarmScope')}</span>
+                <span className="subagent-inspector__action-label">{t('swarmScope')}</span>
+              </button>
+            )}
+            {showOpenInSplitBtn && (
+              <button
+                type="button"
+                className="subagent-inspector__popout-btn subagent-inspector__split-btn"
+                data-testid="subagent-open-in-split-btn"
+                onClick={onOpenInSplit}
+                aria-label={t('openSubagentInSplitAria')}
+                title={t('openSubagentInSplitTitle')}
+              >
+                <Columns2 size={11} aria-hidden="true" />
+                <span className="subagent-inspector__action-label">{t('openInSplitLabel')}</span>
               </button>
             )}
             {showOpenThreadBtn && (
@@ -298,7 +472,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 title={t('openSubagentThreadTitle')}
               >
                 <ExternalLink size={11} aria-hidden="true" />
-                <span>{t('openThreadLabel')}</span>
+                <span className="subagent-inspector__action-label">{t('openThreadLabel')}</span>
               </button>
             )}
           </div>
@@ -329,19 +503,25 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 <div className="subagent-inspector__role">
                   {!hasSwarmAvatar && (
                     <SubagentRoleIcon
+                      scope="subagent"
+                      provider={activeRun.provider ?? thread?.provider}
+                      model={activeRun.model}
                       typeName={activeRun.typeName}
                       role={activeRun.role}
+                      id={activeRun.subagentId}
                       status={activeRun.status}
+                      hasPendingApproval={activePendingApproval}
+                      hasPendingUserInput={activePendingInput}
                       variant="badge"
                       size={20}
                     />
                   )}
                   <span className="subagent-inspector__role-title">{activeTitle}</span>
-                  {activeRun.typeName &&
-                    activeRun.typeName.toLowerCase() !== (activeRun.provider ?? '').toLowerCase() &&
-                    activeRun.typeName.toLowerCase() !== activeTitle.toLowerCase() && (
-                      <span className="subagent-inspector__type-label">{activeRun.typeName}</span>
-                    )}
+                  {activeRoleChip && (
+                    <span className="subagent-inspector__type-label" data-testid="subagent-inspector-role-chip">
+                      {activeRoleChip}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -408,7 +588,9 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
               <span>{t('hierarchyMainLabel', { model: parentModelLabel })}</span>
               <ArrowRight size={11} aria-hidden="true" className="subagent-inspector__hierarchy-arrow" />
               <span className="sr-only"> ➔ </span>
-              <BrandLogo engine={activeRun.provider ?? thread?.provider} size={11} />
+              {!leadingHasSubagentProviderLogo && (
+                <BrandLogo engine={activeRun.provider ?? thread?.provider} size={11} />
+              )}
               <span>{t('hierarchySubagentLabel', { model: resolvedSubagentModel })}</span>
             </span>
             {branchOrWorkspace && (

@@ -16,14 +16,28 @@ export const PTY_VIEWPORT_MAX_COLS = 1000;
 export const PTY_VIEWPORT_MAX_ROWS = 500;
 
 let activeDividerDragCount = 0;
+const dividerDragStartCallbacks = new Set<() => void>();
 const dividerDragEndCallbacks = new Set<() => void>();
 
 export function setTerminalDividerDragging(dragging: boolean): void {
   if (dragging) {
     activeDividerDragCount += 1;
+    if (activeDividerDragCount === 1) {
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.dividerResizing = 'true';
+      }
+      for (const cb of Array.from(dividerDragStartCallbacks)) {
+        try {
+          cb();
+        } catch {}
+      }
+    }
   } else {
     activeDividerDragCount = Math.max(0, activeDividerDragCount - 1);
     if (activeDividerDragCount === 0) {
+      if (typeof document !== 'undefined') {
+        delete document.documentElement.dataset.dividerResizing;
+      }
       for (const cb of Array.from(dividerDragEndCallbacks)) {
         try {
           cb();
@@ -35,6 +49,13 @@ export function setTerminalDividerDragging(dragging: boolean): void {
 
 export function isTerminalDividerDragging(): boolean {
   return activeDividerDragCount > 0;
+}
+
+export function onTerminalDividerDragStart(cb: () => void): () => void {
+  dividerDragStartCallbacks.add(cb);
+  return () => {
+    dividerDragStartCallbacks.delete(cb);
+  };
 }
 
 export function onTerminalDividerDragEnd(cb: () => void): () => void {

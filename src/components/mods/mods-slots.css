@@ -101,6 +101,8 @@
 
 .kite-sidebar-mod-strip__list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .kite-sidebar-mod-item { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.kite-sidebar-mod-item:not(:has(.kite-region-mod-host > *)) { display: none; }
+.kite-sidebar-mod-strip:has(.kite-sidebar-mod-strip__list):not(:has(.kite-region-mod-host > *)) { display: none; }
 
 .kite-sidebar-mod-item__reorder {
   position: absolute;

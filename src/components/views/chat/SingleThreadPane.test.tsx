@@ -1725,6 +1725,183 @@ describe('SingleThreadPane component', () => {
     expect(screen.getByText('Conversation message #1')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Show earlier messages/i })).not.toBeInTheDocument();
   });
+
+  it('pins to the bottom when switching to an older thread whose tail hydrates after an optimistic empty shell', () => {
+    const baseItem = (id: string, kind: ChatItem['kind'], text: string): ChatItem => ({
+      id,
+      kind,
+      text,
+      title: null,
+      detail: null,
+      status: 'completed',
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 1,
+      attachments: [],
+    });
+
+    const threadA = createThread({
+      id: 'thread-switch-a',
+      items: [baseItem('ua1', 'user', 'First'), baseItem('aa1', 'assistant', 'Answer A')],
+    });
+    const { container, rerender } = render(
+      <SingleThreadPane {...defaultProps} thread={threadA} />
+    );
+
+    const scroller = container.querySelector('.chat-transcript') as HTMLDivElement;
+    expect(scroller).not.toBeNull();
+    let scrollHeight = 1200;
+    const clientHeight = 400;
+    let scrollTop = 800;
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    // Step 1: Switch to older Thread B optimistic empty shell (`isHydratingTail: true`)
+    // Browser collapses scrollHeight -> clientHeight and clamps scrollTop -> 0.
+    scrollHeight = 400;
+    scrollTop = 0;
+    rerender(
+      <SingleThreadPane
+        {...defaultProps}
+        thread={createThread({
+          id: 'thread-switch-b',
+          items: [],
+          isHydratingTail: true,
+        })}
+      />
+    );
+
+    // Step 2: Hydrated tail arrives with heavy tool/assistant items (zero user items in tail),
+    // expanding scrollHeight while Chromium's queued clamp scroll event fires at scrollTop = 0.
+    scrollHeight = 1400;
+    fireEvent.scroll(scroller);
+    rerender(
+      <SingleThreadPane
+        {...defaultProps}
+        thread={createThread({
+          id: 'thread-switch-b',
+          items: [
+            baseItem('tb1', 'tool', 'Ran 52 commands'),
+            baseItem('ab1', 'assistant', 'Final assistant reply at the bottom'),
+          ],
+          isHydratingTail: false,
+          hasEarlierItems: true,
+          totalItemsCount: 664,
+        })}
+      />
+    );
+
+    expect(scrollTop).toBe(1000);
+    expect(screen.queryByTestId('thread-jump-latest')).not.toBeInTheDocument();
+  });
+
+  it('renders CompactionDividerRow in live transcript, hides internalCompaction /compact user items, updates running->compacted, and keeps composer context ring visible when unknown', () => {
+    const runningDivider: ChatItem = {
+      id: 'cmp-live-1',
+      kind: 'compaction',
+      text: 'Compacting context…',
+      title: null,
+      detail: null,
+      status: null,
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: 20,
+      attachments: [],
+      compaction: {
+        state: 'running',
+        tokensBefore: 215_000,
+        mode: 'native',
+        auto: true,
+      },
+    };
+    const hiddenCompactUser: ChatItem = {
+      id: 'u-cmp-1',
+      kind: 'user',
+      text: '/compact',
+      title: null,
+      detail: null,
+      status: null,
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 19,
+      attachments: [],
+      internalCompaction: true,
+    };
+    const baseUser: ChatItem = {
+      id: 'u-normal-1',
+      kind: 'user',
+      text: 'Investigate compaction',
+      title: null,
+      detail: null,
+      status: null,
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 10,
+      attachments: [],
+    };
+    const threadRunning = createThread({
+      id: 'thread-compaction-e2e',
+      provider: 'antigravity',
+      model: 'gemini-4-neon',
+      contextUsage: {
+        window: { tokens: 1_048_576, capturedAt: 10 },
+        used: { kind: 'unknown', capturedAt: 20 },
+      },
+      items: [baseUser, hiddenCompactUser, runningDivider],
+    });
+
+    const { rerender } = render(<SingleThreadPane {...defaultProps} thread={threadRunning} />);
+
+    // Synthetic /compact user bubble stays hidden; editorial compaction divider renders live.
+    expect(screen.queryByText('/compact')).not.toBeInTheDocument();
+    expect(screen.getByText('Compacting context…')).toBeInTheDocument();
+    expect(screen.getByText('from 215k tokens')).toBeInTheDocument();
+
+    // Context ring remains visible in composer even when contextUsage.used.kind === 'unknown'.
+    const ringBtn = screen.getByTestId('composer-context-ring');
+    expect(ringBtn).toBeInTheDocument();
+    fireEvent.click(ringBtn);
+    expect(screen.getByTestId('context-ring-provenance')).toHaveTextContent('Compacted');
+    expect(screen.getByTestId('context-ring-autocompact-caption')).toHaveTextContent('Auto at 200k');
+    expect(screen.getByTestId('context-ring-compact-btn')).toBeDisabled();
+
+    // Transition same item ID from running -> compacted; ChatItemRow memo must re-render it.
+    const completedDivider: ChatItem = {
+      ...runningDivider,
+      text: 'Auto-compacted',
+      streaming: false,
+      compaction: {
+        state: 'compacted',
+        tokensBefore: 215_000,
+        tokensAfter: 38_400,
+        mode: 'native',
+        auto: true,
+      },
+    };
+    rerender(
+      <SingleThreadPane
+        {...defaultProps}
+        thread={{
+          ...threadRunning,
+          items: [baseUser, hiddenCompactUser, completedDivider],
+        }}
+      />
+    );
+
+    expect(screen.getByText('Auto-compacted')).toBeInTheDocument();
+    expect(screen.getByText('215k → 38k tokens')).toBeInTheDocument();
+    // Composer ring recovers post-compaction tokensAfter immediately instead of staying blank (`—`).
+    expect(screen.getByTestId('context-ring-hero-pct')).toHaveTextContent('~3.7%');
+    expect(screen.getByTestId('context-ring-summary')).toHaveTextContent('38.4k / 1M tokens');
+    expect(screen.queryByRole('button', { name: /toggle checkpoint summary/i })).toBeNull();
+  });
 });
 
 describe('threadTurnHelpers', () => {

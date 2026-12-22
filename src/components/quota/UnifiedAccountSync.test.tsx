@@ -368,7 +368,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     expect(await within(quotasWrap).findByText('Personal')).toBeInTheDocument();
     expect(screen.queryByTestId('pane-account-pill')).toBeNull();
     expect(await within(accountWrap).findByText('personal@kite.local')).toBeInTheDocument();
-    expect(within(popoverDialog).getAllByText('personal@kite.local').length).toBeGreaterThanOrEqual(2);
+    expect(within(popoverDialog).getAllByText('personal@kite.local').length).toBeGreaterThanOrEqual(1);
 
     // Inactive card in AccountVault does NOT copy active account's 90% quota
     expect(
@@ -381,7 +381,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
 
     await waitFor(() => {
       expect(screen.queryByTestId('pane-account-pill')).toBeNull();
-      expect(within(popoverDialog).getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(2);
+      expect(within(popoverDialog).getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(1);
     });
     expect(await within(accountWrap).findByText('work@kite.local')).toBeInTheDocument();
     expect(within(popoverDialog).queryByText('personal@kite.local')).not.toBeInTheDocument();

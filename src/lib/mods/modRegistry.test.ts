@@ -49,13 +49,14 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     resetRegionModsState();
   });
 
-  it('registers official built-in mods (quotas, skills, odd-tracker, project-roadmap, show) conforming strictly to validateModManifest', () => {
+  it('registers official built-in mods (quotas, skills, odd-tracker, project-roadmap, show, prompts) conforming strictly to validateModManifest', () => {
     expect(OFFICIAL_BUILTIN_MODS.map((m) => m.manifest.id)).toEqual([
       'quotas',
       'skills',
       'odd-tracker',
       'project-roadmap',
       'show',
+      'prompts',
     ]);
     for (const entry of listBuiltInMods()) {
       expect(entry.origin).toBe('built-in');
@@ -128,6 +129,13 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(show?.manifest.dataSlices).toContain('asks');
     expect(getModsForSlot('composer.toolbar').map((m) => m.manifest.id)).toContain('skills');
     expect(getModsForSlot('sidebar.footer-slot').map((m) => m.manifest.id)).not.toContain('quotas');
+
+    const prompts = getRegisteredModById('prompts');
+    expect(prompts?.manifest.schemaVersion).toBe(2);
+    expect(prompts?.manifest.allowedRegions).toEqual(['right-dock', 'sidebar']);
+    expect(prompts?.manifest.defaultRegion).toBe('right-dock');
+    expect(prompts?.manifest.hasBuiltInPanel).toBe(true);
+    expect(prompts?.builtInPanelId).toBe('prompts');
   });
 
   it('keeps default layout untouched on clean boot (zero enabled mods in any region)', () => {
@@ -182,6 +190,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'odd-tracker',
       'project-roadmap',
       'show',
+      'prompts',
       'agent-pulse',
     ]);
     expect(getModsForRegion('status-bar').map((m) => m.manifest.id)).toEqual([
@@ -196,6 +205,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'odd-tracker',
       'project-roadmap',
       'show',
+      'prompts',
     ]);
 
     expect(unregisterInstalledMod('quotas')).toBe(false);
@@ -243,6 +253,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'odd-tracker',
       'project-roadmap',
       'show',
+      'prompts',
     ]);
 
     act(() => {

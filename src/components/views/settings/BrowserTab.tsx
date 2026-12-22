@@ -8,6 +8,11 @@ import {
   type BrowserPolicyUpdatePatch,
 } from '../../../lib/ipc';
 import {
+  getHtmlOpenTarget,
+  setHtmlOpenTarget,
+  type HtmlOpenTarget,
+} from '../../../lib/htmlPreviewPreference';
+import {
   getOpenLinksInBuiltInBrowser,
   setOpenLinksInBuiltInBrowser,
   setTerminalWebLinksTarget,
@@ -73,6 +78,9 @@ export const BrowserTab: React.FC = () => {
   const [openLinksBuiltIn, setOpenLinksBuiltIn] = useState<boolean>(() =>
     getOpenLinksInBuiltInBrowser()
   );
+  const [htmlOpenTarget, setHtmlOpenTargetState] = useState<HtmlOpenTarget>(() =>
+    getHtmlOpenTarget()
+  );
   const [domainInput, setDomainInput] = useState<string>('');
   const [downloadDomainInput, setDownloadDomainInput] = useState<string>('');
   const mutationEpochRef = useRef<number>(0);
@@ -82,6 +90,15 @@ export const BrowserTab: React.FC = () => {
       { id: 'ask', label: t('commonAsk') },
       { id: 'allow', label: t('browserJsEvalOptionAllow') },
       { id: 'deny', label: t('browserJsEvalOptionDeny') },
+    ],
+    [t]
+  );
+
+  const htmlOpenTargetOptions = useMemo<Array<{ id: HtmlOpenTarget; label: string }>>(
+    () => [
+      { id: 'preview', label: t('browserHtmlOpenTargetPreview') },
+      { id: 'browser', label: t('browserHtmlOpenTargetBrowser') },
+      { id: 'code', label: t('browserHtmlOpenTargetCode') },
     ],
     [t]
   );
@@ -235,6 +252,35 @@ export const BrowserTab: React.FC = () => {
               >
                 <span aria-hidden="true" className="ui-switch__knob" />
               </button>
+            </div>
+          </div>
+
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('browserHtmlOpenTargetTitle')}</h3>
+              <p>{t('browserHtmlOpenTargetDesc')}</p>
+            </div>
+            <div className="settings-row__control">
+              <fieldset aria-label={t('browserHtmlOpenTargetTitle')} className="ui-segmented">
+                {htmlOpenTargetOptions.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={htmlOpenTarget === opt.id}
+                    className="ui-segmented__item"
+                    data-testid={`browser-html-target-${opt.id}`}
+                    onClick={() => {
+                      setHtmlOpenTargetState(opt.id);
+                      setHtmlOpenTarget(opt.id);
+                    }}
+                  >
+                    {htmlOpenTarget === opt.id && (
+                      <SegmentedIndicator group="settings-browser-html-target" />
+                    )}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </fieldset>
             </div>
           </div>
 

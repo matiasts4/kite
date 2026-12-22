@@ -6,6 +6,7 @@ import {
   type InstalledWallpaperDto,
 } from '../ipc/wallpaperCatalog';
 import {
+  INSTALLED_WALLPAPER_IDS_CACHE_KEY,
   applyThemeCustomizationsToDocument,
   readThemeCustomizations,
   registerDynamicBackdropPresetId,
@@ -20,8 +21,6 @@ export interface InstalledWallpaperRuntime {
   imageUrl: string;
   previewUrl: string;
 }
-
-const INSTALLED_WALLPAPER_IDS_CACHE_KEY = 'kite.installedWallpaperIds';
 
 const installedWallpapersMap = new Map<string, InstalledWallpaperRuntime>();
 const listeners = new Set<() => void>();

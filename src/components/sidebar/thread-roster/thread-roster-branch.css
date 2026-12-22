@@ -1,0 +1,140 @@
+.chat-rail__workspace-branch .workspace-item__branch-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0 4px 4px;
+}
+
+.chat-rail__workspace-branch .ws-branch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 4px 4px;
+  border-radius: var(--card-radius);
+  border: 1px solid transparent;
+  transition:
+    background-color var(--duration-ink) var(--ease-ink),
+    border-color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-rail__workspace-branch .ws-branch-card--active {
+  border-color: var(--vl-stroke-strong, var(--separator));
+  background: color-mix(in srgb, var(--surface-elevated, var(--hover-fill)) 55%, transparent);
+}
+
+.chat-rail__workspace-branch .ws-branch-card__header-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  border-radius: var(--control-radius);
+  padding-right: 2px;
+  transition: background-color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-rail__workspace-branch .ws-branch-card__header-row:hover {
+  background: var(--hover-fill);
+}
+
+.chat-rail__workspace-branch .ws-branch-card__header {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--vl-control-sm);
+  min-height: var(--vl-control-sm);
+  padding: 0 4px 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.chat-rail__workspace-branch .ws-branch-card--active .ws-branch-card__header {
+  color: var(--text-primary);
+}
+
+.chat-rail__workspace-branch .ws-branch-card__header:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.chat-rail__workspace-branch .ws-branch-card__icon {
+  flex: none;
+  color: var(--vl-text-muted, var(--text-faint));
+}
+
+.chat-rail__workspace-branch .ws-branch-card--active .ws-branch-card__icon {
+  color: var(--text-secondary);
+}
+
+.chat-rail__workspace-branch .ws-branch-card__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: 1.2;
+}
+
+.chat-rail__workspace-branch .ws-branch-card__meta {
+  flex: none;
+  font-size: var(--text-micro);
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-rail__workspace-branch .ws-branch-card__add {
+  flex: none;
+  width: var(--vl-control-sm);
+  height: var(--vl-control-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--vl-radius-sm);
+  background: transparent;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  cursor: pointer;
+  transition:
+    opacity var(--duration-ink) var(--ease-ink),
+    background-color var(--duration-ink) var(--ease-ink),
+    color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-rail__workspace-branch .ws-branch-card__header-row:hover .ws-branch-card__add,
+.chat-rail__workspace-branch .ws-branch-card__header-row:focus-within .ws-branch-card__add {
+  opacity: 1;
+}
+
+.chat-rail__workspace-branch .ws-branch-card__add:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.chat-rail__workspace-branch .ws-branch-card__threads {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 2px;
+}
+
+.chat-rail .chat-thread-row__branch {
+  min-width: 0;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-micro);
+  color: var(--vl-text-muted, var(--text-faint));
+}

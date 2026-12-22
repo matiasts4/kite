@@ -2,6 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BrandLogo } from '../ui/BrandLogo';
 import { setPointerDraggingState } from '../dock/dockTabPhysics';
+import {
+  beginSnapDrag,
+  cancelSnapDrag,
+  endSnapDrag,
+  updateSnapDragPointer,
+} from '../../lib/workbench/tabSnapDragStore';
+import { emitCrossSurfaceTransfer } from '../app/workbenchTabTransfer';
 import { calculateThreadDropSlot } from './threadOrderPrefs';
 
 const DRAG_THRESHOLD_PX = 6;
@@ -13,6 +20,7 @@ export interface ThreadDragMeta {
   threadId: string;
   title: string;
   provider?: string;
+  workspaceId?: string | null;
   bucketKey: string;
 }
 
@@ -50,6 +58,7 @@ interface ActiveThreadDragSession {
   lastY: number;
   startedAt: number;
   started: boolean;
+  detachedToSnap: boolean;
   cleanup: () => void;
 }
 
@@ -104,6 +113,9 @@ export function useThreadReorderDrag({
     if (!active) return;
     activeSessionRef.current = null;
     active.cleanup();
+    if (active.detachedToSnap) {
+      cancelSnapDrag();
+    }
     if (active.started) {
       setPointerDraggingState(false);
     }
@@ -147,7 +159,7 @@ export function useThreadReorderDrag({
       if (activeSessionRef.current !== null) return;
 
       const group = opts.visibleGroupIdsByBucket.get(meta.bucketKey);
-      if (!group || group.length < 2) return;
+      if (!group || group.length < 1) return;
 
       const target = event.target;
       if (
@@ -165,6 +177,10 @@ export function useThreadReorderDrag({
       const scrollContainer =
         target instanceof Element
           ? ((target.closest('.chat-rail__body') || target.closest('.sidebar__list')) as HTMLElement | null)
+          : null;
+      const sidebarContainer =
+        target instanceof Element
+          ? ((target.closest('.sidebar') || target.closest('.chat-rail')) as HTMLElement | null)
           : null;
 
       let latestState: ThreadDragState | null = null;
@@ -235,6 +251,42 @@ export function useThreadReorderDrag({
           setPointerDraggingState(true);
         }
 
+        const sidebarRect = sidebarContainer?.getBoundingClientRect();
+        const isOutsideSidebarRight =
+          Boolean(sidebarRect && sidebarRect.width > 0 && moveEvent.clientX > sidebarRect.right - 10);
+
+        if (isOutsideSidebarRight) {
+          if (!active.detachedToSnap) {
+            active.detachedToSnap = true;
+            setDragState(null);
+            beginSnapDrag(
+              {
+                kind: 'thread',
+                sourceSurface: 'sidebar',
+                title: meta.title || 'Thread',
+                threadId: meta.threadId,
+                workspaceId: meta.workspaceId ?? null,
+              },
+              moveEvent.clientX,
+              moveEvent.clientY,
+            );
+          } else {
+            updateSnapDragPointer(moveEvent.clientX, moveEvent.clientY);
+          }
+          return;
+        }
+
+        if (active.detachedToSnap) {
+          active.detachedToSnap = false;
+          cancelSnapDrag();
+        }
+
+        const currentGroup = optionsRef.current.visibleGroupIdsByBucket.get(meta.bucketKey) ?? [];
+        if (currentGroup.length < 2) {
+          setDragState(null);
+          return;
+        }
+
         if (scrollContainer) {
           const bounds = scrollContainer.getBoundingClientRect();
           if (bounds.height > 0) {
@@ -252,10 +304,20 @@ export function useThreadReorderDrag({
 
       const handlePointerUp = (upEvent: PointerEvent) => {
         if (upEvent.pointerId !== pointerId) return;
+        const wasDetached = Boolean(activeSessionRef.current?.detachedToSnap);
         const started = finishSession();
         if (!started) return;
 
         installPostDragClickSuppressor();
+
+        if (wasDetached) {
+          updateSnapDragPointer(upEvent.clientX, upEvent.clientY);
+          const { payload, target } = endSnapDrag();
+          if (payload && target && target.allowed && target.surface === 'center' && target.groupId) {
+            emitCrossSurfaceTransfer({ direction: 'to-center', payload, target });
+          }
+          return;
+        }
 
         const hasUpCoords = upEvent.clientX !== 0 || upEvent.clientY !== 0;
         const resolved = hasUpCoords
@@ -273,7 +335,9 @@ export function useThreadReorderDrag({
       };
 
       const handleCancel = () => {
+        const wasDetached = Boolean(activeSessionRef.current?.detachedToSnap);
         const started = finishSession();
+        if (wasDetached) cancelSnapDrag();
         if (started) {
           installPostDragClickSuppressor();
         }
@@ -308,6 +372,7 @@ export function useThreadReorderDrag({
         lastY: startY,
         startedAt,
         started: false,
+        detachedToSnap: false,
         cleanup: () => {
           window.removeEventListener('pointermove', handlePointerMove);
           window.removeEventListener('pointerup', handlePointerUp);

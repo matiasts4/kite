@@ -495,4 +495,165 @@ describe('useTranscriptLiveEdge', () => {
     rerender(<Harness mounted contentKey="k2" onPauseChange={onPauseChange} />);
     expect(scrollTop).toBe(900);
   });
+
+  it('re-pins to the bottom when a retained surface host is reparented across slots and fires kite:retained-surface-attached', () => {
+    const onPauseChange = vi.fn();
+    let scrollHeight = 1600;
+    const clientHeight = 400;
+    let scrollTop = 1200;
+
+    const { getByTestId, rerender } = render(
+      <div data-testid="slot-a">
+        <div className="workbench-retained-surface" data-resource-key="primary-chat-singleton">
+          <Harness mounted threadId="thread-a" contentKey="k1" onPauseChange={onPauseChange} />
+        </div>
+      </div>,
+    );
+
+    const scroller = getByTestId('scroller');
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    // Tick 1: Switch to thread-b while still inside slot-a; live edge pins to bottom.
+    scrollHeight = 1800;
+    rerender(
+      <div data-testid="slot-a">
+        <div className="workbench-retained-surface" data-resource-key="primary-chat-singleton">
+          <Harness mounted threadId="thread-b" contentKey="b1" onPauseChange={onPauseChange} />
+        </div>
+      </div>,
+    );
+    expect(scrollTop).toBe(1400);
+
+    // Tick 2: RetainedSurfaceHost detaches into display:none parking and attaches into slot-b
+    // without changing SingleThreadPane props; Chromium resets scrollTop to 0 during reparenting.
+    const slotB = document.createElement('div');
+    document.body.appendChild(slotB);
+    const parking = document.createElement('div');
+    parking.hidden = true;
+    parking.setAttribute('aria-hidden', 'true');
+    parking.style.display = 'none';
+    document.body.appendChild(parking);
+    const retainedHost = scroller.closest('.workbench-retained-surface') as HTMLDivElement;
+
+    try {
+      retainedHost.setAttribute('aria-hidden', 'true');
+      parking.appendChild(retainedHost);
+      scrollTop = 0;
+
+      retainedHost.setAttribute('aria-hidden', 'false');
+      slotB.appendChild(retainedHost);
+      window.dispatchEvent(
+        new CustomEvent('kite:retained-surface-attached', {
+          detail: { resourceKey: 'primary-chat-singleton' },
+        }),
+      );
+
+      expect(scrollTop).toBe(1400);
+      expect(onPauseChange).not.toHaveBeenCalledWith(true);
+
+      // A queued browser clamp scroll event at scrollTop=0 right after re-attach must not unpin.
+      fireEvent.scroll(scroller);
+      expect(onPauseChange).not.toHaveBeenCalledWith(true);
+    } finally {
+      slotB.remove();
+      parking.remove();
+    }
+  });
+
+  it('ignores kite:retained-surface-attached when scrolled up or for a different resourceKey', () => {
+    const onPauseChange = vi.fn();
+    const scrollHeight = 1600;
+    const clientHeight = 400;
+    let scrollTop = 1200;
+
+    const { getByTestId } = render(
+      <div className="workbench-retained-surface" data-resource-key="primary-chat-singleton">
+        <Harness mounted threadId="thread-a" contentKey="k1" overflowPauseMinPx={48} onPauseChange={onPauseChange} />
+      </div>,
+    );
+
+    const scroller = getByTestId('scroller');
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    // Unrelated surface re-attach never pokes this scroller even while pinned.
+    scrollTop = 0;
+    window.dispatchEvent(
+      new CustomEvent('kite:retained-surface-attached', {
+        detail: { resourceKey: 'terminal:other-pane' },
+      }),
+    );
+    expect(scrollTop).toBe(0);
+
+    // Explicitly paused (user scrolled up) must not be yanked back down on re-attach.
+    fireEvent.click(getByTestId('pause'));
+    scrollTop = 240;
+    window.dispatchEvent(
+      new CustomEvent('kite:retained-surface-attached', {
+        detail: { resourceKey: 'primary-chat-singleton' },
+      }),
+    );
+    expect(scrollTop).toBe(240);
+  });
+
+  it('attaches ResizeObserver and pins to bottom when a thread switches while parked and later re-attaches', () => {
+    let scrollHeight = 1500;
+    const clientHeight = 400;
+    let scrollTop = 0;
+
+    const { getByTestId } = render(
+      <div
+        className="workbench-retained-surface"
+        data-resource-key="primary-chat-singleton"
+        aria-hidden="true"
+        style={{ display: 'none' }}
+      >
+        <Harness mounted threadId="thread-parked" contentKey="p1" />
+      </div>,
+    );
+
+    const scroller = getByTestId('scroller');
+    const retainedHost = scroller.closest('.workbench-retained-surface') as HTMLDivElement;
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    expect(observers).toHaveLength(0);
+
+    retainedHost.setAttribute('aria-hidden', 'false');
+    retainedHost.style.display = 'flex';
+    window.dispatchEvent(
+      new CustomEvent('kite:retained-surface-attached', {
+        detail: { resourceKey: 'primary-chat-singleton' },
+      }),
+    );
+
+    expect(scrollTop).toBe(1100);
+    expect(observers.length).toBe(1);
+
+    scrollHeight = 1900;
+    observers[0]!.cb();
+    expect(scrollTop).toBe(1500);
+  });
 });

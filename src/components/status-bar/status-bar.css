@@ -1,0 +1,502 @@
+/* Bottom 26px Telemetry StatusBar Suite — 100% semantic design tokens */
+
+:root {
+  --status-bar-height: 26px;
+}
+
+html[data-statusbar-visible='false'] {
+  --status-bar-height: 0px;
+}
+
+html[data-statusbar-visible='true'] {
+  --status-bar-height: 26px;
+}
+
+.kite-statusbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: var(--status-bar-height, 26px);
+  min-height: 26px;
+  max-height: 26px;
+  padding: 0 10px;
+  background: var(--sidebar-fill);
+  border-top: 1px solid var(--shell-seam);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  user-select: none;
+  flex-shrink: 0;
+  overflow: hidden;
+  z-index: 25;
+}
+
+.kite-statusbar-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.kite-statusbar__left-cluster,
+.kite-statusbar__right-cluster {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  height: 100%;
+}
+
+.kite-statusbar__left-cluster {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+/* Compact account + utility controls hosted directly in the left side of the 26px StatusBar */
+.kite-statusbar .sidebar__footer.sidebar-footer--status-bar {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border-top: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .account-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .account-row__identity {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: calc(var(--status-bar-height, 26px) - 4px);
+  min-height: calc(var(--status-bar-height, 26px) - 4px);
+  padding: 0 6px 0 3px;
+  gap: 6px;
+  border-radius: var(--vl-radius-xs);
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .account-row__avatar {
+  width: 18px;
+  height: 18px;
+  font-size: var(--text-badge, 10px);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .account-row__online-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .account-row__name {
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .sidebar-footer__actions {
+  gap: 2px;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .sidebar-footer__running-pill {
+  height: 18px;
+  padding: 0 6px;
+  font-size: var(--text-badge, 10px);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .sidebar-footer__icon-btn {
+  width: 22px;
+  height: calc(var(--status-bar-height, 26px) - 4px);
+  min-height: calc(var(--status-bar-height, 26px) - 4px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--vl-radius-xs);
+}
+
+.sidebar-footer__update-portal {
+  position: fixed;
+  left: 10px;
+  bottom: calc(var(--status-bar-height, 26px) + 8px);
+  width: 280px;
+  max-width: calc(100vw - 20px);
+  z-index: 60;
+}
+
+.kite-statusbar__right-cluster {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.kite-statusbar__zone {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+  height: 100%;
+}
+
+.kite-statusbar__zone--quotas {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.kite-statusbar__zone--mods {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.kite-statusbar__zone--mods:empty,
+.kite-statusbar__zone--mods:not(:has(button)) {
+  display: none;
+}
+
+.kite-statusbar__zone--mods:empty + .kite-statusbar__sep,
+.kite-statusbar__zone--mods:not(:has(button)) + .kite-statusbar__sep {
+  display: none;
+}
+
+.kite-statusbar__zone--telemetry {
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.kite-statusbar__zone--utilities {
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.kite-statusbar__zone--updates {
+  flex: 0 0 auto;
+}
+
+.kite-statusbar__zone--updates:empty {
+  display: none;
+}
+
+.kite-statusbar__sep {
+  display: inline-block;
+  width: 1px;
+  height: 12px;
+  margin: 0 3px;
+  background: var(--shell-seam);
+  flex-shrink: 0;
+}
+
+/* Shared borderless interactive button inside the 26px bar */
+.kite-statusbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: calc(var(--status-bar-height, 26px) - 4px);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--vl-radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.kite-statusbar-btn:hover {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-primary);
+}
+
+.kite-statusbar-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.kite-statusbar-btn--active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text-primary);
+}
+
+/* Right-cluster assistant orb & notification bell */
+.kite-statusbar-operator-btn {
+  justify-content: center;
+  min-width: 22px;
+  padding: 0 5px;
+}
+.kite-statusbar-operator-btn .zed-mini-orb {
+  width: 11px;
+  height: 11px;
+  box-shadow:
+    inset 0 -1px 2px color-mix(in srgb, var(--pane) 48%, transparent),
+    0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.kite-statusbar-operator-btn .zed-mini-orb[data-active='true'] {
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.kite-statusbar-operator-btn:hover .zed-mini-orb { transform: scale(1.08); }
+.kite-statusbar-operator-btn:hover .zed-mini-orb::after {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--text-primary));
+}
+.kite-statusbar-notif-btn { gap: 4px; padding: 0 5px; }
+.kite-statusbar-notif-btn .kite-statusbar-notif-badge {
+  position: static;
+  top: auto;
+  right: auto;
+  transform: none;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  flex-shrink: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: var(--pill-radius);
+  background: var(--accent);
+  color: var(--accent-on-fill, var(--accent-ink));
+  font-size: var(--text-badge, 10px);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Zone 1: Multi-provider inline quota strip */
+.kite-statusbar-quota-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.kite-statusbar-quota-item__logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.kite-statusbar-quota-item__logo--spinning {
+  animation: kite-statusbar-spin 1s linear infinite;
+}
+
+.kite-statusbar-quota-item__pct {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.kite-statusbar-quota-item[data-severity='warning'] .kite-statusbar-quota-item__pct {
+  color: var(--warning);
+}
+
+.kite-statusbar-quota-item[data-severity='critical'] .kite-statusbar-quota-item__pct {
+  color: var(--danger);
+}
+
+.kite-statusbar-quota-item__pct--muted {
+  color: var(--text-secondary);
+}
+
+.kite-statusbar-quota-item__reset {
+  color: var(--text-secondary);
+  font-size: var(--text-badge, 10px);
+  font-weight: 400;
+}
+
+.kite-statusbar-quota-item__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--pill-radius);
+  flex-shrink: 0;
+}
+
+.kite-statusbar-quota-item__dot--danger {
+  background: var(--danger);
+}
+
+.kite-statusbar-quota-item__dot--warning {
+  background: var(--warning);
+}
+
+.kite-statusbar-quota-overflow {
+  color: var(--text-secondary);
+  font-weight: 600;
+  padding: 0 5px;
+}
+
+/* Zone 2: Mini-mods + status-bar mods strip */
+.kite-statusbar-mods-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.kite-statusbar-mods-strip__region {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kite-statusbar-mod-popover {
+  position: fixed;
+  z-index: 1080;
+  width: 280px;
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-popover-bg);
+  color: var(--text-primary);
+  box-shadow: var(--vl-shadow-card);
+}
+
+/* Zone 3: Host segment & layout chip */
+.kite-statusbar-host__icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.kite-statusbar-host__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius);
+  flex-shrink: 0;
+}
+
+.kite-statusbar-host__dot--online {
+  background: var(--success);
+}
+
+.kite-statusbar-host__dot--offline {
+  background: var(--text-secondary);
+}
+
+.kite-statusbar-host__dot--error {
+  background: var(--danger);
+}
+
+.kite-statusbar-layout-chip {
+  color: var(--accent);
+}
+
+/* Context menu for visibility toggles */
+.kite-statusbar-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 196px;
+  padding: 4px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-popover-bg);
+  color: var(--text-primary);
+  box-shadow: var(--vl-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.kite-statusbar-menu__section-label {
+  padding: 4px 8px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.kite-statusbar-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--vl-radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kite-statusbar-menu__item:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.kite-statusbar-menu__item:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.kite-statusbar-menu__item--muted {
+  color: var(--text-secondary);
+}
+
+.kite-statusbar-menu__check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.kite-statusbar-menu__separator {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--shell-seam);
+}
+
+@keyframes kite-statusbar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kite-statusbar__left-cluster {
+    transition: none;
+  }
+}
+
+/* Compact viewport clamping for 960x680 */
+@media (max-width: 1020px) {
+  .kite-statusbar { padding: 0 6px; gap: 4px; }
+  .kite-statusbar__left-cluster { padding-left: 0; }
+  .kite-statusbar__left-cluster,
+  .kite-statusbar__right-cluster,
+  .kite-statusbar__zone--telemetry { gap: 2px; }
+  .kite-statusbar-btn { padding: 0 4px; gap: 4px; }
+  .kite-statusbar-operator-btn { min-width: 20px; padding: 0 4px; }
+  .kite-statusbar-quota-item__reset { display: none; }
+  .kite-statusbar__sep { margin: 0 2px; }
+}

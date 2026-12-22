@@ -1297,4 +1297,52 @@ describe('useAppGlobalEvents Hook', () => {
       vi.useRealTimers();
     }
   });
+
+  it('deduplicates identical kite:agent-announce payloads arriving via window and Tauri listen', async () => {
+    renderHook(() =>
+      useAppGlobalEvents({
+        setWorkMode: vi.fn(),
+        setSettingsOpen: vi.fn(),
+        setRoutinesOpen: vi.fn(),
+        setSelectedWorkspaceId: vi.fn(),
+        setSelectedAgentId: vi.fn(),
+        setSelectedThreadId: vi.fn(),
+        setRightDockVisible: vi.fn(),
+        setIsCommandPaletteOpen: vi.fn(),
+        onAddWorkspace: vi.fn(),
+        loadBootstrap: vi.fn(),
+        loadThreads: vi.fn(),
+        setAgents: vi.fn(),
+        selectedAgentId: null,
+      })
+    );
+
+    await waitFor(() => {
+      expect(tauriMocks.listeners.get('kite:agent-announce')?.length).toBeGreaterThan(0);
+    });
+
+    const payload = {
+      source: 'routine',
+      agentId: 'agent-1',
+      agentName: 'Audit Agent',
+      routineId: 'routine-1',
+      threadId: 'thread-1',
+      status: 'succeeded',
+      message: 'Routine complete',
+      summary: 'All checks passed.',
+      alreadyPersisted: false,
+    };
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:agent-announce', { detail: payload }));
+      for (const h of tauriMocks.listeners.get('kite:agent-announce') ?? []) {
+        h({ payload });
+      }
+    });
+
+    const attentionCalls = ipcMocks.invokeCommand.mock.calls.filter(
+      ([cmd]) => cmd === 'notifications_report_attention'
+    );
+    expect(attentionCalls).toHaveLength(1);
+  });
 });

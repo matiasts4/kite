@@ -13,6 +13,12 @@ import {
   SidebarAgentsBand,
   selectVisibleSidebarAgents,
 } from './SidebarAgentsBand';
+import {
+  AGENTS_SPLIT_DEFAULT_HEIGHT,
+  AGENTS_SPLIT_HEIGHT_STORAGE_KEY,
+  AGENTS_SPLIT_MAX_HEIGHT,
+  AGENTS_SPLIT_MIN_HEIGHT,
+} from './SidebarAgentsSplit';
 import { mergeAgentRailActivity, startAgentEngineInstall } from './agentRailHelpers';
 import { AGENT_AVAILABILITY_CHANGED_EVENT, resetAgentUpdatesForTest } from '../../lib/agentUpdates';
 import * as ipc from '../../lib/ipc';
@@ -35,6 +41,7 @@ describe('SidebarAgentsBand', () => {
     resetAgentUpdatesForTest();
     window.localStorage.removeItem(SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY);
     window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
+    window.localStorage.removeItem(AGENTS_SPLIT_HEIGHT_STORAGE_KEY);
   });
 
   afterEach(() => {
@@ -44,6 +51,7 @@ describe('SidebarAgentsBand', () => {
     resetAgentUpdatesForTest();
     window.localStorage.removeItem(SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY);
     window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
+    window.localStorage.removeItem(AGENTS_SPLIT_HEIGHT_STORAGE_KEY);
   });
 
   it('caps collapsed visibility to 3 agents in fixed order without reordering by pin or activity', () => {
@@ -961,5 +969,74 @@ describe('SidebarAgentsBand', () => {
       isTauriSpy.mockRestore();
       invokeSpy.mockRestore();
     }
+  });
+
+  it('renders all agents inside a persisted resizable split seam when resizableSplit is enabled', () => {
+    window.localStorage.setItem(AGENTS_SPLIT_HEIGHT_STORAGE_KEY, '210');
+    const agents = Array.from({ length: 7 }, (_, idx) =>
+      makeAgent({
+        id: `a-${idx + 1}`,
+        name: `Agent ${idx + 1}`,
+        order: idx,
+      }),
+    );
+
+    render(
+      <SidebarAgentsBand
+        agents={agents}
+        selectedAgentId={null}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        resizableSplit
+      />,
+    );
+
+    expect(document.querySelectorAll('.sidebar-agent-row')).toHaveLength(7);
+    expect(screen.queryByRole('button', { name: /\+4 more/i })).toBeNull();
+
+    const scrollEl = screen.getByTestId('sidebar-agents-split-scroll');
+    const gripEl = screen.getByTestId('sidebar-agents-split-grip');
+    expect(scrollEl).toHaveStyle({ maxHeight: '210px' });
+    expect(gripEl).toHaveAttribute('role', 'separator');
+    expect(gripEl).toHaveAttribute('aria-orientation', 'horizontal');
+    expect(gripEl).toHaveAttribute('aria-valuenow', '210');
+
+    // Keyboard resizing + clamping + persistence
+    fireEvent.keyDown(gripEl, { key: 'ArrowDown' });
+    expect(scrollEl).toHaveStyle({ maxHeight: '226px' });
+    expect(window.localStorage.getItem(AGENTS_SPLIT_HEIGHT_STORAGE_KEY)).toBe('226');
+
+    fireEvent.keyDown(gripEl, { key: 'ArrowUp' });
+    expect(scrollEl).toHaveStyle({ maxHeight: '210px' });
+
+    fireEvent.keyDown(gripEl, { key: 'Home' });
+    expect(scrollEl).toHaveStyle({ maxHeight: `${AGENTS_SPLIT_MIN_HEIGHT}px` });
+    expect(window.localStorage.getItem(AGENTS_SPLIT_HEIGHT_STORAGE_KEY)).toBe(
+      String(AGENTS_SPLIT_MIN_HEIGHT),
+    );
+
+    fireEvent.keyDown(gripEl, { key: 'End' });
+    expect(scrollEl).toHaveStyle({ maxHeight: `${AGENTS_SPLIT_MAX_HEIGHT}px` });
+    expect(window.localStorage.getItem(AGENTS_SPLIT_HEIGHT_STORAGE_KEY)).toBe(
+      String(AGENTS_SPLIT_MAX_HEIGHT),
+    );
+
+    // Double-click resets to default
+    fireEvent.doubleClick(gripEl);
+    expect(scrollEl).toHaveStyle({ maxHeight: `${AGENTS_SPLIT_DEFAULT_HEIGHT}px` });
+    expect(window.localStorage.getItem(AGENTS_SPLIT_HEIGHT_STORAGE_KEY)).toBe(
+      String(AGENTS_SPLIT_DEFAULT_HEIGHT),
+    );
+
+    // Pointer drag updates height and persists on pointerup
+    fireEvent.pointerDown(gripEl, { button: 0, clientY: 200 });
+    expect(gripEl).toHaveAttribute('data-dragging', 'true');
+    fireEvent.pointerMove(window, { clientY: 248 });
+    expect(scrollEl).toHaveStyle({ maxHeight: `${AGENTS_SPLIT_DEFAULT_HEIGHT + 48}px` });
+    fireEvent.pointerUp(window);
+    expect(gripEl).not.toHaveAttribute('data-dragging');
+    expect(window.localStorage.getItem(AGENTS_SPLIT_HEIGHT_STORAGE_KEY)).toBe(
+      String(AGENTS_SPLIT_DEFAULT_HEIGHT + 48),
+    );
   });
 });

@@ -103,14 +103,19 @@ export const DockNewTabMenu: React.FC<DockNewTabMenuProps> = ({
   return (
     <>
       <div
+        data-no-drag
+        data-dock-menu-backdrop="true"
         style={{ position: 'fixed', inset: 0, zIndex: 59 }}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={onClose}
       />
       <div
         ref={menuRef as any}
         role="menu"
         aria-label={t('newTab')}
+        data-no-drag
         className="ui-menu side-panel-add-menu scroll-quiet"
+        onMouseDown={(e) => e.stopPropagation()}
         onMouseLeave={() => setHighlightedMenuId(null)}
         style={{
           position: 'absolute',

@@ -8,7 +8,6 @@ import { surfaceMotion } from '../../motion/standard/surfaces';
 import { SunIcon, MoonIcon, SettingsIcon } from './sidebarIcons';
 import type { ContextMenuState } from './types';
 import { UpdateDetailCard, UpdateCircularButton } from './UpdatePill';
-import { RemoteNodePill } from './RemoteNodePill';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 import { useMessages } from '../../lib/i18n/react';
 import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
@@ -57,6 +56,29 @@ export interface SidebarFooterProps {
   onModAction?: (action: ModWidgetAction) => void;
   activeWorkspaceStage?: WorkspaceStageId;
   onReturnToStageHome?: (stageId: CustomWorkspaceStageId) => void;
+  variant?: 'sidebar' | 'status-bar';
+}
+
+function useDocumentStatusBarVisible(): boolean {
+  const read = () =>
+    typeof document !== 'undefined' &&
+    document.documentElement.dataset.statusbarVisible === 'true';
+  const [visible, setVisible] = useState<boolean>(read);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const sync = () => setVisible(read());
+    sync();
+    if (typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-statusbar-visible'],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  return visible;
 }
 
 export const SidebarFooter: React.FC<SidebarFooterProps> = ({
@@ -64,7 +86,6 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   appearance,
   onToggleAppearance,
   onOpenSettings,
-  onOpenRemoteSettings,
   onOpenCommandPalette,
   runningAgentsCount = 0,
   workspaceId,
@@ -72,10 +93,12 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   onModAction,
   activeWorkspaceStage,
   onReturnToStageHome,
+  variant = 'sidebar',
 }) => {
   const { t } = useMessages(sidebarNavigationMessages);
   const { state } = useAppUpdater();
   const [showUpdateDetails, setShowUpdateDetails] = useState(false);
+  const statusBarVisible = useDocumentStatusBarVisible();
   const { stagePreset } = useEffectiveLayoutStructure();
   const [syncedStage, setSyncedStage] = useState<WorkspaceStageId>(() =>
     readDocumentSyncedWorkspaceStage(stagePreset)
@@ -118,13 +141,126 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
       ? '⌘K'
       : 'Ctrl+K';
 
+  const isStatusBarVariant = variant === 'status-bar';
+  const showAccountRow = isStatusBarVariant || !statusBarVisible;
+
+  if (!isStatusBarVariant && !showAccountRow && !stageHomeDef) {
+    return null;
+  }
+
+  const updateCard = (
+    <UpdateDetailCard
+      isOpen={showUpdateDetails}
+      onClose={() => setShowUpdateDetails(false)}
+    />
+  );
+
+  const accountRow = showAccountRow ? (
+    <div className="account-row">
+      <button
+        aria-label={t('accountAria')}
+        className="account-row__identity"
+        onClick={onOpenSettings}
+        title={
+          accountName
+            ? t('accountSettingsNamedTitle', { name: accountName })
+            : t('accountSettingsTitle')
+        }
+        type="button"
+      >
+        <span className="account-row__avatar-wrap">
+          <span aria-hidden="true" className="account-row__avatar">
+            {accountName ? accountName.trim().charAt(0).toUpperCase() : 'K'}
+          </span>
+          <span
+            aria-hidden="true"
+            className="account-row__online-dot"
+            data-testid="sidebar-online-dot"
+          />
+        </span>
+        <span className="account-row__copy">
+          <span className="account-row__name">
+            {accountName || 'Kite'}
+          </span>
+        </span>
+      </button>
+
+      <div className="sidebar-footer__actions">
+        {runningAgentsCount > 0 && (
+          <span
+            className="sidebar-footer__running-pill"
+            data-testid="sidebar-footer-running"
+            title={t('runningCountLabel', { count: runningAgentsCount })}
+          >
+            <span aria-hidden="true" className="sidebar-footer__running-dot" />
+            <span>{runningAgentsCount}</span>
+          </span>
+        )}
+
+        <SidebarFooterSlot
+          workspaceId={workspaceId}
+          effectiveMode={effectiveMode}
+          onAction={onModAction}
+        />
+
+        {onOpenCommandPalette && (
+          <button
+            aria-label={t('commandPalette')}
+            className="chrome-button sidebar-footer__icon-btn"
+            onClick={onOpenCommandPalette}
+            title={t('commandPaletteShortcut', { shortcut: commandShortcut })}
+            type="button"
+          >
+            <Search size={13} aria-hidden="true" />
+          </button>
+        )}
+
+        {/* Circular update button */}
+        <UpdateCircularButton
+          onToggleDetails={() => setShowUpdateDetails((prev) => !prev)}
+          isDetailsOpen={showUpdateDetails}
+        />
+
+        <button
+          aria-label={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
+          className="chrome-button sidebar-footer__icon-btn"
+          onClick={onToggleAppearance}
+          title={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
+          type="button"
+        >
+          {appearance === 'dark' ? <SunIcon /> : <MoonIcon />}
+        </button>
+
+        <button
+          aria-label={t('settings')}
+          className="chrome-button sidebar-footer__icon-btn"
+          onClick={onOpenSettings}
+          title={t('settings')}
+          type="button"
+        >
+          <SettingsIcon />
+        </button>
+      </div>
+    </div>
+  ) : null;
+
+  if (isStatusBarVariant) {
+    return (
+      <div className="sidebar__footer sidebar-footer sidebar-footer--status-bar">
+        {showUpdateDetails && typeof document !== 'undefined'
+          ? createPortal(
+              <div className="sidebar-footer__update-portal">{updateCard}</div>,
+              document.body
+            )
+          : null}
+        {accountRow}
+      </div>
+    );
+  }
+
   return (
     <footer className="sidebar__footer sidebar-footer">
-      <UpdateDetailCard
-        isOpen={showUpdateDetails}
-        onClose={() => setShowUpdateDetails(false)}
-      />
-      <RemoteNodePill onOpenSettings={onOpenRemoteSettings ?? onOpenSettings} />
+      {updateCard}
       {stageHomeDef && (
         <button
           type="button"
@@ -155,92 +291,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
           <span className="sidebar-footer__stage-home-tag">{t('stageHomeTag')}</span>
         </button>
       )}
-      <div className="account-row">
-        <button
-          aria-label={t('accountAria')}
-          className="account-row__identity"
-          onClick={onOpenSettings}
-          title={
-            accountName
-              ? t('accountSettingsNamedTitle', { name: accountName })
-              : t('accountSettingsTitle')
-          }
-          type="button"
-        >
-          <span className="account-row__avatar-wrap">
-            <span aria-hidden="true" className="account-row__avatar">
-              {accountName ? accountName.trim().charAt(0).toUpperCase() : 'K'}
-            </span>
-            <span
-              aria-hidden="true"
-              className="account-row__online-dot"
-              data-testid="sidebar-online-dot"
-            />
-          </span>
-          <span className="account-row__copy">
-            <span className="account-row__name">
-              {accountName || 'Kite'}
-            </span>
-          </span>
-        </button>
-
-        <div className="sidebar-footer__actions">
-          {runningAgentsCount > 0 && (
-            <span
-              className="sidebar-footer__running-pill"
-              data-testid="sidebar-footer-running"
-              title={t('runningCountLabel', { count: runningAgentsCount })}
-            >
-              <span aria-hidden="true" className="sidebar-footer__running-dot" />
-              <span>{runningAgentsCount}</span>
-            </span>
-          )}
-
-          <SidebarFooterSlot
-            workspaceId={workspaceId}
-            effectiveMode={effectiveMode}
-            onAction={onModAction}
-          />
-
-          {onOpenCommandPalette && (
-            <button
-              aria-label={t('commandPalette')}
-              className="chrome-button sidebar-footer__icon-btn"
-              onClick={onOpenCommandPalette}
-              title={t('commandPaletteShortcut', { shortcut: commandShortcut })}
-              type="button"
-            >
-              <Search size={13} aria-hidden="true" />
-            </button>
-          )}
-
-          {/* Circular update button */}
-          <UpdateCircularButton
-            onToggleDetails={() => setShowUpdateDetails((prev) => !prev)}
-            isDetailsOpen={showUpdateDetails}
-          />
-
-          <button
-            aria-label={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
-            className="chrome-button sidebar-footer__icon-btn"
-            onClick={onToggleAppearance}
-            title={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
-            type="button"
-          >
-            {appearance === 'dark' ? <SunIcon /> : <MoonIcon />}
-          </button>
-
-          <button
-            aria-label={t('settings')}
-            className="chrome-button sidebar-footer__icon-btn"
-            onClick={onOpenSettings}
-            title={t('settings')}
-            type="button"
-          >
-            <SettingsIcon />
-          </button>
-        </div>
-      </div>
+      {accountRow}
     </footer>
   );
 };

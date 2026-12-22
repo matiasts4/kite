@@ -11,8 +11,25 @@ import {
   ZoomInIcon,
   ZoomOutIcon,
 } from './FileIcons';
+import { CsvTableViewer, type CsvTableViewerProps } from '../../editor-pro/CsvTableViewer';
+import {
+  ImageDiffViewer,
+  type ImageDiffMode,
+  type ImageDiffViewerProps,
+} from '../../editor-pro/ImageDiffViewer';
 import { useMessages } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+import '../files.css';
+
+export { CsvTableViewer, ImageDiffViewer };
+export type { CsvTableViewerProps, ImageDiffMode, ImageDiffViewerProps };
+
+export function isDelimitedTableFile(nameOrPath: string, mime?: string): boolean {
+  if (/\.(?:csv|tsv)$/i.test(nameOrPath.trim())) return true;
+  if (!mime) return false;
+  const normalized = mime.split(';')[0].trim().toLowerCase();
+  return normalized === 'text/csv' || normalized === 'text/tab-separated-values';
+}
 
 export interface MediaTelemetry {
   width?: number;
@@ -67,6 +84,12 @@ export interface MediaPreviewPaneProps {
   onTelemetryChange?: (telemetry: MediaTelemetry) => void;
   onRevealInExplorer?: (relativePath: string) => void;
   onOpenInDefaultApp?: (relativePath: string) => void;
+  /** Optional raw CSV/TSV text content rendered with CsvTableViewer. */
+  textContent?: string | null;
+  /** Optional previous image source for side-by-side / swipe / onion-skin diff comparison. */
+  compareBeforeSrc?: string | null;
+  compareBeforeLabel?: string;
+  compareAfterLabel?: string;
 }
 
 export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
@@ -77,18 +100,27 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
   onTelemetryChange,
   onRevealInExplorer,
   onOpenInDefaultApp,
+  textContent = null,
+  compareBeforeSrc = null,
+  compareBeforeLabel = 'Before',
+  compareAfterLabel = 'After',
 }) => {
   const { t } = useMessages(filesDiffsMessages);
   const [decodeError, setDecodeError] = useState<boolean>(false);
   const [telemetry, setTelemetry] = useState<MediaTelemetry>({});
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [showCheckerboard, setShowCheckerboard] = useState<boolean>(false);
+  const [showImageDiff, setShowImageDiff] = useState<boolean>(Boolean(compareBeforeSrc));
 
   useEffect(() => {
     setDecodeError(false);
     setTelemetry({});
     setZoomMode('fit');
   }, [media.src, media.kind]);
+
+  useEffect(() => {
+    setShowImageDiff(Boolean(compareBeforeSrc));
+  }, [compareBeforeSrc, media.src]);
 
   const formatLabel = formatMediaFormatLabel(name, media.mime, media.kind);
   const sizeLabel = formatByteSize(media.byteSize);
@@ -100,6 +132,14 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
     setTelemetry(next);
     onTelemetryChange?.(next);
   };
+
+  if (typeof textContent === 'string' && isDelimitedTableFile(relativePath || name, media.mime)) {
+    return (
+      <div className="files-media-surface files-media-surface--table" data-testid="files-csv-preview">
+        <CsvTableViewer content={textContent} filePath={relativePath || name} />
+      </div>
+    );
+  }
 
   if (decodeError) {
     return (
@@ -218,6 +258,33 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
   }
 
   if (media.kind === 'image') {
+    if (compareBeforeSrc && showImageDiff) {
+      return (
+        <div
+          className="files-media-surface files-media-surface--image"
+          data-testid="files-image-diff-preview"
+        >
+          <ImageDiffViewer
+            beforeSrc={compareBeforeSrc}
+            afterSrc={media.src}
+            beforeLabel={compareBeforeLabel}
+            afterLabel={compareAfterLabel}
+            alt={name}
+          />
+          <div className="files-image-controls" role="toolbar" aria-label={t('imageViewControlsAria')}>
+            <button
+              type="button"
+              className="files-image-ctrl-btn files-image-ctrl-btn--label active"
+              onClick={() => setShowImageDiff(false)}
+              aria-pressed={true}
+            >
+              <span>Single view</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     const currentPercent = zoomMode === 'fit' ? 100 : zoomMode;
 
     const handleZoomOut = () => {
@@ -330,6 +397,19 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
           >
             <GridIcon size={12} />
           </button>
+          {compareBeforeSrc && (
+            <>
+              <span className="files-image-ctrl-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="files-image-ctrl-btn files-image-ctrl-btn--label"
+                onClick={() => setShowImageDiff(true)}
+                aria-pressed={false}
+              >
+                <span>Compare</span>
+              </button>
+            </>
+          )}
           {(resolutionLabel || sizeLabel) && (
             <>
               <span className="files-image-ctrl-sep files-image-ctrl-sep--meta" aria-hidden="true" />

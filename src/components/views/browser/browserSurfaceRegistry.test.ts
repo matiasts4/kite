@@ -245,13 +245,12 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     for (const resolve of resizeResolvers) resolve();
   });
 
-  it('clamps bounds right of a visible sidebar but allows x=0 when RightDock is fullscreen or sidebar is hidden', async () => {
+  it('clamps bounds right of a visible sidebar but allows x=0 when sidebar is hidden or right-docked', async () => {
     const { clampToSafeWindowBounds, invalidateBrowserChromeRectCache } = await import('./browserGeometry');
 
     const prevWindow = (globalThis as { window?: unknown }).window;
     const prevDocument = (globalThis as { document?: unknown }).document;
 
-    let dockFullscreen = false;
     let sidebarVisibility = 'visible';
     const fakeSidebar = {
       getBoundingClientRect: () => ({
@@ -287,7 +286,6 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       querySelector: (selector: string) => {
         if (selector === '.titlebar') return fakeTitlebar;
         if (selector === '.sidebar') return fakeSidebar;
-        if (selector === '.app-browser-sidebar--fullscreen') return dockFullscreen ? {} : null;
         return null;
       },
     };
@@ -297,14 +295,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       const clampedNormal = clampToSafeWindowBounds({ x: 0, y: 140, width: 1366, height: 700 });
       expect(clampedNormal).toEqual(expect.objectContaining({ x: 252, width: 1114 }));
 
-      // RightDock fullscreen hides the sidebar visually without display:none; native bounds must fill x=0..1366.
-      dockFullscreen = true;
-      invalidateBrowserChromeRectCache();
-      const clampedFullscreen = clampToSafeWindowBounds({ x: 0, y: 140, width: 1366, height: 700 });
-      expect(clampedFullscreen).toEqual(expect.objectContaining({ x: 0, width: 1366 }));
-
       // Hidden sidebar (visibility: hidden) must also not clip bounds.
-      dockFullscreen = false;
       sidebarVisibility = 'hidden';
       invalidateBrowserChromeRectCache();
       const clampedHiddenSidebar = clampToSafeWindowBounds({ x: 0, y: 140, width: 1366, height: 700 });
@@ -429,27 +420,23 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
 
       session.setLiveDragging(true);
 
-      // 1. Expanding left must NOT jump native HWND ahead of parent paint (0 sync calls, 0 after rAF 1, pushed on rAF 2).
+      // 1. Expanding left waits 1 paint frame before moving child HWND outward (0 sync calls, pushed on rAF 1).
       currentBounds = { x: 760, y: 100, width: 606, height: 700 };
       session.refreshPresentation();
       // Same-frame ResizeObserver duplicate coalesces without accelerating or duplicating.
       session.refreshPresentation();
       expect(resizeBounds).not.toHaveBeenCalled();
 
-      // Frame 1: parent paints x=760; user keeps dragging to x=720 in the same drag stream.
-      flushNextFrame();
-      expect(resizeBounds).not.toHaveBeenCalled();
-      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
-      session.refreshPresentation();
-
-      // Frame 2: x=760 is now presented by DWM -> pushes x=760 while x=720 advances in pipeline.
+      // Frame 1: parent paints x=760 -> pushes x=760; user keeps dragging to x=720 in the next frame.
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 760, width: 606 }) })
       );
+      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
+      session.refreshPresentation();
 
-      // Frame 3: x=720 matures and flushes smoothly without ever freezing during continuous drag.
+      // Frame 2: x=720 matures and flushes smoothly without ever freezing during continuous drag.
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
@@ -469,10 +456,9 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       resizeBounds.mockClear();
       currentBounds = { x: 700, y: 100, width: 666, height: 700 };
       session.refreshPresentation();
-      flushNextFrame(); // 1 frame elapsed, x=700 still queued
       expect(resizeBounds).not.toHaveBeenCalled();
 
-      // User reverses and shrinks back past x=790 to x=820.
+      // User reverses and shrinks back past x=790 to x=820 before Frame 1 fires.
       currentBounds = { x: 820, y: 100, width: 546, height: 700 };
       session.refreshPresentation();
       expect(resizeBounds).toHaveBeenCalledTimes(1);
@@ -480,11 +466,10 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
         expect.objectContaining({ bounds: expect.objectContaining({ x: 820, width: 546 }) })
       );
       flushNextFrame();
-      flushNextFrame();
       // Stale x=700 must never fire after reversal.
       expect(resizeBounds).toHaveBeenCalledTimes(1);
 
-      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand.
+      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand by 1 frame.
       resizeBounds.mockClear();
       currentBounds = { x: 760, y: 120, width: 606, height: 680 };
       session.refreshPresentation();
@@ -492,8 +477,6 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 820, y: 120, width: 546, height: 680 }) })
       );
-      flushNextFrame();
-      expect(resizeBounds).toHaveBeenCalledTimes(1);
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
@@ -505,7 +488,6 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       currentBounds = { x: 700, y: 120, width: 666, height: 680 };
       session.refreshPresentation();
       await session.setOccluded(true);
-      flushNextFrame();
       flushNextFrame();
       expect(resizeBounds).not.toHaveBeenCalled();
     } finally {

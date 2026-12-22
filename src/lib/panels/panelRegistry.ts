@@ -65,6 +65,7 @@ export interface DockTabItem {
   modId?: string | null;
   terminalSessionId?: string | null;
   terminalEngine?: string | null;
+  ephemeral?: boolean;
 }
 
 export interface TabResolvedDef {

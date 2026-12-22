@@ -1,4 +1,5 @@
-﻿/* DiffsView â€” Clean, Modern, Multi-File Git Diff Inspector */
+﻿/* DiffsView — Clean, Modern, Multi-File Git Diff Inspector */
+@import './diffs-tree.css';
 
 .diffs-container {
   display: flex;
@@ -319,57 +320,7 @@
   overflow: hidden;
 }
 
-.diffs-file-tree-header {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--separator, rgba(255, 255, 255, 0.06));
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.diffs-tree-search {
-  width: 100%;
-  height: var(--vl-control-sm, 26px);
-  padding: 0 8px;
-  font-size: 11px;
-  background: var(--glass-elevated-bg, var(--block-fill, rgba(255, 255, 255, 0.04)));
-  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.08));
-  border-radius: var(--vl-radius-xs, 4px);
-  color: var(--text-primary, #e2e8f0);
-  outline: none;
-}
-
-.diffs-tree-search:focus {
-  border-color: var(--accent, #6366f1);
-}
-
-.diffs-tree-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 4px;
-  list-style: none;
-  margin: 0;
-}
-
-.diffs-tree-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-height: var(--vl-control-sm, 26px);
-  padding: 3px 8px;
-  border-radius: var(--vl-radius-xs, 4px);
-  font-size: 11px;
-  color: var(--text-secondary, #94a3b8);
-  background: transparent;
-  border: none;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+/* File tree rules live in ./diffs-tree.css */
 
 .diffs-tree-item:hover {
   background: var(--hover-fill, rgba(255, 255, 255, 0.06));
@@ -422,8 +373,8 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 10px 12px;
-  gap: 12px;
+  padding: 8px 10px;
+  gap: 8px;
 }
 
 /* --------------------------------------------------------------------------
@@ -433,13 +384,14 @@
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  min-height: 32px;
-  background: var(--glass-elevated-bg, var(--block-fill, rgba(255, 255, 255, 0.02)));
-  border: 1px solid var(--glass-card-border, var(--panel-stroke, var(--block-stroke, rgba(255, 255, 255, 0.08))));
-  border-radius: var(--card-radius, 12px);
+  min-height: 30px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+  background: var(--glass-elevated-bg, var(--block-fill));
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  border-radius: var(--control-radius, 8px);
   overflow: hidden;
-  box-shadow: var(--glass-highlight, 0 1px 3px rgba(0, 0, 0, 0.2));
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  transition: border-color 140ms ease;
 }
 
 .diff-file-card:hover {
@@ -668,22 +620,23 @@
   top: calc(100% + 4px);
   right: 0;
   z-index: 60;
-  min-width: 210px;
-  max-width: 260px;
+  min-width: 184px;
+  max-width: 240px;
   width: max-content;
-  background: var(--menu-plate, var(--composer, var(--pane)));
-  border: 1px solid var(--control-stroke, var(--glass-border, var(--panel-stroke)));
-  border-radius: var(--card-radius, var(--radius-card, 12px));
-  box-shadow: var(--glass-shadow, 0 16px 36px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.4));
+  background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
+  border: 1px solid var(--vl-stroke-strong, var(--vl-stroke));
+  border-radius: var(--control-radius, 8px);
+  box-shadow: var(--vl-shadow-overlay);
   padding: 4px;
   display: flex;
   flex-direction: column;
+  gap: 1px;
   user-select: none;
-  animation: diffsPopIn var(--motion-enter, 180ms) var(--motion-ease, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
+  animation: diffsPopIn var(--motion-enter, 140ms) var(--motion-ease, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
   transform-origin: top right;
   will-change: transform, opacity;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  backdrop-filter: var(--glass-overlay-blur);
+  -webkit-backdrop-filter: var(--glass-overlay-blur);
 }
 
 @keyframes diffsPopIn {
@@ -927,23 +880,23 @@
 
 .diff-quick-jump-popover {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 4px);
   right: 0;
   z-index: 60;
-  width: 280px;
-  background: var(--menu-plate, var(--composer, var(--pane)));
-  border: 1px solid var(--control-stroke, var(--glass-border, var(--panel-stroke)));
-  border-radius: var(--card-radius, var(--radius-card, 12px));
-  box-shadow: var(--glass-shadow, 0 16px 36px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.4));
-  padding: 6px;
+  width: 264px;
+  background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
+  border: 1px solid var(--vl-stroke-strong, var(--vl-stroke));
+  border-radius: var(--control-radius, 8px);
+  box-shadow: var(--vl-shadow-overlay);
+  padding: 4px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  animation: diffsPopIn var(--motion-enter, 180ms) var(--motion-ease, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
+  gap: 3px;
+  animation: diffsPopIn var(--motion-enter, 140ms) var(--motion-ease, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
   transform-origin: top right;
   will-change: transform, opacity;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  backdrop-filter: var(--glass-overlay-blur);
+  -webkit-backdrop-filter: var(--glass-overlay-blur);
 }
 
 .diff-quick-jump-search {

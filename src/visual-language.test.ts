@@ -118,6 +118,13 @@ describe('Visual Language & Settings CSS contracts', () => {
     expect(headerMenuRule).toContain('var(--menu-plate');
     expect(headerMenuRule).not.toContain('var(--glass-overlay-bg');
     expect(headerMenuRule).toContain('backdrop-filter: none;');
+
+    // Enforce high-opacity floors for --glass-overlay-bg and --glass-modal-bg in both dark and light glass modes
+    expect(visualLanguageCss).toMatch(/--glass-overlay-bg:\s*color-mix\([\s\S]*?clamp\(92%,/);
+    expect(visualLanguageCss).toMatch(/--glass-modal-bg:\s*color-mix\([\s\S]*?clamp\(92%,/);
+    expect(visualLanguageCss).toMatch(/html\[data-surface-glass='true'\]\[data-theme='light'\][^{]*\{[\s\S]*?--glass-overlay-bg:\s*color-mix\([\s\S]*?clamp\(94%,[\s\S]*?--glass-modal-bg:\s*color-mix\([\s\S]*?clamp\(94%,/);
+    // Non-blurred in-container popovers, tooltips, and select menus also get opaque --menu-plate
+    expect(glassMenuRule).toContain(':is(.ui-menu, .ui-popover, .ui-tooltip, .select-menu)');
   });
 
   it('separates glass border hierarchy, lifts elevated card fills, and calibrates modal cards', () => {

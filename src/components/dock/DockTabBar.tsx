@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { ArrowUpLeft, MoreHorizontal, PanelRight } from 'lucide-react';
+import './dock-header.css';
 import { isAndroidDeviceHubSidecar } from '../../lib/ipc/androidQa';
+import { useWindowDragHandlers } from '../chrome/useWindowDragHandlers';
 import type { McpAppEntrypointDto, SidecarStatusSnapshot } from '../../lib/ipc/pluginRuntime';
 import { builtInPanelRegistry } from '../../lib/panels/builtInPanels';
 import type { ActiveRegionMod } from '../../lib/mods/modTypes';
@@ -7,8 +10,6 @@ import { AgentStatusIndicator } from '../ui/AgentStatusIndicator';
 import {
   CloseGlyph,
   PlusGlyph,
-  Maximize2Glyph,
-  Minimize2Glyph,
   RowsGlyph,
 } from '../dockIcons';
 import {
@@ -31,6 +32,18 @@ import {
   getKeyboardNextIndex,
   usePointerDrag,
 } from './dockTabPhysics';
+import {
+  DOCK_DETACH_VERTICAL_THRESHOLD_PX,
+  beginSnapDrag,
+  cancelSnapDrag,
+  endSnapDrag,
+  mapDockKindToSnapKind,
+  updateSnapDragPointer,
+} from '../../lib/workbench/tabSnapDragStore';
+import {
+  emitCrossSurfaceTransfer,
+  isTransferableDockKind,
+} from '../app/workbenchTabTransfer';
 import { DockNewTabMenu } from './DockNewTabMenu';
 
 export interface DockTabBarProps {
@@ -45,10 +58,10 @@ export interface DockTabBarProps {
   effectiveScopeKeyRef: React.MutableRefObject<DockScopeKey>;
   viewportWidth: number;
   isResizing?: boolean;
-  isFullScreen: boolean;
-  setIsFullScreen: (next: boolean | ((prev: boolean) => boolean)) => void;
   canSplitDock: boolean;
   isSplitActive: boolean;
+  canMoveToCenter?: boolean;
+  onMoveActiveTabToCenter?: () => void;
   isNewTabMenuOpen: boolean;
   setIsNewTabMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
   uiSidecars: SidecarStatusSnapshot[];
@@ -66,6 +79,8 @@ export interface DockTabBarProps {
   agentsDockSummary: { runningCount: number; waitingCount: number; unreadCount: number };
   locale: 'en' | 'es';
   t: (key: any, vars?: Record<string, string | number>) => string;
+  onClose?: () => void;
+  dockToggleTestId?: string;
 }
 
 export const DockTabBar: React.FC<DockTabBarProps> = ({
@@ -80,10 +95,10 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
   effectiveScopeKeyRef,
   viewportWidth,
   isResizing = false,
-  isFullScreen,
-  setIsFullScreen,
   canSplitDock,
   isSplitActive,
+  canMoveToCenter,
+  onMoveActiveTabToCenter,
   isNewTabMenuOpen,
   setIsNewTabMenuOpen,
   uiSidecars,
@@ -101,15 +116,20 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
   agentsDockSummary,
   locale,
   t,
+  onClose,
+  dockToggleTestId,
 }) => {
+  const dragHandlers = useWindowDragHandlers();
   const [highlightedMenuId, setHighlightedMenuId] = useState<string | null>(null);
+  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const tabElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const tabsContainerRef = useRef<HTMLDivElement>(null);
   const tabButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const pointerDownTargetRef = useRef<{ id: string; x: number } | null>(null);
 
   const [settling, setSettling] = useState<{ id: string; offset: number; phase: 'from' | 'to' } | null>(null);
-  const dragRef = useRef<{ id: string; from: number; boxes: TabBox[]; originX: number; startX: number; dx: number; scale: number; slot: number } | null>(null);
+  const dragRef = useRef<{ id: string; from: number; boxes: TabBox[]; originX: number; startX: number; startY: number; dx: number; scale: number; slot: number; detached: boolean; tab: DockTabItem } | null>(null);
   const [activeDrag, setActiveDrag] = useState<{ id: string; from: number; boxes: TabBox[]; originX: number; startX: number; dx: number; scale: number; slot: number } | null>(null);
 
   const didDragRef = useRef(false);
@@ -149,6 +169,9 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
   );
 
   const cancelDrag = useCallback(() => {
+    if (dragRef.current?.detached) {
+      cancelSnapDrag();
+    }
     dragRef.current = null;
     setActiveDrag(null);
   }, []);
@@ -172,6 +195,7 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
       const from = tabs.findIndex((t) => t.id === target?.id);
       if (!target || from < 0) return;
 
+      const tab = tabs[from];
       const container = tabsContainerRef.current;
       const containerRect = container?.getBoundingClientRect();
       const scaleRaw = containerRect && container ? containerRect.width / container.offsetWidth : 1;
@@ -183,7 +207,7 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
       });
 
       const originX = (containerRect?.left ?? 0) / scale - (container?.scrollLeft ?? 0);
-      const dragInfo = { id: target.id, from, boxes, originX, startX: target.x, dx: (pos.clientX - target.x) / scale, scale, slot: from };
+      const dragInfo = { id: target.id, from, boxes, originX, startX: target.x, startY: pos.clientY, dx: (pos.clientX - target.x) / scale, scale, slot: from, detached: false, tab };
 
       setSettling(null);
       dragRef.current = dragInfo;
@@ -192,6 +216,42 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
     onMove: (pos) => {
       const current = dragRef.current;
       if (!current) return;
+      const transferable = isTransferableDockKind(current.tab.kind);
+      const headerRect = tabsContainerRef.current?.closest('.side-panel-header')?.getBoundingClientRect();
+      const shouldDetach =
+        transferable &&
+        headerRect !== undefined &&
+        (pos.clientY < headerRect.top - DOCK_DETACH_VERTICAL_THRESHOLD_PX ||
+          pos.clientY > headerRect.bottom + DOCK_DETACH_VERTICAL_THRESHOLD_PX ||
+          pos.clientX < headerRect.left - DOCK_DETACH_VERTICAL_THRESHOLD_PX);
+
+      if (shouldDetach) {
+        if (!current.detached) {
+          current.detached = true;
+          const def = resolveLocalizedTabDef(current.tab, locale);
+          beginSnapDrag(
+            {
+              kind: mapDockKindToSnapKind(current.tab.kind),
+              sourceSurface: 'right-dock',
+              title: def.label,
+              tabId: current.tab.id,
+              terminalSessionId: current.tab.terminalSessionId ?? undefined,
+              terminalEngine: current.tab.terminalEngine ?? undefined,
+            },
+            pos.clientX,
+            pos.clientY,
+          );
+          setActiveDrag(null);
+        } else {
+          updateSnapDragPointer(pos.clientX, pos.clientY);
+        }
+        return;
+      }
+
+      if (current.detached) {
+        current.detached = false;
+        cancelSnapDrag();
+      }
       const dx = (pos.clientX - current.startX) / current.scale;
       const currentBox = current.boxes[current.from];
       const slot = calculateSlot(current.boxes, current.from, currentBox.left + currentBox.width / 2 + dx);
@@ -201,6 +261,22 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
     },
     onEnd: () => {
       const current = dragRef.current;
+      if (current?.detached) {
+        dragRef.current = null;
+        setActiveDrag(null);
+        didDragRef.current = true;
+        window.setTimeout(() => { didDragRef.current = false; }, 0);
+        const { payload, target } = endSnapDrag();
+        if (payload && target && target.allowed && target.surface === 'center') {
+          emitCrossSurfaceTransfer({
+            direction: 'to-center',
+            payload,
+            target,
+            sourceScopeKey: effectiveScopeKeyRef.current,
+          });
+        }
+        return;
+      }
       cancelDrag();
       if (!current) return;
 
@@ -257,7 +333,35 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
     });
     observer.observe(container);
     return () => observer.disconnect();
-  }, [visible, activeTabId, tabs.length, viewportWidth, isFullScreen, isResizing]);
+  }, [visible, activeTabId, tabs.length, viewportWidth, isResizing]);
+
+  useEffect(() => {
+    if (!visible || isNewTabMenuOpen) {
+      setIsMoreMenuOpen(false);
+    }
+  }, [visible, isNewTabMenuOpen]);
+
+  useEffect(() => {
+    if (!isMoreMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
+        setIsMoreMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [isMoreMenuOpen]);
 
   useEffect(() => {
     if (!isNewTabMenuOpen) {
@@ -355,6 +459,9 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
     <div
       className={`side-panel-header${activeDrag !== null ? ' side-panel-header--dragging' : ''}`}
       data-tooltip-placement="above"
+      data-tauri-drag-region="deep"
+      onMouseDown={dragHandlers.onMouseDown}
+      onDoubleClick={dragHandlers.onDoubleClick}
     >
       <span aria-live="polite" className="sr-only">
         {announcement || activeTab?.kind}
@@ -401,6 +508,7 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
               key={tab.id}
               className={`side-panel-tab${isSelected ? ' side-panel-tab--selected' : ''}${isCarried ? ' side-panel-tab--carried' : ''}${isSettling ? ` side-panel-tab--settling-${settling?.phase}` : ''}`}
               data-kind={tab.kind}
+              data-tauri-drag-region="false"
               onPointerDown={(e) => {
                 pointerDownTargetRef.current = { id: tab.id, x: e.clientX };
                 dragHook.onPointerDown(e);
@@ -540,14 +648,17 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
         })}
       </div>
 
-      <div style={{ position: 'relative' }}>
+      <div style={{ position: 'relative' }} data-tauri-drag-region="false">
         <button
           type="button"
           aria-expanded={isNewTabMenuOpen}
           aria-haspopup="menu"
           aria-label={t('newTab')}
           className={`side-panel-header__action${isNewTabMenuOpen ? ' side-panel-header__action--on' : ''}`}
-          onClick={() => setIsNewTabMenuOpen((v) => !v)}
+          onClick={() => {
+            setIsMoreMenuOpen(false);
+            setIsNewTabMenuOpen((v) => !v);
+          }}
           title={t('newTab')}
         >
           <PlusGlyph />
@@ -569,37 +680,109 @@ export const DockTabBar: React.FC<DockTabBarProps> = ({
         />
       </div>
 
-      <button
-        type="button"
-        aria-label={isSplitActive ? t('exitSplitDock') : t('splitDockVertically')}
-        aria-pressed={isSplitActive}
-        data-testid="side-dock-split-toggle"
-        disabled={!canSplitDock}
-        className={`side-panel-header__action${isSplitActive ? ' side-panel-header__action--on' : ''}`}
-        onClick={() => toggleSideDockSplit(effectiveScopeKeyRef.current)}
-        title={
-          !canSplitDock
-            ? viewportWidth <= 960
-              ? t('splitDockNarrow')
-              : t('splitDockNeedSecondTab')
-            : isSplitActive
-              ? t('exitSplitDock')
-              : t('splitDockVertically')
-        }
+      <div
+        className="dock-more-menu-wrap"
+        ref={moreMenuRef}
+        data-no-drag
+        data-tauri-drag-region="false"
       >
-        <RowsGlyph />
-      </button>
+        <button
+          type="button"
+          aria-expanded={isMoreMenuOpen}
+          aria-haspopup="menu"
+          aria-label={t('moreDockActions')}
+          data-testid="dock-more-actions-btn"
+          className={`side-panel-header__action${
+            isMoreMenuOpen || isSplitActive
+              ? ' side-panel-header__action--on'
+              : ''
+          }`}
+          onClick={() => {
+            setIsNewTabMenuOpen(false);
+            setIsMoreMenuOpen((v) => !v);
+          }}
+          title={t('moreDockActions')}
+        >
+          <MoreHorizontal size={13} strokeWidth={1.75} aria-hidden="true" />
+        </button>
 
-      <button
-        type="button"
-        aria-label={isFullScreen ? t('exitFullScreen') : t('fullScreen')}
-        aria-pressed={isFullScreen}
-        className={`side-panel-header__action${isFullScreen ? ' side-panel-header__action--on' : ''}`}
-        onClick={() => setIsFullScreen((v) => !v)}
-        title={isFullScreen ? t('exitFullScreen') : t('fullScreen')}
-      >
-        {isFullScreen ? <Minimize2Glyph /> : <Maximize2Glyph />}
-      </button>
+        {isMoreMenuOpen && (
+          <div
+            role="menu"
+            aria-label={t('moreDockActions')}
+            data-testid="dock-more-actions-menu"
+            data-no-drag
+            className="dock-more-menu"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {canMoveToCenter && onMoveActiveTabToCenter && (
+              <button
+                type="button"
+                role="menuitem"
+                className="dock-more-menu__item"
+                data-testid="dock-move-to-center-btn"
+                title={t('moveToCenterTab')}
+                aria-label={t('moveToCenterTab')}
+                onClick={() => {
+                  setIsMoreMenuOpen(false);
+                  onMoveActiveTabToCenter();
+                }}
+              >
+                <span className="dock-more-menu__icon" aria-hidden="true">
+                  <ArrowUpLeft size={13} strokeWidth={1.75} />
+                </span>
+                <span className="dock-more-menu__label">{t('moveToCenterTab')}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="menuitem"
+              aria-label={isSplitActive ? t('exitSplitDock') : t('splitDockVertically')}
+              aria-pressed={isSplitActive}
+              data-testid="side-dock-split-toggle"
+              disabled={!canSplitDock}
+              className={`dock-more-menu__item${
+                isSplitActive ? ' dock-more-menu__item--active' : ''
+              }`}
+              onClick={() => {
+                setIsMoreMenuOpen(false);
+                toggleSideDockSplit(effectiveScopeKeyRef.current);
+              }}
+              title={
+                !canSplitDock
+                  ? viewportWidth <= 960
+                    ? t('splitDockNarrow')
+                    : t('splitDockNeedSecondTab')
+                  : isSplitActive
+                    ? t('exitSplitDock')
+                    : t('splitDockVertically')
+              }
+            >
+              <span className="dock-more-menu__icon" aria-hidden="true">
+                <RowsGlyph />
+              </span>
+              <span className="dock-more-menu__label">
+                {isSplitActive ? t('exitSplitDock') : t('splitDockVertically')}
+              </span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {onClose && (
+        <button
+          type="button"
+          aria-label={t('hideSidePanel')}
+          aria-pressed={true}
+          data-testid={dockToggleTestId ?? 'side-dock-close-toggle'}
+          className="side-panel-header__action"
+          onClick={onClose}
+          title={t('hideSidePanel')}
+        >
+          <PanelRight size={13} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 };

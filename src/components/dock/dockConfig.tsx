@@ -34,7 +34,11 @@ export function sanitizeDockTabs(
   rawTabs: unknown,
   selectedId?: unknown
 ): { tabs: DockTabItem[]; activeTabId: string } {
-  return builtInPanelRegistry.sanitizeStoredTabs(rawTabs, selectedId);
+  const result = builtInPanelRegistry.sanitizeTabsForRegion('right-dock', rawTabs, selectedId);
+  if (result.tabs.length === 0 || !result.activeTabId) {
+    return { tabs: DEFAULT_TABS, activeTabId: DEFAULT_TABS[0].id };
+  }
+  return { tabs: result.tabs, activeTabId: result.activeTabId };
 }
 
 export function loadInitialTabs(): { tabs: DockTabItem[]; activeTabId: string } {

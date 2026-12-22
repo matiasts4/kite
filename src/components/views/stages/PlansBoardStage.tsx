@@ -26,7 +26,7 @@ import {
   type PlanBoardSourceFilter,
 } from '../../../lib/stages/plansBoardData';
 import { openPanelInRegion } from '../../../lib/panels/panelCommands';
-import { OPEN_RIGHT_DOCK_FILE_EVENT } from '../../../lib/filePreviewNav';
+import { openFileInCenterWorkbench } from '../../../lib/filePreviewNav';
 import { useMessages } from '../../../lib/i18n';
 import {
   browserMarketplacePanelsMessages,
@@ -270,13 +270,11 @@ export function PlansBoardStage({
           source: 'plans-board',
           payload: filePayload,
         });
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent(OPEN_RIGHT_DOCK_FILE_EVENT, {
-              detail: filePayload,
-            })
-          );
-        }
+        openFileInCenterWorkbench({
+          path: trimmedPath,
+          workspaceId: workspacePath ?? null,
+          preview: true,
+        });
       }
       return;
     }
@@ -296,13 +294,11 @@ export function PlansBoardStage({
         source: 'plans-board',
         payload: filePayload,
       });
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent(OPEN_RIGHT_DOCK_FILE_EVENT, {
-            detail: filePayload,
-          })
-        );
-      }
+      openFileInCenterWorkbench({
+        path: trimmedPath,
+        workspaceId: workspacePath ?? null,
+        preview: true,
+      });
       return;
     }
 

@@ -34,11 +34,10 @@ import { registerToastNavigator, toast } from '../../lib/toast';
 import { closeResidualProviderProcesses, invokeCommand } from '../../lib/ipc';
 import { isEphemeralDraftId } from '../../lib/ephemeralDraft';
 import { accountVaultStore } from '../../lib/accounts/accountVaultStore';
-import { voiceSessionStore } from '../../lib/operator/voice/voiceSessionStore';
-import { voiceTurnArbitrator } from '../../lib/operator/voice/turnArbitrator';
-import { ttsNarrator } from '../../lib/operator/ttsNarrator';
-import { normalizeForVoiceSpeech } from '../../lib/operator/voice/speechProsody';
-import { loadOperatorConfig } from '../../lib/operator/operatorConfig';
+import {
+  createAgentAnnounceHandler,
+  type AgentAnnouncePayload,
+} from './agentAnnounceHandler';
 import { translate } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import type { WorkMode } from '../Sidebar';
@@ -409,7 +408,7 @@ export function useAppGlobalEvents({
         if (targetScope !== activeDockScopeKeyRef.current) {
           ensureDockScopeTab(
             targetScope,
-            { id: 'browser', kind: 'browser' },
+            { id: 'browser', kind: 'browser', ephemeral: true },
             { activate: true, openDock: true }
           );
           if (custom.detail?.surface) {
@@ -1066,107 +1065,7 @@ export function useAppGlobalEvents({
       open?: boolean;
     }
 
-    interface AgentAnnouncePayload {
-      source?: string;
-      agentId?: string;
-      agentName?: string;
-      status?: string;
-      message?: string;
-      summary?: string;
-      threadId?: string | null;
-      threadTitle?: string | null;
-      workspaceId?: string | null;
-      failed?: boolean;
-      alreadyPersisted?: boolean;
-    }
-
-    const handleAgentAnnounce = (payload: AgentAnnouncePayload | null | undefined) => {
-      if (!payload || typeof payload !== 'object') return;
-      const {
-        source,
-        agentId,
-        agentName,
-        status,
-        message,
-        summary,
-        threadId,
-        threadTitle,
-        workspaceId,
-        failed,
-        alreadyPersisted,
-      } = payload;
-      const actor =
-        (agentName || '').trim() ||
-        (source === 'routine'
-          ? translate(rightDockChromeMessages, 'actorRoutine')
-          : source === 'autopilot'
-            ? translate(rightDockChromeMessages, 'actorAutoPilot')
-            : translate(rightDockChromeMessages, 'actorAgent'));
-      const isError =
-        Boolean(failed) ||
-        status === 'failed' ||
-        status === 'error' ||
-        status === 'stuck';
-      const rawDetail = (summary || message || '').trim();
-      const title =
-        (message || '').trim() ||
-        (isError
-          ? translate(rightDockChromeMessages, 'actorNeedsAttention', { actor })
-          : translate(rightDockChromeMessages, 'actorFinished', { actor }));
-
-      if (alreadyPersisted) {
-        window.dispatchEvent(new CustomEvent('kite:notifications-refresh'));
-      } else if (typeof invokeCommand === 'function') {
-        void Promise.resolve(
-          invokeCommand('notifications_report_attention', {
-            payload: {
-              kind: isError ? 'error' : 'settled',
-              source: agentId ? 'agentChat' : 'terminal',
-              module: agentId ? 'agent' : 'code',
-              profileId: agentId || undefined,
-              actorName: actor,
-              threadId: threadId || undefined,
-              ...(threadTitle ? { threadTitle } : {}),
-              ...(workspaceId ? { workspaceId } : {}),
-              title,
-              body: rawDetail || title,
-              sessionId: threadId || agentId || 'agent',
-            },
-          })
-        )
-          .then(() => {
-            window.dispatchEvent(new CustomEvent('kite:notifications-refresh'));
-          })
-          .catch((err) => {
-            console.warn('[useAppGlobalEvents] notifications_report_attention failed:', err);
-          });
-      }
-
-      const vs = voiceSessionStore.getSnapshot();
-      const isVoiceActive = vs.phase === 'active' || vs.phase === 'starting';
-      if (isVoiceActive && !vs.speakerMuted) {
-        const spoken = normalizeForVoiceSpeech(rawDetail || title, { maxSentences: 2 });
-        if (spoken) {
-          const opCfg = loadOperatorConfig();
-          voiceTurnArbitrator.requestProactiveSpeech(
-            spoken,
-            (text) => {
-              void ttsNarrator
-                .speak(text, {
-                  voiceName: opCfg.persona?.voice || 'Ara',
-                  rate: opCfg.ttsRate || 1.0,
-                  lang: opCfg.persona?.language === 'en' ? 'en-US' : 'es-ES',
-                })
-                .catch((err) => {
-                  console.warn('[useAppGlobalEvents] Failed to speak agent announcement:', err);
-                });
-            },
-            Date.now(),
-            { role: actor, summary: spoken, foldable: true }
-          );
-        }
-      }
-    };
+    const handleAgentAnnounce = createAgentAnnounceHandler();
 
     const onWindowAnnounce = (event: Event) => {
       const custom = event as CustomEvent<AgentAnnouncePayload>;
@@ -1245,7 +1144,7 @@ export function useAppGlobalEvents({
             if (targetScope !== activeDockScopeKeyRef.current) {
               ensureDockScopeTab(
                 targetScope,
-                { id: 'browser', kind: 'browser' },
+                { id: 'browser', kind: 'browser', ephemeral: true },
                 { activate: true, openDock: true }
               );
               if (opts.surface) {

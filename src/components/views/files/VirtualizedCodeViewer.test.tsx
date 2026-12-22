@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, fireEvent, act } from '@testing-library/react';
 import * as syntaxModule from './syntax';
+import * as shikiModule from '../../editor-pro/ShikiCodeHighlighter';
 import {
   VirtualizedCodeViewer,
   VIRTUALIZE_LINE_THRESHOLD,
@@ -21,7 +22,9 @@ describe('VirtualizedCodeViewer & mega-line syntax guard', () => {
 
   it('renders small files (<= threshold) directly with syntax highlighting and line numbers', () => {
     const text = buildCodeLines(12);
-    const { container } = render(<VirtualizedCodeViewer text={text} targetLine={5} />);
+    const { container } = render(
+      <VirtualizedCodeViewer text={text} targetLine={5} filePath="demo.ts" />
+    );
 
     const codeLines = container.querySelectorAll('.files-code-line');
     const gutterLines = container.querySelectorAll('.files-gutter-line');
@@ -29,29 +32,30 @@ describe('VirtualizedCodeViewer & mega-line syntax guard', () => {
     expect(gutterLines.length).toBe(12);
     expect(codeLines[4]).toHaveClass('files-code-line--active');
     expect(gutterLines[4]).toHaveClass('files-gutter-line--active');
-    expect(container.querySelector('.token-keyword')?.textContent).toBe('const');
-    expect(container.querySelector('.token-comment')?.textContent).toContain('// marker-1');
+    expect(codeLines[0]?.textContent).toContain('const line_1');
+    expect(codeLines[0]?.textContent).toContain('// marker-1');
   });
 
   it('virtualizes large files (> threshold) so DOM stays bounded instead of mounting all 3,000 lines', () => {
     expect(VIRTUALIZE_LINE_THRESHOLD).toBeLessThanOrEqual(200);
     const text = buildCodeLines(3000);
-    const tokenizeSpy = vi.spyOn(syntaxModule, 'tokenizeLine');
+    const highlightSpy = vi.spyOn(shikiModule, 'highlightCodeSync');
 
-    const { container, rerender } = render(<VirtualizedCodeViewer text={text} />);
+    const { container, rerender } = render(<VirtualizedCodeViewer text={text} filePath="large.ts" />);
 
     const codeLines = container.querySelectorAll('.files-code-line');
     const gutterLines = container.querySelectorAll('.files-gutter-line');
     expect(codeLines.length).toBeGreaterThan(20);
     expect(codeLines.length).toBeLessThan(180);
     expect(gutterLines.length).toBe(codeLines.length);
-    // Tokenization only ran for the visible window, never all 3,000 lines
-    expect(tokenizeSpy.mock.calls.length).toBe(codeLines.length);
+    // Highlighting only runs for the bounded visible window (never all 3,000 lines at once)
+    expect(highlightSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(highlightSpy.mock.calls.length).toBeLessThan(codeLines.length);
 
-    // Re-rendering with identical text reuses cached line tokens without re-tokenizing
-    const callsAfterMount = tokenizeSpy.mock.calls.length;
-    rerender(<VirtualizedCodeViewer text={text} />);
-    expect(tokenizeSpy.mock.calls.length).toBe(callsAfterMount);
+    // Re-rendering with identical text reuses memoized window tokens without re-highlighting
+    const callsAfterMount = highlightSpy.mock.calls.length;
+    rerender(<VirtualizedCodeViewer text={text} filePath="large.ts" />);
+    expect(highlightSpy.mock.calls.length).toBe(callsAfterMount);
   });
 
   it('updates the visible window when scrolling deep into a large file and when jumping to targetLine', () => {
@@ -91,5 +95,45 @@ describe('VirtualizedCodeViewer & mega-line syntax guard', () => {
     expect(tokens).toHaveLength(1);
     expect(tokens[0].text).toBe(megaLine);
     expect(tokens[0].className).toBeUndefined();
+  });
+
+  it('uses direct translate3d window positioning and avoids churning DOM on small intra-step scrolls', () => {
+    const text = buildCodeLines(1000);
+    const { container } = render(<VirtualizedCodeViewer text={text} filePath="smooth.ts" />);
+    const scrollEl = container.querySelector('.files-code-scroll') as HTMLDivElement;
+    const codeWindow = container.querySelector('.files-code-window') as HTMLDivElement;
+    const codeContainer = container.querySelector('.files-code') as HTMLDivElement;
+    Object.defineProperty(scrollEl, 'clientHeight', { value: 480, configurable: true });
+
+    expect(codeContainer.style.getPropertyValue('--files-code-offset-y')).toBe('');
+    const initialTransform = codeWindow.style.transform;
+    expect(initialTransform).toContain('translate3d');
+
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+
+    // Small scroll within the same 16-line step (16px * 5 = 80px) coalesces via rAF and keeps the window steady.
+    act(() => {
+      scrollEl.scrollTop = 80;
+      fireEvent.scroll(scrollEl);
+      scrollEl.scrollTop = 120;
+      fireEvent.scroll(scrollEl);
+    });
+    expect(rafQueue).toHaveLength(1);
+    act(() => {
+      rafQueue.shift()?.(16);
+    });
+    expect(codeWindow.style.transform).toBe(initialTransform);
+
+    // Big jump (> half viewport) flushes immediately and translates the window with translate3d.
+    act(() => {
+      scrollEl.scrollTop = 8000;
+      fireEvent.scroll(scrollEl);
+    });
+    expect(codeWindow.style.transform).not.toBe(initialTransform);
+    expect(codeWindow.style.transform).toContain('translate3d(0,');
   });
 });

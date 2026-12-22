@@ -153,8 +153,7 @@ function readSafeChromeInsets(): { safeTop: number; safeLeft: number } {
     titlebar ? Math.ceil(titlebar.getBoundingClientRect().bottom) : TITLEBAR_MIN_TOP
   );
 
-  const isDockFullscreen = document.querySelector('.app-browser-sidebar--fullscreen') !== null;
-  const sidebar = isDockFullscreen ? null : document.querySelector<HTMLElement>('.sidebar');
+  const sidebar = document.querySelector<HTMLElement>('.sidebar');
   let sidebarVisible = false;
   if (sidebar) {
     const style = window.getComputedStyle(sidebar);

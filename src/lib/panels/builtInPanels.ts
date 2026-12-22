@@ -214,10 +214,10 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     iconName: 'globe',
     category: 'tool',
     allowMultiple: false,
-    allowedRegions: ['right-dock', 'bottom-drawer'],
-    defaultRegion: 'right-dock',
+    allowedRegions: ['main-stage', 'bottom-drawer'],
+    defaultRegion: 'main-stage',
     closable: true,
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: () => React.createElement(GlobeGlyph),
   },
   {
@@ -310,7 +310,7 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     allowedRegions: ['right-dock', 'bottom-drawer'],
     defaultRegion: 'right-dock',
     closable: true,
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: () => React.createElement(ListTodoGlyph),
   },
   {
@@ -324,7 +324,7 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     allowedRegions: ['right-dock'],
     defaultRegion: 'right-dock',
     closable: true,
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: () => React.createElement(MessageSquareQuoteGlyph),
   },
   {
@@ -336,11 +336,11 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     iconName: 'mic',
     category: 'tool',
     allowMultiple: false,
-    allowedRegions: ['right-dock'],
-    defaultRegion: 'right-dock',
+    allowedRegions: ['overlay'],
+    defaultRegion: 'overlay',
     closable: true,
     shortcut: '',
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: renderVoiceTranscriptGlyph,
   },
   {
@@ -354,7 +354,7 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     allowedRegions: ['right-dock', 'bottom-drawer'],
     defaultRegion: 'right-dock',
     closable: true,
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: renderQuotasGaugeGlyph,
   },
   {
@@ -368,7 +368,7 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     allowedRegions: ['right-dock'],
     defaultRegion: 'right-dock',
     closable: true,
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: renderSkillsSparklesGlyph,
   },
   {
@@ -382,7 +382,7 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     allowedRegions: ['right-dock', 'bottom-drawer'],
     defaultRegion: 'right-dock',
     closable: true,
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: renderOddTrackerGlyph,
   },
   {
@@ -396,7 +396,7 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     allowedRegions: ['right-dock', 'bottom-drawer'],
     defaultRegion: 'right-dock',
     closable: true,
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: renderProjectRoadmapGlyph,
   },
   {
@@ -410,7 +410,7 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
     allowedRegions: ['right-dock', 'bottom-drawer'],
     defaultRegion: 'right-dock',
     closable: true,
-    showInNewTabMenu: true,
+    showInNewTabMenu: false,
     renderIcon: () => React.createElement(PresentationGlyph),
   },
   {

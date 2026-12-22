@@ -1775,7 +1775,7 @@ html[data-surface-glass='true'] body.kite-app {
   );
   --glass-overlay-bg: color-mix(
     in srgb,
-    var(--menu-plate, var(--pane, #1c1c1f)) clamp(68%, calc(var(--theme-surface-opacity, 56%) + 20%), 90%),
+    var(--menu-plate, var(--pane, #1c1c1f)) clamp(92%, calc(var(--theme-surface-opacity, 56%) + 40%), 98%),
     transparent
   );
   --glass-popover-bg: color-mix(
@@ -1785,7 +1785,7 @@ html[data-surface-glass='true'] body.kite-app {
   );
   --glass-modal-bg: color-mix(
     in srgb,
-    var(--pane, #141414) clamp(84%, calc(var(--theme-surface-opacity, 56%) + 32%), 96%),
+    var(--pane, #141414) clamp(92%, calc(var(--theme-surface-opacity, 56%) + 40%), 98%),
     transparent
   );
   --glass-backdrop-scrim: rgba(0, 0, 0, 0.46);
@@ -1882,9 +1882,19 @@ html[data-surface-glass='true'][data-theme='light'] body.kite-app {
     var(--composer, #ffffff) clamp(76%, calc(var(--theme-surface-opacity, 56%) + 24%), 94%),
     transparent
   );
+  --glass-overlay-bg: color-mix(
+    in srgb,
+    var(--menu-plate, #ffffff) clamp(94%, calc(var(--theme-surface-opacity, 56%) + 40%), 98%),
+    transparent
+  );
   --glass-popover-bg: color-mix(
     in srgb,
     var(--menu-plate, #ffffff) clamp(92%, calc(var(--theme-surface-opacity, 56%) + 38%), 98%),
+    transparent
+  );
+  --glass-modal-bg: color-mix(
+    in srgb,
+    var(--pane, #ffffff) clamp(94%, calc(var(--theme-surface-opacity, 56%) + 40%), 98%),
     transparent
   );
   --glass-field-bg: color-mix(
@@ -2218,11 +2228,11 @@ html[data-surface-glass='true'] body.kite-app .chat-turn-rail__card {
   backdrop-filter: none !important;
 }
 
-/* Keep New tab menu, sidebar context menus, and non-blurred in-container menus opaque and legible over dock/pane content */
+/* Keep New tab menu, sidebar context menus, and non-blurred in-container overlays opaque and legible over dock/pane content */
 html[data-surface-glass='true'] body.kite-app .ui-menu.side-panel-add-menu,
 html[data-surface-glass='true'] body.kite-app .ui-menu.sidebar-context-menu,
 html[data-surface-glass='true'] body.kite-app .chat-thread-header__menu,
-html[data-surface-glass='true'] body.kite-app :is(.sidebar, .pane, .right-dock, .code-pane-panel, .app-browser-sidebar, .settings-modal-window, .chat-surface, dialog.ui-sheet) .ui-menu {
+html[data-surface-glass='true'] body.kite-app :is(.sidebar, .pane, .right-dock, .code-pane-panel, .app-browser-sidebar, .settings-modal-window, .chat-surface, .remote-ws, .inline-remote-view, dialog.ui-sheet) :is(.ui-menu, .ui-popover, .ui-tooltip, .select-menu) {
   background: var(--menu-plate, var(--composer, var(--pane, #1c1c1f))) !important;
   border-color: var(--control-stroke, var(--glass-border)) !important;
   box-shadow: var(--glass-shadow);

@@ -94,6 +94,8 @@ export interface UseTranscriptLiveEdgeOptions {
   edgeThresholdPx?: number;
   /** Minimum overflow required before reporting paused state (defaults to 0). */
   overflowPauseMinPx?: number;
+  /** True while the thread is rendering a temporary tail-hydration skeleton before items land. */
+  hydrating?: boolean;
   /** Called whenever scroll-away pause state changes. */
   onPauseChange?: (paused: boolean) => void;
 }
@@ -117,6 +119,9 @@ function hasActiveSelectionIn(scroller: HTMLElement, pointerSelecting: boolean):
   return Boolean((anchor && scroller.contains(anchor)) || (focus && scroller.contains(focus)));
 }
 
+const HIDDEN_ANCESTOR_SELECTOR =
+  '.mode-layer:not(.mode-layer--visible), [aria-hidden="true"], [style*="display: none"], [style*="display:none"], [hidden]';
+
 export function useTranscriptLiveEdge(
   transcriptRef: RefObject<HTMLElement | null>,
   threadId: string | null,
@@ -129,6 +134,7 @@ export function useTranscriptLiveEdge(
     columnSelector = '.chat-transcript__column',
     edgeThresholdPx = LIVE_EDGE_THRESHOLD_PX,
     overflowPauseMinPx = 0,
+    hydrating = false,
     onPauseChange,
   } = options;
 
@@ -138,6 +144,10 @@ export function useTranscriptLiveEdge(
     column: HTMLElement;
     observer: ResizeObserver;
   } | null>(null);
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
+  const columnSelectorRef = useRef(columnSelector);
+  columnSelectorRef.current = columnSelector;
   const pointerSelectingRef = useRef(false);
   const hadSelectionInScrollerRef = useRef(false);
   const isAdjustingScrollRef = useRef(false);
@@ -147,10 +157,13 @@ export function useTranscriptLiveEdge(
   const adjustFrameRef = useRef<number | null>(null);
   const adjustFrame2Ref = useRef<number | null>(null);
   const settleFrameRef = useRef<number | null>(null);
-  const prevFollowRef = useRef<{ threadId: string | null; trigger: unknown }>({
+  const prevFollowRef = useRef<{ threadId: string | null; trigger: unknown; hydrating: boolean }>({
     threadId,
     trigger: followTrigger,
+    hydrating,
   });
+  const hydratingRef = useRef(hydrating);
+  hydratingRef.current = hydrating;
   const onPauseChangeRef = useRef(onPauseChange);
   onPauseChangeRef.current = onPauseChange;
   const thresholdRef = useRef(edgeThresholdPx);
@@ -279,7 +292,7 @@ export function useTranscriptLiveEdge(
   const handleScroll = useCallback(
     (e: UIEvent<HTMLElement>) => {
       const el = e.currentTarget;
-      if (el.clientHeight <= 0) return;
+      if (el.clientHeight <= 0 || hydratingRef.current) return;
 
       // Ignore asynchronous scroll notifications caused by our own programmatic pin,
       // even if new content arrived or height settled before the scroll event flushed.
@@ -315,91 +328,154 @@ export function useTranscriptLiveEdge(
     [atLiveEdgeRef, cancelProgrammaticGuard, cancelSettleFrame, writeScrollBottom],
   );
 
+  const syncObservedAndPin = useCallback(
+    (scroller: HTMLElement | null): boolean => {
+      if (scroller?.closest(HIDDEN_ANCESTOR_SELECTOR)) {
+        return false;
+      }
+      const activeThreadId = threadIdRef.current;
+      const activeColumnSelector = columnSelectorRef.current;
+      const current = observedRef.current;
+      const column =
+        current &&
+        current.scroller === scroller &&
+        current.column &&
+        current.column.isConnected
+          ? current.column
+          : (() => {
+              const found =
+                activeColumnSelector === ':self'
+                  ? scroller
+                  : (scroller?.querySelector(activeColumnSelector) ?? null);
+              return found instanceof HTMLElement ? found : null;
+            })();
+      if (
+        current &&
+        current.scroller === scroller &&
+        current.column === column &&
+        current.threadId === activeThreadId
+      ) {
+        // ResizeObserver on both `column` and `scroller` already invokes `pinIfAtEdge()`,
+        // so avoid reading `scroller.clientHeight` on every React commit.
+        return false;
+      }
+
+      const wasPaused = !atLiveEdgeRef.current;
+      current?.observer.disconnect();
+      observedRef.current = null;
+      cancelSettleFrame();
+      pointerSelectingRef.current = false;
+      hadSelectionInScrollerRef.current = false;
+      lastPinnedScrollHeightRef.current = null;
+      lastPinnedClientHeightRef.current = null;
+      if (!scroller || !column) {
+        if (current || wasPaused) {
+          atLiveEdgeRef.current = true;
+          onPauseChangeRef.current?.(false);
+        }
+        return false;
+      }
+      atLiveEdgeRef.current = true;
+      if (current || wasPaused) {
+        onPauseChangeRef.current?.(false);
+      }
+      // Always arm the programmatic scroll guard on thread switch, even when the
+      // new thread opens as a collapsed hydration shell (`maxScroll === 0`), so any
+      // queued browser clamp scroll event from the previous thread never unpins it.
+      isAdjustingScrollRef.current = true;
+      expectedScrollTopRef.current = scroller.scrollTop;
+      writeScrollBottom(scroller);
+      clearProgrammaticFlag();
+      if (scroller.scrollHeight > scroller.clientHeight) {
+        schedulePostPaintPin();
+      }
+      if (typeof ResizeObserver === 'undefined') return true;
+      const observer = new ResizeObserver(() => {
+        pinIfAtEdge();
+      });
+      observer.observe(column);
+      if (column !== scroller) {
+        observer.observe(scroller);
+      }
+      observedRef.current = { threadId: activeThreadId, scroller, column, observer };
+      return true;
+    },
+    [
+      atLiveEdgeRef,
+      cancelSettleFrame,
+      clearProgrammaticFlag,
+      pinIfAtEdge,
+      schedulePostPaintPin,
+      writeScrollBottom,
+    ],
+  );
+
+  // RetainedSurfaceHost reparents the active pane through a display:none parking bin
+  // when workbench group ids change on thread switch, which resets scrollTop to 0
+  // synchronously without changing box dimensions (so ResizeObserver does not fire).
+  const handleRetainedAttached = useCallback(
+    (scroller: HTMLElement, resourceKey?: string) => {
+      const retainedHost = scroller.closest<HTMLElement>('.workbench-retained-surface');
+      if (!retainedHost) return;
+      if (resourceKey && retainedHost.dataset.resourceKey !== resourceKey) return;
+      if (scroller.closest(HIDDEN_ANCESTOR_SELECTOR)) return;
+
+      const attached = syncObservedAndPin(scroller);
+      if (attached || !atLiveEdgeRef.current) return;
+      if (hasActiveSelectionIn(scroller, pointerSelectingRef.current)) {
+        if (hasActiveSelectionIn(scroller, false)) {
+          hadSelectionInScrollerRef.current = true;
+        }
+        return;
+      }
+      if (scroller.scrollHeight <= scroller.clientHeight) {
+        isAdjustingScrollRef.current = true;
+        expectedScrollTopRef.current = scroller.scrollTop;
+        clearProgrammaticFlag();
+        return;
+      }
+      writeScrollBottom(scroller);
+      schedulePostPaintPin();
+    },
+    [
+      atLiveEdgeRef,
+      clearProgrammaticFlag,
+      schedulePostPaintPin,
+      syncObservedAndPin,
+      writeScrollBottom,
+    ],
+  );
+  const handleRetainedAttachedRef = useRef(handleRetainedAttached);
+  handleRetainedAttachedRef.current = handleRetainedAttached;
+
   // Runs after every commit on purpose: the transcript only mounts once the first
   // message exists, so a thread-id dependency alone never attached to a new chat.
   useLayoutEffect(() => {
-    const scroller = transcriptRef.current;
-    if (
-      scroller?.closest(
-        '.mode-layer:not(.mode-layer--visible), [aria-hidden="true"], [style*="display: none"], [style*="display:none"], [hidden]',
-      )
-    ) {
-      return;
-    }
-    const current = observedRef.current;
-    const column =
-      current &&
-      current.scroller === scroller &&
-      current.column &&
-      current.column.isConnected
-        ? current.column
-        : (() => {
-            const found =
-              columnSelector === ':self'
-                ? scroller
-                : (scroller?.querySelector(columnSelector) ?? null);
-            return found instanceof HTMLElement ? found : null;
-          })();
-    if (
-      current &&
-      current.scroller === scroller &&
-      current.column === column &&
-      current.threadId === threadId
-    ) {
-      // ResizeObserver on both `column` and `scroller` already invokes `pinIfAtEdge()`,
-      // so avoid reading `scroller.clientHeight` on every React commit.
-      return;
-    }
-
-    const wasPaused = !atLiveEdgeRef.current;
-    current?.observer.disconnect();
-    observedRef.current = null;
-    cancelSettleFrame();
-    pointerSelectingRef.current = false;
-    hadSelectionInScrollerRef.current = false;
-    lastPinnedScrollHeightRef.current = null;
-    lastPinnedClientHeightRef.current = null;
-    if (!scroller || !column) {
-      if (current || wasPaused) {
-        atLiveEdgeRef.current = true;
-        onPauseChangeRef.current?.(false);
-      }
-      return;
-    }
-    atLiveEdgeRef.current = true;
-    if (current || wasPaused) {
-      onPauseChangeRef.current?.(false);
-    }
-    writeScrollBottom(scroller);
-    if (scroller.scrollHeight > scroller.clientHeight) {
-      schedulePostPaintPin();
-    }
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      pinIfAtEdge();
-    });
-    observer.observe(column);
-    if (column !== scroller) {
-      observer.observe(scroller);
-    }
-    observedRef.current = { threadId, scroller, column, observer };
+    syncObservedAndPin(transcriptRef.current);
   });
 
-  // Snap back to bottom when a new user/voice turn starts on the current thread,
-  // and keep the bottom pinned whenever rendered transcript content updates.
+  // Snap back to bottom when a new user/voice turn starts on the current thread
+  // or when initial tail hydration finishes, and keep bottom pinned as content grows.
   useLayoutEffect(() => {
     const prev = prevFollowRef.current;
     const sameThread = prev.threadId === threadId;
     const triggerChanged =
       followTrigger !== undefined && sameThread && prev.trigger !== followTrigger;
-    prevFollowRef.current = { threadId, trigger: followTrigger };
+    const hydrationFinished = sameThread && prev.hydrating && !hydrating;
+    prevFollowRef.current = { threadId, trigger: followTrigger, hydrating };
 
-    if (triggerChanged) {
+    if (triggerChanged || hydrationFinished) {
       atLiveEdgeRef.current = true;
       onPauseChangeRef.current?.(false);
     }
     pinIfAtEdge();
-  }, [threadId, contentKey, followTrigger, atLiveEdgeRef, pinIfAtEdge]);
+    if (hydrationFinished) {
+      const scroller = transcriptRef.current;
+      if (scroller && scroller.scrollHeight > scroller.clientHeight) {
+        schedulePostPaintPin();
+      }
+    }
+  }, [threadId, contentKey, followTrigger, hydrating, atLiveEdgeRef, pinIfAtEdge, schedulePostPaintPin, transcriptRef]);
 
   const cancelProgrammaticGuardRef = useRef(cancelProgrammaticGuard);
   cancelProgrammaticGuardRef.current = cancelProgrammaticGuard;
@@ -453,11 +529,17 @@ export function useTranscriptLiveEdge(
       pinIfAtEdgeRef.current();
     };
 
+    const onRetainedAttached = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ resourceKey?: string } | undefined>).detail;
+      handleRetainedAttachedRef.current(scroller, detail?.resourceKey);
+    };
+
     scroller.addEventListener('wheel', onWheel, { passive: true });
     scroller.addEventListener('touchstart', onTouchStart, { passive: true });
     scroller.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointerup', onPointerEnd);
     window.addEventListener('pointercancel', onPointerEnd);
+    window.addEventListener('kite:retained-surface-attached', onRetainedAttached);
     document.addEventListener('selectionchange', onSelectionChange);
     attachedListenersRef.current = {
       scroller,
@@ -469,6 +551,7 @@ export function useTranscriptLiveEdge(
         scroller.removeEventListener('pointerdown', onPointerDown);
         window.removeEventListener('pointerup', onPointerEnd);
         window.removeEventListener('pointercancel', onPointerEnd);
+        window.removeEventListener('kite:retained-surface-attached', onRetainedAttached);
         document.removeEventListener('selectionchange', onSelectionChange);
       },
     };

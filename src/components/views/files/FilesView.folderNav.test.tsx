@@ -164,7 +164,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     const guideRow = await screen.findByText('guide.md');
     fireEvent.click(guideRow);
 
-    const imgLink = await screen.findByRole('link', { name: 'Hero Image' });
+    const imgLink = await screen.findByRole('img', { name: 'Hero Image' });
     expect(container.querySelector('.files-tree-panel')).toBeInTheDocument();
 
     fireEvent.click(imgLink);
@@ -190,7 +190,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     fireEvent.click(docsRow);
     const guideRow = await screen.findByText('guide.md');
     fireEvent.click(guideRow);
-    await screen.findByRole('link', { name: 'Hero Image' });
+    await screen.findByRole('img', { name: 'Hero Image' });
 
     const toggleTreeBtn = screen.getByRole('button', { name: 'Hide file tree' });
     fireEvent.click(toggleTreeBtn);
@@ -265,7 +265,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     fireEvent.click(docsRow);
     const guideRow = await screen.findByText('guide.md');
     fireEvent.click(guideRow);
-    await screen.findByRole('link', { name: 'Hero Image' });
+    await screen.findByRole('img', { name: 'Hero Image' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Hide file tree' }));
     expect(container.querySelector('.files-tree-panel')).not.toBeInTheDocument();
@@ -298,7 +298,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
       });
     });
 
-    const imgLink = await screen.findByRole('link', { name: 'Hero Image' });
+    const imgLink = await screen.findByRole('img', { name: 'Hero Image' });
     expect(container.querySelector('.files-tree-panel')).not.toBeInTheDocument();
 
     const header = screen.getByTestId('files-unified-header');
@@ -321,7 +321,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
 
     // Click Back -> returns immediately to guide.md and enables Forward
     fireEvent.click(backBtn);
-    await screen.findByRole('link', { name: 'Hero Image' });
+    await screen.findByRole('img', { name: 'Hero Image' });
     expect(backBtn).toBeDisabled();
     expect(forwardBtn).not.toBeDisabled();
     expect(forwardBtn).toHaveAttribute('title', 'Forward to hero.png (Alt+Right)');
@@ -333,7 +333,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
 
     // Alt+ArrowLeft keyboard shortcut also navigates back to guide.md
     fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
-    await screen.findByRole('link', { name: 'Hero Image' });
+    await screen.findByRole('img', { name: 'Hero Image' });
   });
 
   it('updates FilesView toolbar and empty state live when switching between en and es', async () => {
@@ -403,7 +403,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     fireEvent.click(screen.getByText('docs'));
     const guideRow = await screen.findByText('guide.md');
     fireEvent.click(guideRow);
-    await screen.findByRole('link', { name: 'Hero Image' });
+    await screen.findByRole('img', { name: 'Hero Image' });
     expect(viewsRow).not.toHaveClass('files-tree-row--folder-focused');
   });
 
@@ -423,7 +423,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     act(() => {
       openFileInRightDock({ candidate: 'docs/guide.md', workspaceId: 'ws-1' });
     });
-    const imgLink = await screen.findByRole('link', { name: 'Hero Image' });
+    const imgLink = await screen.findByRole('img', { name: 'Hero Image' });
 
     fireEvent.click(imgLink);
     await screen.findByTestId('files-image-preview');
@@ -437,7 +437,7 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     act(() => {
       openFileInRightDock({ candidate: 'docs/guide.md', workspaceId: 'ws-1' });
     });
-    await screen.findByRole('link', { name: 'Hero Image' });
+    await screen.findByRole('img', { name: 'Hero Image' });
 
     const resolveCallsAfter = invokeMock.mock.calls.filter(
       ([cmd]) => cmd === 'resolve_file_link'
@@ -528,5 +528,44 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     });
     expect(treePanel.style.width).toBe('310px');
     updateSpy.mockRestore();
+  });
+
+  it('keeps RightDock focused on the tree without rendering CodeEditorPane when Center Workbench claims file opens', async () => {
+    setupMockFileSystem();
+
+    const claimedPaths: string[] = [];
+    const onWorkbenchOpen = (e: Event) => {
+      const custom = e as CustomEvent<{ path: string }>;
+      claimedPaths.push(custom.detail.path);
+      e.preventDefault();
+    };
+    window.addEventListener('kite:workbench-open-file', onWorkbenchOpen);
+
+    try {
+      const { container } = render(
+        <div data-testid="app-browser-sidebar">
+          <FilesView
+            workspaceId="ws-1"
+            workspaceName="kite"
+            workspaces={[{ id: 'ws-1', name: 'kite' }]}
+          />
+        </div>
+      );
+
+      const docsRow = await screen.findByText('docs');
+      expect(container.querySelector('.files-tree-panel')).toBeInTheDocument();
+      expect(container.querySelector('.files-main')).not.toBeInTheDocument();
+
+      fireEvent.click(docsRow);
+      const guideRow = await screen.findByText('guide.md');
+      fireEvent.click(guideRow);
+
+      expect(claimedPaths).toEqual(['docs/guide.md']);
+      expect(container.querySelector('.files-tree-panel')).toBeInTheDocument();
+      expect(container.querySelector('.files-main')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('files-unified-header')).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener('kite:workbench-open-file', onWorkbenchOpen);
+    }
   });
 });

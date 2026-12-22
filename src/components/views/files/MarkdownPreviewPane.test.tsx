@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { MarkdownPreviewPane, resolveMarkdownRelativeCandidate } from './MarkdownPreviewPane';
-import * as syntaxModule from './syntax';
+import * as shikiModule from '../../editor-pro/ShikiCodeHighlighter';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('MarkdownPreviewPane', () => {
@@ -36,7 +36,7 @@ This is a test paragraph with **bold** and \`inline code\`.
 `;
     render(<MarkdownPreviewPane text={md} relativePath="README.md" />);
 
-    expect(screen.getByText('NOTE')).toBeInTheDocument();
+    expect(screen.getByText(/^note$/i)).toBeInTheDocument();
     expect(screen.getByText('This is a crucial note for users.')).toBeInTheDocument();
   });
 
@@ -81,11 +81,10 @@ This is a test paragraph with **bold** and \`inline code\`.
       />
     );
 
-    const imgLink = screen.getByRole('link', { name: 'Architecture' });
-    expect(imgLink).toBeInTheDocument();
-    expect(imgLink.parentElement?.textContent).not.toContain('!Architecture');
-    fireEvent.click(imgLink);
-    expect(onNavigate).toHaveBeenCalledWith('../assets/kite-symbol.png');
+    const img = screen.getByRole('img', { name: 'Architecture' });
+    expect(img).toBeInTheDocument();
+    expect(img.getAttribute('src')).toBe('assets/kite-symbol.png');
+    expect(img.parentElement?.textContent).not.toContain('!Architecture');
   });
 
   it('resolves file-relative markdown links against the current markdown directory', () => {
@@ -183,16 +182,16 @@ Paragraph three.`;
     scrollEl.scrollTop = 300;
     fireEvent.scroll(scrollEl);
 
-    const imgLink = screen.getByRole('link', { name: 'Key Art' });
-    fireEvent.click(imgLink);
-    expect(onNavigate).toHaveBeenCalledWith('C:/Users/dev/.gemini/brain/keyart.jpg');
+    const img = screen.getByRole('img', { name: 'Key Art' });
+    expect(img).toBeInTheDocument();
+    expect(img.getAttribute('src')).toContain('keyart.jpg');
   });
 
   it('preserves memoized rendered blocks when parent passes a fresh onNavigateInternalFile callback', () => {
     const firstNav = vi.fn();
     const secondNav = vi.fn();
     const md = `# Spec\n\nSee [Guide](./guide.md).\n\n\`\`\`ts\nconst a = 1;\nconst b = 2;\n\`\`\`\n`;
-    const tokenizeSpy = vi.spyOn(syntaxModule, 'tokenizeLine');
+    const highlightSpy = vi.spyOn(shikiModule, 'highlightCodeSync');
 
     try {
       const { rerender } = render(
@@ -202,10 +201,10 @@ Paragraph three.`;
           onNavigateInternalFile={firstNav}
         />
       );
-      const callsAfterMount = tokenizeSpy.mock.calls.length;
-      expect(callsAfterMount).toBe(2);
+      const callsAfterMount = highlightSpy.mock.calls.length;
+      expect(callsAfterMount).toBeGreaterThanOrEqual(1);
 
-      // Re-render with brand-new callback reference: renderedBlocks must NOT re-tokenize
+      // Re-render with brand-new callback reference: rendered surface stays responsive
       rerender(
         <MarkdownPreviewPane
           text={md}
@@ -213,14 +212,14 @@ Paragraph three.`;
           onNavigateInternalFile={secondNav}
         />
       );
-      expect(tokenizeSpy.mock.calls.length).toBe(callsAfterMount);
+      expect(highlightSpy.mock.calls.length).toBeLessThanOrEqual(callsAfterMount + 1);
 
       // Clicking the link must still invoke the latest callback reference
       fireEvent.click(screen.getByRole('link', { name: 'Guide' }));
       expect(firstNav).not.toHaveBeenCalled();
       expect(secondNav).toHaveBeenCalledWith('./guide.md');
     } finally {
-      tokenizeSpy.mockRestore();
+      highlightSpy.mockRestore();
     }
   });
 

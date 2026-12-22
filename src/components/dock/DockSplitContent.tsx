@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { CloseGlyph } from '../dockIcons';
 import { type DockTabItem, resolveLocalizedTabDef } from './dockConfig';
@@ -9,6 +9,18 @@ import {
   setSideDockSecondaryTab,
   setSideDockSplit,
 } from './dockScopeStore';
+import { usePointerDrag } from './dockTabPhysics';
+import {
+  beginSnapDrag,
+  cancelSnapDrag,
+  endSnapDrag,
+  mapDockKindToSnapKind,
+  updateSnapDragPointer,
+} from '../../lib/workbench/tabSnapDragStore';
+import {
+  emitCrossSurfaceTransfer,
+  isTransferableDockKind,
+} from '../app/workbenchTabTransfer';
 import {
   type RightDockPanelRenderContext,
   renderRegisteredPanelBody,
@@ -27,6 +39,7 @@ export interface DockSplitContentProps {
   onSplitDividerDown: (event: React.PointerEvent<HTMLElement>) => void;
   onSplitDividerDoubleClick: () => void;
   onSplitDividerKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
+  onPromoteSecondaryTab?: (tabId: string) => void;
   effectiveScopeKeyRef: React.MutableRefObject<DockScopeKey>;
   buildPanelRenderContext: (
     tab: DockTabItem,
@@ -49,11 +62,80 @@ export const DockSplitContent: React.FC<DockSplitContentProps> = ({
   onSplitDividerDown,
   onSplitDividerDoubleClick,
   onSplitDividerKeyDown,
+  onPromoteSecondaryTab,
   effectiveScopeKeyRef,
   buildPanelRenderContext,
   locale,
   t,
-}) => (
+}) => {
+  const dragTabRef = useRef<DockTabItem | null>(null);
+  const didDragRef = useRef(false);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+
+  const secondaryDrag = usePointerDrag({
+    enabled: isSplitActive,
+    threshold: 6,
+    onStart: (pos) => {
+      const tab = dragTabRef.current;
+      if (!tab || !isTransferableDockKind(tab.kind)) return;
+      const def = resolveLocalizedTabDef(tab, locale);
+      didDragRef.current = true;
+      setDraggingTabId(tab.id);
+      beginSnapDrag(
+        {
+          kind: mapDockKindToSnapKind(tab.kind),
+          sourceSurface: 'right-dock',
+          title: def.label,
+          tabId: tab.id,
+          terminalSessionId: tab.terminalSessionId ?? undefined,
+          terminalEngine: tab.terminalEngine ?? undefined,
+          fromSplitSecondary: true,
+        },
+        pos.clientX,
+        pos.clientY,
+      );
+    },
+    onMove: (pos) => {
+      if (!dragTabRef.current) return;
+      updateSnapDragPointer(pos.clientX, pos.clientY);
+    },
+    onEnd: (pos) => {
+      const tab = dragTabRef.current;
+      dragTabRef.current = null;
+      setDraggingTabId(null);
+      window.setTimeout(() => {
+        didDragRef.current = false;
+      }, 0);
+      if (!tab) return;
+      updateSnapDragPointer(pos.clientX, pos.clientY);
+      const { payload, target } = endSnapDrag();
+      if (!payload || !target || !target.allowed) return;
+      if (target.surface === 'center') {
+        emitCrossSurfaceTransfer({
+          direction: 'to-center',
+          payload,
+          target,
+          sourceScopeKey: effectiveScopeKeyRef.current,
+        });
+      } else if (target.surface === 'right-dock' && target.zone === 'dock-tab') {
+        if (onPromoteSecondaryTab) {
+          onPromoteSecondaryTab(tab.id);
+        } else {
+          setSideDockSplit(effectiveScopeKeyRef.current, { enabled: false });
+        }
+      }
+    },
+    onCancel: () => {
+      dragTabRef.current = null;
+      setDraggingTabId(null);
+      cancelSnapDrag();
+      window.setTimeout(() => {
+        didDragRef.current = false;
+      }, 0);
+    },
+  });
+
+  return (
   <div
     ref={pageContainerRef}
     className={`app-browser-sidebar__page${isSplitActive ? ' app-browser-sidebar__page--split' : ''}`}
@@ -101,19 +183,30 @@ export const DockSplitContent: React.FC<DockSplitContentProps> = ({
               {secondaryCandidates.map((cand) => {
                 const candDef = resolveLocalizedTabDef(cand, locale);
                 const isSecSelected = cand.id === secondaryTab.id;
+                const isDraggable = isTransferableDockKind(cand.kind);
                 return (
                   <button
                     key={cand.id}
                     type="button"
                     role="tab"
                     aria-selected={isSecSelected}
-                    className={`side-dock-split__pill${isSecSelected ? ' side-dock-split__pill--selected' : ''}`}
-                    onClick={() =>
+                    data-tab-id={cand.id}
+                    data-kind={cand.kind}
+                    data-dragging={draggingTabId === cand.id ? 'true' : undefined}
+                    data-tauri-drag-region="false"
+                    className={`side-dock-split__pill${isSecSelected ? ' side-dock-split__pill--selected' : ''}${isDraggable ? ' side-dock-split__pill--draggable' : ''}`}
+                    onPointerDown={(event) => {
+                      if (!isDraggable || event.button !== 0 || !event.isPrimary) return;
+                      dragTabRef.current = cand;
+                      secondaryDrag.onPointerDown(event);
+                    }}
+                    onClick={() => {
+                      if (didDragRef.current) return;
                       setSideDockSecondaryTab(effectiveScopeKeyRef.current, cand.id, {
                         enableSplit: true,
-                      })
-                    }
-                    title={candDef.tooltip}
+                      });
+                    }}
+                    title={isDraggable ? t('dragToReorder', { tooltip: candDef.tooltip }) : candDef.tooltip}
                   >
                     {candDef.renderIcon()}
                     <span>{candDef.label}</span>
@@ -185,4 +278,5 @@ export const DockSplitContent: React.FC<DockSplitContentProps> = ({
       </>
     )}
   </div>
-);
+  );
+};

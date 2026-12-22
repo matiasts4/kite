@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ChevronRight, MessagesSquare } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BellOff, ChevronRight, MessagesSquare, PauseCircle, PlayCircle, X } from 'lucide-react';
 import { AgentAvatar } from '../AgentAvatar';
 import { AgentStatusIndicator } from '../ui/AgentStatusIndicator';
 import { useMessages } from '../../lib/i18n/react';
@@ -10,14 +10,16 @@ import {
   subscribeAgentAvailabilityUpdates,
 } from './agentRailHelpers';
 import { getEngineInstallSupport } from '../views/agents/engineMetadata';
+import { SidebarAgentRow } from '../views/agents/cockpit/SidebarAgentRow';
+import { mapAgentToSidebarRowProps } from '../views/agents/cockpit/cockpitAdapter';
 import type { AgentProfile } from '../../types';
 import type { AgentRailActivity, MenuItem, ContextMenuState, SidebarProps } from './types';
 import '../views/agents/agent-items.css';
 import '../views/agents/agent-hub.css';
+import '../views/agents/cockpit/agent-cockpit.css';
 import './sidebar-pro.css';
 import {
   engineDisplayNames,
-  formatAgentPurpose,
   formatRelativeTime,
 } from './types';
 import {
@@ -37,6 +39,8 @@ export interface AgentGroupRoomSummary {
   memberAgentIds: string[];
 }
 
+export type AgentRosterBatchAction = 'mute' | 'pause' | 'resume';
+
 export interface AgentRosterProps {
   agents: AgentProfile[];
   createdAgents?: AgentProfile[];
@@ -50,6 +54,7 @@ export interface AgentRosterProps {
   onDeleteAgent?: (id: string) => void;
   onInstallAgent?: (engine: string) => void;
   onSelectThread?: (threadId: string) => void;
+  onBatchAction?: (action: AgentRosterBatchAction, agentIds: string[]) => void;
   agentActivity?: Record<string, AgentRailActivity>;
   railActivity?: NonNullable<SidebarProps['agentActivity']>;
   availability?: { hasProbed?: boolean } & Record<string, boolean>;
@@ -78,6 +83,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
   onDeleteAgent,
   onInstallAgent,
   onSelectThread,
+  onBatchAction,
   agentActivity = {},
   railActivity = {},
   availability,
@@ -94,6 +100,11 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
 }) => {
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [roomsExpanded, setRoomsExpanded] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [lastClickedId, setLastClickedId] = useState<string | null>(null);
+  const [mutedIds, setMutedIds] = useState<Set<string>>(() => new Set());
+  const [pausedIds, setPausedIds] = useState<Set<string>>(() => new Set());
+
   const { t, locale } = useMessages(sidebarNavigationMessages);
   const openMenu = onOpenMenu ?? onOpenContextMenu;
   const menuTargetId = contextMenuTargetId ?? activeContextMenuTargetId;
@@ -108,24 +119,126 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
   );
   const shownActivity = mergeAgentRailActivity(agentActivity, railActivity);
 
-  const allAgents = (() => {
+  const allAgents = useMemo(() => {
     const ids = new Set(agents.map((a) => a.id));
     const extra = createdAgents.filter((a) => !ids.has(a.id));
     return [...agents, ...extra];
-  })();
+  }, [agents, createdAgents]);
 
-  const pinnedAgents = allAgents.filter((a) => a.pinned);
-  const unpinnedAgents = allAgents.filter((a) => !a.pinned);
+  const pinnedAgents = useMemo(() => allAgents.filter((a) => a.pinned), [allAgents]);
+  const unpinnedAgents = useMemo(() => allAgents.filter((a) => !a.pinned), [allAgents]);
+  const orderedAgentIds = useMemo(
+    () => [...pinnedAgents, ...unpinnedAgents].map((a) => a.id),
+    [pinnedAgents, unpinnedAgents],
+  );
+
+  // Drop stale multi-selected IDs when roster changes
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(allAgents.map((a) => a.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [allAgents]);
+
+  const clearMultiSelect = useCallback(() => {
+    setSelectedIds(new Set());
+  }, []);
+
+  const executeBatchAction = useCallback(
+    (action: AgentRosterBatchAction, targetIds: string[]) => {
+      if (targetIds.length === 0) return;
+      if (action === 'mute') {
+        setMutedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of targetIds) next.add(id);
+          return next;
+        });
+      } else if (action === 'pause') {
+        setPausedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of targetIds) next.add(id);
+          return next;
+        });
+      } else if (action === 'resume') {
+        setPausedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of targetIds) next.delete(id);
+          return next;
+        });
+        setMutedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of targetIds) next.delete(id);
+          return next;
+        });
+      }
+      onBatchAction?.(action, targetIds);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kite:agents-batch-action', {
+            detail: { action, agentIds: targetIds },
+          }),
+        );
+      }
+    },
+    [onBatchAction],
+  );
 
   const handleInstallEngine = (engine: string) => {
     void startAgentEngineInstall(engine, shownAvailability, onInstallAgent, onUpdateAvailability);
+  };
+
+  const handleRowPointerClick = (
+    agentId: string,
+    event: React.MouseEvent,
+  ): boolean => {
+    const isCtrlOrMeta = event.ctrlKey || event.metaKey;
+    const isShift = event.shiftKey;
+    if (!isCtrlOrMeta && !isShift) {
+      if (selectedIds.size > 0) setSelectedIds(new Set());
+      setLastClickedId(agentId);
+      return false;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (isShift) {
+      const anchor = lastClickedId ?? selectedAgentId ?? agentId;
+      const startIdx = orderedAgentIds.indexOf(anchor);
+      const endIdx = orderedAgentIds.indexOf(agentId);
+      if (startIdx >= 0 && endIdx >= 0) {
+        const [from, to] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+        const range = orderedAgentIds.slice(from, to + 1);
+        setSelectedIds(new Set(range));
+        return true;
+      }
+    }
+
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.size === 0 && selectedAgentId && selectedAgentId !== agentId) {
+        next.add(selectedAgentId);
+      }
+      if (next.has(agentId)) next.delete(agentId);
+      else next.add(agentId);
+      return next;
+    });
+    setLastClickedId(agentId);
+    return true;
   };
 
   const handleOpenAgentMenu = (
     agent: AgentProfile,
     e: React.MouseEvent,
     isPinnedGroup: boolean,
-    indexInGroup: number
+    indexInGroup: number,
   ) => {
     e.preventDefault();
     e.stopPropagation();
@@ -133,12 +246,42 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
     if (!openMenu) return;
 
     const isProbed = shownAvailability?.hasProbed ?? true;
-    const isInstalled = isProbed ? (shownAvailability ? shownAvailability[agent.engine] ?? true : true) : true;
+    const isInstalled = isProbed
+      ? shownAvailability
+        ? (shownAvailability[agent.engine] ?? true)
+        : true
+      : true;
     const group = isPinnedGroup ? pinnedAgents : unpinnedAgents;
     const engineLabel = engineDisplayNames[agent.engine] || agent.engine;
     const installSupport = getEngineInstallSupport(agent.engine);
+    const inMultiSelection = selectedIds.size >= 2 && selectedIds.has(agent.id);
+    const batchTargets = inMultiSelection ? Array.from(selectedIds) : [];
+
+    const batchSection: MenuItem[] = inMultiSelection
+      ? [
+          {
+            id: 'batch-mute',
+            title: `Mute notifications (${batchTargets.length})`,
+            icon: <BellOff size={12} />,
+            action: () => executeBatchAction('mute', batchTargets),
+          },
+          {
+            id: 'batch-pause',
+            title: `Pause selected (${batchTargets.length})`,
+            icon: <PauseCircle size={12} />,
+            action: () => executeBatchAction('pause', batchTargets),
+          },
+          {
+            id: 'batch-resume',
+            title: `Resume selected (${batchTargets.length})`,
+            icon: <PlayCircle size={12} />,
+            action: () => executeBatchAction('resume', batchTargets),
+          },
+        ]
+      : [];
 
     const sections: MenuItem[][] = [
+      batchSection,
       [
         !isInstalled
           ? installSupport === 'auto'
@@ -222,7 +365,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
       y: e.clientY,
       targetId: agent.id,
       header: {
-        title: agent.name,
+        title: inMultiSelection ? `${batchTargets.length} agents selected` : agent.name,
         subtitle: !isInstalled
           ? t('engineNotInstalledDash', { engine: engineLabel })
           : t('poweredByEngine', { engine: engineLabel }),
@@ -407,6 +550,9 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
 
   const renderAgentRow = (agent: AgentProfile, idx: number, isPinnedGroup: boolean) => {
     const isSelected = selectedAgentId === agent.id;
+    const isMultiSelected = selectedIds.has(agent.id);
+    const isMuted = mutedIds.has(agent.id);
+    const isLocallyPaused = pausedIds.has(agent.id);
     const isProbed = shownAvailability?.hasProbed ?? true;
     const isInstalled = isProbed
       ? shownAvailability
@@ -418,7 +564,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
     const needsYouCount = act?.needsYouCount ?? 0;
     const sensitiveApprovalCount = act?.sensitiveApprovalCount ?? 0;
     const sensitiveModules = (act?.sensitiveModules ?? []).filter(Boolean);
-    const usageLimited = Boolean(act?.usageLimited);
+    const usageLimited = Boolean(act?.usageLimited || isLocallyPaused);
     const hasSensitiveApproval = !usageLimited && sensitiveApprovalCount > 0;
     const needsYou = runningCount === 0 && Boolean(act?.needsYou || needsYouCount > 0);
     const hasExtraNeedsYou =
@@ -447,139 +593,161 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
       act?.atUnixMs != null
         ? formatRelativeTime(act.atUnixMs, undefined, locale)
         : null;
-    const purposeText = formatAgentPurpose(agent, act, isInstalled, locale);
     const hoverSummary = formatHoverSummary(act);
     const childRuns = act?.childRuns ?? [];
     const isExpanded = Boolean(expandedAgents[agent.id]);
     const engineLabel = engineDisplayNames[agent.engine] || agent.engine;
+
+    const rowModel = mapAgentToSidebarRowProps({
+      agent,
+      activity: isLocallyPaused ? { ...act, usageLimited: true } : act,
+      isInstalled,
+      active: isSelected,
+      onSelect: onSelectAgent,
+    });
+
+    const avatarState = hasSensitiveApproval
+      ? 'needsYou'
+      : runningCount > 0
+        ? 'running'
+        : needsYou
+          ? 'needsYou'
+          : 'idle';
+
+    const hoverActionsNode =
+      onNewAgentChat ? (
+        <button
+          aria-label={t('newChatWithAgent', { name: agent.name })}
+          className="entity-row__add"
+          onClick={(e) => {
+            e.stopPropagation();
+            onNewAgentChat(agent.id);
+          }}
+          title={t('newChatWithAgent', { name: agent.name })}
+          type="button"
+        >
+          <PlusIcon size={9} strokeWidth={3} />
+        </button>
+      ) : undefined;
 
     return (
       <React.Fragment key={agent.id}>
         <div
           className={`entity-row entity-row--agent${
             isSelected ? ' entity-row--selected' : ''
-          }${!isInstalled ? ' entity-row--runtime-unavailable' : ''}${
-            menuTargetId === agent.id ? ' entity-row--menu-open' : ''
-          }${childRuns.length > 0 ? ' entity-row--agent--has-trailing' : ''}`}
-        >
-          <button
-            type="button"
-            className="entity-row__select"
-            onClick={() => onSelectAgent(agent.id)}
-            onContextMenu={(e) => handleOpenAgentMenu(agent, e, isPinnedGroup, idx)}
-            title={
-              !isInstalled
-                ? t('engineNotInstalledDash', { engine: engineLabel })
-                : isPinnedGroup
-                  ? t('pinnedAgentTitle', { name: agent.name, engine: engineLabel })
-                  : t('poweredByEngine', { engine: engineLabel })
+          }${isMultiSelected ? ' entity-row--multi-selected' : ''}${
+            !isInstalled ? ' entity-row--runtime-unavailable' : ''
+          }${menuTargetId === agent.id ? ' entity-row--menu-open' : ''}${
+            childRuns.length > 0 ? ' entity-row--agent--has-trailing' : ''
+          }`}
+          data-multi-selected={isMultiSelected ? 'true' : undefined}
+          data-muted={isMuted ? 'true' : undefined}
+          data-paused={isLocallyPaused ? 'true' : undefined}
+          title={
+            !isInstalled
+              ? t('engineNotInstalledDash', { engine: engineLabel })
+              : isPinnedGroup
+                ? t('pinnedAgentTitle', { name: agent.name, engine: engineLabel })
+                : t('poweredByEngine', { engine: engineLabel })
+          }
+          onClickCapture={(e) => {
+            if ((e.target as HTMLElement)?.closest('.entity-row__trailing, .entity-row__add')) {
+              return;
             }
-          >
-            <AgentAvatar
-              id={agent.id}
-              choice={agent.avatar}
-              size={34}
-              state={
-                hasSensitiveApproval
-                  ? 'needsYou'
-                  : runningCount > 0
-                    ? 'running'
-                    : needsYou
-                      ? 'needsYou'
-                      : 'idle'
-              }
-            />
-            <span className="entity-row__copy">
-              <span className="entity-row__line">
-                <strong>{agent.name}</strong>
-                {runningCount > 0 && childRuns.length === 0 ? (
-                  <span
-                    className="entity-row__count entity-row__count-badge"
-                    title={
-                      act?.runningSources?.length
-                        ? t('activeSourcesTitle', { sources: act.runningSources.join(', ') })
-                        : t('agentWorking')
-                    }
-                  >
-                    <AgentStatusIndicator status="running" size={10} />
-                    <span>{runningCount}</span>
-                  </span>
-                ) : null}
-                {usageLimited ? (
-                  <span
-                    className="entity-row__usage-limit"
-                    data-testid="agent-usage-limit-badge"
-                    title={act?.usageLimitReason || t('usageLimitReached')}
-                  >
-                    {t('paused')}
-                  </span>
-                ) : hasSensitiveApproval ? (
-                  <>
-                    <span
-                      className="entity-row__approval"
-                      data-testid="agent-roster-approval-badge"
-                      title={
-                        sensitiveModules.length > 0
-                          ? `${
-                              sensitiveApprovalCount === 1
-                                ? t('sensitiveApprovalSingular', { count: sensitiveApprovalCount })
-                                : t('sensitiveApprovalPlural', { count: sensitiveApprovalCount })
-                            } · ${sensitiveModules.join(', ')}`
-                          : sensitiveApprovalCount === 1
+            handleRowPointerClick(agent.id, e);
+          }}
+          onContextMenu={(e) => handleOpenAgentMenu(agent, e, isPinnedGroup, idx)}
+        >
+          <SidebarAgentRow
+            {...rowModel}
+            needsYouCount={0}
+            active={isSelected || isMultiSelected}
+            avatar={
+              <AgentAvatar
+                id={agent.id}
+                choice={agent.avatar}
+                size={34}
+                interactive={false}
+                state={avatarState}
+              />
+            }
+            hoverActions={hoverActionsNode}
+          />
+
+          <div className="entity-row__trailing">
+            {runningCount > 0 && childRuns.length === 0 ? (
+              <span
+                className="entity-row__count entity-row__count-badge"
+                title={
+                  act?.runningSources?.length
+                    ? t('activeSourcesTitle', { sources: act.runningSources.join(', ') })
+                    : t('agentWorking')
+                }
+              >
+                <AgentStatusIndicator status="running" size={10} />
+                <span>{runningCount}</span>
+              </span>
+            ) : null}
+
+            {usageLimited ? (
+              <span
+                className="entity-row__usage-limit"
+                data-testid="agent-usage-limit-badge"
+                title={act?.usageLimitReason || t('usageLimitReached')}
+              >
+                {t('paused')}
+              </span>
+            ) : hasSensitiveApproval ? (
+              <>
+                <span
+                  className="entity-row__approval"
+                  data-testid="agent-roster-approval-badge"
+                  title={
+                    sensitiveModules.length > 0
+                      ? `${
+                          sensitiveApprovalCount === 1
                             ? t('sensitiveApprovalSingular', { count: sensitiveApprovalCount })
                             : t('sensitiveApprovalPlural', { count: sensitiveApprovalCount })
-                      }
-                    >
-                      <i aria-hidden="true" />
-                      {sensitiveApprovalCount > 1
-                        ? t('approvalCount', { count: sensitiveApprovalCount })
-                        : t('approval')}
-                    </span>
-                    {hasExtraNeedsYou ? (
-                      <span className="entity-row__needs-you">
-                        <i aria-hidden="true" />
-                        {needsYouCount - sensitiveApprovalCount > 1
-                          ? t('needsYouCountBadge', { count: needsYouCount - sensitiveApprovalCount })
-                          : t('statusNeedsYou')}
-                      </span>
-                    ) : null}
-                  </>
-                ) : needsYou && runningCount === 0 ? (
+                        } · ${sensitiveModules.join(', ')}`
+                      : sensitiveApprovalCount === 1
+                        ? t('sensitiveApprovalSingular', { count: sensitiveApprovalCount })
+                        : t('sensitiveApprovalPlural', { count: sensitiveApprovalCount })
+                  }
+                >
+                  <i aria-hidden="true" />
+                  {sensitiveApprovalCount > 1
+                    ? t('approvalCount', { count: sensitiveApprovalCount })
+                    : t('approval')}
+                </span>
+                {hasExtraNeedsYou ? (
                   <span className="entity-row__needs-you">
                     <i aria-hidden="true" />
-                    {needsYouCount > 1
-                      ? t('needsYouCountBadge', { count: needsYouCount })
+                    {needsYouCount - sensitiveApprovalCount > 1
+                      ? t('needsYouCountBadge', { count: needsYouCount - sensitiveApprovalCount })
                       : t('statusNeedsYou')}
                   </span>
-                ) : hasUnreadReply ? (
-                  <>
-                    <i
-                      aria-hidden="true"
-                      data-testid="agent-roster-unread-dot"
-                      className="entity-row__unread-dot"
-                      title={
-                        unreadCount === 1
-                          ? t('newReply')
-                          : t('unreadReplyPlural', { count: unreadCount })
-                      }
-                    />
-                    {hasProposals ? (
-                      <span
-                        className="entity-row__proposals"
-                        data-testid="agent-roster-suggestions-badge"
-                        title={
-                          pendingSuggestionsCount === 1
-                            ? t('pendingProposalSingular', { count: pendingSuggestionsCount })
-                            : t('pendingProposalPlural', { count: pendingSuggestionsCount })
-                        }
-                      >
-                        {pendingSuggestionsCount === 1
-                          ? t('countNewSingular', { count: pendingSuggestionsCount })
-                          : t('countNewPlural', { count: pendingSuggestionsCount })}
-                      </span>
-                    ) : null}
-                  </>
-                ) : hasProposals ? (
+                ) : null}
+              </>
+            ) : needsYou && runningCount === 0 ? (
+              <span className="entity-row__needs-you">
+                <i aria-hidden="true" />
+                {needsYouCount > 1
+                  ? t('needsYouCountBadge', { count: needsYouCount })
+                  : t('statusNeedsYou')}
+              </span>
+            ) : hasUnreadReply ? (
+              <>
+                <i
+                  aria-hidden="true"
+                  data-testid="agent-roster-unread-dot"
+                  className="entity-row__unread-dot"
+                  title={
+                    unreadCount === 1
+                      ? t('newReply')
+                      : t('unreadReplyPlural', { count: unreadCount })
+                  }
+                />
+                {hasProposals ? (
                   <span
                     className="entity-row__proposals"
                     data-testid="agent-roster-suggestions-badge"
@@ -593,19 +761,33 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
                       ? t('countNewSingular', { count: pendingSuggestionsCount })
                       : t('countNewPlural', { count: pendingSuggestionsCount })}
                   </span>
-                ) : relativeTime ? (
-                  <time className="entity-row__stamp">{relativeTime}</time>
                 ) : null}
+              </>
+            ) : hasProposals ? (
+              <span
+                className="entity-row__proposals"
+                data-testid="agent-roster-suggestions-badge"
+                title={
+                  pendingSuggestionsCount === 1
+                    ? t('pendingProposalSingular', { count: pendingSuggestionsCount })
+                    : t('pendingProposalPlural', { count: pendingSuggestionsCount })
+                }
+              >
+                {pendingSuggestionsCount === 1
+                  ? t('countNewSingular', { count: pendingSuggestionsCount })
+                  : t('countNewPlural', { count: pendingSuggestionsCount })}
               </span>
-              <small>{purposeText}</small>
-              {hoverSummary ? (
-                <span className="entity-row__hover-summary">{hoverSummary}</span>
-              ) : null}
-            </span>
-          </button>
+            ) : relativeTime ? (
+              <time className="entity-row__stamp">{relativeTime}</time>
+            ) : null}
 
-          {childRuns.length > 0 ? (
-            <div className="entity-row__trailing">
+            {isMuted ? (
+              <span className="entity-row__muted" title="Notifications muted" aria-label="Muted">
+                <BellOff size={11} aria-hidden="true" />
+              </span>
+            ) : null}
+
+            {childRuns.length > 0 ? (
               <button
                 type="button"
                 className={`entity-row__children-toggle${
@@ -638,34 +820,11 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
                   className="entity-row__children-chevron"
                 />
               </button>
-              {onNewAgentChat ? (
-                <button
-                  aria-label={t('newChatWithAgent', { name: agent.name })}
-                  className="entity-row__add"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onNewAgentChat(agent.id);
-                  }}
-                  title={t('newChatWithAgent', { name: agent.name })}
-                  type="button"
-                >
-                  <PlusIcon size={9} strokeWidth={3} />
-                </button>
-              ) : null}
-            </div>
-          ) : onNewAgentChat ? (
-            <button
-              aria-label={t('newChatWithAgent', { name: agent.name })}
-              className="entity-row__add"
-              onClick={(e) => {
-                e.stopPropagation();
-                onNewAgentChat(agent.id);
-              }}
-              title={t('newChatWithAgent', { name: agent.name })}
-              type="button"
-            >
-              <PlusIcon size={9} strokeWidth={3} />
-            </button>
+            ) : null}
+          </div>
+
+          {hoverSummary ? (
+            <span className="entity-row__hover-summary">{hoverSummary}</span>
           ) : null}
         </div>
 
@@ -694,8 +853,36 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
     );
   };
 
+  const selectedArray = Array.from(selectedIds);
+
   return (
     <div className="agent-rail">
+      {selectedArray.length >= 2 && (
+        <div
+          className="sidebar-roster__batch-bar"
+          data-testid="agent-roster-batch-toolbar"
+          role="toolbar"
+          aria-label="Selected agents actions"
+        >
+          <span className="sidebar-roster__batch-count">{selectedArray.length} selected</span>
+          <button type="button" className="chrome-button sidebar-roster__batch-btn" aria-label="Mute notifications for selected agents" onClick={() => executeBatchAction('mute', selectedArray)}>
+            <BellOff size={12} aria-hidden="true" />
+            <span>Mute</span>
+          </button>
+          <button type="button" className="chrome-button sidebar-roster__batch-btn" aria-label="Pause selected agents" onClick={() => executeBatchAction('pause', selectedArray)}>
+            <PauseCircle size={12} aria-hidden="true" />
+            <span>Pause</span>
+          </button>
+          <button type="button" className="chrome-button sidebar-roster__batch-btn" aria-label="Resume selected agents" onClick={() => executeBatchAction('resume', selectedArray)}>
+            <PlayCircle size={12} aria-hidden="true" />
+            <span>Resume</span>
+          </button>
+          <button type="button" className="chrome-button" style={{ height: 'var(--vl-control-sm)', borderRadius: 'var(--control-radius)' }} aria-label="Clear selection" onClick={clearMultiSelect}>
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {/* Pinned Agents Section */}
       {pinnedAgents.length > 0 && (
         <section aria-label={t('pinnedAgentsAria')}>

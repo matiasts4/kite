@@ -93,6 +93,8 @@ export interface SidebarProps {
   hidden?: boolean;
   /** Fired when the rail finishes mount/unmount (includes exit animation). */
   onRailPresenceChange?: (mounted: boolean) => void;
+  platform?: 'windows' | 'macos' | 'linux';
+  onToggleSidebar?: () => void;
   mode: WorkMode;
   activeThreadSurface?: 'thread' | 'agent';
   workspaces: Workspace[];

@@ -19,6 +19,7 @@ import { WORKSPACE_STAGE_SYNCED_EVENT } from '../sidebar/SidebarFooter';
 import { isViewportCollapsedOrHidden, readStableViewportWidth } from '../../lib/viewportGuard';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
+import { AppWorkbenchAdapter } from './AppWorkbenchAdapter';
 import '../sidebar/sidebar-layout-modes.css';
 
 export const STAGE_ARRANGEMENT_CHANGED_EVENT = 'kite:stage-arrangement-changed';
@@ -103,6 +104,8 @@ export interface AppMainStageProps {
   setAgents: React.Dispatch<React.SetStateAction<AgentProfile[]>>;
   selectedWorkspaceId: string | null;
   setSelectedWorkspaceId: (id: string | null) => void;
+  spaceKey?: string | null;
+  worktreePath?: string | null;
   selectedAgentId: string | null;
   setSelectedAgentId: (id: string | null) => void;
   selectedAgentThreadId?: string | null;
@@ -142,6 +145,11 @@ export interface AppMainStageProps {
   onOpenWorkspaceStage?: (stage: WorkspaceStageId) => void;
   onCloseWorkspaceStage?: () => void;
   onMarkThreadRead?: (threadId: string) => void;
+  centerHeader?: React.ReactNode;
+  rightDockVisible?: boolean;
+  dockPosition?: 'right' | 'bottom';
+  onToggleRightDock?: () => void;
+  onNewThread?: () => void;
 }
 
 const AppMainStageInner: React.FC<AppMainStageProps> = ({
@@ -155,6 +163,8 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   setAgents,
   selectedWorkspaceId,
   setSelectedWorkspaceId,
+  spaceKey = null,
+  worktreePath = null,
   selectedAgentId,
   setSelectedAgentId,
   selectedAgentThreadId = null,
@@ -194,6 +204,11 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   onOpenWorkspaceStage,
   onCloseWorkspaceStage,
   onMarkThreadRead,
+  centerHeader,
+  rightDockVisible,
+  dockPosition,
+  onToggleRightDock,
+  onNewThread,
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
   const effectiveThreadSurface: 'thread' | 'agent' =
@@ -205,6 +220,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
 
   const [hasOpenedAgent, setHasOpenedAgent] = useState<boolean>(() => isAgentSurfaceSelected);
   const [hasOpenedCode, setHasOpenedCode] = useState<boolean>(() => isCodeSurfaceSelected);
+  const [workbenchOverlayActive, setWorkbenchOverlayActive] = useState<boolean>(false);
 
   useEffect(() => {
     if (isAgentSurfaceSelected) {
@@ -299,6 +315,37 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       });
     },
     [setAgents, setSelectedAgentId],
+  );
+
+  useEffect(() => {
+    setWorkbenchOverlayActive(false);
+  }, [workMode, effectiveThreadSurface]);
+
+  const handleSelectWorkbenchThread = useCallback(
+    (threadId: string) => {
+      setSelectedThreadId?.(threadId);
+      setWorkMode('chat');
+      onMarkThreadRead?.(threadId);
+    },
+    [setSelectedThreadId, setWorkMode, onMarkThreadRead],
+  );
+
+  const renderPrimaryChat = useCallback(
+    () => (
+      <ErrorBoundary name="ChatView">
+        <Suspense fallback={<StageLoadingFallback />}>
+          <ChatView
+            ownsNewThreadRequests
+            workspaceId={selectedWorkspaceId}
+            threadId={selectedThreadId}
+            agents={agents}
+            workspaces={workspaces}
+            onThreadsChanged={loadThreads}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    ),
+    [selectedWorkspaceId, selectedThreadId, agents, workspaces, loadThreads],
   );
 
   const handleOpenRoutines = useCallback(() => {
@@ -525,55 +572,6 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
             />
           </Suspense>
         );
-      default:
-        return (
-          <Suspense fallback={<StageLoadingFallback />}>
-            <AgentsView
-              agents={agents}
-              workspaceId={selectedWorkspaceId}
-              workspaces={workspaces}
-              selectedAgentId={selectedAgentId}
-              selectedThreadId={selectedAgentThreadId}
-              onSelectAgent={(id) => {
-                if (id !== selectedAgentId) {
-                  setSelectedAgentThreadId?.(readLastSelectedAgentThread(id));
-                }
-                setSelectedAgentId(id);
-                setAgentEditorOpen(false);
-              }}
-              onSelectAgentThread={setSelectedAgentThreadId}
-              agentEditorOpen={agentEditorOpen}
-              onCloseAgentEditor={() => setAgentEditorOpen(false)}
-              onAgentCreated={(agent) => {
-                setAgents((prev) => (prev.some((a) => a.id === agent.id) ? prev : [...prev, agent]));
-                setSelectedAgentId(agent.id);
-                setAgentEditorOpen(false);
-              }}
-              onAgentUpdated={(updated) => {
-                setAgents((prev) => prev.map((a) => (a.id === updated.id ? { ...a, ...updated } : a)));
-              }}
-              onAgentDeleted={(agentId) => {
-                setAgents((prev) => {
-                  const remaining = prev.filter((a) => a.id !== agentId);
-                  if (selectedAgentId === agentId) {
-                    setSelectedAgentId(remaining[0]?.id ?? null);
-                  }
-                  return remaining;
-                });
-              }}
-              onTogglePinAgent={onTogglePinAgent}
-              onDeleteAgent={onDeleteAgent}
-              viewMode={agentViewMode}
-              onViewModeChange={setAgentViewMode}
-              hubTab={agentHubTab}
-              onHubTabChange={setAgentHubTab}
-              onOpenRoutines={() => {
-                setRoutinesOpen(true);
-                setSettingsOpen(false);
-              }}
-            />
-          </Suspense>
-        );
     }
   };
 
@@ -586,27 +584,14 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       activeWorkspaceStage === 'plans-board' ||
       activeWorkspaceStage === 'agent-board' ||
       activeWorkspaceStage === 'review-studio');
+  const isObscuredByStageOverlay =
+    routinesOpen || campaignsOpen || marketplaceOpen || remoteWorkspaceOpen || isCustomStageActive;
   const isAgentLayerVisible =
-    isAgentSurfaceSelected &&
-    !routinesOpen &&
-    !campaignsOpen &&
-    !marketplaceOpen &&
-    !remoteWorkspaceOpen &&
-    !isCustomStageActive;
+    isAgentSurfaceSelected && !isObscuredByStageOverlay && !workbenchOverlayActive;
   const isCodeLayerVisible =
-    isCodeSurfaceSelected &&
-    !routinesOpen &&
-    !campaignsOpen &&
-    !marketplaceOpen &&
-    !remoteWorkspaceOpen &&
-    !isCustomStageActive;
+    isCodeSurfaceSelected && !isObscuredByStageOverlay && !workbenchOverlayActive;
   const isChatLayerVisible =
-    isChatSurfaceSelected &&
-    !routinesOpen &&
-    !campaignsOpen &&
-    !marketplaceOpen &&
-    !remoteWorkspaceOpen &&
-    !isCustomStageActive;
+    isChatSurfaceSelected && !isObscuredByStageOverlay;
 
   const activeWorkspace = workspaces.find((ws) => ws.id === selectedWorkspaceId) ?? workspaces[0] ?? null;
 
@@ -709,6 +694,8 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       data-stage-arrangement={isSplitPair ? 'split-pair' : undefined}
       data-stage-split-folded={isSplitPairFolded ? 'true' : undefined}
     >
+      {centerHeader}
+      <div className="main-pane__stage-stack">
       {isTauriEnvironment() &&
       !(loading && workspaces.length === 0 && agents.length === 0) &&
       !(error && workspaces.length === 0 && agents.length === 0) ? (
@@ -764,25 +751,6 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                     requestedTabId={requestedCodeTabId}
                     onTabRequestedHandled={handleTabRequestedHandled}
                     newSessionRequest={newSessionRequest}
-                  />
-                </Suspense>
-              </ErrorBoundary>
-            )}
-          </div>
-          <div
-            className={`mode-layer${isChatLayerVisible ? ' mode-layer--visible' : ''}`}
-            aria-hidden={!isChatLayerVisible}
-          >
-            {hasOpenedChat && (
-              <ErrorBoundary name="ChatView">
-                <Suspense fallback={<StageLoadingFallback />}>
-                  <ChatView
-                    ownsNewThreadRequests
-                    workspaceId={selectedWorkspaceId}
-                    threadId={selectedThreadId}
-                    agents={agents}
-                    workspaces={workspaces}
-                    onThreadsChanged={loadThreads}
                   />
                 </Suspense>
               </ErrorBoundary>
@@ -924,12 +892,32 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
               </div>
             </div>
           )}
+          <AppWorkbenchAdapter
+            alwaysActive
+            selectedWorkspaceId={selectedWorkspaceId}
+            spaceKey={spaceKey}
+            worktreePath={worktreePath}
+            selectedThreadId={selectedThreadId}
+            threads={threads}
+            workspaces={workspaces}
+            agents={agents}
+            onThreadsChanged={loadThreads}
+            onSelectThread={handleSelectWorkbenchThread}
+            onNewThread={onNewThread}
+            rightDockVisible={rightDockVisible}
+            dockPosition={dockPosition}
+            onToggleRightDock={onToggleRightDock}
+            isObscured={isObscuredByStageOverlay || (!isChatSurfaceSelected && !workbenchOverlayActive)}
+            onActiveChange={setWorkbenchOverlayActive}
+            renderPrimaryChat={hasOpenedChat ? renderPrimaryChat : undefined}
+          />
         </>
       ) : (
         <div className="mode-layer mode-layer--visible">
           <div className="main-pane__surface">{renderFallbackView()}</div>
         </div>
       )}
+      </div>
     </main>
   );
 };

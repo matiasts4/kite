@@ -1018,7 +1018,10 @@ describe('ThreadRoster live shelves', () => {
       'data-role-kind',
       'review',
     );
-    expect(childAuditBtn.querySelector('.chat-thread-row__logo')).not.toBeNull();
+    expect(
+      childAuditBtn.querySelector('[data-testid="subagent-role-icon"] .brand-logo') ??
+      childAuditBtn.querySelector('.chat-thread-row__logo')
+    ).not.toBeNull();
     expect(childAuditBtn.querySelector('.chat-thread-child-row__activity')).toHaveTextContent(
       'Auditing inspector.css tokens',
     );
@@ -2422,7 +2425,7 @@ describe('ThreadRoster unified remote threads', () => {
     });
   });
 
-  it('toggles All / Local / Remote host filter and renders unmatched VPS-only projects with VPS badge', () => {
+  it('does not render host filter bar when remote nodes are paired and renders unmatched VPS-only projects with VPS badge', () => {
     mockUseRemoteNodes.mockReturnValue({
       nodes: [remoteNode],
       connectedNodes: [remoteNode],
@@ -2481,8 +2484,7 @@ describe('ThreadRoster unified remote threads', () => {
       />,
     );
 
-    const filterGroup = screen.getByTestId('thread-host-filter');
-    expect(filterGroup).toBeInTheDocument();
+    expect(screen.queryByTestId('thread-host-filter')).not.toBeInTheDocument();
 
     // All: both local & remote + VPS-only project visible
     expect(screen.getByText('Local UI Work')).toBeInTheDocument();
@@ -2490,23 +2492,6 @@ describe('ThreadRoster unified remote threads', () => {
     expect(screen.getByText('Infra Ops')).toBeInTheDocument();
     expect(screen.getByText('VPS')).toBeInTheDocument();
     expect(screen.getByText('Terraform Apply')).toBeInTheDocument();
-
-    // Local filter: hides remote threads and VPS-only projects
-    fireEvent.click(within(filterGroup).getByRole('button', { name: 'Local' }));
-    expect(screen.getByText('Local UI Work')).toBeInTheDocument();
-    expect(screen.queryByText('Matched VPS Thread')).not.toBeInTheDocument();
-    expect(screen.queryByText('Terraform Apply')).not.toBeInTheDocument();
-
-    // Remote filter: hides local threads, shows matched remote + VPS-only project
-    fireEvent.click(within(filterGroup).getByRole('button', { name: 'Remote' }));
-    expect(screen.queryByText('Local UI Work')).not.toBeInTheDocument();
-    expect(screen.getByText('Matched VPS Thread')).toBeInTheDocument();
-    expect(screen.getByText('Terraform Apply')).toBeInTheDocument();
-
-    // Back to All
-    fireEvent.click(within(filterGroup).getByRole('button', { name: 'All' }));
-    expect(screen.getByText('Local UI Work')).toBeInTheDocument();
-    expect(screen.getByText('Matched VPS Thread')).toBeInTheDocument();
   });
 
   it('shows unregistered workingDirectory folder tag in Other threads and exposes Add as project in context menu', async () => {
@@ -2562,5 +2547,86 @@ describe('ThreadRoster unified remote threads', () => {
       addSpy.mockRestore();
       resetAppLocaleForTests();
     }
+  });
+
+  it('groups workspace threads into collapsible branch/worktree cards under a clean project header with active card highlight', () => {
+    const now = Date.now();
+    render(
+      <ThreadRoster
+        selectedThreadId="t-wt"
+        workspaces={[
+          {
+            id: 'ws-kite',
+            displayName: 'Kite',
+            pinned: false,
+            available: true,
+            createdAtUnixMs: now,
+            lastOpenedAtUnixMs: now,
+          },
+        ]}
+        workspaceGitSummaries={{
+          'ws-kite': { branch: 'main', changedCount: 2 },
+        }}
+        threads={[
+          {
+            id: 't-default-1',
+            title: 'Default thread one',
+            workspaceId: 'ws-kite',
+            status: 'idle',
+            provider: 'antigravity',
+            updatedAtUnixMs: now - 1000,
+          },
+          {
+            id: 't-default-2',
+            title: 'Default thread two',
+            workspaceId: 'ws-kite',
+            branch: 'main',
+            status: 'idle',
+            provider: 'antigravity',
+            updatedAtUnixMs: now - 2000,
+          },
+          {
+            id: 't-wt',
+            title: 'Worktree feature',
+            workspaceId: 'ws-kite',
+            worktreePath: '/repos/kite-wt-sidebar',
+            status: 'idle',
+            provider: 'antigravity',
+            updatedAtUnixMs: now - 3000,
+          },
+          {
+            id: 't-branch',
+            title: 'Hotfix branch',
+            workspaceId: 'ws-kite',
+            branch: 'fix/auth-race',
+            status: 'idle',
+            provider: 'antigravity',
+            updatedAtUnixMs: now - 4000,
+          },
+        ]}
+      />,
+    );
+
+    const projectHeader = screen.getByRole('button', { name: /^Kite$/ });
+    expect(projectHeader).not.toHaveTextContent('main');
+
+    const mainCard = screen.getByTestId('workspace-branch-group-ws-kite-main');
+    expect(mainCard).not.toHaveAttribute('data-active');
+    expect(screen.getByTestId('workspace-branch-ws-kite')).toHaveTextContent('main');
+    expect(mainCard).toHaveTextContent('Default thread one');
+    expect(mainCard).toHaveTextContent('Default thread two');
+    expect(screen.queryByTestId('thread-branch-t-default-1')).toBeNull();
+    expect(screen.queryByTestId('thread-branch-t-default-2')).toBeNull();
+
+    const wtCard = screen.getByTestId('workspace-branch-group-ws-kite-kite-wt-sidebar');
+    expect(wtCard).toHaveAttribute('data-active', 'true');
+    expect(wtCard).toHaveTextContent('kite-wt-sidebar');
+    expect(wtCard).toHaveTextContent('Worktree feature');
+
+    const branchCard = screen.getByTestId('workspace-branch-group-ws-kite-fix-auth-race');
+    expect(branchCard).not.toHaveAttribute('data-active');
+    expect(branchCard).toHaveTextContent('fix/auth-race');
+    expect(branchCard).toHaveTextContent('Hotfix branch');
+    expect(screen.queryByTestId('thread-branch-t-branch')).toBeNull();
   });
 });

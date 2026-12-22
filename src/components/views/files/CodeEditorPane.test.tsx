@@ -473,4 +473,44 @@ describe('CodeEditorPane unified header & media integration', () => {
     expect(mountedCodeLines.length).toBeGreaterThan(20);
     expect(mountedCodeLines.length).toBeLessThan(180);
   });
+
+  it('renders HTML files in sandboxed preview mode by default and toggles to source view', () => {
+    const htmlTab = makeTextTab({
+      entryId: 'html-1',
+      name: 'agents-v2.html',
+      relativePath: 'designs/agents-v2.html',
+      draftText: '<!doctype html><html><body><h1>Agent UI</h1></body></html>',
+      initialText: '<!doctype html><html><body><h1>Agent UI</h1></body></html>',
+    });
+
+    render(
+      <CodeEditorPane
+        openFiles={[htmlTab]}
+        activeFileId={htmlTab.entryId}
+        activeTab={htmlTab}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('html-preview-pane')).toBeInTheDocument();
+    expect(screen.getByTestId('html-preview-iframe')).toHaveAttribute('sandbox', 'allow-scripts');
+
+    fireEvent.click(screen.getByTestId('files-view-mode-code'));
+    expect(screen.queryByTestId('html-preview-pane')).not.toBeInTheDocument();
+    expect(screen.getByTestId('files-header-meta')).toHaveTextContent('Source');
+  });
 });

@@ -1,4 +1,7 @@
 import type { KiteThemeCustomizations } from '../lib/themeCustomizations';
+import type { CompactionItemMeta, ContextUsageFacts } from '../lib/session/types';
+
+export type { CompactionItemMeta, ContextUsageFacts };
 
 export interface Workspace {
   id: string;
@@ -179,6 +182,7 @@ export interface SubagentMeta {
   subagentId: string;
   action: 'spawn' | 'define' | 'message' | 'manage' | string;
   role: string;
+  title?: string | null;
   typeName?: string | null;
   provider?: string | null;
   model?: string | null;
@@ -212,6 +216,7 @@ export interface SwarmMeta {
 export interface ActiveSubagentSummary {
   subagentId?: string | null;
   role?: string | null;
+  title?: string | null;
   typeName?: string | null;
   provider?: string | null;
   model?: string | null;
@@ -261,6 +266,7 @@ export interface SubagentRun {
   parentThreadId: string;
   parentToolCallId: string;
   role: string;
+  title?: string | null;
   typeName?: string | null;
   provider?: string | null;
   model?: string | null;
@@ -290,6 +296,7 @@ export interface SubagentRun {
 export interface SwarmMember {
   name: string;
   role: string;
+  title?: string | null;
   systemRole?: 'worker' | 'narrator' | 'monitor' | string | null;
   provider?: string | null;
   model?: string | null;
@@ -435,6 +442,9 @@ export interface ChatThread {
     inputTokens: number;
     outputTokens: number;
     costUsd: number;
+    cachedInputTokens?: number;
+    contextUsedTokens?: number;
+    contextWindowTokens?: number;
     durationSeconds?: number;
   };
   workspaceId: string | null;
@@ -455,6 +465,8 @@ export interface ChatThread {
   activeSubagents?: ActiveSubagentSummary[];
   swarmState?: SwarmState | null;
   quotaHandoffOffer?: QuotaHandoffOffer | null;
+  contextUsage?: ContextUsageFacts | null;
+  compactionCheckpoint?: Record<string, unknown> | null;
   sessionState?: string;
   isWarm?: boolean;
   isSettled?: boolean;
@@ -472,7 +484,7 @@ export interface WorkItemAnswerMeta {
 
 export interface ChatItem {
   id: string;
-  kind: 'user' | 'assistant' | 'reasoning' | 'tool' | 'command' | 'error' | 'note' | 'quotaHandoff';
+  kind: 'user' | 'assistant' | 'reasoning' | 'tool' | 'command' | 'error' | 'note' | 'quotaHandoff' | 'compaction';
   text: string;
   title: string | null;
   detail: string | null;
@@ -494,10 +506,12 @@ export interface ChatItem {
   swarmMeta?: SwarmMeta | null;
   parentToolUseId?: string | null;
   internalDispatch?: boolean;
+  internalCompaction?: boolean;
   inputSource?: 'voice' | 'text';
   delegatedThreadId?: string | null;
   delegatedMode?: 'chat' | 'agents';
   workItemAnswer?: WorkItemAnswerMeta | null;
+  compaction?: CompactionItemMeta | null;
 }
 
 export interface NotificationRecord {

@@ -6,8 +6,9 @@ import {
 } from '../../../lib/diffs/diffRendering';
 import type { GitFileChange, WorkspaceGitService } from '../files/gitTypes';
 import { STATUS_LETTERS, splitPath } from '../files/gitTypes';
+import { ExternalLink } from 'lucide-react';
+import { FileTypeIcon } from '../files/fileTypeIcons';
 import {
-  FileTextIcon,
   ChevronDownIcon,
   PlusIcon,
   MinusIcon,
@@ -158,6 +159,8 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
             {letter}
           </span>
 
+          <FileTypeIcon filePath={name} size={13} className="diff-file-type-icon" />
+
           <div className="diff-file-path">
             {directory ? (
               <span className="diff-file-dir" dir="rtl">
@@ -183,7 +186,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
               title={t('openFileInEditor')}
               aria-label={t('openFileInEditor')}
             >
-              <FileTextIcon size={12} />
+              <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
 

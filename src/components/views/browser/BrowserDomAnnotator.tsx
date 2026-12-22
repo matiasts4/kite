@@ -23,6 +23,9 @@ import {
   type InstrumentTelemetryItem,
 } from '../../mods/kit/InstrumentPrimitives';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
+import { DesignAnnotationTray } from '../../browser-design/DesignAnnotationTray';
+import type { DesignModeState } from '../../../lib/browserWorkbench/designGrabModel';
+import { useBrowserDesignBridge } from '../../../lib/browserWorkbench/useBrowserDesignBridge';
 import {
   BROWSER_PIN_INTENTS,
   BROWSER_PIN_PRIORITIES,
@@ -61,6 +64,8 @@ const PRIORITY_LABELS: Record<BrowserPinPriority, string> = {
 };
 
 export interface BrowserDomAnnotatorOverlayProps {
+  /** Active native browser surface ID for live CDP element grabs. */
+  surfaceId?: string | null;
   /** Active browser URL for newly dropped pins. */
   url?: string;
   /** Currently focused pin ID for visual emphasis. */
@@ -78,10 +83,11 @@ export interface BrowserDomAnnotatorOverlayProps {
 
 /**
  * Embeddable overlay layer for RightDock Browser and the Annotator Mod stage.
- * Renders numbered Studio pins, click-to-pin / element-pick capture, and the
+ * Renders numbered Studio pins, click-to-pin / real CDP element-grab capture, and the
  * live animated bounding box for elements currently inspected by an agent.
  */
 export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProps> = ({
+  surfaceId,
   url = '',
   selectedPinId = null,
   onSelectPin,
@@ -94,6 +100,7 @@ export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProp
   const [mode] = useBrowserAnnotatorMode();
   const agentBox = useAgentInspectedBox();
   const [pickedElement] = usePickedBrowserElement();
+  const { grabElementAtPoint } = useBrowserDesignBridge({ surfaceId, url });
 
   const isInteractive = alwaysInteractive || mode === 'pick' || mode === 'notes';
 
@@ -105,18 +112,22 @@ export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProp
       const yPct = rect.height > 0 ? clampPct(((e.clientY - rect.top) / rect.height) * 100) : 50;
 
       if (mode === 'pick') {
-        const regionTag = yPct < 20 ? 'header' : yPct > 80 ? 'footer' : xPct < 25 ? 'aside' : 'section';
-        const selector = `main > ${regionTag}[data-region="${Math.round(xPct)}-${Math.round(yPct)}"]`;
-        const domSnippet = `<${regionTag} class="viewport-region" data-pos="${Math.round(xPct)},${Math.round(yPct)}">...</${regionTag}>`;
-        setPickedBrowserElement({
-          selector,
-          tagName: regionTag,
-          domSnippet,
-          xPct,
-          yPct,
-          widthPx: Math.max(48, Math.round(rect.width * 0.28)),
-          heightPx: Math.max(32, Math.round(rect.height * 0.16)),
+        void grabElementAtPoint(e.clientX, e.clientY, {
+          shiftKey: e.shiftKey,
+          surfaceId,
           url,
+          fallbackRect: rect,
+        }).then(({ grab }) => {
+          setPickedBrowserElement({
+            selector: grab.selector,
+            tagName: grab.tag,
+            domSnippet: grab.outerHtml || `<${grab.tag} />`,
+            xPct,
+            yPct,
+            widthPx: grab.rect.width,
+            heightPx: grab.rect.height,
+            url: grab.url || url,
+          });
         });
         return;
       }
@@ -132,7 +143,7 @@ export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProp
       onPinAdded?.(created);
       onSelectPin?.(created.id);
     },
-    [isInteractive, mode, onPinAdded, onSelectPin, pickedElement, pins.length, url]
+    [grabElementAtPoint, isInteractive, mode, onPinAdded, onSelectPin, pickedElement, pins.length, surfaceId, url]
   );
 
   return (
@@ -205,6 +216,8 @@ export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProp
 };
 
 export interface BrowserDomAnnotatorProps extends Partial<ModRendererProps> {
+  /** Active native browser surface ID for live CDP element grabs. */
+  surfaceId?: string | null;
   /** Current browser page URL (defaults to active workspace/localhost preview). */
   url?: string;
   /** Controlled or initial screenshot-attached flag. */
@@ -231,7 +244,8 @@ function formatHostSubtitle(rawUrl: string): string {
  * live Agent Inspected Bounding Box overlay, and 1-click active-thread dispatch.
  */
 export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
-  url = 'http://localhost:5173',
+  surfaceId,
+  url: urlProp,
   screenshotAttached: initialScreenshotAttached = false,
   onCaptureScreenshot,
 }) => {
@@ -247,6 +261,41 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
   const [screenshotAttached, setScreenshotAttached] = useState<boolean>(initialScreenshotAttached);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const handleHotkeyModeChange = useCallback(
+    (nextMode: DesignModeState) => {
+      if (nextMode === 'grab') {
+        setMode('pick');
+        setActiveTab('pick');
+      } else if (nextMode === 'annotate') {
+        setMode('notes');
+        setActiveTab('notes');
+      } else {
+        setMode('idle');
+      }
+      setStatusMessage(null);
+    },
+    [setMode]
+  );
+
+  const {
+    entries: designEntries,
+    selectedIds: designSelectedIds,
+    mode: designMode,
+    effectiveUrl: bridgeUrl,
+    grabError,
+    selectAnnotation,
+    removeAnnotation,
+    clearAnnotations,
+    setDesignMode,
+    sendAnnotationsToChat,
+  } = useBrowserDesignBridge({
+    surfaceId,
+    url: urlProp,
+    enableHotkeys: true,
+    onModeChange: handleHotkeyModeChange,
+  });
+  const url = urlProp || bridgeUrl || 'http://localhost:5173';
+
   const highPriorityCount = useMemo(
     () => pins.filter((pin) => pin.priority === 'high').length,
     [pins]
@@ -255,20 +304,22 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
   const handleTogglePickMode = useCallback(() => {
     const next: BrowserAnnotatorMode = mode === 'pick' ? 'idle' : 'pick';
     setMode(next);
+    setDesignMode(next === 'pick' ? 'grab' : 'idle');
     if (next === 'pick') {
       setActiveTab('pick');
     }
     setStatusMessage(null);
-  }, [mode, setMode]);
+  }, [mode, setDesignMode, setMode]);
 
   const handleToggleNotesMode = useCallback(() => {
     const next: BrowserAnnotatorMode = mode === 'notes' ? 'idle' : 'notes';
     setMode(next);
+    setDesignMode(next === 'notes' ? 'annotate' : 'idle');
     if (next === 'notes') {
       setActiveTab('notes');
     }
     setStatusMessage(null);
-  }, [mode, setMode]);
+  }, [mode, setDesignMode, setMode]);
 
   const handleTabChange = useCallback(
     (tabId: string) => {
@@ -444,6 +495,7 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
           </div>
 
           <BrowserDomAnnotatorOverlay
+            surfaceId={surfaceId}
             url={url}
             selectedPinId={selectedPinId}
             onSelectPin={setSelectedPinId}
@@ -678,6 +730,30 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
             )}
           </InstrumentSection>
         )}
+        {designEntries.length > 0 ? (
+          <DesignAnnotationTray
+            entries={designEntries}
+            selectedIds={designSelectedIds}
+            mode={designMode}
+            onSelect={selectAnnotation}
+            onRemove={removeAnnotation}
+            onClear={clearAnnotations}
+            onSendToChat={(selectedOnly) => {
+              const res = sendAnnotationsToChat(selectedOnly);
+              if (res.ok) {
+                const count = selectedOnly ? designSelectedIds.length : designEntries.length;
+                setStatusMessage(
+                  `Sent ${count} design annotation${count === 1 ? '' : 's'} to active thread`
+                );
+              }
+            }}
+          />
+        ) : null}
+        {grabError ? (
+          <p className="browser-annotator__status-msg" role="status" data-testid="browser-annotator-grab-error">
+            {grabError}
+          </p>
+        ) : null}
       </div>
 
       <footer className="browser-annotator__footer">

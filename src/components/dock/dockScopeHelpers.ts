@@ -8,7 +8,7 @@ import {
 } from './dockConfig';
 
 export type RightDockTab = DockTabItem;
-export type DockScopeKey = 'code' | `thread:${string}` | 'thread:none';
+export type DockScopeKey = 'code' | `thread:${string}` | 'thread:none' | `space:${string}`;
 export type BottomDrawerVisibility = 'open' | 'peek-strip' | 'closed';
 
 export interface SideDockSplitState {
@@ -67,7 +67,6 @@ export interface DockScopeState {
   activeTabId: string;
   width: number;
   widthRatio: number | null;
-  isFullScreen: boolean;
   bottomDrawerVisibility: BottomDrawerVisibility;
   bottomDrawerHeightPx: number;
   bottomDrawerTabs: RightDockTab[];
@@ -112,7 +111,6 @@ export const DEFAULT_THREAD_SCOPE_STATE: DockScopeState = Object.freeze({
   activeTabId: 'agents',
   width: DEFAULT_DOCK_WIDTH,
   widthRatio: null,
-  isFullScreen: false,
   bottomDrawerVisibility: 'closed',
   bottomDrawerHeightPx: DEFAULT_BOTTOM_DRAWER_HEIGHT_PX,
   bottomDrawerTabs: [],
@@ -123,9 +121,16 @@ export const DEFAULT_THREAD_SCOPE_STATE: DockScopeState = Object.freeze({
 
 export function resolveDockScopeKey(
   workMode: 'code' | 'chat' | 'agent',
-  threadId?: string | null
+  threadId?: string | null,
+  spaceKey?: string | null
 ): DockScopeKey {
   if (workMode === 'code') return 'code';
+  if (workMode === 'chat' && typeof spaceKey === 'string' && spaceKey.trim().length > 0) {
+    const normalizedSpaceKey = spaceKey.trim().replace(/^(?:space:)+/, '').trim();
+    if (normalizedSpaceKey.length > 0) {
+      return `space:${normalizedSpaceKey}` as DockScopeKey;
+    }
+  }
   const trimmed = typeof threadId === 'string' ? threadId.trim() : '';
   return trimmed.length > 0 ? (`thread:${trimmed}` as DockScopeKey) : 'thread:none';
 }
@@ -305,7 +310,6 @@ export function sanitizeScopeState(raw: unknown): DockScopeState | null {
     activeTabId,
     width,
     widthRatio,
-    isFullScreen: Boolean(candidate.isFullScreen),
     bottomDrawerVisibility: sanitizeBottomDrawerVisibility(candidate.bottomDrawerVisibility),
     bottomDrawerHeightPx: clampBottomDrawerHeight(candidate.bottomDrawerHeightPx),
     bottomDrawerTabs: bottomSanitized.tabs,

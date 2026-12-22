@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { HtmlPreviewPane } from './HtmlPreviewPane';
+import { resetAppLocaleForTests } from '../../../lib/i18n';
+
+const ipcMocks = vi.hoisted(() => ({
+  isTauri: true,
+  startLocalHtmlPreview: vi.fn(async () => ({
+    sessionId: 'sess-1',
+    url: 'http://127.0.0.1:45678/__kite_preview/abc/index.html',
+    entryFile: 'C:/proj/index.html',
+    rootDir: 'C:/proj',
+    port: 45678,
+  })),
+}));
+
+const navMocks = vi.hoisted(() => ({
+  openBrowserInRightDock: vi.fn(),
+}));
+
+vi.mock('../../../lib/ipc', () => ({
+  isTauriEnvironment: () => ipcMocks.isTauri,
+  startLocalHtmlPreview: ipcMocks.startLocalHtmlPreview,
+}));
+
+vi.mock('../../../lib/terminalLinkNav', () => ({
+  openBrowserInRightDock: navMocks.openBrowserInRightDock,
+}));
+
+describe('HtmlPreviewPane', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ipcMocks.isTauri = true;
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  it('renders strict sandboxed HTML by default and toggles external CDN allowlist and viewports', () => {
+    render(
+      <HtmlPreviewPane
+        html={'<html><head><base href="https://evil.test/"></head><body><h1>Preview</h1></body></html>'}
+        title="index.html"
+        relativePath="designs/index.html"
+        workspaceId="ws-1"
+      />
+    );
+
+    const iframe = screen.getByTestId('html-preview-iframe') as HTMLIFrameElement;
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer');
+    const strictDoc = iframe.getAttribute('srcdoc') ?? '';
+    expect(strictDoc).toContain('<meta http-equiv="Content-Security-Policy"');
+    expect(strictDoc).toContain("connect-src 'none'");
+    expect(strictDoc).not.toContain('https://cdn.tailwindcss.com');
+    expect(strictDoc).not.toContain('evil.test');
+
+    fireEvent.click(screen.getByTestId('html-preview-external-cdn-toggle'));
+    expect(iframe.getAttribute('srcdoc') ?? '').toContain('https://cdn.tailwindcss.com');
+
+    fireEvent.click(screen.getByTestId('html-preview-vp-mobile'));
+    expect(iframe.style.width).toBe('390px');
+
+    fireEvent.click(screen.getByTestId('html-preview-vp-tablet'));
+    expect(iframe.style.width).toBe('768px');
+  });
+
+  it('starts an ephemeral local preview server and opens the loopback URL in Kite Browser', async () => {
+    render(
+      <HtmlPreviewPane
+        html="<h1>Hello</h1>"
+        title="index.html"
+        relativePath="designs/index.html"
+        workspaceId="ws-1"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('html-preview-open-browser'));
+
+    await waitFor(() => {
+      expect(ipcMocks.startLocalHtmlPreview).toHaveBeenCalledWith({
+        workspaceId: 'ws-1',
+        relativePath: 'designs/index.html',
+      });
+      expect(navMocks.openBrowserInRightDock).toHaveBeenCalledWith({
+        url: 'http://127.0.0.1:45678/__kite_preview/abc/index.html',
+        workspaceId: 'ws-1',
+      });
+    });
+  });
+
+  it('surfaces an inline alert when starting the local preview server fails', async () => {
+    ipcMocks.startLocalHtmlPreview.mockRejectedValueOnce(new Error('Preview port failed'));
+    render(
+      <HtmlPreviewPane
+        html="<h1>Hello</h1>"
+        title="index.html"
+        relativePath="designs/index.html"
+        workspaceId="ws-1"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('html-preview-open-browser'));
+    const alert = await screen.findByTestId('html-preview-error');
+    expect(alert).toHaveTextContent('Preview port failed');
+    expect(navMocks.openBrowserInRightDock).not.toHaveBeenCalled();
+  });
+});

@@ -340,10 +340,30 @@ describe('SidebarFooter Component', () => {
     expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
   });
 
-  it('renders RemoteNodePill above account-row when remote nodes exist and routes Manage Remote Nodes', async () => {
-    const user = userEvent.setup();
-    const onOpenSettings = vi.fn();
-    const onOpenRemoteSettings = vi.fn();
+  it('hides sidebar account footer while StatusBar is visible and restores it when StatusBar hides', async () => {
+    document.documentElement.dataset.statusbarVisible = 'true';
+    try {
+      const { container } = render(
+        <SidebarFooter
+          accountName="Matias"
+          appearance="dark"
+          onOpenSettings={vi.fn()}
+          onToggleAppearance={vi.fn()}
+          onOpenCommandPalette={vi.fn()}
+        />
+      );
+      expect(container.querySelector('.account-row')).toBeNull();
+
+      await act(async () => {
+        document.documentElement.dataset.statusbarVisible = 'false';
+      });
+      expect(container.querySelector('.account-row')).not.toBeNull();
+    } finally {
+      delete document.documentElement.dataset.statusbarVisible;
+    }
+  });
+
+  it('does not render RemoteNodePill in sidebar footer even when remote nodes exist', () => {
     mockUseRemoteNodes.mockReturnValue({
       ...makeEmptyRemoteNodesState(),
       nodes: [
@@ -364,25 +384,16 @@ describe('SidebarFooter Component', () => {
       ],
     });
 
-    const { container } = render(
+    render(
       <SidebarFooter
         accountName="Alex"
         appearance="dark"
-        onOpenSettings={onOpenSettings}
-        onOpenRemoteSettings={onOpenRemoteSettings}
+        onOpenSettings={vi.fn()}
+        onOpenRemoteSettings={vi.fn()}
         onToggleAppearance={vi.fn()}
       />
     );
 
-    const pill = screen.getByTestId('remote-node-pill');
-    const accountRow = container.querySelector('.account-row');
-    expect(pill).toHaveTextContent('Remote VPS');
-    expect(accountRow).not.toBeNull();
-    expect(pill.compareDocumentPosition(accountRow!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    await user.click(pill);
-    await user.click(screen.getByRole('button', { name: 'Manage Remote Nodes' }));
-    expect(onOpenRemoteSettings).toHaveBeenCalledTimes(1);
-    expect(onOpenSettings).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('remote-node-pill')).not.toBeInTheDocument();
   });
 });

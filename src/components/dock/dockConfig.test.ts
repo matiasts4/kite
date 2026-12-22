@@ -179,16 +179,35 @@ describe('dockConfig sidecar and mcp-app schema v5 persistence', () => {
     expect(mcpDef.renderIcon()).toBeTruthy();
   });
 
-  it('derives menu tabs, valid kinds, and tab configs directly from builtInPanelRegistry', async () => {
+  it('derives menu tabs strictly as files/diffs/terminal and prunes persisted browser and voice-transcript tabs from RightDock', async () => {
     const { VALID_TAB_KINDS } = await import('./dockConfig');
     const { builtInPanelRegistry } = await import('../../lib/panels/builtInPanels');
 
+    expect(STANDARD_MENU_TABS.map((t) => t.kind)).toEqual(['files', 'diffs', 'terminal']);
     expect(STANDARD_MENU_TABS.map((t) => t.kind)).toEqual(
       builtInPanelRegistry.getStandardMenuPanels().map((p) => p.kind)
     );
     expect(Array.from(VALID_TAB_KINDS).sort()).toEqual(
       Array.from(builtInPanelRegistry.getValidTabKinds()).sort()
     );
+
+    localStorage.setItem(
+      STORAGE_KEY_TABS,
+      JSON.stringify({
+        schemaVersion: 5,
+        tabs: [
+          { id: 'agents', kind: 'agents' },
+          { id: 'browser', kind: 'browser' },
+          { id: 'voice-transcript', kind: 'voice-transcript' },
+          { id: 'diffs', kind: 'diffs' },
+        ],
+        selectedId: 'browser',
+      }),
+    );
+
+    const restored = loadInitialTabs();
+    expect(restored.tabs.map((t) => t.kind)).toEqual(['agents', 'diffs']);
+    expect(restored.activeTabId).toBe('agents');
   });
 
   it('creates sequential multi-instance terminal tabs and round-trips them through storage', () => {

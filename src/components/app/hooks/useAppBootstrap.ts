@@ -147,6 +147,10 @@ export function useAppBootstrap({
       return;
     }
 
+    // Kick off cached/SQLite thread summaries concurrently with bootstrap so the sidebar
+    // paints immediately instead of stalling behind bootstrap completion.
+    const threadsPromise = loadThreads();
+
     try {
       const data: BootstrapResponse = await getBootstrap();
       setWorkspaces(data.workspaces || []);
@@ -160,7 +164,8 @@ export function useAppBootstrap({
         if (
           !bootstrappedRef.current &&
           !hadSavedWorkModeRef.current &&
-          isValidWorkMode(data.preferences.workMode)
+          isValidWorkMode(data.preferences.workMode) &&
+          data.preferences.workMode !== 'code'
         ) {
           const normalizedPref = normalizeWorkMode(data.preferences.workMode);
           setThreadSurface(normalizedPref.threadSurface);
@@ -235,7 +240,7 @@ export function useAppBootstrap({
             setCreditsLabel(creds.balance.toLocaleString());
           }
         }),
-        loadThreads(),
+        threadsPromise,
       ]);
     } catch (err: any) {
       console.error('Failed to bootstrap Studio:', err);

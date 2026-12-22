@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue, Suspense, lazy } from 'react';
-import { TitleBar } from './components/TitleBar';
-import { Sidebar, WorkMode } from './components/Sidebar';
+import { WindowCaptionOverlay } from './components/chrome/WindowCaptionOverlay';
+import { CollapsedSidebarChrome } from './components/chrome/SidebarTopChrome';
+import { CenterShellHeader } from './components/chrome/CenterShellHeader';
+import { StatusBar } from './components/status-bar/StatusBar';
+import { useStatusBarPrefs } from './components/status-bar/statusBarPrefs';
+import { Sidebar } from './components/Sidebar';
 import type { WorkspaceSessionTab, ChatThreadSummary } from './components/sidebar/types';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { openSettingsTab } from './lib/settingsNav';
@@ -61,6 +65,11 @@ import {
   setDockScopeVisible,
   useDockScopeState,
 } from './components/dock/dockScopeStore';
+import { resolveSpaceKey } from './lib/workbench/spaceScope';
+import {
+  resolveViewAnchorForThread,
+  useThreadViewAnchor,
+} from './lib/workbench';
 import { BottomDrawerHost } from './components/dock/BottomDrawerHost';
 import { LayoutShellComposer } from './components/layout-composer/LayoutShellComposer';
 import { hideAllBrowserSurfaces } from './components/views/browser/browserSurfaceRegistry';
@@ -70,10 +79,7 @@ import { Toaster } from './lib/toast';
 import { requestNewThread } from './lib/newThreadRequest';
 import { isEphemeralDraftId } from './lib/ephemeralDraft';
 import './lib/sessionThreadActivity';
-import {
-  readLastSelectedAgentThread,
-  writeLastSelectedAgentThread,
-} from './components/views/chat/hooks/useChatGridPersistence';
+import { readCachedChatSummaries, readLastSelectedAgentThread, writeLastSelectedAgentThread } from './components/views/chat/hooks/useChatGridPersistence';
 import { getPlatform } from './lib/shortcuts/shortcutsRegistry';
 import type { Workspace, AgentProfile, ProviderSlashCommand } from './types';
 import type { AgentViewMode } from './components/views/AgentsView';
@@ -99,16 +105,9 @@ import {
 } from './lib/ipc/templateCatalog';
 import { hydrateInstalledModsIntoRegistry } from './lib/ipc/modCatalog';
 import { readRegionModsState } from './lib/mods/modRuntime';
-import { useRegionMods } from './lib/mods/useRegionMods';
-import { useModHostSnapshot } from './lib/mods/useModHostSlice';
 import { listBuiltInMods } from './lib/mods/modRegistry';
 import type { ModWidgetAction } from './lib/mods/modTypes';
-import {
-  WorkspaceStatusBar,
-  computeToastBottomOffset,
-  countVisibleStatusBarMods,
-  resolveStatusBarMounted,
-} from './components/mods/WorkspaceStatusBar';
+import { computeToastBottomOffset } from './components/mods/WorkspaceStatusBar';
 import { useModHostDataPublisher } from './components/app/useModHostDataPublisher';
 import {
   dispatchPanelCommand,
@@ -127,7 +126,7 @@ import { initArgosRemoteBridge } from './lib/remote/argosRemoteBridge';
 import { useWorkspaceGitSummary, useWorkspaceGitSummaries } from './hooks/useWorkspaceGitSummary';
 import { listAgentGroups, type AgentGroupRoom } from './lib/ipc/agentGroups';
 import { openDiffsInRightDock } from './lib/diffPreviewNav';
-import { openFileInRightDock } from './lib/filePreviewNav';
+import { openFileInCenterWorkbench } from './lib/filePreviewNav';
 import { openBrowserInRightDock } from './lib/terminalLinkNav';
 import { openSubagentInRightDock } from './lib/subagentNav';
 import { THREAD_GRID_CHANGED_EVENT, requestThreadSplit, type ThreadGridChangedDetail } from './lib/threadSplitNav';
@@ -173,9 +172,20 @@ export const App: React.FC = () => {
   const [selectedAgentThreadId, setSelectedAgentThreadId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
 
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(() => {
+    try { return localStorage.getItem('kite.selectedWorkspaceId') || null; } catch { return null; }
+  });
+  const [activeWorktreePath, setActiveWorktreePath] = useState<string | null>(null);
+  useEffect(() => {
+    if (!selectedWorkspaceId) return;
+    try { localStorage.setItem('kite.selectedWorkspaceId', selectedWorkspaceId); } catch {}
+  }, [selectedWorkspaceId]);
+
   const activeDockThreadId = isViewingAgent ? selectedAgentThreadId : selectedThreadId;
   const deferredDockThreadId = useDeferredValue(activeDockThreadId);
-  const dockScopeKey = resolveDockScopeKey(workMode, activeDockThreadId);
+  const activeSpaceKey = resolveSpaceKey({ workspaceId: selectedWorkspaceId, worktreePath: activeWorktreePath });
+  const activeViewAnchor = useThreadViewAnchor(activeDockThreadId);
+  const dockScopeKey = resolveDockScopeKey(workMode, activeViewAnchor);
   const dockScopeKeyRef = useRef<DockScopeKey>(dockScopeKey);
   dockScopeKeyRef.current = dockScopeKey;
   const dockScopeState = useDockScopeState(dockScopeKey);
@@ -231,22 +241,6 @@ export const App: React.FC = () => {
     resetThemeOverrides,
     resetAllCustomizations,
   } = useAppTheme();
-
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem('kite.selectedWorkspaceId') || null;
-    } catch {
-      return null;
-    }
-  });
-
-  useEffect(() => {
-    if (selectedWorkspaceId) {
-      try {
-        localStorage.setItem('kite.selectedWorkspaceId', selectedWorkspaceId);
-      } catch {}
-    }
-  }, [selectedWorkspaceId]);
 
   const { activeTemplate, previewTemplateManifest } = useAppTemplate({
     mode: workMode === 'code' ? 'code' : 'chat',
@@ -380,7 +374,11 @@ export const App: React.FC = () => {
     } catch {}
     return [];
   });
-  const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
+  const [threads, setThreads] = useState<ChatThreadSummary[]>(() => readCachedChatSummaries() as unknown as ChatThreadSummary[]);
+  useEffect(() => {
+    const nextWt = selectedThreadId ? (threads.find((t) => t.id === selectedThreadId)?.worktreePath ?? null) : null;
+    setActiveWorktreePath((prev) => (prev === nextWt ? prev : nextWt));
+  }, [selectedThreadId, threads]);
   const agentsRef = useRef<AgentProfile[]>(agents);
   agentsRef.current = agents;
   const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
@@ -1004,16 +1002,13 @@ export const App: React.FC = () => {
           setMarketplaceOpen(false);
           setRightDockVisible(true);
           openBrowserInRightDock({
-            ...(typeof payload.url === 'string' && payload.url.trim()
-              ? { url: payload.url.trim() }
-              : {}),
+            ...(typeof payload.url === 'string' && payload.url.trim() ? { url: payload.url.trim() } : {}),
             workspaceId: selectedWorkspaceIdRef.current ?? null,
-            threadId:
-              typeof payload.threadId === 'string' && payload.threadId.trim()
-                ? payload.threadId.trim()
-                : selectedThreadIdRef.current,
+            threadId: typeof payload.threadId === 'string' && payload.threadId.trim() ? payload.threadId.trim() : selectedThreadIdRef.current,
+            placement: 'right-dock',
+            focusOnNavigation: false,
           });
-          sendUiAck({ reqId: custom.detail.reqId, ok: true, data: { panel: 'browser', operation } });
+          sendUiAck({ reqId: custom.detail.reqId, ok: true, data: { panel: 'browser', operation, surfaceId: getLiveStageSnapshot().browserSurfaceId ?? undefined } });
           return;
         }
         if (
@@ -1550,6 +1545,7 @@ export const App: React.FC = () => {
   );
   const handleOpenArchivedChats = useCallback(() => setIsArchivedChatsOpen(true), []);
   const handleConnectSsh = useCallback(() => setIsSshModalOpen(true), []);
+  const handleOpenRemoteNodes = useCallback(() => openSettingsTab('remote'), []);
   const handleCloseRightDock = useCallback(() => setRightDockVisible(false), []);
   const handleStartAgentFromDock = useCallback(() => {
     setRightDockVisible(false);
@@ -1873,12 +1869,8 @@ export const App: React.FC = () => {
         });
         return;
       }
-      setRightDockVisible(true);
-      openFileInRightDock({
-        candidate: relativePath,
-        line: line ?? null,
-        workspaceId: targetWs,
-      });
+      const claimed = openFileInCenterWorkbench({ path: relativePath, line: line ?? null, workspaceId: targetWs, preview: true });
+      if (!claimed) setRightDockVisible(true);
     },
     [effectiveDockWorkspaceId, selectedWorkspaceId, setRightDockVisible]
   );
@@ -1899,22 +1891,10 @@ export const App: React.FC = () => {
     []
   );
 
-  const { enabledMods: enabledStatusBarMods } = useRegionMods('status-bar');
-  const modHostSnapshot = useModHostSnapshot();
+  const [statusBarPrefs] = useStatusBarPrefs();
   const effectiveModWorkspaceId = effectiveDockWorkspaceId ?? selectedWorkspaceId;
   const effectiveModMode: 'code' | 'chat' = workMode === 'code' ? 'code' : 'chat';
-  const visibleStatusBarModCount = useMemo(
-    () =>
-      countVisibleStatusBarMods(enabledStatusBarMods, modHostSnapshot, {
-        workspaceId: effectiveModWorkspaceId,
-        effectiveMode: effectiveModMode,
-      }),
-    [enabledStatusBarMods, modHostSnapshot, effectiveModWorkspaceId, effectiveModMode]
-  );
-  const isStatusBarMounted = resolveStatusBarMounted(
-    layoutStructure.statusBar === 'visible',
-    visibleStatusBarModCount
-  );
+  const isStatusBarMounted = statusBarPrefs.visible;
 
   const handleModFocusThread = useCallback(
     (threadId: string) => {
@@ -2052,8 +2032,8 @@ export const App: React.FC = () => {
         return;
       }
       if (targetThreadId && workModeRef.current === 'chat' && threadSurfaceRef.current === 'thread') {
-        const targetScope = resolveDockScopeKey('chat', targetThreadId);
-        setDockScopeVisible(targetScope, (prev) => !prev);
+        const targetAnchor = resolveViewAnchorForThread(targetThreadId);
+        setDockScopeVisible(resolveDockScopeKey('chat', targetAnchor), (prev) => !prev);
         return;
       }
       setRightDockVisible((v) => !v);
@@ -2069,43 +2049,31 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('kite:toggle-right-dock', onToggleDock);
   }, [handleToggleSidePanel]);
   const isThreadHeaderManagingDockToggle =
-    workMode === 'chat' &&
-    threadSurface === 'thread' &&
-    !routinesOpen &&
-    !campaignsOpen &&
-    !marketplaceOpen &&
-    !remoteWorkspaceTarget &&
-    activeWorkspaceStage === 'default' &&
-    visibleThreadPaneCount > 0;
+    workMode === 'chat' && threadSurface === 'thread' && !routinesOpen && !campaignsOpen &&
+    !marketplaceOpen && !remoteWorkspaceTarget && activeWorkspaceStage === 'default' && visibleThreadPaneCount > 0;
+  const layoutComp = layoutStructure.shellComposition;
+  const isLayoutSuppressed = routinesOpen || campaignsOpen || marketplaceOpen || remoteWorkspaceMode === 'node-ops';
+  const isLayoutComposed = !isLayoutSuppressed && effectiveLayoutManifest.id !== 'default' && Boolean(
+    layoutStructure.surfaceTree || (layoutComp?.topBand && layoutComp.topBand !== 'none') ||
+    (layoutComp?.bottomBand && layoutComp.bottomBand !== 'none') ||
+    (layoutComp?.workspaceCompanion && layoutComp.workspaceCompanion !== 'none') || layoutComp?.frameWorkspace
+  );
+  const isWorkbenchOwningTopChrome =
+    workMode === 'chat' && threadSurface === 'thread' && !isLayoutComposed && activeWorkspaceStage === 'default' &&
+    !routinesOpen && !campaignsOpen && !marketplaceOpen && !remoteWorkspaceTarget?.nodeId;
+  const isThreadHeaderOwningTopChrome = isThreadHeaderManagingDockToggle && !isLayoutComposed && !isWorkbenchOwningTopChrome;
   const hasBottomDrawerMounted = dockScopeState.bottomDrawerVisibility !== 'closed';
-  const effectiveSeededSidebarWidthPx =
-    effectiveLayoutManifest.id !== 'default'
-      ? (layoutStructure.resizeOverrides.sidebarWidthPx ?? layoutStructure.proportions.sidebarWidthPx)
-      : undefined;
+  const effectiveSeededSidebarWidthPx = effectiveLayoutManifest.id !== 'default'
+    ? (layoutStructure.resizeOverrides.sidebarWidthPx ?? layoutStructure.proportions.sidebarWidthPx) : undefined;
   const workspaceShellStyle = React.useMemo<React.CSSProperties | undefined>(() => {
     if (effectiveLayoutManifest.id === 'default') return undefined;
     const vars: Record<string, string> = {};
-    if (typeof effectiveSeededSidebarWidthPx === 'number') {
-      vars['--layout-sidebar-width'] = `${effectiveSeededSidebarWidthPx}px`;
-    }
-    const bottomHeightPx =
-      layoutStructure.resizeOverrides.bottomDrawerHeightPx ??
-      layoutStructure.bottomDrawer.heightPx ??
-      layoutStructure.proportions.bottomDockHeightPx;
-    if (typeof bottomHeightPx === 'number') {
-      vars['--layout-bottom-height'] = `${bottomHeightPx}px`;
-    }
+    if (typeof effectiveSeededSidebarWidthPx === 'number') vars['--layout-sidebar-width'] = `${effectiveSeededSidebarWidthPx}px`;
+    const bottomHeightPx = layoutStructure.resizeOverrides.bottomDrawerHeightPx ?? layoutStructure.bottomDrawer.heightPx ?? layoutStructure.proportions.bottomDockHeightPx;
+    if (typeof bottomHeightPx === 'number') vars['--layout-bottom-height'] = `${bottomHeightPx}px`;
     return Object.keys(vars).length > 0 ? (vars as React.CSSProperties) : undefined;
-  }, [
-    effectiveLayoutManifest.id,
-    effectiveSeededSidebarWidthPx,
-    layoutStructure.resizeOverrides.bottomDrawerHeightPx,
-    layoutStructure.bottomDrawer.heightPx,
-    layoutStructure.proportions.bottomDockHeightPx,
-  ]);
-  const shellOccluded =
-    isUsageModalOpen ||
-    isWhatsNewOpen ||
+  }, [effectiveLayoutManifest.id, effectiveSeededSidebarWidthPx, layoutStructure.resizeOverrides.bottomDrawerHeightPx, layoutStructure.bottomDrawer.heightPx, layoutStructure.proportions.bottomDockHeightPx]);
+  const shellOccluded = isUsageModalOpen || isWhatsNewOpen ||
     isArchivedChatsOpen ||
     isSshModalOpen ||
     settingsOpen ||
@@ -2139,22 +2107,45 @@ export const App: React.FC = () => {
                 ? workspaces.find((w) => w.id === selectedWorkspaceId)?.displayName || t('viewCode')
                 : threads.find((tItem) => tItem.id === selectedThreadId)?.title || t('viewThreads');
 
-  const handleTitleBarModeChange = useCallback(
-    (m: WorkMode) => {
-      setWorkMode(m);
-      React.startTransition(() => {
-        setSettingsOpen((prev) => (prev ? false : prev));
-        setRoutinesOpen((prev) => (prev ? false : prev));
-        setCampaignsOpen((prev) => (prev ? false : prev));
-        setMarketplaceOpen((prev) => (prev ? false : prev));
-        setRemoteWorkspaceTarget((prev) => (prev ? null : prev));
-        closeWorkspaceStage();
-      });
-    },
-    [setWorkMode, closeWorkspaceStage],
-  );
   const handleToggleSidebar = useCallback(() => setSidebarVisible((v) => !v), []);
   const handleOpenUsageModal = useCallback(() => setIsUsageModalOpen(true), []);
+  const handleOpenNotifications = useCallback((rect?: DOMRect) => {
+    setIsNotificationsOpen((prev) => {
+      if (prev) {
+        setNotificationsAnchor(null);
+        return false;
+      }
+      setNotificationsAnchor(rect ?? null);
+      return true;
+    });
+  }, []);
+  const activeEngine = isViewingAgent
+    ? agents.find((a) => a.id === selectedAgentId)?.engine
+    : threads.find((tItem) => tItem.id === selectedThreadId)?.provider;
+  const activeSessionTitle = isViewingAgent
+    ? agents.find((a) => a.id === selectedAgentId)?.name
+    : threads.find((tItem) => tItem.id === selectedThreadId)?.title;
+  const windowControlsInsetPx = appPlatform === 'macos' ? 0 : 138;
+  const isSidebarShown = sidebarVisible || sidebarRailMounted;
+  const collapsedSidebarInsetPx = !isSidebarShown
+    ? (appPlatform === 'macos' ? 156 : 76)
+    : (appPlatform === 'macos' && layoutStructure.sidebarPosition === 'right' ? 80 : 0);
+  const isRightSideDockAtTopRight = rightDockVisible && !isBottomOnlyDockLayout;
+  const isRightSideFullSidebarAtTopRight =
+    isSidebarShown &&
+    layoutStructure.sidebarPosition === 'right' &&
+    layoutStructure.sidebarMode !== 'icon-rail';
+  const isRightSideIconRailAtTopRight =
+    isSidebarShown &&
+    layoutStructure.sidebarPosition === 'right' &&
+    layoutStructure.sidebarMode === 'icon-rail';
+  const centerCaptionInsetPx =
+    isRightSideDockAtTopRight || isRightSideFullSidebarAtTopRight
+      ? 0
+      : isRightSideIconRailAtTopRight
+        ? Math.max(0, windowControlsInsetPx - 48)
+        : windowControlsInsetPx;
+  const showCenterDockToggle = !isThreadHeaderManagingDockToggle && !isWorkbenchOwningTopChrome && (!rightDockVisible || isBottomOnlyDockLayout);
 
   return (
     <div
@@ -2164,14 +2155,22 @@ export const App: React.FC = () => {
     >
       <div
         className="app-frame app-frame--scaled"
+        data-chrome-mode="full-height"
+        data-platform={appPlatform}
         data-palette={palette}
         data-theme={appearance}
         data-active-view={activeViewAttr}
         data-work-mode={workMode}
         data-active-agent-id={activeAgentIdAttr}
         data-active-view-title={activeViewTitleAttr}
+        data-thread-top-chrome={isThreadHeaderOwningTopChrome ? 'true' : 'false'}
+        data-workbench-top-chrome={isWorkbenchOwningTopChrome ? 'true' : undefined}
         style={{
           '--ui-scale': '1',
+          '--chrome-band-height': '36px',
+          '--window-controls-inset': `${windowControlsInsetPx}px`,
+          '--collapsed-sidebar-inset': `${collapsedSidebarInsetPx}px`,
+          '--center-caption-inset': `${centerCaptionInsetPx}px`,
           width: '100vw',
           height: '100vh',
           display: 'flex',
@@ -2183,42 +2182,13 @@ export const App: React.FC = () => {
         {/* Ambient Stage Backdrop & Surface Atmosphere */}
         <StageBackdrop customizations={customizations} />
 
-        {/* Top Frameless TitleBar */}
-        <TitleBar
-          title="Kite"
-          activeMode={workMode}
-          onModeChange={handleTitleBarModeChange}
-          sidebarVisible={sidebarVisible}
-          onToggleSidebar={handleToggleSidebar}
-          sidebarPosition={layoutStructure.sidebarPosition}
-          platform={appPlatform}
-          browserVisible={
-            isBottomOnlyDockLayout
-              ? dockScopeState.bottomDrawerVisibility === 'open'
-              : rightDockVisible
-          }
-          onToggleBrowser={
-            isThreadHeaderManagingDockToggle ? undefined : () => handleToggleSidePanel()
-          }
-          dockPosition={layoutStructure.dockPosition}
-          operatorVisible={operatorOpen}
-          onToggleOperator={toggleOperator}
-          settingsOpen={false}
-          unreadCount={unreadCount}
-          activeEngine={isViewingAgent ? agents.find((a) => a.id === selectedAgentId)?.engine : threads.find((t) => t.id === selectedThreadId)?.provider}
-          activeSessionTitle={isViewingAgent ? agents.find((a) => a.id === selectedAgentId)?.name : threads.find((t) => t.id === selectedThreadId)?.title}
-          onOpenNotifications={(rect) => {
-            setIsNotificationsOpen((prev) => {
-              if (prev) {
-                setNotificationsAnchor(null);
-                return false;
-              }
-              setNotificationsAnchor(rect ?? null);
-              return true;
-            });
-          }}
-          onOpenUsage={handleOpenUsageModal}
-        />
+        {!isSidebarShown && (
+          <CollapsedSidebarChrome
+            platform={appPlatform}
+            sidebarPosition={layoutStructure.sidebarPosition}
+            onToggleSidebar={handleToggleSidebar}
+          />
+        )}
 
         <GuidedLoginBanner />
 
@@ -2236,6 +2206,8 @@ export const App: React.FC = () => {
           <Sidebar
             hidden={!sidebarVisible}
             onRailPresenceChange={setSidebarRailMounted}
+            platform={appPlatform}
+            onToggleSidebar={handleToggleSidebar}
             mode={workMode}
             activeThreadSurface={threadSurface}
             routinesOpen={routinesOpen}
@@ -2346,23 +2318,36 @@ export const App: React.FC = () => {
           />
 
           {/* Center stage wrapped in LayoutShellComposer (100% display:contents passthrough on default). */}
-          <LayoutShellComposer
-            activeLayoutId={effectiveLayoutManifest.id}
-            suppressed={routinesOpen || campaignsOpen || marketplaceOpen || remoteWorkspaceMode === 'node-ops'}
-            rightDockOpen={rightDockVisible}
-            onToggleRightDock={handleToggleRightDock}
-            scopeKey={dockScopeKey} isOccluded={shellOccluded}
-            modRuntimeData={modRuntimeData} onModAction={handleModAction}
-            onOpenFile={handleOpenModFile} onStartAgent={handleStartAgentFromDock}
-            onOpenBrowserUrl={handleModOpenBrowserUrl}
-            workspaces={workspaces} threads={threads} agents={agents}
-            selectedWorkspaceId={selectedWorkspaceId} selectedThreadId={selectedThreadId} workMode={workMode}
-            onSelectThread={handleStageSelectThread}
-            onSelectWorkspace={handleStageSelectWorkspace}
-            onNewChat={handleNewGlobalChat}
-          >
-            <ErrorBoundary name="WorkspaceStage">
-              <AppMainStage
+          {(() => {
+            const centerShellHeaderNode = !isThreadHeaderOwningTopChrome && !isWorkbenchOwningTopChrome ? (
+              <CenterShellHeader
+                activeViewTitle={activeViewTitleAttr} platform={appPlatform}
+                dockVisible={isBottomOnlyDockLayout ? dockScopeState.bottomDrawerVisibility === 'open' : rightDockVisible}
+                dockPosition={layoutStructure.dockPosition} showDockToggle={showCenterDockToggle}
+                onToggleDock={() => handleToggleSidePanel()}
+              />
+            ) : undefined;
+            return (
+              <LayoutShellComposer
+                activeLayoutId={effectiveLayoutManifest.id} suppressed={isLayoutSuppressed}
+                rightDockOpen={rightDockVisible} onToggleRightDock={handleToggleRightDock}
+                scopeKey={dockScopeKey} isOccluded={shellOccluded}
+                modRuntimeData={modRuntimeData} onModAction={handleModAction}
+                onOpenFile={handleOpenModFile} onStartAgent={handleStartAgentFromDock}
+                onOpenBrowserUrl={handleModOpenBrowserUrl}
+                workspaces={workspaces} threads={threads} agents={agents}
+                selectedWorkspaceId={selectedWorkspaceId} selectedThreadId={selectedThreadId} workMode={workMode}
+                onSelectThread={handleStageSelectThread} onSelectWorkspace={handleStageSelectWorkspace}
+                onNewChat={handleNewGlobalChat}
+                chromeHeader={isLayoutComposed ? centerShellHeaderNode : undefined}
+              >
+                <ErrorBoundary name="WorkspaceStage">
+                  <AppMainStage
+                    centerHeader={isLayoutComposed || isThreadHeaderOwningTopChrome || isWorkbenchOwningTopChrome ? undefined : centerShellHeaderNode}
+                    rightDockVisible={rightDockVisible}
+                    dockPosition={layoutStructure.dockPosition}
+                    onToggleRightDock={handleToggleRightDock}
+                    onNewThread={handleNewGlobalChat}
                 workMode={workMode}
                 setWorkMode={setWorkMode}
                 threadSurface={threadSurface}
@@ -2373,6 +2358,7 @@ export const App: React.FC = () => {
                 setAgents={setAgents}
                 selectedWorkspaceId={selectedWorkspaceId}
                 setSelectedWorkspaceId={setSelectedWorkspaceId}
+                spaceKey={activeSpaceKey} worktreePath={activeWorktreePath}
                 selectedAgentId={selectedAgentId}
                 setSelectedAgentId={setSelectedAgentId}
                 selectedAgentThreadId={selectedAgentThreadId}
@@ -2412,9 +2398,11 @@ export const App: React.FC = () => {
                 onOpenWorkspaceStage={setActiveWorkspaceStage}
                 onCloseWorkspaceStage={closeWorkspaceStage}
                 onMarkThreadRead={markThreadReadIfNeeded}
-              />
-            </ErrorBoundary>
-          </LayoutShellComposer>
+                  />
+                </ErrorBoundary>
+              </LayoutShellComposer>
+            );
+          })()}
 
           {/* Resizable Bottom Drawer (5-Region Grid bottom-drawer area) */}
           <ErrorBoundary name="BottomDrawerHost">
@@ -2456,21 +2444,33 @@ export const App: React.FC = () => {
                   layoutResizeWidthPx={layoutStructure.resizeOverrides.sideDockWidthPx}
                   modRuntimeData={modRuntimeData}
                   onModAction={handleModAction}
+                  dockToggleTestId={isWorkbenchOwningTopChrome || !isThreadHeaderManagingDockToggle ? 'side-panel-toggle' : 'side-dock-close-toggle'}
                 />
               </Suspense>
             </ErrorBoundary>
           )}
         </div>
 
-        {/* Optional Region Mod Host bottom status bar (renders null on default with no status-bar mods) */}
-        <WorkspaceStatusBar
-          data={modRuntimeData}
-          onAction={handleModAction}
-          activeLayoutName={effectiveLayoutManifest.name}
-          activeLayoutId={effectiveLayoutManifest.id}
-          statusBarVisibleByLayout={layoutStructure.statusBar === 'visible'}
+        <StatusBar
+          accountControls={{ accountName, appearance, onToggleAppearance: handleToggleAppearance, onOpenSettings: handleOpenSettings, onOpenCommandPalette: handleOpenCommandPalette, runningAgentsCount: statusRunningCount }}
+          platform={appPlatform}
+          operatorVisible={operatorOpen}
+          onToggleOperator={toggleOperator}
+          unreadCount={unreadCount}
+          onOpenNotifications={handleOpenNotifications}
+          activeSessionTitle={activeSessionTitle}
+          activeEngine={activeEngine}
           workspaceId={effectiveModWorkspaceId}
+          threadId={activeDockThreadId}
           effectiveMode={effectiveModMode}
+          activeLayoutId={effectiveLayoutManifest.id}
+          activeLayoutName={effectiveLayoutManifest.name}
+          modRuntimeData={modRuntimeData}
+          onModAction={handleModAction}
+          onOpenFile={handleOpenModFile}
+          onOpenUsage={handleOpenUsageModal}
+          onOpenHosts={handleConnectSsh}
+          onOpenRemoteNodes={handleOpenRemoteNodes}
         />
 
         {/* Auxiliary Dialogs & Modals */}
@@ -2679,6 +2679,7 @@ export const App: React.FC = () => {
             right: 24,
           }}
         />
+        <WindowCaptionOverlay platform={appPlatform} />
       </div>
     </div>
   );

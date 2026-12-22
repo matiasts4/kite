@@ -208,3 +208,10 @@ html[data-theme='light'] .canto-kite-scope,
   --p-glass-highlight: var(--glass-highlight, var(--vl-inset, inset 0 1px 0 oklch(1 0 0)));
   --p-glass-shadow: var(--glass-shadow, var(--vl-shadow-card, 0 14px 28px -18px oklch(0 0 0 / 0.18)));
 }
+
+/* Keep Canto's floating update card on Kite's high-opacity overlay surface (matching legacy .update-detail-card)
+   instead of --glass-elevated-bg (52–84% alpha) so status/error cards stay crisp with zero backdrop-filter blur. */
+.canto-kite-scope.canto-update-card,
+[data-canto-root] .canto-update-card {
+  background-color: var(--p-glass-overlay, var(--menu-plate, var(--pane)));
+}

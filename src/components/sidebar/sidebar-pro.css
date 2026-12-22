@@ -872,7 +872,8 @@
   position: relative;
   border-radius: var(--control-radius);
   min-height: var(--control-row);
-  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--glass-elevated-bg, var(--block-fill)) 38%, transparent);
+  border: 1px solid color-mix(in srgb, var(--vl-stroke) 32%, transparent);
   box-shadow: none;
   transition:
     background-color var(--duration-ink) var(--ease-ink),
@@ -887,14 +888,14 @@
 .chat-rail .chat-thread-row:hover:not(.chat-thread-row--selected, .chat-thread-row--dimmed, .chat-thread-row--on-screen),
 .chat-rail .chat-thread-row--menu-open:not(.chat-thread-row--selected, .chat-thread-row--dimmed, .chat-thread-row--on-screen) {
   background: var(--hover-fill);
-  border-color: transparent;
+  border-color: var(--shell-seam, var(--block-stroke));
   color: var(--text-primary);
 }
 
 .chat-rail .chat-thread-row.chat-thread-row--selected,
 .chat-rail .chat-thread-row.chat-thread-row--active {
   background: var(--selected-fill);
-  border-color: transparent;
+  border-color: var(--vl-stroke-strong, var(--vl-stroke));
   box-shadow: none;
   color: var(--text-primary);
 }
@@ -908,7 +909,7 @@
 }
 
 .chat-rail .chat-thread-row__select,
-.chat-rail .chat-thread-list--nested .chat-thread-row.chat-thread-row--nested .chat-thread-row__select {
+.chat-rail .chat-thread-row--nested .chat-thread-row__select {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -924,16 +925,14 @@
   padding-bottom: 6px;
 }
 
+/* Keep horizontal padding constant on hover so thread titles, timestamps, and row spacing never shift. */
 .chat-rail .chat-thread-row:hover .chat-thread-row__select,
 .chat-rail .chat-thread-row:has(:focus-visible) .chat-thread-row__select,
-.chat-rail .chat-thread-row--menu-open .chat-thread-row__select {
-  padding-right: 54px;
-}
-
+.chat-rail .chat-thread-row--menu-open .chat-thread-row__select,
 .chat-rail .chat-thread-row:has(.chat-thread-row__actions > :nth-child(3)):hover .chat-thread-row__select,
 .chat-rail .chat-thread-row:has(.chat-thread-row__actions > :nth-child(3)):has(:focus-visible) .chat-thread-row__select,
 .chat-rail .chat-thread-row--menu-open:has(.chat-thread-row__actions > :nth-child(3)) .chat-thread-row__select {
-  padding-right: 76px;
+  padding-right: 8px;
 }
 
 .chat-rail .chat-thread-row__dot:not(.chat-thread-row__dot--running) {
@@ -1612,7 +1611,7 @@ html[data-pointer-dragging='true'] * {
 }
 
 .chat-rail[data-thread-dragging='true'] .chat-thread-row:hover {
-  background: transparent;
+  background: color-mix(in srgb, var(--glass-elevated-bg, var(--block-fill)) 38%, transparent);
 }
 
 .chat-rail[data-thread-dragging='true'] .chat-thread-row__actions {

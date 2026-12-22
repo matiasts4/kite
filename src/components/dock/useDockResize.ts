@@ -3,7 +3,6 @@ import { setBrowserDragPassthrough } from '../../lib/ipc/browser';
 import {
   BROWSER_DRAG_BOUNDS_EVENT,
   BROWSER_DRAG_STATE_EVENT,
-  invalidateBrowserChromeRectCache,
   setBrowserDragChromeCacheActive,
 } from '../views/browser/browserGeometry';
 import { isViewportCollapsedOrHidden, readStableViewportWidth } from '../../lib/viewportGuard';
@@ -40,8 +39,6 @@ export interface UseDockResizeParams {
   scopeState: DockScopeState;
   tabs: DockTabItem[];
   activeTabId: string;
-  isFullScreen: boolean;
-  setIsFullScreen: (next: boolean | ((prev: boolean) => boolean)) => void;
   activeLayoutId?: string;
   seededDockRatioPct?: number;
   layoutResizeWidthPx?: number;
@@ -55,8 +52,6 @@ export function useDockResize({
   scopeState,
   tabs,
   activeTabId,
-  isFullScreen,
-  setIsFullScreen,
   activeLayoutId,
   seededDockRatioPct,
   layoutResizeWidthPx,
@@ -122,53 +117,6 @@ export function useDockResize({
   useEffect(() => {
     setDragging(false);
   }, [effectiveScopeKey]);
-
-  // Set inert on background siblings while maximized/fullscreen
-  useLayoutEffect(() => {
-    const el = asideRef.current;
-    const parent = el?.parentElement;
-    if (!isFullScreen || !el || !parent) return;
-
-    const siblings = Array.from(parent.children).filter(
-      (child): child is HTMLElement =>
-        child instanceof HTMLElement &&
-        child !== el &&
-        !child.classList.contains('app-browser-sidebar__spacer')
-    );
-
-    for (const s of siblings) {
-      s.setAttribute('inert', '');
-    }
-
-    return () => {
-      for (const s of siblings) {
-        s.removeAttribute('inert');
-      }
-    };
-  }, [isFullScreen]);
-
-  // Sync native WebView2 bounds immediately on fullscreen layout commit (zero 1-frame lag).
-  const prevFullScreenRef = useRef(isFullScreen);
-  useLayoutEffect(() => {
-    if (prevFullScreenRef.current === isFullScreen) return;
-    prevFullScreenRef.current = isFullScreen;
-    invalidateBrowserChromeRectCache();
-    window.dispatchEvent(
-      new CustomEvent(BROWSER_DRAG_BOUNDS_EVENT, { detail: { forceFullPresent: true } })
-    );
-  }, [isFullScreen]);
-
-  // Handle Escape key to exit fullscreen
-  useEffect(() => {
-    if (!isFullScreen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsFullScreen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullScreen, setIsFullScreen]);
 
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const suppressNextWidthGlideRef = useRef<boolean>(false);
@@ -340,7 +288,6 @@ export function useDockResize({
     if (
       !visible ||
       dragging ||
-      isFullScreen ||
       prevViewport !== viewportWidth ||
       dockPhaseRef.current !== 'open' ||
       prefersReducedMotion() ||
@@ -359,7 +306,6 @@ export function useDockResize({
     viewportWidth,
     visible,
     dragging,
-    isFullScreen,
     effectiveScopeKey,
     cancelWidthGlide,
     materializedScopePairsRef,
@@ -375,7 +321,7 @@ export function useDockResize({
   }, [cancelOpenSchedule, cancelCloseSchedule, cancelWidthGlide]);
 
   const onGripDown = (event: React.PointerEvent<HTMLElement>) => {
-    if (event.button !== 0 || isFullScreen) return;
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
     activeDragCleanupRef.current?.();
@@ -486,7 +432,6 @@ export function useDockResize({
   };
 
   const onGripDoubleClick = () => {
-    if (isFullScreen) return;
     if (effectiveLayoutIdRef.current !== 'default') {
       resetLayoutResizeOverrides(effectiveLayoutIdRef.current, 'sideDockWidthPx');
       return;
@@ -636,13 +581,13 @@ export function useDockResize({
   const effectiveSplitRatioPct = scopeState.sideDockSplit.ratioPct;
 
   useLayoutEffect(() => {
-    if (dragging || isFullScreen || isEntering || isClosing) return;
+    if (dragging || isEntering || isClosing) return;
     const asideEl = asideRef.current;
     if (!asideEl) return;
     asideEl.style.setProperty('--app-browser-width', `${renderedPanelWidth}px`);
     asideEl.style.width = `${renderedPanelWidth}px`;
     asideEl.style.minWidth = `${renderedPanelWidth}px`;
-  }, [dragging, isFullScreen, isEntering, isClosing, dockMounted, renderedPanelWidth]);
+  }, [dragging, isEntering, isClosing, dockMounted, renderedPanelWidth]);
 
   useLayoutEffect(() => {
     if (draggingSplit || !isSplitActive) return;
@@ -651,23 +596,21 @@ export function useDockResize({
     primaryEl.style.flexBasis = `${effectiveSplitRatioPct}%`;
   }, [draggingSplit, isSplitActive, effectiveSplitRatioPct]);
 
-  const asideInlineStyle: React.CSSProperties | undefined = isFullScreen
-    ? undefined
-    : isEntering || isClosing
-      ? ({
-          '--app-browser-width': `${renderedPanelWidth}px`,
-          width: 0,
-          minWidth: 0,
-          opacity: 0,
-          flex: 'none',
-        } as React.CSSProperties)
-      : ({
-          '--app-browser-width': `${renderedPanelWidth}px`,
-          width: renderedPanelWidth,
-          minWidth: renderedPanelWidth,
-          opacity: 1,
-          flex: 'none',
-        } as React.CSSProperties);
+  const asideInlineStyle: React.CSSProperties = isEntering || isClosing
+    ? ({
+        '--app-browser-width': `${renderedPanelWidth}px`,
+        width: 0,
+        minWidth: 0,
+        opacity: 0,
+        flex: 'none',
+      } as React.CSSProperties)
+    : ({
+        '--app-browser-width': `${renderedPanelWidth}px`,
+        width: renderedPanelWidth,
+        minWidth: renderedPanelWidth,
+        opacity: 1,
+        flex: 'none',
+      } as React.CSSProperties);
 
   return {
     viewportWidth,

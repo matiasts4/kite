@@ -624,6 +624,19 @@ html:root[data-shell-reading-measure='focused']
   color: var(--text-primary);
 }
 
+.side-dock-split__pill--draggable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.side-dock-split__pill--draggable:active {
+  cursor: grabbing;
+}
+
+.side-dock-split__pill[data-dragging='true'] {
+  opacity: 0.4;
+}
+
 .side-dock-split__close {
   display: inline-flex;
   align-items: center;

@@ -17,8 +17,10 @@ import { McpAppFrame } from '../views/plugins/McpAppFrame';
 import type { DockTabItem } from './dockConfig';
 import type { DockScopeKey } from './dockScopeStore';
 
-const FilesView = React.lazy(() =>
-  import('../views/FilesView').then((m) => ({ default: m.FilesView }))
+const FilesExplorerPanel = React.lazy(() =>
+  import('../views/files/FilesExplorerPanel').then((m) => ({
+    default: m.FilesExplorerPanel,
+  }))
 );
 const DiffsView = React.lazy(() =>
   import('../views/diffs/DiffsView').then((m) => ({ default: m.DiffsView }))
@@ -131,9 +133,8 @@ export const PANEL_VIEW_RENDERERS: Record<
   ),
   files: (ctx) => (
     <React.Suspense fallback={<DockPanelLoadingFallback />}>
-      <FilesView
+      <FilesExplorerPanel
         key={ctx.effectiveScopeKey}
-        scopeKey={ctx.effectiveScopeKey}
         workspaceId={ctx.effectiveWorkspaceId}
         workspaces={ctx.workspaces}
         onSelectWorkspace={ctx.onSelectWorkspace}

@@ -1,5 +1,16 @@
 import React from 'react';
 import {
+  Bot,
+  Bug,
+  Code2,
+  Compass,
+  Globe,
+  Search,
+  ShieldCheck,
+  Waypoints,
+  type LucideIcon,
+} from 'lucide-react';
+import {
   resolvePackCharacter,
   resolvePackPixelState,
   type PackPixelState,
@@ -12,6 +23,13 @@ import {
   getBakedCharacterEntry,
   isBakedPixelCharacterPreset,
 } from '../pixelfx/PixelFxCharacterStage';
+import {
+  resolveSubagentVisualMode,
+  type SubagentCanonicalStatus,
+  type SubagentLucideIconName,
+  type SubagentVisualScope,
+} from '../../lib/subagentIdentity/subagentPresentation';
+import { BrandLogo } from './BrandLogo';
 import { usePackPixelPreset } from './PackCharacterAvatar';
 import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
 import './agent-indicators.css';
@@ -25,6 +43,33 @@ export type AgentRoleKind =
   | 'code'
   | 'orchestrator'
   | 'bot';
+
+const ROLE_LUCIDE_ICONS: Readonly<Record<SubagentLucideIconName, LucideIcon>> = {
+  Globe,
+  Search,
+  ShieldCheck,
+  Compass,
+  Bug,
+  Code2,
+  Waypoints,
+  Bot,
+};
+
+function mapCanonicalStatusClass(status: SubagentCanonicalStatus): string {
+  switch (status) {
+    case 'running':
+      return 'subagent-role-icon--running';
+    case 'waiting_approval':
+    case 'waiting_input':
+      return 'subagent-role-icon--waiting';
+    case 'completed':
+      return 'subagent-role-icon--completed';
+    case 'failed':
+      return 'subagent-role-icon--failed';
+    case 'stopped':
+      return 'subagent-role-icon--killed';
+  }
+}
 
 const ROLE_MATCHERS: Array<{ kind: AgentRoleKind; keywords: string[] }> = [
   {
@@ -96,49 +141,144 @@ export interface SubagentRoleIconProps {
   id?: string | null;
   name?: string | null;
   status?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  scope?: SubagentVisualScope | null;
+  hasPendingApproval?: boolean;
+  hasPendingUserInput?: boolean;
+  isSwarmMember?: boolean;
+  debugSurface?: boolean;
+  debugOptInPack?: boolean;
   size?: number;
   variant?: 'plain' | 'badge';
   className?: string;
 }
 
-/** Pixel Pack role avatar used for specialist agents and subagents across sidebars and cards. */
+/**
+ * Identity avatar for subagents, swarms, and autonomous agents.
+ * - Individual subagents (`scope="subagent"`, default) render a normalized provider logo
+ *   (falling back to a semantic Lucide role icon) inside a semantic status ring + optional corner dot.
+ * - Swarms (`scope="swarm"`), autonomous agents (`scope="autonomous-agent"`), and explicit
+ *   debug opt-ins preserve Character Pack pixel sprites.
+ */
 export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   typeName,
   role,
   id,
   name,
   status,
+  provider,
+  model,
+  scope,
+  hasPendingApproval = false,
+  hasPendingUserInput = false,
+  isSwarmMember = false,
+  debugSurface = false,
+  debugOptInPack = false,
   size = 20,
   variant = 'plain',
   className = '',
 }) => {
   const [pixelPreset] = usePackPixelPreset();
   useCharacterPackRegistryVersion();
-  const kind = resolveAgentRoleKind({ typeName, role, id, name });
-  const normalizedStatus = (status ?? '').trim().toLowerCase();
-  const statusClass =
-    normalizedStatus === 'running' ||
-    normalizedStatus === 'queued' ||
-    normalizedStatus === 'pending' ||
-    normalizedStatus === 'inprogress'
-      ? 'subagent-role-icon--running'
-      : normalizedStatus === 'waiting' ||
-          normalizedStatus === 'blocked' ||
-          normalizedStatus === 'needsinput' ||
-          normalizedStatus === 'pendingapproval'
-        ? 'subagent-role-icon--waiting'
-        : normalizedStatus === 'completed' || normalizedStatus === 'done'
-          ? 'subagent-role-icon--completed'
-          : normalizedStatus === 'failed' || normalizedStatus === 'error'
-            ? 'subagent-role-icon--failed'
-            : normalizedStatus === 'killed' || normalizedStatus === 'cancelled'
-              ? 'subagent-role-icon--killed'
-              : '';
+
+  const resolved = resolveSubagentVisualMode({
+    scope,
+    provider,
+    model,
+    typeName,
+    role,
+    id,
+    name,
+    status,
+    hasPendingApproval,
+    hasPendingUserInput,
+    isSwarmMember,
+    debugSurface,
+    debugOptInPack,
+  });
+  const kind = resolved.roleKind;
+  const { statusDescriptor } = resolved;
+  const statusClass = mapCanonicalStatusClass(statusDescriptor.status);
+  const ringModifier = statusDescriptor.classNameModifier;
 
   const variantClass =
     variant === 'badge'
       ? ` subagent-role-icon--badge subagent-role-icon--kind-${kind}`
       : '';
+
+  const badgePx = Math.max(24, Math.min(36, Math.round(size * 1.4)));
+  const framePx = variant === 'badge' ? badgePx : size;
+  const glyphPx =
+    variant === 'badge'
+      ? Math.max(12, Math.round(badgePx * 0.56))
+      : Math.max(12, Math.round(size * 0.78));
+  const dotPx = Math.max(5, Math.min(8, Math.round(framePx * 0.26)));
+
+  const ringBorderStyle: React.CSSProperties['borderStyle'] =
+    statusDescriptor.ringStyle === 'dashed'
+      ? 'dashed'
+      : statusDescriptor.ringStyle === 'none'
+        ? 'none'
+        : 'solid';
+
+  const statusRingStyle: React.CSSProperties = {
+    position: 'relative',
+    width: `${framePx}px`,
+    height: `${framePx}px`,
+    borderRadius: 'var(--vl-radius-sm)',
+    borderWidth: statusDescriptor.ringStyle === 'none' ? 0 : '1px',
+    borderStyle: ringBorderStyle,
+    borderColor: `var(${statusDescriptor.ringColorToken})`,
+    boxSizing: 'border-box',
+    overflow: 'visible',
+    ...(variant === 'badge'
+      ? ({ '--role-badge-size': `${badgePx}px` } as React.CSSProperties)
+      : {}),
+  };
+
+  if (resolved.mode !== 'pack') {
+    const RoleIcon = ROLE_LUCIDE_ICONS[resolved.lucideIconName];
+    return (
+      <span
+        aria-hidden="true"
+        data-testid="subagent-role-icon"
+        data-role-kind={kind}
+        data-visual-mode={resolved.mode}
+        data-visual-scope={resolved.scope}
+        data-status-ring={statusDescriptor.status}
+        data-ring-style={statusDescriptor.ringStyle}
+        data-brand-engine={resolved.brandEngine ?? undefined}
+        style={statusRingStyle}
+        className={`subagent-role-icon${variantClass} ${statusClass} ${ringModifier}${className ? ` ${className}` : ''}`}
+      >
+        {resolved.mode === 'provider' && resolved.brandEngine ? (
+          <BrandLogo engine={resolved.brandEngine} size={glyphPx} />
+        ) : (
+          <RoleIcon size={glyphPx} strokeWidth={1.75} aria-hidden="true" />
+        )}
+        {statusDescriptor.showCornerDot ? (
+          <span
+            aria-hidden="true"
+            data-testid="subagent-status-dot"
+            data-status-dot={statusDescriptor.status}
+            data-pulse={statusDescriptor.cornerDotPulse ? 'true' : 'false'}
+            style={{
+              position: 'absolute',
+              right: '-2px',
+              bottom: '-2px',
+              width: `${dotPx}px`,
+              height: `${dotPx}px`,
+              borderRadius: 'var(--pill-radius)',
+              background: `var(${statusDescriptor.dotColorToken})`,
+              boxShadow: '0 0 0 1px var(--pane)',
+              pointerEvents: 'none',
+            }}
+          />
+        ) : null}
+      </span>
+    );
+  }
 
   const isCoordinator =
     kind === 'orchestrator' ||
@@ -158,7 +298,6 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   const spriteUri = useBakedStrip
     ? ''
     : getPackPixelSpriteDataUri(pixelArchetype, pixelState, pixelPreset);
-  const badgePx = Math.max(24, Math.min(36, Math.round(size * 1.4)));
   const spritePx =
     variant === 'badge'
       ? Math.max(22, badgePx - 2)
@@ -175,6 +314,9 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
       aria-hidden="true"
       data-testid="subagent-role-icon"
       data-role-kind={kind}
+      data-visual-mode="pack"
+      data-visual-scope={resolved.scope}
+      data-status-ring={statusDescriptor.status}
       data-pack-render="pixel"
       data-pack-engine={engineAttr}
       data-pack-pixel-archetype={pixelArchetype}
@@ -185,7 +327,7 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
           ? ({ '--role-badge-size': `${badgePx}px` } as React.CSSProperties)
           : undefined
       }
-      className={`subagent-role-icon${variantClass}${statusClass ? ` ${statusClass}` : ''}${className ? ` ${className}` : ''}`}
+      className={`subagent-role-icon${variantClass} ${statusClass} ${ringModifier}${className ? ` ${className}` : ''}`}
     >
       {v2Entry ? (
         <span

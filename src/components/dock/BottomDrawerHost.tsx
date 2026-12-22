@@ -5,7 +5,7 @@ import { builtInPanelRegistry, type BuiltInPanelId } from '../../lib/panels/buil
 import {
   dispatchPanelCommand, openPanelInRegion, subscribePanelCommands, type ResolvedPanelCommand,
 } from '../../lib/panels/panelCommands';
-import { openFileInRightDock } from '../../lib/filePreviewNav';
+import { openFileInCenterWorkbench } from '../../lib/filePreviewNav';
 import { openBrowserInRightDock } from '../../lib/terminalLinkNav';
 import {
   getActiveTemplateState, resetLayoutResizeOverrides, setLayoutResizeOverride,
@@ -367,7 +367,12 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
   const renderPanelBody = (tab: DockTabItem): React.ReactNode => {
     const def = builtInPanelRegistry.resolveForTab(tab);
     if (!def) return null;
-    const openFile = (filePath: string) => openFileInRightDock({ candidate: filePath, workspaceId: effectiveWorkspaceId });
+    const openFile = (filePath: string) =>
+      openFileInCenterWorkbench({
+        path: filePath,
+        workspaceId: effectiveWorkspaceId,
+        preview: true,
+      });
 
     switch (def.id as BuiltInPanelId) {
       case 'terminal': {

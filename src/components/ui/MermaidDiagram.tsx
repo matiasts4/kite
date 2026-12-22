@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useId } from 'react';
 import DOMPurify from 'dompurify';
 import type mermaidType from 'mermaid';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import { translate, useMessages } from '../../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { CopyIcon, CheckIcon } from '../views/chat/ChatIcons';
@@ -133,12 +134,24 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'diagram' | 'code'>('diagram');
   const [copied, setCopied] = useState(false);
+  const [copiedSvg, setCopiedSvg] = useState(false);
+  const [zoomPct, setZoomPct] = useState(100);
+  const [expanded, setExpanded] = useState(false);
   const [themeTick, setThemeTick] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rawId = useId().replace(/[:]/g, '_');
   const diagramId = `mermaid_${rawId}`;
 
   const cleanCode = code.trim();
+
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded]);
 
   useEffect(() => {
     const handleThemeChange = () => setThemeTick((t) => t + 1);
@@ -202,16 +215,124 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
     setTimeout(() => setCopied(false), 2000);
   };
 
-  return (
+  const handleCopySvg = () => {
+    if (!svgHtml) return;
+    void navigator.clipboard.writeText(svgHtml);
+    setCopiedSvg(true);
+    setTimeout(() => setCopiedSvg(false), 2000);
+  };
+
+  const adjustZoom = (delta: number) => {
+    setZoomPct((prev) => Math.max(50, Math.min(200, prev + delta)));
+  };
+
+  const toolbarBtnStyle: React.CSSProperties = {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '4px',
+    minWidth: '22px',
+    height: '22px',
+    padding: '0 6px',
+    borderRadius: 'var(--vl-radius-xs, 4px)',
+    border: '1px solid var(--glass-border, var(--block-stroke))',
+    background: 'transparent',
+    color: 'inherit',
+    cursor: 'pointer',
+    fontSize: '10.5px',
+  };
+
+  const diagramBody = (
+    <div style={{ padding: '16px', overflow: 'auto', textAlign: 'center', flex: expanded ? '1 1 auto' : undefined }}>
+      {error ? (
+        <div>
+          <div
+            style={{
+              color: 'var(--status-failed)',
+              fontSize: '11.5px',
+              marginBottom: '8px',
+              textAlign: 'left',
+            }}
+          >
+            ⚠️ {t('mermaidRenderErrorFallback', { error })}
+          </div>
+          <pre
+            style={{
+              textAlign: 'left',
+              margin: 0,
+              padding: '10px',
+              background: 'var(--glass-code-bg, var(--terminal-canvas))',
+              border: '1px solid var(--glass-border, var(--block-stroke))',
+              borderRadius: 'var(--control-radius, 8px)',
+              fontFamily: 'var(--font-mono, monospace)',
+              fontSize: '11.5px',
+              overflowX: 'auto',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <code>{cleanCode}</code>
+          </pre>
+        </div>
+      ) : viewMode === 'code' ? (
+        <pre
+          style={{
+            textAlign: 'left',
+            margin: 0,
+            padding: '10px',
+            background: 'var(--glass-code-bg, var(--terminal-canvas))',
+            border: '1px solid var(--glass-border, var(--block-stroke))',
+            borderRadius: 'var(--control-radius, 8px)',
+            fontFamily: 'var(--font-mono, monospace)',
+            fontSize: '11.5px',
+            overflowX: 'auto',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <code>{cleanCode}</code>
+        </pre>
+      ) : svgHtml ? (
+        <div
+          ref={containerRef}
+          className="mermaid-svg-wrapper"
+          dangerouslySetInnerHTML={{ __html: svgHtml }}
+          style={{
+            display: 'inline-flex',
+            justifyContent: 'center',
+            minWidth: '100%',
+            minHeight: '80px',
+            transform: zoomPct === 100 ? undefined : `scale(${zoomPct / 100})`,
+            transformOrigin: 'top center',
+            transition: 'transform 120ms ease',
+          }}
+        />
+      ) : (
+        <div
+          style={{
+            color: 'var(--text-secondary)',
+            fontSize: '12px',
+            padding: '20px',
+          }}
+        >
+          {t('mermaidGenerating')}
+        </div>
+      )}
+    </div>
+  );
+
+  const cardNode = (
     <div
       className={`mermaid-container ${className}`}
       style={{
-        margin: '14px 0',
+        margin: expanded ? 0 : '14px 0',
         borderRadius: 'var(--card-radius, 12px)',
-        border: '1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.12)))',
-        background: 'var(--glass-elevated-bg, var(--block-fill, var(--pane, #141414)))',
+        border: '1px solid var(--glass-border, var(--block-stroke))',
+        background: 'var(--glass-elevated-bg, var(--block-fill, var(--pane)))',
         overflow: 'hidden',
         maxWidth: '100%',
+        width: expanded ? '100%' : undefined,
+        height: expanded ? '100%' : undefined,
+        display: expanded ? 'flex' : undefined,
+        flexDirection: expanded ? 'column' : undefined,
         boxSizing: 'border-box',
       }}
     >
@@ -221,25 +342,27 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '8px',
           padding: '6px 12px',
-          background: 'var(--block-fill, var(--chip-fill, rgba(255, 255, 255, 0.05)))',
-          borderBottom: '1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.08)))',
+          background: 'var(--block-fill, var(--chip-fill))',
+          borderBottom: '1px solid var(--glass-border, var(--block-stroke))',
           fontSize: '11px',
-          color: 'var(--text-secondary, #8b949e)',
+          color: 'var(--text-secondary)',
           userSelect: 'none',
           WebkitUserSelect: 'none',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ fontWeight: 600, color: 'var(--text-primary, #f3f4f6)' }}>
+          <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
             {t('mermaidDiagramTitle')}
           </span>
           {!error && (
             <div
               style={{
                 display: 'inline-flex',
-                background: 'var(--glass-nested-bg, var(--chip-fill, rgba(0, 0, 0, 0.25)))',
-                border: '1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.08)))',
+                background: 'var(--glass-nested-bg, var(--chip-fill))',
+                border: '1px solid var(--glass-border, var(--block-stroke))',
                 borderRadius: 'var(--vl-radius-sm, 6px)',
                 padding: '2px',
                 gap: '2px',
@@ -254,8 +377,8 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
                   border: 'none',
                   fontSize: '10.5px',
                   cursor: 'pointer',
-                  background: viewMode === 'diagram' ? 'var(--accent-fill, var(--accent, #3b82f6))' : 'transparent',
-                  color: viewMode === 'diagram' ? 'var(--accent-on-fill, #ffffff)' : 'inherit',
+                  background: viewMode === 'diagram' ? 'var(--accent-fill, var(--accent))' : 'transparent',
+                  color: viewMode === 'diagram' ? 'var(--accent-on-fill, var(--pane))' : 'inherit',
                   fontWeight: viewMode === 'diagram' ? 600 : 400,
                   transition: 'all 0.15s ease',
                 }}
@@ -271,8 +394,8 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
                   border: 'none',
                   fontSize: '10.5px',
                   cursor: 'pointer',
-                  background: viewMode === 'code' ? 'var(--accent-fill, var(--accent, #3b82f6))' : 'transparent',
-                  color: viewMode === 'code' ? 'var(--accent-on-fill, #ffffff)' : 'inherit',
+                  background: viewMode === 'code' ? 'var(--accent-fill, var(--accent))' : 'transparent',
+                  color: viewMode === 'code' ? 'var(--accent-on-fill, var(--pane))' : 'inherit',
                   fontWeight: viewMode === 'code' ? 600 : 400,
                   transition: 'all 0.15s ease',
                 }}
@@ -283,101 +406,136 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={handleCopy}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            background: 'none',
-            border: 'none',
-            color: 'inherit',
-            cursor: 'pointer',
-            fontSize: 'inherit',
-          }}
-          title={t('mermaidCopySourceTitle')}
-        >
-          {copied ? (
-            <CheckIcon size={12} style={{ color: 'var(--status-running, #22c55e)' }} />
-          ) : (
-            <CopyIcon size={12} />
-          )}
-          <span>{copied ? t('copied') : t('copy')}</span>
-        </button>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          {!error && viewMode === 'diagram' && svgHtml ? (
+            <>
+              <button
+                type="button"
+                onClick={() => adjustZoom(-25)}
+                disabled={zoomPct <= 50}
+                style={toolbarBtnStyle}
+                aria-label="Zoom out"
+                title="Zoom out"
+                data-testid="mermaid-zoom-out"
+              >
+                -
+              </button>
+              <span
+                style={{
+                  minWidth: '34px',
+                  textAlign: 'center',
+                  fontFamily: 'var(--font-mono, monospace)',
+                  fontSize: '10.5px',
+                }}
+                data-testid="mermaid-zoom-label"
+              >
+                {zoomPct}%
+              </span>
+              <button
+                type="button"
+                onClick={() => adjustZoom(25)}
+                disabled={zoomPct >= 200}
+                style={toolbarBtnStyle}
+                aria-label="Zoom in"
+                title="Zoom in"
+                data-testid="mermaid-zoom-in"
+              >
+                +
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoomPct(100)}
+                style={toolbarBtnStyle}
+                aria-label="Fit diagram"
+                title="Fit diagram"
+                data-testid="mermaid-zoom-fit"
+              >
+                Fit
+              </button>
+              <button
+                type="button"
+                onClick={handleCopySvg}
+                style={toolbarBtnStyle}
+                title="Copy SVG"
+                data-testid="mermaid-copy-svg"
+              >
+                {copiedSvg ? (
+                  <CheckIcon size={11} style={{ color: 'var(--status-running)' }} />
+                ) : (
+                  <CopyIcon size={11} />
+                )}
+                <span>{copiedSvg ? t('copied') : 'SVG'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                style={toolbarBtnStyle}
+                aria-label={expanded ? 'Close fullscreen' : 'Expand diagram'}
+                title={expanded ? 'Close fullscreen' : 'Expand diagram'}
+                data-testid="mermaid-expand-btn"
+              >
+                {expanded ? (
+                  <Minimize2 size={11} aria-hidden="true" />
+                ) : (
+                  <Maximize2 size={11} aria-hidden="true" />
+                )}
+              </button>
+            </>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={handleCopy}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              background: 'none',
+              border: 'none',
+              color: 'inherit',
+              cursor: 'pointer',
+              fontSize: 'inherit',
+              padding: '0 4px',
+            }}
+            title={t('mermaidCopySourceTitle')}
+          >
+            {copied ? (
+              <CheckIcon size={12} style={{ color: 'var(--status-running)' }} />
+            ) : (
+              <CopyIcon size={12} />
+            )}
+            <span>{copied ? t('copied') : t('copy')}</span>
+          </button>
+        </div>
       </div>
 
-      <div style={{ padding: '16px', overflowX: 'auto', textAlign: 'center' }}>
-        {error ? (
-          <div>
-            <div
-              style={{
-                color: 'var(--status-failed, #f87171)',
-                fontSize: '11.5px',
-                marginBottom: '8px',
-                textAlign: 'left',
-              }}
-            >
-              ⚠️ {t('mermaidRenderErrorFallback', { error })}
-            </div>
-            <pre
-              style={{
-                textAlign: 'left',
-                margin: 0,
-                padding: '10px',
-                background: 'var(--glass-code-bg, var(--terminal-canvas, rgba(0, 0, 0, 0.3)))',
-                border: '1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.08)))',
-                borderRadius: 'var(--control-radius, 8px)',
-                fontFamily: 'var(--font-mono, monospace)',
-                fontSize: '11.5px',
-                overflowX: 'auto',
-                color: 'var(--text-secondary, #cbd5e1)',
-              }}
-            >
-              <code>{cleanCode}</code>
-            </pre>
-          </div>
-        ) : viewMode === 'code' ? (
-          <pre
-            style={{
-              textAlign: 'left',
-              margin: 0,
-              padding: '10px',
-              background: 'var(--glass-code-bg, var(--terminal-canvas, rgba(0, 0, 0, 0.3)))',
-              border: '1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.08)))',
-              borderRadius: 'var(--control-radius, 8px)',
-              fontFamily: 'var(--font-mono, monospace)',
-              fontSize: '11.5px',
-              overflowX: 'auto',
-              color: 'var(--text-secondary, #cbd5e1)',
-            }}
-          >
-            <code>{cleanCode}</code>
-          </pre>
-        ) : svgHtml ? (
-          <div
-            ref={containerRef}
-            className="mermaid-svg-wrapper"
-            dangerouslySetInnerHTML={{ __html: svgHtml }}
-            style={{
-              display: 'flex',
-              justifyContent: 'center',
-              width: '100%',
-              minHeight: '80px',
-            }}
-          />
-        ) : (
-          <div
-            style={{
-              color: 'var(--text-secondary, #94a3b8)',
-              fontSize: '12px',
-              padding: '20px',
-            }}
-          >
-            {t('mermaidGenerating')}
-          </div>
-        )}
-      </div>
+      {diagramBody}
     </div>
   );
+
+  if (expanded) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('mermaidDiagramTitle')}
+        data-testid="mermaid-expanded-modal"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 60,
+          padding: '16px',
+          background: 'var(--glass-modal-scrim, var(--bg))',
+          backdropFilter: 'blur(6px)',
+          display: 'flex',
+          flexDirection: 'column',
+          boxSizing: 'border-box',
+        }}
+      >
+        {cardNode}
+      </div>
+    );
+  }
+
+  return cardNode;
 };

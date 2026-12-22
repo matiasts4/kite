@@ -1,14 +1,12 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useRef } from 'react';
+import { ChevronRight } from 'lucide-react';
 import type { DiffLineStat } from '../../../lib/diffs/diffRendering';
 import type { GitFileChange } from '../files/gitTypes';
 import { STATUS_LETTERS } from '../files/gitTypes';
-import {
-  ChevronDownIcon,
-  FolderIcon,
-  FolderOpenIcon,
-} from '../files/FileIcons';
+import { FileTypeIcon, FolderTypeIcon } from '../files/fileTypeIcons';
 import { DiffStatBadge } from '../../diffs/DiffStatBadge';
 import { buildDiffFileTree, type DiffTreeNode } from './diffFileTree.logic';
+import { openDiffInCenterWorkbench } from '../../../lib/filePreviewNav';
 import { useMessages } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
@@ -17,6 +15,8 @@ export interface DiffFileTreeProps {
   activePath: string | null;
   onSelectFile: (path: string) => void;
   fileStats?: ReadonlyMap<string, DiffLineStat>;
+  workspaceId?: string | null;
+  compact?: boolean;
 }
 
 export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
@@ -24,10 +24,30 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
   activePath,
   onSelectFile,
   fileStats,
+  workspaceId = null,
+  compact = false,
 }) => {
   const { t } = useMessages(filesDiffsMessages);
+  const asideRef = useRef<HTMLElement | null>(null);
   const [search, setSearch] = useState('');
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+
+  const handleSelectFile = useCallback(
+    (file: GitFileChange) => {
+      const isDockInspector =
+        compact || Boolean(asideRef.current?.closest('[data-testid="app-browser-sidebar"]'));
+      if (isDockInspector) {
+        const claimed = openDiffInCenterWorkbench({
+          path: file.path,
+          workspaceId,
+          staged: file.staged,
+        });
+        if (claimed) return;
+      }
+      onSelectFile(file.path);
+    },
+    [compact, onSelectFile, workspaceId]
+  );
 
   const treeNodes = useMemo(() => buildDiffFileTree(files, search), [files, search]);
 
@@ -70,16 +90,17 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
               }
             >
               <span
-                className={`diffs-tree-folder-chevron ${isCollapsed ? 'collapsed' : ''}`}
+                className={`diffs-tree-folder-chevron${isCollapsed ? ' collapsed' : ''}`}
                 aria-hidden="true"
               >
-                <ChevronDownIcon size={10} />
+                <ChevronRight size={12} strokeWidth={1.75} />
               </span>
-              {isCollapsed ? <FolderIcon size={12} /> : <FolderOpenIcon size={12} />}
+              <FolderTypeIcon open={!isCollapsed} size={12} className="diffs-tree-icon" />
               <span className="diffs-tree-folder-label">{node.name}</span>
+              <span className="diffs-tree-folder-count" aria-hidden="true">{node.fileCount}</span>
             </button>
             {!isCollapsed && (
-              <ul className="diffs-tree-list" style={{ padding: 0, overflow: 'visible' }}>
+              <ul className="diffs-tree-list diffs-tree-list--nested">
                 {renderNodes(node.children, depth + 1)}
               </ul>
             )}
@@ -96,23 +117,13 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
         <li key={node.id}>
           <button
             type="button"
-            className={`diffs-tree-item ${isSelected ? 'selected' : ''}`}
-            style={{ paddingLeft: `${indentPx}px` }}
-            onClick={() => onSelectFile(file.path)}
+            className={`diffs-tree-item${isSelected ? ' selected' : ''}`}
+            style={{ paddingLeft: `${indentPx + 12}px` }}
+            onClick={() => handleSelectFile(file)}
             title={file.path}
           >
-            <span
-              className={`diff-status-pill ${file.status}`}
-              style={{ width: '15px', height: '15px', fontSize: '9px' }}
-            >
-              {letter}
-            </span>
-            <span
-              className="diffs-tree-file-name"
-              style={{ fontWeight: isSelected ? 600 : 400 }}
-            >
-              {node.name}
-            </span>
+            <FileTypeIcon filePath={node.name} size={12} className="diffs-tree-icon" />
+            <span className="diffs-tree-file-name">{node.name}</span>
             {stat && (
               <DiffStatBadge additions={stat.additions} deletions={stat.deletions} compact />
             )}
@@ -123,6 +134,9 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
                 aria-label={t('stagedLabel')}
               />
             )}
+            <span className={`diffs-tree-status-letter ${file.status}`}>
+              {letter}
+            </span>
           </button>
         </li>
       );
@@ -130,20 +144,11 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
   };
 
   return (
-    <aside className="diffs-file-tree" aria-label={t('modifiedFilesNavAria')}>
+    <aside ref={asideRef} className="diffs-file-tree" aria-label={t('modifiedFilesNavAria')}>
       <div className="diffs-file-tree-header">
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: '11px',
-            fontWeight: 600,
-            color: 'var(--text-secondary, #94a3b8)',
-          }}
-        >
+        <div className="diffs-file-tree-title-row">
           <span>{t('filesLabel')}</span>
-          <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: '10.5px' }}>
+          <span className="diffs-file-tree-count">
             {t('countOfTotal', { filtered: filteredCount, total: files.length })}
           </span>
         </div>

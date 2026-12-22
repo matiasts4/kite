@@ -13,7 +13,6 @@ import {
   ensureDockScopeTab,
   updateDockScopeTabs,
   setDockScopeWidth,
-  setDockScopeFullScreen,
   resolveScopedDockWidth,
   updateDockScopeFiles,
   updateDockScopeDiffs,
@@ -65,25 +64,22 @@ describe('dockScopeStore', () => {
     const scopeB = resolveDockScopeKey('chat', 'thread-b');
 
     setDockScopeVisible(scopeA, true);
-    ensureDockScopeTab(scopeA, { id: 'browser', kind: 'browser' }, { activate: true });
+    ensureDockScopeTab(scopeA, { id: 'diffs', kind: 'diffs' }, { activate: true });
     ensureDockScopeTab(scopeA, { id: 'files', kind: 'files' }, { activate: false });
     setDockScopeWidth(scopeA, 700, 1400);
-    setDockScopeFullScreen(scopeA, true);
 
     const stateA = getDockScopeState(scopeA);
     expect(stateA.visible).toBe(true);
-    expect(stateA.tabs.map((t) => t.id)).toEqual(['agents', 'browser', 'files']);
-    expect(stateA.activeTabId).toBe('browser');
+    expect(stateA.tabs.map((t) => t.id)).toEqual(['agents', 'diffs', 'files']);
+    expect(stateA.activeTabId).toBe('diffs');
     expect(stateA.width).toBe(700);
     expect(stateA.widthRatio).toBeCloseTo(0.5, 3);
-    expect(stateA.isFullScreen).toBe(true);
 
     const stateB = getDockScopeState(scopeB);
     expect(stateB.visible).toBe(false);
     expect(stateB.tabs.map((t) => t.id)).toEqual(['agents']);
     expect(stateB.activeTabId).toBe('agents');
     expect(stateB.widthRatio).toBeNull();
-    expect(stateB.isFullScreen).toBe(false);
   });
 
   it('preserves independent aspect ratio per thread across viewport sizes', () => {
@@ -171,15 +167,15 @@ describe('dockScopeStore', () => {
     expect(stored.scopes?.[scopeA]).toBeUndefined();
   });
 
-  it('keeps agents anchored when tabs are updated', () => {
+  it('keeps agents anchored when tabs are updated and prunes disallowed browser tabs from RightDock', () => {
     const scopeA = resolveDockScopeKey('chat', 'thread-anchor');
     updateDockScopeTabs(scopeA, () => ({
-      tabs: [{ id: 'browser', kind: 'browser' }],
-      activeTabId: 'browser',
+      tabs: [{ id: 'diffs', kind: 'diffs' }, { id: 'browser', kind: 'browser' }],
+      activeTabId: 'diffs',
     }));
     const state = getDockScopeState(scopeA);
-    expect(state.tabs.map((t) => t.id)).toEqual(['agents', 'browser']);
-    expect(state.activeTabId).toBe('browser');
+    expect(state.tabs.map((t) => t.id)).toEqual(['agents', 'diffs']);
+    expect(state.activeTabId).toBe('diffs');
   });
 
   it('serves hydrated snapshots from memory without repeated localStorage.getItem calls while still rehydrating on clear or storage event', () => {
@@ -441,7 +437,7 @@ describe('dockScopeStore', () => {
     // Second restore is a safe no-op
     expect(restorePreLayoutDockSnapshot().restored).toBe(false);
 
-    // Calling seedDockStateFromLayout({ layoutId: 'default' }) also auto-restores
+    // Calling seedDockStateFromLayout({ layoutId: 'default' }) also auto-restores (and prunes disallowed browser from right-dock)
     seedDockStateFromLayout({
       scopeKey: scopeA,
       layoutId: 'code-cockpit',
@@ -453,7 +449,7 @@ describe('dockScopeStore', () => {
         defaultPanels: ['diffs', 'odd-tracker', 'tasks'],
       },
     });
-    expect(getDockScopeState(scopeA).activeTabId).toBe('browser');
+    expect(getDockScopeState(scopeA).activeTabId).toBe('show');
     expect(getDockScopeState(scopeA).bottomDrawerVisibility).toBe('open');
     expect(getDockScopeState(scopeA).bottomDrawerTabs.map((t) => t.id)).toEqual([
       'diffs',
@@ -487,5 +483,22 @@ describe('dockScopeStore', () => {
     expect(realState.tabs.some((t) => t.id === 'sidecar:swarm/swarm_board')).toBe(true);
     expect(realState.width).toBe(520);
     expect(getDockScopeState(draftScope).visible).toBe(false);
+  });
+
+  it('replaces an existing destination dock scope when rebindDockScopeState is called with overwrite: true', () => {
+    const scopeA = resolveDockScopeKey('chat', 'thread-fuse-a');
+    const scopeB = resolveDockScopeKey('chat', 'thread-fuse-b');
+
+    setDockScopeVisible(scopeA, true);
+    ensureDockScopeTab(scopeA, { id: 'diffs', kind: 'diffs' }, { activate: true });
+    setDockScopeVisible(scopeB, false);
+    ensureDockScopeTab(scopeB, { id: 'files', kind: 'files' }, { activate: true });
+
+    const moved = rebindDockScopeState(scopeA, scopeB, { overwrite: true });
+    expect(moved).toBe(true);
+    expect(getDockScopeState(scopeB).visible).toBe(true);
+    expect(getDockScopeState(scopeB).tabs.map((t) => t.id)).toEqual(['agents', 'diffs']);
+    expect(getDockScopeState(scopeA).visible).toBe(false);
+    expect(getDockScopeState(scopeA).tabs.map((t) => t.id)).toEqual(['agents']);
   });
 });

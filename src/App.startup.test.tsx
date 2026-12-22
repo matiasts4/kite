@@ -31,24 +31,34 @@ vi.mock('./lib/ipc', () => ({
   windowApi: {
     ready: vi.fn().mockResolvedValue(undefined),
   },
+  windowControls: {
+    minimize: vi.fn().mockResolvedValue(undefined),
+    toggleMaximize: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
+    isMaximized: vi.fn().mockResolvedValue(false),
+    startDragging: vi.fn().mockResolvedValue(undefined),
+  },
   isTauriEnvironment: () => true,
   invokeCommand: vi.fn().mockResolvedValue(null),
   subscribeEvent: vi.fn().mockResolvedValue(() => {}),
 }));
 
-vi.mock('./components/TitleBar', () => ({
-  TitleBar: ({
-    activeMode,
-    onModeChange,
-  }: {
-    activeMode: string;
-    onModeChange: (mode: 'agent' | 'code' | 'chat') => void;
-  }) => (
-    <div data-testid="mock-titlebar" data-active-mode={activeMode}>
-      <button type="button" onClick={() => onModeChange('agent')}>Switch Agent</button>
-      <button type="button" onClick={() => onModeChange('code')}>Switch Code</button>
-      <button type="button" onClick={() => onModeChange('chat')}>Switch Chat</button>
-    </div>
+vi.mock('./components/status-bar/StatusBar', () => ({
+  StatusBar: () => <footer data-testid="mock-status-bar" />,
+}));
+vi.mock('./components/chrome/WindowCaptionOverlay', () => ({
+  WindowCaptionOverlay: () => <div data-testid="mock-window-caption-overlay" />,
+}));
+vi.mock('./components/chrome/CenterShellHeader', () => ({
+  CenterShellHeader: ({ activeViewTitle }: { activeViewTitle?: string | null }) => (
+    <header data-testid="mock-center-shell-header" data-view-title={activeViewTitle ?? ''} />
+  ),
+}));
+vi.mock('./components/chrome/SidebarTopChrome', () => ({
+  CollapsedSidebarChrome: ({ onToggleSidebar }: { onToggleSidebar: () => void }) => (
+    <button type="button" data-testid="mock-collapsed-sidebar-chrome" onClick={onToggleSidebar}>
+      Show Sidebar
+    </button>
   ),
 }));
 
@@ -101,6 +111,7 @@ vi.mock('./components/RightDock', () => ({
 
 vi.mock('./components/app/AppMainStage', () => ({
   AppMainStage: ({
+    centerHeader,
     workMode,
     threadSurface,
     selectedAgentId,
@@ -108,6 +119,7 @@ vi.mock('./components/app/AppMainStage', () => ({
     hasOpenedChat,
     routinesOpen,
   }: {
+    centerHeader?: React.ReactNode;
     workMode: string;
     threadSurface?: string;
     selectedAgentId?: string | null;
@@ -123,11 +135,26 @@ vi.mock('./components/app/AppMainStage', () => ({
       data-selected-agent-thread={selectedAgentThreadId ?? ''}
       data-has-opened-chat={String(hasOpenedChat)}
       data-routines-open={String(Boolean(routinesOpen))}
-    />
+    >
+      {centerHeader}
+    </div>
   ),
 }));
 
-vi.mock('./components/app/AppModals', () => ({ AppModals: () => null }));
+vi.mock('./components/app/AppModals', () => ({
+  AppModals: ({
+    setWorkMode,
+    setRoutinesOpen,
+  }: {
+    setWorkMode: (mode: 'agent' | 'code' | 'chat') => void;
+    setRoutinesOpen: (open: boolean) => void;
+  }) => (
+    <div data-testid="mock-modals">
+      <button type="button" onClick={() => { setWorkMode('code'); setRoutinesOpen(false); }}>Switch Code</button>
+      <button type="button" onClick={() => { setWorkMode('chat'); setRoutinesOpen(false); }}>Switch Chat</button>
+    </div>
+  ),
+}));
 vi.mock('./components/app/AppNotificationsPopover', () => ({ AppNotificationsPopover: () => null }));
 vi.mock('./components/views/SettingsView', () => ({ SettingsView: () => null }));
 vi.mock('./components/ZedStrip', () => ({ ZedStripHost: () => null }));
@@ -379,5 +406,27 @@ describe('App startup workMode persistence and single bootstrap', () => {
     expect(stage.getAttribute('data-selected-agent')).toBe('agent-1');
     expect(stage.getAttribute('data-selected-agent-thread')).toBe('agent-thr-2');
     expect(mockMarkChatThreadRead).toHaveBeenCalledWith('agent-thr-2');
+  });
+
+  it('boots into full-height 3-column chrome with workbench top chrome, StatusBar, WindowCaptionOverlay, and default chat mode', async () => {
+    mockGetBootstrap.mockResolvedValueOnce({
+      workspaces: [{ id: 'ws-1', name: 'kite', path: 'c:/kite' }],
+      agents: [{ id: 'agent-1', name: 'Coder', engine: 'claude' }],
+      preferences: { appearance: 'dark' },
+    });
+
+    const { container } = render(<App />);
+
+    const frame = container.querySelector('.app-frame');
+    expect(frame).toHaveAttribute('data-chrome-mode', 'full-height');
+    expect(frame).toHaveAttribute('data-work-mode', 'chat');
+    expect(frame).toHaveAttribute('data-workbench-top-chrome', 'true');
+    expect(frame).toHaveAttribute('data-thread-top-chrome', 'false');
+    expect(screen.queryByTestId('mock-center-shell-header')).toBeNull();
+    expect(screen.getByTestId('mock-status-bar')).toBeInTheDocument();
+    expect(screen.getByTestId('mock-window-caption-overlay')).toBeInTheDocument();
+    expect(container.querySelector('.titlebar')).toBeNull();
+    expect(container.querySelector('fieldset[aria-label="Work mode"]')).toBeNull();
+    await waitFor(() => expect(mockGetBootstrap).toHaveBeenCalledTimes(1));
   });
 });

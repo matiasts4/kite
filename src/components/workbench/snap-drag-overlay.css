@@ -1,0 +1,159 @@
+/* Windows Snap-style Morphing Ghost Overlay — calm, theme-native frosted glass tokens. */
+
+.snap-drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.snap-drag-overlay__preview {
+  position: fixed;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--card-radius);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 26%, var(--vl-stroke-strong, var(--vl-stroke)));
+  background: color-mix(
+    in srgb,
+    var(--text-primary) 6%,
+    color-mix(in srgb, var(--glass-elevated-bg, var(--pane)) 62%, transparent)
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 14%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 5%, transparent),
+    var(--vl-shadow-overlay);
+  pointer-events: none;
+  transition:
+    left 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 120ms var(--ease-ink, ease-out),
+    border-color 120ms var(--ease-ink, ease-out),
+    opacity 110ms var(--ease-ink, ease-out);
+  will-change: left, top, width, height, opacity;
+}
+
+.snap-drag-overlay__preview--blocked {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--text-tertiary, var(--text-secondary)) 42%, transparent);
+  background: color-mix(in srgb, var(--background, var(--pane)) 28%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+
+.snap-drag-overlay__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1, 4px);
+  padding: var(--space-1, 4px) var(--space-3, 12px);
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--vl-stroke-strong, var(--vl-stroke));
+  background: var(--glass-overlay-bg, var(--pane));
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: var(--leading-caption, 16px);
+  letter-spacing: -0.005em;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 10%, transparent),
+    var(--vl-shadow-overlay);
+  white-space: nowrap;
+}
+
+.snap-drag-overlay__badge--blocked {
+  background: color-mix(in srgb, var(--glass-overlay-bg, var(--pane)) 92%, transparent);
+  color: var(--text-secondary);
+  border-color: var(--vl-stroke);
+  box-shadow: var(--vl-shadow-card, none);
+}
+
+/* Lifted floating tab ghost directly anchored under the user's cursor */
+.snap-drag-overlay__cursor-pill {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  max-width: 340px;
+  height: var(--vl-control-md, 32px);
+  padding: 0 var(--space-3, 12px);
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke-strong, var(--vl-stroke));
+  background: var(--glass-overlay-bg, var(--pane));
+  color: var(--text-primary);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 10%, transparent),
+    var(--vl-shadow-overlay),
+    0 10px 26px color-mix(in srgb, var(--scrim, black) 34%, transparent);
+  backdrop-filter: var(--glass-overlay-blur, blur(16px));
+  -webkit-backdrop-filter: var(--glass-overlay-blur, blur(16px));
+  font-family: var(--font-sans);
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  pointer-events: none;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.snap-drag-overlay__cursor-pill--snapped {
+  border-color: color-mix(in srgb, var(--text-primary) 34%, var(--vl-stroke-strong, var(--vl-stroke)));
+}
+
+.snap-drag-overlay__cursor-pill--blocked {
+  border-color: var(--vl-stroke);
+  color: var(--text-secondary);
+}
+
+.snap-drag-overlay__cursor-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.snap-drag-overlay__cursor-pill--snapped .snap-drag-overlay__cursor-icon {
+  color: var(--text-primary);
+}
+
+.snap-drag-overlay__cursor-pill--blocked .snap-drag-overlay__cursor-icon {
+  color: var(--text-tertiary, var(--text-secondary));
+}
+
+.snap-drag-overlay__cursor-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.snap-drag-overlay__cursor-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--space-2, 8px);
+  border-radius: var(--vl-radius-sm);
+  border: 1px solid var(--vl-stroke);
+  background: var(--selected-fill, var(--hover-fill));
+  color: var(--text-secondary);
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-medium, 500);
+  flex-shrink: 0;
+}
+
+.snap-drag-overlay__cursor-hint--blocked {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-tertiary, var(--text-secondary));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snap-drag-overlay__preview {
+    transition: none;
+    will-change: auto;
+  }
+}

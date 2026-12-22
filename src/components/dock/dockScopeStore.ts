@@ -135,20 +135,30 @@ function notifyScopeRemoved(
   }
 }
 
-function pruneScopesLru(): void {
-  const threadEntries: Array<[DockScopeKey, DockScopeState]> = [];
-  for (const [key, value] of scopesMap.entries()) {
-    if (key.startsWith('thread:') && key !== 'thread:none') threadEntries.push([key, value]);
-  }
-  if (threadEntries.length <= MAX_PERSISTED_THREAD_SCOPES) return;
-  threadEntries.sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0));
-  const excess = threadEntries.length - MAX_PERSISTED_THREAD_SCOPES;
+function evictOldestScopeEntries(
+  entries: Array<[DockScopeKey, DockScopeState]>,
+  maxCount: number
+): void {
+  if (entries.length <= maxCount) return;
+  entries.sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0));
+  const excess = entries.length - maxCount;
   for (let i = 0; i < excess; i += 1) {
-    const [evictedKey, evictedState] = threadEntries[i];
+    const [evictedKey, evictedState] = entries[i];
     scopesMap.delete(evictedKey);
     filesRuntimeSnapshots.delete(evictedKey);
     notifyScopeRemoved(evictedKey, evictedState, 'lru');
   }
+}
+
+function pruneScopesLru(): void {
+  const threadEntries: Array<[DockScopeKey, DockScopeState]> = [];
+  const spaceEntries: Array<[DockScopeKey, DockScopeState]> = [];
+  for (const [key, value] of scopesMap.entries()) {
+    if (key.startsWith('thread:') && key !== 'thread:none') threadEntries.push([key, value]);
+    else if (key.startsWith('space:')) spaceEntries.push([key, value]);
+  }
+  evictOldestScopeEntries(threadEntries, MAX_PERSISTED_THREAD_SCOPES);
+  evictOldestScopeEntries(spaceEntries, MAX_PERSISTED_THREAD_SCOPES);
 }
 
 function persistScopes(mirroredCodeScope?: DockScopeState): void {
@@ -199,6 +209,8 @@ export function scopeHasBrowserTab(scopeKey: DockScopeKey): boolean {
   );
 }
 
+const LIVE_ON_DEMAND_DOCK_KINDS = new Set<DockTabItem['kind']>(['browser', 'voice-transcript']);
+
 function commitScopeUpdate(
   scopeKey: DockScopeKey,
   updater: (prev: DockScopeState) => DockScopeState | null
@@ -208,7 +220,19 @@ function commitScopeUpdate(
   const nextRaw = updater(prev);
   if (!nextRaw) return prev;
 
-  const { tabs, activeTabId } = sanitizeDockTabs(nextRaw.tabs, nextRaw.activeTabId);
+  const sanitized = sanitizeDockTabs(nextRaw.tabs, nextRaw.activeTabId);
+  const liveOnDemandTabs = nextRaw.tabs.filter(
+    (tab) =>
+      tab.ephemeral === true &&
+      LIVE_ON_DEMAND_DOCK_KINDS.has(tab.kind) &&
+      !sanitized.tabs.some((t) => t.id === tab.id)
+  );
+  const tabs =
+    liveOnDemandTabs.length > 0 ? [...sanitized.tabs, ...liveOnDemandTabs] : sanitized.tabs;
+  const activeTabId =
+    nextRaw.activeTabId && tabs.some((t) => t.id === nextRaw.activeTabId)
+      ? nextRaw.activeTabId
+      : sanitized.activeTabId;
   const bottomSanitized = builtInPanelRegistry.sanitizeTabsForRegion(
     'bottom-drawer',
     nextRaw.bottomDrawerTabs,
@@ -328,16 +352,6 @@ export function setDockScopeWidth(
   return commitScopeUpdate(scopeKey, (prev) => ({ ...prev, width: safeWidth, widthRatio }));
 }
 
-export function setDockScopeFullScreen(
-  scopeKey: DockScopeKey,
-  next: boolean | ((prev: boolean) => boolean)
-): DockScopeState {
-  return commitScopeUpdate(scopeKey, (prev) => {
-    const resolved = typeof next === 'function' ? next(prev.isFullScreen) : next;
-    return resolved === prev.isFullScreen ? null : { ...prev, isFullScreen: resolved };
-  });
-}
-
 export function updateDockScopeFiles(scopeKey: DockScopeKey, files: DockFilesScopeState): DockScopeState {
   const sanitized = sanitizeFilesState(files);
   return commitScopeUpdate(scopeKey, (prev) =>
@@ -369,7 +383,11 @@ export function deleteDockScopeState(scopeKey: DockScopeKey): DockScopeState | n
   return removedState;
 }
 
-export function rebindDockScopeState(fromScopeKey: DockScopeKey, toScopeKey: DockScopeKey): boolean {
+export function rebindDockScopeState(
+  fromScopeKey: DockScopeKey,
+  toScopeKey: DockScopeKey,
+  options?: { overwrite?: boolean },
+): boolean {
   if (
     !fromScopeKey ||
     !toScopeKey ||
@@ -380,21 +398,32 @@ export function rebindDockScopeState(fromScopeKey: DockScopeKey, toScopeKey: Doc
     return false;
   }
   ensureHydrated();
+  const overwrite = Boolean(options?.overwrite);
 
   const runtimeSnapshot = filesRuntimeSnapshots.get(fromScopeKey);
   if (runtimeSnapshot !== undefined) {
-    if (!filesRuntimeSnapshots.has(toScopeKey)) {
+    if (overwrite || !filesRuntimeSnapshots.has(toScopeKey)) {
       filesRuntimeSnapshots.set(toScopeKey, runtimeSnapshot);
     }
     filesRuntimeSnapshots.delete(fromScopeKey);
+  } else if (overwrite) {
+    filesRuntimeSnapshots.delete(toScopeKey);
   }
 
   const fromState = scopesMap.get(fromScopeKey);
   if (!fromState) {
+    if (overwrite && scopesMap.has(toScopeKey)) {
+      scopesMap.delete(toScopeKey);
+      preLayoutSnapshot?.scopes.delete(toScopeKey);
+      cleanupScopeFilesStorage(toScopeKey);
+      persistScopes();
+      notify();
+      return true;
+    }
     return false;
   }
 
-  if (!scopesMap.has(toScopeKey)) {
+  if (overwrite || !scopesMap.has(toScopeKey)) {
     scopesMap.set(toScopeKey, {
       ...cloneScopeState(fromState),
       updatedAt: Date.now(),

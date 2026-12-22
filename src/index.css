@@ -82,56 +82,14 @@ html[data-theme='light'] {
   pointer-events: auto;
 }
 
-/* Hide background workspace panes and sidebar while RightDock is maximized fullscreen */
-.workspace-shell:has(> .app-browser-sidebar--fullscreen) .main-pane,
-.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .lsc-root--active,
-.workspace-shell:has(> .app-browser-sidebar--fullscreen) > .sidebar {
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.workspace-shell:has(> .app-browser-sidebar--fullscreen) .main-pane .workspace-tab-layer--active,
-.workspace-shell:has(> .app-browser-sidebar--fullscreen) .main-pane .main-pane__layer--visible {
-  visibility: hidden !important;
-  opacity: 0;
-  pointer-events: none !important;
-}
-
-/* Fullscreen mode for the right dock/browser sidebar */
-.app-browser-sidebar--fullscreen,
-.workspace-shell > .app-browser-sidebar--fullscreen,
-.workspace-shell--sidebar-hidden > .app-browser-sidebar--fullscreen {
-  position: absolute !important;
-  top: 0 !important;
-  right: 0 !important;
-  bottom: 0 !important;
-  left: 0 !important;
-  width: auto !important;
-  min-width: 0 !important;
-  max-width: none !important;
-  height: auto !important;
-  margin-left: 0 !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  z-index: 10 !important;
-  background: var(--glass-island-bg, var(--pane, #141414)) !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-.app-browser-sidebar__spacer {
-  flex: none;
-}
-
 /* Smooth, interruptible RightDock width & visibility transitions (scoped strictly to intentional open/close or scope width glide — never OS resize/app-switch) */
-.workspace-shell > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen) {
+.workspace-shell > .app-browser-sidebar {
   transition: none;
   will-change: auto;
 }
 
-.workspace-shell > .app-browser-sidebar.app-browser-sidebar--transitioning:not(.app-browser-sidebar--fullscreen),
-.workspace-shell > .app-browser-sidebar.app-browser-sidebar--width-gliding:not(.app-browser-sidebar--fullscreen) {
+.workspace-shell > .app-browser-sidebar.app-browser-sidebar--transitioning,
+.workspace-shell > .app-browser-sidebar.app-browser-sidebar--width-gliding {
   transition:
     width 180ms cubic-bezier(0.22, 1, 0.36, 1),
     min-width 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -139,7 +97,7 @@ html[data-theme='light'] {
   will-change: width, opacity;
 }
 
-.workspace-shell > .app-browser-sidebar.app-browser-sidebar--closing:not(.app-browser-sidebar--fullscreen) {
+.workspace-shell > .app-browser-sidebar.app-browser-sidebar--closing {
   pointer-events: none;
   transition:
     width 150ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -148,8 +106,7 @@ html[data-theme='light'] {
 }
 
 html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
-.workspace-shell > .app-browser-sidebar.app-browser-sidebar--resizing,
-.workspace-shell > .app-browser-sidebar.app-browser-sidebar--fullscreen {
+.workspace-shell > .app-browser-sidebar.app-browser-sidebar--resizing {
   transition: none !important;
   will-change: auto;
 }
@@ -185,13 +142,19 @@ html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
   border-width: 2px;
 }
 
-.app-browser-sidebar--transitioning {
+.app-browser-sidebar--transitioning,
+.app-browser-sidebar--width-gliding {
   overflow: hidden !important;
 }
 
-.app-browser-sidebar--transitioning > .app-browser-sidebar__inner {
+.app-browser-sidebar--transitioning > .app-browser-sidebar__inner,
+.app-browser-sidebar--width-gliding > .app-browser-sidebar__inner {
   width: var(--app-browser-width, 440px);
   min-width: var(--app-browser-width, 440px);
+}
+
+.side-panel-tab__select > svg {
+  flex-shrink: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -199,11 +162,6 @@ html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
     transition: none !important;
     will-change: auto;
   }
-}
-
-.workspace-shell--sidebar-hidden > .app-browser-sidebar__spacer {
-  margin-left: 0;
-  margin-top: 0;
 }
 
 /* Grip centered precisely over the 1px hairline seam between main pane and right dock.
@@ -879,25 +837,9 @@ select option:hover {
   border: 1px solid var(--separator);
 }
 
-/* Reserve horizontal clearance on thread row hover/focus/menu-open so quick actions never cover title text */
-.chat-thread-row:hover .chat-thread-row__select,
-.chat-thread-row:has(:focus-visible) .chat-thread-row__select,
-.chat-thread-row--menu-open .chat-thread-row__select {
-  padding-right: 52px;
-}
-
-.chat-thread-row--menu-open .chat-thread-row__trailing {
-  visibility: hidden;
-}
-
+/* Keep thread row dimensions and text alignment fixed on hover; actions fade in with their own surface pill. */
 .chat-thread-row--menu-open .chat-thread-row__actions {
   opacity: 1;
-}
-
-.chat-thread-row:has(.chat-thread-row__actions > :nth-child(3)):hover .chat-thread-row__select,
-.chat-thread-row:has(.chat-thread-row__actions > :nth-child(3)):has(:focus-visible) .chat-thread-row__select,
-.chat-thread-row--menu-open:has(.chat-thread-row__actions > :nth-child(3)) .chat-thread-row__select {
-  padding-right: 72px;
 }
 
 .chat-thread-row--has-snippet {

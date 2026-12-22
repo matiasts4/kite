@@ -4,6 +4,7 @@ import { useWorkspaceGit } from '../files/useWorkspaceGit';
 import { DiffFileCard } from './DiffFileCard';
 import { DiffFileTree } from './DiffFileTree';
 import { DiffCodeViewer } from './DiffCodeViewer';
+import { useDiffStatsPrewarm } from './useDiffStatsPrewarm';
 import { DiffWorkerPoolProvider } from '../../diffs/DiffWorkerPoolProvider';
 import { DiffsCommitBar } from './DiffsCommitBar';
 import { DiffsToolbar } from './DiffsToolbar';
@@ -600,6 +601,15 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     });
   }, []);
 
+  useDiffStatsPrewarm({
+    workspaceId: currentWsId,
+    files: displayedFiles,
+    fileStatsMap,
+    gitService,
+    ignoreWhitespace,
+    onStat: handleCardStatsComputed,
+  });
+
   // Stats for active selected file
   const activeStats = useMemo(
     () =>
@@ -840,6 +850,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
             activePath={selectedDiffPath}
             onSelectFile={handleSelectFileFromTree}
             fileStats={fileStatsMap}
+            workspaceId={workspaceId}
           />
         )}
 

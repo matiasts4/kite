@@ -24,8 +24,14 @@ import type { WorkMode } from '../Sidebar';
 import { requestThreadSplit } from '../../lib/threadSplitNav';
 import {
   deleteDockScopeState,
+  rebindDockScopeState,
   resolveDockScopeKey,
+  type DockScopeKey,
 } from '../dock/dockScopeStore';
+import {
+  clearWorkbenchState,
+  disassociateThreadFromView,
+} from '../../lib/workbench';
 import { collectTerminalSessionIds } from '../dock/dockConfig';
 import { releaseTerminal } from '../views/terminal/terminalSessionRegistry';
 import { closeBrowserScopeSurfaces } from '../views/browser/browserSurfaceRegistry';
@@ -252,6 +258,15 @@ export function useAppSidebarHandlers({
       await deleteChatThread(id);
       requestThreadSplit({ action: 'remove-thread', threadId: id });
       const threadScope = resolveDockScopeKey('chat', id);
+      const disassociated = disassociateThreadFromView(id);
+      if (disassociated.anchorChanged && disassociated.nextScopeId) {
+        rebindDockScopeState(
+          disassociated.previousScopeId as DockScopeKey,
+          disassociated.nextScopeId as DockScopeKey,
+          { overwrite: true },
+        );
+      }
+      clearWorkbenchState(threadScope);
       const removedDockScope = deleteDockScopeState(threadScope);
       if (removedDockScope) {
         const sids = new Set([

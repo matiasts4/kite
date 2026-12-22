@@ -22,7 +22,7 @@ import {
   type WorkspaceFileChange,
 } from '../../../lib/ipc/git';
 import { isTauriEnvironment } from '../../../lib/ipc';
-import { OPEN_RIGHT_DOCK_FILE_EVENT } from '../../../lib/filePreviewNav';
+import { openFileInCenterWorkbench } from '../../../lib/filePreviewNav';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
 import { useLayoutOptions } from '../../../lib/templates/useSurfaceSlot';
 import { useMessages } from '../../../lib/i18n';
@@ -203,12 +203,12 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
   };
 
   const handleOpenFile = () => {
-    if (!activePath || typeof window === 'undefined') return;
-    window.dispatchEvent(
-      new CustomEvent(OPEN_RIGHT_DOCK_FILE_EVENT, {
-        detail: { relativePath: activePath },
-      })
-    );
+    if (!activePath) return;
+    openFileInCenterWorkbench({
+      path: activePath,
+      workspaceId,
+      preview: true,
+    });
   };
 
   return (

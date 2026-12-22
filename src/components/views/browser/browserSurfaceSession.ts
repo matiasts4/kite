@@ -225,13 +225,12 @@ interface DeferredOutwardExpand {
 
 /**
  * Number of animation frames to wait before moving a native child WebView2 HWND outward
- * past its previous boundary. In Chromium/WebView2 on Windows, DOM layout changes written
- * inside rAF N are painted, rasterized, and swapped to DWM after rAF N+1; waiting 2 frames
- * ensures the parent divider line is already visible on screen before Win32 SetWindowPos
- * expands the child HWND (eliminating airspace overdraw past the border while keeping
- * continuous 60fps streaming and 0-frame lag on shrink).
+ * past its previous boundary. Waiting 1 frame lets the DOM layout change written in rAF N
+ * commit and paint on the parent WebView2 divider before Win32 SetWindowPos expands the
+ * child HWND—halving perceived lag versus 2 frames while preventing border overshoot and
+ * keeping 0-frame lag on shrink.
  */
-const OUTWARD_EXPAND_PAINT_FRAMES = 2;
+const OUTWARD_EXPAND_PAINT_FRAMES = 1;
 const MAX_DEFERRED_EXPAND_QUEUE = 4;
 
 export class BrowserSurfaceSession {

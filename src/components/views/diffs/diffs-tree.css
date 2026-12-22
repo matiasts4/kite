@@ -1,0 +1,183 @@
+/* Minimalist Diffs File Tree — semantic design tokens only. */
+
+.diffs-file-tree {
+  contain: layout style;
+}
+
+.diffs-stream {
+  contain: layout style paint;
+}
+
+.diffs-file-tree-header {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.diffs-file-tree-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.diffs-file-tree-count {
+  font-family: var(--font-mono, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary, var(--text-faint));
+}
+
+.diffs-tree-list--nested {
+  padding: 0;
+  overflow: visible;
+}
+
+.diffs-tree-folder-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding-right: 8px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.diffs-tree-folder-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.diffs-tree-folder-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  transform: rotate(90deg);
+  transition: transform 120ms ease;
+}
+
+.diffs-tree-folder-chevron.collapsed {
+  transform: rotate(0deg);
+}
+
+.diffs-tree-folder-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diffs-tree-folder-count {
+  flex-shrink: 0;
+  min-width: 16px;
+  text-align: center;
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary, var(--text-faint));
+}
+
+.diffs-tree-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.diffs-tree-file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diffs-tree-item.selected .diffs-tree-file-name {
+  font-weight: 600;
+}
+
+.diffs-tree-status-letter {
+  flex-shrink: 0;
+  min-width: 12px;
+  text-align: center;
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.diffs-tree-status-letter.modified { color: var(--warning, var(--accent)); }
+.diffs-tree-status-letter.added { color: var(--status-running); }
+.diffs-tree-status-letter.deleted,
+.diffs-tree-status-letter.conflicted { color: var(--status-failed); }
+.diffs-tree-status-letter.renamed { color: var(--accent); }
+.diffs-tree-status-letter.untracked { color: var(--text-secondary); }
+
+.diff-file-type-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.diffs-tree-search {
+  width: 100%;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  font-size: 11px;
+  background: var(--glass-field-bg, var(--block-fill));
+  border: 1px solid var(--vl-stroke);
+  border-radius: var(--vl-radius-sm, 6px);
+  color: var(--text-primary);
+  outline: none;
+  box-sizing: border-box;
+}
+
+.diffs-tree-search:focus {
+  border-color: var(--vl-focus, var(--accent));
+}
+
+.diffs-tree-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px;
+  list-style: none;
+  margin: 0;
+  contain: layout style paint;
+}
+
+.diffs-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 26px;
+}

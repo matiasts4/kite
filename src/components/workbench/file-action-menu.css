@@ -1,0 +1,88 @@
+.file-action-menu__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: transparent;
+}
+
+.file-action-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 212px;
+  max-width: 280px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: var(--dialog-radius, var(--vl-radius-xl));
+  border: 1px solid var(--vl-stroke-strong, var(--separator));
+  background: var(--menu-plate, var(--pane));
+  box-shadow: var(--shadow-popover, 0 12px 32px color-mix(in srgb, black 42%, transparent));
+  color: var(--text-primary);
+}
+
+.file-action-menu__header {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  min-width: 0;
+}
+
+.file-action-menu__name {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-action-menu__path {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-micro, 10px);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-action-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-radius, var(--vl-radius-md));
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.file-action-menu__item:hover,
+.file-action-menu__item:focus-visible {
+  background: var(--hover-fill, color-mix(in srgb, var(--text-primary) 8%, transparent));
+  color: var(--text-primary);
+  outline: none;
+}
+
+.file-action-menu__error {
+  margin: 2px 4px 2px;
+  padding: 5px 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--danger-ink, var(--status-failed)) 12%, transparent);
+  color: var(--danger-ink, var(--status-failed));
+  font-size: var(--text-micro, 11px);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}

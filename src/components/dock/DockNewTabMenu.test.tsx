@@ -1,10 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import {
   DockNewTabMenu,
   filterPanelMcpAppEntrypoints,
   groupMcpAppEntrypointsByPlugin,
 } from './DockNewTabMenu';
+import { useWindowDragHandlers } from '../chrome/useWindowDragHandlers';
+import { windowControls } from '../../lib/ipc';
 import type { McpAppEntrypointDto } from '../../lib/ipc/pluginRuntime';
 
 function makeEntry(overrides: Partial<McpAppEntrypointDto>): McpAppEntrypointDto {
@@ -110,5 +112,72 @@ describe('DockNewTabMenu — MCP Apps filtering and plugin grouping', () => {
     fireEvent.click(screen.getByText('Design Dashboard'));
     expect(onOpenMcpAppTab).toHaveBeenCalledTimes(1);
     expect(onOpenMcpAppTab).toHaveBeenCalledWith(entrypoints[0]);
+  });
+});
+
+describe('DockNewTabMenu — drag-region pointer isolation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function DragRegionHarness({
+    onClose,
+    onOpenStandardTab,
+  }: {
+    onClose: () => void;
+    onOpenStandardTab: (kind: string) => void;
+  }) {
+    const dragHandlers = useWindowDragHandlers();
+    return (
+      <div data-tauri-drag-region onMouseDown={dragHandlers.onMouseDown}>
+        <DockNewTabMenu
+          isOpen={true}
+          onClose={onClose}
+          highlightedMenuId={null}
+          setHighlightedMenuId={vi.fn()}
+          onOpenStandardTab={onOpenStandardTab as any}
+        />
+      </div>
+    );
+  }
+
+  it('opens a standard menu item on mousedown+click without starting a window drag', () => {
+    const startDragging = vi
+      .spyOn(windowControls, 'startDragging')
+      .mockResolvedValue(undefined);
+    const onOpenStandardTab = vi.fn();
+
+    render(
+      <DragRegionHarness
+        onClose={vi.fn()}
+        onOpenStandardTab={onOpenStandardTab}
+      />,
+    );
+
+    const [firstItem] = screen.getAllByRole('menuitem');
+    fireEvent.mouseDown(firstItem, { buttons: 1 });
+    fireEvent.click(firstItem);
+
+    expect(onOpenStandardTab).toHaveBeenCalledTimes(1);
+    expect(startDragging).not.toHaveBeenCalled();
+  });
+
+  it('closes on backdrop mousedown+click without starting a window drag', () => {
+    const startDragging = vi
+      .spyOn(windowControls, 'startDragging')
+      .mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    const { container } = render(
+      <DragRegionHarness onClose={onClose} onOpenStandardTab={vi.fn()} />,
+    );
+
+    const backdrop = container.querySelector('[data-dock-menu-backdrop="true"]');
+    expect(backdrop).not.toBeNull();
+    fireEvent.mouseDown(backdrop!, { buttons: 1 });
+    fireEvent.click(backdrop!);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(startDragging).not.toHaveBeenCalled();
   });
 });

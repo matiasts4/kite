@@ -23,7 +23,9 @@ import {
   getFileIcon,
 } from './FileIcons';
 import { FilesBreadcrumbs } from './FilesBreadcrumbs';
+import { HtmlPreviewPane } from './HtmlPreviewPane';
 import { MarkdownPreviewPane } from './MarkdownPreviewPane';
+import { getHtmlOpenTarget, isHtmlFilePath } from '../../../lib/htmlPreviewPreference';
 import {
   MediaPreviewPane,
   MediaSourceInfo,
@@ -187,6 +189,11 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
     activeTab && !activeTab.mediaInfo && !activeTab.previewData && !activeTab.isUnsupportedBinary &&
       /\.(md|mdx|markdown)$/i.test(activeTab.name)
   );
+  const isHtml = Boolean(
+    activeTab && !activeTab.mediaInfo && !activeTab.previewData && !activeTab.isUnsupportedBinary &&
+      isHtmlFilePath(activeTab.name)
+  );
+  const hasRichPreview = isMarkdown || isHtml;
 
   const [mdViewMode, setMdViewMode] = useState<'preview' | 'code'>('preview');
   const [showOutline, setShowOutline] = useState<boolean>(false);
@@ -216,14 +223,16 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
   }, [activeTab?.entryId]);
 
   useEffect(() => {
-    if (isMarkdown) {
+    if (hasRichPreview) {
       if (targetLine && targetLine > 0) {
         setMdViewMode('code');
+      } else if (isHtml) {
+        setMdViewMode(getHtmlOpenTarget() === 'code' ? 'code' : 'preview');
       } else {
         setMdViewMode('preview');
       }
     }
-  }, [targetLine, activeTab?.entryId, isMarkdown]);
+  }, [targetLine, activeTab?.entryId, hasRichPreview, isHtml]);
 
   useEffect(() => {
     if (!tabsMenuOpen && !moreMenuOpen && !confirmDeleteOpen) return;
@@ -355,7 +364,7 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
     if (activeTab.isUnsupportedBinary) {
       return sizeLabel ? t('binaryWithSize', { size: sizeLabel }) : t('binaryMediaLabel');
     }
-    if (isMarkdown) {
+    if (hasRichPreview) {
       return `${mdViewMode === 'preview' ? t('previewLabel') : t('sourceLabel')} · ${lineCountLabel}`;
     }
     return lineCountLabel;
@@ -504,15 +513,16 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
             </div>
 
             <div className="files-header-actions">
-              {isMarkdown && (
+              {hasRichPreview && (
                 <div className="files-segmented" role="group" aria-label={t('markdownViewModeAria')}>
                   <button
                     type="button"
                     onClick={() => setMdViewMode('preview')}
                     className={`files-segmented-btn${mdViewMode === 'preview' ? ' active' : ''}`}
-                    title={t('viewFormattedMarkdown')}
+                    title={isHtml ? 'View rendered HTML' : t('viewFormattedMarkdown')}
                     aria-label={t('renderedLabel')}
                     aria-pressed={mdViewMode === 'preview'}
+                    data-testid="files-view-mode-preview"
                   >
                     <EyeIcon size={12} />
                     <span className="files-segmented-label">{t('renderedLabel')}</span>
@@ -521,9 +531,10 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
                     type="button"
                     onClick={() => setMdViewMode('code')}
                     className={`files-segmented-btn${mdViewMode === 'code' ? ' active' : ''}`}
-                    title={t('viewRawMarkdown')}
+                    title={isHtml ? 'View raw HTML' : t('viewRawMarkdown')}
                     aria-label={t('sourceLabel')}
                     aria-pressed={mdViewMode === 'code'}
+                    data-testid="files-view-mode-code"
                   >
                     <CodeIcon size={12} />
                     <span className="files-segmented-label">{t('sourceLabel')}</span>
@@ -918,8 +929,19 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
           showOutline={showOutline}
           onToggleOutline={handleToggleOutline}
         />
+      ) : isHtml && mdViewMode === 'preview' ? (
+        <HtmlPreviewPane
+          html={activeTab.draftText}
+          title={activeTab.name}
+          relativePath={activeTab.relativePath}
+          workspaceId={workspaceId}
+        />
       ) : (
-        <VirtualizedCodeViewer text={activeTab.draftText} targetLine={targetLine} />
+        <VirtualizedCodeViewer
+          text={activeTab.draftText}
+          targetLine={targetLine}
+          filePath={activeTab.relativePath}
+        />
       )}
 
       <footer className="files-status-bar">

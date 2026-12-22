@@ -408,6 +408,16 @@ describe('Update Components - Desktop Update Experience', () => {
     rerender(<UpdateDetailCard isOpen={true} onClose={vi.fn()} />);
     expect(container.querySelector('[data-slot="update-verified-strip"]')).toBeInTheDocument();
   });
+
+  it('uses Kite high-opacity overlay surface token on Canto update detail cards instead of translucent elevated glass', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const bridgeCss = fs.readFileSync('src/styles/canto-bridge.css', 'utf8');
+    const cardRule = bridgeCss.match(/\.canto-kite-scope\.canto-update-card[\s\S]*?\}/)?.[0] ?? '';
+    expect(cardRule).toContain('var(--p-glass-overlay');
+  });
 });
 
 describe('useAppUpdater lifecycle & state transitions', () => {

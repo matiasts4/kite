@@ -34,7 +34,6 @@ import {
   useWorkspaceReorderDrag,
   WorkspaceDragGhost,
 } from './useWorkspaceReorderDrag';
-import { RemoteThreadsSection } from './RemoteThreadsSection';
 import './sidebar-pro.css';
 
 export function getTabDisplayName(
@@ -906,7 +905,6 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             ) : null}
           </div>
         </div>
-        <RemoteThreadsSection />
       </>
     );
   }
@@ -983,8 +981,6 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             )}
           </>
         )}
-
-        <RemoteThreadsSection />
 
         {(onAddWorkspace || onConnectSsh) && (
           <div className="workspace-roster__bottom" data-testid="workspace-rail-bottom">

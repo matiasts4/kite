@@ -79,21 +79,12 @@ describe('PanelRegistry & builtInPanels', () => {
     ).toThrow(/defaultRegion/i);
   });
 
-  it('derives standard menu tabs and pinned panels cleanly (legacy apps moved to installable Mods)', () => {
+  it('derives standard menu tabs strictly as files, diffs, and terminal plus pinned agents', () => {
     const standard = builtInPanelRegistry.getStandardMenuPanels();
     expect(standard.map((p) => p.kind)).toEqual([
-      'browser',
       'files',
       'diffs',
       'terminal',
-      'tasks',
-      'prompts',
-      'voice-transcript',
-      'quotas',
-      'skills',
-      'odd-tracker',
-      'project-roadmap',
-      'show',
     ]);
 
     const pinned = builtInPanelRegistry.getPinnedPanels();
@@ -282,7 +273,12 @@ describe('PanelRegistry & builtInPanels', () => {
 
     for (const id of allowedInBottom) {
       expect(builtInPanelRegistry.isAllowedInRegion(id, 'bottom-drawer')).toBe(true);
-      expect(builtInPanelRegistry.isAllowedInRegion(id, 'right-dock')).toBe(true);
+      if (id === 'browser') {
+        expect(builtInPanelRegistry.isAllowedInRegion(id, 'right-dock')).toBe(false);
+        expect(builtInPanelRegistry.isAllowedInRegion(id, 'main-stage')).toBe(true);
+      } else {
+        expect(builtInPanelRegistry.isAllowedInRegion(id, 'right-dock')).toBe(true);
+      }
     }
 
     // Dynamic prefixed targets also resolve bottom-drawer eligibility
@@ -291,9 +287,10 @@ describe('PanelRegistry & builtInPanels', () => {
     expect(builtInPanelRegistry.isAllowedInRegion('sidecar:plugin/view', 'bottom-drawer')).toBe(true);
     expect(builtInPanelRegistry.isAllowedInRegion('mcp-app:demo', 'bottom-drawer')).toBe(true);
 
-    // Right-dock-only panels stay excluded from bottom-drawer
+    // Right-dock-only and overlay-only panels stay excluded from bottom-drawer; voice-transcript excluded from right-dock
     expect(builtInPanelRegistry.isAllowedInRegion('prompts', 'bottom-drawer')).toBe(false);
     expect(builtInPanelRegistry.isAllowedInRegion('voice-transcript', 'bottom-drawer')).toBe(false);
+    expect(builtInPanelRegistry.isAllowedInRegion('voice-transcript', 'right-dock')).toBe(false);
     expect(builtInPanelRegistry.isAllowedInRegion('skills', 'bottom-drawer')).toBe(false);
 
     const bottomPanels = builtInPanelRegistry.getPanelsForRegion('bottom-drawer').map((p) => p.id);

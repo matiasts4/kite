@@ -3,8 +3,11 @@ import {
   closeBrowserScopeSurfaces,
   closeInactiveBrowserSurfaces,
   getBrowserSurfaceSession,
-  requestAttachBrowserSurface,
 } from '../views/browser/browserSurfaceRegistry';
+import {
+  consumePendingVoiceTranscriptRequest,
+  type PendingVoiceTranscriptRequest,
+} from '../views/chat/VoiceTranscriptCard';
 import {
   OPEN_RIGHT_DOCK_BROWSER_EVENT,
   consumePendingBrowserRequest,
@@ -30,10 +33,6 @@ import { MOD_REGISTRY_CHANGED_EVENT, getRegisteredModById } from '../../lib/mods
 import type { ActiveRegionMod, ModWidgetAction } from '../../lib/mods/modTypes';
 import { OPEN_MOD_TAB_EVENT } from '../mods/RegionModHost';
 import { OPEN_SHOW_PANE_EVENT, subscribeShowUpdated } from '../../lib/ipc/showCanvas';
-import {
-  consumePendingVoiceTranscriptRequest,
-  type PendingVoiceTranscriptRequest,
-} from '../views/chat/VoiceTranscriptCard';
 import {
   OPEN_RIGHT_DOCK_SUBAGENT_EVENT,
   consumePendingSubagentRequest,
@@ -69,7 +68,6 @@ export interface UseDockCommandsParams {
   activeTabIdRef: MutableRefObject<string>;
   setTabs: (updater: React.SetStateAction<DockTabItem[]>, targetScope?: DockScopeKey) => void;
   setActiveTabId: (nextTabId: string, targetScope?: DockScopeKey) => void;
-  setIsFullScreen: (next: boolean | ((prev: boolean) => boolean)) => void;
   setIsNewTabMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
   uiSidecarsRef: MutableRefObject<SidecarStatusSnapshot[]>;
   refreshUiSidecars: () => Promise<void>;
@@ -91,7 +89,6 @@ export function useDockCommands({
   activeTabIdRef,
   setTabs,
   setActiveTabId,
-  setIsFullScreen,
   setIsNewTabMenuOpen,
   uiSidecarsRef,
   refreshUiSidecars,
@@ -103,37 +100,6 @@ export function useDockCommands({
   setRequestedVoiceThreadId,
   resolvedModAction,
 }: UseDockCommandsParams) {
-  useEffect(() => {
-    const applyVoiceTranscriptRequest = (detail?: PendingVoiceTranscriptRequest | null) => {
-      if (detail?.callId !== undefined) {
-        setRequestedVoiceCallId(detail.callId ?? null);
-      }
-      if (detail?.threadId !== undefined) {
-        setRequestedVoiceThreadId(detail.threadId ?? null);
-      }
-      setTabs((prev) => {
-        if (!prev.some((t) => t.id === 'voice-transcript')) {
-          return [...prev, { id: 'voice-transcript', kind: 'voice-transcript' }];
-        }
-        return prev;
-      });
-      setActiveTabId('voice-transcript');
-    };
-
-    const handleOpenVoiceTranscript = (e: Event) => {
-      const custom = e as CustomEvent<PendingVoiceTranscriptRequest>;
-      consumePendingVoiceTranscriptRequest();
-      applyVoiceTranscriptRequest(custom.detail);
-    };
-
-    const pending = consumePendingVoiceTranscriptRequest();
-    if (pending) {
-      applyVoiceTranscriptRequest(pending);
-    }
-    window.addEventListener('kite:open-voice-transcript', handleOpenVoiceTranscript);
-    return () => window.removeEventListener('kite:open-voice-transcript', handleOpenVoiceTranscript);
-  }, [setActiveTabId, setRequestedVoiceCallId, setRequestedVoiceThreadId, setTabs]);
-
   const handleOpenFile = useCallback(() => {
     setTabs((prev) => {
       if (!prev.some((t) => t.id === 'files')) {
@@ -172,37 +138,61 @@ export function useDockCommands({
 
   const applyBrowserRequest = useCallback(
     (detail?: OpenBrowserInDockRequest) => {
-      const targetThreadId = detail?.threadId ?? detail?.surface?.ownerThreadId ?? null;
-      const isCodeActive = effectiveScopeKeyRef.current === 'code';
-      const isAgentSurfaceReveal = Boolean(detail?.surface || detail?.surfaceId);
-      const targetScope: DockScopeKey =
-        targetThreadId && !(isCodeActive && isAgentSurfaceReveal)
-          ? resolveDockScopeKey('chat', targetThreadId)
-          : effectiveScopeKeyRef.current;
-
-      ensureDockScopeTab(targetScope, { id: 'browser', kind: 'browser' }, { activate: true });
-
-      if (detail?.surface || detail?.surfaceId) {
-        if (targetScope === effectiveScopeKeyRef.current) {
-          requestAttachBrowserSurface({
-            surfaceId: detail.surfaceId,
-            surface: detail.surface,
-            ownerThreadId: isCodeActive ? null : targetThreadId,
-            scopeKey: targetScope,
-          });
-        } else if (detail.surface) {
-          const targetWorkspaceId = detail.workspaceId ?? effectiveWorkspaceId;
-          const session = getBrowserSurfaceSession(targetWorkspaceId, targetScope);
-          void session.attachSurface(detail.surface);
+      if (typeof window === 'undefined') return;
+      if (detail?.placement === 'right-dock') {
+        const nextUrl = detail.url?.trim() || null;
+        setTabs((prev) => {
+          if (prev.some((t) => t.id === 'browser')) {
+            return nextUrl ? prev.map((t) => (t.id === 'browser' ? { ...t, url: nextUrl, ephemeral: true } : t)) : prev;
+          }
+          return [...prev, { id: 'browser', kind: 'browser', url: nextUrl, ephemeral: true }];
+        });
+        setActiveTabId('browser');
+        if (nextUrl) {
+          void getBrowserSurfaceSession(effectiveWorkspaceId, effectiveScopeKeyRef.current).openAddress(nextUrl);
         }
-      } else if (detail?.url) {
-        const targetWorkspaceId = detail?.workspaceId ?? effectiveWorkspaceId;
-        const session = getBrowserSurfaceSession(targetWorkspaceId, targetScope);
-        void session.openAddress(detail.url);
+        return;
       }
+      window.dispatchEvent(
+        new CustomEvent('kite:workbench:open-browser', {
+          cancelable: true,
+          detail: {
+            url: detail?.url,
+            workspaceId: detail?.workspaceId ?? effectiveWorkspaceId,
+          },
+        })
+      );
     },
-    [effectiveScopeKeyRef, effectiveWorkspaceId]
+    [effectiveScopeKeyRef, effectiveWorkspaceId, setActiveTabId, setTabs]
   );
+
+  const handleOpenVoiceTranscript = useCallback(
+    (detail?: PendingVoiceTranscriptRequest | null) => {
+      setRequestedVoiceCallId(detail?.callId ?? null);
+      setRequestedVoiceThreadId(detail?.threadId ?? null);
+      setTabs((prev) =>
+        prev.some((t) => t.id === 'voice-transcript')
+          ? prev
+          : [...prev, { id: 'voice-transcript', kind: 'voice-transcript', ephemeral: true }]
+      );
+      setActiveTabId('voice-transcript');
+    },
+    [setActiveTabId, setRequestedVoiceCallId, setRequestedVoiceThreadId, setTabs]
+  );
+
+  useEffect(() => {
+    const onOpenVoiceTranscript = (e: Event) => {
+      const custom = e as CustomEvent<PendingVoiceTranscriptRequest | undefined>;
+      consumePendingVoiceTranscriptRequest();
+      handleOpenVoiceTranscript(custom.detail ?? null);
+    };
+    const pendingTranscript = consumePendingVoiceTranscriptRequest();
+    if (pendingTranscript) {
+      handleOpenVoiceTranscript(pendingTranscript);
+    }
+    window.addEventListener('kite:open-voice-transcript', onOpenVoiceTranscript);
+    return () => window.removeEventListener('kite:open-voice-transcript', onOpenVoiceTranscript);
+  }, [handleOpenVoiceTranscript]);
 
   useEffect(() => {
     const handleOpenBrowser = (e: Event) => {
@@ -527,14 +517,10 @@ export function useDockCommands({
       }
 
       if (def.id === 'voice-transcript') {
-        if (payload) {
-          if (payload.callId !== undefined) {
-            setRequestedVoiceCallId((payload.callId as string | null) ?? null);
-          }
-          if (payload.threadId !== undefined) {
-            setRequestedVoiceThreadId((payload.threadId as string | null) ?? null);
-          }
-        }
+        const pending = consumePendingVoiceTranscriptRequest();
+        const detail = (pending ?? payload) as PendingVoiceTranscriptRequest | undefined;
+        handleOpenVoiceTranscript(detail ?? null);
+        return;
       }
 
       if (def.id === 'mcp-app') {
@@ -631,8 +617,6 @@ export function useDockCommands({
     openOrFocusSidecarTab,
     setActiveTabId,
     setRequestedSubagentTarget,
-    setRequestedVoiceCallId,
-    setRequestedVoiceThreadId,
     setTabs,
     tabsRef,
     visibleRef,
@@ -717,6 +701,10 @@ export function useDockCommands({
   );
 
   const handleOpenModTab = useCallback((entry: ActiveRegionMod) => {
+    if (entry.entry.builtInPanelId) {
+      handleOpenStandardTab(entry.entry.builtInPanelId as StandardMenuTabKind);
+      return;
+    }
     const tabId = `mod:${entry.manifest.id}`;
     setTabs((prev) => {
       if (!prev.some((t) => t.id === tabId)) {
@@ -734,7 +722,7 @@ export function useDockCommands({
     });
     setActiveTabId(tabId);
     setIsNewTabMenuOpen(false);
-  }, [setActiveTabId, setIsNewTabMenuOpen, setTabs]);
+  }, [handleOpenStandardTab, setActiveTabId, setIsNewTabMenuOpen, setTabs]);
 
   const handleExploreMods = useCallback(() => {
     setIsNewTabMenuOpen(false);
@@ -758,6 +746,10 @@ export function useDockCommands({
       if (!modId) return;
       const entry = getRegisteredModById(modId);
       if (!entry) return;
+      if (entry.builtInPanelId) {
+        handleOpenStandardTab(entry.builtInPanelId as StandardMenuTabKind);
+        return;
+      }
       const tabId = `mod:${entry.manifest.id}`;
       setTabs((prev) => {
         if (!prev.some((t) => t.id === tabId)) {
@@ -795,19 +787,16 @@ export function useDockCommands({
       window.removeEventListener(OPEN_MOD_TAB_EVENT, onOpenModRequest);
       window.removeEventListener(MOD_REGISTRY_CHANGED_EVENT, onModRegistryChanged);
     };
-  }, [effectiveScopeKeyRef, setTabs, setActiveTabId]);
+  }, [effectiveScopeKeyRef, handleOpenStandardTab, setTabs, setActiveTabId]);
 
   useEffect(() => {
-    const openShowTabForScope = (targetThreadId?: string | null, zoomed?: boolean) => {
+    const openShowTabForScope = (targetThreadId?: string | null) => {
       const targetScope: DockScopeKey =
         targetThreadId && targetThreadId !== 'default'
           ? resolveDockScopeKey('chat', targetThreadId)
           : effectiveScopeKeyRef.current;
       ensureDockScopeTab(targetScope, { id: 'show', kind: 'show' }, { activate: true });
       if (targetScope === effectiveScopeKeyRef.current) {
-        if (zoomed) {
-          setIsFullScreen(true);
-        }
         dispatchPanelCommand({
           type: 'dock.toggle',
           visible: true,
@@ -819,7 +808,7 @@ export function useDockCommands({
 
     const onOpenShowPane = (event: Event) => {
       const detail = (event as CustomEvent<{ threadId?: string; pane?: string } | undefined>).detail;
-      openShowTabForScope(detail?.threadId ?? null, false);
+      openShowTabForScope(detail?.threadId ?? null);
     };
 
     window.addEventListener(OPEN_SHOW_PANE_EVENT, onOpenShowPane);
@@ -834,22 +823,18 @@ export function useDockCommands({
           threadId: payload.threadId,
           url: payload.browserUrl,
         });
-        dispatchPanelCommand({
-          type: 'dock.toggle',
-          visible: true,
-          region: 'right-dock',
-          source: 'show-canvas',
-        });
         return;
       }
-      openShowTabForScope(payload.threadId, payload.placement === 'zoomed');
+      if (payload.placement === 'right' || payload.placement === 'zoomed') {
+        openShowTabForScope(payload.threadId);
+      }
     });
 
     return () => {
       window.removeEventListener(OPEN_SHOW_PANE_EVENT, onOpenShowPane);
       unlisten();
     };
-  }, [applyBrowserRequest, effectiveScopeKeyRef, setIsFullScreen]);
+  }, [applyBrowserRequest, effectiveScopeKeyRef]);
 
   return {
     applyBrowserRequest,

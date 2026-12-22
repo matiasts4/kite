@@ -100,7 +100,6 @@ export function hydrateLegacyCodeScope(): DockScopeState {
     activeTabId,
     width,
     widthRatio: null,
-    isFullScreen: false,
     bottomDrawerVisibility: 'closed',
     bottomDrawerHeightPx: DEFAULT_BOTTOM_DRAWER_HEIGHT_PX,
     bottomDrawerTabs: [],
@@ -108,6 +107,12 @@ export function hydrateLegacyCodeScope(): DockScopeState {
     sideDockSplit: { ...DEFAULT_SIDE_DOCK_SPLIT },
     updatedAt: 0,
   };
+}
+
+function isValidStoredScopeKey(key: string): key is DockScopeKey {
+  if (key === 'code' || key.startsWith('thread:')) return true;
+  if (key.startsWith('space:')) return key.slice('space:'.length).trim().length > 0;
+  return false;
 }
 
 export function parseStoredScopesPayload(rawScopes: string | null): {
@@ -122,9 +127,9 @@ export function parseStoredScopesPayload(rawScopes: string | null): {
       const parsed = JSON.parse(rawScopes) as StoredScopesPayload;
       if (parsed && parsed.scopes && typeof parsed.scopes === 'object') {
         for (const [key, rawValue] of Object.entries(parsed.scopes)) {
-          if (key !== 'code' && !key.startsWith('thread:')) continue;
+          if (!isValidStoredScopeKey(key)) continue;
           const sanitized = sanitizeScopeState(rawValue);
-          if (sanitized) scopes.set(key as DockScopeKey, sanitized);
+          if (sanitized) scopes.set(key, sanitized);
         }
       }
       const rawSnap = parsed?.preLayoutSnapshot;
@@ -137,12 +142,12 @@ export function parseStoredScopesPayload(rawScopes: string | null): {
       ) {
         const hydratedSnap = new Map<DockScopeKey, DockScopeState | null>();
         for (const [key, rawValue] of Object.entries(rawSnap.scopes)) {
-          if (key !== 'code' && !key.startsWith('thread:')) continue;
+          if (!isValidStoredScopeKey(key)) continue;
           if (rawValue === null) {
-            hydratedSnap.set(key as DockScopeKey, null);
+            hydratedSnap.set(key, null);
           } else {
             const sanitized = sanitizeScopeState(rawValue);
-            if (sanitized) hydratedSnap.set(key as DockScopeKey, sanitized);
+            if (sanitized) hydratedSnap.set(key, sanitized);
           }
         }
         if (hydratedSnap.size > 0) {

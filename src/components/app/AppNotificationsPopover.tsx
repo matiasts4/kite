@@ -34,6 +34,52 @@ export interface AppNotificationsPopoverProps {
   onMarkThreadRead?: (threadId: string) => void;
 }
 
+type PopoverPosition = {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+  transformOrigin: string;
+};
+
+function computeNotificationsPopoverPosition(anchor: DOMRect | null): PopoverPosition {
+  const margin = 12;
+  if (!anchor || typeof window === 'undefined') {
+    return {
+      top: 44,
+      right: 16,
+      transformOrigin: 'top right',
+    };
+  }
+
+  const isLowerHalf = anchor.top > window.innerHeight * 0.5;
+  const isLeftHalf = anchor.left < window.innerWidth * 0.5;
+  const next: PopoverPosition = {
+    transformOrigin: `${isLowerHalf ? 'bottom' : 'top'} ${isLeftHalf ? 'left' : 'right'}`,
+  };
+
+  if (isLowerHalf) {
+    next.bottom = Math.max(34, Math.round(window.innerHeight - anchor.top + 6));
+    next.top = undefined;
+  } else {
+    next.top = Math.round(anchor.bottom + 6);
+    next.bottom = undefined;
+  }
+
+  if (isLeftHalf) {
+    next.left = Math.max(
+      margin,
+      Math.min(Math.round(anchor.left), Math.max(margin, window.innerWidth - 392 - margin))
+    );
+    next.right = undefined;
+  } else {
+    next.right = Math.max(margin, Math.round(window.innerWidth - anchor.right));
+    next.left = undefined;
+  }
+
+  return next;
+}
+
 export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = ({
   isOpen,
   anchor,
@@ -59,22 +105,14 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
     elementRef: popoverRef,
     radius: 14,
   });
-  const [position, setPosition] = useState<{ top: number; right: number }>({
-    top: 44,
-    right: 16,
-  });
+  const [position, setPosition] = useState<PopoverPosition>(() =>
+    computeNotificationsPopoverPosition(anchor)
+  );
 
   useEffect(() => {
     if (!isOpen) return;
     const updatePosition = () => {
-      if (anchor) {
-        const margin = 12;
-        const top = Math.round(anchor.bottom + 6);
-        const right = Math.max(margin, Math.round(window.innerWidth - anchor.right));
-        setPosition({ top, right });
-      } else {
-        setPosition({ top: 44, right: 16 });
-      }
+      setPosition(computeNotificationsPopoverPosition(anchor));
     };
     updatePosition();
     window.addEventListener('resize', updatePosition);
@@ -117,8 +155,11 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
       aria-label={t('notifications')}
       className="notification-center notification-center--popover"
       style={{
-        top: `${position.top}px`,
-        right: `${position.right}px`,
+        top: position.top !== undefined ? `${position.top}px` : 'auto',
+        bottom: position.bottom !== undefined ? `${position.bottom}px` : 'auto',
+        left: position.left !== undefined ? `${position.left}px` : 'auto',
+        right: position.right !== undefined ? `${position.right}px` : 'auto',
+        transformOrigin: position.transformOrigin,
       }}
       onClick={(e) => e.stopPropagation()}
     >

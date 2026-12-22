@@ -58,8 +58,10 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
 
 ## 3. Protected Zones (Do Not Alter)
 
-- **TitleBar Mode Switcher**:
-  The stadium pill toggle in `src/components/TitleBar.tsx` (`mode-toggle--stadium mode-toggle--dual` for `Code | Thread` with kinetic `Terminal` (`Code`) and 4-dot `matrix-grid` (`Thread`) SVG iconography, distinct per-mode accent tinting, pixel-centered dual-column alignment, directional sheen sweep, and its sliding motion indicator `layoutId="titlebar-mode-toggle-indicator"`) is a signature brand element. **Do not modify its core geometry (`32px` track, `26px` item, `9999px` radius), padding, or theme adaptations without explicit authorization.**
+- **Full-Height 3-Column Shell Chrome & Bottom Telemetry StatusBar** (builder-authorized replacement of the legacy `40px` `TitleBar` + `Code | Thread` stadium mode toggle, tracked in `odd/tasks/shell-chrome-and-bottom-statusbar.md`):
+  - All 3 columns rise flush to `y = 0` aligned along the shared `36px` top band (`--chrome-band-height: 36px`): the Left Sidebar `SidebarTopChrome` stays seamless (no hard bottom border above `Search threads`); active non-composed thread views omit `CenterShellHeader` (`data-thread-top-chrome="true"`) so `SingleThreadHeader` rises directly to `y = 0` with drag region and collapsed-sidebar/caption insets; non-thread and composed views render `<CenterShellHeader />`; and `DockTabBar` owns the right `36px` band.
+  - Native Windows/Linux window controls live in `<WindowCaptionOverlay />` (`src/components/chrome/WindowCaptionOverlay.tsx`, `138px x 36px`, `z-index: 60`, `null` on macOS) and every top-right column header MUST respect `--window-controls-inset` / `--center-caption-inset` so interactive controls never collide with caption buttons.
+  - The `26px` bottom `<StatusBar />` (`src/components/status-bar/StatusBar.tsx`) hosts mini-mods on the bottom-left and groups multi-provider quotas, context ring, hosts, compact borderless system resources, Argos Orb, Notification Bell, and agent updates together on the bottom-right with upward-opening popovers (`placement="top"`). Do not reintroduce a dedicated `40px` top bar, rigid `Code | Thread` switcher, or bottom-bar floating terminal trigger without explicit authorization.
 
 ---
 

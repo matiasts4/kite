@@ -1,0 +1,691 @@
+/* 3D Bot Studio — Full-Canvas Frameless 2-Column Studio (Semantic Tokens Only) */
+
+/* Full-canvas expansion when 3D Bot Studio opens inside existing Settings or Create panes */
+.agent-settings__column:has(.bot-studio),
+.agent-editor__fields:has(.bot-studio) {
+  width: min(1120px, 100%);
+  max-width: min(1120px, 100%);
+}
+
+/* Focus mode in General Settings: hide competing lower form sections while customizing the 3D bot */
+.agent-settings__column:has(.bot-studio) > .agent-setting-group:not(:has(.bot-studio)) {
+  display: none;
+}
+
+/* Strip nested fieldset chrome when Studio owns the full canvas */
+.agent-face-picker:has(.bot-studio) {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.agent-face-picker:has(.bot-studio) > legend {
+  display: none;
+}
+
+.agent-face-picker:has(.bot-studio) .agent-face-picker__summary {
+  padding: 0 0 14px;
+  border: 0;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  border-radius: 0;
+  background: transparent;
+}
+
+.agent-face-picker:has(.bot-studio) .agent-face-picker__controls {
+  padding: 16px 0 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.agent-face-picker:has(.bot-studio) .ap-studio__toolbar {
+  justify-content: flex-start;
+  padding: 0;
+}
+
+/* Main 2-column Studio layout: quiet controls left, open frameless 3D stage right */
+.bot-studio {
+  display: grid;
+  grid-template-columns: minmax(0, min(476px, 58%)) minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+  padding-bottom: 18px;
+}
+
+@media (max-width: 820px) {
+  .bot-studio {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+}
+
+.bot-studio__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Frameless underlined studio tab strip */
+.bot-studio__tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bot-studio__tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.bot-studio__tab {
+  position: relative;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-badge, 11.5px);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.bot-studio__tab:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.bot-studio__tab--active {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.bot-studio__tab--active::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -9px;
+  height: 2px;
+  border-radius: var(--pill-radius);
+  background: var(--text-primary);
+}
+
+.bot-studio__tab:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
+/* Frameless breathing control body (zero nested boxes) */
+.bot-studio__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.bot-studio__section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bot-studio__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bot-studio__label {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-secondary);
+}
+
+.bot-studio__value {
+  font-size: var(--text-badge, 11px);
+  color: var(--text-muted, var(--text-secondary));
+  font-variant-numeric: tabular-nums;
+}
+
+.bot-studio__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bot-studio__chip {
+  height: var(--control-row, 28px);
+  padding: 0 12px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.bot-studio__chip:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+  border-color: var(--vl-stroke-strong, var(--panel-stroke));
+}
+
+.bot-studio__chip--active {
+  background: var(--selected-fill);
+  border-color: var(--vl-stroke-strong, var(--accent));
+  color: var(--text-primary);
+}
+
+.bot-studio__chip:disabled {
+  opacity: var(--disabled-opacity, 0.5);
+  cursor: default;
+}
+
+/* Sleek quiet studio range slider */
+.bot-studio__slider {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* 4x2 Crisp Material Grid — quiet neutral tiles, zero radial color blobs */
+.bot-studio__material-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 520px) {
+  .bot-studio__material-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.bot-studio__material-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 6px 6px;
+  border-radius: var(--card-radius);
+  border: 1px solid transparent;
+  background: var(--glass-elevated-bg, var(--block-fill));
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.bot-studio__material-card:hover:not(:disabled) {
+  background: var(--hover-fill);
+  border-color: var(--vl-stroke, var(--block-stroke));
+  color: var(--text-primary);
+}
+
+.bot-studio__material-card--active {
+  background: var(--selected-fill);
+  border-color: var(--text-primary);
+  color: var(--text-primary);
+}
+
+.bot-studio__material-card:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.bot-studio__material-thumb {
+  width: 58px;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--control-radius);
+  background: transparent;
+  overflow: hidden;
+}
+
+.bot-studio__material-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.bot-studio__material-orb {
+  width: 30px;
+  height: 24px;
+  border-radius: var(--pill-radius);
+  background: var(--bs-mat-color, var(--accent));
+  border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+}
+
+/* Color Swatches & Interactive Studio HSV Color Wheel */
+.bot-studio__color-picker {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+
+@media (max-width: 480px) {
+  .bot-studio__color-picker {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+}
+
+.bot-studio__color-wheel {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--vl-stroke-strong, var(--panel-stroke));
+  background:
+    radial-gradient(circle closest-side, rgb(255 255 255) 0%, rgba(255, 255, 255, 0) 100%),
+    conic-gradient(
+      from 0deg,
+      hsl(0 100% 50%),
+      hsl(60 100% 50%),
+      hsl(120 100% 50%),
+      hsl(180 100% 50%),
+      hsl(240 100% 50%),
+      hsl(300 100% 50%),
+      hsl(360 100% 50%)
+    );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 12%, transparent);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.bot-studio__color-wheel:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.bot-studio__color-wheel--disabled {
+  opacity: var(--disabled-opacity, 0.5);
+  pointer-events: none;
+}
+
+.bot-studio__color-wheel-veil {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--pill-radius);
+  background: rgb(0 0 0);
+  opacity: calc(1 - var(--wheel-v, 100) / 100);
+  pointer-events: none;
+}
+
+.bot-studio__color-wheel-thumb {
+  position: absolute;
+  left: var(--wheel-x, 50%);
+  top: var(--wheel-y, 50%);
+  width: 14px;
+  height: 14px;
+  border-radius: var(--pill-radius);
+  border: 2px solid rgb(255 255 255);
+  background: var(--bs-swatch, var(--accent));
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.65),
+    0 2px 6px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.bot-studio__color-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bot-studio__color-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bot-studio__swatch-btn {
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border-radius: var(--pill-radius);
+  border: 2px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.bot-studio__swatch-btn--active {
+  border-color: var(--text-primary);
+}
+
+.bot-studio__swatch-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--pill-radius);
+  background: var(--bs-swatch, var(--accent));
+  border: 1px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
+  display: block;
+}
+
+.bot-studio__value-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bot-studio__value-label {
+  font-size: var(--text-badge, 11px);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.bot-studio__value-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  height: 10px;
+  margin: 0;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: linear-gradient(to right, rgb(0 0 0), var(--bs-full-bright, var(--accent)));
+  cursor: pointer;
+}
+
+.bot-studio__value-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--pill-radius);
+  background: rgb(255 255 255);
+  border: 2px solid rgba(0, 0, 0, 0.5);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+}
+
+.bot-studio__color-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bot-studio__color-chip {
+  width: var(--vl-control-md, 32px);
+  height: var(--vl-control-md, 32px);
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke-strong, var(--panel-stroke));
+  background: var(--bs-swatch, var(--accent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 14%, transparent);
+  flex-shrink: 0;
+}
+
+.bot-studio__hex-input {
+  width: 112px;
+  height: var(--vl-control-md, 32px);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-caption, 12px);
+}
+
+/* Personality cards */
+.bot-studio__personality-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 10px;
+}
+
+.bot-studio__personality-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px;
+  border-radius: var(--card-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.bot-studio__personality-card:hover:not(:disabled) {
+  background: var(--hover-fill);
+}
+
+.bot-studio__personality-card--active {
+  background: var(--selected-fill);
+  border-color: var(--text-primary);
+}
+
+.bot-studio__personality-card strong {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.bot-studio__personality-card small {
+  font-size: var(--text-badge, 11px);
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+/* Right-side Open Frameless 3D Stage (zero enclosing card box, zero fake radial glow) */
+.bot-studio__stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0 0;
+  border: 0;
+  background: transparent;
+  min-width: 0;
+  position: sticky;
+  top: 12px;
+}
+
+.bot-studio__viewport {
+  width: 100%;
+  min-width: 0;
+  min-height: 292px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+}
+
+.bot-studio__viewport .agent-avatar,
+.bot-studio__viewport .studio3d-bot__live-wrap {
+  max-width: 100%;
+}
+
+.bot-studio__viewport canvas {
+  max-width: 100%;
+  height: auto !important;
+}
+
+@media (max-width: 1080px) {
+  .bot-studio {
+    gap: 20px;
+  }
+
+  .bot-studio__viewport {
+    min-height: 256px;
+  }
+
+  .bot-studio__viewport .agent-avatar {
+    width: 248px !important;
+    height: 248px !important;
+  }
+}
+
+.bot-studio__stage-hint {
+  font-size: var(--text-badge, 11px);
+  color: var(--text-muted, var(--text-secondary));
+  text-align: center;
+}
+
+.bot-studio__stage-row {
+  width: 100%;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.bot-studio__stage-emotion {
+  width: 100%;
+  max-width: 240px;
+  display: flex;
+  justify-content: center;
+}
+
+.bot-studio__stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* Quiet single-line mono telemetry caption (no heavy box border) */
+.bot-studio__telemetry {
+  width: 100%;
+  max-width: 420px;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted, var(--text-secondary));
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 10px);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  opacity: 0.78;
+}
+
+.bot-studio__import-box {
+  width: 100%;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bot-studio__import-area {
+  width: 100%;
+  min-height: 76px;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-badge, 11px);
+  resize: vertical;
+}
+
+.bot-studio__import-err {
+  font-size: var(--text-badge, 11px);
+  color: var(--status-failed);
+}
+
+.bot-studio__copied {
+  font-size: var(--text-badge, 11px);
+  color: var(--status-running);
+}
+
+/* Create Pane 2-step identity-first stepper */
+.agent-create-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: transparent;
+}
+
+.agent-create-stepper__pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-create-stepper__pill {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+}
+
+.agent-create-stepper__pill--active {
+  background: var(--selected-fill);
+  border-color: var(--vl-stroke-strong, var(--panel-stroke));
+  color: var(--text-primary);
+}
+
+.agent-create-stepper__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-studio__tab,
+  .bot-studio__chip,
+  .bot-studio__material-card,
+  .bot-studio__personality-card {
+    transition: none;
+  }
+}

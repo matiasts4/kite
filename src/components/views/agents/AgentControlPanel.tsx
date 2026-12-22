@@ -1,38 +1,43 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  AlertCircle,
-  BookOpen,
-  Brain,
-  ChevronRight,
   Clock,
   Compass,
-  FlaskConical,
-  FolderGit2,
   GitBranch,
   Hand,
+  LayoutDashboard,
   ListChecks,
-  MessagesSquare,
-  Package,
-  Settings,
-  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Wand2,
   X,
 } from 'lucide-react';
 import { invokeCommand } from '../../../lib/ipc/core';
 import { updateAgentProfile } from '../../../lib/ipc/agents';
-import { listAgentCampaigns, listCampaignSlices } from '../../../lib/ipc/agentCampaigns';
+import { listAgentCampaigns, listCampaignSlices, type EvolutionCampaign } from '../../../lib/ipc/agentCampaigns';
 import { loadAgentSoul } from '../../../lib/ipc/agentHome';
-import {
-  getAgentLearningSummary,
-  type AgentLearningSummary,
-} from '../../../lib/ipc/agentLearning';
-import type { AgentItemsRailSummary } from '../../../lib/ipc/agentItems';
+import { getAgentLearningSummary, type AgentLearningSummary } from '../../../lib/ipc/agentLearning';
+import type { AgentItemsRailSummary, AgentWorkItem } from '../../../lib/ipc/agentItems';
 import type { AgentSuggestion } from '../../../lib/ipc/agentSuggestions';
 import type { AgentProfile, ProactivePosture, Workspace } from '../../../types';
+import { AgentCockpitPanel, type CockpitTrustLadderProps } from './cockpit/AgentCockpitPanel';
+import { buildAgentCockpitPanelProps } from './cockpit/cockpitAdapter';
+import { AgentOverviewTab } from './cockpit/AgentOverviewTab';
+import { CockpitSettingsSubpageRenderer } from './cockpit/CockpitSettingsSubpageRenderer';
+import { useAgentCockpitData } from './cockpit/useAgentCockpitData';
+import {
+  DEFAULT_PANEL_WIDTH,
+  getMaxPanelWidth,
+  MIN_PANEL_WIDTH,
+  PANEL_WIDTH_STORAGE_KEY,
+  useControlPanelResize,
+} from './cockpit/useControlPanelResize';
+import {
+  createCockpitSettingsNavState,
+  openCockpitSettings,
+  type CockpitSettingsNavState,
+  type CockpitSettingsSubpageId,
+} from '../../../lib/agentCockpit/cockpitSettingsNav';
 import { AgentItemsPanel, type ItemsFilterTab } from './AgentItemsPanel';
 import { ChatApprovalCard } from '../chat/ChatApprovalCard';
 import {
@@ -41,7 +46,6 @@ import {
   getAgentLiveApproval,
   type AgentLiveApprovalState,
 } from './agentLiveApprovalBridge';
-import { formatLearningSourceLabel } from './AgentLearningPanel';
 import {
   AgentProposalDetailView,
   type InspectedAgentEntry,
@@ -65,10 +69,12 @@ import './agent-home.css';
 export type AgentControlPanelTab = 'items' | 'suggestions' | 'evolution' | 'overview';
 
 export type { InspectedAgentEntry } from './AgentProposalDetailView';
-
-export const PANEL_WIDTH_STORAGE_KEY = 'kite:agent-inspector-width';
-export const MIN_PANEL_WIDTH = 280;
-export const DEFAULT_PANEL_WIDTH = 360;
+export {
+  DEFAULT_PANEL_WIDTH,
+  getMaxPanelWidth,
+  MIN_PANEL_WIDTH,
+  PANEL_WIDTH_STORAGE_KEY,
+};
 
 type AgentControlPanelMessageKey = keyof typeof agentControlPanelMessages.en;
 
@@ -97,39 +103,6 @@ const PROACTIVE_POSTURE_OPTIONS: ReadonlyArray<{
     Icon: ShieldCheck,
   },
 ];
-
-export function getMaxPanelWidth(viewportWidth: number): number {
-  return Math.max(320, Math.min(680, Math.floor(viewportWidth * 0.56)));
-}
-
-function clampPanelWidth(width: number, viewportWidth: number): number {
-  return Math.min(getMaxPanelWidth(viewportWidth), Math.max(MIN_PANEL_WIDTH, Math.round(width)));
-}
-
-function readStoredPanelWidth(viewportWidth: number): number {
-  if (typeof window === 'undefined') return DEFAULT_PANEL_WIDTH;
-  try {
-    const raw = window.localStorage.getItem(PANEL_WIDTH_STORAGE_KEY);
-    if (raw) {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        return clampPanelWidth(parsed, viewportWidth);
-      }
-    }
-  } catch (err) {
-    console.warn('[AgentControlPanel] Failed to read panel width from localStorage:', err);
-  }
-  return clampPanelWidth(DEFAULT_PANEL_WIDTH, viewportWidth);
-}
-
-function persistPanelWidth(width: number): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(PANEL_WIDTH_STORAGE_KEY, String(Math.round(width)));
-  } catch (err) {
-    console.warn('[AgentControlPanel] Failed to persist panel width to localStorage:', err);
-  }
-}
 
 export type AgentControlPanelModule =
   | 'settings'
@@ -167,6 +140,12 @@ export interface AgentControlPanelProps {
   onAgentUpdated?: (agent: AgentProfile) => void;
   inspectedEntry?: InspectedAgentEntry | null;
   onSelectEntry?: (entry: InspectedAgentEntry | null) => void;
+  viewMode?: 'cockpit' | 'classic';
+  defaultViewMode?: 'cockpit' | 'classic';
+  onViewModeChange?: (mode: 'cockpit' | 'classic') => void;
+  onStartVoiceCall?: () => void;
+  onEmergencyStop?: () => void;
+  trustLadder?: CockpitTrustLadderProps;
 }
 
 function formatDefaultMode(
@@ -259,8 +238,43 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
   onAgentUpdated,
   inspectedEntry,
   onSelectEntry,
+  viewMode,
+  defaultViewMode = 'cockpit',
+  onViewModeChange,
+  onStartVoiceCall,
+  onEmergencyStop,
+  trustLadder,
 }) => {
   const { t } = useMessages(agentControlPanelMessages);
+  const [internalViewMode, setInternalViewMode] = useState<'cockpit' | 'classic'>(() =>
+    activeTab === 'suggestions' || activeTab === 'evolution' ? 'classic' : defaultViewMode,
+  );
+  const [cockpitSettingsNav, setCockpitSettingsNav] = useState<CockpitSettingsNavState>(
+    createCockpitSettingsNavState,
+  );
+  const effectiveViewMode = viewMode ?? internalViewMode;
+  useEffect(() => {
+    if (viewMode === undefined && (activeTab === 'suggestions' || activeTab === 'evolution')) {
+      setInternalViewMode('classic');
+    }
+  }, [activeTab, viewMode]);
+  useEffect(() => {
+    const onOpenSettings = (event: Event) => {
+      const detail = (event as CustomEvent<{ agentId?: string }>).detail;
+      if (detail?.agentId && detail.agentId !== agent.id) return;
+      if (viewMode === undefined) setInternalViewMode('cockpit');
+      setCockpitSettingsNav((prev) => openCockpitSettings(prev, 0));
+    };
+    window.addEventListener('kite:open-cockpit-settings', onOpenSettings);
+    return () => window.removeEventListener('kite:open-cockpit-settings', onOpenSettings);
+  }, [agent.id, viewMode]);
+  const toggleViewMode = useCallback(() => {
+    const next = effectiveViewMode === 'cockpit' ? 'classic' : 'cockpit';
+    if (viewMode === undefined) setInternalViewMode(next);
+    onViewModeChange?.(next);
+  }, [effectiveViewMode, onViewModeChange, viewMode]);
+
+  const [cockpitCampaigns, setCockpitCampaigns] = useState<EvolutionCampaign[]>([]);
   const [soulSnapshot, setSoulSnapshot] = useState<AgentHomeSnapshot | null>(null);
   const [knowledgeSnapshot, setKnowledgeSnapshot] = useState<KnowledgePackSnapshot | null>(null);
   const [learningSummary, setLearningSummary] = useState<AgentLearningSummary | null>(null);
@@ -291,6 +305,53 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
   } | null>(null);
   const effectiveFilterRequest = itemsFilterRequest ?? localFilterRequest;
 
+  const {
+    panelWidth,
+    maxWidth,
+    isResizing,
+    handleResizePointerDown,
+    handleResizeKeyDown,
+    handleResizeDoubleClick,
+  } = useControlPanelResize();
+
+  const isControlledEntry = inspectedEntry !== undefined;
+  const activeEntry = isControlledEntry ? inspectedEntry : internalInspectedEntry;
+
+  const selectEntry = useCallback(
+    (next: InspectedAgentEntry | null) => {
+      if (!isControlledEntry) {
+        setInternalInspectedEntry(next);
+      }
+      onSelectEntry?.(next);
+    },
+    [isControlledEntry, onSelectEntry],
+  );
+
+  const prevAgentIdRef = useRef<string>(agent.id);
+  useEffect(() => {
+    if (prevAgentIdRef.current !== agent.id) {
+      prevAgentIdRef.current = agent.id;
+      selectEntry(null);
+    }
+  }, [agent.id, selectEntry]);
+
+  const handleSwitchToClassicItem = useCallback(
+    (item: AgentWorkItem) => {
+      if (viewMode === undefined) setInternalViewMode('classic');
+      onViewModeChange?.('classic');
+      selectEntry({ kind: 'item', item });
+    },
+    [onViewModeChange, selectEntry, viewMode],
+  );
+
+  const cockpitData = useAgentCockpitData({
+    agentId: agent.id,
+    enabled: effectiveViewMode === 'cockpit',
+    onItemsSummaryChange,
+    onOpenThread,
+    onSwitchToClassicItem: handleSwitchToClassicItem,
+  });
+
   useEffect(() => {
     setPostureState(propPosture);
     setPostureError(null);
@@ -318,6 +379,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
           ).length;
         }
         if (active) {
+          setCockpitCampaigns(campaigns);
           setEvolutionSummary({
             readyCount,
             isRunning,
@@ -459,113 +521,6 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
       window.removeEventListener(AGENT_LIVE_APPROVAL_EVENT, onLiveApproval);
     };
   }, [agent.id]);
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1366,
-  );
-  const [panelWidth, setPanelWidth] = useState<number>(() =>
-    readStoredPanelWidth(typeof window !== 'undefined' ? window.innerWidth : 1366),
-  );
-  const [isResizing, setIsResizing] = useState(false);
-  const panelWidthRef = useRef(panelWidth);
-  panelWidthRef.current = panelWidth;
-
-  const isControlledEntry = inspectedEntry !== undefined;
-  const activeEntry = isControlledEntry ? inspectedEntry : internalInspectedEntry;
-
-  const selectEntry = useCallback(
-    (next: InspectedAgentEntry | null) => {
-      if (!isControlledEntry) {
-        setInternalInspectedEntry(next);
-      }
-      onSelectEntry?.(next);
-    },
-    [isControlledEntry, onSelectEntry],
-  );
-
-  const prevAgentIdRef = useRef<string>(agent.id);
-  useEffect(() => {
-    if (prevAgentIdRef.current !== agent.id) {
-      prevAgentIdRef.current = agent.id;
-      selectEntry(null);
-    }
-  }, [agent.id, selectEntry]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onResize = () => {
-      const nextViewport = window.innerWidth;
-      setViewportWidth(nextViewport);
-      setPanelWidth((prev) => clampPanelWidth(prev, nextViewport));
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  const maxWidth = getMaxPanelWidth(viewportWidth);
-  const resizeCleanupRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    return () => {
-      resizeCleanupRef.current?.();
-      resizeCleanupRef.current = null;
-    };
-  }, []);
-
-  const handleResizePointerDown = useCallback(
-    (ev: React.PointerEvent<HTMLDivElement>) => {
-      ev.preventDefault();
-      resizeCleanupRef.current?.();
-      const startX = ev.clientX;
-      const startWidth = panelWidthRef.current;
-      let latestWidth = startWidth;
-      setIsResizing(true);
-
-      const onPointerMove = (moveEv: PointerEvent) => {
-        const currentViewport = typeof window !== 'undefined' ? window.innerWidth : viewportWidth;
-        latestWidth = clampPanelWidth(startWidth + (startX - moveEv.clientX), currentViewport);
-        setPanelWidth(latestWidth);
-      };
-
-      const cleanupListeners = () => {
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', finishResize);
-        window.removeEventListener('pointercancel', finishResize);
-        if (resizeCleanupRef.current === cleanupListeners) {
-          resizeCleanupRef.current = null;
-        }
-      };
-
-      const finishResize = () => {
-        setIsResizing(false);
-        persistPanelWidth(latestWidth);
-        cleanupListeners();
-      };
-
-      resizeCleanupRef.current = cleanupListeners;
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', finishResize);
-      window.addEventListener('pointercancel', finishResize);
-    },
-    [viewportWidth],
-  );
-
-  const handleResizeKeyDown = useCallback(
-    (ev: React.KeyboardEvent<HTMLDivElement>) => {
-      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
-      ev.preventDefault();
-      const delta = ev.key === 'ArrowLeft' ? 24 : -24;
-      const nextWidth = clampPanelWidth(panelWidthRef.current + delta, viewportWidth);
-      setPanelWidth(nextWidth);
-      persistPanelWidth(nextWidth);
-    },
-    [viewportWidth],
-  );
-
-  const handleResizeDoubleClick = useCallback(() => {
-    const nextWidth = clampPanelWidth(DEFAULT_PANEL_WIDTH, viewportWidth);
-    setPanelWidth(nextWidth);
-    persistPanelWidth(nextWidth);
-  }, [viewportWidth]);
 
   const handleTabClick = useCallback(
     (tab: AgentControlPanelTab) => {
@@ -662,7 +617,6 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
     (profile?.id === agent.id ? profile.placeDisplayNames : undefined) ??
     agent.placeDisplayNames ??
     [];
-
   const memoryCount = mind
     ? parseMemoryEntries(mind.memory).length + parseMemoryEntries(mind.user).length
     : null;
@@ -723,6 +677,17 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
           <button
             type="button"
             className="agent-control-panel__icon-btn"
+            data-testid="control-panel-cockpit-toggle"
+            aria-pressed={effectiveViewMode === 'cockpit'}
+            aria-label={effectiveViewMode === 'cockpit' ? 'Switch to tabbed inspector' : 'Switch to calm cockpit'}
+            title={effectiveViewMode === 'cockpit' ? 'Switch to tabbed inspector' : 'Switch to calm cockpit'}
+            onClick={toggleViewMode}
+          >
+            <LayoutDashboard size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="agent-control-panel__icon-btn"
             aria-label={t('openRoutinesLabel')}
             title={t('openRoutinesLabel')}
             onClick={() => onOpenRoutines?.()}
@@ -741,641 +706,265 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
         </div>
       </header>
 
-      <div
-        className="agent-control-panel__tabs"
-        role="tablist"
-        aria-label={t('tabsAriaLabel')}
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'items'}
-          className={`agent-control-panel__tab${activeTab === 'items' ? ' agent-control-panel__tab--active' : ''}`}
-          onClick={() => handleTabClick('items')}
-        >
-          <ListChecks size={13} aria-hidden="true" />
-          <span className="agent-control-panel__tab-label">{t('tabItems')}</span>
-          {(needsYouCount > 0 || Boolean(liveApprovalState?.approval)) && (
-            <span
-              className={`agent-control-panel__badge ${
-                sensitiveApprovalCount > 0 ||
-                Boolean(liveApprovalState?.approval?.sensitiveGate?.matchedModules?.length)
-                  ? 'agent-control-panel__badge--sensitive'
-                  : 'agent-control-panel__badge--amber'
-              }`}
-              data-testid="control-panel-needs-you-badge"
-            >
-              {Math.max(needsYouCount, liveApprovalState?.approval ? 1 : 0)}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'suggestions'}
-          className={`agent-control-panel__tab${activeTab === 'suggestions' ? ' agent-control-panel__tab--active' : ''}`}
-          onClick={() => handleTabClick('suggestions')}
-        >
-          <Sparkles size={13} aria-hidden="true" />
-          <span className="agent-control-panel__tab-label">{t('tabSuggestions')}</span>
-          {pendingSuggestionsCount > 0 && (
-            <span
-              className="agent-control-panel__badge agent-control-panel__badge--accent"
-              data-testid="control-panel-suggestions-badge"
-            >
-              {pendingSuggestionsCount}
-            </span>
-          )}
-        </button>
-
-        {isEvolutionEnabled && (
-          <button
-            type="button"
-            role="tab"
-            data-testid="control-panel-tab-evolution"
-            aria-selected={activeTab === 'evolution'}
-            className={`agent-control-panel__tab${activeTab === 'evolution' ? ' agent-control-panel__tab--active' : ''}`}
-            onClick={() => handleTabClick('evolution')}
-          >
-            <GitBranch size={13} aria-hidden="true" />
-            <span className="agent-control-panel__tab-label">{t('tabEvolution')}</span>
-            {evolutionSummary.readyCount > 0 ? (
-              <span
-                className="agent-control-panel__badge agent-control-panel__badge--accent"
-                data-testid="control-panel-evolution-badge"
-              >
-                {evolutionSummary.readyCount}
-              </span>
-            ) : evolutionSummary.isRunning ? (
-              <span
-                className="agent-control-panel__live-dot"
-                data-testid="control-panel-evolution-running-dot"
-                aria-hidden="true"
+      {effectiveViewMode === 'cockpit' ? (
+        <AgentCockpitPanel
+          needsYouCountOverride={needsYouCount}
+          proposalsCountOverride={pendingSuggestionsCount}
+          {...buildAgentCockpitPanelProps({
+            agent,
+            displayName,
+            liveApproval: liveApprovalState,
+            pendingWrites: cockpitData.cockpitPendingWrites,
+            workItems: cockpitData.cockpitWorkItems,
+            routines: cockpitData.cockpitRoutines,
+            campaigns: cockpitCampaigns,
+            suggestions: cockpitData.cockpitSuggestions,
+            isRunning: evolutionSummary.isRunning,
+            trustLadder,
+            settingsNav: cockpitSettingsNav,
+            onSettingsNavChange: setCockpitSettingsNav,
+            cockpitSummary: cockpitData.cockpitSummary,
+            activeWorkLinksCount: cockpitData.cockpitActiveWorkLinksCount,
+            prWatches: cockpitData.cockpitPrWatches,
+            closeGuardPrompt: cockpitData.closeGuardPrompt,
+            onNeedsYouReply: (payload) => void cockpitData.handleCockpitNeedsYouReply(payload),
+            onSelectWorkRow: cockpitData.handleCockpitSelectWorkRow,
+            onSnoozeWorkItem: (itemId, preset) => void cockpitData.handleSnoozeWorkItem(itemId, preset),
+            onCloseWorkItem: (itemId) => void cockpitData.handleCloseWorkItem(itemId),
+            onForceCloseWorkItem: (itemId, reason) => void cockpitData.handleForceCloseWorkItem(itemId, reason),
+            onCancelForceClose: cockpitData.clearCloseGuardPrompt,
+            onPausePrWatch: (watchId) => void cockpitData.handlePausePrWatch(watchId),
+            onStartVoiceCall,
+            onEmergencyStop,
+            renderSettingsSubpage: (subpage: CockpitSettingsSubpageId) => (
+              <CockpitSettingsSubpageRenderer
+                subpage={subpage}
+                displayName={displayName}
+                brief={brief}
+                engineLabel={engineLabel}
+                defaultModel={defaultModel}
+                defaultMode={defaultMode}
+                postureState={postureState}
+                postureOptions={PROACTIVE_POSTURE_OPTIONS}
+                savingPosture={savingPosture}
+                memoryCount={memoryCount}
+                skillsCount={skills.length}
+                packCount={packCount}
+                routines={cockpitData.cockpitRoutines}
+                t={t}
+                onSelectPosture={(posture) => void handleSelectPosture(posture)}
+                onOpenModule={onOpenModule}
+                onInspectLearnings={onInspectLearnings}
+                onOpenRoutines={onOpenRoutines}
+                onOpenDryRunEval={onOpenDryRunEval}
+                onOpenBundleModal={onOpenBundleModal}
+                onStartVoiceCall={onStartVoiceCall}
+                onEmergencyStop={onEmergencyStop}
               />
-            ) : null}
-          </button>
-        )}
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'overview'}
-          className={`agent-control-panel__tab${activeTab === 'overview' ? ' agent-control-panel__tab--active' : ''}`}
-          onClick={() => handleTabClick('overview')}
-        >
-          <Activity size={13} aria-hidden="true" />
-          <span className="agent-control-panel__tab-label">{t('tabOverview')}</span>
-        </button>
-      </div>
-
-      <div className="agent-control-panel__body">
-        {liveApprovalState?.approval &&
-        !(
-          activeEntry?.kind === 'item' &&
-          activeEntry.item.approvalRequestId &&
-          activeEntry.item.approvalRequestId === liveApprovalState.approval.id
-        ) &&
-        !(
-          !activeEntry &&
-          activeTab === 'items' &&
-          activeItemApprovalIds.includes(liveApprovalState.approval.id)
-        ) ? (
-          <div
-            className="agent-control-panel__live-approval"
-            data-testid="control-panel-live-approval"
-          >
-            <div className="agent-control-panel__live-approval-head">
-              <span
-                className={`agent-control-panel__live-dot${
-                  liveApprovalState.approval.sensitiveGate?.matchedModules?.length
-                    ? ' agent-control-panel__live-dot--sensitive'
-                    : ''
-                }`}
-                aria-hidden="true"
-              />
-              <span className="agent-control-panel__live-approval-eyebrow">
-                {t('liveThreadApprovalEyebrow')}
-              </span>
-            </div>
-            <ChatApprovalCard
-              approval={liveApprovalState.approval}
-              variant="panel"
-              onDecision={(decision, reqId) =>
-                dispatchAgentLiveApprovalDecision({
-                  agentId: agent.id,
-                  threadId: liveApprovalState.threadId,
-                  decision,
-                  requestId: reqId,
-                })
-              }
-            />
+            ),
+          })}
+        />
+      ) : (
+        <>
+          <div className="agent-control-panel__tabs" role="tablist" aria-label={t('tabsAriaLabel')}>
+            <button type="button" role="tab" aria-selected={activeTab === 'items'} className={`agent-control-panel__tab${activeTab === 'items' ? ' agent-control-panel__tab--active' : ''}`} onClick={() => handleTabClick('items')}>
+              <ListChecks size={13} aria-hidden="true" />
+              <span className="agent-control-panel__tab-label">{t('tabItems')}</span>
+              {(needsYouCount > 0 || Boolean(liveApprovalState?.approval)) && (
+                <span
+                  className={`agent-control-panel__badge ${sensitiveApprovalCount > 0 || Boolean(liveApprovalState?.approval?.sensitiveGate?.matchedModules?.length) ? 'agent-control-panel__badge--sensitive' : 'agent-control-panel__badge--amber'}`}
+                  data-testid="control-panel-needs-you-badge"
+                >
+                  {Math.max(needsYouCount, liveApprovalState?.approval ? 1 : 0)}
+                </span>
+              )}
+            </button>
+            <button type="button" role="tab" aria-selected={activeTab === 'suggestions'} className={`agent-control-panel__tab${activeTab === 'suggestions' ? ' agent-control-panel__tab--active' : ''}`} onClick={() => handleTabClick('suggestions')}>
+              <Sparkles size={13} aria-hidden="true" />
+              <span className="agent-control-panel__tab-label">{t('tabSuggestions')}</span>
+              {pendingSuggestionsCount > 0 && (
+                <span className="agent-control-panel__badge agent-control-panel__badge--accent" data-testid="control-panel-suggestions-badge">{pendingSuggestionsCount}</span>
+              )}
+            </button>
+            {isEvolutionEnabled && (
+              <button type="button" role="tab" data-testid="control-panel-tab-evolution" aria-selected={activeTab === 'evolution'} className={`agent-control-panel__tab${activeTab === 'evolution' ? ' agent-control-panel__tab--active' : ''}`} onClick={() => handleTabClick('evolution')}>
+                <GitBranch size={13} aria-hidden="true" />
+                <span className="agent-control-panel__tab-label">{t('tabEvolution')}</span>
+                {evolutionSummary.readyCount > 0 ? (
+                  <span className="agent-control-panel__badge agent-control-panel__badge--accent" data-testid="control-panel-evolution-badge">{evolutionSummary.readyCount}</span>
+                ) : evolutionSummary.isRunning ? (
+                  <span className="agent-control-panel__live-dot" data-testid="control-panel-evolution-running-dot" aria-hidden="true" />
+                ) : null}
+              </button>
+            )}
+            <button type="button" role="tab" aria-selected={activeTab === 'overview'} className={`agent-control-panel__tab${activeTab === 'overview' ? ' agent-control-panel__tab--active' : ''}`} onClick={() => handleTabClick('overview')}>
+              <Activity size={13} aria-hidden="true" />
+              <span className="agent-control-panel__tab-label">{t('tabOverview')}</span>
+            </button>
           </div>
-        ) : null}
 
-        {activeEntry ? (
-          <AgentProposalDetailView
-            agentId={agent.id}
-            entry={activeEntry}
-            onBack={() => selectEntry(null)}
-            onStartSuggestionInChat={onStartSuggestionInChat}
-            onOpenThread={onOpenThread}
-            onItemUpdated={(updatedItem, summary) => {
-              selectEntry({ kind: 'item', item: updatedItem });
-              if (summary && onItemsSummaryChange) {
-                onItemsSummaryChange(summary);
-              }
-            }}
-          />
-        ) : (
-          <>
-            {activeTab === 'items' && (
+          <div className="agent-control-panel__body">
+            {liveApprovalState?.approval &&
+            !(
+              activeEntry?.kind === 'item' &&
+              activeEntry.item.approvalRequestId &&
+              activeEntry.item.approvalRequestId === liveApprovalState.approval.id
+            ) &&
+            !(
+              !activeEntry &&
+              activeTab === 'items' &&
+              activeItemApprovalIds.includes(liveApprovalState.approval.id)
+            ) ? (
+              <div
+                className="agent-control-panel__live-approval"
+                data-testid="control-panel-live-approval"
+              >
+                <div className="agent-control-panel__live-approval-head">
+                  <span
+                    className={`agent-control-panel__live-dot${
+                      liveApprovalState.approval.sensitiveGate?.matchedModules?.length
+                        ? ' agent-control-panel__live-dot--sensitive'
+                        : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="agent-control-panel__live-approval-eyebrow">
+                    {t('liveThreadApprovalEyebrow')}
+                  </span>
+                </div>
+                <ChatApprovalCard
+                  approval={liveApprovalState.approval}
+                  variant="panel"
+                  onDecision={(decision, reqId) =>
+                    dispatchAgentLiveApprovalDecision({
+                      agentId: agent.id,
+                      threadId: liveApprovalState.threadId,
+                      decision,
+                      requestId: reqId,
+                    })
+                  }
+                />
+              </div>
+            ) : null}
+
+            {activeEntry ? (
+              <AgentProposalDetailView
+                agentId={agent.id}
+                entry={activeEntry}
+                onBack={() => selectEntry(null)}
+                onStartSuggestionInChat={onStartSuggestionInChat}
+                onOpenThread={onOpenThread}
+                onItemUpdated={(updatedItem, summary) => {
+                  selectEntry({ kind: 'item', item: updatedItem });
+                  if (summary && onItemsSummaryChange) {
+                    onItemsSummaryChange(summary);
+                  }
+                }}
+              />
+            ) : (
               <>
-                <PendingWritesQueuePanel
-                  agentId={agent.id}
-                  compact
-                  onMutated={() => {
-                    void loadLearningSummary().then((summary) => {
-                      if (summary) setLearningSummary(summary);
-                    });
-                    if (typeof window !== 'undefined') {
-                      window.dispatchEvent(
-                        new CustomEvent('kite:agent-learning-updated', {
-                          detail: { agentId: agent.id },
-                        }),
-                      );
-                    }
-                  }}
-                />
-                <AgentItemsPanel
-                  agentId={agent.id}
-                  embedded
-                  filterRequest={effectiveFilterRequest}
-                  onOpenThread={onOpenThread}
-                  onSummaryChange={onItemsSummaryChange}
-                  onActiveApprovalRequestIdsChange={setActiveItemApprovalIds}
-                  onSelectItem={(item) => selectEntry({ kind: 'item', item })}
-                />
+                {activeTab === 'items' && (
+                  <>
+                    <PendingWritesQueuePanel
+                      agentId={agent.id}
+                      compact
+                      onMutated={() => {
+                        void loadLearningSummary().then((summary) => {
+                          if (summary) setLearningSummary(summary);
+                        });
+                        if (typeof window !== 'undefined') {
+                          window.dispatchEvent(
+                            new CustomEvent('kite:agent-learning-updated', {
+                              detail: { agentId: agent.id },
+                            }),
+                          );
+                        }
+                      }}
+                    />
+                    <AgentItemsPanel
+                      agentId={agent.id}
+                      embedded
+                      filterRequest={effectiveFilterRequest}
+                      onOpenThread={onOpenThread}
+                      onSummaryChange={onItemsSummaryChange}
+                      onActiveApprovalRequestIdsChange={setActiveItemApprovalIds}
+                      onSelectItem={(item) => selectEntry({ kind: 'item', item })}
+                    />
+                  </>
+                )}
+
+                {activeTab === 'suggestions' && (
+                  <AgentSuggestionsPanel
+                    agentId={agent.id}
+                    activeWorkspaceId={activeWorkspaceId}
+                    embedded
+                    onStartInChat={onStartSuggestionInChat}
+                    onOpenRoutines={onOpenRoutines}
+                    onSelectSuggestion={(suggestion) => selectEntry({ kind: 'suggestion', suggestion })}
+                  />
+                )}
+
+                {activeTab === 'evolution' && isEvolutionEnabled && (
+                  <AgentEvolutionPanel
+                    agent={agent}
+                    workspaces={workspaces}
+                    activeWorkspaceId={activeWorkspaceId}
+                    onSummaryChange={setEvolutionSummary}
+                  />
+                )}
+
+                {activeTab === 'overview' && (
+                  <AgentOverviewTab
+                    t={t}
+                    needsYouCount={needsYouCount}
+                    sensitiveApprovalCount={sensitiveApprovalCount}
+                    sensitiveModules={sensitiveModules}
+                    displayName={displayName}
+                    brief={brief}
+                    engineLabel={engineLabel}
+                    defaultModel={defaultModel}
+                    defaultMode={defaultMode}
+                    postureOptions={PROACTIVE_POSTURE_OPTIONS}
+                    postureState={postureState}
+                    savingPosture={savingPosture}
+                    postureError={postureError}
+                    postureRadioRefs={postureRadioRefs}
+                    isEvolutionEnabled={isEvolutionEnabled}
+                    enablingEvolution={enablingEvolution}
+                    evolutionEnableError={evolutionEnableError}
+                    mind={mind}
+                    memoryCount={memoryCount}
+                    packCount={packCount}
+                    knowledgeSnapshot={knowledgeSnapshot}
+                    visibleSkills={visibleSkills}
+                    hiddenSkillsCount={hiddenSkillsCount}
+                    visibleLinkedRefs={visibleLinkedRefs}
+                    hiddenLinkedCount={hiddenLinkedCount}
+                    skillsLength={skills.length}
+                    linkedSkillRefsLength={linkedSkillRefs.length}
+                    soulPreview={soulPreview}
+                    learningSummary={learningSummary}
+                    places={places}
+                    workspaceFallbackNote={workspaceFallbackNote}
+                    formatLinkedSkillLabel={formatLinkedSkillLabel}
+                    onReviewApprovals={() => {
+                      setLocalFilterRequest({ filter: 'needs_you', seq: Date.now() });
+                      onTabChange('items');
+                    }}
+                    onSelectPosture={(posture) => void handleSelectPosture(posture)}
+                    onPostureKeyDown={handlePostureKeyDown}
+                    onEnableEvolution={() => void handleEnableEvolution()}
+                    onOpenModule={onOpenModule}
+                    onInspectLearnings={onInspectLearnings}
+                    onOpenDryRunEval={onOpenDryRunEval}
+                    onOpenBundleModal={onOpenBundleModal}
+                  />
+                )}
               </>
             )}
-
-            {activeTab === 'suggestions' && (
-              <AgentSuggestionsPanel
-                agentId={agent.id}
-                activeWorkspaceId={activeWorkspaceId}
-                embedded
-                onStartInChat={onStartSuggestionInChat}
-                onOpenRoutines={onOpenRoutines}
-                onSelectSuggestion={(suggestion) => selectEntry({ kind: 'suggestion', suggestion })}
-              />
-            )}
-
-            {activeTab === 'evolution' && isEvolutionEnabled && (
-              <AgentEvolutionPanel
-                agent={agent}
-                workspaces={workspaces}
-                activeWorkspaceId={activeWorkspaceId}
-                onSummaryChange={setEvolutionSummary}
-              />
-            )}
-
-        {activeTab === 'overview' && (
-          <div className="agent-control-panel__overview">
-            {(needsYouCount > 0 || sensitiveApprovalCount > 0) && (
-              <section
-                className={`agent-overview-approvals-banner${
-                  sensitiveApprovalCount > 0 ? ' agent-overview-approvals-banner--sensitive' : ''
-                }`}
-                data-testid="control-panel-overview-approvals-banner"
-                aria-label={t('overviewApprovalsAriaLabel')}
-              >
-                <div className="agent-overview-approvals-banner__info">
-                  {sensitiveApprovalCount > 0 ? (
-                    <ShieldAlert size={14} aria-hidden="true" />
-                  ) : (
-                    <AlertCircle size={14} aria-hidden="true" />
-                  )}
-                  <div className="agent-overview-approvals-banner__copy">
-                    <strong>
-                      {sensitiveApprovalCount > 0
-                        ? t(
-                            sensitiveApprovalCount === 1
-                              ? 'overviewSensitiveWaitingOne'
-                              : 'overviewSensitiveWaitingMany',
-                            { count: sensitiveApprovalCount },
-                          )
-                        : t(
-                            needsYouCount === 1
-                              ? 'overviewDecisionsWaitingOne'
-                              : 'overviewDecisionsWaitingMany',
-                            { count: needsYouCount },
-                          )}
-                    </strong>
-                    {sensitiveApprovalCount > 0 && sensitiveModules.length > 0 ? (
-                      <span>
-                        {t('overviewProtectedModules', {
-                          modules: sensitiveModules.join(', '),
-                        })}
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="agent-overview-approvals-banner__btn"
-                  onClick={() => {
-                    setLocalFilterRequest({ filter: 'needs_you', seq: Date.now() });
-                    onTabChange('items');
-                  }}
-                >
-                  {t('overviewReviewAction')}
-                </button>
-              </section>
-            )}
-            <section className="agent-overview-card agent-overview-card--identity" aria-label={t('overviewIdentityAriaLabel')}>
-              <div className="agent-overview-card__head">
-                <span className="agent-overview-card__eyebrow">
-                  {t('overviewIdentityHeading')}
-                </span>
-                <span className="agent-overview-card__engine-pill">{engineLabel}</span>
-              </div>
-              <h3 className="agent-overview-card__name">{displayName}</h3>
-              <p className="agent-overview-card__purpose">{brief}</p>
-              <div className="agent-overview-card__meta-grid">
-                <div className="agent-overview-card__meta-item">
-                  <span>{t('overviewModelLabel')}</span>
-                  <strong title={defaultModel}>{defaultModel}</strong>
-                </div>
-                <div className="agent-overview-card__meta-item">
-                  <span>{t('overviewModeLabel')}</span>
-                  <strong title={defaultMode}>{defaultMode}</strong>
-                </div>
-              </div>
-            </section>
-
-            <section className="agent-overview-card agent-overview-card--posture" aria-label={t('overviewPostureAriaLabel')}>
-              <div className="agent-overview-card__head">
-                <span className="agent-overview-card__eyebrow">
-                  {t('overviewPostureHeading')}
-                </span>
-                {savingPosture ? (
-                  <span className="agent-overview-card__saving-status">
-                    {t('overviewPostureSaving')}
-                  </span>
-                ) : null}
-              </div>
-              <div
-                className="agent-posture-selector"
-                role="radiogroup"
-                aria-label={t('overviewPostureRadiogroupAriaLabel')}
-                data-testid="control-panel-proactive-posture"
-              >
-                {PROACTIVE_POSTURE_OPTIONS.map((opt, idx) => {
-                  const active = postureState === opt.id;
-                  const label = t(opt.labelKey);
-                  const description = t(opt.descriptionKey);
-                  const OptionIcon = opt.Icon;
-                  return (
-                    <button
-                      key={opt.id}
-                      ref={(el) => {
-                        postureRadioRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      tabIndex={active ? 0 : -1}
-                      disabled={savingPosture}
-                      data-testid={`proactive-posture-${opt.id}`}
-                      data-posture={opt.id}
-                      className={`agent-posture-card${active ? ' agent-posture-card--active' : ''}`}
-                      title={description}
-                      onClick={() => void handleSelectPosture(opt.id)}
-                      onKeyDown={(e) => handlePostureKeyDown(e, idx)}
-                    >
-                      <span className="agent-posture-card__dot" aria-hidden="true" />
-                      <span className="agent-posture-card__icon" aria-hidden="true">
-                        <OptionIcon size={15} strokeWidth={1.75} />
-                      </span>
-                      <span className="agent-posture-card__label">{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div
-                className="agent-posture-detail"
-                data-testid="agent-posture-detail"
-                data-posture={postureState}
-              >
-                <p className="agent-posture-detail__copy">
-                  {(() => {
-                    const activeOpt = PROACTIVE_POSTURE_OPTIONS.find(
-                      (opt) => opt.id === postureState,
-                    );
-                    return activeOpt ? t(activeOpt.descriptionKey) : null;
-                  })()}
-                </p>
-              </div>
-              {postureError ? (
-                <p className="agent-feedback agent-feedback--error" role="alert">
-                  {postureError}
-                </p>
-              ) : null}
-            </section>
-
-            {!isEvolutionEnabled && (
-              <section
-                className="agent-overview-card"
-                data-testid="control-panel-enable-evolution-card"
-                aria-label={t('overviewEvolutionAriaLabel')}
-              >
-                <div className="agent-overview-card__head">
-                  <span className="agent-overview-card__eyebrow">
-                    {t('overviewEvolutionHeading')}
-                  </span>
-                  <button
-                    type="button"
-                    className="primary-button agent-evolution-btn-sm"
-                    data-testid="control-panel-enable-evolution"
-                    disabled={enablingEvolution}
-                    onClick={() => void handleEnableEvolution()}
-                  >
-                    {enablingEvolution
-                      ? t('overviewEnablingEvolutionBtn')
-                      : t('overviewEnableEvolutionBtn')}
-                  </button>
-                </div>
-                <p className="agent-overview-fallback">
-                  {t('overviewEvolutionDescription')}
-                </p>
-                {evolutionEnableError ? (
-                  <p className="agent-feedback agent-feedback--error" role="alert">
-                    {evolutionEnableError}
-                  </p>
-                ) : null}
-              </section>
-            )}
-
-            <section className="agent-overview-card" aria-label={t('overviewKnowledgeAriaLabel')}>
-              <div className="agent-overview-card__head">
-                <span className="agent-overview-card__eyebrow">
-                  {t('overviewKnowledgeHeading')}
-                </span>
-              </div>
-              <div className="agent-overview-stats">
-                <button
-                  type="button"
-                  className="agent-overview-stat"
-                  onClick={() => onOpenModule('memory')}
-                >
-                  <Brain size={13} aria-hidden="true" />
-                  <span>
-                    {memoryCount === null
-                      ? t('overviewOpenMemory')
-                      : t(
-                          memoryCount === 1
-                            ? 'overviewMemoryNoteOne'
-                            : 'overviewMemoryNoteMany',
-                          { count: memoryCount },
-                        )}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  className="agent-overview-stat"
-                  title={
-                    knowledgeSnapshot?.totalChunks
-                      ? t('overviewKnowledgeChunksTitle', {
-                          count: knowledgeSnapshot.totalChunks,
-                        })
-                      : t('overviewKnowledgeManageTitle')
-                  }
-                  onClick={() => onOpenModule('memory')}
-                >
-                  <BookOpen size={13} aria-hidden="true" />
-                  <span>
-                    {packCount > 0
-                      ? t(
-                          packCount === 1
-                            ? 'overviewKnowledgePackOne'
-                            : 'overviewKnowledgePackMany',
-                          { count: packCount },
-                        )
-                      : t('overviewKnowledgePacksEmpty')}
-                  </span>
-                </button>
-              </div>
-
-              <div className="agent-overview-chips">
-                {visibleSkills.map((skill) => (
-                  <button
-                    key={skill.id}
-                    type="button"
-                    className="agent-overview-chip"
-                    title={skill.description || skill.name}
-                    onClick={() => onOpenModule('skills')}
-                  >
-                    <Wand2 size={12} aria-hidden="true" />
-                    <span>{skill.name}</span>
-                  </button>
-                ))}
-                {hiddenSkillsCount > 0 && (
-                  <button
-                    type="button"
-                    className="agent-overview-chip"
-                    onClick={() => onOpenModule('skills')}
-                  >
-                    <span>{t('overviewMoreSkills', { count: hiddenSkillsCount })}</span>
-                  </button>
-                )}
-
-                {visibleLinkedRefs.map((refKey) => (
-                  <button
-                    key={`linked:${refKey}`}
-                    type="button"
-                    className="agent-overview-chip"
-                    title={refKey}
-                    onClick={() => onOpenModule('skills')}
-                  >
-                    <Wand2 size={12} aria-hidden="true" />
-                    <span>{formatLinkedSkillLabel(refKey)}</span>
-                    <span className="agent-overview-chip__tag">{t('overviewSkillLinkedTag')}</span>
-                  </button>
-                ))}
-                {hiddenLinkedCount > 0 && (
-                  <button
-                    type="button"
-                    className="agent-overview-chip"
-                    onClick={() => onOpenModule('skills')}
-                  >
-                    <span>{t('overviewMoreLinkedSkills', { count: hiddenLinkedCount })}</span>
-                  </button>
-                )}
-
-                {skills.length === 0 && linkedSkillRefs.length === 0 && (
-                  <button
-                    type="button"
-                    className="agent-overview-chip"
-                    onClick={() => onOpenModule('skills')}
-                  >
-                    <Wand2 size={12} aria-hidden="true" />
-                    <span>
-                      {mind ? t('overviewZeroSkillsManage') : t('overviewOpenSkills')}
-                    </span>
-                  </button>
-                )}
-              </div>
-
-              {soulPreview ? (
-                <button
-                  type="button"
-                  className="agent-overview-soul"
-                  onClick={() => onOpenModule('memory')}
-                  title={t('overviewEditSoulTitle')}
-                >
-                  <span className="agent-overview-soul__label">SOUL.md</span>
-                  <span className="agent-overview-soul__preview">{soulPreview}</span>
-                </button>
-              ) : null}
-            </section>
-
-            <section className="agent-overview-card" aria-label={t('overviewLearnedAriaLabel')}>
-              <div className="agent-overview-card__head">
-                <span className="agent-overview-card__eyebrow">
-                  {t('overviewLearnedHeading')}
-                </span>
-              </div>
-              <p className="agent-overview-learnings__counts" data-testid="overview-learnings-counts">
-                {t('overviewLearnedCounts', {
-                  oddCount: learningSummary?.fromOddCount ?? 0,
-                  promptCount: learningSummary?.fromPromptCount ?? 0,
-                  pendingCount: learningSummary?.pendingReviewCount ?? 0,
-                })}
-              </p>
-              {(() => {
-                const topLearnings = (learningSummary?.recentEntries ?? [])
-                  .filter((entry) => entry.status === 'active' || entry.pinned)
-                  .sort((a, b) => Number(b.pinned) - Number(a.pinned))
-                  .slice(0, 3);
-                if (topLearnings.length === 0) {
-                  return (
-                    <p className="agent-overview-fallback">{t('overviewLearnedEmpty')}</p>
-                  );
-                }
-                return (
-                  <ul className="agent-overview-learnings__list">
-                    {topLearnings.map((entry) => (
-                      <li key={entry.id} className="agent-overview-learnings__item">
-                        <div className="agent-overview-learnings__item-head">
-                          <span
-                            className={`agent-overview-learnings__source agent-overview-learnings__source--${entry.sourceKind}`}
-                            title={entry.sourceRef}
-                          >
-                            {formatLearningSourceLabel(entry)}
-                          </span>
-                          {entry.pinned ? (
-                            <span className="agent-overview-chip__tag">
-                              {t('overviewLearnedPinnedTag')}
-                            </span>
-                          ) : null}
-                        </div>
-                        <span className="agent-overview-learnings__text">
-                          {entry.summary || entry.text}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                );
-              })()}
-              <button
-                type="button"
-                className="agent-overview-learnings__inspect-btn"
-                onClick={() => (onInspectLearnings ? onInspectLearnings() : onOpenModule('memory'))}
-              >
-                <span>{t('overviewInspectLearnings')}</span>
-                <ChevronRight size={13} aria-hidden="true" />
-              </button>
-            </section>
-
-            <section className="agent-overview-card" aria-label={t('overviewWorkspacesAriaLabel')}>
-              <div className="agent-overview-card__head">
-                <span className="agent-overview-card__eyebrow">
-                  {t('overviewWorkspacesHeading')}
-                </span>
-              </div>
-              {places.length > 0 ? (
-                <div className="agent-overview-chips">
-                  {places.map((place) => (
-                    <span key={place} className="agent-overview-place" title={place}>
-                      <FolderGit2 size={12} aria-hidden="true" />
-                      <span>{place}</span>
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <p className="agent-overview-fallback">{workspaceFallbackNote}</p>
-              )}
-            </section>
-
-            <section className="agent-overview-card" aria-label={t('overviewQuickActionsAriaLabel')}>
-              <div className="agent-overview-card__head">
-                <span className="agent-overview-card__eyebrow">
-                  {t('overviewQuickActionsHeading')}
-                </span>
-              </div>
-              <div className="agent-overview-actions">
-                <button
-                  type="button"
-                  className="agent-overview-action-btn"
-                  onClick={() => onOpenModule('groups')}
-                >
-                  <span className="agent-overview-action-btn__lead">
-                    <MessagesSquare size={14} aria-hidden="true" />
-                    <span>{t('overviewActionGroupRooms')}</span>
-                  </span>
-                  <ChevronRight size={13} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="agent-overview-action-btn"
-                  onClick={() => onOpenModule('settings')}
-                >
-                  <span className="agent-overview-action-btn__lead">
-                    <Settings size={14} aria-hidden="true" />
-                    <span>{t('overviewActionSettingsPolicies')}</span>
-                  </span>
-                  <ChevronRight size={13} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="agent-overview-action-btn"
-                  onClick={onOpenDryRunEval}
-                >
-                  <span className="agent-overview-action-btn__lead">
-                    <FlaskConical size={14} aria-hidden="true" />
-                    <span>{t('overviewActionDryRunEval')}</span>
-                  </span>
-                  <ChevronRight size={13} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="agent-overview-action-btn"
-                  onClick={onOpenBundleModal}
-                >
-                  <span className="agent-overview-action-btn__lead">
-                    <Package size={14} aria-hidden="true" />
-                    <span>{t('overviewActionAgentBundle')}</span>
-                  </span>
-                  <ChevronRight size={13} aria-hidden="true" />
-                </button>
-              </div>
-            </section>
           </div>
-        )}
-          </>
-        )}
-      </div>
+        </>
+      )}
     </aside>
   );
 };

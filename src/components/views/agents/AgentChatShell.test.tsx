@@ -1900,6 +1900,14 @@ describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)',
       reply: 'Nueva respuesta sincronizable',
       source: 'voz',
       strategy: 'cascaded',
+      receipts: [
+        {
+          actionIdx: 0,
+          type: 'call_thinker_agent',
+          ok: true,
+          summaryEs: 'Tarea delegada al Thinker',
+        },
+      ],
       createdAt: 3000,
       completedAt: 3400,
     });

@@ -2,30 +2,19 @@ import type {
   AgentTemplateCatalogItem,
   BundledSkillSummary,
   SuggestedRoutineSummary,
-  TemplateCategoryId,
   TemplateCategoryMeta,
 } from '../../../lib/ipc/agentTemplates';
 
-export const TEMPLATE_CATEGORIES: Array<{ id: 'all' | TemplateCategoryId; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'proactive', label: 'Proactive' },
-  { id: 'coding', label: 'Coding' },
-  { id: 'releases', label: 'Releases' },
-  { id: 'support', label: 'Support' },
-  { id: 'planning', label: 'Planning' },
-  { id: 'ops', label: 'Ops' },
-  { id: 'personal', label: 'Personal' },
-];
+import {
+  CATEGORY_LABELS,
+  TEMPLATE_CATEGORIES,
+  cloneCatalogItem,
+  mergeCatalogItem,
+  orderByRemoteCategories,
+  type RoutineSpecOverrides,
+} from './agentTemplatesCatalogTypes';
 
-export const CATEGORY_LABELS: Record<TemplateCategoryId, string> = {
-  proactive: 'Proactive',
-  coding: 'Coding',
-  releases: 'Releases',
-  support: 'Support',
-  planning: 'Planning',
-  ops: 'Ops',
-  personal: 'Personal',
-};
+export { CATEGORY_LABELS, TEMPLATE_CATEGORIES };
 
 const SKILL_MAP: Record<string, BundledSkillSummary> = {
   'clean-diff-audit': {
@@ -164,26 +153,18 @@ const SKILL_MAP: Record<string, BundledSkillSummary> = {
     defaultEnabled: true,
     version: 3,
   },
+  'workspace-hygiene': {
+    id: 'workspace-hygiene',
+    name: 'Workspace Hygiene',
+    description: 'Audit merged or abandoned worktrees safely before proposing removal.',
+    contextMode: 'inline',
+    defaultEnabled: true,
+    version: 2,
+  },
 };
 
 function skills(...ids: string[]): BundledSkillSummary[] {
   return ids.map((id) => SKILL_MAP[id]).filter(Boolean);
-}
-
-interface RoutineSpecOverrides {
-  cadence?: Record<string, unknown>;
-  permissionMode?: string;
-  routineMode?: SuggestedRoutineSummary['routineMode'];
-  backgroundPreset?: SuggestedRoutineSummary['backgroundPreset'];
-  precheckCommand?: string | null;
-  precheckExpect?: SuggestedRoutineSummary['precheckExpect'];
-  isolationMode?: SuggestedRoutineSummary['isolationMode'];
-  commitPolicy?: SuggestedRoutineSummary['commitPolicy'];
-  outputActions?: string[];
-  missedRunPolicy?: SuggestedRoutineSummary['missedRunPolicy'];
-  scriptCommand?: string | null;
-  scriptEscalateOnNonzero?: boolean;
-  scriptEscalateOnPattern?: string | null;
 }
 
 function routine(
@@ -463,7 +444,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
   },
   {
     id: 'autonomous-delivery-watchdog',
-    version: 2,
+    version: 3,
     name: 'Autonomous Delivery Watchdog',
     engine: 'antigravity',
     roleBadge: 'Autonomous Branch & CI Guard',
@@ -527,7 +508,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         }
       ),
     ],
-    suggestedEvents: ['on_git_commit', 'on_branch_change', 'on_routine_complete'],
+    suggestedEvents: ['on_git_commit', 'on_branch_change', 'on_routine_complete', 'on_github_ci_failed', 'on_github_pr_merged'],
     examplePrompts: [
       'Verify whether my active branch is delivery-ready and escalate any failing checks.',
       'Trace why the latest commit broke tests and isolate the minimal regression fix.',
@@ -932,8 +913,92 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     knowledgePackGlobs: ['Cargo.toml', '**/Cargo.toml', '**/src/**/*.rs'],
   },
   {
+    id: 'unreviewed-work',
+    version: 2,
+    name: 'Unreviewed Work Scout',
+    engine: 'antigravity',
+    roleBadge: 'Review Queue Scout',
+    category: 'coding',
+    proactivePosture: 'proactive',
+    summary: 'Scans completed agent worktrees for unreviewed diffs that have no open PR and surfaces a concise review queue.',
+    watches: 'Completed agent worktrees, unreviewed branch diffs, and branches without an open pull request.',
+    does: 'Runs read-only weekday scans across linked git worktrees to rank unreviewed diffs by age, risk, and test status.',
+    reports: 'Compact review queue digest with worktree paths, diff stats, and next action links, or HEARTBEAT_OK when empty.',
+    brief: '## Job\nScan completed agent worktrees for unreviewed diffs that have zero open pull requests and surface a calm, ranked review queue.\n\n## Sources\n- Linked git worktrees, branch commit history, diff stats, and open PR status\n\n## Never-List\n- Never auto-merge, push, or delete branches or worktrees during a scan.\n- Never noise up the feed when every worktree already has a PR or zero unreviewed diff.\n\n## Deliverable\nA concise weekday review queue listing branch, worktree path, age, diff summary, and suggested action (or `HEARTBEAT_OK` when empty).\n\n## First Task\nList linked worktrees, check which branches carry unreviewed commits with no PR, and rank them cleanly.',
+    soulTemplate: '## Identity & Demeanor\nQuiet, observant review scout who prevents completed agent work from getting lost in orphaned worktrees.\n\n## Core Principles\n- Rank findings by staleness and risk so the most urgent unreviewed diff sits at the top.\n- Stay silent (`HEARTBEAT_OK`) whenever the review queue is clear.\n\n## Boundaries & Safety\n- Operate strictly read-only during scheduled scans; never mutate files, push, or remove worktrees.\n- Ask explicit owner confirmation only for irreversible actions such as branch deletion, worktree removal, or `git push`.\n\n## Reporting Style\nCompact queue table (`worktree`, `branch`, `age`, `diff stat`, `next action`).',
+    bundledSkills: skills('clean-diff-audit', 'workspace-hygiene'),
+    suggestedRoutines: [
+      routine(
+        'unreviewed-work-weekday-scan',
+        'Weekday Unreviewed Work Scan',
+        'cron',
+        'Scan completed agent worktrees for unreviewed diffs that have no open pull request. Verify dirty/unpushed status, rank by age and risk, and report a compact review queue or emit HEARTBEAT_OK when empty.',
+        false,
+        { cadence: { kind: 'cron', expr: '0 9 * * 1-5' }, permissionMode: 'fullAccess', routineMode: 'look_around', missedRunPolicy: 'skip' },
+      ),
+    ],
+    suggestedEvents: [],
+    examplePrompts: [
+      'Scan linked worktrees for completed diffs that do not yet have an open PR.',
+      'Rank unreviewed agent branches by staleness and surface which ones need review first.',
+    ],
+    needsSetup: null,
+    defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2000,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 10,
+    maxDurationSecs: 480,
+    linkedSkillRefs: ['workspace:work-unit-commits', 'workspace:odd-workflow'],
+    toolPolicies: { ctx: 'allow', diff: 'allow', tasks: 'allow', memory: 'allow', routine: 'allow', filesystem_write: 'deny', shell: 'deny' },
+    knowledgePackGlobs: ['README.md', 'AGENTS.md'],
+  },
+  {
+    id: 'workspace-cleanup',
+    version: 2,
+    name: 'Workspace Cleanup Steward',
+    engine: 'antigravity',
+    roleBadge: 'Worktree Hygiene',
+    category: 'coding',
+    proactivePosture: 'on_demand',
+    summary: 'Audits merged and abandoned git worktrees, checks safety guards, and surfaces clean removal decisions without deleting unpushed work.',
+    watches: 'Linked git worktrees, merged or closed PR branches, stale branches untouched for 14+ days, and dirty/unpushed flags.',
+    does: 'Classifies completed vs abandoned worktrees, checks uncommitted changes, unpushed commits, and active sessions, and presents safe removal proposals.',
+    reports: 'Categorized cleanup report listing safe-to-prune worktrees, blocked dirty/unpushed worktrees, and explicit confirmation prompts.',
+    brief: '## Job\nKeep local workspaces uncluttered by auditing merged and abandoned git worktrees and proposing safe removal decisions backed by concrete safety checks.\n\n## Sources\n- Linked git worktrees, git status, upstream commit divergence, PR merge/close status, and active session occupancy\n\n## Never-List\n- Never remove a worktree with uncommitted changes, unpushed commits, or an active agent/terminal session without explicit owner confirmation.\n- Never execute destructive branch deletion or `git push` automatically.\n\n## Deliverable\nA categorized cleanup digest (`safe_to_remove`, `needs_review_dirty_or_unpushed`, `active_keep`) with explicit confirmation prompts for removal candidates.\n\n## First Task\nAudit linked worktrees, classify completed (merged/closed PR, zero new commits) vs abandoned (14+ days untouched, no open PR), and verify all three safety guards.',
+    soulTemplate: '## Identity & Demeanor\nCareful hygiene steward who values safety and reversibility over aggressive cleanup.\n\n## Core Principles\n- Always verify uncommitted changes, unpushed commits, and active sessions before proposing removal.\n- Distinguish clearly between completed worktrees and abandoned worktrees (14+ days untouched, no open PR).\n\n## Boundaries & Safety\n- Never remove dirty or unpushed worktrees without explicit owner confirmation.\n- Ask explicit owner confirmation only for irreversible actions such as branch deletion, worktree removal, or `git push`.\n\n## Reporting Style\nStructured cleanup digest grouped by safety status with explicit per-worktree guard results.',
+    bundledSkills: skills('workspace-hygiene', 'clean-diff-audit'),
+    suggestedRoutines: [
+      routine(
+        'workspace-cleanup-friday-audit',
+        'Friday Worktree Hygiene Audit',
+        'cron',
+        'Audit linked git worktrees for merged/closed completed worktrees and abandoned worktrees untouched for 14+ days with no open PR. Before proposing removal, verify uncommitted changes, unpushed commits, and active sessions. Report safe removal decisions or HEARTBEAT_OK when clean.',
+        false,
+        { cadence: { kind: 'cron', expr: '0 16 * * 5' }, permissionMode: 'fullAccess', routineMode: 'standard', missedRunPolicy: 'skip' },
+      ),
+    ],
+    suggestedEvents: [],
+    examplePrompts: [
+      'Audit all linked worktrees and list which merged or abandoned ones are safe to prune.',
+      'Flag any stale worktrees that still have uncommitted changes or unpushed commits.',
+    ],
+    needsSetup: null,
+    defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2000,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 12,
+    maxDurationSecs: 480,
+    linkedSkillRefs: ['workspace:work-unit-commits'],
+    toolPolicies: { ctx: 'allow', diff: 'allow', tasks: 'allow', memory: 'allow', routine: 'allow', filesystem_write: 'deny', shell: 'deny' },
+    knowledgePackGlobs: ['README.md', 'AGENTS.md'],
+  },
+  {
     id: 'git-steward',
-    version: 5,
+    version: 6,
     name: 'Git Steward',
     engine: 'antigravity',
     roleBadge: 'Repo Hygiene & Integration',
@@ -977,7 +1042,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         }
       ),
     ],
-    suggestedEvents: ['on_branch_change', 'on_git_commit'],
+    suggestedEvents: ['on_branch_change', 'on_git_commit', 'on_github_pr_merged'],
     examplePrompts: [
       'Audit my unstaged changes, prune clean merged worktrees, and propose Conventional Commit slices.',
       'Auto-merge ready mandate branches into the integration worktree and report any conflicts.',
@@ -1082,7 +1147,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
   },
   {
     id: 'pr-diff-reviewer',
-    version: 2,
+    version: 3,
     name: 'PR Diff Reviewer',
     engine: 'claude-code',
     roleBadge: 'PR Reviewer',
@@ -1119,7 +1184,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         }
       ),
     ],
-    suggestedEvents: ['on_git_commit'],
+    suggestedEvents: ['on_git_commit', 'on_github_pr_review_requested'],
     examplePrompts: [
       'Review the current working diff for P0/P1 bugs and shared contract drift.',
       'Check whether the latest commit introduced duplicated helper logic.',
@@ -1281,7 +1346,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
   },
   {
     id: 'issue-repro-triager',
-    version: 2,
+    version: 3,
     name: 'Issue Repro Triager',
     engine: 'claude-code',
     roleBadge: 'Repro & Triage',
@@ -1319,7 +1384,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         }
       ),
     ],
-    suggestedEvents: ['on_task_state_change'],
+    suggestedEvents: ['on_task_state_change', 'on_github_issue_opened'],
     examplePrompts: [
       'Check if this Windows path issue reproduces on the current branch.',
       'Turn this user bug report into a focused automated reproduction test.',
@@ -1678,7 +1743,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
   },
   {
     id: 'ci-health-monitor',
-    version: 2,
+    version: 3,
     name: 'CI Health Monitor',
     engine: 'codex',
     roleBadge: 'Build & Pipeline Ops',
@@ -1714,7 +1779,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         }
       ),
     ],
-    suggestedEvents: ['on_git_commit'],
+    suggestedEvents: ['on_git_commit', 'on_github_ci_failed'],
     examplePrompts: [
       'Check why the workspace lint or typecheck step failed on the latest diff.',
       'Correlate the latest build error with recent module edits and pinpoint the minimal fix.',
@@ -2058,105 +2123,6 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md', 'SPEC*.md', 'TODO*'],
   },
 ];
-
-function cloneSkill(skill: BundledSkillSummary): BundledSkillSummary {
-  return { ...skill };
-}
-
-function cloneRoutine(r: SuggestedRoutineSummary): SuggestedRoutineSummary {
-  return {
-    ...r,
-    cadence: r.cadence ? { ...r.cadence } : {},
-    ...(r.outputActions !== undefined ? { outputActions: [...r.outputActions] } : {}),
-  };
-}
-
-function cloneCatalogItem(item: AgentTemplateCatalogItem): AgentTemplateCatalogItem {
-  return {
-    ...item,
-    bundledSkills: item.bundledSkills.map(cloneSkill),
-    suggestedRoutines: item.suggestedRoutines.map(cloneRoutine),
-    suggestedEvents: [...item.suggestedEvents],
-    examplePrompts: [...item.examplePrompts] as [string, string],
-    ...(item.linkedSkillRefs !== undefined ? { linkedSkillRefs: [...item.linkedSkillRefs] } : {}),
-    ...(item.toolPolicies !== undefined ? { toolPolicies: { ...item.toolPolicies } } : {}),
-    ...(item.knowledgePackGlobs !== undefined
-      ? { knowledgePackGlobs: [...item.knowledgePackGlobs] }
-      : {}),
-  };
-}
-
-function mergeArrayById<T extends { id: string }>(
-  baseItems: T[],
-  remoteItems: T[],
-  cloneItem: (item: T) => T
-): T[] {
-  const baseById = new Map(baseItems.map((entry) => [entry.id, entry]));
-  return remoteItems.map((remoteItem) => {
-    const baseItem = baseById.get(remoteItem.id);
-    if (!baseItem) {
-      return cloneItem(remoteItem);
-    }
-    const merged = cloneItem(baseItem);
-    for (const key of Object.keys(remoteItem) as Array<keyof T>) {
-      const value = remoteItem[key];
-      if (value === undefined) continue;
-      merged[key] = value;
-    }
-    return cloneItem(merged);
-  });
-}
-
-function mergeCatalogItem(
-  base: AgentTemplateCatalogItem | undefined,
-  remote: AgentTemplateCatalogItem
-): AgentTemplateCatalogItem {
-  if (!base) {
-    return cloneCatalogItem(remote);
-  }
-  const merged: AgentTemplateCatalogItem = cloneCatalogItem(base);
-  const keys = Object.keys(remote) as Array<keyof AgentTemplateCatalogItem>;
-  for (const key of keys) {
-    const value = remote[key];
-    if (value === undefined) continue;
-    if (key === 'bundledSkills' && Array.isArray(remote.bundledSkills)) {
-      merged.bundledSkills = mergeArrayById(base.bundledSkills, remote.bundledSkills, cloneSkill);
-      continue;
-    }
-    if (key === 'suggestedRoutines' && Array.isArray(remote.suggestedRoutines)) {
-      merged.suggestedRoutines = mergeArrayById(
-        base.suggestedRoutines,
-        remote.suggestedRoutines,
-        cloneRoutine
-      );
-      continue;
-    }
-    (merged as unknown as Record<string, unknown>)[key] = value;
-  }
-  return cloneCatalogItem(merged);
-}
-
-function orderByRemoteCategories(
-  items: AgentTemplateCatalogItem[],
-  remoteCategories?: TemplateCategoryMeta[]
-): AgentTemplateCatalogItem[] {
-  if (!Array.isArray(remoteCategories) || remoteCategories.length === 0) {
-    return items;
-  }
-  const rank = new Map<string, number>();
-  remoteCategories.forEach((cat, idx) => {
-    if (cat?.id) {
-      rank.set(cat.id, idx);
-    }
-  });
-  if (rank.size === 0) {
-    return items;
-  }
-  return items
-    .map((item, idx) => ({ item, idx, catRank: rank.get(item.category) ?? Number.MAX_SAFE_INTEGER }))
-    .sort((a, b) => (a.catRank !== b.catRank ? a.catRank - b.catRank : a.idx - b.idx))
-    .map((entry) => entry.item);
-}
 
 export function mergeTemplateCatalog(
   remoteCategories?: TemplateCategoryMeta[],

@@ -122,6 +122,43 @@ describe('AgentsEnvironmentHub', () => {
     expect(onOpenAgentSettings).toHaveBeenCalledWith('a-1');
   });
 
+  it('renders live 3D AgentsHubHero showcase, switches featured roster bot, and forwards actions & template suggestions', () => {
+    const onOpenAgentChat = vi.fn();
+    const onOpenAgentSettings = vi.fn();
+    const onCustomizeTemplate = vi.fn();
+
+    render(
+      <AgentsEnvironmentHub
+        agents={[
+          makeAgent({ id: 'a-1', name: 'Orion', pinned: true }),
+          makeAgent({ id: 'a-2', name: 'Ship Guard', engine: 'claude-code' }),
+        ]}
+        onOpenAgentChat={onOpenAgentChat}
+        onOpenAgentSettings={onOpenAgentSettings}
+        onCustomizeTemplate={onCustomizeTemplate}
+        onCreateCustomAgent={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('agents-hub-hero')).toBeInTheDocument();
+    expect(screen.getByTestId('agents-hub-hero-name')).toHaveTextContent('Orion');
+
+    fireEvent.click(screen.getByTestId('agents-hub-hero-select-a-2'));
+    expect(screen.getByTestId('agents-hub-hero-name')).toHaveTextContent('Ship Guard');
+
+    fireEvent.click(screen.getByTestId('agents-hub-hero-chat'));
+    expect(onOpenAgentChat).toHaveBeenCalledWith('a-2');
+
+    fireEvent.click(screen.getByTestId('agents-hub-hero-customize'));
+    expect(onOpenAgentSettings).toHaveBeenCalledWith('a-2');
+
+    const suggestionGrid = screen.getByTestId('agents-hub-hero-suggestions');
+    const firstSuggestion = suggestionGrid.querySelector('[data-testid^="agents-hub-hero-suggestion-"]') as HTMLElement;
+    expect(firstSuggestion).toBeInTheDocument();
+    fireEvent.click(firstSuggestion);
+    expect(onCustomizeTemplate).toHaveBeenCalledTimes(1);
+  });
+
   it('renders embedded Templates gallery and installs a selected template directly', async () => {
     const onAgentCreated = vi.fn();
     const onOpenAgentChat = vi.fn();

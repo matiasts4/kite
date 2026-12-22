@@ -1,6 +1,6 @@
 {
   "name": "kite-code",
-  "version": "0.1.143",
+  "version": "0.1.154",
   "description": "Kite Code — Autonomous agentic development environment and native multi-model terminal desktop application",
   "main": "server/server.mjs",
   "type": "module",
@@ -32,6 +32,7 @@
     "verify:ipc": "node scripts/quality/verify-ipc.mjs",
     "verify:design": "node scripts/quality/verify-design.mjs",
     "verify:agent-contracts": "node scripts/quality/verify-agent-contracts.mjs",
+    "eval:agents": "node scripts/evals/agents/runner.mjs",
     "verify:defender": "node scripts/quality/verify-defender.mjs",
     "verify:templates": "node scripts/quality/verify-template-bundle.mjs",
     "templates:build-catalog": "node scripts/templates/build-template-catalog.mjs",
@@ -57,6 +58,7 @@
     "@tauri-apps/api": "^2.12.3",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.0",
+    "@types/three": "^0.188.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-unicode11": "^0.9.0",
     "@xterm/xterm": "^6.0.0",
@@ -75,6 +77,7 @@
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.7.0",
     "thinking-orbs": "^0.3.2",
+    "three": "^0.188.0",
     "voice-glow": "^0.3.0"
   },
   "devDependencies": {

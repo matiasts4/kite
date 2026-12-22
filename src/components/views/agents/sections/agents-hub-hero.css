@@ -1,0 +1,230 @@
+/* Agents Hub Live 3D Hero Showcase & Quick-Start Suggestions (Quiet Craft, Zero Glow Slop) */
+
+.agents-hub-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px;
+  border-radius: var(--card-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(--glass-nested-bg, var(--pane));
+}
+
+.agents-hub-hero__main {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+
+/* Open frameless studio plinth for the live 3D bot (no inner border box, no radial glow blob) */
+.agents-hub-hero__stage {
+  position: relative;
+  width: 172px;
+  height: 172px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.agents-hub-hero__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.agents-hub-hero__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agents-hub-hero__eyebrow {
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-secondary);
+}
+
+.agents-hub-hero__title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.2;
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.agents-hub-hero__summary {
+  margin: 0;
+  font-size: var(--text-row, 13px);
+  line-height: 1.45;
+  color: var(--text-secondary);
+  max-width: 560px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.agents-hub-hero__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.agents-hub-hero__roster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 14px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+}
+
+.agents-hub-hero__pill {
+  height: var(--control-row, 28px);
+  padding: 0 12px 0 6px;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.agents-hub-hero__pill:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.agents-hub-hero__pill--active {
+  background: var(--selected-fill);
+  border-color: var(--text-primary);
+  color: var(--text-primary);
+}
+
+.agents-hub-hero__suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+}
+
+.agents-hub-hero__sugg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agents-hub-hero__sugg-title {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-secondary);
+}
+
+.agents-hub-hero__sugg-link {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.agents-hub-hero__sugg-link:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.agents-hub-hero__sugg-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .agents-hub-hero__sugg-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.agents-hub-hero__sugg-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.agents-hub-hero__sugg-card:hover {
+  background: var(--hover-fill);
+  border-color: var(--vl-stroke-strong, var(--panel-stroke));
+}
+
+.agents-hub-hero__sugg-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agents-hub-hero__sugg-copy strong {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents-hub-hero__sugg-copy small {
+  font-size: var(--text-badge, 11px);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agents-hub-hero__pill,
+  .agents-hub-hero__sugg-card,
+  .agents-hub-hero__sugg-link {
+    transition: none;
+  }
+}

@@ -232,12 +232,36 @@ describe('AgentAvatar (Reactive Living Companion)', () => {
     }
 
     const { container: smallContainer } = render(
-      <AgentAvatar id="small-test" size={24} state="running" />
+      <AgentAvatar
+        id="small-test"
+        choice={{ form: 'squircle', swatch: 2, eyes: 'oval' }}
+        size={24}
+        state="running"
+      />
     );
     const directSvg = smallContainer.firstElementChild;
     expect(directSvg?.tagName.toLowerCase()).toBe('svg');
     expect(directSvg).toHaveClass('agent-avatar', 'agent-avatar--running');
     expect(directSvg?.querySelector('circle[data-avatar-badge="true"]')).toBeInTheDocument();
+
+    // Auto-generated null avatars default to studio3d (snapshot for compact sizes, live for hero)
+    const { container: compact3d } = render(
+      <AgentAvatar id="auto-3d-compact" size={28} state="running" label="Auto bot" />
+    );
+    const studioEl = compact3d.querySelector('.agent-avatar--studio3d');
+    expect(studioEl).toBeInTheDocument();
+    expect(studioEl).toHaveAttribute('data-kind', 'studio3d');
+    expect(studioEl).toHaveAttribute('data-studio3d-mode', 'snapshot');
+    expect(studioEl).toHaveAttribute('role', 'img');
+    expect(studioEl).toHaveAttribute('aria-label', 'Auto bot');
+    expect(compact3d.querySelector('[data-avatar-badge="true"]')).toBeInTheDocument();
+
+    const { container: hero3d } = render(
+      <AgentAvatar id="auto-3d-hero" variant="hero" size={120} />
+    );
+    const heroStudioEl = hero3d.querySelector('.agent-avatar--studio3d');
+    expect(heroStudioEl).toHaveAttribute('data-kind', 'studio3d');
+    expect(heroStudioEl).toHaveAttribute('data-studio3d-mode', 'live');
   });
 
   it('tracks viewport-wide pointer gaze CSS vars, tilt, and poke reactions when interactive', () => {
@@ -245,6 +269,7 @@ describe('AgentAvatar (Reactive Living Companion)', () => {
       <AgentAvatar
         id="hero-agent"
         name="Orion"
+        choice={{ form: 'squircle', swatch: 4, eyes: 'oval' }}
         variant="hero"
         size={96}
         interactive

@@ -1,0 +1,52 @@
+/* Monthly Work Journal section styles (aligned with AGENTS.md §1–§2 tokens). */
+
+.agent-journal__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-journal__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+  background: var(--glass-field-bg, transparent);
+  font-size: var(--text-caption, 12px);
+}
+
+.agent-journal__main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.agent-journal__title {
+  color: var(--text-primary);
+}
+
+.agent-journal__meta {
+  font-size: var(--text-meta, 11px);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.agent-journal__link {
+  font-size: var(--text-meta, 11px);
+  color: var(--accent);
+  flex-shrink: 0;
+  text-decoration: none;
+}
+
+.agent-journal__link:hover {
+  text-decoration: underline;
+}

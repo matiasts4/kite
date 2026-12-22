@@ -48,17 +48,19 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       />
     );
 
-    // All 26 templates visible initially (including 6 Proactive templates with Argos, Project Guardian, and Evolution Architect)
-    expect(screen.getAllByRole('option')).toHaveLength(26);
+    // All 28 templates visible initially (including Coding local hygiene templates)
+    expect(screen.getAllByRole('option')).toHaveLength(28);
     expect(screen.getByRole('option', { name: /^Argos/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Workspace Chief of Staff/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Project Guardian/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Evolution Architect/i })).toBeInTheDocument();
 
-    // Filter by Coding category -> includes Project Guardian alongside existing coding specialists
+    // Filter by Coding category -> includes Project Guardian, Unreviewed Work Scout, and Workspace Cleanup Steward
     await user.click(screen.getByRole('button', { name: 'Coding' }));
-    expect(screen.getAllByRole('option')).toHaveLength(3);
+    expect(screen.getAllByRole('option')).toHaveLength(5);
     expect(screen.getByRole('option', { name: /Project Guardian/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Unreviewed Work Scout/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Workspace Cleanup Steward/i })).toBeInTheDocument();
 
     // Filter by Releases category
     await user.click(screen.getByRole('button', { name: 'Releases' }));
@@ -548,12 +550,12 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
   });
 
   it('enforces S3 template parity, skill <=80 char limits, missedRunPolicy, and preset single source of truth', () => {
-    expect(FALLBACK_AGENT_TEMPLATES).toHaveLength(26);
+    expect(FALLBACK_AGENT_TEMPLATES).toHaveLength(28);
 
     const uniqueSkills = new Map(
       FALLBACK_AGENT_TEMPLATES.flatMap((tpl) => tpl.bundledSkills).map((skill) => [skill.id, skill])
     );
-    expect(uniqueSkills.size).toBe(17);
+    expect(uniqueSkills.size).toBe(18);
     const v3SkillIds = new Set([
       'product-roadmap-steward',
       'clean-diff-audit',
@@ -582,21 +584,29 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     ]);
     const neonModelIds = new Set(['evolution-architect', 'verifier']);
 
-    const v8TemplateIds = new Set(['product-owner', 'evolution-architect']);
-    const v7TemplateIds = new Set(['argos']);
-    const v6TemplateIds = new Set(['spec-keeper']);
-    const v5TemplateIds = new Set(['workspace-chief-of-staff', 'git-steward']);
+    const v9TemplateIds = new Set(['evolution-architect']);
+    const v8TemplateIds = new Set(['product-owner', 'argos']);
+    const v6TemplateIds = new Set(['spec-keeper', 'git-steward']);
+    const v5TemplateIds = new Set(['workspace-chief-of-staff']);
+    const v3TemplateIds = new Set([
+      'pr-diff-reviewer',
+      'ci-health-monitor',
+      'issue-repro-triager',
+      'autonomous-delivery-watchdog',
+    ]);
 
     for (const tpl of FALLBACK_AGENT_TEMPLATES) {
-      const expectedVersion = v8TemplateIds.has(tpl.id)
-        ? 8
-        : v7TemplateIds.has(tpl.id)
-          ? 7
+      const expectedVersion = v9TemplateIds.has(tpl.id)
+        ? 9
+        : v8TemplateIds.has(tpl.id)
+          ? 8
           : v6TemplateIds.has(tpl.id)
             ? 6
             : v5TemplateIds.has(tpl.id)
               ? 5
-              : 2;
+              : v3TemplateIds.has(tpl.id)
+                ? 3
+                : 2;
       expect(tpl.version).toBe(expectedVersion);
       expect(['on_demand', 'proactive', 'autonomous']).toContain(tpl.proactivePosture);
       expect(tpl.brief).not.toContain('## Autonomy');

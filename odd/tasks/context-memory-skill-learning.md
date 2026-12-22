@@ -88,7 +88,7 @@ Test runner: `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo t
   - `cargo test --manifest-path src-tauri/Cargo.toml -p kite-ctx`: `184 passed; 0 failed; 1 ignored`.
   - `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- --test-threads=1 agent_mind:: dispatch::mcp:: routines:: estop:: chat::runtime:: chat::runtime_tests:: chat_commands:: remote:: agent_groups::`: `326 passed; 0 failed; 1 ignored` (`1419 filtered out`).
   - Desktop frontend (`npx tsc --noEmit`, `npx vitest run` -> `24 files / 265 tests passed`, `npm run verify:ipc`, `npm run verify:design`, `node .kite/sanitizer/audit-references.mjs --check`): exit 0 (`[PASS] Zero new broken IPC contracts detected`, `Errors: 0` on `verify:design`, zero reference leaks).
-  - Mobile (`c:\Users\PC\Desktop\Proyectos\kite-mobile`): `npx tsc --noEmit` exit 0, `npx vitest run` `31 files / 287 tests passed`.
+  - Mobile (`<workspace-root>/kite-mobile`): `npx tsc --noEmit` exit 0, `npx vitest run` `31 files / 287 tests passed`.
   - Live Desktop CDP E2E (`npm run verify:desktop:e2e`) and manual interactive QA remain pending confirmation.
 - **L3 (2026-12-09)**:
   > "Em me aparecen algunas advertencias de global emergency stop active no sé a qué se deben esto aparece en cada uno de los agents cosa rara la verdad es algo que también tenemos que llegar a corregir"

@@ -149,8 +149,8 @@ Protected zones: Do NOT modify `src/components/TitleBar.tsx` mode switcher (`mod
     4. Added `canonical_mcp_server_key` + canonical `is_plugin_disabled` in `src-tauri/src/plugins.rs`, skipped self-referential `kite-dispatch` HTTP extension duplicates and enabled canonical disable checks in `src-tauri/src/plugin_runtime/mcp_bridge.rs`, and enforced `KITE_DISABLED_PLUGINS` in `antigravity_acp.rs::build_agy_acp_session_mcp_servers_excluding`.
     5. Upgraded `src/components/views/agents/sections/AgentMcpSection.tsx` with hashed-name filtering, canonical deduplication across provider + plugin connections, canonical toggle matching (`findMatchingDisabledId` / `isMcpServerDisabled`), visible IPC warning logs, and token-compliant control sizing (`AGENTS.md` §1–§2).
   - **Disk Cleanup Executed:**
-    - Cleared `C:/Users/PC/.gemini/config/plugins/kite-dispatch/mcp_config.json` to `{ "mcpServers": {} }`.
-    - Removed `91` hashed `*_8hex` directories and `1` `kite-dispatch_kite-dispatch` directory (`92` total) from `C:/Users/PC/.gemini/antigravity-cli/mcp/`; `7` clean directories remain (`codegraph`, `context7`, `engram`, `gentle-ai-engram_engram`, `kite-dispatch`, `supabase_mcp`, `vercel-plugin_vercel`).
+    - Cleared `~/.gemini/config/plugins/kite-dispatch/mcp_config.json` to `{ "mcpServers": {} }`.
+    - Removed `91` hashed `*_8hex` directories and `1` `kite-dispatch_kite-dispatch` directory (`92` total) from `~/.gemini/antigravity-cli/mcp/`; `7` clean directories remain (`codegraph`, `context7`, `engram`, `gentle-ai-engram_engram`, `kite-dispatch`, `supabase_mcp`, `vercel-plugin_vercel`).
   - **Observed Verification Results:**
     - `cargo check --manifest-path src-tauri/Cargo.toml --bins`: **PASS** (exit `0`).
     - `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- --test-threads=1 plugins::tests acp::accounts::tests plugin_runtime::mcp_bridge::tests chat::persistent::antigravity_acp::tests dispatch::cli::install::`: **PASS** (`56 passed; 0 failed`).

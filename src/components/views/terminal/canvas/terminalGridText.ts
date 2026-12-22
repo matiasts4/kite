@@ -15,6 +15,18 @@ export interface GridFindHit {
   endCol: number;
 }
 
+export interface FindHitsOptions {
+  caseSensitive?: boolean;
+  useRegex?: boolean;
+}
+
+export interface FindHitsResult {
+  hits: GridFindHit[];
+  error: string | null;
+}
+
+const MAX_FIND_HITS = 200;
+
 function cellText(cell: CellSnapshot | undefined): string {
   if (!cell || cell.width === 0) return '';
   return cell.ch && cell.ch.length > 0 ? cell.ch : ' ';
@@ -116,16 +128,59 @@ export function findGridLink(
   return null;
 }
 
-export function collectFindHits(
+function pushSpanHits(
+  hits: GridFindHit[],
+  matrix: CellSnapshot[][],
+  logical: LogicalLine,
+  start: number,
+  end: number,
+): void {
+  let currentRow = -1;
+  let startCol = 0;
+  let endCol = 0;
+  const last = Math.min(end, logical.cells.length);
+  for (let i = Math.max(0, start); i < last; i += 1) {
+    const cell = logical.cells[i];
+    const width = Math.max(1, matrix[cell.row]?.[cell.col]?.width || 1);
+    if (cell.row !== currentRow) {
+      if (currentRow >= 0) hits.push({ row: currentRow, startCol, endCol });
+      currentRow = cell.row;
+      startCol = cell.col;
+      endCol = cell.col + width;
+    } else {
+      endCol = cell.col + width;
+    }
+  }
+  if (currentRow >= 0) hits.push({ row: currentRow, startCol, endCol });
+}
+
+export function collectFindHitsDetailed(
   matrix: CellSnapshot[][],
   wrapped: boolean[],
   query: string,
-): GridFindHit[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return [];
+  options?: FindHitsOptions,
+): FindHitsResult {
+  const caseSensitive = Boolean(options?.caseSensitive);
+  const useRegex = Boolean(options?.useRegex);
+  const trimmed = query.trim();
+  if (!trimmed) return { hits: [], error: null };
+
+  let regex: RegExp | null = null;
+  if (useRegex) {
+    try {
+      regex = new RegExp(query, caseSensitive ? 'g' : 'gi');
+    } catch (err) {
+      return {
+        hits: [],
+        error: err instanceof Error ? err.message : 'Invalid regular expression',
+      };
+    }
+  }
+
+  const needle = caseSensitive ? trimmed : trimmed.toLowerCase();
   const hits: GridFindHit[] = [];
   const seen = new Set<number>();
-  for (let row = 0; row < matrix.length; row += 1) {
+  for (let row = 0; row < matrix.length && hits.length < MAX_FIND_HITS; row += 1) {
     if (seen.has(row)) continue;
     let head = row;
     while (head > 0 && wrapped[head - 1]) head -= 1;
@@ -134,33 +189,39 @@ export function collectFindHits(
       seen.add(r);
       if (!wrapped[r]) break;
     }
-    const hay = logical.text.toLowerCase();
+    if (regex) {
+      regex.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while (hits.length < MAX_FIND_HITS && (match = regex.exec(logical.text)) !== null) {
+        const len = match[0].length;
+        if (len === 0) {
+          regex.lastIndex = match.index + 1;
+          if (regex.lastIndex > logical.text.length) break;
+          continue;
+        }
+        pushSpanHits(hits, matrix, logical, match.index, match.index + len);
+      }
+      continue;
+    }
+    const hay = caseSensitive ? logical.text : logical.text.toLowerCase();
     let from = 0;
-    while (from < hay.length && hits.length < 200) {
+    while (from < hay.length && hits.length < MAX_FIND_HITS) {
       const idx = hay.indexOf(needle, from);
       if (idx < 0) break;
-      const end = idx + needle.length;
-      let currentRow = -1;
-      let startCol = 0;
-      let endCol = 0;
-      const last = Math.min(end, logical.cells.length);
-      for (let i = idx; i < last; i += 1) {
-        const cell = logical.cells[i];
-        const width = Math.max(1, matrix[cell.row]?.[cell.col]?.width || 1);
-        if (cell.row !== currentRow) {
-          if (currentRow >= 0) hits.push({ row: currentRow, startCol, endCol });
-          currentRow = cell.row;
-          startCol = cell.col;
-          endCol = cell.col + width;
-        } else {
-          endCol = cell.col + width;
-        }
-      }
-      if (currentRow >= 0) hits.push({ row: currentRow, startCol, endCol });
+      pushSpanHits(hits, matrix, logical, idx, idx + needle.length);
       from = idx + Math.max(1, needle.length);
     }
   }
-  return hits;
+  return { hits, error: null };
+}
+
+export function collectFindHits(
+  matrix: CellSnapshot[][],
+  wrapped: boolean[],
+  query: string,
+  options?: FindHitsOptions,
+): GridFindHit[] {
+  return collectFindHitsDetailed(matrix, wrapped, query, options).hits;
 }
 
 /** Last nonempty visible lines, for the polite live region. */

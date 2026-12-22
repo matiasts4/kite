@@ -10,6 +10,7 @@ import {
   restartedSessions,
   stopParkedPolling,
   activeMountedSessions,
+  getTerminalPresentationCount,
   syncParkedPollers,
   liveTerms,
 } from './terminalSessionRegistry';
@@ -42,6 +43,7 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
   const [effectiveEngine, setEffectiveEngine] = useState<string>(initialEngine);
   const [isFallbackShell, setIsFallbackShell] = useState<boolean>(false);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'running' | 'exited' | 'terminated'>('idle');
+  const [sessionReadySeq, setSessionReadySeq] = useState<number>(0);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [oscTitle, setOscTitle] = useState<string>('');
 
@@ -64,7 +66,7 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      if (sessionIdRef.current) {
+      if (sessionIdRef.current && getTerminalPresentationCount(sessionIdRef.current) === 0) {
         activeMountedSessions.delete(sessionIdRef.current);
       }
     };
@@ -134,7 +136,11 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
     const attachExisting = Boolean(propSessionId) && !opts?.restart;
     const host = surfaceRef.current;
     if (attachExisting && host) {
-      await waitForStableHost(host, () => !isMountedRef.current || startGenRef.current !== gen);
+      await waitForStableHost(
+        host,
+        () => !isMountedRef.current || startGenRef.current !== gen,
+        { capMs: 140, confirmMs: 24 },
+      );
       if (!isMountedRef.current || startGenRef.current !== gen) return;
     }
 
@@ -203,7 +209,15 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
 
       if (isMountedRef.current && startGenRef.current === gen) {
         setStatus('running');
+        setSessionReadySeq((seq) => seq + 1);
         onSessionReadyRef.current?.(newSessionId);
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => {
+            if (isMountedRef.current && startGenRef.current === gen) {
+              onSessionReadyRef.current?.(newSessionId);
+            }
+          });
+        }
       }
     } catch (err) {
       console.warn('Terminal session start error:', err);
@@ -254,6 +268,7 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
     setEngine,
     status,
     setStatus,
+    sessionReadySeq,
     exitCode,
     setExitCode,
     oscTitle,

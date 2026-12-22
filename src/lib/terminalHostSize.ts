@@ -91,7 +91,10 @@ export function waitForSpawnGeometry(
 export function waitForStableHost(
   el: HTMLElement,
   isCancelled: () => boolean,
+  options?: { capMs?: number; confirmMs?: number },
 ): Promise<HostBox | null> {
+  const capMs = options?.capMs ?? HOST_STABLE_CAP_MS;
+  const confirmMs = options?.confirmMs ?? HOST_CONFIRM_MS;
   return new Promise((resolve) => {
     let previous: HostBox | null = null;
     let latest: HostBox | null = null;
@@ -155,7 +158,7 @@ export function waitForStableHost(
         const again = classifyHostBox(confirmed, el.clientWidth, el.clientHeight);
         if (again.kind === 'stable') finish(again.box);
         else consider();
-      }, HOST_CONFIRM_MS);
+      }, confirmMs);
     };
 
     const observer = new ResizeObserver(() => consider());
@@ -163,7 +166,7 @@ export function waitForStableHost(
     const capTimer = window.setTimeout(() => {
       if (isCancelled()) finish(null);
       else finish(latest);
-    }, HOST_STABLE_CAP_MS);
+    }, capMs);
     consider();
   });
 }

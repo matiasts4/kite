@@ -26,7 +26,74 @@ export type LiveTerminal = {
 export const liveTerms = new Map<string, LiveTerminal>();
 export const restartedSessions = new Map<string, string>();
 export const activeMountedSessions = new Set<string>();
+export const mountedPresentationCounts = new Map<string, number>();
 export const parkedPollers = new Map<string, number>();
+
+export function acquireTerminalPresentation(sessionId: string): number {
+  if (!sessionId) return 0;
+  const next = (mountedPresentationCounts.get(sessionId) ?? 0) + 1;
+  mountedPresentationCounts.set(sessionId, next);
+  activeMountedSessions.add(sessionId);
+  return next;
+}
+
+export function releaseTerminalPresentation(sessionId: string): number {
+  if (!sessionId) return 0;
+  const prev = mountedPresentationCounts.get(sessionId) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    mountedPresentationCounts.delete(sessionId);
+    activeMountedSessions.delete(sessionId);
+  } else {
+    mountedPresentationCounts.set(sessionId, next);
+  }
+  return next;
+}
+
+export function getTerminalPresentationCount(sessionId: string): number {
+  return mountedPresentationCounts.get(sessionId) ?? 0;
+}
+
+export function observeAncestorsForVisibility(
+  mutObserver: MutationObserver | null,
+  el: HTMLElement | null,
+): void {
+  if (!mutObserver || !el) return;
+  mutObserver.disconnect();
+  let ancestor: HTMLElement | null = el.parentElement;
+  while (ancestor && ancestor !== document.documentElement) {
+    mutObserver.observe(ancestor, {
+      attributes: true,
+      attributeFilter: ['aria-hidden', 'hidden', 'class', 'style'],
+    });
+    ancestor = ancestor.parentElement;
+  }
+}
+
+/**
+ * Coordinates daemon presentation liveness across cross-surface terminal moves
+ * (RightDock <-> Center Workbench) so unmounting the old host never pauses
+ * frame streaming for the newly mounted host sharing the same `sessionId`.
+ */
+export function finalizeTerminalPresentationUnmount(sessionId: string): void {
+  if (!sessionId) return;
+  const remaining = releaseTerminalPresentation(sessionId);
+  if (remaining === 0) {
+    void invokeCommand('set_terminal_presentation', { sessionId, live: false }).catch((err) => {
+      console.warn('[TerminalCanvasSurface] Failed to pause terminal presentation on unmount:', err);
+    });
+    return;
+  }
+  void invokeCommand('set_terminal_presentation', { sessionId, live: true }).catch(() => {});
+  void invokeCommand('replenish_terminal_credit', { sessionId, amount: 2 }).catch(() => {});
+  if (typeof window !== 'undefined') {
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:terminal-command', { detail: { sessionId, command: 'refresh' } }),
+      );
+    });
+  }
+}
 
 export function isAgentEngine(engine: string): boolean {
   return engine !== '' && engine !== 'powershell' && engine !== 'terminal';

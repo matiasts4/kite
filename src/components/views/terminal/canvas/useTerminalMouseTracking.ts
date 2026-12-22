@@ -1,6 +1,6 @@
 import React, { useRef, useCallback, useEffect } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
-import { openFileInRightDock } from '../../../../lib/filePreviewNav';
+import { openFileInCenterWorkbench } from '../../../../lib/filePreviewNav';
 import {
   openTerminalWebLink,
   getTerminalWebLinksTarget,
@@ -44,6 +44,8 @@ export interface UseTerminalMouseTrackingOptions {
   workspaceId?: string | null;
   sendInput: (data: string, trackUser?: boolean) => void;
   pasteTextToTerminal?: (text: string) => void;
+  /** Optional right-click context menu handler. When omitted, right-click keeps the copy-or-paste fallback. */
+  onOpenContextMenu?: (pos: { x: number; y: number }) => void;
   scheduleRender: (rows?: number[]) => void;
   requestScrollLines: (delta: number) => void;
   /** Wheel activity. The surface uses this to raise the paint clock for one gesture. */
@@ -74,6 +76,7 @@ export function useTerminalMouseTracking(options: UseTerminalMouseTrackingOption
     workspaceId = null,
     sendInput,
     pasteTextToTerminal,
+    onOpenContextMenu,
     scheduleRender,
     requestScrollLines,
     onWheelActivity,
@@ -372,9 +375,10 @@ export function useTerminalMouseTracking(options: UseTerminalMouseTrackingOption
       if (link.kind === 'web') {
         openTerminalWebLink(candidate, workspaceId);
       } else {
-        openFileInRightDock({
-          candidate,
+        openFileInCenterWorkbench({
+          path: candidate,
           workspaceId,
+          preview: true,
         });
       }
     };
@@ -605,6 +609,10 @@ export function useTerminalMouseTracking(options: UseTerminalMouseTrackingOption
     onFocusInput();
     // If TUI captures mouse and Shift isn't held, right-click was already sent as button 2
     if (mouseModeRef.current !== 'none' && !e.shiftKey) {
+      return;
+    }
+    if (onOpenContextMenu) {
+      onOpenContextMenu({ x: e.clientX, y: e.clientY });
       return;
     }
     if (copySelectionToClipboard()) {

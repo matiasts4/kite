@@ -194,6 +194,14 @@ export async function run(ctx) {
   await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Context (1366x840)');
   await captureArtifactScreenshot(page, artifactsDir, '03b-resource-context-1366x840');
 
+  const engineSubTab = resourceDialog.getByRole('tab', { name: /^(Engine|Motor)$/i });
+  if (await engineSubTab.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(engineSubTab, 'Resource Monitor Context Engine sub-tab');
+    await engineSubTab.click();
+    await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Context Engine (1366x840)');
+    await captureArtifactScreenshot(page, artifactsDir, '03c-resource-context-engine-1366x840');
+  }
+
   await page.keyboard.press('Escape');
   await resourceDialog.waitFor({ state: 'hidden', timeout: 5_000 });
 

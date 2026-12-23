@@ -575,6 +575,83 @@ describe('parseContextMonitorEnvelope', () => {
     });
   });
 
+  it('parses v1Engine telemetry cleanly when present and omits when absent', () => {
+    const withoutV1 = parseContextMonitorEnvelope(fixture);
+    expect(withoutV1.status).toBe('online');
+    if (withoutV1.status !== 'online') return;
+    expect(withoutV1.view.v1Engine).toBeUndefined();
+
+    const withV1 = parseContextMonitorEnvelope({
+      ...fixture,
+      engine_version: '1.0.0',
+      v1Engine: {
+        daemon: {
+          online: true,
+          pid: 4210,
+          version: '1.0.0',
+          uptimeSecs: 3720,
+          requestsServed: 128,
+          watchedRoots: 2,
+          cachedFiles: 3806,
+          endpoint: '\\\\.\\pipe\\kite-ctxd',
+        },
+        storage: {
+          splitActive: true,
+          ctxDbBytes: 9_140_000,
+          memoryDbBytes: 18_100_000,
+        },
+        graph: {
+          reposLoaded: 1,
+          snapshotsOnDisk: 2,
+          filesIndexed: 3806,
+          symbolsIndexed: 59490,
+          edgesIndexed: 142100,
+          diskBytes: 17_595_000,
+          ramBytes: 25_680_000,
+          incrementalUpdates: 14,
+          epistemicTrackedSymbols: 420,
+          epistemicSessions: 6,
+        },
+        speculative: {
+          hermeticHits: 18,
+          hermeticMisses: 12,
+          hermeticShadowHits: 7,
+          hermeticHitRatePct: 60.0,
+          hermeticPersistedEntries: 35,
+          shadowEnabled: true,
+          shadowScheduled: 21,
+          shadowCompleted: 19,
+          shadowCacheWrites: 14,
+          shadowDiagnosticsDelivered: 3,
+          singleflightExecutions: 10,
+          singleflightCoalesced: 24,
+          singleflightWaitMsSaved: 18500,
+        },
+        kvPlane: {
+          swarmCohorts: 2,
+          swarmTurn1Hits: 10,
+          swarmTurn1Misses: 0,
+          swarmAvgTurn1HitPct: 99.4,
+          freeRideFolds: 4,
+          totalFolds: 4,
+          compRepayTokens: 0,
+          ttlRepayTokens: 1200,
+          wireProxyLoopbackReady: true,
+          wireProxyProviders: 3,
+        },
+      },
+    });
+    expect(withV1.status).toBe('online');
+    if (withV1.status !== 'online') return;
+    expect(withV1.view.engineVersion).toBe('1.0.0');
+    expect(withV1.view.v1Engine?.daemon.online).toBe(true);
+    expect(withV1.view.v1Engine?.daemon.pid).toBe(4210);
+    expect(withV1.view.v1Engine?.storage.splitActive).toBe(true);
+    expect(withV1.view.v1Engine?.graph.symbolsIndexed).toBe(59490);
+    expect(withV1.view.v1Engine?.speculative.hermeticHitRatePct).toBe(60.0);
+    expect(withV1.view.v1Engine?.kvPlane.swarmAvgTurn1HitPct).toBe(99.4);
+  });
+
   it('returns offline state when payload is missing or unsuccessful', () => {
     expect(parseContextMonitorEnvelope(null).status).toBe('offline');
     expect(parseContextMonitorEnvelope({ ok: false, error: 'db' }).status).toBe('offline');

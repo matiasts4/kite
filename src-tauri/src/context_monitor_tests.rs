@@ -342,3 +342,75 @@ fn counts_legacy_duplicate_rules_and_hooks() {
 
     assert_eq!(count_duplicate_rules(home), 4);
 }
+
+#[test]
+fn exposes_v1_engine_telemetry_and_v1_version() {
+    let _guard = env_lock().lock().unwrap();
+    let dir = TestDir::new("ctx_v1_telemetry");
+    let db = dir.path().join("ctx.db");
+    let mem_db = dir.path().join("memory.db");
+    let prev_db = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+    let prev_daemon = std::env::var(kite_ctx::daemon::lifecycle::ENV_NO_DAEMON).ok();
+    let prev_graph_dir = std::env::var(kite_ctx::graph_pool::ENV_GRAPH_CACHE_DIR).ok();
+
+    std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+    std::env::set_var(kite_ctx::daemon::lifecycle::ENV_NO_DAEMON, "1");
+    let graph_dir = dir.path().join("graphs");
+    std::fs::create_dir_all(&graph_dir).unwrap();
+    std::fs::write(graph_dir.join("repo.kgraph"), vec![0u8; 4096]).unwrap();
+    std::env::set_var(kite_ctx::graph_pool::ENV_GRAPH_CACHE_DIR, &graph_dir);
+    let _mem_store = kite_ctx::store::ContextStore::open(&mem_db).unwrap();
+
+    let engine = ContextEngine::open_default().unwrap();
+    let scope = kite_ctx::epistemic::EpistemicScope::session("s-v1");
+    engine
+        .epistemic()
+        .mark_seen(&scope, "repo-v1", "src/lib.rs", "demo::fn_a", "b1", "s1", "fn fn_a() {}")
+        .unwrap();
+    engine
+        .cache_ledger()
+        .record_fold(
+            "s-v1",
+            &kite_ctx::cache_ledger::FoldEventSample {
+                fold_seq: 1,
+                block_id: "blk-1".to_string(),
+                at_ms: 1000,
+                removed_tokens: 12000,
+                summary_tokens: 300,
+                divergence_start_tokens: 0,
+                view_before: 12000,
+                view_after: 300,
+            },
+        )
+        .unwrap();
+
+    let payload = tauri::async_runtime::block_on(fetch_context_monitor());
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["engine_version"], "1.0.0");
+    let v1 = &payload["v1Engine"];
+    assert_eq!(v1["daemon"]["online"], false);
+    assert_eq!(v1["storage"]["splitActive"], true);
+    assert!(v1["storage"]["ctxDbBytes"].as_u64().unwrap_or(0) > 0);
+    assert!(v1["storage"]["memoryDbBytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(v1["graph"]["snapshotsOnDisk"], 1);
+    assert_eq!(v1["graph"]["diskBytes"], 4096);
+    assert_eq!(v1["graph"]["epistemicTrackedSymbols"], 1);
+    assert_eq!(v1["graph"]["epistemicSessions"], 1);
+    assert_eq!(v1["kvPlane"]["freeRideFolds"], 1);
+    assert_eq!(v1["kvPlane"]["totalFolds"], 1);
+    assert_eq!(v1["kvPlane"]["wireProxyLoopbackReady"], true);
+    assert_eq!(v1["kvPlane"]["wireProxyProviders"], 3);
+
+    match prev_db {
+        Some(v) => std::env::set_var(kite_ctx::ENV_DB_PATH, v),
+        None => std::env::remove_var(kite_ctx::ENV_DB_PATH),
+    }
+    match prev_daemon {
+        Some(v) => std::env::set_var(kite_ctx::daemon::lifecycle::ENV_NO_DAEMON, v),
+        None => std::env::remove_var(kite_ctx::daemon::lifecycle::ENV_NO_DAEMON),
+    }
+    match prev_graph_dir {
+        Some(v) => std::env::set_var(kite_ctx::graph_pool::ENV_GRAPH_CACHE_DIR, v),
+        None => std::env::remove_var(kite_ctx::graph_pool::ENV_GRAPH_CACHE_DIR),
+    }
+}

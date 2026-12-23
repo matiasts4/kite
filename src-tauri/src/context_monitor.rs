@@ -15,6 +15,9 @@ use kite_ctx::{
 };
 use serde_json::{json, Value};
 
+#[path = "context_monitor_v1.rs"]
+pub(crate) mod v1;
+
 const HOST_SCAN_CACHE_TTL: Duration = Duration::from_secs(30);
 const CONTEXT_MONITOR_EVENT: &str = "kite:context-monitor-updated";
 const CONTEXT_MONITOR_DEBOUNCE: Duration = Duration::from_millis(450);
@@ -478,6 +481,7 @@ fn build_context_monitor_payload(force_refresh: bool) -> Value {
             let economy_summary = build_economy_summary(engine.store(), fallback_priced_sessions);
             let cache_ledger_summary = build_cache_ledger_payload(&engine);
             let quota_economy = build_quota_economy_payload();
+            let v1_engine = v1::build_v1_engine_payload(&engine);
             match serde_json::to_value(snapshot) {
                 Ok(mut val) => {
                     if let Some(obj) = val.as_object_mut() {
@@ -493,6 +497,7 @@ fn build_context_monitor_payload(force_refresh: bool) -> Value {
                         if let Some(qe_val) = quota_economy {
                             obj.insert("quotaEconomy".to_string(), qe_val);
                         }
+                        obj.insert("v1Engine".to_string(), v1_engine);
                     }
                     val
                 }

@@ -34,6 +34,7 @@ pub mod autonomy;
 pub mod autonomy_guard;
 pub mod estop;
 pub mod workspaces;
+pub mod workspace_backend;
 pub mod chat;
 pub mod chat_attachments;
 pub mod chat_commands;

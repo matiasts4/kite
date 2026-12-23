@@ -255,6 +255,7 @@ pub fn init_app_lifecycle_on_setup(app: &tauri::AppHandle) {
         crate::logger::log_trace(&format!("System tray init skipped/failed: {err}"));
     }
     start_power_state_watcher(app.clone());
+    crate::context_monitor::v1::spawn_startup_daemon_bootstrap();
 }
 
 pub fn start_power_state_watcher(app: tauri::AppHandle) {

@@ -73,6 +73,30 @@ impl DaemonRpcExtension for GraphDaemonExtension {
                 let stats = self.pool.pool_stats();
                 Some(serde_json::to_value(stats).map_err(Into::into))
             }
+            "graph_warm" => {
+                let cwd = params
+                    .get("cwd")
+                    .or_else(|| params.get("root"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if cwd.is_empty() {
+                    return Some(Err(CtxError::InvalidInput(
+                        "graph_warm requires 'cwd' or 'root'".to_string(),
+                    )));
+                }
+                let res = self.pool.get_or_open(Path::new(cwd)).map(|graph| {
+                    let s = graph.read().stats();
+                    json!({
+                        "ok": true,
+                        "root": cwd,
+                        "files": s.files,
+                        "symbols": s.symbols,
+                        "edges": s.edges,
+                    })
+                });
+                Some(res)
+            }
             "graph_notify_change" => {
                 let cwd = params
                     .get("cwd")
@@ -277,6 +301,29 @@ mod tests {
         let stats = client::call(&endpoint, "graph_stats", json!({}), Duration::from_secs(3))
             .expect("graph_stats rpc");
         assert!(stats.ok, "graph_stats failed: {stats:?}");
+
+        let warm = client::call(
+            &endpoint,
+            "graph_warm",
+            json!({ "cwd": cwd }),
+            Duration::from_secs(5),
+        )
+        .expect("graph_warm rpc");
+        assert!(warm.ok, "graph_warm failed: {warm:?}");
+        let warm_files = warm
+            .result
+            .as_ref()
+            .and_then(|v| v.get("files"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let warm_symbols = warm
+            .result
+            .as_ref()
+            .and_then(|v| v.get("symbols"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        assert!(warm_files >= 1, "expected graph_warm files >= 1, got {warm:?}");
+        assert!(warm_symbols >= 1, "expected graph_warm symbols >= 1, got {warm:?}");
 
         handle.stop();
 

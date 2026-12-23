@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kite_ctx::daemon::client::{call_if_running, status_if_running};
-use kite_ctx::daemon::lifecycle::{is_daemon_disabled, resolve_endpoint};
+use kite_ctx::daemon::lifecycle::{ensure_daemon_running, is_daemon_disabled, resolve_endpoint};
 use kite_ctx::graph_pool::{GraphPoolEntryStats, ENV_GRAPH_CACHE_DIR};
 use kite_ctx::hermetic::{global_hermetic_cache, HermeticCacheStats, HERMETIC_TOOL_NAME};
 use kite_ctx::shadow_verify::{is_shadow_disabled, ShadowVerifierStats};
@@ -19,6 +19,96 @@ use kite_ctx::ContextEngine;
 use serde_json::{json, Value};
 
 const DAEMON_PROBE_TIMEOUT: Duration = Duration::from_millis(120);
+const DAEMON_STARTUP_WAIT: Duration = Duration::from_secs(4);
+const DAEMON_WARM_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_STARTUP_WARM_WORKSPACES: usize = 2;
+
+fn collect_startup_warm_workspaces(
+    workspaces: &[crate::persist::Workspace],
+    paths: &std::collections::HashMap<String, String>,
+    limit: usize,
+) -> Vec<PathBuf> {
+    let mut ranked: Vec<(&crate::persist::Workspace, PathBuf)> = workspaces
+        .iter()
+        .filter(|ws| ws.available)
+        .filter_map(|ws| {
+            let raw = paths.get(&ws.id)?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let path = PathBuf::from(raw);
+            path.is_dir().then_some((ws, path))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.last_opened_at_unix_ms.cmp(&a.0.last_opened_at_unix_ms));
+    let mut out = Vec::with_capacity(limit);
+    for (_, path) in ranked {
+        if out.len() >= limit {
+            break;
+        }
+        if !out.iter().any(|existing| existing == &path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Non-blocking startup bootstrap that ensures `kite-ctxd` is running and warms the
+/// file watcher + `kite-graph` snapshot for the most recently opened workspaces.
+pub(crate) fn spawn_startup_daemon_bootstrap() {
+    if cfg!(test) || is_daemon_disabled() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("kite-ctxd-boot".to_string())
+        .spawn(|| {
+            let endpoint = resolve_endpoint();
+            match ensure_daemon_running(&endpoint, None, DAEMON_STARTUP_WAIT) {
+                Ok(status) => {
+                    crate::logger::log_trace(&format!(
+                        "kite-ctxd ready at startup (pid={}, version={}, watched_roots={})",
+                        status.pid, status.engine_version, status.watched_roots
+                    ));
+                }
+                Err(err) => {
+                    crate::logger::log_trace(&format!(
+                        "kite-ctxd startup bootstrap skipped (fail-open): {err}"
+                    ));
+                    return;
+                }
+            }
+
+            crate::persist::initial_state();
+            let workspaces = crate::persist::workspaces()
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let paths = crate::persist::paths()
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let roots = collect_startup_warm_workspaces(
+                &workspaces,
+                &paths,
+                MAX_STARTUP_WARM_WORKSPACES,
+            );
+            for root in roots {
+                let cwd = root.to_string_lossy().into_owned();
+                let _ = call_if_running(
+                    &endpoint,
+                    "watch_root",
+                    json!({ "cwd": cwd }),
+                    DAEMON_WARM_RPC_TIMEOUT,
+                );
+                let _ = call_if_running(
+                    &endpoint,
+                    "graph_warm",
+                    json!({ "cwd": root.to_string_lossy() }),
+                    DAEMON_WARM_RPC_TIMEOUT,
+                );
+            }
+        });
+}
 
 fn round1(value: f64) -> f64 {
     if value.is_finite() {
@@ -304,4 +394,66 @@ pub(crate) fn build_v1_engine_payload(engine: &ContextEngine) -> Value {
             "wireProxyProviders": 3,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_startup_warm_workspaces_orders_most_recent_existing_dirs() {
+        let dir_old = std::env::temp_dir().join(format!("kite-ctxd-warm-old-{}", std::process::id()));
+        let dir_new = std::env::temp_dir().join(format!("kite-ctxd-warm-new-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir_old);
+        let _ = std::fs::create_dir_all(&dir_new);
+
+        let workspaces = vec![
+            crate::persist::Workspace {
+                id: "ws-old".to_string(),
+                display_name: "old".to_string(),
+                created_at_unix_ms: 10,
+                last_opened_at_unix_ms: 100,
+                pinned: false,
+                available: true,
+            },
+            crate::persist::Workspace {
+                id: "ws-unavailable".to_string(),
+                display_name: "unavail".to_string(),
+                created_at_unix_ms: 10,
+                last_opened_at_unix_ms: 500,
+                pinned: false,
+                available: false,
+            },
+            crate::persist::Workspace {
+                id: "ws-new".to_string(),
+                display_name: "new".to_string(),
+                created_at_unix_ms: 20,
+                last_opened_at_unix_ms: 300,
+                pinned: false,
+                available: true,
+            },
+            crate::persist::Workspace {
+                id: "ws-missing".to_string(),
+                display_name: "missing".to_string(),
+                created_at_unix_ms: 30,
+                last_opened_at_unix_ms: 400,
+                pinned: false,
+                available: true,
+            },
+        ];
+        let mut paths = std::collections::HashMap::new();
+        paths.insert("ws-old".to_string(), dir_old.to_string_lossy().into_owned());
+        paths.insert("ws-unavailable".to_string(), dir_new.to_string_lossy().into_owned());
+        paths.insert("ws-new".to_string(), dir_new.to_string_lossy().into_owned());
+        paths.insert(
+            "ws-missing".to_string(),
+            dir_new.join("does-not-exist").to_string_lossy().into_owned(),
+        );
+
+        let picked = collect_startup_warm_workspaces(&workspaces, &paths, 2);
+        assert_eq!(picked, vec![dir_new.clone(), dir_old.clone()]);
+
+        let _ = std::fs::remove_dir_all(&dir_old);
+        let _ = std::fs::remove_dir_all(&dir_new);
+    }
 }

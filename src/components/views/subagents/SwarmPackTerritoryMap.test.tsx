@@ -1,6 +1,15 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
+import {
+  PACK_PIXEL_PRESET_STORAGE_KEY,
+  writeStoredPackPixelPreset,
+} from '../../../lib/pack/packPixelPack';
+import {
+  clearInstalledStudio3DPacksForTests,
+  installStudio3DPack,
+} from '../../../lib/pack/studio3dCharacterPacks';
+import { OPEN_MARKETPLACE_EVENT } from '../../../lib/marketplaceNav';
 import type { SwarmState } from '../../../types';
 import { SwarmActivityGraph } from './SwarmActivityGraph';
 import { buildSwarmGraphData } from './swarmBoardHelpers';
@@ -68,10 +77,14 @@ const baseSwarm: SwarmState = {
 
 describe('SwarmPackTerritoryMap', () => {
   beforeEach(() => {
+    window.localStorage.removeItem(PACK_PIXEL_PRESET_STORAGE_KEY);
+    clearInstalledStudio3DPacksForTests();
     resetAppLocaleForTests();
   });
 
   afterEach(() => {
+    window.localStorage.removeItem(PACK_PIXEL_PRESET_STORAGE_KEY);
+    clearInstalledStudio3DPacksForTests();
     resetAppLocaleForTests();
   });
 
@@ -385,7 +398,7 @@ describe('SwarmPackTerritoryMap', () => {
     expect(screen.getByTestId('swarm-graph-hide-inactive')).toHaveTextContent('Hide inactive');
   });
 
-  it('renders upright Pixel Pack figures in Territory Map and cached SVG sprites in Mentions Constellation with zero PNG or canvas rigs', () => {
+  it('renders Studio 3D figures by default with a dedicated single-row non-overlapping toolbar, SelectMenu pack switcher, and Pixel pack fallback', async () => {
     const richSwarm: SwarmState = {
       ...baseSwarm,
       members: [
@@ -423,6 +436,10 @@ describe('SwarmPackTerritoryMap', () => {
       },
     };
 
+    act(() => {
+      installStudio3DPack('studio3d-plush');
+    });
+
     const graphData = buildSwarmGraphData(richSwarm.posts, richSwarm.members);
     render(
       <SwarmActivityGraph
@@ -435,8 +452,16 @@ describe('SwarmPackTerritoryMap', () => {
     );
 
     const map = screen.getByTestId('swarm-territory-map');
+    const toolbar = screen.getByTestId('swarm-territory-toolbar');
+    const viewport = map.querySelector('.swarm-territory__viewport');
+    expect(viewport).not.toBeNull();
+    // Single-row toolbar sits cleanly OUTSIDE the viewport so it never overlaps/clips Alpha
+    expect(viewport!.contains(toolbar)).toBe(false);
+    expect(map.querySelector('.swarm-territory__floating-controls')).toBeNull();
+
     expect(map.querySelector('canvas')).toBeNull();
     expect(map.querySelector('.swarm-territory__wolf-wrap--flip-x')).toBeNull();
+    expect(map).toHaveAttribute('data-pixel-preset', 'studio3d');
 
     const coordFig = screen
       .getByTestId('swarm-territory-member-coordinator')
@@ -451,20 +476,45 @@ describe('SwarmPackTerritoryMap', () => {
       .getByTestId('swarm-territory-member-sentinel')
       .querySelector('[data-testid="pack-pose-figure"]');
 
-    expect(coordFig).toHaveAttribute('data-pack-render', 'pixel');
+    expect(coordFig).toHaveAttribute('data-pack-render', 'studio3d');
     expect(coordFig).toHaveAttribute('data-pack-pixel-archetype', 'coordinator');
     expect(coordFig).toHaveAttribute('data-pack-pixel-state', 'needs_you');
-    expect(trackerFig).toHaveAttribute('data-pack-render', 'pixel');
+    expect(trackerFig).toHaveAttribute('data-pack-render', 'studio3d');
     expect(trackerFig).toHaveAttribute('data-pack-pixel-state', 'working');
     expect(hunterFig).toHaveAttribute('data-pack-pixel-state', 'done');
     expect(sentinelFig).toHaveAttribute('data-pack-pixel-state', 'issue');
 
-    // Mentions Constellation uses cached data:image/svg+xml Pixel Pack sprites
+    // Compact SelectMenu switches cleanly to installed Studio 3D packs and opens Marketplace
+    const presetPicker = screen.getByTestId('swarm-territory-preset-picker');
+    const trigger = within(presetPicker).getByRole('combobox');
+    expect(trigger).toHaveTextContent('Studio 3D');
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole('option', { name: /Plush Crew/i }));
+    expect(map).toHaveAttribute('data-pixel-preset', 'studio3d-plush');
+
+    const openMktSpy = vi.fn();
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, openMktSpy);
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole('option', { name: /Browse Marketplace/i }));
+    expect(openMktSpy).toHaveBeenCalledTimes(1);
+    window.removeEventListener(OPEN_MARKETPLACE_EVENT, openMktSpy);
+
+    // Mentions Constellation uses Studio 3D portraits by default
     fireEvent.click(screen.getByTestId('swarm-graph-view-mentions'));
     const topologySvg = screen.getByTestId('swarm-topology-svg');
-    const images = Array.from(topologySvg.querySelectorAll('image'));
-    expect(images.length).toBeGreaterThanOrEqual(4);
-    for (const img of images) {
+    const studioImages = Array.from(topologySvg.querySelectorAll('image'));
+    expect(studioImages.length).toBeGreaterThanOrEqual(4);
+    for (const img of studioImages) {
+      expect(img).toHaveAttribute('data-pack-render', 'studio3d');
+      expect((img.getAttribute('href') ?? '').startsWith('data:image/')).toBe(true);
+    }
+
+    // Switching back to Pixel pack ('pack') preserves cached SVG Pixel Pack sprites cleanly
+    act(() => {
+      writeStoredPackPixelPreset('pack');
+    });
+    const pixelImages = Array.from(topologySvg.querySelectorAll('image'));
+    for (const img of pixelImages) {
       expect(img).toHaveAttribute('data-pack-render', 'pixel');
       const href = img.getAttribute('href') ?? '';
       expect(href.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);

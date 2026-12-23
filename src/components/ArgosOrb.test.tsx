@@ -144,21 +144,24 @@ describe('ArgosOrb — rAF Pause/Resume & Compositor Invariants', () => {
     expect(rafCallbacks.size).toBe(0);
   });
 
-  it('renders default argos-emblem with zero WebGL contexts while still honoring reduced motion', () => {
+  it('renders default Studio 3D argos-emblem with zero live WebGL contexts while still honoring reduced motion', () => {
     document.documentElement.setAttribute('data-motion', 'reduce');
     const { container } = render(<ArgosOrb state="listening" size={72} level={0.3} />);
     expect(container.querySelector('canvas')).toBeNull();
     const emblem = container.querySelector('.argos-emblem');
     expect(emblem).not.toBeNull();
-    expect(emblem).toHaveAttribute('data-pack-engine', 'v2-sculpted');
-    expect(container.querySelector('[data-testid="pixelfx-char-v2-coordinator"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="pixelfx-argos-listening-back"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="pixelfx-argos-listening-front"]')).not.toBeNull();
+    expect(emblem).toHaveAttribute('data-pack-render', 'studio3d');
+    expect(emblem).toHaveAttribute('data-pack-preset', 'studio3d');
+    expect(emblem).toHaveAttribute('data-pack-engine', 'studio3d');
+    expect(container.querySelector('[data-testid="studio3d-pack-actor-coordinator"]')).not.toBeNull();
     expect(mockRender).not.toHaveBeenCalled();
     expect(rafCallbacks.size).toBe(0);
   });
 
   it('honors PixelFX budget off, thumbnail static mode, and alternate presets in ArgosEmblemOrb', () => {
+    act(() => {
+      writeStoredPackPixelPreset('pack');
+    });
     const { container, rerender } = render(<ArgosEmblemOrb state="speaking" size={72} />);
     expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).not.toBeNull();
     expect(container.querySelector('.kite-pxchar-v2.kite-pxfx--playing')).not.toBeNull();

@@ -31,14 +31,13 @@ import type {
   PackPixelState,
 } from '../packCharacters';
 
-export const BUILT_IN_PACK_PIXEL_PRESETS = ['pack', 'prowl'] as const;
+export const BUILT_IN_PACK_PIXEL_PRESETS = ['studio3d', 'pack', 'prowl'] as const;
 export type BuiltinPackPixelPreset = (typeof BUILT_IN_PACK_PIXEL_PRESETS)[number];
 
 /**
  * Built-in character presets bundled with the Kite core binary.
- * Additional character packs (Kittens, Night Owls, Astro Bots, Cozy Spirits,
- * Anime Legends, Pocket Monsters, and community sideloads) are lazily installed
- * from the Character Packs Marketplace without bloating the base app.
+ * Studio 3D CLOVER-POD is the global default standard; Pixel packs (The Pack, Side Prowl)
+ * remain available alongside curated Studio 3D collections and Marketplace pixel packs.
  */
 export const PACK_PIXEL_PRESETS = BUILT_IN_PACK_PIXEL_PRESETS;
 
@@ -48,6 +47,10 @@ export type PackPixelPresetInput = PackPixelPreset | 'arcade';
 const BUILT_IN_PRESET_SET = new Set<string>(BUILT_IN_PACK_PIXEL_PRESETS);
 const CANTO_SVG_PRESET_SET = new Set<string>(['pack', 'prowl', 'kittens', 'owls', 'bots']);
 const KNOWN_MARKETPLACE_PRESET_SET = new Set<string>([
+  'studio3d-plush',
+  'studio3d-crystal',
+  'studio3d-chrome',
+  'studio3d-jelly',
   'kittens',
   'owls',
   'bots',
@@ -77,13 +80,17 @@ export function isDynamicPackPixelPreset(preset: string): boolean {
 }
 
 export function normalizePackPixelPreset(raw?: string): PackPixelPreset {
-  if (!raw) return 'pack';
+  if (!raw) return DEFAULT_PACK_PIXEL_PRESET;
   if (raw === 'arcade') return 'kittens';
   if (BUILT_IN_PRESET_SET.has(raw)) return raw as BuiltinPackPixelPreset;
   if (REGISTERED_DYNAMIC_PRESETS.has(raw) || KNOWN_MARKETPLACE_PRESET_SET.has(raw)) {
     return raw;
   }
-  return normalizeCantoPackPixelPreset(raw);
+  const cantoNormalized = normalizeCantoPackPixelPreset(raw);
+  if (raw === 'pack' || (cantoNormalized !== 'pack' && CANTO_SVG_PRESET_SET.has(cantoNormalized))) {
+    return cantoNormalized;
+  }
+  return DEFAULT_PACK_PIXEL_PRESET;
 }
 
 function toCantoPresetFallback(preset: PackPixelPreset): CantoPackPixelPreset {
@@ -153,7 +160,7 @@ export interface PackPedestalPalette {
   readonly shadow: string;
 }
 
-export const DEFAULT_PACK_PIXEL_PRESET: PackPixelPreset = 'pack';
+export const DEFAULT_PACK_PIXEL_PRESET: PackPixelPreset = 'studio3d';
 export const PACK_PIXEL_PRESET_STORAGE_KEY = 'kite:pack-pixel-preset';
 export const PACK_PIXEL_PRESET_CHANGE_EVENT = 'kite:pack-pixel-preset-changed';
 

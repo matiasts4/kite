@@ -48,6 +48,7 @@ export const BotStudioPanel: React.FC<BotStudioPanelProps> = ({
   const [activeTab, setActiveTab] = useState<BotStudioTabId>('material');
   const [previewEmotion, setPreviewEmotion] = useState<StudioBotEmotion>('neutral');
   const [liveDragColor, setLiveDragColor] = useState<string | null>(null);
+  const [stageReady, setStageReady] = useState<boolean>(false);
 
   const stageConfig = useMemo<StudioBot3DConfig>(
     () => (liveDragColor ? { ...config, color: liveDragColor } : config),
@@ -104,6 +105,7 @@ export const BotStudioPanel: React.FC<BotStudioPanelProps> = ({
             config={stageConfig}
             emotion={previewEmotion}
             saving={saving}
+            stageReady={stageReady}
             onChange={onChangeConfig}
             onLiveColorChange={setLiveDragColor}
           />
@@ -127,6 +129,7 @@ export const BotStudioPanel: React.FC<BotStudioPanelProps> = ({
         onRandomize={() => onChangeConfig(randomizeStudioBot3DConfig(config))}
         onImportConfig={onChangeConfig}
         onReset={onReset}
+        onStageReady={() => setStageReady(true)}
       />
     </div>
   );

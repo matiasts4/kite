@@ -57,9 +57,12 @@ const PRESETS: readonly PackPixelPreset[] = [
 ];
 
 describe('packPixelPack', () => {
-  it('keeps core built-in presets lean, accepts Marketplace and registered sideload slugs, and defaults unknown values to pack', () => {
-    expect(PACK_PIXEL_PRESETS).toEqual(['pack', 'prowl']);
-    expect(normalizePackPixelPreset()).toBe('pack');
+  it('keeps core built-in presets lean with studio3d default, accepts Marketplace and registered sideload slugs, and defaults unknown values to studio3d', () => {
+    expect(PACK_PIXEL_PRESETS).toEqual(['studio3d', 'pack', 'prowl']);
+    expect(normalizePackPixelPreset()).toBe('studio3d');
+    expect(normalizePackPixelPreset('studio3d')).toBe('studio3d');
+    expect(normalizePackPixelPreset('studio3d-plush')).toBe('studio3d-plush');
+    expect(normalizePackPixelPreset('pack')).toBe('pack');
     expect(normalizePackPixelPreset('arcade')).toBe('kittens');
     expect(normalizePackPixelPreset('prowl')).toBe('prowl');
     expect(normalizePackPixelPreset('kittens')).toBe('kittens');
@@ -68,11 +71,11 @@ describe('packPixelPack', () => {
     expect(normalizePackPixelPreset('spirits')).toBe('spirits');
     expect(normalizePackPixelPreset('anime-legends')).toBe('anime-legends');
     expect(normalizePackPixelPreset('pocket-monsters')).toBe('pocket-monsters');
-    expect(normalizePackPixelPreset('unknown')).toBe('pack');
+    expect(normalizePackPixelPreset('unknown')).toBe('studio3d');
     registerDynamicPackPresetId('custom-community-pack');
     expect(normalizePackPixelPreset('custom-community-pack')).toBe('custom-community-pack');
     unregisterDynamicPackPresetId('custom-community-pack');
-    expect(normalizePackPixelPreset('custom-community-pack')).toBe('pack');
+    expect(normalizePackPixelPreset('custom-community-pack')).toBe('studio3d');
     expect(ARCADE_PIXEL_GRID_SIZE).toBe(KITTENS_PIXEL_GRID_SIZE);
   });
 

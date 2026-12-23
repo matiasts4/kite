@@ -11,6 +11,12 @@ import { isTauriEnvironment } from '../../../lib/ipc/core';
 import { applyBackdropPresetGlobally } from '../../../lib/theme/wallpaperRegistry';
 import { readThemeCustomizations, type BackdropPresetId } from '../../../lib/themeCustomizations';
 import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
+import {
+  CURATED_STUDIO3D_MARKETPLACE_PACKS,
+  installStudio3DPack,
+  uninstallStudio3DPack,
+  useInstalledStudio3DPacks,
+} from '../../../lib/pack/studio3dCharacterPacks';
 import type { SelectMenuRow } from '../../ui/SelectMenu';
 import { useMessages } from '../../../lib/i18n';
 import { browserMarketplacePanelsMessages } from '../../../lib/i18n/messages/browserMarketplacePanels';
@@ -76,6 +82,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
     () => readThemeCustomizations().backdrop.preset,
   );
   const [activePixelPreset, setActivePixelPreset] = usePackPixelPreset();
+  const installedStudio3DPacks = useInstalledStudio3DPacks();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -281,11 +288,23 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
     [state.installedCharacterRuntimes],
   );
 
+  const installedStudio3DIdSet = useMemo(
+    () => new Set(installedStudio3DPacks.map((p) => p.id)),
+    [installedStudio3DPacks],
+  );
+
   const filteredGalleryCharacters = useMemo(() => {
     const builtins = BUILT_IN_CHARACTER_CARDS.filter((card) => {
-      if (charCategoryFilter !== 'all' && card.category !== charCategoryFilter) return false;
+      if (charCategoryFilter === 'studio3d') {
+        if (card.engine !== 'studio3d') return false;
+      } else if (charCategoryFilter !== 'all' && card.category !== charCategoryFilter) {
+        return false;
+      }
       if (!normalizedQuery) return true;
-      const hay = `${card.name} ${card.id} ${card.description} canine wolf pack`.toLowerCase();
+      const archText = Object.values(card.archetypes)
+        .map((a) => `${a.label} ${a.subtitle}`)
+        .join(' ');
+      const hay = `${card.name} ${card.id} ${card.description} ${card.engine} ${archText} canine wolf pack clover studio 3d`.toLowerCase();
       return hay.includes(normalizedQuery);
     }).map((card) => ({
       kind: 'builtin' as const,
@@ -298,8 +317,38 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
       catalogEntry: null,
     }));
 
+    const studio3dCurated = CURATED_STUDIO3D_MARKETPLACE_PACKS.filter((pack) => {
+      if (charCategoryFilter !== 'all' && charCategoryFilter !== 'studio3d' && pack.category !== charCategoryFilter) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
+      const archText = Object.values(pack.archetypes)
+        .map((a) => `${a.label} ${a.subtitle}`)
+        .join(' ');
+      const hay = `${pack.name} ${pack.id} ${pack.description} ${pack.tags.join(' ')} ${archText}`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    }).map((pack) => ({
+      kind: 'studio3d-curated' as const,
+      engine: 'studio3d' as const,
+      id: pack.id,
+      name: pack.name,
+      author: pack.author,
+      description: pack.description,
+      category: pack.category,
+      frameWidth: 64,
+      frameHeight: 64,
+      archetypes: pack.archetypes,
+      installed: installedStudio3DIdSet.has(pack.id),
+      updateAvailable: false,
+      sizeBytes: pack.sizeBytes,
+      previewImageUrl: null as string | null,
+      previewImageSha256: null as string | null,
+      catalogEntry: null,
+    }));
+
     const catalogItems = (state.characterCatalog?.entries ?? [])
       .filter((entry) => {
+        if (charCategoryFilter === 'studio3d') return false;
         if (charCategoryFilter !== 'all' && entry.category !== charCategoryFilter) return false;
         if (!normalizedQuery) return true;
         const archText = Object.values(entry.archetypes)
@@ -310,6 +359,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
       })
       .map((entry) => ({
         kind: 'catalog' as const,
+        engine: 'pixel' as const,
         id: entry.id,
         name: entry.name,
         author: entry.author || 'Kite Studio',
@@ -326,11 +376,21 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
         catalogEntry: entry,
       }));
 
-    const merged = [...builtins, ...catalogItems];
+    // Order: Studio 3D built-in + Studio 3D curated collections first, followed by built-in & catalog Pixel packs
+    const studioBuiltins = builtins.filter((c) => c.engine === 'studio3d');
+    const pixelBuiltins = builtins.filter((c) => c.engine !== 'studio3d');
+    const merged = [...studioBuiltins, ...studio3dCurated, ...pixelBuiltins, ...catalogItems];
     if (sortOrder === 'name') return merged.sort((a, b) => a.name.localeCompare(b.name));
     if (sortOrder === 'size') return merged.sort((a, b) => a.sizeBytes - b.sizeBytes);
     return merged;
-  }, [state.characterCatalog, installedCharacterIdSet, charCategoryFilter, normalizedQuery, sortOrder]);
+  }, [
+    state.characterCatalog,
+    installedCharacterIdSet,
+    installedStudio3DIdSet,
+    charCategoryFilter,
+    normalizedQuery,
+    sortOrder,
+  ]);
 
   const installedWallpaperIdSet = useMemo(
     () => new Set(state.installedWallpaperRuntimes.map((r) => r.dto.id)),
@@ -364,8 +424,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
     installedLayoutCount: state.installedLayouts.length + 1,
     modCount: officialBuiltInMods.length + (state.modCatalog?.entries.length ?? 0),
     installedModCount: state.availableMods.length,
-    characterCount: BUILT_IN_CHARACTER_CARDS.length + (state.characterCatalog?.entries.length ?? 0),
-    installedCharacterCount: BUILT_IN_CHARACTER_CARDS.length + state.installedCharacterRuntimes.length,
+    characterCount:
+      BUILT_IN_CHARACTER_CARDS.length +
+      CURATED_STUDIO3D_MARKETPLACE_PACKS.length +
+      (state.characterCatalog?.entries.length ?? 0),
+    installedCharacterCount:
+      BUILT_IN_CHARACTER_CARDS.length +
+      installedStudio3DPacks.length +
+      state.installedCharacterRuntimes.length,
     wallpaperCount: state.wallpaperCatalog?.entries.length ?? 0,
     installedWallpaperCount: state.installedWallpaperRuntimes.length,
   };
@@ -563,10 +629,16 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               filteredGalleryCharacters={filteredGalleryCharacters}
               filteredGalleryWallpapers={filteredGalleryWallpapers}
               installedCharacterRuntimes={state.installedCharacterRuntimes}
+              installedStudio3DPacks={installedStudio3DPacks}
               installedWallpaperRuntimes={state.installedWallpaperRuntimes}
               onApplyCharacter={setActivePixelPreset}
               onApplyWallpaper={applyBackdropPresetGlobally}
               onInstallCharacter={(entry, applyAfter) => void state.handleInstallCharacterPack(entry, applyAfter)}
+              onInstallStudio3D={(id, applyAfter) => {
+                if (installStudio3DPack(id) && applyAfter) {
+                  setActivePixelPreset(id);
+                }
+              }}
               onInstallWallpaper={(entry, applyAfter) => void state.handleInstallWallpaper(entry, applyAfter)}
               onResetCharacterFilters={() => {
                 setQuery('');
@@ -581,6 +653,9 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               onSideloadWallPathChange={setSideloadWallPath}
               onSideloadWallSubmit={(e) => void handleSideloadLocalWallpaperSubmit(e)}
               onUninstallCharacter={(id) => void state.handleUninstallCharacterPack(id)}
+              onUninstallStudio3D={(id) => {
+                uninstallStudio3DPack(id);
+              }}
               onUninstallWallpaper={(id) => void state.handleUninstallWallpaper(id)}
               pillar={state.pillar}
               sideloadCharPath={sideloadCharPath}

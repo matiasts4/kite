@@ -29,6 +29,7 @@ export interface StudioBot3DCanvasProps {
   triggerKey?: string | number;
   fallback?: React.ReactNode;
   onPoke?: () => void;
+  onReady?: () => void;
   className?: string;
 }
 
@@ -43,6 +44,7 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
   triggerKey,
   fallback = null,
   onPoke,
+  onReady,
   className = '',
 }) => {
   const webglSupported = useMemo(() => isWebGLSupported(), []);
@@ -96,9 +98,16 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
     };
   }, [config, configKey, effectiveEmotion, mode, size, snapKey, webglSupported]);
 
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+
   // Live mode: mount interactive Three.js renderer with full cleanup on unmount
   useEffect(() => {
-    if (mode !== 'live' || !webglSupported) return;
+    if (mode !== 'live') return;
+    if (!webglSupported) {
+      onReadyRef.current?.();
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -111,8 +120,14 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
       mood,
       emotion,
       allowOrbit,
-      onReady: () => setLiveReady(true),
-      onUnavailable: () => setLiveUnavailable(true),
+      onReady: () => {
+        setLiveReady(true);
+        onReadyRef.current?.();
+      },
+      onUnavailable: () => {
+        setLiveUnavailable(true);
+        onReadyRef.current?.();
+      },
     });
     controllerRef.current = controller;
 

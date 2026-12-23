@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import {
   normalizePackState,
   resolvePackCharacter,
@@ -46,6 +46,11 @@ import {
   type BakedCharacterPreset,
 } from '../pixelfx/PixelFxCharacterStage';
 import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
+import {
+  getStudio3DCharacterPackById,
+  isStudio3DCharacterPack,
+} from '../../lib/pack/studio3dCharacterPacks';
+import { Studio3DPackActor } from './Studio3DPackActor';
 import {
   PixelFxAuraSprite,
   PixelFxSprite,
@@ -108,11 +113,20 @@ export interface PackCharacterAvatarProps extends ResolvePackCharacterInput {
   pixelPreset?: PackPixelPresetInput;
   pixelArchetype?: PackPixelArchetype;
   pixelState?: PackPixelState;
+  preferLiveStudio3D?: boolean;
   ariaLabel?: string;
   showArchetypePill?: boolean;
   showStateDot?: boolean;
   className?: string;
 }
+
+const PACK_AVATAR_PX: Record<PackAvatarSize, number> = {
+  xs: 22,
+  sm: 28,
+  md: 34,
+  lg: 42,
+  hero: 52,
+};
 
 const PackCharacterAvatarBase: React.FC<PackCharacterAvatarProps> = ({
   name,
@@ -146,40 +160,60 @@ const PackCharacterAvatarBase: React.FC<PackCharacterAvatarProps> = ({
     (systemRole ?? '').trim().toLowerCase() === 'coordinator';
   const resolvedPixelArchetype =
     pixelArchetypeProp ?? mapKiteArchetypeToPixel(meta.id, effectiveCoordinator);
-  const useBakedStrip = isBakedPixelCharacterPreset(resolvedPreset);
+  const isStudio3D = isStudio3DCharacterPack(resolvedPreset);
+  const useBakedStrip = !isStudio3D && isBakedPixelCharacterPreset(resolvedPreset);
   const bakedPreset: BakedCharacterPreset | null = useBakedStrip ? resolvedPreset : null;
   const v2Entry = bakedPreset
     ? getBakedCharacterEntry(bakedPreset, resolvedPixelArchetype, resolvedPixelState)
     : null;
-  const spriteUri = useBakedStrip
-    ? ''
-    : getPackPixelSpriteDataUri(
-        resolvedPixelArchetype,
-        resolvedPixelState,
-        resolvedPreset,
-      );
+  const spriteUri =
+    isStudio3D || useBakedStrip
+      ? ''
+      : getPackPixelSpriteDataUri(
+          resolvedPixelArchetype,
+          resolvedPixelState,
+          resolvedPreset,
+        );
   const dotVisible = showStateDot && (normalizedState === 'working' || normalizedState === 'alert');
-  const engineAttr =
-    resolvedPreset === 'prowl'
+  const engineAttr = isStudio3D
+    ? 'studio3d'
+    : resolvedPreset === 'prowl'
       ? 'pixelfx-prowl'
       : useBakedStrip
         ? 'v2-sculpted'
         : 'preset-svg';
+  const renderAttr = isStudio3D ? 'studio3d' : 'pixel';
+  const studioPackMeta = isStudio3D
+    ? getStudio3DCharacterPackById(resolvedPreset)?.archetypes[resolvedPixelArchetype]
+    : null;
+  const avatarTitle = studioPackMeta
+    ? `${studioPackMeta.label} · ${meta.roleTitle}`
+    : `${meta.name} · ${meta.roleTitle}`;
 
   const avatarEl = (
     <span
-      className={`pack-avatar pack-avatar--${size} ${meta.toneClass} pack-avatar--state-${normalizedState} pack-avatar--pixel-${resolvedPixelState}${useBakedStrip ? ' pack-avatar--v2' : ''}${resolvedPreset === 'prowl' ? ' pack-avatar--prowl' : ''}${className ? ` ${className}` : ''}`}
+      className={`pack-avatar pack-avatar--${size} ${meta.toneClass} pack-avatar--state-${normalizedState} pack-avatar--pixel-${resolvedPixelState}${isStudio3D ? ' pack-avatar--studio3d' : ''}${useBakedStrip ? ' pack-avatar--v2' : ''}${resolvedPreset === 'prowl' ? ' pack-avatar--prowl' : ''}${className ? ` ${className}` : ''}`}
       data-testid="pack-character-avatar"
       data-pack-archetype={meta.id}
       data-pack-pixel-archetype={resolvedPixelArchetype}
       data-pack-state={normalizedState}
       data-pack-pixel-state={resolvedPixelState}
-      data-pack-render="pixel"
+      data-pack-render={renderAttr}
       data-pack-preset={resolvedPreset}
       data-pack-engine={engineAttr}
-      title={`${meta.name} · ${meta.roleTitle}`}
+      title={avatarTitle}
     >
-      {v2Entry ? (
+      {isStudio3D ? (
+        <Studio3DPackActor
+          presetId={resolvedPreset}
+          archetype={resolvedPixelArchetype}
+          pixelState={resolvedPixelState}
+          size={PACK_AVATAR_PX[size]}
+          mode="snapshot"
+          ariaLabel={ariaLabel ?? studioPackMeta?.label ?? meta.name}
+          className="pack-avatar__studio3d"
+        />
+      ) : v2Entry ? (
         <span
           className={`pack-avatar__v2-crop${resolvedPreset === 'prowl' ? ' pack-avatar__v2-crop--prowl' : ''}`}
           style={{ '--px-frames': v2Entry.frames } as React.CSSProperties}
@@ -242,6 +276,7 @@ export interface PackPoseFigureProps extends ResolvePackCharacterInput {
   pixelPreset?: PackPixelPresetInput;
   pixelArchetype?: PackPixelArchetype;
   pixelState?: PackPixelState;
+  preferLiveStudio3D?: boolean;
   ariaLabel?: string;
   showCaption?: boolean;
   className?: string;
@@ -314,6 +349,7 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   pixelPreset,
   pixelArchetype: pixelArchetypeProp,
   pixelState: pixelStateProp,
+  preferLiveStudio3D = false,
   ariaLabel,
   showCaption = false,
   className = '',
@@ -322,17 +358,32 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   const [pixelFxBudget] = usePixelFxBudget();
   useCharacterPackRegistryVersion();
   const resolvedPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
+  const isStudio3D = isStudio3DCharacterPack(resolvedPreset);
   const packReady = usePixelPackReady(resolvedPreset);
   const effectivePreset: PackPixelPreset =
-    isBakedPixelCharacterPreset(resolvedPreset) || packReady ? resolvedPreset : 'pack';
-  const useBakedStrip = isBakedPixelCharacterPreset(effectivePreset);
+    isStudio3D || isBakedPixelCharacterPreset(resolvedPreset) || packReady
+      ? resolvedPreset
+      : 'pack';
+  const useBakedStrip = !isStudio3D && isBakedPixelCharacterPreset(effectivePreset);
   const bakedPreset: BakedCharacterPreset | null = useBakedStrip ? effectivePreset : null;
-  const engineAttr =
-    effectivePreset === 'prowl'
+  const engineAttr = isStudio3D
+    ? 'studio3d'
+    : effectivePreset === 'prowl'
       ? 'pixelfx-prowl'
       : useBakedStrip
         ? 'v2-sculpted'
         : 'preset-svg';
+  const renderAttr = isStudio3D ? 'studio3d' : 'pixel';
+  const [studioPokeSeq, setStudioPokeSeq] = useState(0);
+  const [studioPowerVisible, setStudioPowerVisible] = useState(false);
+  const studioPowerTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (studioPowerTimerRef.current !== null) {
+        window.clearTimeout(studioPowerTimerRef.current);
+      }
+    };
+  }, []);
   const rawUid = useId();
   const safeUid = rawUid.replace(/[^a-zA-Z0-9_-]/g, '');
   const input = {
@@ -376,7 +427,8 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   const customAura = bakedPreset
     ? getBakedCharacterAura(bakedPreset, pixelArchetype, mapPackStateToAuraPhase(pixelState))
     : null;
-  const showPixelFx = pixelFxBudget !== 'off' && (customAura !== null || fxMapping.fxId !== null);
+  const showPixelFx =
+    !isStudio3D && pixelFxBudget !== 'off' && (customAura !== null || fxMapping.fxId !== null);
   const spriteBudgetMode: PixelFxBudgetMode = !animated
     ? 'reduced'
     : toPixelFxSpriteBudgetMode(pixelFxBudget);
@@ -385,7 +437,34 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
     pixelArchetype,
     spriteBudgetMode,
   );
-  const canCastPower = Boolean(bakedPreset && powerEntry && pixelState !== 'retired');
+  const studioArchetypeMeta = isStudio3D
+    ? getStudio3DCharacterPackById(resolvedPreset)?.archetypes[pixelArchetype] ?? null
+    : null;
+  const effectivePowerName = isStudio3D
+    ? studioArchetypeMeta?.power?.name ?? null
+    : powerEntry?.powerName ?? null;
+  const effectivePowerAccent = isStudio3D
+    ? studioArchetypeMeta?.power?.accent ?? '#5f6caf'
+    : powerEntry?.powerAccent ?? '#38bdf8';
+  const isCastingActive = isStudio3D ? studioPowerVisible : casting;
+  const canCastPower = isStudio3D
+    ? Boolean(studioArchetypeMeta?.power && pixelState !== 'retired')
+    : Boolean(bakedPreset && powerEntry && pixelState !== 'retired');
+  const handleCastPower = useCallback(() => {
+    if (isStudio3D) {
+      setStudioPokeSeq((seq) => seq + 1);
+      setStudioPowerVisible(true);
+      if (studioPowerTimerRef.current !== null) {
+        window.clearTimeout(studioPowerTimerRef.current);
+      }
+      studioPowerTimerRef.current = window.setTimeout(() => {
+        setStudioPowerVisible(false);
+        studioPowerTimerRef.current = null;
+      }, 1050);
+      return;
+    }
+    castPower();
+  }, [castPower, isStudio3D]);
   const isMotionActive =
     animated && (pixelState === 'working' || pixelState === 'needs_you' || pixelState === 'issue');
 
@@ -435,12 +514,24 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
         : 'pack-pose-stage__sprite-wrap--alert'
       : '';
 
-  const stageActorW = bakedPreset === 'prowl' ? prowlActorW : useBakedStrip ? v2ActorPx : spriteWidthPx;
-  const stageActorH = bakedPreset === 'prowl' ? prowlActorH : useBakedStrip ? v2ActorPx : spriteHeightPx;
+  const stageActorW = isStudio3D
+    ? Math.max(48, Math.round(stagePx * 0.92))
+    : bakedPreset === 'prowl'
+      ? prowlActorW
+      : useBakedStrip
+        ? v2ActorPx
+        : spriteWidthPx;
+  const stageActorH = isStudio3D
+    ? Math.max(48, Math.round(stagePx * 0.92))
+    : bakedPreset === 'prowl'
+      ? prowlActorH
+      : useBakedStrip
+        ? v2ActorPx
+        : spriteHeightPx;
 
   return (
     <span
-      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${useBakedStrip ? ' pack-pose-stage--v2' : ''}${bakedPreset === 'prowl' ? ' pack-pose-stage--prowl' : ''}${canCastPower ? ' pack-pose-stage--interactive' : ''}${casting ? ' pack-pose-stage--casting' : ''}${className ? ` ${className}` : ''}`}
+      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${isStudio3D ? ' pack-pose-stage--studio3d' : ''}${useBakedStrip ? ' pack-pose-stage--v2' : ''}${bakedPreset === 'prowl' ? ' pack-pose-stage--prowl' : ''}${canCastPower ? ' pack-pose-stage--interactive' : ''}${isCastingActive ? ' pack-pose-stage--casting' : ''}${className ? ` ${className}` : ''}`}
       data-testid="pack-pose-figure"
       data-pack-pose={pose.id}
       data-pack-archetype={meta.id}
@@ -448,15 +539,19 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
       data-pack-variant={variant}
       data-pack-animated={isMotionActive ? 'true' : 'false'}
       data-pack-gait={gait ?? 'static'}
-      data-pack-render="pixel"
+      data-pack-render={renderAttr}
       data-pack-preset={resolvedPreset}
       data-pack-engine={engineAttr}
       data-pixelfx-budget={pixelFxBudget}
       data-pack-pixel-state={pixelState}
-      data-casting-power={casting ? 'true' : undefined}
-      data-power-name={casting && powerEntry ? powerEntry.powerName : undefined}
-      title={canCastPower && powerEntry ? `${meta.name} · ${powerEntry.powerName}` : `${meta.name} · ${pose.label}`}
-      onClick={canCastPower ? () => castPower() : undefined}
+      data-casting-power={isCastingActive ? 'true' : undefined}
+      data-power-name={isCastingActive && effectivePowerName ? effectivePowerName : undefined}
+      title={
+        canCastPower && effectivePowerName
+          ? `${studioArchetypeMeta?.label ?? meta.name} · ${effectivePowerName}`
+          : `${studioArchetypeMeta?.label ?? meta.name} · ${pose.label}`
+      }
+      onClick={canCastPower ? handleCastPower : undefined}
     >
       <span
         className="pack-pose-stage__media pack-pose-stage__media--pixel"
@@ -559,9 +654,20 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
           data-animated={isMotionActive ? 'true' : 'false'}
           data-state={pixelState}
           role="img"
-          aria-label={ariaLabel ?? `${meta.name} — ${pose.label}`}
+          aria-label={ariaLabel ?? `${studioArchetypeMeta?.label ?? meta.name} — ${pose.label}`}
         >
-          {bakedPreset ? (
+          {isStudio3D ? (
+            <Studio3DPackActor
+              presetId={resolvedPreset}
+              archetype={pixelArchetype}
+              pixelState={pixelState}
+              size={stageActorH}
+              mode={preferLiveStudio3D ? 'live' : 'snapshot'}
+              allowOrbit={preferLiveStudio3D}
+              triggerKey={studioPokeSeq}
+              className="pack-pose-stage__studio3d"
+            />
+          ) : bakedPreset ? (
             <PixelCharacterV2Sprite
               archetype={pixelArchetype}
               state={pixelState}
@@ -702,13 +808,13 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
               />
             )
           ))}
-        {casting && powerEntry && (
+        {isCastingActive && effectivePowerName && (
           <span
             className="kite-pxpower-pill"
             data-testid="pack-pose-power-pill"
-            style={{ '--px-power-accent': powerEntry.powerAccent } as React.CSSProperties}
+            style={{ '--px-power-accent': effectivePowerAccent } as React.CSSProperties}
           >
-            {powerEntry.powerName}
+            {effectivePowerName}
           </span>
         )}
       </span>

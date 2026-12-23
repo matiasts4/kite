@@ -98,6 +98,28 @@
   image-rendering: crisp-edges;
 }
 
+.pack-avatar--studio3d {
+  padding: 0;
+  background: color-mix(in srgb, var(--pack-tone, var(--accent)) 10%, var(--pane));
+}
+
+.pack-avatar__studio3d img,
+.pack-pose-stage__studio3d img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: auto;
+  display: block;
+}
+
+.pack-pose-stage--studio3d .pack-pose-stage__pedestal {
+  opacity: 0.72;
+}
+
+.pack-pose-stage--studio3d .pack-pose-stage__sprite-wrap {
+  filter: drop-shadow(0 5px 10px color-mix(in srgb, var(--background) 55%, transparent));
+}
+
 .pack-avatar__v2-crop {
   display: block;
   width: 100%;

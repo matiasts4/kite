@@ -5,6 +5,8 @@ import type {
   CharacterPackCategory,
 } from '../../../lib/ipc/characterPackCatalog';
 import type { PackPixelArchetype } from '../../../lib/pack/packPixelPack';
+import { isStudio3DCharacterPack } from '../../../lib/pack/studio3dCharacterPacks';
+import { Studio3DPackActor } from '../../ui/Studio3DPackActor';
 import {
   PixelCharacterV2Sprite,
   isBakedPixelCharacterPreset,
@@ -36,6 +38,52 @@ const PREVIEW_ARCHETYPES: readonly PackPixelArchetype[] = [
   'arctic',
   'watcher',
 ];
+
+const InteractiveMarketplaceStudio3DBot: React.FC<{
+  presetId: string;
+  archetype: PackPixelArchetype;
+  meta: CharacterArchetypeMetaDto | undefined;
+  size: number;
+  onCast: (powerName: string, powerAccent?: string) => void;
+}> = ({ presetId, archetype, meta, size, onCast }) => {
+  const [poked, setPoked] = useState(false);
+  const label = meta?.label ?? archetype;
+  const powerName = meta?.power?.name;
+  const powerAccent = meta?.power?.accent ?? undefined;
+
+  useEffect(() => {
+    if (!poked) return;
+    const timer = window.setTimeout(() => setPoked(false), 950);
+    return () => window.clearTimeout(timer);
+  }, [poked]);
+
+  const handleClick = () => {
+    setPoked(true);
+    if (powerName) {
+      onCast(powerName, powerAccent);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      className={`mkt-char-actor-btn${poked ? ' mkt-char-actor-btn--casting' : ''}`}
+      data-testid={`marketplace-char-actor-${presetId}-${archetype}`}
+      data-casting-power={poked ? 'true' : undefined}
+      title={powerName ? `${label} · ${powerName}` : label}
+      aria-label={powerName ? `${label} — ${powerName}` : label}
+      onClick={handleClick}
+    >
+      <Studio3DPackActor
+        presetId={presetId}
+        archetype={archetype}
+        pixelState={poked ? 'done' : 'working'}
+        size={size}
+        mode="snapshot"
+      />
+    </button>
+  );
+};
 
 const InteractiveMarketplaceCharSprite: React.FC<{
   presetId: string;
@@ -147,7 +195,8 @@ export const MarketplaceCharacterTile: React.FC<MarketplaceCharacterTileProps> =
     return () => window.clearTimeout(timer);
   }, [activePowerBanner]);
 
-  const canLiveStage = builtIn || (installed && isBakedPixelCharacterPreset(id));
+  const isStudio3D = isStudio3DCharacterPack(id);
+  const canLiveStage = isStudio3D || builtIn || (installed && isBakedPixelCharacterPreset(id));
   const showPreviewImg = !canLiveStage && Boolean(dataUrl && failedDataUrl !== dataUrl);
   const badge = isActive
     ? t('mktBadgeActive')
@@ -172,9 +221,13 @@ export const MarketplaceCharacterTile: React.FC<MarketplaceCharacterTileProps> =
       ? `${rosterNames.slice(0, 4).join(' · ')} +${rosterNames.length - 4}`
       : rosterNames.join(' · ');
 
-  const metaPill = builtIn
-    ? `${frameWidth}×${frameHeight} · ${t('mktMetaBase')}`
-    : `${frameWidth}×${frameHeight}${sizeBytes > 0 ? ` · ${formatBytes(sizeBytes)}` : ''}`;
+  const metaPill = isStudio3D
+    ? builtIn
+      ? `${t('mktMeta3DStudio')} · ${t('mktMetaBase')}`
+      : `${t('mktMeta3DStudio')}${sizeBytes > 0 ? ` · ${formatBytes(sizeBytes)}` : ''}`
+    : builtIn
+      ? `${frameWidth}×${frameHeight} · ${t('mktMetaBase')}`
+      : `${frameWidth}×${frameHeight}${sizeBytes > 0 ? ` · ${formatBytes(sizeBytes)}` : ''}`;
 
   return (
     <article
@@ -186,40 +239,74 @@ export const MarketplaceCharacterTile: React.FC<MarketplaceCharacterTileProps> =
         {canLiveStage ? (
           <div className="mkt-char-stage" data-testid={`marketplace-char-live-stage-${id}`}>
             <div className="mkt-char-stage__row">
-              {PREVIEW_ARCHETYPES.slice(0, 4).map((arch) => (
-                <InteractiveMarketplaceCharSprite
-                  key={arch}
-                  presetId={id}
-                  archetype={arch}
-                  label={archetypes[arch]?.label ?? arch}
-                  size={id === 'prowl' ? 42 : 48}
-                  onCast={(powerName, accent) =>
-                    setActivePowerBanner((prev) => ({
-                      name: powerName,
-                      accent,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }))
-                  }
-                />
-              ))}
+              {PREVIEW_ARCHETYPES.slice(0, 4).map((arch) =>
+                isStudio3D ? (
+                  <InteractiveMarketplaceStudio3DBot
+                    key={arch}
+                    presetId={id}
+                    archetype={arch}
+                    meta={archetypes[arch]}
+                    size={48}
+                    onCast={(powerName, accent) =>
+                      setActivePowerBanner((prev) => ({
+                        name: powerName,
+                        accent,
+                        seq: (prev?.seq ?? 0) + 1,
+                      }))
+                    }
+                  />
+                ) : (
+                  <InteractiveMarketplaceCharSprite
+                    key={arch}
+                    presetId={id}
+                    archetype={arch}
+                    label={archetypes[arch]?.label ?? arch}
+                    size={id === 'prowl' ? 42 : 48}
+                    onCast={(powerName, accent) =>
+                      setActivePowerBanner((prev) => ({
+                        name: powerName,
+                        accent,
+                        seq: (prev?.seq ?? 0) + 1,
+                      }))
+                    }
+                  />
+                )
+              )}
             </div>
             <div className="mkt-char-stage__row">
-              {PREVIEW_ARCHETYPES.slice(4).map((arch) => (
-                <InteractiveMarketplaceCharSprite
-                  key={arch}
-                  presetId={id}
-                  archetype={arch}
-                  label={archetypes[arch]?.label ?? arch}
-                  size={id === 'prowl' ? 42 : 48}
-                  onCast={(powerName, accent) =>
-                    setActivePowerBanner((prev) => ({
-                      name: powerName,
-                      accent,
-                      seq: (prev?.seq ?? 0) + 1,
-                    }))
-                  }
-                />
-              ))}
+              {PREVIEW_ARCHETYPES.slice(4).map((arch) =>
+                isStudio3D ? (
+                  <InteractiveMarketplaceStudio3DBot
+                    key={arch}
+                    presetId={id}
+                    archetype={arch}
+                    meta={archetypes[arch]}
+                    size={48}
+                    onCast={(powerName, accent) =>
+                      setActivePowerBanner((prev) => ({
+                        name: powerName,
+                        accent,
+                        seq: (prev?.seq ?? 0) + 1,
+                      }))
+                    }
+                  />
+                ) : (
+                  <InteractiveMarketplaceCharSprite
+                    key={arch}
+                    presetId={id}
+                    archetype={arch}
+                    label={archetypes[arch]?.label ?? arch}
+                    size={id === 'prowl' ? 42 : 48}
+                    onCast={(powerName, accent) =>
+                      setActivePowerBanner((prev) => ({
+                        name: powerName,
+                        accent,
+                        seq: (prev?.seq ?? 0) + 1,
+                      }))
+                    }
+                  />
+                )
+              )}
             </div>
             {activePowerBanner && (
               <span

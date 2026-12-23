@@ -12,6 +12,10 @@ import {
   clearInstalledCharacterPacksForTest,
 } from '../../../lib/pack/characterPackRegistry';
 import { readStoredPackPixelPreset } from '../../../lib/pack/packPixelPack';
+import {
+  clearInstalledStudio3DPacksForTests,
+  isStudio3DPackInstalled,
+} from '../../../lib/pack/studio3dCharacterPacks';
 import { clearInstalledWallpapersForTest } from '../../../lib/theme/wallpaperRegistry';
 import { readThemeCustomizations } from '../../../lib/themeCustomizations';
 import type {
@@ -928,17 +932,43 @@ describe('MarketplaceView', () => {
     expect(screen.getByTestId('marketplace-subtab-installed')).toHaveTextContent('Instalados');
   });
 
-  it('supports the Characters pillar: previews, install & activate, and uninstall fallback to The Pack', async () => {
+  it('supports the Characters pillar: Studio 3D built-in & installable collections, filter, and pixel pack install/uninstall fallback to studio3d', async () => {
+    clearInstalledStudio3DPacksForTests();
+    window.localStorage.removeItem('kite:pack-pixel-preset');
     const user = userEvent.setup();
     render(<MarketplaceView onClose={vi.fn()} />);
 
     await user.click(screen.getByTestId('marketplace-pillar-characters'));
     const grid = await screen.findByTestId('marketplace-characters-grid');
+    const studioTile = within(grid).getByTestId('marketplace-character-tile-studio3d');
+    const plushTile = within(grid).getByTestId('marketplace-character-tile-studio3d-plush');
     const packTile = within(grid).getByTestId('marketplace-character-tile-pack');
+    expect(studioTile).toBeInTheDocument();
+    expect(plushTile).toBeInTheDocument();
     expect(packTile).toBeInTheDocument();
     expect(within(grid).getByTestId('marketplace-character-tile-prowl')).toBeInTheDocument();
 
-    // Clicking a character on a live Marketplace stage casts its signature power
+    // Clicking a Studio 3D bot on the tile shows its signature power toast
+    await user.click(within(studioTile).getByTestId('marketplace-char-actor-studio3d-coordinator'));
+    expect(within(studioTile).getByTestId('marketplace-char-power-toast-studio3d')).toHaveTextContent(
+      'Studio Pulse'
+    );
+
+    // Install & activate curated Studio 3D collection (Plush Crew) offline
+    await user.click(within(plushTile).getByTestId('marketplace-char-install-studio3d-plush'));
+    await waitFor(() => {
+      expect(isStudio3DPackInstalled('studio3d-plush')).toBe(true);
+      expect(readStoredPackPixelPreset()).toBe('studio3d-plush');
+    });
+
+    // Uninstall curated Studio 3D collection reverts cleanly back to built-in 'studio3d'
+    await user.click(await within(plushTile).findByTestId('marketplace-char-uninstall-studio3d-plush'));
+    await waitFor(() => {
+      expect(isStudio3DPackInstalled('studio3d-plush')).toBe(false);
+      expect(readStoredPackPixelPreset()).toBe('studio3d');
+    });
+
+    // Clicking a pixel character on a live Marketplace stage still casts its signature power
     await user.click(within(packTile).getByTestId('marketplace-char-actor-pack-coordinator'));
     expect(within(packTile).getByTestId('marketplace-char-power-toast-pack')).toHaveTextContent(
       'Cobalt Howl'
@@ -955,13 +985,14 @@ describe('MarketplaceView', () => {
       expect(readStoredPackPixelPreset()).toBe('anime-legends');
     });
 
-    // Uninstall reverts active preset cleanly back to built-in 'pack'
+    // Uninstall reverts active preset cleanly back to default 'studio3d'
     const uninstallBtn = await within(animeTile).findByTestId('marketplace-char-uninstall-anime-legends');
     await user.click(uninstallBtn);
     await waitFor(() => {
       expect(charIpcMocks.uninstallCharacterPack).toHaveBeenCalledWith('anime-legends', 'anime-legends');
-      expect(readStoredPackPixelPreset()).toBe('pack');
+      expect(readStoredPackPixelPreset()).toBe('studio3d');
     });
+    clearInstalledStudio3DPacksForTests();
   });
 
   it('supports the Wallpapers pillar: previews, install & apply, and uninstall fallback to Clean Canvas', async () => {

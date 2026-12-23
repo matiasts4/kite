@@ -30,6 +30,7 @@ export interface BotStudioStageProps {
   onRandomize: () => void;
   onImportConfig: (config: StudioBot3DConfig) => void;
   onReset: () => void;
+  onStageReady?: () => void;
 }
 
 export const BotStudioStage: React.FC<BotStudioStageProps> = ({
@@ -43,6 +44,7 @@ export const BotStudioStage: React.FC<BotStudioStageProps> = ({
   onRandomize,
   onImportConfig,
   onReset,
+  onStageReady,
 }) => {
   const { t } = useMessages(agentBotStudioMessages);
   const metrics = useSyncExternalStore(subscribeStudio3DMetrics, getStudio3DMetrics);
@@ -126,6 +128,7 @@ export const BotStudioStage: React.FC<BotStudioStageProps> = ({
           size={296}
           variant="hero"
           studioRenderMode="live"
+          onStudioReady={onStageReady}
           emotion={emotion}
           interactive
           allowOrbit

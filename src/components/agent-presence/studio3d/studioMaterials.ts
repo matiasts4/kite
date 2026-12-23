@@ -385,7 +385,9 @@ export function createBodyMaterialBundle(
     accent: accentMat,
     feet: feetMat,
     crystalCore,
-    furStrandMap: textures.furStrandMap,
+    get furStrandMap() {
+      return textures.furStrandMap;
+    },
     setColor,
     dispose,
   };

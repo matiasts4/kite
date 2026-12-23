@@ -103,6 +103,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   interactive,
   allowOrbit = false,
   studioRenderMode,
+  onStudioReady,
   triggerKey,
   label,
   className = '',
@@ -371,6 +372,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         mode={effectiveStudioMode}
         mood={mood}
         onPoke={triggerPoke}
+        onReady={onStudioReady}
         size={size}
         state={state}
         triggerKey={poked ? `poke-${triggerKey ?? 'click'}` : triggerKey}

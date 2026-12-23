@@ -109,6 +109,7 @@ import { remoteNodeStore } from '../../../lib/remote/remoteNodeStore';
 import { normalizeWorkspaceBasename } from '../../../lib/remote/workspaceMatcher';
 import type { UnregisteredWorkingDir } from '../../../lib/workspacePathLabel';
 import { usePromptHistory } from './composer/usePromptHistory';
+import { useComposerTextareaAutoResize } from './composer/useComposerTextareaAutoResize';
 import type { ChangedFile } from './ChangedFilesCard';
 import { FileCodeIcon, FolderIcon } from './ChatIcons';
 import { ComposerModToolbar } from '../../mods/ComposerModToolbar';
@@ -374,9 +375,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     const next = typedDraftFromComposer(display, draftProse, liveInterim, showLiveSpeech);
     if (next.typed !== draftProse) onChangeProse(next.typed);
   };
-  const onHeightChangeRef = useRef(onHeightChange);
-  onHeightChangeRef.current = onHeightChange;
-  const prevTextareaHeightRef = useRef<number | null>(null);
   const [pendingCaret, setPendingCaret] = useState<number | null>(null);
   const [draftCaret, setDraftCaret] = useState(0);
   const [stashes, setStashes] = useState<StashEntry[]>(initialStashes ?? []);
@@ -468,7 +466,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       window.clearTimeout(pendingLearnTimerRef.current);
       pendingLearnTimerRef.current = null;
     }
-    prevTextareaHeightRef.current = null;
   }, [threadId]);
 
   useEffect(() => {
@@ -649,68 +646,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setPendingCaret(null);
   }, [pendingCaret, draftProse]);
 
-  // Dynamic textarea height: lock the host container during measurement so collapsing to 'auto'
-  // never expands the sibling flex transcript or clamps its scrollTop, and sync live-edge on real height changes.
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    if (!composerValue && el.value.length === 0) {
-      const prevH = prevTextareaHeightRef.current;
-      if (prevH !== null && prevH !== 52) {
-        el.style.height = '';
-        onHeightChangeRef.current?.();
-      }
-      prevTextareaHeightRef.current = 52;
-      return;
-    }
-    const prevScrollTop = el.scrollTop;
-    const computed = typeof window !== 'undefined' ? window.getComputedStyle(el) : null;
-    const minH = Math.max(52, Number.parseFloat(computed?.minHeight ?? '') || 52);
-    const parsedMaxH = Number.parseFloat(computed?.maxHeight ?? '');
-    const maxH = Number.isFinite(parsedMaxH) && parsedMaxH > minH ? parsedMaxH : 220;
-
-    const host = el.parentElement;
-    const hostComputedHeight =
-      host && typeof window !== 'undefined'
-        ? Number.parseFloat(window.getComputedStyle(host).height)
-        : Number.NaN;
-    const lockedHostHeight =
-      Number.isFinite(hostComputedHeight) && hostComputedHeight > 0
-        ? hostComputedHeight
-        : (host?.offsetHeight ?? 0);
-    const prevHostMinHeight = host ? host.style.minHeight : '';
-
-    let measuredHeight = minH;
-    let nextHeight = minH;
-    if (host && lockedHostHeight > 0) {
-      host.style.minHeight = `${lockedHostHeight}px`;
-    }
-    try {
-      el.style.height = 'auto';
-      measuredHeight = el.scrollHeight;
-      nextHeight = Math.min(maxH, Math.max(minH, measuredHeight));
-      el.style.height = `${nextHeight}px`;
-      if (measuredHeight > nextHeight) {
-        const atLiveEdge =
-          document.activeElement !== el ||
-          (el.selectionStart ?? el.value.length) >= Math.max(0, el.value.length - 1);
-        if (showLiveSpeech && atLiveEdge) {
-          el.scrollTop = el.scrollHeight;
-        } else if (prevScrollTop > 0) {
-          el.scrollTop = prevScrollTop;
-        }
-      }
-    } finally {
-      if (host && lockedHostHeight > 0) {
-        host.style.minHeight = prevHostMinHeight;
-      }
-    }
-
-    if (prevTextareaHeightRef.current !== null && prevTextareaHeightRef.current !== nextHeight) {
-      onHeightChangeRef.current?.();
-    }
-    prevTextareaHeightRef.current = nextHeight;
-  }, [draftProse, composerValue, showLiveSpeech]);
+  useComposerTextareaAutoResize({
+    textareaRef,
+    threadId,
+    draftProse,
+    composerValue,
+    showLiveSpeech,
+    onHeightChange,
+  });
 
   const insertAtCursor = (insertion: string, isMention: boolean = false) => {
     const target = textareaRef.current;

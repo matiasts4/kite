@@ -1,0 +1,398 @@
+use super::{
+    PeerInspectView, PeerRadarView, ProvisionScope, ProvisionedWorkspace, WorkspaceBackend,
+    WorkspaceBackendKind,
+};
+use crate::chat::subagents::{
+    auto_merge_ready_mandate_into_integration, ConflictingMandateInfo, IntegrationMergeResult,
+    WorktreeMergeOutcome, INTEGRATION_WORKTREE_BRANCH,
+};
+use kite_space_core::error::ErrorCode;
+use kite_space_core::types::{
+    BeginRequest, ClaimKind, ClaimMode, DepsPolicy, InspectMode, LandMode, LandRequest,
+};
+use kite_space_core::KiteSpaceEngine;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// KiteSpace open-standard backend (`kite-space-core`) supporting CoW / OverlayFS / Warm Slot Pool,
+/// atomic `ref-commit` & `apply-working-tree` landing, and Levels 0-2 Peer Awareness.
+pub struct KiteSpaceWorkspaceBackend;
+
+impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
+    fn kind(&self) -> WorkspaceBackendKind {
+        WorkspaceBackendKind::KiteSpace
+    }
+
+    fn probe(&self, repo_root: &Path) -> Result<Value, String> {
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let info = engine.probe().map_err(|e| e.to_string())?;
+        serde_json::to_value(info).map_err(|e| e.to_string())
+    }
+
+    fn provision(
+        &self,
+        repo_root: &Path,
+        scope: ProvisionScope,
+    ) -> Result<ProvisionedWorkspace, String> {
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let (agent_id, intent, role, target_ref, scope_dirs, branch_name) = match scope {
+            ProvisionScope::Subagent {
+                mode,
+                short_id,
+                agent_id,
+                intent,
+                role,
+                scope_dirs,
+            } => {
+                let target = if mode == "branch" {
+                    Some(format!("refs/heads/kite/subagent-{short_id}"))
+                } else {
+                    Some("refs/heads/kite-space/integration".to_string())
+                };
+                let br = if mode == "branch" {
+                    Some(format!("kite/subagent-{short_id}"))
+                } else {
+                    None
+                };
+                (agent_id, intent, role, target, scope_dirs, br)
+            }
+            ProvisionScope::Campaign {
+                branch_name,
+                dir_slug,
+                slice_id,
+            } => (
+                format!("campaign-{dir_slug}"),
+                format!("Evolution campaign slice {slice_id}"),
+                Some("campaign".to_string()),
+                Some(format!("refs/heads/{INTEGRATION_WORKTREE_BRANCH}")),
+                Vec::new(),
+                Some(branch_name),
+            ),
+            ProvisionScope::Routine {
+                branch_name,
+                dir_slug,
+            } => (
+                format!("routine-{dir_slug}"),
+                format!("Isolated routine {branch_name}"),
+                Some("routine".to_string()),
+                Some(format!("refs/heads/{branch_name}")),
+                Vec::new(),
+                Some(branch_name),
+            ),
+            ProvisionScope::Mandate { mandate_id, slug } => (
+                format!("mandate-{slug}"),
+                format!("Mandate {mandate_id}"),
+                Some("mandate".to_string()),
+                Some(format!("refs/heads/{INTEGRATION_WORKTREE_BRANCH}")),
+                Vec::new(),
+                Some(format!("mandate/{slug}")),
+            ),
+        };
+
+        let res = engine
+            .begin(BeginRequest {
+                agent_id,
+                intent,
+                role,
+                base_ref: None,
+                target_ref,
+                scope: scope_dirs,
+                strategy: None,
+                deps: DepsPolicy::Auto,
+            })
+            .map_err(|e| e.to_string())?;
+
+        let shared_cargo = res.env.get("CARGO_TARGET_DIR").map(PathBuf::from);
+        Ok(ProvisionedWorkspace {
+            backend: WorkspaceBackendKind::KiteSpace,
+            worktree_path: PathBuf::from(&res.workspace_path),
+            tx_id: Some(res.tx.tx_id),
+            branch_name,
+            shared_cargo_target_dir: shared_cargo,
+            reused_existing: res.reused_warm_slot,
+            env: res.env,
+        })
+    }
+
+    fn land_subagent_into_current(
+        &self,
+        repo_root: &Path,
+        wt_path: &Path,
+        tx_id: Option<&str>,
+        member_name: &str,
+        workspace_mode: &str,
+        cleanup: bool,
+    ) -> Result<WorktreeMergeOutcome, String> {
+        let Some(tx_id) = tx_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return super::NativeGitBackend.land_subagent_into_current(
+                repo_root,
+                wt_path,
+                None,
+                member_name,
+                workspace_mode,
+                cleanup,
+            );
+        };
+
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let out = engine
+            .land(LandRequest {
+                tx_id: tx_id.to_string(),
+                target_ref: None,
+                mode: LandMode::ApplyWorkingTree,
+                message: Some(format!("merge(swarm): @{member_name} ({workspace_mode})")),
+                require_evidence: false,
+                dry_run: false,
+                keep_slot: !cleanup,
+            })
+            .map_err(|err| {
+                if err.code == ErrorCode::Conflict {
+                    format!("Merge conflict applying changes from @{member_name}: {}", err.message)
+                } else {
+                    err.to_string()
+                }
+            })?;
+
+        crate::git_passive_pool::mark_worktree_mutated(repo_root);
+        let strategy = if out.files_changed.is_empty() {
+            "no-changes".to_string()
+        } else {
+            "kite-space-apply".to_string()
+        };
+        Ok(WorktreeMergeOutcome {
+            member_name: member_name.to_string(),
+            worktree_path: wt_path.to_string_lossy().to_string(),
+            strategy,
+            files_changed: out.files_changed,
+            cleaned_up: out.slot_recycled || out.slot_removed,
+            summary: out.summary,
+        })
+    }
+
+    fn land_into_integration(
+        &self,
+        repo_root: &Path,
+        id: &str,
+        branch_or_tx: &str,
+        existing_merged: &[(String, String)],
+    ) -> Result<IntegrationMergeResult, String> {
+        let trimmed = branch_or_tx.trim();
+        if !trimmed.starts_with("tx-") {
+            return auto_merge_ready_mandate_into_integration(
+                repo_root,
+                id,
+                trimmed,
+                existing_merged,
+            );
+        }
+
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let target_ref = format!("refs/heads/{INTEGRATION_WORKTREE_BRANCH}");
+        let res = engine.land(LandRequest {
+            tx_id: trimmed.to_string(),
+            target_ref: Some(target_ref),
+            mode: LandMode::RefCommit,
+            message: Some(format!("merge(kite-space): integrate {id} ({trimmed})")),
+            require_evidence: false,
+            dry_run: false,
+            keep_slot: false,
+        });
+
+        match res {
+            Ok(out) => Ok(IntegrationMergeResult {
+                merged: out.landed,
+                mandate_id: id.to_string(),
+                branch_name: trimmed.to_string(),
+                integration_path: repo_root.to_path_buf(),
+                integration_branch: INTEGRATION_WORKTREE_BRANCH.to_string(),
+                merge_commit_sha: out.landed_sha,
+                conflicts: Vec::new(),
+                conflicting_mandates: Vec::new(),
+                message: out.summary,
+            }),
+            Err(err) if err.code == ErrorCode::Conflict => {
+                let conflicts: Vec<String> = err
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("conflicts"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let incoming = ConflictingMandateInfo {
+                    mandate_id: id.to_string(),
+                    branch_name: trimmed.to_string(),
+                    files: conflicts.clone(),
+                    relationship: "incoming".to_string(),
+                };
+                Ok(IntegrationMergeResult {
+                    merged: false,
+                    mandate_id: id.to_string(),
+                    branch_name: trimmed.to_string(),
+                    integration_path: repo_root.to_path_buf(),
+                    integration_branch: INTEGRATION_WORKTREE_BRANCH.to_string(),
+                    merge_commit_sha: None,
+                    conflicts,
+                    conflicting_mandates: vec![incoming],
+                    message: err.message,
+                })
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn release_clean(
+        &self,
+        repo_root: Option<&Path>,
+        wt_path: &Path,
+        tx_id: Option<&str>,
+        workspace_mode: &str,
+        discard_dirty: bool,
+    ) -> Result<(), String> {
+        let Some(tx_id) = tx_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return super::NativeGitBackend.release_clean(
+                repo_root,
+                wt_path,
+                None,
+                workspace_mode,
+                discard_dirty,
+            );
+        };
+        let root = repo_root
+            .map(Path::to_path_buf)
+            .or_else(|| crate::chat::subagents::resolve_canonical_git_repo_root(wt_path))
+            .ok_or_else(|| "unable to resolve repository root for kite-space release".to_string())?;
+        let engine = KiteSpaceEngine::open(&root).map_err(|e| e.to_string())?;
+        match engine.abort(tx_id, discard_dirty) {
+            Ok(_) => Ok(()),
+            Err(err) if err.code == ErrorCode::DirtyTarget => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn claim(
+        &self,
+        repo_root: &Path,
+        tx_id: &str,
+        kind: &str,
+        target: &str,
+        mode: &str,
+        note: Option<String>,
+    ) -> Result<Value, String> {
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let claim_kind =
+            ClaimKind::parse(kind).ok_or_else(|| format!("invalid claim kind '{kind}'"))?;
+        let claim_mode =
+            ClaimMode::parse(mode).ok_or_else(|| format!("invalid claim mode '{mode}'"))?;
+        let rec = engine
+            .claim(tx_id, claim_kind, target, claim_mode, note, None)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(rec).map_err(|e| e.to_string())
+    }
+
+    fn sync_peer(
+        &self,
+        repo_root: &Path,
+        tx_id: &str,
+        deltas: &[String],
+    ) -> Result<Value, String> {
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let res = engine.sync(tx_id, deltas).map_err(|e| e.to_string())?;
+        serde_json::to_value(res).map_err(|e| e.to_string())
+    }
+
+    fn radar(
+        &self,
+        repo_root: &Path,
+        exclude_tx: Option<&str>,
+        since_seq: Option<i64>,
+        max_tokens: Option<usize>,
+    ) -> Result<PeerRadarView, String> {
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let snap = engine
+            .radar(exclude_tx, since_seq, max_tokens)
+            .map_err(|e| e.to_string())?;
+        let peers = snap
+            .peers
+            .into_iter()
+            .filter_map(|p| serde_json::to_value(p).ok())
+            .collect();
+        Ok(PeerRadarView {
+            backend: WorkspaceBackendKind::KiteSpace,
+            latest_seq: snap.latest_seq,
+            estimated_tokens: snap.estimated_tokens,
+            truncated: snap.truncated,
+            compact_text: snap.compact_text,
+            peers,
+        })
+    }
+
+    fn inspect_peer(
+        &self,
+        repo_root: &Path,
+        tx_id: &str,
+        mode: &str,
+        file: Option<&str>,
+        start_line: Option<usize>,
+        end_line: Option<usize>,
+        max_bytes: Option<usize>,
+        compress: bool,
+    ) -> Result<PeerInspectView, String> {
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let inspect_mode = match mode.trim().to_ascii_lowercase().as_str() {
+            "diff" => InspectMode::Diff,
+            "file" => {
+                let path = file
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "inspect mode 'file' requires a relative 'file' path".to_string())?;
+                InspectMode::File {
+                    path: path.to_string(),
+                    start_line,
+                    end_line,
+                }
+            }
+            _ => InspectMode::Summary,
+        };
+        let res = engine
+            .inspect(tx_id, inspect_mode, max_bytes)
+            .map_err(|e| e.to_string())?;
+        let mut content = res.content;
+        let mut compressed = false;
+        if compress && content.len() > 2048 {
+            let kind = kite_ctx::pipeline::detect_content_kind(&content);
+            let compacted = kite_ctx::lossless::compact_lossless(&content, kind);
+            if compacted.len() < content.len() {
+                content = compacted;
+                compressed = true;
+            }
+        }
+        Ok(PeerInspectView {
+            backend: WorkspaceBackendKind::KiteSpace,
+            tx_id: res.tx_id,
+            kind: res.kind,
+            path: res.path,
+            compressed_with_kite_ctx: compressed,
+            truncated: res.truncated,
+            content,
+        })
+    }
+
+    fn check_overlap(
+        &self,
+        repo_root: &Path,
+        tx_id: &str,
+        paths: &[String],
+        pre_land: bool,
+    ) -> Result<Value, String> {
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let rep = engine
+            .check_overlap(tx_id, paths, pre_land)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(rep).map_err(|e| e.to_string())
+    }
+}

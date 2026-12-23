@@ -14,6 +14,10 @@ import {
   clearInstalledWallpapersForTest,
   registerInstalledWallpaperRuntime,
 } from '../../../lib/theme/wallpaperRegistry';
+import {
+  clearInstalledStudio3DPacksForTests,
+  installStudio3DPack,
+} from '../../../lib/pack/studio3dCharacterPacks';
 
 describe('CustomizationsTab UI overhaul', () => {
   beforeEach(() => {
@@ -641,5 +645,49 @@ describe('CustomizationsTab UI overhaul', () => {
     expect(window.localStorage.getItem('kite:pixelfx-budget')).toBe('off');
 
     window.localStorage.removeItem('kite:pixelfx-budget');
+  });
+
+  it('defaults Appearance character picker to Studio 3D, surfaces installed Studio 3D collections, and keeps Pixel packs selectable', async () => {
+    const user = userEvent.setup();
+    window.localStorage.removeItem('kite:pack-pixel-preset');
+    clearInstalledStudio3DPacksForTests();
+
+    render(
+      <CustomizationsTab
+        mode="dark"
+        appearanceMode="dark"
+        palette="kite-dark"
+        customizations={DEFAULT_THEME_CUSTOMIZATIONS}
+        onToggleMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onUpdateCustomizations={vi.fn()}
+        onResetThemeOverrides={vi.fn()}
+        onResetAllCustomizations={vi.fn()}
+      />
+    );
+
+    const studioBtn = screen.getByTestId('customizations-pixel-preset-studio3d');
+    const packBtn = screen.getByTestId('customizations-pixel-preset-pack');
+    expect(studioBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(packBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText(/1 · Argos Prime/i)).toBeInTheDocument();
+
+    // Installing a Studio 3D collection surfaces it immediately in Appearance
+    act(() => {
+      installStudio3DPack('studio3d-plush');
+    });
+    const plushBtn = screen.getByTestId('customizations-pixel-preset-studio3d-plush');
+    await user.click(plushBtn);
+    expect(plushBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem('kite:pack-pixel-preset')).toBe('studio3d-plush');
+    expect(screen.getByText(/1 · Indigo Plush/i)).toBeInTheDocument();
+
+    // Switching back to Pixel pack remains seamlessly supported
+    await user.click(packBtn);
+    expect(packBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem('kite:pack-pixel-preset')).toBe('pack');
+
+    clearInstalledStudio3DPacksForTests();
+    window.localStorage.removeItem('kite:pack-pixel-preset');
   });
 });

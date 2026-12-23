@@ -30,11 +30,7 @@ import {
   ensureAllPixelPacksLoaded,
   type PackPixelArchetype,
 } from '../../../lib/pack/packPixelPack';
-import {
-  getCharacterPackArchetypeMeta,
-  isInstalledCharacterPack,
-  useAvailableCharacterPresets,
-} from '../../../lib/pack/characterPackRegistry';
+import { getCharacterPackArchetypeMeta, hasCustomArchetypeLabels, useAvailableCharacterPresets } from '../../../lib/pack/characterPackRegistry';
 import { openMarketplace } from '../../../lib/marketplaceNav';
 import {
   resolveInstalledWallpaperUrl,
@@ -423,10 +419,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
   const [packPixelPreset, setPackPixelPreset] = usePackPixelPreset();
   const [pixelFxBudget, setPixelFxBudget] = usePixelFxBudget();
   const installedWallpapers = useInstalledWallpapers();
-  const availableCharacterPresets = useAvailableCharacterPresets({
-    pack: t('pixelPresetPack'),
-    prowl: t('pixelPresetProwl'),
-  });
+  const availableCharacterPresets = useAvailableCharacterPresets({ studio3d: t('pixelPresetStudio3D'), pack: t('pixelPresetPack'), prowl: t('pixelPresetProwl') });
   useEffect(() => {
     void ensureAllPixelPacksLoaded();
   }, []);
@@ -1313,7 +1306,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   const active =
                     normalizedStyle !== 'none' && activeCharacterId === variantOpt.id;
                   const charKeys = CHARACTER_COPY_KEYS[variantOpt.id];
-                  const isCustomPack = isInstalledCharacterPack(packPixelPreset);
+                  const isCustomPack = hasCustomArchetypeLabels(packPixelPreset);
                   const customMeta = isCustomPack
                     ? getCharacterPackArchetypeMeta(
                         packPixelPreset,

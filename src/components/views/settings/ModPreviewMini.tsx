@@ -173,6 +173,74 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
         },
         locale
       );
+    case 'kitespace-slots':
+      return pickLocale(
+        {
+          en: {
+            badge: '3w/2l slots',
+            tone: 'ok',
+            dockRows: [['KiteSpace · Warm Pool', 'Active', 'ok'], ['3 warm · 2 leased · 0 dirty', 'Prune', 'accent']],
+            sidebarLine: 'KiteSpace · 3w/2l slots',
+            sidebarPill: 'Slots',
+            statusText: 'Space 3w/2l · Warm Pool',
+          },
+          es: {
+            badge: '3w/2l slots',
+            tone: 'ok',
+            dockRows: [['KiteSpace · Warm Pool', 'Activo', 'ok'], ['3 warm · 2 uso · 0 sucios', 'Limpiar', 'accent']],
+            sidebarLine: 'KiteSpace · 3w/2l slots',
+            sidebarPill: 'Slots',
+            statusText: 'Space 3w/2l · Warm Pool',
+          },
+        },
+        locale
+      );
+    case 'peer-radar-mini':
+      return pickLocale(
+        {
+          en: {
+            badge: '2tx · ~180t',
+            tone: 'warn',
+            dockRows: [['@worker-1 · active tx', 'advisory', 'warn'], ['symbolConflicts · publicDeltas', 'Radar', 'accent']],
+            sidebarLine: '2 txs · 1 advisory',
+            sidebarPill: 'Peers',
+            statusText: 'Peers 2tx · ~180 tok',
+          },
+          es: {
+            badge: '2tx · ~180t',
+            tone: 'warn',
+            dockRows: [['@worker-1 · tx activa', 'advisory', 'warn'], ['symbolConflicts · publicDeltas', 'Radar', 'accent']],
+            sidebarLine: '2 txs · 1 advisory',
+            sidebarPill: 'Pares',
+            statusText: 'Pares 2tx · ~180 tok',
+          },
+        },
+        locale
+      );
+    case 'kitespace-bridge':
+      return pickLocale(
+        {
+          en: {
+            badge: 'KS × CTX',
+            tone: 'ok',
+            meterClass: 'mod-mini-bar__fill--78',
+            dockRows: [['3w/2l slots · kite-ctx online', '-34%', 'ok'], ['Cache hit 78% · 19 entries', 'Refresh', 'accent']],
+            sidebarLine: '3w/2l · -34% · 78% cache',
+            sidebarPill: 'Pulse',
+            statusText: 'KS 3w/2l · -34%',
+          },
+          es: {
+            badge: 'KS × CTX',
+            tone: 'ok',
+            meterClass: 'mod-mini-bar__fill--78',
+            dockRows: [['3w/2l slots · kite-ctx en línea', '-34%', 'ok'], ['Caché 78% · 19 entradas', 'Refrescar', 'accent']],
+            sidebarLine: '3w/2l · -34% · 78% caché',
+            sidebarPill: 'Pulso',
+            statusText: 'KS 3w/2l · -34%',
+          },
+        },
+        locale
+      );
     case 'local-ports-watcher':
       return pickLocale(
         {

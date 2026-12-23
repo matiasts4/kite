@@ -393,5 +393,28 @@ describe('ModPreviewMini', () => {
     const mcpPreview = screen.getByTestId('mod-preview-mini-mcp-hub');
     expect(mcpPreview).toHaveAttribute('data-preview-region', 'titlebar');
     expect(mcpPreview.querySelector('[data-preview-titlebar="mcp-hub"]')).not.toBeNull();
+
+    for (const [id, name, expected] of [
+      ['kitespace-slots', 'Slots KiteSpace', /3w\/2l|Warm Pool/i],
+      ['peer-radar-mini', 'Radar de Pares Mini', /2tx|advisory/i],
+      ['kitespace-bridge', 'Puente Space × Context', /KS × CTX|-34%/i],
+    ] as const) {
+      const { unmount } = render(
+        <ModPreviewMini
+          allowedRegions={['status-bar', 'right-dock', 'sidebar']}
+          allowedSlots={['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock']}
+          category="telemetry"
+          defaultRegion="status-bar"
+          defaultSlots={['titlebar.pill']}
+          modId={id}
+          name={name}
+          runtimeKind="declarative"
+        />
+      );
+      const ksPreview = screen.getByTestId(`mod-preview-mini-${id}`);
+      expect(ksPreview).toHaveAttribute('data-preview-region', 'titlebar');
+      expect(ksPreview).toHaveTextContent(expected);
+      unmount();
+    }
   });
 });

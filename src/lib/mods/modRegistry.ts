@@ -345,6 +345,114 @@ export const OFFICIAL_PROMPTS_MOD: KiteModManifest = {
   ],
 };
 
+export const OFFICIAL_KITESPACE_SLOTS_MOD: KiteModManifest = {
+  schemaVersion: 2,
+  id: 'kitespace-slots',
+  name: 'KiteSpace Slots',
+  version: '1.0.0',
+  description:
+    'Backend activo (Native Git o KiteSpace), estrategia detectada, conteo de slots warm/leased/dirty, cambio rápido y Prune slots.',
+  author: 'Kite Code',
+  minKiteVersion: '0.1.0',
+  category: 'telemetry',
+  runtimeKind: 'declarative',
+  tags: ['kitespace', 'slots', 'worktrees', 'titlebar', 'oficial'],
+  iconName: 'layers',
+  allowedRegions: ['status-bar', 'right-dock', 'sidebar'],
+  defaultRegion: 'status-bar',
+  allowedSlots: ['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'],
+  defaultSlots: ['titlebar.pill'],
+  dataSources: ['workspace'],
+  dataSlices: ['git', 'session'],
+  widgets: [
+    {
+      id: 'kitespace-slots-pill',
+      kind: 'status-pill',
+      label: 'KiteSpace Slots',
+      dataKey: 'workspace.name',
+      tone: 'accent',
+      compactInStatusBar: true,
+      slots: ['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'],
+    },
+  ],
+};
+
+export const OFFICIAL_PEER_RADAR_MINI_MOD: KiteModManifest = {
+  schemaVersion: 2,
+  id: 'peer-radar-mini',
+  name: 'Peer Radar Mini',
+  version: '1.0.0',
+  description:
+    'Radar compacto para StatusBar y Dock con transacciones activas, presupuesto de tokens, alertas de overlap y conflictos semánticos.',
+  author: 'Kite Code',
+  minKiteVersion: '0.1.0',
+  category: 'telemetry',
+  runtimeKind: 'declarative',
+  tags: ['kitespace', 'radar', 'swarm', 'titlebar', 'oficial'],
+  iconName: 'radar',
+  allowedRegions: ['status-bar', 'right-dock', 'sidebar'],
+  defaultRegion: 'status-bar',
+  allowedSlots: ['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'],
+  defaultSlots: ['titlebar.pill'],
+  dataSources: ['workspace'],
+  dataSlices: ['git', 'session', 'threads'],
+  configSchema: [
+    {
+      key: 'maxTokens',
+      label: 'Presupuesto de tokens',
+      description: 'Límite máximo de tokens del snapshot compacto de Peer Radar.',
+      kind: 'number',
+      defaultValue: 250,
+      min: 80,
+      max: 1000,
+      step: 10,
+    },
+  ],
+  widgets: [
+    {
+      id: 'peer-radar-mini-pill',
+      kind: 'status-pill',
+      label: 'Peer Radar Mini',
+      dataKey: 'workspace.name',
+      tone: 'accent',
+      compactInStatusBar: true,
+      slots: ['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'],
+    },
+  ],
+};
+
+export const OFFICIAL_KITESPACE_BRIDGE_MOD: KiteModManifest = {
+  schemaVersion: 2,
+  id: 'kitespace-bridge',
+  name: 'Space × Context Pulse',
+  version: '1.0.0',
+  description:
+    'Pulso unificado de slots de KiteSpace y motor kite-ctx con estado del daemon, ahorro de tokens, tasa de caché y refresh manual.',
+  author: 'Kite Code',
+  minKiteVersion: '0.1.0',
+  category: 'telemetry',
+  runtimeKind: 'declarative',
+  tags: ['kitespace', 'context', 'bridge', 'titlebar', 'oficial'],
+  iconName: 'activity',
+  allowedRegions: ['status-bar', 'right-dock', 'sidebar'],
+  defaultRegion: 'status-bar',
+  allowedSlots: ['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'],
+  defaultSlots: ['titlebar.pill'],
+  dataSources: ['workspace'],
+  dataSlices: ['git', 'context', 'session'],
+  widgets: [
+    {
+      id: 'kitespace-bridge-pill',
+      kind: 'status-pill',
+      label: 'Space × Context Pulse',
+      dataKey: 'context.savedPct',
+      tone: 'ok',
+      compactInStatusBar: true,
+      slots: ['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'],
+    },
+  ],
+};
+
 export const OFFICIAL_BUILTIN_MODS: readonly RegisteredModEntry[] = [
   {
     manifest: OFFICIAL_QUOTAS_MOD,
@@ -375,6 +483,18 @@ export const OFFICIAL_BUILTIN_MODS: readonly RegisteredModEntry[] = [
     manifest: OFFICIAL_PROMPTS_MOD,
     origin: 'built-in',
     builtInPanelId: 'prompts',
+  },
+  {
+    manifest: OFFICIAL_KITESPACE_SLOTS_MOD,
+    origin: 'built-in',
+  },
+  {
+    manifest: OFFICIAL_PEER_RADAR_MINI_MOD,
+    origin: 'built-in',
+  },
+  {
+    manifest: OFFICIAL_KITESPACE_BRIDGE_MOD,
+    origin: 'built-in',
   },
 ] as const;
 

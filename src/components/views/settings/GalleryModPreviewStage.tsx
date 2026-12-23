@@ -11,7 +11,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { pickLocale, useMessages, type AppLocale, type MessageParams } from '../../../lib/i18n';
+import { pickLocale, useMessages, type MessageParams } from '../../../lib/i18n';
 import {
   settingsCustomizationMessages,
   type SettingsCustomizationMessageKey,
@@ -40,6 +40,10 @@ import { ShowChartBlock } from '../../mods/show/ShowChartBlock';
 import { ShowSidebarWidget } from '../../mods/show/ShowSidebarWidget';
 import { ShowStatsBlock } from '../../mods/show/ShowStatsBlock';
 import { getModCategoryLabel, getSlotLabel, getSourceLabel } from './ModGalleryCards';
+import {
+  getCuratedSummary,
+  renderKiteSpaceModDockPreview,
+} from './galleryModCuratedSummaries';
 import {
   resolveInitialPreviewRegion,
   resolvePreviewRegions,
@@ -160,130 +164,6 @@ function buildShowPreviewViews(t: TranslatorFn): ShowViewSpec[] {
       ],
     },
   ];
-}
-
-function getCuratedSummary(
-  modId: string,
-  locale: AppLocale
-): { sidebarLine: string; sidebarPill: string; statusText: string } | null {
-  switch (modId) {
-    case 'approvals-triage':
-      return pickLocale(
-        {
-          en: { sidebarLine: '2 pending approvals', sidebarPill: 'Triage', statusText: '2 approvals · Triage' },
-          es: { sidebarLine: '2 aprobaciones pendientes', sidebarPill: 'Triage', statusText: '2 aprobaciones · Triage' },
-        },
-        locale
-      );
-    case 'local-ports-watcher':
-      return pickLocale(
-        {
-          en: { sidebarLine: ':5173 Vite · :3000 API', sidebarPill: '3 active', statusText: '3 ports · :5173' },
-          es: { sidebarLine: ':5173 Vite · :3000 API', sidebarPill: '3 activos', statusText: '3 puertos · :5173' },
-        },
-        locale
-      );
-    case 'focus-timer':
-      return pickLocale(
-        {
-          en: { sidebarLine: '25:00 · Focus session', sidebarPill: 'Sprint', statusText: '25:00 · Sprint' },
-          es: { sidebarLine: '25:00 · Sesión de enfoque', sidebarPill: 'Sprint', statusText: '25:00 · Sprint' },
-        },
-        locale
-      );
-    case 'scratchpad':
-      return pickLocale(
-        {
-          en: { sidebarLine: '3 pinned notes · @file', sidebarPill: 'Pins', statusText: '3 notes · 2 pins' },
-          es: { sidebarLine: '3 notas fijadas · @file', sidebarPill: 'Pins', statusText: '3 notas · 2 pins' },
-        },
-        locale
-      );
-    case 'odd-tracker':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'ODD 7/10 tasks · S1', sidebarPill: '70%', statusText: 'ODD 7/10 · S1' },
-          es: { sidebarLine: 'ODD 7/10 tareas · S1', sidebarPill: '70%', statusText: 'ODD 7/10 · S1' },
-        },
-        locale
-      );
-    case 'project-roadmap':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'Roadmap · WIP 2/2 modules', sidebarPill: 'Focus', statusText: 'Roadmap: 4/9 modules · WIP 2/2' },
-          es: { sidebarLine: 'Roadmap · WIP 2/2 módulos', sidebarPill: 'Foco', statusText: 'Roadmap: 4/9 módulos · WIP 2/2' },
-        },
-        locale
-      );
-    case 'quotas':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'Quota 78% · Resets 2h 15m', sidebarPill: 'OK', statusText: 'Quota 78% · OK' },
-          es: { sidebarLine: 'Cuota 78% · Reinicia 2h 15m', sidebarPill: 'OK', statusText: 'Cuota 78% · OK' },
-        },
-        locale
-      );
-    case 'skills':
-      return pickLocale(
-        {
-          en: { sidebarLine: '6 pinned skills (/plan, /review)', sidebarPill: 'Skills', statusText: '6 skills ready' },
-          es: { sidebarLine: '6 skills fijados (/plan, /review)', sidebarPill: 'Skills', statusText: '6 skills listas' },
-        },
-        locale
-      );
-    case 'kite-verse':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'Observatory · 3 live pods', sidebarPill: '3', statusText: 'Observatory · 3 pods' },
-          es: { sidebarLine: 'Observatorio · 3 pods en vivo', sidebarPill: '3', statusText: 'Observatorio · 3 pods' },
-        },
-        locale
-      );
-    case 'scripts-runner':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'dev · test · verify:gate (npm/cargo)', sidebarPill: 'Scripts', statusText: 'Scripts · 4 detected' },
-          es: { sidebarLine: 'dev · test · verify:gate (npm/cargo)', sidebarPill: 'Scripts', statusText: 'Scripts · 4 detectados' },
-        },
-        locale
-      );
-    case 'git-timeline':
-      return { sidebarLine: 'feat/agents-v4 · 16 commits · ↑2', sidebarPill: 'Git', statusText: 'feat/v4 · 16 commits' };
-    case 'prompt-deck':
-      return pickLocale(
-        {
-          en: { sidebarLine: '4 macros with {{branch}} & {{file}}', sidebarPill: 'Prompts', statusText: '4 macros ready' },
-          es: { sidebarLine: '4 macros con {{branch}} y {{file}}', sidebarPill: 'Prompts', statusText: '4 macros listos' },
-        },
-        locale
-      );
-    case 'agent-radar':
-      return pickLocale(
-        {
-          en: { sidebarLine: '3 agents · 5 files touched', sidebarPill: 'Radar', statusText: 'Radar · 5 files' },
-          es: { sidebarLine: '3 agentes · 5 archivos tocados', sidebarPill: 'Radar', statusText: 'Radar · 5 archivos' },
-        },
-        locale
-      );
-    case 'mcp-hub':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'MCP 4/5 ready · 38 tools', sidebarPill: 'TitleBar', statusText: 'MCP 4/5 ready' },
-          es: { sidebarLine: 'MCP 4/5 listos · 38 herramientas', sidebarPill: 'Barra sup.', statusText: 'MCP 4/5 listos' },
-        },
-        locale
-      );
-    case 'context-radar':
-      return pickLocale(
-        {
-          en: { sidebarLine: 'CTX 42% · -31% saved', sidebarPill: 'TitleBar', statusText: 'CTX 42% · /compact' },
-          es: { sidebarLine: 'CTX 42% · -31% ahorro', sidebarPill: 'Barra sup.', statusText: 'CTX 42% · /compact' },
-        },
-        locale
-      );
-    default:
-      return null;
-  }
 }
 
 const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
@@ -666,6 +546,11 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
           </div>
         </div>
       );
+
+    case 'kitespace-slots':
+    case 'peer-radar-mini':
+    case 'kitespace-bridge':
+      return <>{renderKiteSpaceModDockPreview(item.id, locale)}</>;
 
     default:
       return (

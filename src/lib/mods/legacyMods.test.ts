@@ -19,6 +19,9 @@ describe('legacyMods migration registry', () => {
 
     expect(isLegacyModId('git-workbench')).toBe(false);
     expect(isLegacyModId('database-explorer')).toBe(false);
+    expect(isLegacyModId('kitespace-slots')).toBe(false);
+    expect(isLegacyModId('peer-radar-mini')).toBe(false);
+    expect(isLegacyModId('kitespace-bridge')).toBe(false);
 
     expect(resolveCanonicalModId('git-timeline')).toBe('git-workbench');
     expect(resolveCanonicalModId('agent-radar')).toBe('plan-blueprint-map');
@@ -30,5 +33,8 @@ describe('legacyMods migration registry', () => {
     expect(resolveCanonicalModId('prompt-deck')).toBe('skills');
     expect(getLegacyModUpgradeInfo('focus-timer')?.replacementId).toBeNull();
     expect(resolveCanonicalModId('git-workbench')).toBe('git-workbench');
+    expect(resolveCanonicalModId('kitespace-slots')).toBe('kitespace-slots');
+    expect(resolveCanonicalModId('peer-radar-mini')).toBe('peer-radar-mini');
+    expect(resolveCanonicalModId('kitespace-bridge')).toBe('kitespace-bridge');
   });
 });

@@ -223,7 +223,7 @@ export const ModGlyph: React.FC<{ iconName: ModIconName; modId?: string }> = ({
       return <Plug aria-hidden="true" size={15} strokeWidth={1.5} />;
     case 'context-radar':
       return <Gauge aria-hidden="true" size={15} strokeWidth={1.5} />;
-    case 'agent-radar':
+    case 'agent-radar': case 'peer-radar-mini':
       return <Radar aria-hidden="true" size={15} strokeWidth={1.5} />;
     case 'approvals-triage':
       return <ShieldCheck aria-hidden="true" size={15} strokeWidth={1.5} />;

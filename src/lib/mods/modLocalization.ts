@@ -186,6 +186,36 @@ const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedMod
       description: 'Descubre scripts de npm, Cargo y el workspace con ejecución en un clic desde dock, barra lateral o compositor.',
     },
   },
+  'kitespace-slots': {
+    en: {
+      name: 'KiteSpace Slots',
+      description: 'Displays active workspace backend (Native Git or KiteSpace), detected strategy, warm/leased/dirty slot counts, backend switch, and one-click slot pruning.',
+    },
+    es: {
+      name: 'Slots KiteSpace',
+      description: 'Muestra el backend activo (Native Git o KiteSpace), estrategia detectada, conteo de slots warm/leased/dirty, cambio rápido de backend y limpieza de slots.',
+    },
+  },
+  'peer-radar-mini': {
+    en: {
+      name: 'Peer Radar Mini',
+      description: 'Compact StatusBar and Dock peer radar tracking active transactions, token budget, overlap alerts (advisory / conflict likely), and semantic symbol conflicts.',
+    },
+    es: {
+      name: 'Radar de Pares Mini',
+      description: 'Versión compacta para StatusBar y Dock con transacciones activas, presupuesto de tokens, alertas de overlap y conflictos semánticos.',
+    },
+  },
+  'kitespace-bridge': {
+    en: {
+      name: 'Space × Context Pulse',
+      description: 'Unified pulse combining KiteSpace slot pool state with kite-ctx daemon status, token savings, cache hit rate, and manual refresh.',
+    },
+    es: {
+      name: 'Puente Space × Context',
+      description: 'Vista compacta que combina el estado de slots de KiteSpace con el daemon kite-ctx, ahorro de tokens, tasa de caché y refresh manual.',
+    },
+  },
 };
 
 export function getLocalizedModMeta(
@@ -283,6 +313,18 @@ const MOD_WIDGET_LOCALIZED_COPY: Readonly<
   'scratchpad:workspace-scratchpad': {
     en: { label: 'Scratchpad notes' },
     es: { label: 'Tablero de notas' },
+  },
+  'kitespace-slots:kitespace-slots-pill': {
+    en: { label: 'KiteSpace Slots', actionLabel: 'Slots' },
+    es: { label: 'Slots KiteSpace', actionLabel: 'Slots' },
+  },
+  'peer-radar-mini:peer-radar-mini-pill': {
+    en: { label: 'Peer Radar Mini', actionLabel: 'Peers' },
+    es: { label: 'Radar de Pares Mini', actionLabel: 'Pares' },
+  },
+  'kitespace-bridge:kitespace-bridge-pill': {
+    en: { label: 'Space × Context Pulse', actionLabel: 'Pulse' },
+    es: { label: 'Puente Space × Context', actionLabel: 'Pulso' },
   },
 };
 
